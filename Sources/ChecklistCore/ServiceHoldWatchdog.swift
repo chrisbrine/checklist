@@ -37,7 +37,7 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private var sink: (@Sendable (Hold) -> Void)?
     private var maximumSink: (@Sendable (Hold) -> Void)?
-    private var workHealthHoldSink: (@Sendable (Hold) -> Void)?
+    private var completionSink: (@Sendable (Hold) -> Void)?
     private var maxima: [String: [String: Double]] = [:]
     private var occupied: [UInt64: Occupancy] = [:]
     private var recent: [Hold] = []
@@ -49,16 +49,14 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
         timer.activate()
     }
 
-    public func observe(_ sink: @escaping @Sendable (Hold) -> Void, maximum: (@Sendable (Hold) -> Void)? = nil) {
+    public func observe(_ sink: @escaping @Sendable (Hold) -> Void, maximum: (@Sendable (Hold) -> Void)? = nil,
+                        completed: (@Sendable (Hold) -> Void)? = nil) {
         lock.withLock {
             self.sink = sink
             maximumSink = maximum
+            completionSink = completed
         }
         timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(25))
-    }
-
-    public func observeWorkHealthHolds(_ observer: @escaping @Sendable (Hold) -> Void) {
-        lock.withLock { workHealthHoldSink = observer }
     }
 
     public static func withWorkLabel<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
@@ -86,21 +84,21 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
     public func end(_ id: UInt64?, activities: [String: Double] = [:]) {
         guard let id else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        lock.withLock {
-            guard let occupancy = occupied.removeValue(forKey: id) else { return }
+        let completion = lock.withLock { () -> ((@Sendable (Hold) -> Void), Hold)? in
+            guard let occupancy = occupied.removeValue(forKey: id) else { return nil }
             let hold = occupancy.hold(at: now, active: false, activities: activities)
             if let maximumSink, hold.durationMS > (maxima[hold.resource]?[hold.work] ?? 0) {
                 maxima[hold.resource, default: [:]][hold.work] = hold.durationMS
                 maximumSink(hold)
             }
-            if let workHealthHoldSink, hold.work.hasPrefix("work_health_") {
-                workHealthHoldSink(hold)
+            if hold.durationMS > 1000 {
+                recent.append(hold)
+                if recent.count > 64 { recent.removeFirst() }
+                sink?(hold)
             }
-            guard hold.durationMS > 1000 else { return }
-            recent.append(hold)
-            if recent.count > 64 { recent.removeFirst() }
-            sink?(hold)
+            return completionSink.map { ($0, hold) }
         }
+        if let (callback, hold) = completion { callback(hold) }
     }
 
     private func reportActive() {

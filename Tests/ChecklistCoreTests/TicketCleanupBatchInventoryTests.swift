@@ -129,7 +129,7 @@ extension TicketLifecycleCleanupTests {
         for index in 1..<32 {selected.append(try call("task_create",["project_id":p["id"]!,"title":"Batch selected \(index)"]))}
         var scans = 0
         let batch = try router.readers!.read {db in
-            db.trace {if case .statement(let statement) = $0,statement.sql.contains("FROM records ORDER BY rowid") {scans += 1}}
+            db.trace {if case .statement(let statement) = $0,statement.sql.hasSuffix("FROM records ORDER BY records.rowid") {scans += 1}}
             defer {db.trace(nil)}
             return try self.router.ticketCleanupInventories(db,tasks:selected)
         }

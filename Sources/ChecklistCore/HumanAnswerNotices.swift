@@ -18,10 +18,9 @@ extension CommandRouter {
         guard caller.role == "worker",let sid = caller.sessionID else { return output }
         let requested = params["project_id"] as? String
         var seenProjects: Set<Data> = []
-        let projects = requested.map {[$0]} ?? caller.projectIDs.filter { seenProjects.insert(Data($0.utf8)).inserted }.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+        let projects = try requested.map {[$0]} ?? effectiveProjectIDs(db,caller).filter { seenProjects.insert(Data($0.utf8)).inserted }.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
         var pending: [JSON] = []
         for pid in projects {
-            guard caller.projectIDs.contains(where: { EnvelopeStorageIdentity.equal($0,pid) }) else { continue }
             do { _ = try scope(db,["project_id":pid],caller) }
             catch let error as CoreError where ["FORBIDDEN","ROOT_MISMATCH","NOT_FOUND"].contains(error.code) { continue }
             guard let session = try noticeRecord(db,sid,pid,type:"session"),

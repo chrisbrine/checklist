@@ -51,6 +51,7 @@ struct GeneralSettingsView: View {
                 Text("The bundled MCP bridge can start the local service with the app closed. Use a ticket in Codex or Claude; the actual thread connects itself when it uses Checklist.").checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
                 Text("No hidden model runtime or scheduled ticket pickup is enabled.").checklistFont(.micro).foregroundStyle(Color.checklistSecondaryText)
             }
+            ChecklistOrchestratorSettingsSection()
             ProviderMessageReadinessView()
         }.formStyle(.grouped).padding(.top, Spacing.small)
     }
@@ -59,10 +60,19 @@ struct GeneralSettingsView: View {
 struct StorageSettingsView: View {
     @EnvironmentObject var store: ChecklistStore
     @StateObject private var observation = StorageSettingsObservation()
+    @State private var missingCatalog: MissingCatalog?
+    @State private var missingCatalogResult = ""
     /// The folder choice. Tests supply a synthetic backup; the app uses the open panel.
     var chooseBackup: (@MainActor (@escaping @MainActor (URL) -> Void) -> Void)? = nil
     private var info: [String:Any] {observation.info}
     private var restorePreview: [String:Any] {observation.restorePreview}
+
+    private struct MissingCatalog: Identifiable {
+        let id: String
+        let path: String
+        let scope: String
+    }
+
     var body: some View {
         Form {
             Section("Local store") {
@@ -77,7 +87,19 @@ struct StorageSettingsView: View {
                 ForEach(Array(StorageSettingsSummary.backupAttentionItems(info).enumerated()),id: \.offset) { _,attention in
                     Text(StorageSettingsSummary.backupAttentionTitle(attention)).checklistFont(.bodyStrong)
                     if let step = attention["next_step"] as? String {Text(step).checklistFont(.callout)}
+                    if attention["family"] as? String == "historical_backup_catalog",
+                       let id = attention["record_id"] as? String, let path = attention["relative_path"] as? String,
+                       !id.isEmpty, !path.isEmpty {
+                        Button("Record missing catalog…") {
+                            missingCatalog = .init(id:id,path:path,scope:store.storeIncarnation)
+                        }.checklistDisabled([
+                            (observation.backingUp || observation.restoring, "Wait for storage verification to finish."),
+                            (store.busy, "Wait for the current change to finish."),
+                            (store.hasPendingMutation, "Use Check the last change before starting another change.")
+                        ])
+                    }
                 }
+                if !missingCatalogResult.isEmpty {Text(missingCatalogResult).checklistFont(.callout).textSelection(.enabled)}
             }
             Section("Automatic backup") {
                 ForEach(StorageSettingsSummary.automaticBackup(info["automatic_backup"])) {row in LabeledContent(row.label,value:row.value)}
@@ -111,9 +133,34 @@ struct StorageSettingsView: View {
             }
         }.formStyle(.grouped).sheet(isPresented:$observation.showingRestorePreview) {
             RestorePreviewSheet(preview:restorePreview,cancel:{observation.showingRestorePreview = false},confirm:{restoreCopy()})
+        }.alert(item:$missingCatalog) { catalog in
+            Alert(title:Text("Record this catalog as missing?"),
+                  message:Text("Future backups can omit the missing file at \(catalog.path). Earlier backup receipts stay in history."),
+                  primaryButton:.destructive(Text("Record missing catalog")) {recordMissingCatalog(catalog)},
+                  secondaryButton:.cancel())
         }.task(id:store.storeIncarnation) {await refreshStorageStatus()}
-        .onChange(of:store.storeIncarnation) {_,scope in observation.changeScope(scope)}
+        .onChange(of:store.storeIncarnation) {_,scope in
+            observation.changeScope(scope)
+            missingCatalog = nil
+            missingCatalogResult = ""
+        }
     }
+
+    private func recordMissingCatalog(_ catalog: MissingCatalog) {
+        guard !catalog.scope.isEmpty, store.storeIncarnation == catalog.scope else {return}
+        missingCatalogResult = ""
+        let params: [String:Any] = ["family":"historical_backup_catalog","record_id":catalog.id,"relative_path":catalog.path]
+        store.run("storage_missing_settle",params,failure:{error in
+            guard !catalog.scope.isEmpty, store.storeIncarnation == catalog.scope, !(error is CancellationError) else {return}
+            missingCatalogResult = PlainError.text(error)
+            Task {await refreshStorageStatus()}
+        },alertsOnRefusal:false,completion:{_ in
+            guard !catalog.scope.isEmpty, store.storeIncarnation == catalog.scope else {return}
+            missingCatalogResult = "Catalog loss recorded. Run a new backup to verify the store."
+            Task {await refreshStorageStatus()}
+        })
+    }
+
     func refreshStorageStatus() async {
         let scope = store.storeIncarnation;observation.changeScope(scope)
         await observation.refreshStatus {try await store.request("storage_status",ifCurrent:{StorageSettingsObservation.sameStore(store.storeIncarnation,scope)})}

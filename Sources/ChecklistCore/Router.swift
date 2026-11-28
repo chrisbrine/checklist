@@ -37,9 +37,13 @@ extension CommandRouter {
             throw CoreError("TICKET_PURGED","This ticket was permanently removed. Its remaining reference cannot be edited or restored.")
         }
         switch method {
+        case "checklist_orchestrator_get": return try orchestratorSettings(db,c)
+        case "checklist_orchestrator_set": return try setOrchestrator(db,p,c)
         case "service_info":
             var info = baseServiceInfo(c)
+            info["project_ids"] = try effectiveProjectIDs(db,c)
             var callerInfo = info["caller"] as? JSON ?? [:]
+            if try orchestratorGrant(db,c) != nil {callerInfo["checklist_orchestrator"] = true}
             // A workspace-less connection must select its project explicitly. Never
             // substitute the app selection or the service working directory.
             let boundProject: String?
@@ -208,6 +212,8 @@ extension CommandRouter {
         case "attachment_add", "attachment_update": return try attachmentWrite(db,p,c,method)
         case "attachment_missing_list": return try listMissingAttachmentOriginals(db,p,c)
         case "attachment_missing_settle": return try settleMissingAttachmentOriginal(db,p,c)
+        case "storage_missing_list": return try listMissingManagedFiles(db,p,c)
+        case "storage_missing_settle": return try settleMissingManagedFile(db,p,c)
         case "attachment_list", "attachment_read", "attachment_cleanup_preview": return try attachmentRead(db,p,c,method)
         case "import_preview", "import_commit", "import_rollback", "import_receipt_get": throw CoreError("STORAGE_BOUNDARY_REQUIRED","Project import runs through the prepared transfer boundary.")
         case "export_project": return try exportProject(db,p,c)
@@ -216,7 +222,14 @@ extension CommandRouter {
         default: throw CoreError("UNSUPPORTED_METHOD","\(method) is not implemented in this build. No action was performed.")
         }
     }
-    func projects(_ db: Database, _ c: Caller) throws -> [JSON] { try records(db,type:"project").filter { c.isOwner || (c.projectIDs.contains($0["id"] as? String ?? "") && (c.role != "assistant" || c.assistantGrants[$0["id"] as? String ?? ""]?["read"] == true)) }.map {projectProjection($0,caller:c)} }
+    func projects(_ db: Database, _ c: Caller) throws -> [JSON] {
+        let unrestrictedProjects = c.isOwner ? true : try orchestratorGrant(db,c) != nil
+        return try records(db,type:"project").filter { project in
+            guard !unrestrictedProjects else {return true}
+            let id = project["id"] as? String ?? ""
+            return c.projectIDs.contains(id) && (c.role != "assistant" || c.assistantGrants[id]?["read"] == true)
+        }.map {projectProjection($0,caller:c)}
+    }
     func snapshot(_ db: Database,c: Caller) throws -> JSON {
         var result: JSON = [:]
         let taskRows = try records(db,type:"task")

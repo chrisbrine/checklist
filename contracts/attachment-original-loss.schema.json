@@ -111,14 +111,20 @@
         "needs_you_request_id": {"$ref": "#/$defs/uuid"},
         "note_id": {"$ref": "#/$defs/uuid"},
         "note_project_id": {"$ref": "#/$defs/uuid"},
-        "dismissal": {"$ref": "#/$defs/dismissal"}
+        "dismissal": {"$ref": "#/$defs/dismissal"},
+        "family": {"enum": ["attachment_original", "attachment_preview"]},
+        "record_id": {"$ref": "#/$defs/uuid"},
+        "relative_path": {"type": "string", "pattern": "^objects/.+"}
       },
       "dependentRequired": {
         "ticket_key": ["task_id"],
         "request_is_open": ["request_id"],
         "needs_you_request_id": ["request_id", "request_is_open"],
         "note_id": ["note_project_id"],
-        "note_project_id": ["note_id"]
+        "note_project_id": ["note_id"],
+        "family": ["record_id", "relative_path"],
+        "record_id": ["family", "relative_path"],
+        "relative_path": ["family", "record_id"]
       }
     },
     "dismiss": {

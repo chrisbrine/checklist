@@ -1,5 +1,13 @@
 # Bounded work authority
 
+## Checklist orchestrator (CL-532)
+
+In Checklist Settings under General, the owner can designate one already connected native worker as the Checklist orchestrator. Paste the exact session ID from that conversation's `service_info`. The store records the designation, its replacement and its revocation with `human_ui` provenance. A Triage role, display name or caller-supplied grant cannot designate a session.
+
+The service checks the designation in the same database snapshot as the command. The conversation must still authenticate through its original workspace binding, installation, execution domain and authorization generation. It selects any current project by ID, including archived projects, and acts there as a worker. The command retains the target project's policy, normal file checks, claim rules and agent provenance. Only the trusted app can answer for the owner, record owner approval, run owner-only commands or change `agent_rule_changes`.
+
+Revoking or replacing the designation fences cross-project claim tokens, deliveries and cursors at once. The original workspace grant stays in effect. A new connection generation or store incarnation requires the owner to designate again. Revocation supplies no evidence of stopped work. Retained claims and reservations require the usual recovery.
+
 Task claims and file/lane reservations share one transaction. File scopes use `{path,access:"read"|"write"}` relative to the enrolled root or as a contained absolute path; paths resolve symlinks, Unicode normalization and volume case rules. Two live attempts cannot reserve overlapping canonical writable paths except the original same-holder members of one frozen Implementation batch under the limits below. Lane scopes use `{lane_id,units:1}` and project policy `lane_capacities`; capacity defaults to one. Read-only references can share a path. An end signal alone, age, policy revocation and service token revocation retain reservations until deliberate release, verified recovery or the qualified native-closure path below.
 
 `work_scope_adjust` or a checkpoint with `file_scopes`/`lane_scopes` replaces the complete reservation atomically. Every addition must fit before any old reservation changes. A failure preserves the old claim and all its reservations. A parent cannot narrow a writable descendant's paths or reduce the aggregate lane units delegated to current children.

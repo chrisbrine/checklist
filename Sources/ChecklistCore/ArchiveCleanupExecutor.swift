@@ -382,7 +382,7 @@ extension CommandRouter {
                         let verified = try verification?.get() ?? nil
                         let removed = try permit.removeOriginal(relative:relative,sha256:item.original.sha256,size:item.original.logicalBytes,verified:verified,requirePreverified:verification != nil) {
                             try self.commitOriginalRemovalFence(db,relative:relative,sha256:item.original.sha256,size:item.original.logicalBytes,
-                                retiring:[item.original.id.text],receiptID:intentID,deadline:deadline)
+                                retiring:[item.original.id.text],receiptID:intentID,deadline:deadline,preservingPreviews:true)
                         }
                         try withValidatedDomainTransaction(db,deadline:deadline) {
                             var current = try self.scoped(db,item.original.id.text,job.projectID.text,type:"attachment")
@@ -542,6 +542,7 @@ extension CommandRouter {
         let receiptID = try StoredRecord(receipt,family:"ticket_object_delete").string("id")
         let retiresOriginals = receipt["cause"] as? String == "done_evidence"
         var attempted: [Int] = [],outcome = receipt
+        var completedFences: [TicketCleanupRemovalFence] = []
         do {
             if let reason = try self.ticketCleanupDeletionBlocker(db,receipt:receipt) {
                 try withValidatedDomainTransaction(db,deadline:permit.maintenanceDeadline) {
@@ -586,12 +587,23 @@ extension CommandRouter {
                             if let failure = prepared.verificationFailures[path] {throw failure}
                             let trashPath = object["disposal"] as? String == "trash" ? object["trash_path"] as? String : nil
                             if object["disposal"] as? String == "trash",trashPath == nil {throw CoreError("CLEANUP_TRASH_INVALID","A committed Trash destination is required; originals retained.")}
-                            let removed = try permit.removeOriginal(relative:path,sha256:sha,size:size,capturedSource:path.hasPrefix("source-captures/"),sourceBuildCache:object["representation"] as? String == "source_build_cache",linkTarget:object["link_target"] as? String,verified:prepared.verifications[path],requirePreverified:true,trashPath:trashPath) {
+                            let capturedSource = path.hasPrefix("source-captures/")
+                            var committedFence: TicketCleanupRemovalFence?
+                            let removed = try permit.removeOriginal(relative:path,sha256:sha,size:size,capturedSource:capturedSource,sourceBuildCache:object["representation"] as? String == "source_build_cache",linkTarget:object["link_target"] as? String,verified:prepared.verifications[path],requirePreverified:true,trashPath:trashPath) {
                                 let retiring = retiresOriginals ? Set(strings(object,"owner_ids")) : []
-                                try self.commitOriginalRemovalFence(db,relative:path,sha256:sha,size:size,
+                                let hasPreview = try self.commitOriginalRemovalFence(db,relative:path,sha256:sha,size:size,
                                     retiring:retiring,receiptID:receiptID,deadline:permit.maintenanceDeadline)
+                                if retiresOriginals, capturedSource || hasPreview,
+                                   let fence = try TicketCleanupRemovalFence.forObject(object,receiptID:receiptID) {
+                                    try fence.commit(db)
+                                    committedFence = fence
+                                }
                             }
                             result["state"] = removed ? "removed" : "already_missing"
+                            // A pre-fence receipt may still be pending on upgrade.
+                            // A newly observed absence is not a historical unlink.
+                            if retiresOriginals, !removed {result["absence_without_unlink"] = true}
+                            if removed, let committedFence {completedFences.append(committedFence)}
                             if trashPath != nil {result["moved_to_trash"] = removed}
                         }
                     } catch {
@@ -616,6 +628,10 @@ extension CommandRouter {
                     try self.recordTicketCleanupAvailability(db,receipt:receipt,object:objects[index])
                 }
                 outcome = try self.saveTicketObjectDeletionOutcome(db,receipt:receipt,objects:objects,backupGenerationRow:prepared.backupGenerationRow,page:prepared.page,check:check)
+                for fence in completedFences {
+                    try check()
+                    try fence.clear(db)
+                }
                 return .commit
             }
         } catch {

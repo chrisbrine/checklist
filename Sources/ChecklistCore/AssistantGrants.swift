@@ -27,15 +27,17 @@ extension CommandRouter {
     }
     func authorizationScope(_ db: Database,_ caller: Caller) throws -> String {
         let base = caller.projectIDs.sorted().joined(separator:",")+":"+caller.role
+        if let grant = try orchestratorGrant(db,caller) {return base+":checklist-orchestrator:"+grant}
         guard caller.role == "assistant" else { return base }
         let digest = hash(Data((try jsonString(caller.assistantGrants)).utf8))
         let generation = caller.sessionID.flatMap { try? record(db,$0,type:"session")["authorization_generation"] as? String } ?? "unpaired"
         return base+":"+digest+":"+generation
     }
     func sessionProjection(_ source: JSON,project: String,caller: Caller) -> JSON {
-        guard !caller.isOwner else { return source }
+        let orchestrator = bool(source,"_orchestrator_project_view")
+        guard !caller.isOwner || orchestrator else { return source }
         var session = source
-        for key in ["assistant_grants","installation","workspace","grant_generation","execution_domain"] { session.removeValue(forKey:key) }
+        for key in ["assistant_grants","installation","workspace","grant_generation","execution_domain","_orchestrator_project_view"] { session.removeValue(forKey:key) }
         session["project_ids"] = [project]
         session["project_id"] = project
         return session

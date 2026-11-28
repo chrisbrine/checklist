@@ -32,6 +32,7 @@ struct TicketCleanupInventory {
     static let rowByteLimit = 4 * 1024 * 1024
     static let rowLimit = 4096
     static let projectionByteLimit = 16 * 1024
+    static let ownershipParentFields = ["message_id","attempt_id","parent_attempt_id","request_id","review_request_id","manifest_id","membership_id","delegation_id","conversation_id","source_capture_id"]
     var rows: [PurgeRow] = []
     var tokens: [Data:Set<Data>] = [:]
     var needles = Set<Data>()
@@ -75,6 +76,18 @@ struct TicketCleanupInventory {
     }
     func mentions(_ value: Any,includeDigests: Bool = false) throws -> Bool {
         try mentions(TokenObservation(value),includeDigests:includeDigests)
+    }
+    /// Preserve the traversal bounds while avoiding a full token set for an
+    /// unrelated envelope. Selected rows still retain their exact token sets.
+    func matchesReference(_ value: Any,includeDigests: Bool) throws -> Bool {
+        var matched = false, nodes = 2_000_000
+        try Self.strings(value,{ text in
+            guard !matched else {return}
+            let bytes = Data(text.utf8)
+            matched = needles.contains(bytes) || (includeDigests && holdDigests.contains(bytes)) ||
+                (!prefixes.isEmpty && bytes.contains(47) && prefixes.contains {text.hasPrefix($0 + "/")})
+        },budget:&nodes)
+        return matched
     }
     mutating func add(_ row: PurgeRow,bytes: Int,load: () throws -> JSON) throws {
         guard tokens[row.key] == nil else {return}
@@ -120,7 +133,7 @@ extension CommandRouter {
     /// Unrelated payloads above 16 KiB use canonical/ownership headers. Check
     /// compatibility with Foundation through 4 MiB; larger payloads retain the
     /// 64 KiB UTF-8 streaming path. SQLite matches complete references.
-    func streamTicketCleanupRows(_ db: Database,needles: Set<Data> = [],holdDigests: Set<Data> = [],prefixes: Set<String> = [],fullPayloads: Bool = false,partition: TicketCleanupRowRange? = nil,_ body: (PurgeRow,Int) throws -> Void) throws {
+    func streamTicketCleanupRows(_ db: Database,needles: Set<Data> = [],holdDigests: Set<Data> = [],prefixes: Set<String> = [],fullPayloads: Bool = false,partition: TicketCleanupRowRange? = nil,ownership: (project: String, task: String)? = nil,_ body: (PurgeRow,Int) throws -> Void) throws {
         let keys = "'id','project_id','revision','kind','project_ids','owner_id','owner_kind','attachment_id','expires_at','task_id','source_task_id','message_id','attempt_id','parent_attempt_id','request_id','review_request_id','manifest_id','membership_id','delegation_id','conversation_id','source_capture_id'"
         let projection = "(SELECT '{'||COALESCE(group_concat(json_quote(key)||':'||CASE WHEN key='project_ids' THEN CASE WHEN type='array' AND NOT EXISTS(SELECT 1 FROM json_each(CASE WHEN type='array' THEN value ELSE '[]' END) grant_value WHERE grant_value.type!='text' OR length(CAST(grant_value.value AS BLOB))=0) THEN '[]' ELSE 'null' END WHEN length(CAST(records.data -> fullkey AS BLOB))>65536 THEN 'null' WHEN key='revision' THEN records.data -> fullkey WHEN type='true' THEN 'true' WHEN type='false' THEN 'false' ELSE json_quote(value) END),'')||'}' FROM json_each(records.data) WHERE key IN (" + keys + "))"
         let bounded = "CASE WHEN octet_length(records.data)<=\(TicketCleanupInventory.projectionByteLimit) THEN records.data WHEN json_valid(records.data) AND json_type(records.data)='object' THEN " + projection + " ELSE '{}' END"
@@ -133,9 +146,21 @@ extension CommandRouter {
         func matches(_ field: String) -> String {
             "(CAST(\(field) AS BLOB) IN (SELECT CAST(value AS BLOB) FROM json_each(?)) OR (instr(\(field),'/')>0 AND EXISTS(SELECT 1 FROM cleanup_prefixes p WHERE CAST(\(field) AS BLOB)>=p.lo AND CAST(\(field) AS BLOB)<p.hi)) OR (records.type='storage_hold' AND CAST(\(field) AS BLOB) IN (SELECT CAST(value AS BLOB) FROM json_each(?))))"
         }
-        let partitionFilter = partition.map { range in
-            " WHERE records.rowid>=\(range.lower)" + (range.upper.map {" AND records.rowid<\($0)"} ?? "")
-        } ?? ""
+        var source = "records", filters: [String] = []
+        var arguments: StatementArguments = [paths,tokens,digests,tokens,digests]
+        if let partition {
+            filters.append("records.rowid>=\(partition.lower)")
+            if let upper = partition.upper {filters.append("records.rowid<\(upper)")}
+        }
+        // Canonical ASCII UUIDs have no distinct canonically equivalent
+        // project spelling. Other historical IDs retain the original scan.
+        if fullPayloads,let ownership,UUID(uuidString:ownership.project) != nil {
+            source += " INDEXED BY records_scope"
+            filters.append("records.project_id=CAST(? AS TEXT)")
+            filters.append(Self.ticketCleanupOwnershipCandidateSQL)
+            arguments += StatementArguments([Data(ownership.project.utf8),Data(ownership.task.utf8),Data(ownership.task.utf8)])
+        }
+        let whereSQL = filters.isEmpty ? "" : " WHERE " + filters.joined(separator:" AND ")
         let sql = """
             WITH cleanup_prefixes AS MATERIALIZED (SELECT CAST(value||'/' AS BLOB) lo,CAST(value||'0' AS BLOB) hi FROM json_each(?))
             SELECT CASE WHEN octet_length(id)<=\(TicketCleanupInventory.rowByteLimit) THEN id END AS id,
@@ -150,9 +175,9 @@ extension CommandRouter {
                     SELECT 1 FROM json_tree(records.data) j WHERE
                     (j.type='text' AND \(matches("j.atom")))
                     OR (typeof(j.key)='text' AND \(matches("j.key")))
-                ) END ELSE 0 END AS large_match FROM records\(partitionFilter) ORDER BY rowid
+                ) END ELSE 0 END AS large_match FROM \(source)\(whereSQL) ORDER BY records.rowid
             """
-        let cursor = try Row.fetchCursor(db,sql:sql,arguments:[paths,tokens,digests,tokens,digests])
+        let cursor = try Row.fetchCursor(db,sql:sql,arguments:arguments)
         while let raw = try cursor.next() {
             try autoreleasepool {
                 let size: Int = raw["original_size"]
@@ -211,6 +236,21 @@ extension CommandRouter {
             }
         }
     }
+    // The old ownership checks still decide admission. Consider every spelling
+    // of a duplicate top-level field, and keep oversized projection candidates.
+    // The following reference pass validates even rows excluded here.
+    static let ticketCleanupOwnershipCandidateSQL = """
+        CASE WHEN octet_length(records.data)>\(TicketCleanupInventory.rowByteLimit) OR NOT json_valid(records.data) THEN 1
+        WHEN records.type='relation' THEN EXISTS (
+            SELECT 1 FROM json_each(records.data) WHERE key='source_task_id' AND type='text' AND CAST(atom AS BLOB)=?
+        )
+        ELSE (
+            SELECT COALESCE(MAX(key='task_id' AND type='text' AND CAST(atom AS BLOB)=?),0)
+                OR ((COUNT(CASE WHEN key='task_id' THEN 1 END)=0 OR COALESCE(MAX(key='task_id' AND type<>'text'),0))
+                    AND COALESCE(MAX(key IN (\(TicketCleanupInventory.ownershipParentFields.map {"'\($0)'"}.joined(separator:","))) AND type='text'),0))
+            FROM json_each(records.data)
+        ) END
+        """
     /// A pathological unrelated payload cannot refuse every ticket. On a token
     /// bound, the original exact SQL matcher decides whether this inventory is
     /// affected; affected bytes still retain the traversal-limit refusal.
@@ -226,13 +266,14 @@ extension CommandRouter {
         let tid = (try StoredRecord(task, family: "task").string("id")), pid = (try StoredRecord(task, family: "task").string("project_id"))
         let taskKey = Data(tid.utf8)
         let containers: Set<String> = ["project","session","profile","status","tag","policy_revision","project_context_revision","taxonomy_revision","group","batch","batch_claim","relation","task"]
-        let parents = ["message_id","attempt_id","parent_attempt_id","request_id","review_request_id","manifest_id","membership_id","delegation_id","conversation_id","source_capture_id"]
+        let parents = TicketCleanupInventory.ownershipParentFields
         var result = TicketCleanupInventory(manualPurgeBudget:manualPurgeBudget),owned = Set<Data>()
+        let ownership = manualPurgeBudget.map { _ in (project:pid,task:tid) }
         // Ownership is transitive. A finite number of streaming rounds discovers
         // children even when a child precedes its parent in physical order.
         for depth in 0..<65 {
             let before = owned.count
-            try streamTicketCleanupRows(db,fullPayloads:objectsForReferences != nil) {row,size in
+            try streamTicketCleanupRows(db,fullPayloads:objectsForReferences != nil,ownership:ownership) {row,size in
                 try manualPurgeBudget?.readDeadline.check()
                 guard row.project == pid else {return}
                 let direct = row.type == "relation" && (row.value["source_task_id"] as? String).map {Data($0.utf8) == taskKey} == true
@@ -286,6 +327,18 @@ extension CommandRouter {
             // Deletion receipts are accounting, never reference authority. The
             // stream still validates their complete canonical payload first.
             guard !(row.type == "storage_job" && row.value["kind"] as? String == Self.ticketObjectDeletionKind) else {return}
+            if manualPurgeBudget != nil {
+                guard result.tokens[row.key] == nil else {return}
+                do {
+                    let matches = try result.matchesReference(row.value,includeDigests:row.type == "storage_hold")
+                    if matches || row.key == taskKey || bool(row.value,"_cleanup_large_match") {
+                        try result.add(row,bytes:size,observation:TicketCleanupInventory.TokenObservation(row.value))
+                    }
+                } catch let error as CoreError where error.code == "REFERENCE_GRAPH_LIMIT" {
+                    if try ticketCleanupBatchLargeMatch(db,row:row,inventory:result) {throw error}
+                }
+                return
+            }
             guard let observation = try ticketCleanupReferenceObservation(db,row:row,inventory:result) else {return}
             if row.key == Data(tid.utf8) || bool(row.value,"_cleanup_large_match") || result.mentions(observation,includeDigests:row.type == "storage_hold") {
                 try result.add(row,bytes:size,observation:observation)

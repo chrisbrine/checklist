@@ -6,7 +6,7 @@ import Foundation
 extension StorageSnapshotManifest {
     private enum CodingKeys: String, CodingKey {
         case format, kind, operationID, storeID, sourceRoot, schema, databaseSHA256, databaseSize
-        case objects, unavailable, externalReferences, recordFamilies, tableRows, capturedAt
+        case objects, unavailable, externalReferences, recordFamilies, tableRows, capturedAt, managedLossProtocol
     }
 
     init(from decoder: Decoder) throws {
@@ -28,6 +28,7 @@ extension StorageSnapshotManifest {
         recordFamilies = try c.decodeIfPresent([String:Int].self, forKey: .recordFamilies)
         tableRows = try c.decodeIfPresent([String:Int].self, forKey: .tableRows)
         capturedAt = try c.decodeIfPresent(String.self, forKey: .capturedAt)
+        managedLossProtocol = try c.decodeIfPresent(Int.self, forKey: .managedLossProtocol)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -44,6 +45,7 @@ extension StorageSnapshotManifest {
         try c.encode(externalReferences, forKey: .externalReferences)
         try c.encodeIfPresent(recordFamilies, forKey: .recordFamilies); try c.encodeIfPresent(tableRows, forKey: .tableRows)
         try c.encodeIfPresent(capturedAt, forKey: .capturedAt)
+        try c.encodeIfPresent(managedLossProtocol, forKey: .managedLossProtocol)
     }
 }
 

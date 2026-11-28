@@ -67,6 +67,8 @@ extension CommandRouter {
         if c.role != "assistant" {
             fields["attachment_missing_list"] = ["after_attachment_id","limit"]
             fields["attachment_missing_settle"] = ["attachment_id"]
+            fields["storage_missing_list"] = c.isOwner ? ["after","limit","include_global"] : ["after","limit"]
+            fields["storage_missing_settle"] = ["family","record_id","relative_path","authority_record_id"]
         }
         fields["attachment_read_release"] = ["read_hold_id"]
         fields["relation_import"] = ["relations","aliases"]
@@ -260,6 +262,20 @@ extension CommandRouter {
             properties["limit"] = ["type":"integer","minimum":1,"maximum":200]
             properties["after_attachment_id"] = ["type":"string","minLength":1,"maxLength":100]
         }
+        if name == "storage_missing_list" {
+            properties.removeValue(forKey:"command_id")
+            properties.removeValue(forKey:"expected_revision")
+            properties["limit"] = ["type":"integer","minimum":1,"maximum":200]
+            properties["after"] = ["type":"string","minLength":1,"maxLength":32768]
+            if c.isOwner {properties["include_global"] = ["type":"boolean","default":false]}
+        }
+        if name == "storage_missing_settle" {
+            properties["family"] = ["type":"string","enum":ManagedFileRequirements.families.filter {c.isOwner || $0 != "historical_backup_catalog"}]
+            properties["record_id"] = ["type":"string","minLength":1,"maxLength":300]
+            properties["authority_record_id"] = ["type":"string","minLength":1,"maxLength":300]
+            properties["relative_path"] = ["type":"string","minLength":1,"maxLength":4096]
+            properties["expected_revision"] = ["type":"integer","minimum":1]
+        }
         if Self.storageBackupPruningMethods.contains(name) {
             if !Self.storageIncompleteBackupMethods.contains(name) || c.isOwner {
                 properties.removeValue(forKey:"project_id");properties.removeValue(forKey:"expected_revision")
@@ -299,7 +315,16 @@ extension CommandRouter {
             properties["failure_id"] = ["type":"string","format":"uuid"]
             required.removeAll {$0 == "project_id"};required.append("failure_id")
         }
+        if name == "storage_missing_settle" {
+            required += ["family","record_id","relative_path"]
+            if c.isOwner {required.removeAll {$0 == "project_id"}}
+        }
         var schema: JSON = ["type":"object","properties":properties,"required":required,"additionalProperties":false]
+        if name == "storage_missing_settle", c.isOwner {
+            let conditional: JSON = ["if":["properties":["family":["const":"historical_backup_catalog"]]],
+                                     "else":["required":["project_id"]]]
+            schema["allOf"] = [conditional]
+        }
         if name == "triage_transition" {
             schema["allOf"] = [["oneOf":[["required":["triage_id"],"not":["required":["group_id"]]],["required":["group_id"],"not":["required":["triage_id"]]]]],
                 ["oneOf":[["required":["target_status_id"],"not":["required":["action"]]],["required":["action"],"not":["required":["target_status_id"]]]]]]
@@ -344,7 +369,9 @@ extension CommandRouter {
         switch method {
         case "attachment_missing_list":return "Check this project for absent managed originals. Returns counts and attachment and ticket IDs without reading contents or changing availability. Use next_after_attachment_id to page the issue rows."
         case "attachment_missing_settle":return "Record a confirmed missing managed original in this project with its last known SHA-256, size and discovery time. Keeps metadata and previews. Existing files and uncertain filesystem results are refused."
-        case "backup_attention_dismiss":return "Dismiss the current missing attachment failure from Needs You using its observed failure_id. The failure stays in Storage until a backup verifies or a new failure replaces it. Only the trusted app can dismiss attention."
+        case "backup_attention_dismiss":return "Dismiss the current missing managed file failure from Needs You using its observed failure_id. The failure stays in Storage until a backup verifies or a new failure replaces it. Only the trusted app can dismiss attention."
+        case "storage_missing_list":return "Check required managed files in this project without reading file contents or changing storage. Returns per-family counts and issue rows for missing or uncheckable files. Pass next_after as after to continue."
+        case "storage_missing_settle":return "Record one confirmed absence using the exact family, record ID and relative path from storage_missing_list. Keep the history and record any known digest and size. Existing or uncheckable files are refused."
         case "attachment_read":return "Read one attachment of this project. representation is metadata (default), preview or original. Whole-file preview and original return an operation; result_expires_at is 24 hours after completion. Each result read rechecks access and original bytes; expiry is ATTACHMENT_READ_EXPIRED and cleanup is explicitly unavailable. File bytes are not journaled. Preview and original return content_base64, at most 8 MiB per file for an agent; a larger file returns FILE_TOO_LARGE with limit_bytes and size_bytes and stays available. To read a larger managed original, pass representation=original with offset and length (at most 8 MiB per range), join the ranges until eof is true and compare them with sha256."
         case "media_type_adopt_starter":return "Adopt one fixed built-in media type starter into this project in one step, through the owner's create and adopt path. starter is an exact ID or name: generic (Text and images), text (Story text), animation (Character animation images), video (Video takes), animation_video (Animation takes) or audio (Audio takes); an unknown starter refuses with MEDIA_STARTER_UNKNOWN and lists them. expected_revision is the current project revision. A starter whose type exists refuses with MEDIA_TYPE_ALREADY_ADOPTED, or MEDIA_TYPE_RETIRED when retired. Agent callers require allowed agent_rule_changes; owner_only refuses with HUMAN_CHANNEL_REQUIRED. Recorded as an agent action."
         case "media_type_create":return "Create a Draft custom media type with an optional definition (schema) and rubric. The service owns the type ID. Adopt it with media_type_adopt and the returned draft_revision_id and observed_type_token. Agent callers require allowed agent_rule_changes; owner_only refuses with HUMAN_CHANNEL_REQUIRED. Recorded as an agent action."

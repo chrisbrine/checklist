@@ -51,41 +51,58 @@ extension CommandRouter {
 
     /// Called after verifying the named original, with the same gate and
     /// serial writer reservation held until unlink and outcome accounting.
+    @discardableResult
     func commitOriginalRemovalFence(_ db: Database, relative: String, sha256: String, size: Int64,
-                                    retiring: Set<String>, receiptID: String, deadline: MaintenanceDeadline?) throws {
-        guard relative.hasPrefix("objects/") else {return}
+                                    retiring: Set<String>, receiptID: String, deadline: MaintenanceDeadline?,
+                                    preservingPreviews: Bool = false) throws -> Bool {
+        guard relative.hasPrefix("objects/") else {return false}
         try deadline?.check()
         let pathReferences = try attachmentReferencesToObject(db,relative:relative)
-        var changed: [JSON] = []
+        var changed: [JSON] = [], hasRequiredPreview = false
         for var attachment in pathReferences {
             try deadline?.check()
             guard attachment["mode"] as? String == "managed" else {continue}
+            if let preview = attachment["preview_path"] as? String,
+               try ManagedPaths.relative(preview,family:"objects",root:root) == relative {
+                guard !preservingPreviews, retiring.contains(try StoredRecord(attachment,family:"attachment").string("id")) else {
+                    throw CoreError("CLEANUP_PREVIEW_STILL_REFERENCED","A canonical attachment still needs this preview; bytes retained.")
+                }
+                hasRequiredPreview = true
+            }
             if try AttachmentOriginalLoss.recorded(in:attachment) != nil {
                 throw CoreError("CLEANUP_LOSS_RECORD_RETAINED","The attachment's recovery bytes and preview are retained.")
             }
             guard let path = attachment["path"] as? String,
                   try ManagedPaths.relative(path,family:"objects",root:root) == relative else {continue}
-            if attachment["availability"] as? String == Self.originalCleanupPending {
+            let availability = attachment["availability"] as? String
+            if availability == Self.originalCleanupPending {
                 guard attachment["original_removal_receipt_id"] as? String == receiptID else {
                     throw CoreError("CLEANUP_ORIGINAL_ALREADY_MARKED","Another cleanup owns this original; bytes retained.")
                 }
                 continue
             }
-            guard attachment["availability"] as? String == "available" else {continue}
+            if availability == "original_cleaned" {continue}
+            guard let availability, ["available","unavailable","damaged","original_missing"].contains(availability) else {
+                throw CoreError("CLEANUP_ORIGINAL_STATE_UNAVAILABLE","Original availability could not be checked; bytes retained.")
+            }
+            // An unavailable record without a loss receipt still needs proof
+            // of absence. Fence exactly the bytes restored since its last read.
             let id = try StoredRecord(attachment,family:"attachment").string("id")
             guard retiring.contains(id), attachment["sha256"] as? String == sha256,
                   try ArchiveCleanupJob.integer(attachment["size"]) == size else {
-                throw CoreError("CLEANUP_ORIGINAL_STILL_REFERENCED","An available attachment still owns this original; bytes retained.")
+                throw CoreError("CLEANUP_ORIGINAL_STILL_REFERENCED","An attachment still owns this original; bytes retained.")
             }
             attachment["availability"] = Self.originalCleanupPending
             attachment["original_removal_receipt_id"] = receiptID
             changed.append(self.revised(attachment))
         }
-        guard !changed.isEmpty else {return}
-        try withValidatedDomainTransaction(db,deadline:deadline) {
-            for value in changed {try save(db,value,type:"attachment")}
-            return .commit
+        if !changed.isEmpty {
+            try withValidatedDomainTransaction(db,deadline:deadline) {
+                for value in changed {try save(db,value,type:"attachment")}
+                return .commit
+            }
         }
+        return hasRequiredPreview
     }
 
     func recordOriginalRemovalOutcome(_ attachment: inout JSON, receiptID: String, removed: Bool) throws {

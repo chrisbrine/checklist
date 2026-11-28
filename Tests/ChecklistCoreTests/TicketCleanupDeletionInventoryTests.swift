@@ -19,7 +19,7 @@ extension TicketLifecycleCleanupTests {
         }
         var scans = 0
         try router.readers!.read {db in
-            db.trace {if case .statement(let statement) = $0,statement.sql.contains("FROM records ORDER BY rowid") {scans += 1}}
+            db.trace {if case .statement(let statement) = $0,statement.sql.hasSuffix("FROM records ORDER BY records.rowid") {scans += 1}}
             let batch = try self.router.ticketCleanupDeletionInventories(db,receipts:receipts)
             db.trace(nil)
             XCTAssertEqual(scans,1,"All deletion receipts share one complete validated stream")

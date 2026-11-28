@@ -75,6 +75,17 @@ extension CommandRouter {
         guard (try? managedRelative(path,family:"objects")) != nil else { return false }
         let preparation = commandPreparation
         if preparation.failedObjects.contains(path) { return false }
+        if let overlay = BatchReviewOverlay.current, overlay.router === self {
+            guard let before = try? managedIdentity(path) else { return false }
+            if let verified = preparation.verifiedObjects[path] {
+                guard verified.sha256 == sha256, verified.identity == before else { return false }
+            } else {
+                guard let data = try? managedRead(path,family:"objects",maximum:500 * 1024 * 1024),
+                      hash(data) == sha256, (try? managedIdentity(path)) == before else { return false }
+            }
+            overlay.objects[path] = before
+            return true
+        }
         if let verified = preparation.verifiedObjects[path] { return verified.sha256 == sha256 && (try? managedIdentity(path)) == verified.identity }
         guard let data = try? managedRead(path,family:"objects",maximum:500 * 1024 * 1024) else { return false }
         return hash(data) == sha256

@@ -1,0 +1,107 @@
+{
+  "list": {
+    "project_id": "00000000-0000-0000-0000-000000000001",
+    "limit": 100
+  },
+  "listing": {
+    "project_id": "00000000-0000-0000-0000-000000000001",
+    "checked_at": "2026-11-28T20:24:00Z",
+    "missing_count": 1,
+    "unsettled_count": 1,
+    "uncheckable_count": 0,
+    "families": {
+      "attachment_original": {
+        "missing_count": 0,
+        "unsettled_count": 0,
+        "uncheckable_count": 0
+      },
+      "attachment_preview": {
+        "missing_count": 0,
+        "unsettled_count": 0,
+        "uncheckable_count": 0
+      },
+      "project_icon": {
+        "missing_count": 0,
+        "unsettled_count": 0,
+        "uncheckable_count": 0
+      },
+      "source_capture": {
+        "missing_count": 1,
+        "unsettled_count": 1,
+        "uncheckable_count": 0
+      },
+      "source_execution_output": {
+        "missing_count": 0,
+        "unsettled_count": 0,
+        "uncheckable_count": 0
+      },
+      "finalized_attachment_import": {
+        "missing_count": 0,
+        "unsettled_count": 0,
+        "uncheckable_count": 0
+      }
+    },
+    "files": [
+      {
+        "family": "source_capture",
+        "record_id": "00000000-0000-0000-0000-000000000003",
+        "project_id": "00000000-0000-0000-0000-000000000001",
+        "task_id": "00000000-0000-0000-0000-000000000002",
+        "relative_path": "source-captures/project-7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052/00000000-0000-0000-0000-000000000003/source/docs/example.md",
+        "revision": 2,
+        "state": "unsettled"
+      }
+    ],
+    "next_after": null
+  },
+  "settle": {
+    "project_id": "00000000-0000-0000-0000-000000000001",
+    "family": "source_capture",
+    "record_id": "00000000-0000-0000-0000-000000000003",
+    "relative_path": "source-captures/project-7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052/00000000-0000-0000-0000-000000000003/source/docs/example.md",
+    "expected_revision": 2,
+    "command_id": "00000000-0000-0000-0000-000000000004"
+  },
+  "settlement": {
+    "family": "source_capture",
+    "record_id": "00000000-0000-0000-0000-000000000003",
+    "project_id": "00000000-0000-0000-0000-000000000001",
+    "task_id": "00000000-0000-0000-0000-000000000002",
+    "relative_path": "source-captures/project-7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052/00000000-0000-0000-0000-000000000003/source/docs/example.md",
+    "revision": 2,
+    "state": "settled",
+    "capture_state": "incomplete",
+    "loss": {
+      "format": 1,
+      "family": "source_capture",
+      "record_id": "00000000-0000-0000-0000-000000000003",
+      "project_id": "00000000-0000-0000-0000-000000000001",
+      "task_id": "00000000-0000-0000-0000-000000000002",
+      "relative_path": "source-captures/project-7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052/00000000-0000-0000-0000-000000000003/source/docs/example.md",
+      "kind": "file",
+      "found_at": "2026-11-28T20:24:10Z",
+      "state": "settled",
+      "last_known_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "last_known_size": 11842,
+      "capture_state": "incomplete"
+    }
+  },
+  "backup_missing_attachment_attention": {
+    "command_id": "00000000-0000-0000-0000-000000000005",
+    "failure_id": "00000000-0000-0000-0000-000000000005",
+    "error_code": "BACKUP_IO_ERROR",
+    "failed_at": "2026-11-28T20:23:55Z",
+    "reason": "file_missing",
+    "family": "source_capture",
+    "record_id": "00000000-0000-0000-0000-000000000003",
+    "relative_path": "source-captures/project-7ac1b8d7010bb6cd3a3e84e7f90136b880bbc899e428ece49333372911ab9052/00000000-0000-0000-0000-000000000003/source/docs/example.md",
+    "project_id": "00000000-0000-0000-0000-000000000001",
+    "project_name": "Garden Game",
+    "task_id": "00000000-0000-0000-0000-000000000002",
+    "ticket_key": "GG-26",
+    "source_capture_id": "00000000-0000-0000-0000-000000000003",
+    "next_step": "Keep the store and existing backups. Use storage_missing_list to locate the loss. Recover the file from a verified backup or record the absence with storage_missing_settle, then run backup_create with a new command ID.",
+    "note_id": "00000000-0000-0000-0000-000000000007",
+    "note_project_id": "00000000-0000-0000-0000-000000000001"
+  }
+}

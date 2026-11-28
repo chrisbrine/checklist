@@ -25,7 +25,7 @@ extension CommandRouter {
         let lease = try storageAdmission.acquire(); defer { lease.finish() }
         return try readConnectionAuthority(readsOnly:readsOnly) { db in
             let pid = try self.scope(db,["project_id":project],caller)
-            do { return try self.scoped(db,sessionID,pid,type:"session") }
+            do { return try self.scoped(db,sessionID,pid,type:"session",includeOrchestrator:false) }
             catch let error as CoreError where error.code == "NOT_FOUND" { return nil }
         }
     }

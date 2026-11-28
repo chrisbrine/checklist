@@ -23,6 +23,7 @@ struct ManagedOriginalReadFailure: Error {
     let revision: Int
     let path: String
     let sha256: String?
+    let wasAvailable: Bool
     let failure: CoreError
 }
 
@@ -49,7 +50,7 @@ extension CommandRouter {
         let key = try managedImportKey(principal:caller.principal,command:command)
         let base = " FROM records WHERE id=CAST(? AS TEXT) AND type='storage_job'"
         var allowed = "", arguments: [DatabaseValueConvertible] = [Data(key.utf8)]
-        if !caller.isOwner {
+        if !caller.isOwner,try orchestratorGrant(db,caller) == nil {
             allowed = caller.projectIDs.isEmpty ? " AND 0" : " AND project_id IN (" + caller.projectIDs.map {_ in "CAST(? AS TEXT)"}.joined(separator:",") + ")"
             arguments += caller.projectIDs.map { Data($0.utf8) as DatabaseValueConvertible }
         }
@@ -536,18 +537,28 @@ extension CommandRouter {
         guard unlinkat(directory,name,0) == 0, fsync(directory) == 0 else { throw managedImportFailure("stage_cleanup_pending") }
     }
 
-    func persistManagedAttachmentReadFailure(_ db: Database,method: String,params p: JSON,caller c: Caller,error: Error) throws {
-        guard method == "attachment_read", p["representation"] as? String == "original", let observation = error as? ManagedOriginalReadFailure else { return }
-        try withValidatedDomainTransaction(db) {
-            let pid = try self.scope(db,p,c), aid = try text(p,"attachment_id")
-            var attachment = try self.scoped(db,aid,pid,type:"attachment")
-            // Reauthorize and compare the original failed-read basis after
-            // rollback. An unrelated error or a newer identity is not damage.
-            guard EnvelopeStorageIdentity.equal(pid,observation.projectID), EnvelopeStorageIdentity.equal(aid,observation.attachmentID), int(attachment,"revision") == observation.revision, EnvelopeStorageIdentity.equal(attachment["path"] as? String,observation.path), EnvelopeStorageIdentity.equal(attachment["sha256"] as? String,observation.sha256), attachment["mode"] as? String == "managed", attachment["availability"] as? String == "available" else { return .commit }
+    func persistManagedAttachmentReadFailure(_ db: Database, observation: ManagedOriginalReadFailure,
+                                             caller: Caller, authorizationGeneration: String? = nil,
+                                             deadline: MaintenanceDeadline? = nil) throws {
+        try withValidatedDomainTransaction(db,deadline:deadline) {
+            let params: JSON = ["project_id":observation.projectID]
+            if let authorizationGeneration {
+                _ = try self.backupWriteAuthorization(db,params:params,caller:caller,expectedGeneration:authorizationGeneration)
+            } else {
+                _ = try self.scope(db,params,caller)
+            }
+            let project = observation.projectID
+            var attachment = try self.scoped(db,observation.attachmentID,project,type:"attachment")
+            // The read proves damage only for this exact recorded original.
+            guard int(attachment,"revision") == observation.revision,
+                  EnvelopeStorageIdentity.equal(attachment["path"] as? String,observation.path),
+                  EnvelopeStorageIdentity.equal(attachment["sha256"] as? String,observation.sha256),
+                  attachment["mode"] as? String == "managed",
+                  attachment["availability"] as? String == "available" else { return .commit }
             attachment["availability"] = "unavailable"; attachment["availability_error"] = observation.failure.code
             try self.save(db,self.revised(attachment),type:"attachment")
             if let id = attachment["storage_job_id"] as? String {
-                var job = try self.scoped(db,id,pid,type:"storage_job")
+                var job = try self.scoped(db,id,project,type:"storage_job")
                 guard EnvelopeStorageIdentity.equal(job["attachment_id"] as? String,attachment["id"] as? String) else { throw self.managedImportFailure("read_recovery_reference_changed") }
                 job["state"] = "repair_required"; try self.saveManagedImportProgress(db,self.revised(job))
             }
@@ -745,12 +756,19 @@ extension CommandRouter {
                 throw managedImportFailure("committed_object_unavailable")
             }
         }
-        var previewUnavailable = false
-        if job["preview_available"] as? Bool == true, let preview = objects.first(where: {$0["representation"] as? String == "preview"}) {
+        if job["preview_available"] as? Bool == true, let storedPreview = attachment["preview_path"] as? String,
+           let preview = objects.first(where: {$0["representation"] as? String == "preview"}) {
             do { try verify(preview) }
             catch {
                 if error is MaintenanceStepDeferred {throw error}
-                previewUnavailable = true
+                // A failed inspection cannot retire the canonical preview or
+                // its recoverable stage. Only its exact recorded absence can.
+                let path = try StoredRecord(preview,family:"storage_job").string("final")
+                let authority = "attachment:" + aid + ":preview"
+                let descriptor = StorageSnapshotObject(relativePath:path,kind:"file",expectedSHA256:nil,expectedSize:nil,
+                                                       executable:false,linkTarget:nil,authorities:[authority])
+                guard try managedRelative(storedPreview,family:"objects") == path, try !files.regularFileExists(path),
+                      try ManagedFileLoss.recorded(db,for:descriptor,authority:authority) != nil else {throw error}
             }
         }
         for object in objects {
@@ -761,8 +779,7 @@ extension CommandRouter {
         try withValidatedDomainTransaction(db,deadline:deadline) {
             let restoreOriginal = attachment["availability"] as? String == "unavailable"
             if restoreOriginal { attachment["availability"] = "available"; attachment.removeValue(forKey:"availability_error") }
-            if previewUnavailable { attachment.removeValue(forKey:"preview_path"); attachment["preview_availability"] = "unavailable"; job["preview_available"] = false }
-            if restoreOriginal || previewUnavailable { try self.save(db,self.revised(attachment),type:"attachment") }
+            if restoreOriginal { try self.save(db,self.revised(attachment),type:"attachment") }
             job["state"] = "settled"; try self.saveManagedImportProgress(db,self.revised(job)); return .commit
         }
         if commandOperations.mediaImportWaits.settled(Data(jobID.utf8)) {resumeCommandOperations()}

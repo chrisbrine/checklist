@@ -44,6 +44,8 @@ extension CommandRouter {
                 let label = params["qualification_name"] as? String ?? ""
                 destination = root.appendingPathComponent("backups/" + (label.isEmpty ? "" : "qualification-" + label + "/") + "snapshot-" + command.lowercased())
             }
+            // Legacy pending commands could publish over managed paths.
+            guard try permitsStorageBackupPublication(destination) else {return}
             let parent = try StorageObjectFiles(root:destination.deletingLastPathComponent())
             var destinationInfo = stat()
             guard fstatat(parent.descriptor,destination.lastPathComponent,&destinationInfo,AT_SYMLINK_NOFOLLOW) == 0,

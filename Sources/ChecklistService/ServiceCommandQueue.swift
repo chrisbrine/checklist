@@ -110,7 +110,12 @@ final class CommandQueueBusyPeriods: @unchecked Sendable {
         recordTiming(hold, scope: "service_hold_maximum")
     }
 
-    func recordCompletedWorkHealthHold(_ hold: ServiceHoldWatchdog.Hold) {
+    func recordCompletedSlotHold(_ hold: ServiceHoldWatchdog.Hold) {
+        if !hold.work.hasPrefix("work_health_") {
+            guard hold.resource == "writer" || hold.resource == "archive_storage_gate",
+                  ["routine_prune_", "archive_cleanup.", "batch_review_record", "managed_original_availability"]
+                    .contains(where: hold.work.hasPrefix) else { return }
+        }
         recordTiming(hold, scope: "service_hold_completed")
     }
 

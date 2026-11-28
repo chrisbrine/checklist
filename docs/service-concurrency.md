@@ -10,8 +10,10 @@ The command queue owns coordinator state. The writer serializes SQLite changes. 
 | Change subscriptions, storage wake calculation, native lifecycle and delivery scheduling, reply hooks | Command queue during coordinator callbacks. Deadline discovery and provider probes run on separate queues. | Independent reads proceed. Native delivery fences can acquire the writer and gate. |
 | Ticket or Epic capture, ordinary domain mutations, notes and claims | Writer and gate during the domain transaction. Capture admission runs on separate lanes. | Preparation and reads run beside writes. SQLite commits serialize. |
 | Asynchronous operation admission, running marker, terminal receipt and replay | Writer during durable journal changes. An owner/file publication record can require the gate. | Independent reads and unrelated preparation proceed. Same-project authority operations and media-round deletions preserve order. |
+| Frozen batch verdicts | Reader during ordered verdict preparation. Writer and gate during the atomic publication of the prepared changes and receipt. | Reads and other writes proceed during preparation. A changed snapshot returns the publication attempt for bounded preparation on a fresh reader. |
 | Attachment imports and file-backed answers, media intake/publication, project icon, export and restore | Writer and gate during authority validation, intent and publication. File preparation runs before the gate where the operation supports it. | Reads and unrelated preparation proceed. Final file authority and publication serialize. |
 | Attachment original leases, media read lifecycle, first cleanup preview, availability repair and claim-credential replay | Writer and, when required for managed-file authority, gate during the write continuation | Other reads proceed. Lease and availability mutations obey admission. |
+| Failed worker managed-original range | Reader for the error reply. A later writer and gate turn records availability for the same exact attachment and caller. | The reply returns while the writer or gate is held. Foreground work has priority over the observation. |
 | Ticket purge and media-round deletion | Reader for graph/impact selection, writer and gate for validation, graph pages, receipts and unlink settlements | Other reads and unrelated preparation proceed. A managed unlink shares the gate with leases and snapshot retention. |
 | Routine pruning of cursors, command results, cleanup previews and legacy attachment-read receipts | Writer in individually labeled apply steps. Command protection and the durable age mark each have their own writer turn. | Candidate scans run on a reader. Foreground writer work takes precedence. |
 | Archive cleanup and ticket cleanup | Readers for scheduling and preparation. Writer and gate during intent, revalidation and exact file settlement. | Independent reads proceed, and maintenance yields on contended admission. |
@@ -96,7 +98,7 @@ Build 425 (`588181664594ccd1`) added 910 tombstones at a fixed age cutoff. Three
 
 Build 431 (`c9a8655ec7621682`) added 250 tombstones on a fresh copy of the latest backup. The first and third turns deferred. Its longest prune writer holds were 166.417 ms for cursors at 00:32:01.851 UTC on 28 November, load 300.02 / 293.28 / 251.39, and 126.320 ms for command results at 00:31:33.904 UTC, load 291.20 / 291.09 / 249.39. Work-health apply reached 869.787 ms at 00:30:13.760 UTC, load 301.72 / 290.23 / 244.90.
 
-The observed prune and work-health maxima across these runs exceed the 250 ms maintenance limit. Archive unlink settlement, backup retirement, restore, native closure or resumption, first attachment-original lease, media deletion, and schema upgrade still need live-size hold samples.
+The observed prune and work-health maxima in this cohort exceeded the 250 ms maintenance limit.
 
 ### Build 432 on slot 4
 
@@ -174,10 +176,11 @@ ticket detail, history, inbox, epics, cleanup jobs, operation status and
 attachment metadata took 245–687 ms. Whole-file read admission took 581.730 ms.
 Ticket context, ticket list and Triage list still took 2,472–2,662 ms.
 
-Archive byte settlement, restore, native closure and resumption, the first
-trusted original lease, and schema upgrade still need live-size measurements.
-Failed-publication quarantine has a component hold check. It needs an exact
-signed-slot failure after publication to measure the snapshot-local lease.
+The failed-publication quarantine test measures the snapshot-local lease on a
+component fixture. Protected schema-3 to schema-6 startup on signed stage
+`d7225dc31183834b` completed in 381.524 s and was ready at 15:21:08.923 UTC
+on 28 November 2026, load 97.09 / 170.22 / 191.71. Its audit checked all
+145,347 managed entries against the protected copy.
 
 The `b48919e76537a7e0` stage's active checkpoint lane reached 145.269 ms
 at 05:51:42.096 UTC, load 153.24/142.46/133.63. Its longest work-health apply
@@ -202,8 +205,35 @@ An archive executor component test processed 50,001 synthetic records and
 removed the managed original. Its post-scan gate and writer phase was at most
 15.007 ms. The control's one in-writer admission took 5.009 s. The test group
 ran at 05:58:52–05:59:45 UTC, load 89.10/122.21/129.09 to 60.46/109.67/124.07.
-The signed live-size event census observed no
-original removals during its measured window.
+On the signed newest-backup copy running stage `151bf7af0c698c2c`, the
+archive selected an exact 22,528-byte original. The first executor attempt
+held the writer for 81.291 ms and the gate for 81.339 ms at 20:22:02.683 UTC
+on 28 November, load 86.62 / 82.55 / 121.93. The job recorded
+`admissionUnavailable` and retained the original. A process sample at
+20:21:52 UTC found 977 of 1,238 storage-lane frames in Foundation's literal
+String search for an ASCII escape marker. The scan now searches those
+bytes directly. It still verifies UTF-8 and canonically decodes every full
+payload containing the marker.
+
+The byte-search stage `b89b3d5f17e254da` previewed and archived one
+22,528-byte synthetic original. The archive command committed with writer and
+gate holds of 18.137 and 18.169 ms at 20:43:03.528 UTC, load
+235.65 / 199.51 / 172.23. The last exact file census, at 20:45:52.357 UTC,
+load 223.78 / 216.01 / 184.68, found the 22,528-byte original present
+and the job queued with zero removed bytes and no executor hold.
+
+Signed stage `decf7dc793fc3515` completed exact file settlement after the
+round 31 merge. The verified newest-backup copy contained 116,958 records,
+78,937 commands and 24,604 storage jobs.
+
+| Observed work | Writer hold | Archive gate hold | Start UTC on 28 November 2026 | Load |
+| --- | ---: | ---: | --- | --- |
+| Exact 22,528-byte archive settlement | 31.458 ms | 31.634 ms | 22:24:58.202 | 166.62 / 218.49 / 261.14 |
+
+The pathname disappeared within a 17.576 ms observation bracket nested in
+both holds. The completed job and its one removal event reported 22,528
+logical bytes removed and zero already missing. The cleaned attachment
+metadata retained its checksum, and the synthetic source bytes remained.
 
 ### Final signed stage on 28 November 2026
 
@@ -242,9 +272,52 @@ attempt fallback. A selected single Triage keeps the individual projection.
 The native owner's change subscription stays outside the worker catalog.
 
 Submission selects the ticket's own review requests and contributor attempts
-before decoding their envelopes. Gate completion validates the original
-project-wide inputs so a malformed record rolls back the verdict. A frozen batch
-still checks its complete exact active set in the writer. Its scope,
-revision, phase, digest, claim-token and original-command checks remain
-authoritative, including an unexpected active claim outside the frozen
-member list.
+before decoding their envelopes. Gate completion checks the original
+project-wide inputs so a malformed record aborts the verdict. Frozen review
+batches validate the complete exact live set on an isolated read snapshot,
+including an unexpected active claim outside the frozen member list. The
+bounded writer step compares the snapshot marker, checks prepared managed-file
+identities and publishes the verdicts, history and original command receipt
+in one transaction.
+
+Installed build 457 held the writer for 1,720.951 ms and the archive storage
+gate for 1,720.997 ms during `batch_review_record` at 18:24:36 UTC on
+28 November 2026. The batch had one member. The installed watchdog did not
+record event-time load for that hold.
+
+Signed stage `151bf7af0c698c2c` measured frozen batches of one, five and
+twenty members on the same verified newest-backup copy as the prune census.
+Each wave reached 32 concurrent clients with one verdict, twelve disjoint
+ticket edits and nineteen work-health reads. The signed service committed
+the exact ordered verdicts and returned the same operation and terminal
+result on original-ID replay.
+
+| Members | Longest writer hold | Longest gate hold | Start UTC on 28 November 2026 | Load |
+| --- | ---: | ---: | --- | --- |
+| 1 | 11.514 ms | 11.550 ms | 20:15:56.727 | 82.38 / 119.29 / 153.19 |
+| 5 | 24.765 ms | 24.798 ms | 20:18:31.728 | 54.54 / 91.71 / 136.20 |
+| 20 | 203.587 ms | 203.630 ms | 20:19:39.198 | 53.12 / 83.65 / 129.87 |
+
+All 23 observed writer and gate holds were under 250 ms. Verdict admission
+or start overlapped the foreground wave. The longest publication holds began
+after the initial clients returned. The 20-member case took three independent
+publication holds and returned one exact ordered result. The installed
+watchdog reports holds over one second. The signed slot recorded the shorter
+physical holds directly.
+
+### Fixed-cutoff result pruning
+
+Signed stage `26658fab6d3dae72` ran three routine turns on the latest-backup
+copy at fixed cutoff 22,265. The first turn cleared all 340 eligible command
+results. Each later turn found zero. All 429 protected storage parents remained.
+
+| Turn | Eligible before → after | Longest writer hold | Start UTC on 28 November 2026 | Load |
+| --- | --- | --- | --- | --- |
+| 1 | 340 → 0 | 19.109 ms, command results | 19:38:47.854 | 94.54 / 101.06 / 117.29 |
+| 2 | 0 → 0 | 8.116 ms, retention mark | 19:38:50.088 | 94.54 / 101.06 / 117.29 |
+| 3 | 0 → 0 | 206.148 ms, retention mark | 19:48:54.862 | 128.35 / 94.27 / 104.55 |
+
+The third turn returned after 166.409 s, at 19:51:41.257 UTC, load
+262.52 / 155.35 / 127.16. A process sample at 19:50:59.092 UTC, load
+212.54 / 133.70 / 118.60, found 1,012 prune-lane samples in the independent
+reader running the eligibility query.

@@ -1,0 +1,239 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Managed file census, loss settlement and backup attention",
+  "type": "object",
+  "required": ["list", "listing", "settle", "settlement", "backup_missing_attachment_attention"],
+  "additionalProperties": false,
+  "properties": {
+    "list": {"$ref": "#/$defs/list"},
+    "listing": {"$ref": "#/$defs/listing"},
+    "settle": {"$ref": "#/$defs/settle"},
+    "settlement": {"$ref": "#/$defs/settlement"},
+    "backup_missing_attachment_attention": {"$ref": "#/$defs/attention"}
+  },
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid"},
+    "nullable_uuid": {"type": ["string", "null"], "format": "uuid"},
+    "count": {"type": "integer", "minimum": 0},
+    "family": {
+      "enum": ["attachment_original", "attachment_preview", "project_icon", "source_capture",
+        "source_execution_output", "finalized_attachment_import", "historical_backup_catalog"]
+    },
+    "relative_path": {"type": "string", "maxLength": 4096, "pattern": "^(?!(?:.*/)?[.]{1,2}(?:/|$))[^/\\u0000]+(?:/[^/\\u0000]+)*$"},
+    "counts": {
+      "type": "object",
+      "required": ["missing_count", "unsettled_count", "uncheckable_count"],
+      "additionalProperties": false,
+      "properties": {
+        "missing_count": {"$ref": "#/$defs/count"},
+        "unsettled_count": {"$ref": "#/$defs/count"},
+        "uncheckable_count": {"$ref": "#/$defs/count"}
+      }
+    },
+    "list": {
+      "type": "object",
+      "required": ["project_id"],
+      "additionalProperties": false,
+      "properties": {
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 200},
+        "after": {"type": "string", "minLength": 1, "maxLength": 32768},
+        "include_global": {"type": "boolean"}
+      }
+    },
+    "listing": {
+      "type": "object",
+      "required": ["project_id", "checked_at", "missing_count", "unsettled_count", "uncheckable_count", "families", "files", "next_after"],
+      "additionalProperties": false,
+      "properties": {
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "checked_at": {"type": "string", "format": "date-time"},
+        "missing_count": {"$ref": "#/$defs/count"},
+        "unsettled_count": {"$ref": "#/$defs/count"},
+        "uncheckable_count": {"$ref": "#/$defs/count"},
+        "families": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/family"},
+          "required": ["attachment_original", "attachment_preview", "project_icon", "source_capture",
+            "source_execution_output", "finalized_attachment_import"],
+          "additionalProperties": {"$ref": "#/$defs/counts"}
+        },
+        "files": {"type": "array", "maxItems": 200, "items": {"$ref": "#/$defs/file"}},
+        "next_after": {"type": ["string", "null"], "minLength": 1, "maxLength": 32768}
+      }
+    },
+    "file": {
+      "type": "object",
+      "required": ["family", "record_id", "project_id", "task_id", "relative_path", "revision", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "family": {"$ref": "#/$defs/family"},
+        "record_id": {"type": "string", "minLength": 1, "maxLength": 300},
+        "project_id": {"$ref": "#/$defs/nullable_uuid"},
+        "task_id": {"$ref": "#/$defs/nullable_uuid"},
+        "relative_path": {"anyOf": [{"$ref": "#/$defs/relative_path"}, {"type": "null"}]},
+        "revision": {"type": ["integer", "null"], "minimum": 1},
+        "state": {"enum": ["unsettled", "settled", "uncheckable"]},
+        "reason": {"enum": ["record_uncheckable", "file_or_loss_uncheckable"]},
+        "authority_record_id": {"type": "string", "minLength": 1, "maxLength": 300},
+        "loss": {"$ref": "#/$defs/loss"},
+        "capture_state": {"const": "incomplete"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"state": {"const": "uncheckable"}}},
+          "then": {"required": ["reason"]},
+          "else": {"properties": {"relative_path": {"$ref": "#/$defs/relative_path"}}, "not": {"required": ["reason"]}}
+        },
+        {
+          "if": {"properties": {"family": {"const": "historical_backup_catalog"}}},
+          "then": {"properties": {"project_id": {"type": "null"}, "task_id": {"type": "null"}}},
+          "else": {"properties": {"project_id": {"$ref": "#/$defs/uuid"}}}
+        },
+        {
+          "if": {"required": ["authority_record_id"]},
+          "then": {"properties": {"family": {"const": "source_capture"}}}
+        },
+        {
+          "if": {"properties": {"family": {"const": "source_capture"}, "state": {"const": "settled"}}},
+          "then": {"required": ["capture_state"]},
+          "else": {"not": {"required": ["capture_state"]}}
+        },
+        {
+          "if": {"properties": {"state": {"const": "settled"}}},
+          "else": {"not": {"required": ["loss"]}}
+        }
+      ]
+    },
+    "settle": {
+      "type": "object",
+      "required": ["project_id", "family", "record_id", "relative_path", "command_id"],
+      "additionalProperties": false,
+      "properties": {
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "family": {"$ref": "#/$defs/family"},
+        "record_id": {"type": "string", "minLength": 1, "maxLength": 300},
+        "relative_path": {"$ref": "#/$defs/relative_path"},
+        "command_id": {"$ref": "#/$defs/uuid"},
+        "authority_record_id": {"type": "string", "minLength": 1, "maxLength": 300},
+        "expected_revision": {"type": "integer", "minimum": 1}
+      },
+      "if": {"required": ["authority_record_id"]},
+      "then": {"properties": {"family": {"const": "source_capture"}}}
+    },
+    "settlement": {
+      "allOf": [
+        {"$ref": "#/$defs/file"},
+        {"properties": {"state": {"const": "settled"}}, "required": ["loss"]}
+      ]
+    },
+    "loss": {
+      "type": "object",
+      "required": ["format", "family", "record_id", "relative_path", "kind", "found_at", "state"],
+      "additionalProperties": false,
+      "properties": {
+        "format": {"const": 1},
+        "family": {"$ref": "#/$defs/family"},
+        "record_id": {"type": "string", "minLength": 1, "maxLength": 300},
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "task_id": {"$ref": "#/$defs/uuid"},
+        "relative_path": {"$ref": "#/$defs/relative_path"},
+        "kind": {"enum": ["file", "symlink"]},
+        "found_at": {"type": "string", "format": "date-time"},
+        "state": {"const": "settled"},
+        "last_known_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "last_known_size": {"type": "integer", "minimum": 0},
+        "capture_state": {"const": "incomplete"}
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"family": {"const": "source_capture"}}},
+          "then": {"required": ["capture_state", "last_known_sha256", "last_known_size"]},
+          "else": {"not": {"required": ["capture_state"]}, "properties": {"kind": {"const": "file"}}}
+        },
+        {
+          "if": {"properties": {"family": {"const": "historical_backup_catalog"}}},
+          "then": {"not": {"anyOf": [{"required": ["project_id"]}, {"required": ["task_id"]}]}},
+          "else": {"required": ["project_id"]}
+        }
+      ]
+    },
+    "attention": {
+      "type": "object",
+      "required": ["command_id", "failure_id", "error_code", "failed_at", "reason", "next_step", "family", "record_id", "relative_path"],
+      "additionalProperties": false,
+      "properties": {
+        "command_id": {"$ref": "#/$defs/uuid"},
+        "failure_id": {"$ref": "#/$defs/uuid"},
+        "error_code": {"const": "BACKUP_IO_ERROR"},
+        "failed_at": {"type": "string", "format": "date-time"},
+        "reason": {"const": "file_missing"},
+        "next_step": {"type": "string", "minLength": 1},
+        "family": {"$ref": "#/$defs/family"},
+        "record_id": {"type": "string", "minLength": 1, "maxLength": 300},
+        "relative_path": {"$ref": "#/$defs/relative_path"},
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "project_name": {"type": "string"},
+        "task_id": {"$ref": "#/$defs/uuid"},
+        "ticket_key": {"type": "string"},
+        "attachment_id": {"$ref": "#/$defs/uuid"},
+        "attachment_name": {"type": "string"},
+        "representation": {"enum": ["original", "preview"]},
+        "source_capture_id": {"$ref": "#/$defs/uuid"},
+        "manifest_id": {"$ref": "#/$defs/uuid"},
+        "source_execution_id": {"$ref": "#/$defs/uuid"},
+        "storage_job_id": {"$ref": "#/$defs/uuid"},
+        "historical_catalog_id": {"type": "string", "pattern": "^backup-historical-catalog:.+$"},
+        "request_id": {"$ref": "#/$defs/uuid"},
+        "request_is_open": {"const": true},
+        "needs_you_request_id": {"$ref": "#/$defs/uuid"},
+        "note_id": {"$ref": "#/$defs/uuid"},
+        "note_project_id": {"$ref": "#/$defs/uuid"},
+        "dismissal": {"$ref": "#/$defs/dismissal"}
+      },
+      "dependentRequired": {
+        "ticket_key": ["task_id"],
+        "request_is_open": ["request_id"],
+        "needs_you_request_id": ["request_id", "request_is_open"],
+        "note_id": ["note_project_id"],
+        "note_project_id": ["note_id"]
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"family": {"const": "historical_backup_catalog"}}},
+          "then": {
+            "required": ["historical_catalog_id"],
+            "not": {"anyOf": [{"required": ["project_id"]}, {"required": ["task_id"]}]}
+          },
+          "else": {"required": ["project_id", "project_name"]}
+        },
+        {
+          "if": {"properties": {"family": {"enum": ["attachment_original", "attachment_preview"]}}},
+          "then": {"required": ["attachment_id", "attachment_name", "representation"]}
+        },
+        {
+          "if": {"properties": {"family": {"const": "source_capture"}}},
+          "then": {"required": ["source_capture_id"]}
+        },
+        {
+          "if": {"properties": {"family": {"const": "source_execution_output"}}},
+          "then": {"required": ["source_execution_id"]}
+        },
+        {
+          "if": {"properties": {"family": {"const": "finalized_attachment_import"}}},
+          "then": {"required": ["storage_job_id"]}
+        }
+      ]
+    },
+    "dismissal": {
+      "type": "object",
+      "required": ["origin", "actor", "dismissed_at"],
+      "additionalProperties": false,
+      "properties": {
+        "origin": {"const": "human_ui"},
+        "actor": {"type": "string", "minLength": 1},
+        "dismissed_at": {"type": "string", "format": "date-time"}
+      }
+    }
+  }
+}

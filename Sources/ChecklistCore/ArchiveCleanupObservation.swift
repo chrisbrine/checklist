@@ -32,6 +32,8 @@ struct ArchiveCleanupObservationBudget {
 }
 
 extension CommandRouter {
+    private static let archiveCleanupUnicodeEscape = Data([0x5c, 0x75])
+
     /// Validate every envelope, but decode full payloads only along the reverse
     /// references reachable from these originals. All queries share the caller's
     /// SQL observation, including foreign projects. Nothing is cached across it.
@@ -101,7 +103,9 @@ extension CommandRouter {
                     // SQLite's JSON parser accepts isolated escaped surrogates.
                     // Check escaped Unicode with the canonical full decoder before
                     // relying on a projection from which that value was omitted.
-                    if raw.range(of:"\\u",options:.literal) != nil {
+                    // The escape marker is two literal ASCII bytes in valid UTF-8.
+                    // Search the payload without traversing its Unicode scalars.
+                    if originalBytes.range(of:Self.archiveCleanupUnicodeEscape) != nil {
                         let full = try EnvelopeRow(columns:["id":original.id,"project_id":original.project,"type":original.type,"revision":original.revision,"data":.text(raw)])
                         _ = try CanonicalEnvelope.decode(full)
                     }
@@ -122,7 +126,8 @@ extension CommandRouter {
         // Materialize the finite identity vocabulary once. Blob membership uses
         // complete UTF-8 bytes, and avoids a Swift callback for every captured
         // filename/hash. An identity pointing to itself cannot extend the walk,
-        // but a seed can name a row directly.
+        // but a seed can name a row directly. Repeated mentions from the same
+        // record are one edge. The limit and retained charge count those edges.
         let edges = try Row.fetchCursor(db,sql:"""
             WITH originals AS MATERIALIZED (
                 SELECT CAST(value AS BLOB) token FROM json_each(?,'$.tokens')
@@ -135,7 +140,7 @@ extension CommandRouter {
             WHERE r.type NOT IN (\(excluded)) AND ref.type='text'
                 AND CAST(ref.atom AS BLOB) IN (SELECT token FROM tokens)
                 AND (CAST(ref.atom AS BLOB)<>CAST(r.id AS BLOB) OR CAST(ref.atom AS BLOB) IN (SELECT token FROM originals))
-            UNION ALL
+            UNION
             SELECT CAST(id AS BLOB),CAST(type AS BLOB) FROM records
             WHERE type NOT IN (\(excluded)) AND CAST(type AS BLOB) IN (SELECT token FROM tokens)
             LIMIT \(ArchiveCleanupObservationBudget.edgeLimit + 1)

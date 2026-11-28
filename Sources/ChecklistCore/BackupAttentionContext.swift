@@ -20,8 +20,14 @@ extension CommandRouter {
     }
 
     private func backupAttentionContext(_ db: Database, attention: JSON, projects: String, type: String) throws -> Row? {
-        guard let project = attention["project_id"] as? String,
-              let attachment = attention["attachment_id"] as? String else { return nil }
+        let family = attention["family"] as? String
+        let attachmentFailure = family == nil || family == "attachment_original" || family == "attachment_preview"
+        let project = attention["project_id"] as? String ?? ""
+        let attachment = attention["attachment_id"] as? String ?? ""
+        let managedPath = attachmentFailure ? "" : (attention["relative_path"] as? String ?? "")
+        guard attachmentFailure ? (!project.isEmpty && !attachment.isEmpty) : !managedPath.isEmpty else {return nil}
+        // A foreign worker is asked to report the command ID when the path is withheld.
+        let command = attachmentFailure ? "" : (attention["command_id"] as? String ?? "")
         let task = attention["task_id"] as? String ?? ""
         let projectName = attention["project_name"] as? String ?? ""
         let file = attention["attachment_name"] as? String ?? ""
@@ -33,15 +39,14 @@ extension CommandRouter {
         let authoredByAgent = request
             ? "COALESCE(json_extract(r.data,'$.requester_session_id'),'human') NOT IN ('human','system')"
             : "json_extract(r.data,'$.origin')='agent' AND COALESCE(json_extract(r.data,'$.kind'),'note')<>'retraction'"
-        let exactTarget = request ? "r.project_id=:project AND json_extract(r.data,'$.target_attachment_id') COLLATE BINARY=:attachment" : "0"
+        let exactTarget = request && attachmentFailure ? "r.project_id=:project AND json_extract(r.data,'$.target_attachment_id') COLLATE BINARY=:attachment" : "0"
         let permitsLegacyMatch = request ? "json_extract(r.data,'$.target_attachment_id') IS NULL" : "1"
         let openRequest = request
             ? "COALESCE(json_extract(r.data,'$.state'),'pending') NOT IN ('answered','canceled','\(LegacyStoredValue.canceled)','superseded','resolved')" : "0"
         let visibleRequest = request
             ? "(\(openRequest)) AND COALESCE(json_extract(p.data,'$.archived'),0)=0 AND COALESCE(json_extract(r.data,'$.owner_snoozed'),0)=0" : "0"
-        // Legacy reports can cite the failure from another project. Require
-        // backup/missing context and a literal attachment or project + ticket
-        // reference before treating a request as the same issue.
+        // Reports may come from another project. Recognize a named managed
+        // path or the established attachment references in backup context.
         let sql = """
             SELECT id,project_id,target_task_id,description,exact_target,open_request,visible_request FROM (
               SELECT r.id,r.project_id,json_extract(r.data,'$.task_id') target_task_id,\(description) description,
@@ -52,17 +57,22 @@ extension CommandRouter {
               WHERE (\(authoredByAgent)) AND ((\(exactTarget)) OR (\(permitsLegacyMatch)))
             ) WHERE exact_target OR (
                 instr(lower(description),'backup')>0 AND instr(lower(description),'missing')>0
-                AND (checklist_contains(description,:attachment) OR (
-                    ((:task<>'' AND project_id=:project AND target_task_id COLLATE BINARY=:task)
-                     OR (:projectName<>'' AND checklist_contains(description,:projectName)))
-                    AND ((:file<>'' AND checklist_contains(description,:file))
-                         OR (:ticket<>'' AND checklist_contains(description,:ticket)))
+                AND ((:managedPath<>'' AND (instr(description,:managedPath)>0
+                     OR (:command<>'' AND checklist_contains(description,:command)))) OR (
+                    :managedPath='' AND (checklist_contains(description,:attachment) OR (
+                        ((:task<>'' AND project_id=:project AND target_task_id COLLATE BINARY=:task)
+                         OR (:projectName<>'' AND checklist_contains(description,:projectName)))
+                        AND ((:file<>'' AND checklist_contains(description,:file))
+                             OR (:ticket<>'' AND checklist_contains(description,:ticket)))
+                    ))
                 ))
             )
             ORDER BY visible_request DESC,open_request DESC,exact_target DESC,rowid DESC
             """
         let arguments: StatementArguments = ["projects":projects,"type":type,"project":project,"attachment":attachment,"task":task,
-                                              "projectName":projectName,"file":file,"ticket":ticket]
+                                              "projectName":projectName,"file":file,"ticket":ticket,"managedPath":managedPath,"command":command]
+        let pathMatcher = try backupContextMatcher(managedPath,exactPath:true)
+        let commandMatcher = try backupContextMatcher(command)
         let attachmentMatcher = try backupContextMatcher(attachment)
         let ticketMatcher = try backupContextMatcher(ticket)
         let projectMatcher = try backupContextMatcher(projectName)
@@ -73,6 +83,11 @@ extension CommandRouter {
             if (row["exact_target"] as Int) == 1 { return row.copy() }
             let body = row["description"] as String
             let range = NSRange(body.startIndex...,in:body)
+            if let pathMatcher {
+                if pathMatcher.firstMatch(in:body,range:range) != nil ||
+                    commandMatcher?.firstMatch(in:body,range:range) != nil {return row.copy()}
+                continue
+            }
             if attachmentMatcher?.firstMatch(in:body,range:range) != nil {return row.copy()}
             let sameTicket = !task.isEmpty && (row["project_id"] as String) == project && (row["target_task_id"] as String?) == task
             guard sameTicket || projectMatcher?.firstMatch(in:body,range:range) != nil else {continue}
@@ -98,8 +113,12 @@ extension CommandRouter {
         return nil
     }
 
-    private func backupContextMatcher(_ literal: String) throws -> NSRegularExpression? {
+    private func backupContextMatcher(_ literal: String, exactPath: Bool = false) throws -> NSRegularExpression? {
         guard !literal.isEmpty else {return nil}
+        if exactPath {
+            let pattern = "(?<![\\p{L}\\p{N}_.\\x{2F}-])" + NSRegularExpression.escapedPattern(for:literal) + "(?![\\p{L}\\p{N}_\\x{2F}-]|\\.[\\p{L}\\p{N}])"
+            return try NSRegularExpression(pattern:pattern)
+        }
         let pattern = "(?<![\\p{L}\\p{N}_.-])" + NSRegularExpression.escapedPattern(for:literal) + "(?![\\p{L}\\p{N}_-]|\\.[\\p{L}\\p{N}])"
         return try NSRegularExpression(pattern:pattern,options:[.caseInsensitive])
     }

@@ -33,7 +33,7 @@ extension CommandRouter {
         let historyEntity: String
         if let tid = p["task_id"] as? String { _ = try scoped(db,tid,pid,type:"task"); historyEntity = tid }
         else { historyEntity = sid }
-        var session = try scoped(db,sid,pid,type:"session")
+        var session = try scoped(db,sid,pid,type:"session",includeOrchestrator:false)
         try revision(p,session)
         guard session["role"] as? String == "worker",
               session["installation"] as? String == (try text(p,"installation")) else {
@@ -134,7 +134,7 @@ extension CommandRouter {
             try dbQueue.writeWithoutTransaction { db in
                 var result: JSON = [:]
                 try self.withValidatedDomainTransaction(db) {
-                    var session = try self.scoped(db,resumption.sessionID,resumption.projectID,type:"session")
+                    var session = try self.scoped(db,resumption.sessionID,resumption.projectID,type:"session",includeOrchestrator:false)
                     guard session["installation"] as? String == resumption.oldInstallation,
                           session["execution_domain"] as? String == resumption.oldExecutionDomain,
                           session["provider"] as? String == resumption.provider, session["role"] as? String == "worker",

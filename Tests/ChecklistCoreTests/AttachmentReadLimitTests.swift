@@ -1,4 +1,5 @@
 import ChecklistTestSupport
+import GRDB
 import CryptoKit
 import XCTest
 @testable import ChecklistCore
@@ -88,8 +89,10 @@ extension TicketLifecycleCleanupTests {
 
     private func sparseAttachment(bytes: UInt64) throws -> (pid: String,id: String,sha: String,worker: Caller) {
         let (p,t,_) = try fixture(),pid = p["id"] as! String,sid = uuid()
-        _ = try call("session_register",["project_id":pid,"session_id":sid,"provider":"codex","role":"worker","label":"Synthetic reader"])
-        let worker = Caller(role:"worker",installation:"lifecycle-worker",projectIDs:[pid],sessionID:sid,workspace:p["root_path"] as? String)
+        let installation = "lifecycle-worker"
+        _ = try call("session_register",["project_id":pid,"session_id":sid,"provider":"codex","role":"worker","label":"Synthetic reader",
+                                         "installation":installation])
+        let worker = Caller(role:"worker",installation:installation,projectIDs:[pid],sessionID:sid,workspace:p["root_path"] as? String)
         let source = URL(fileURLWithPath:p["root_path"] as! String).appendingPathComponent("sparse.bin")
         FileManager.default.createFile(atPath:source.path,contents:Data("start".utf8))
         let handle = try FileHandle(forWritingTo:source);try handle.truncate(atOffset:bytes);try handle.close()
@@ -147,6 +150,7 @@ extension TicketLifecycleCleanupTests {
         XCTAssertThrowsError(try router.handle(method:"attachment_read",params:["project_id":pid,"attachment_id":id,"representation":"original","offset":0,"length":10],caller:worker)) {
             XCTAssertEqual(($0 as? CoreError)?.code,"SOURCE_CHANGED")
         }
+        waitForOriginalAvailability()
         XCTAssertEqual(try record(pid,id).0,"unavailable")
     }
 
@@ -203,6 +207,7 @@ extension TicketLifecycleCleanupTests {
                 if read == "range" { params["offset"] = 0;params["length"] = 10 }
                 var code: String?
                 XCTAssertThrowsError(try router.handle(method:"attachment_read",params:params,caller:worker),"\(damage) \(read)") { code = ($0 as? CoreError)?.code }
+                if read == "range" { waitForOriginalAvailability() }
                 let state = try record(pid,id)
                 outcomes[read] = (state.0,state.1,code)
                 if read == "range" { XCTAssertEqual(try router.dbQueue.read {try Int.fetchOne($0,sql:"SELECT COUNT(*) FROM commands")},operations) }
@@ -211,6 +216,151 @@ extension TicketLifecycleCleanupTests {
             XCTAssertEqual(outcomes["range"]?.1,outcomes["whole"]?.1,damage)
             XCTAssertEqual(outcomes["range"]?.2,"MANAGED_ORIGINAL_UNAVAILABLE",damage)
         }
+    }
+
+    func testCL512MissingWorkerRangeReturnsBeforeWriterAndGateReleaseAndRecordsOnce() throws {
+        let (pid,id,_,worker) = try sparseAttachment(bytes:1024)
+        let before = try originalObservationRows(pid,id)
+        let file = try router.managedURL(try XCTUnwrap(before.attachment["path"] as? String),family:"objects")
+        try FileManager.default.moveItem(at:file,to:directory.appendingPathComponent("parked-original"))
+        try withHeldOriginalObservationResources {
+            try workerRangeFailure(pid,id,worker,code:"MANAGED_ORIGINAL_UNAVAILABLE")
+            try workerRangeFailure(pid,id,worker,code:"MANAGED_ORIGINAL_UNAVAILABLE")
+            XCTAssertTrue(router.managedOriginalAvailability.hasPending)
+            XCTAssertEqual(try rangeMetadata(pid,id,worker)["availability"] as? String,"available")
+        }
+        waitForOriginalAvailability()
+        let after = try originalObservationRows(pid,id)
+        XCTAssertEqual(after.attachment["availability"] as? String,"unavailable")
+        XCTAssertEqual(after.attachment["availability_error"] as? String,"MANAGED_ORIGINAL_UNAVAILABLE")
+        XCTAssertEqual(int(after.attachment,"revision"),int(before.attachment,"revision")+1)
+        XCTAssertEqual(after.job["state"] as? String,"repair_required")
+        XCTAssertEqual(int(after.job,"revision"),int(before.job,"revision")+1)
+        XCTAssertEqual(after.commands,before.commands)
+        try withHeldOriginalObservationResources {
+            try workerRangeFailure(pid,id,worker,code:"MANAGED_ORIGINAL_UNAVAILABLE")
+            XCTAssertFalse(router.managedOriginalAvailability.hasPending)
+        }
+    }
+
+    func testCL512ChangedWorkerRangePreservesReplacementIdentityBeforeDeferredWrite() throws {
+        let (pid,id,_,worker) = try sparseAttachment(bytes:1024)
+        let before = try originalObservationRows(pid,id)
+        let file = try router.managedURL(try XCTUnwrap(before.attachment["path"] as? String),family:"objects")
+        try FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+        let handle = try FileHandle(forWritingTo:file); try handle.truncate(atOffset:2048); try handle.close()
+        let replacementHash = String(repeating:"a",count:64)
+        try withHeldOriginalObservationResources(beforeRelease:{router,db in
+            try router.withValidatedDomainTransaction(db) {
+                var replacement = try router.scoped(db,id,pid,type:"attachment")
+                replacement["sha256"] = replacementHash
+                // Keep the revision to isolate the immutable hash fence.
+                try router.save(db,replacement,type:"attachment")
+                return .commit
+            }
+        }) {
+            try workerRangeFailure(pid,id,worker,code:"SOURCE_CHANGED")
+            XCTAssertTrue(router.managedOriginalAvailability.hasPending)
+            XCTAssertEqual(try rangeMetadata(pid,id,worker)["sha256"] as? String,before.attachment["sha256"] as? String)
+        }
+        waitForOriginalAvailability()
+        let after = try originalObservationRows(pid,id)
+        XCTAssertEqual(after.attachment["availability"] as? String,"available")
+        XCTAssertNil(after.attachment["availability_error"])
+        XCTAssertEqual(after.attachment["sha256"] as? String,replacementHash)
+        XCTAssertEqual(int(after.attachment,"revision"),int(before.attachment,"revision"))
+        XCTAssertEqual(after.job["state"] as? String,before.job["state"] as? String)
+        XCTAssertEqual(int(after.job,"revision"),int(before.job,"revision"))
+        XCTAssertEqual(after.commands,before.commands)
+    }
+
+    func testCL512WorkerRangeRecordsAvailabilityAfterBackupAdmissionReopens() throws {
+        let (pid,id,_,worker) = try sparseAttachment(bytes:1024)
+        let before = try originalObservationRows(pid,id)
+        let file = try router.managedURL(try XCTUnwrap(before.attachment["path"] as? String),family:"objects")
+        try FileManager.default.moveItem(at:file,to:directory.appendingPathComponent("parked-original"))
+        try router.backupWrites.beginCapture()
+        defer { router.backupWrites.endBackup(router:router) }
+        try workerRangeFailure(pid,id,worker,code:"MANAGED_ORIGINAL_UNAVAILABLE")
+        XCTAssertTrue(router.managedOriginalAvailability.hasPending)
+        XCTAssertEqual(try rangeMetadata(pid,id,worker)["availability"] as? String,"available")
+        router.backupWrites.endCapture(router:router)
+        waitForOriginalAvailability()
+        let after = try originalObservationRows(pid,id)
+        XCTAssertEqual(after.attachment["availability"] as? String,"unavailable")
+        XCTAssertEqual(int(after.attachment,"revision"),int(before.attachment,"revision")+1)
+        XCTAssertEqual(after.job["state"] as? String,"repair_required")
+        XCTAssertEqual(after.commands,before.commands)
+    }
+
+    private func waitForOriginalAvailability() {
+        let deadline = DispatchTime.now() + .seconds(10)
+        while router.managedOriginalAvailability.hasPending, DispatchTime.now() < deadline {
+            Thread.sleep(forTimeInterval:0.01)
+        }
+        XCTAssertFalse(router.managedOriginalAvailability.hasPending,"The accepted availability observation did not settle")
+    }
+
+    private func originalObservationRows(_ project: String,_ id: String) throws -> (attachment: JSON,job: JSON,commands: Int) {
+        try router.dbQueue.read { db in
+            let attachment = try self.router.scoped(db,id,project,type:"attachment")
+            let job = try self.router.scoped(db,XCTUnwrap(attachment["storage_job_id"] as? String),project,type:"storage_job")
+            return (attachment,job,try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM commands") ?? 0)
+        }
+    }
+
+    private func rangeMetadata(_ project: String,_ id: String,_ worker: Caller) throws -> JSON {
+        let response = try router.handleIndependentRead(method:"attachment_read",
+            params:["project_id":project,"attachment_id":id,"representation":"metadata"],caller:worker)
+        return try XCTUnwrap(response["data"] as? JSON)
+    }
+
+    private func workerRangeFailure(_ project: String,_ id: String,_ worker: Caller,code: String) throws {
+        let router = self.router!
+        let generation = try XCTUnwrap(router.readers).read { try router.callerSessionGeneration($0,worker,project:project) }
+        let replied = expectation(description:"Worker range replied with its typed error")
+        DispatchQueue.global().async {
+            defer { replied.fulfill() }
+            TestFixtureTimings.measure("worker.original_range_failure_reply") {
+                do {
+                    _ = try router.handleIndependentRead(method:"attachment_read",
+                        params:["project_id":project,"attachment_id":id,"representation":"original","offset":0,"length":10],
+                        caller:worker,expectedAuthorizationGeneration:generation)
+                    XCTFail("The failed original returned bytes")
+                } catch {
+                    XCTAssertEqual((error as? CoreError)?.code,code)
+                }
+            }
+        }
+        XCTAssertEqual(XCTWaiter.wait(for:[replied],timeout:5),.completed)
+    }
+
+    private func withHeldOriginalObservationResources(
+        beforeRelease: @escaping @Sendable (CommandRouter,Database) throws -> Void = {_,_ in},
+        _ check: () throws -> Void
+    ) throws {
+        let router = self.router!, held = DispatchSemaphore(value:0), release = DispatchSemaphore(value:0)
+        let holder = DispatchQueue(label:"checklist.tests.held-original-read-resources")
+        holder.async {
+            do {
+                try ArchiveStorageGate.withExclusive(root:router.root) { _ in
+                    try router.dbQueue.writeWithoutTransaction(work:"test_held_original_writer") { db in
+                        held.signal()
+                        guard release.wait(timeout:.now()+15) == .success else {
+                            XCTFail("Timed out waiting to release the writer and archive gate")
+                            return
+                        }
+                        try beforeRelease(router,db)
+                    }
+                }
+            } catch { XCTFail("Could not run held writer and gate proof: \(error)") }
+        }
+        defer { release.signal(); holder.sync {} }
+        guard held.wait(timeout:.now()+5) == .success else {
+            XCTFail("The writer and archive gate were not acquired")
+            return
+        }
+        try check()
     }
 
     func testCL396UnknownRepresentationIsRefusedAndTheCatalogNamesTheValues() throws {

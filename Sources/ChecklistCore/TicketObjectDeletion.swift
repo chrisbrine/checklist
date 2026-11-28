@@ -588,6 +588,7 @@ extension CommandRouter {
 
     static func ticketObjectDeletionReceipt(project: String, task: String, cause: String, plan: TicketObjectDeletionPlan, id: String, additionalFields: JSON) -> JSON {
         var receipt: JSON = ["id":id,"project_id":project,"task_id":task,"kind":Self.ticketObjectDeletionKind,"cause":cause,"state":plan.objects.contains {$0["state"] as? String == "pending"} ? "pending" : "completed","revision":1,"created_at":now(),"objects":plan.objects,"summary":plan.summary,"cleanup_policy_version":2]
+        if cause == "done_evidence" {receipt["cleanup_absence_protocol"] = 1}
         receipt.merge(additionalFields) {canonical,_ in canonical}
         return receipt
     }

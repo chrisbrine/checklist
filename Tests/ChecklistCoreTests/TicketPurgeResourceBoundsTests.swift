@@ -127,12 +127,20 @@ private func qualifySelectedManualPurge(_ router: CommandRouter,owner: Caller,sc
 /// managed bytes. The router's storage lease excludes a live service.
 final class TicketPurgeOwnedCopyTests: XCTestCase {
     func testCL514ManualPurgeOnOwnedSlotTwo() throws {
+        try qualify(2,package:"P514b",flag:"CHECKLIST_CL514_SLOT_TWO")
+    }
+
+    func testCL514ManualPurgeOnOwnedSlotThree() throws {
+        try qualify(3,package:"P514d",flag:"CHECKLIST_CL514_SLOT_THREE")
+    }
+
+    private func qualify(_ number: Int,package: String,flag: String) throws {
         let environment = ProcessInfo.processInfo.environment
-        guard environment["CHECKLIST_CL514_SLOT_TWO"] == "1" else {
-            throw XCTSkip("Run only on the stopped CL-514 slot 2 owned by this thread.")
+        guard environment[flag] == "1" else {
+            throw XCTSkip("Run only on the stopped CL-514 slot owned by this thread.")
         }
         let home = FileManager.default.homeDirectoryForCurrentUser.resolvingSymlinksInPath()
-        let slot = home.appendingPathComponent("Library/Application Support/Checklist Test Instances/slot-2",isDirectory:true)
+        let slot = home.appendingPathComponent("Library/Application Support/Checklist Test Instances/slot-\(number)",isDirectory:true)
         let root = slot.appendingPathComponent("data",isDirectory:true)
         func readMarker(_ name: String) throws -> JSON {
             let url = slot.appendingPathComponent(name)
@@ -143,19 +151,19 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
         let session = environment["CODEX_THREAD_ID"]
         guard root.path == root.resolvingSymlinksInPath().path,let session,!session.isEmpty,
               marker["session_id"] as? String == session,marker["released"] as? Bool == false,
-              marker["purpose"] as? String == "disposable test slot 2",
-              metadata["slot"] as? Int == 2,metadata["mode"] as? String == "stopped",
+              marker["purpose"] as? String == "disposable test slot \(number)",
+              metadata["slot"] as? Int == number,metadata["mode"] as? String == "stopped",
               (metadata["tickets"] as? [String])?.contains("CL-514") == true,
               (metadata["seed"] as? JSON)?["kind"] as? String == "backup" else {
-            throw CoreError("QUALIFICATION_COPY_REQUIRED","Use the owned stopped CL-514 slot 2 seeded from a backup.")
+            throw CoreError("QUALIFICATION_COPY_REQUIRED","Use the owned stopped CL-514 slot seeded from a backup.")
         }
         let workspacePath = try XCTUnwrap(environment["CHECKLIST_CL514_PURGE_WORKSPACE"])
         let workspace = URL(fileURLWithPath:workspacePath,isDirectory:true).resolvingSymlinksInPath()
-        let qualification = home.appendingPathComponent("Library/Caches/ChecklistQualification/r13-P514b")
+        let qualification = home.appendingPathComponent("Library/Caches/ChecklistQualification/r13-\(package)")
         guard workspace.deletingLastPathComponent().path == qualification.path,
               workspace.lastPathComponent.hasPrefix("purge.") else { throw StorageSnapshotFailure.invalidFixture }
         let projectID = try XCTUnwrap(environment["CHECKLIST_CL514_PURGE_PROJECT"])
-        let cli = slot.appendingPathComponent("Checklist Test 2.app/Contents/MacOS/checklist")
+        let cli = slot.appendingPathComponent("Checklist Test \(number).app/Contents/MacOS/checklist")
         let router = try CommandRouter(root:root,serviceLease:StorageServiceLease(root:root),cliCommand:cli.path)
         defer {try? router.closeStore()}
         let owner = Caller(role:"owner",installation:"cl514-slot-purge",projectIDs:[])
@@ -190,14 +198,23 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
         let managedPath: String
         let selectedCommands: [String]
         let trashed: JSON
-        let backup: URL
-        let backupData: JSON
-        if let existingPath = environment["CHECKLIST_CL514_PURGE_REUSE_BACKUP"] {
-            backup = URL(fileURLWithPath:existingPath,isDirectory:true).resolvingSymlinksInPath()
-            guard backup.deletingLastPathComponent().path == workspace.path,
-                  backup.lastPathComponent.hasPrefix("protected-backup-") else { throw StorageSnapshotFailure.invalidFixture }
+        let backup: URL?
+        let backupData: JSON?
+        let failedBackupCommand = environment["CHECKLIST_CL514_PURGE_FAILED_BACKUP_COMMAND"]
+        let existingPath = environment["CHECKLIST_CL514_PURGE_REUSE_BACKUP"]
+        if failedBackupCommand != nil || existingPath != nil {
+            guard failedBackupCommand == nil || (number == 3 && existingPath == nil) else {
+                throw StorageSnapshotFailure.invalidFixture
+            }
+            backup = existingPath.map {URL(fileURLWithPath:$0,isDirectory:true).resolvingSymlinksInPath()}
+            if let backup {
+                guard backup.deletingLastPathComponent().path == workspace.path,
+                      backup.lastPathComponent.hasPrefix("protected-backup-") else {
+                    throw StorageSnapshotFailure.invalidFixture
+                }
+            }
             let existing = try router.readForPreparation {db -> (task: String, control: String, command: String,
-                note: String, path: String, selected: [String], trashed: JSON, backup: JSON) in
+                note: String, path: String, selected: [String], trashed: JSON, backup: JSON?) in
                 func latestTicket(_ title: String) throws -> String {
                     try XCTUnwrap(String.fetchOne(db,sql:"""
                         SELECT id FROM records WHERE type='task' AND project_id=? AND json_extract(data,'$.title')=?
@@ -224,11 +241,28 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
                     $0["task_id"] as? String == task
                 })
                 let path = try XCTUnwrap(router.ownerManagedPathProjection(attachment,caller:owner)["path"] as? String)
-                let raw = try XCTUnwrap(String.fetchOne(db,sql:"""
-                    SELECT value FROM metadata WHERE key GLOB 'backup-generation:*'
-                    AND json_extract(value,'$.summary.path')=? AND json_extract(value,'$.state')='complete'
-                    """,arguments:[backup.path]))
-                return (task,control,note["command_id"],note["note_id"],path,notes.map {$0["command_id"]},target,jsonObject(raw))
+                var verifiedBackup: JSON?
+                if let backup {
+                    let raw = try XCTUnwrap(String.fetchOne(db,sql:"""
+                        SELECT value FROM metadata WHERE key GLOB 'backup-generation:*'
+                        AND json_extract(value,'$.summary.path')=? AND json_extract(value,'$.state')='complete'
+                        """,arguments:[backup.path]))
+                    verifiedBackup = jsonObject(raw)
+                } else if let failedBackupCommand,UUID(uuidString:failedBackupCommand) != nil {
+                    // Keep the newest seed intact when a required source file
+                    // prevented backup. This branch proves the strict hold only.
+                    let key = try router.pendingStorageCommandKey(principal:owner.principal,command:failedBackupCommand)
+                    let raw = try XCTUnwrap(String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",arguments:[key]))
+                    let attempt = jsonObject(raw)
+                    guard attempt["kind"] as? String == "backup_create",attempt["state"] as? String == "incomplete" else {
+                        throw StorageSnapshotFailure.invalidFixture
+                    }
+                    let operation = try XCTUnwrap(attempt["operation_id"] as? String)
+                    let published = try String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",
+                                                       arguments:["backup-generation:" + operation])
+                    guard published == nil else {throw StorageSnapshotFailure.invalidFixture}
+                } else {throw StorageSnapshotFailure.invalidFixture}
+                return (task,control,note["command_id"],note["note_id"],path,notes.map {$0["command_id"]},target,verifiedBackup)
             }
             taskID = existing.task
             controlID = existing.control
@@ -267,47 +301,75 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
 
             let current = try call("task_get",["project_id":projectID,"task_id":taskID])
             trashed = try call("task_archive",["project_id":projectID,"task_id":taskID,"expected_revision":current["revision"]!,"action":"trash"])
-            backup = workspace.appendingPathComponent("protected-backup-" + uuid())
+            let destination = workspace.appendingPathComponent("protected-backup-" + uuid())
+            backup = destination
             let backupStart = ProcessInfo.processInfo.systemUptime
-            let backupReply = try router.executeStorageBackup(params:["path":backup.path,"command_id":uuid()],caller:owner)
-            backupData = try XCTUnwrap(backupReply["data"] as? JSON)
-            XCTAssertEqual(backupData["status"] as? String,"complete")
+            let backupReply = try router.executeStorageBackup(params:["path":destination.path,"command_id":uuid()],caller:owner)
+            let verified = try XCTUnwrap(backupReply["data"] as? JSON)
+            XCTAssertEqual(verified["status"] as? String,"complete")
+            backupData = verified
             measure("backup",since:backupStart)
         }
-        let backupOperation = try XCTUnwrap(backupData["operation_id"] as? String)
         let targetInput: JSON = ["project_id":projectID,"task_id":taskID,"expected_revision":trashed["revision"]!]
 
+        let censusStart = ProcessInfo.processInfo.systemUptime
+        try router.readForPreparation {db in
+            let whereSQL = " FROM records INDEXED BY records_scope WHERE records.project_id=CAST(? AS TEXT) AND " + CommandRouter.ticketCleanupOwnershipCandidateSQL
+            let arguments: StatementArguments = [Data(projectID.utf8),Data(taskID.utf8),Data(taskID.utf8)]
+            let plan = try Row.fetchAll(db,sql:"EXPLAIN QUERY PLAN SELECT rowid" + whereSQL,arguments:arguments)
+                .map { row -> String in row["detail"] }
+            let candidates = try Int.fetchOne(db,sql:"SELECT COUNT(*)" + whereSQL,arguments:arguments) ?? 0
+            let projectRows = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM records INDEXED BY records_scope WHERE project_id=CAST(? AS TEXT)",
+                                               arguments:[Data(projectID.utf8)]) ?? 0
+            let records = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM records") ?? 0
+            let commands = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM commands WHERE result<>?",arguments:[CommandRouter.prunedResult]) ?? 0
+            let events = try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM events WHERE project_id=CAST(? AS TEXT)",arguments:[Data(projectID.utf8)]) ?? 0
+            print("CL514_PURGE_INVENTORY " + (try jsonString(["records":records,"project_records":projectRows,
+                "ownership_candidates":candidates,"project_events":events,"unexpired_command_rows":commands,"ownership_query_plan":plan])))
+        }
+        measure("census",since:censusStart)
         let previewStart = ProcessInfo.processInfo.systemUptime
         let preview = try call("task_purge_preview",targetInput)
         let previewSeconds = ProcessInfo.processInfo.systemUptime-previewStart
+        measure("preview",since:previewStart)
         let impact = try XCTUnwrap(preview["impact"] as? JSON)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(impact["removed_record_count"] as? Int),count)
         XCTAssertGreaterThanOrEqual(try XCTUnwrap(impact["history_events"] as? Int),count)
         let objects = try XCTUnwrap(impact["byte_deletion_objects"] as? [JSON])
         let original = try XCTUnwrap(objects.first {$0["representation"] as? String == "original"})
-        let copyStart = ProcessInfo.processInfo.systemUptime
-        try router.readForPreparation {db in
-            // A live snapshot seed carries older generation receipts. Their
-            // folders stay with the source installation. Verify only this
-            // qualification's new copy here. The purge still observes all receipts.
-            let raw = try XCTUnwrap(String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",
-                                                    arguments:["backup-generation:" + backupOperation]))
-            let generation = try StorageBackupManifestIndex.generation(jsonObject(raw),root:root)
-            XCTAssertEqual(generation.manifest,backupData["manifest_sha256"] as? String)
-            let lookup = StorageBackupManifestIndex.Lookup(generations:[generation],legacy:nil)
-            var index = StorageBackupRetentionIndex(originals:[],root:root,copyManifests:lookup.manifests,cleanupLookup:lookup)
-            index.verifyCopy(for:original)
-            let relative = try XCTUnwrap(original["relative_path"] as? String)
-            let digest = try XCTUnwrap(original["sha256"] as? String)
-            let size = try XCTUnwrap((original["size"] as? NSNumber)?.int64Value)
-            let key = StorageBackupRetentionIndex.key(path:relative,sha:digest,size:size)
-            let copy = try XCTUnwrap(index.verifiedCopies[key])
-            XCTAssertEqual(copy.files.root.path,backup.path)
-            let liveInode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath:managedPath)[.systemFileNumber] as? NSNumber)
-            XCTAssertNotEqual(try XCTUnwrap(copy.regular).identity.st_ino,liveInode.uint64Value)
-            try copy.requireCurrent()
+        var protectedCopySeconds: TimeInterval?
+        let backupOperation = backupData?["operation_id"] as? String
+        if let backup,let backupData {
+            let operation = try XCTUnwrap(backupOperation)
+            let copyStart = ProcessInfo.processInfo.systemUptime
+            try router.readForPreparation {db in
+                // A live snapshot seed carries older generation receipts. Their
+                // folders stay with the source installation. Verify only this
+                // qualification's new copy here. The purge still observes all receipts.
+                let raw = try XCTUnwrap(String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",
+                                                        arguments:["backup-generation:" + operation]))
+                let generation = try StorageBackupManifestIndex.generation(jsonObject(raw),root:root)
+                XCTAssertEqual(generation.manifest,backupData["manifest_sha256"] as? String)
+                let lookup = StorageBackupManifestIndex.Lookup(generations:[generation],legacy:nil)
+                var index = StorageBackupRetentionIndex(originals:[],root:root,copyManifests:lookup.manifests,cleanupLookup:lookup)
+                index.verifyCopy(for:original)
+                let relative = try XCTUnwrap(original["relative_path"] as? String)
+                let digest = try XCTUnwrap(original["sha256"] as? String)
+                let size = try XCTUnwrap((original["size"] as? NSNumber)?.int64Value)
+                let key = StorageBackupRetentionIndex.key(path:relative,sha:digest,size:size)
+                let copy = try XCTUnwrap(index.verifiedCopies[key])
+                XCTAssertEqual(copy.files.root.path,backup.path)
+                let liveInode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath:managedPath)[.systemFileNumber] as? NSNumber)
+                XCTAssertNotEqual(try XCTUnwrap(copy.regular).identity.st_ino,liveInode.uint64Value)
+                try copy.requireCurrent()
+            }
+            protectedCopySeconds = ProcessInfo.processInfo.systemUptime-copyStart
+            measure("protected_copy",since:copyStart)
+        } else {
+            guard original["state"] as? String == "retained" else {
+                throw CoreError("QUALIFICATION_BACKUP_REQUIRED","Refusing diagnostic confirmation unless the selected original is retained.")
+            }
         }
-        let protectedCopySeconds = ProcessInfo.processInfo.systemUptime-copyStart
 
         var input = targetInput
         input["command_id"] = uuid()
@@ -315,7 +377,12 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
         var phases: [String:TimeInterval] = [:]
         let confirmStart = ProcessInfo.processInfo.systemUptime
         let result = try router.handle(method:"task_purge",params:input,caller:owner,observeOperationWriterWait:nil,
-                                       observeStoragePhase:{phases[$0] = $1})
+                                       observeStoragePhase:{
+            phases[$0] = $1
+            var load = [Double](repeating:0,count:3)
+            _ = getloadavg(&load,3)
+            fputs("CL514_PURGE_PHASE name=\($0) seconds=\($1) utc=\(now()) load=\(load)\n",stderr)
+        })
         let confirmationSeconds = ProcessInfo.processInfo.systemUptime-confirmStart
         let data = try XCTUnwrap(result["data"] as? JSON)
         let counts = try XCTUnwrap(data["counts"] as? JSON)
@@ -327,7 +394,8 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
         XCTAssertEqual(byteState,original["state"] as? String)
         let byteReasons = retained["reasons"] as? [String] ?? []
         if byteState == "retained" {
-            XCTAssertTrue(byteReasons.contains {"backup_index_error:FOLDER_ACCESS_UNAVAILABLE:folder_open_failed" == $0})
+            XCTAssertTrue(byteReasons.contains("backup_index_error:FOLDER_ACCESS_UNAVAILABLE:folder_open_failed") ||
+                          (failedBackupCommand != nil && byteReasons.contains("backup_required")))
         } else {
             XCTAssertEqual(byteState,"pending")
         }
@@ -351,13 +419,58 @@ final class TicketPurgeOwnedCopyTests: XCTestCase {
         print("CL514_PURGE_SLOT_RESULT " + (try jsonString([
             "baseline_records":baseline[0],"baseline_events":baseline[1],"baseline_receipts":baseline[2],
             "selected_notes":count,"preview_seconds":previewSeconds,"confirmation_seconds":confirmationSeconds,
-            "protected_copy_seconds":protectedCopySeconds,"observed_phases_seconds":phases,"counts":counts,
-            "byte_state":byteState,"byte_reasons":byteReasons,"backup_operation_id":backupOperation
+            "protected_copy_seconds":protectedCopySeconds as Any? ?? NSNull(),"observed_phases_seconds":phases,"counts":counts,
+            "byte_state":byteState,"byte_reasons":byteReasons,"backup_operation_id":backupOperation as Any? ?? NSNull(),
+            "failed_backup_command":failedBackupCommand as Any? ?? NSNull()
         ])))
     }
 }
 
 extension TicketRetirementTests {
+    func testCL514BatchedPurgeWritesMatchIndividualWrites() throws {
+        let (project,control) = try fixture()
+        let pid = try XCTUnwrap(project["id"] as? String)
+        let controlID = try XCTUnwrap(control["id"] as? String)
+        _ = try call("message_send",["project_id":pid,"task_id":controlID,"body":"Keep this contrôle."])
+        for count in [1,32,128] {
+            let task = try call("task_create",["project_id":pid,"title":"Purge \(count) notes"])
+            let tid = try XCTUnwrap(task["id"] as? String)
+            for index in 0..<count {
+                _ = try call("message_send",["project_id":pid,"task_id":tid,"body":"Selected note \(index)."])
+            }
+            let trashed = try trash(project,task)
+            let (plan,commands,writes,eventBoundary) = try router.dbQueue.read {db in
+                let budget = ManualTicketPurgeBudget()
+                let plan = try self.router.ticketPurgePlan(db,task:trashed,manualPurgeBudget:budget)
+                let commands = try self.router.ticketPurgeExpiringCommands(db,task:trashed,plan:plan,budget:budget)
+                let exhaustive = try self.router.ticketPurgeExpiringCommands(db,tasks:[trashed],plans:[tid:plan])
+                let oldCommands = try XCTUnwrap(exhaustive.commands[tid])
+                XCTAssertEqual(Set(commands.map { $0["cleanup_row"] as Int64 }),
+                               Set(oldCommands.map { $0["cleanup_row"] as Int64 }))
+                let writes = try PreparedManualTicketPurge.Writes(plan:plan,commands:commands,budget:budget)
+                let lastEvent = try Int64.fetchOne(db,sql:"SELECT MAX(seq) FROM events") ?? 0
+                return (plan,commands,writes,lastEvent)
+            }
+            let input = params(project,trashed).merging(["preview_digest":plan.digest]) {_,new in new}
+            func state(batched: Bool) throws -> [String] {
+                try router.dbQueue.writeWithoutTransaction {db in
+                    var observed: [String] = []
+                    try self.router.withValidatedDomainTransaction(db) {
+                        let result = try self.router.taskPurge(db,input,self.owner,prepared:plan,
+                            expiredCommands:batched ? nil : commands,preparedWrites:batched ? writes : nil)
+                        observed = [try jsonString(XCTUnwrap(result["counts"]))]
+                        observed += try String.fetchAll(db,sql:"SELECT json_remove(data,'$.purged_at') FROM records WHERE project_id=? AND type<>'storage_job' ORDER BY id",arguments:[pid])
+                        observed += try String.fetchAll(db,sql:"SELECT result FROM commands ORDER BY rowid")
+                        observed += try String.fetchAll(db,sql:"SELECT data FROM events WHERE seq<=? ORDER BY seq",arguments:[eventBoundary])
+                        return .rollback
+                    }
+                    return observed
+                }
+            }
+            XCTAssertEqual(try state(batched:true),try state(batched:false),"\(count) notes")
+        }
+    }
+
     func testCL514ManualPurgePlanByteBudgetRefusesBeforeWriter() throws {
         let (project,task) = try fixture()
         let pid = try XCTUnwrap(project["id"] as? String),tid = try XCTUnwrap(task["id"] as? String)

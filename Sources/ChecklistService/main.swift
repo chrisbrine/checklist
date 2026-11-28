@@ -128,7 +128,7 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     var workHealthFailures = 0
     var workHealthRunning = false
     var workHealthRecheck = false
-    private let recordSlotWorkHealth: Bool
+    private let recordSlotTiming: Bool
     private var workHealthDiagnosticTurn = 0
     private let timingDiagnosticsLock = NSLock()
     private var timingDiagnostics = CallTimingLog.enabled
@@ -151,7 +151,7 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         self.nativeRelayPolicy = SlotNativeRelayPolicy(instance:instance,storeRoot:enrollmentFile.deletingLastPathComponent(),incarnation:router.storeIncarnation,environment:environment)
         self.credentials = credentials ?? .production(root: enrollmentFile.deletingLastPathComponent())
         self.enforcesQueueIsolation = startBackgroundWork
-        self.recordSlotWorkHealth = startBackgroundWork && instance.slot != nil
+        self.recordSlotTiming = startBackgroundWork && instance.slot != nil
         self.enrollmentFile = enrollmentFile
         let gui=ChecklistPaths.serviceExecutable.deletingLastPathComponent().appendingPathComponent("ChecklistApp").resolvingSymlinksInPath()
         self.expectedOwnerPath=gui.path
@@ -203,31 +203,46 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     private func scheduleRoutinePrune(after delay: TimeInterval) {
         routinePruneQueue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self else { return }
+            let startLoad = recordSlotTiming ? CommandQueueBusyPeriods.loadAverage() : nil
             let started = ProcessInfo.processInfo.systemUptime
             let startDate = Date()
             do {
                 let turn = try router.runRoutinePruneTurn(batchLimit: &routinePruneBatch)
-                if CallTimingLog.enabled || ChecklistInstance.current.slot != nil || turn.counts.values.contains(where: { $0 > 0 }) {
-                    var load = [Double](repeating: 0, count: 3)
-                    let observed = getloadavg(&load, 3)
-                    let formatter = ISO8601DateFormatter()
-                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                    let steps = turn.steps.map { step -> [String: Any] in
-                        ["work": step.work, "resource": step.resource, "outcome": step.outcome,
-                         "started_at": formatter.string(from: step.startedAt), "duration_ms": step.durationMS,
-                         "activities_ms": step.activitiesMS]
-                    }
-                    CallTimingLog.write(["scope": "routine_prune", "counts": turn.counts,
-                                         "started_at": formatter.string(from: startDate), "steps": steps,
-                                         "loadavg": Array(load.prefix(max(0, Int(observed)))),
-                                         "start_uptime_s": started, "duration_ms": (ProcessInfo.processInfo.systemUptime - started) * 1000])
+                if recordSlotTiming || CallTimingLog.enabled || turn.counts.values.contains(where: { $0 > 0 }) {
+                    recordRoutinePruneTurn(started: started, date: startDate, startLoad: startLoad, turn: turn)
                 }
                 scheduleRoutinePrune(after: turn.nextDelay)
             } catch {
+                if recordSlotTiming {
+                    recordRoutinePruneTurn(started: started, date: startDate, startLoad: startLoad, turn: nil)
+                }
                 fputs("Routine record pruning deferred; retained records were preserved.\n", stderr)
                 scheduleRoutinePrune(after: 60)
             }
         }
+    }
+
+    private func recordRoutinePruneTurn(started: TimeInterval, date: Date, startLoad: [Double]?,
+                                       turn: CommandRouter.RoutinePruneTurn?) {
+        let ended = ProcessInfo.processInfo.systemUptime
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        let steps = (turn?.steps ?? []).map { step -> [String: Any] in
+            ["work": step.work, "resource": step.resource, "outcome": step.outcome,
+             "started_at": formatter.string(from: step.startedAt), "duration_ms": step.durationMS,
+             "activities_ms": step.activitiesMS]
+        }
+        var details: [String: Any] = ["scope": "routine_prune", "started_at": formatter.string(from: date),
+                                      "counts": turn?.counts ?? [:], "steps": steps,
+                                      "start_uptime_s": started, "duration_ms": (ended - started) * 1000,
+                                      "loadavg": CommandQueueBusyPeriods.loadAverage()]
+        if let startLoad {
+            details["start_loadavg"] = startLoad
+            details["end_uptime_s"] = ended
+            details["ended_at"] = formatter.string(from: Date())
+            details["outcome"] = turn == nil ? "deferred" : "returned"
+        }
+        CallTimingLog.write(details)
     }
     /// Production mutable state belongs to queue. Synchronous fixtures disable
     /// background work and own their coordinator exclusively until they enqueue work.
@@ -259,7 +274,7 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         workHealthRunning = true
         let recordTiming = timingDiagnosticsEnabled
         let diagnosticTurn: Int?
-        if recordSlotWorkHealth && check == nil {
+        if recordSlotTiming && check == nil {
             workHealthDiagnosticTurn += 1
             diagnosticTurn = workHealthDiagnosticTurn
         } else {
@@ -1101,7 +1116,7 @@ final class Peer: NSObject, ChecklistRPC, @unchecked Sendable {
     /// it creates no change, native delivery or storage deadline to announce.
     /// Keep hooks on other reads that can fall back to the writer.
     static func requiresAfterCommand(_ method:String) -> Bool {
-        !["service_info","tool_catalog","operation_get","command_status","task_get","session_list","project_list","project_resolve","workspace_page","task_list","triage_list","epic_list","cleanup_job_list","cleanup_job_get","attachment_missing_list"].contains(method)
+        !["service_info","tool_catalog","operation_get","command_status","task_get","session_list","project_list","project_resolve","workspace_page","task_list","triage_list","epic_list","cleanup_job_list","cleanup_job_get","attachment_missing_list","storage_missing_list"].contains(method)
     }
     private static let writerDependentReads: Set<String> = [
         "attachment_read","attachment_cleanup_preview","media_original_read",
@@ -1213,10 +1228,10 @@ do {
     let observeMaximum: (@Sendable (ServiceHoldWatchdog.Hold) -> Void)? = if ChecklistInstance.current.slot != nil {
         { busyPeriods.recordMaximum($0) }
     } else { nil }
-    ServiceHoldWatchdog.shared.observe({ busyPeriods.record($0) }, maximum: observeMaximum)
-    if ChecklistInstance.current.slot != nil {
-        ServiceHoldWatchdog.shared.observeWorkHealthHolds { busyPeriods.recordCompletedWorkHealthHold($0) }
-    }
+    let observeCompleted: (@Sendable (ServiceHoldWatchdog.Hold) -> Void)? = if ChecklistInstance.current.slot != nil {
+        { busyPeriods.recordCompletedSlotHold($0) }
+    } else { nil }
+    ServiceHoldWatchdog.shared.observe({ busyPeriods.record($0) }, maximum: observeMaximum, completed: observeCompleted)
     let router = try CommandRouter(root: ChecklistPaths.root, serviceLease: storageLease,
                                    cliCommand: ChecklistInstance.current.cliCommand, openingCheck: slotInspection?.openingCheck)
     if ChecklistInstance.current.slot == nil, let source=ProcessInfo.processInfo.environment["CHECKLIST_PROJECT_ROOT"], FileManager.default.fileExists(atPath:source) {

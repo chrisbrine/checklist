@@ -83,6 +83,47 @@ final class CommandQueueBusyPeriodsTests: XCTestCase {
         XCTAssertTrue(entries.allSatisfy { $0.duration_ms > 1000 })
     }
 
+    func testWatchdogCompletionObservesEachHoldWithMonotonicBounds() throws {
+        let root = try root(); defer { retire(root) }
+        let log = CommandQueueBusyPeriods(url: root.appendingPathComponent("busy.json"))
+        let watchdog = ServiceHoldWatchdog()
+        let captured = CapturedWatchdogHolds()
+        watchdog.observe({ _ in }, completed: { [weak watchdog] hold in
+            _ = watchdog?.status
+            captured.append(hold)
+            log.recordCompletedSlotHold(hold)
+        })
+        let longWriter = try XCTUnwrap(watchdog.begin(resource: "writer", work: "routine_prune_cursors"))
+        let shortWriter = try XCTUnwrap(watchdog.begin(resource: "writer", work: "routine_prune_cursors"))
+        let gate = try XCTUnwrap(watchdog.begin(resource: "archive_storage_gate", work: "archive_cleanup.execute"))
+        watchdog.end(shortWriter, activities: ["body": 0.125])
+        watchdog.end(longWriter)
+        watchdog.end(gate)
+        watchdog.end(shortWriter)
+        let additionalHolds = [
+            ("reader", "work_health_prepare"),
+            ("writer", "batch_review_record_apply"),
+            ("writer", "managed_original_availability"),
+            ("reader", "batch_review_record_apply"),
+            ("writer", "unrelated_completion"),
+        ]
+        for (resource, work) in additionalHolds {
+            let hold = try XCTUnwrap(watchdog.begin(resource: resource, work: work))
+            watchdog.end(hold, activities: ["body": 0.25])
+        }
+        log.flush()
+
+        let holds = captured.snapshot
+        XCTAssertEqual(holds.map(\.resource), ["writer", "writer", "archive_storage_gate"] + additionalHolds.map { $0.0 })
+        XCTAssertEqual(holds[0].activities, ["body": 0.125])
+        XCTAssertEqual(holds[3].activities, ["body": 0.25])
+        XCTAssertTrue(holds.allSatisfy { !$0.active && $0.endedUptime >= $0.startedUptime })
+        XCTAssertLessThan(holds[0].durationMS, holds[1].durationMS)
+        for entry in holds {
+            XCTAssertEqual(entry.durationMS, (entry.endedUptime - entry.startedUptime) * 1000)
+        }
+    }
+
     func testWrappingCancelledDeadlineAndThrowingSyncPreservesDispatchResults() throws {
         let root = try root(); defer { retire(root) }
         let queue = ServiceCommandQueue(logURL: root.appendingPathComponent("busy.json"))
@@ -95,6 +136,14 @@ final class CommandQueueBusyPeriodsTests: XCTestCase {
         XCTAssertEqual(queue.sync { 42 }, 42)
         queue.busyPeriods.flush()
     }
+}
+
+private final class CapturedWatchdogHolds: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [ServiceHoldWatchdog.Hold] = []
+
+    func append(_ hold: ServiceHoldWatchdog.Hold) { lock.withLock { values.append(hold) } }
+    var snapshot: [ServiceHoldWatchdog.Hold] { lock.withLock { values } }
 }
 
 private extension ISO8601DateFormatter {

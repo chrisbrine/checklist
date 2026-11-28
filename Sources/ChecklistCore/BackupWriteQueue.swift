@@ -216,6 +216,21 @@ final class BackupWriteQueue: @unchecked Sendable {
         return try body()
     }
 
+    /// A pre-upgrade queued command still owns its place in this FIFO. Count
+    /// its short commit so a new backup cannot capture across it.
+    func withQueuedHeadAccess<T>(command: String, caller: Caller, _ body: () throws -> T) throws -> T {
+        let key = Self.key(caller, command)
+        condition.lock()
+        guard draining, !captureLocked, !recoveryRequired, pending.first?.key == key else {
+            condition.unlock()
+            throw CoreError("BACKUP_CAPTURE_ACTIVE", "The accepted verdict is waiting for its original backup queue turn.")
+        }
+        runningWrites += 1
+        condition.unlock()
+        defer { finishWrite() }
+        return try body()
+    }
+
     func beginCapture() throws {
         condition.lock()
         guard !backupActive else {condition.unlock();throw CoreError("BACKUP_IN_PROGRESS","A backup is already in progress.")}
@@ -256,7 +271,8 @@ final class BackupWriteQueue: @unchecked Sendable {
                 let generation = try router.backupWriteAuthorization(params:params,caller:intent.caller)
                 guard generation == intent.authorizationGeneration else {throw CoreError("CONNECTION_REVOKED","The queued command's session authorization changed before application.")}
                 result = try router.storageAdmission.withContinuation(admitted) {
-                    try router.executeBackupQueuedWrite(method:intent.method,params:params,caller:intent.caller)
+                    try router.executeBackupQueuedWrite(method:intent.method,params:params,caller:intent.caller,
+                                                        authorizationGeneration:intent.authorizationGeneration)
                 }
             } catch let error as CoreError {
                 if ["BACKUP_IN_PROGRESS","BACKUP_CAPTURE_ACTIVE"].contains(error.code) {
@@ -270,7 +286,7 @@ final class BackupWriteQueue: @unchecked Sendable {
                     if finishedBackups != completedBeforeAttempt {condition.unlock();continue}
                     recoveryRequired = true;draining = false;revision += 1;condition.unlock();notify();return
                 }
-                if ["STORAGE_DRAINING","STORAGE_NOT_READY","OUTCOME_UNKNOWN"].contains(error.code) || error.details["command_outcome"] as? String == "unknown" {
+                if ["STORAGE_DRAINING","STORAGE_NOT_READY","OUTCOME_UNKNOWN","BATCH_REVIEW_RETRY"].contains(error.code) || error.details["command_outcome"] as? String == "unknown" {
                     condition.lock();recoveryRequired = true;draining = false;revision += 1;condition.unlock();notify();return
                 }
                 result = ["command_id":intent.command,"error":error.dictionary]
@@ -322,7 +338,13 @@ extension CommandRouter {
         let project = try scope(db,params,caller)
         let generation = try callerSessionGeneration(db,caller,project:project)
         if let expectedGeneration,generation != expectedGeneration {
-            throw CoreError("CONNECTION_REVOKED","The session registration changed before the command could be applied.")
+            // The native transport observes the original enrollment. An admitted
+            // cross-project job instead retains the effective grant generation.
+            guard !caller.projectIDs.contains(where:{EnvelopeStorageIdentity.equal($0,project)}),
+                  let id = caller.sessionID,
+                  try record(db,id,type:"session")["authorization_generation"] as? String == expectedGeneration else {
+                throw CoreError("CONNECTION_REVOKED","The session registration changed before the command could be applied.")
+            }
         }
         if let sessionID = caller.sessionID {
             let session = try scoped(db,sessionID,project,type:"session")

@@ -178,13 +178,24 @@ def check() -> dict:
             invalid['unknown_field'] = True
         reject(name, invalid, 'unknown field')
 
-    authority_operation = examples['work-authority-operation']
-    if authority_operation['command_id'] != authority_operation['data']['command_id']:
-        errors.append('work-authority-operation: acceptance must preserve the original command_id')
-    for field in ('result', 'claim_token'):
-        invalid = copy.deepcopy(authority_operation)
-        invalid['data'][field] = 'premature result'
-        reject('work-authority-operation', invalid, 'accepted operation with ' + field)
+    for section, field, value in (('designate', 'session_id', ' '),
+                                  ('designate', 'expected_revision', -1),
+                                  ('revoke', 'session_id', 'foreign'),
+                                  ('revoke', 'action', 'designate')):
+        bad = copy.deepcopy(examples['checklist-orchestrator'])
+        bad[section][field] = value
+        reject('checklist-orchestrator', bad, f'{section} with invalid {field}')
+    for name in ('work-authority-operation', 'batch-review-operation'):
+        operation = examples[name]
+        if operation['command_id'] != operation['data']['command_id']:
+            errors.append(f'{name}: acceptance must preserve the original command_id')
+        for field in ('result', 'claim_token'):
+            invalid = copy.deepcopy(operation)
+            invalid['data'][field] = 'premature result'
+            reject(name, invalid, 'accepted operation with ' + field)
+    wrong_method = copy.deepcopy(examples['batch-review-operation'])
+    wrong_method['data']['method'] = 'review_record'
+    reject('batch-review-operation', wrong_method, 'individual verdict method')
 
     holds = examples['service-hold-status']
     boundary = copy.deepcopy(holds)
@@ -221,6 +232,56 @@ def check() -> dict:
     bad = copy.deepcopy(examples['attachment-original-loss'])
     bad['dismissed']['dismissal']['origin'] = 'agent'
     reject('attachment-original-loss', bad, 'agent dismissal provenance')
+
+    attachment_attention = copy.deepcopy(examples['attachment-original-loss'])
+    attention = attachment_attention['backup_missing_attachment_attention']
+    attention.update(family='attachment_original', record_id=attention['attachment_id'],
+                     relative_path='objects/synthetic/original.png')
+    if not validators['attachment-original-loss'].is_valid(attachment_attention):
+        errors.append('attachment-original-loss: new named attention must retain the older attachment shape')
+
+    managed_loss = 'storage-managed-file-loss'
+    for section, field in (
+        ('listing', 'families'), ('settle', 'record_id'), ('settle', 'relative_path'),
+        ('settlement', 'loss'), ('settlement', 'capture_state'),
+        ('backup_missing_attachment_attention', 'source_capture_id'),
+        ('backup_missing_attachment_attention', 'failure_id'),
+        ('backup_missing_attachment_attention', 'note_project_id'),
+    ):
+        bad = copy.deepcopy(examples[managed_loss])
+        bad[section].pop(field)
+        reject(managed_loss, bad, section + ' missing ' + field)
+    managed_dismissed = copy.deepcopy(examples[managed_loss])
+    managed_dismissed['backup_missing_attachment_attention']['dismissal'] = copy.deepcopy(
+        examples['attachment-original-loss']['dismissed']['dismissal'])
+    if not validators[managed_loss].is_valid(managed_dismissed):
+        errors.append('storage-managed-file-loss: owner dismissal must preserve the named failure')
+    managed_dismissed['backup_missing_attachment_attention']['dismissal']['origin'] = 'agent'
+    reject(managed_loss, managed_dismissed, 'agent dismissal of managed attention')
+    for path in ('/source-captures/outside', 'objects/../icons/example.png', 'objects//example'):
+        bad = copy.deepcopy(examples[managed_loss])
+        bad['settle']['relative_path'] = path
+        reject(managed_loss, bad, 'unsafe managed relative path')
+    bad = copy.deepcopy(examples[managed_loss])
+    bad['settlement']['loss'].pop('last_known_sha256')
+    reject(managed_loss, bad, 'capture loss missing recorded digest')
+    bad = copy.deepcopy(examples[managed_loss])
+    bad['listing']['files'][0].update(state='uncheckable', relative_path=None)
+    reject(managed_loss, bad, 'uncheckable entry missing reason')
+    good = copy.deepcopy(examples[managed_loss])
+    good['listing']['files'][0].update(state='uncheckable', relative_path=None, reason='record_uncheckable')
+    good['listing'].update(missing_count=0, unsettled_count=0, uncheckable_count=1)
+    good['listing']['families']['source_capture'].update(missing_count=0, unsettled_count=0, uncheckable_count=1)
+    if not validators[managed_loss].is_valid(good):
+        errors.append('storage-managed-file-loss: uncheckable entry must allow a null path')
+    nested_capture = copy.deepcopy(examples[managed_loss])
+    manifest_id = '00000000-0000-0000-0000-000000000006'
+    for row in (nested_capture['listing']['files'][0], nested_capture['settle'], nested_capture['settlement']):
+        row['authority_record_id'] = manifest_id
+    if not validators[managed_loss].is_valid(nested_capture):
+        errors.append('storage-managed-file-loss: nested capture must accept its authority record ID')
+    nested_capture['settle']['family'] = 'project_icon'
+    reject(managed_loss, nested_capture, 'nested source authority on another family')
     for section, field, value in [('preview', 'path', '/synthetic/outside-backups'),
                                   ('retire', 'include_unrecorded', True),
                                   ('retire', 'preview_sha256', 'not-an-exact-preview'),

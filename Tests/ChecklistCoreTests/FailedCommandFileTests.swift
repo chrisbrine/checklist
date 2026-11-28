@@ -430,6 +430,126 @@ extension EvidenceAuthorityTests {
         XCTAssertTrue(FileManager.default.fileExists(atPath: sentinel.path), "commit cleanup removes only the owner marker")
     }
 
+    func testCL529AbandonedFinalizedImportCommitsItsFenceBeforeRemovingOriginal() throws {
+        let p = try project(), t = try ready(p)
+        try write("art/abandoned-fence.txt","abandoned finalized original")
+        let input: JSON = ["project_id":p["id"]!,"task_id":t["id"]!,
+                           "path":workspace.appendingPathComponent("art/abandoned-fence.txt").path,
+                           "command_id":uuid()]
+        let prepared = try XCTUnwrap(router.dbQueue.writeWithoutTransaction { db in
+            try router.prepareManagedAttachmentImport(db,method:"attachment_add",params:input,caller:owner)
+        })
+        let jobID = try XCTUnwrap(prepared.job["id"] as? String)
+        let original = try router.managedURL(XCTUnwrap(prepared.attachment["path"] as? String),family:"objects")
+        try router.dbQueue.writeWithoutTransaction { db in
+            var job = try router.record(db,jobID,type:"storage_job")
+            XCTAssertEqual(job["state"] as? String,"finalized")
+            job["created_at"] = "2020-01-01T00:00:00Z"
+            try router.withValidatedDomainTransaction(db) {
+                try router.save(db,job,type:"storage_job");return .commit
+            }
+            try db.execute(sql:"""
+                CREATE TEMP TRIGGER reject_abandonment_fence BEFORE UPDATE ON records
+                WHEN NEW.type='storage_job' AND json_extract(NEW.data,'$.settled_reason')='abandoned_without_receipt'
+                BEGIN SELECT RAISE(ABORT,'fixture abandonment fence write failed'); END
+                """)
+            try router.sweepAbandonedManagedImports(db)
+            XCTAssertEqual(try router.record(db,jobID,type:"storage_job")["state"] as? String,"finalized")
+            XCTAssertEqual(try Data(contentsOf:original),Data("abandoned finalized original".utf8))
+            try db.execute(sql:"DROP TRIGGER reject_abandonment_fence")
+            try db.execute(sql:"""
+                CREATE TEMP TRIGGER reject_abandonment_outcome BEFORE UPDATE ON records
+                WHEN NEW.type='storage_job' AND json_extract(NEW.data,'$.abandoned_cleanup_complete')=1
+                BEGIN SELECT RAISE(ABORT,'fixture abandonment outcome write failed'); END
+                """)
+            try router.sweepAbandonedManagedImports(db)
+            let fenced = try router.record(db,jobID,type:"storage_job")
+            XCTAssertEqual(fenced["state"] as? String,"settled")
+            XCTAssertEqual(fenced["abandoned_cleanup_complete"] as? Bool,false)
+            XCTAssertFalse(FileManager.default.fileExists(atPath:original.path))
+            try db.execute(sql:"DROP TRIGGER reject_abandonment_outcome")
+            try router.sweepAbandonedManagedImports(db)
+            XCTAssertEqual(try router.record(db,jobID,type:"storage_job")["abandoned_cleanup_complete"] as? Bool,true)
+        }
+        XCTAssertNoThrow(try call("backup_create",["path":directory.appendingPathComponent("backup-after-abandonment").path]))
+    }
+
+    func testCL529ImportRecoveryKeepsMissingPreviewEvidenceForSettlement() throws {
+        let p = try project(), t = try ready(p)
+        let input = workspace.appendingPathComponent("unsettled-preview.png")
+        let png = try XCTUnwrap(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="))
+        try png.write(to:input)
+        let attachment = try call("attachment_add",["project_id":p["id"]!,"task_id":t["id"]!,"path":input.path])
+        let attachmentID = try XCTUnwrap(attachment["id"] as? String)
+        let jobID = try XCTUnwrap(attachment["storage_job_id"] as? String)
+        let path = try XCTUnwrap(attachment["preview_path"] as? String)
+        let preview = try router.managedURL(path,family:"objects")
+        try FileManager.default.moveItem(at:preview,to:directory.appendingPathComponent("owned-detached-preview.png"))
+        try router.dbQueue.writeWithoutTransaction { db in
+            var job = try router.record(db,jobID,type:"storage_job")
+            job["state"] = "committed"
+            try router.withValidatedDomainTransaction(db) {
+                try router.save(db,router.revised(job),type:"storage_job");return .commit
+            }
+            XCTAssertEqual(try router.reconcileManagedAttachmentImports(db),.retryPending)
+            XCTAssertEqual(try router.record(db,attachmentID,type:"attachment")["preview_path"] as? String,
+                           try router.managedRelative(path,family:"objects"))
+        }
+        XCTAssertThrowsError(try call("backup_create",["path":directory.appendingPathComponent("backup-with-missing-preview").path])) {
+            XCTAssertEqual(($0 as? CoreError)?.details["reason"] as? String,"file_missing")
+        }
+    }
+
+    func testCL529PreviewSettlementKeepsImportDigestAndOriginalAcrossBackup() throws {
+        let p = try project(), t = try ready(p)
+        let input = workspace.appendingPathComponent("settled-preview.png")
+        let png = try XCTUnwrap(Data(base64Encoded:"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg=="))
+        try png.write(to:input)
+        let attachment = try call("attachment_add",["project_id":p["id"]!,"task_id":t["id"]!,"path":input.path])
+        let id = try XCTUnwrap(attachment["id"] as? String)
+        let jobID = try XCTUnwrap(attachment["storage_job_id"] as? String)
+        let original = try router.managedURL(XCTUnwrap(attachment["path"] as? String),family:"objects")
+        let preview = try router.managedURL(XCTUnwrap(attachment["preview_path"] as? String),family:"objects")
+        let originalPath = try router.managedRelative(original.path,family:"objects")
+        let previewPath = try router.managedRelative(preview.path,family:"objects")
+        let previewBytes = try Data(contentsOf:preview)
+        let proof = try router.dbQueue.read { db in
+            try XCTUnwrap(router.managedImportObjects(router.record(db,jobID,type:"storage_job")).first {
+                $0["representation"] as? String == "preview"
+            })
+        }
+        XCTAssertEqual(proof["sha256"] as? String,ChecklistCore.hash(previewBytes))
+        XCTAssertEqual(int(proof,"size"),previewBytes.count)
+        try FileManager.default.moveItem(at:preview,to:directory.appendingPathComponent("settlement-detached-preview.png"))
+        let target: JSON = ["project_id":p["id"]!,"record_id":id,"family":"attachment_preview",
+                            "relative_path":previewPath]
+        let command = uuid()
+        let settlement = try call("storage_missing_settle",target,command:command)
+        let loss = try XCTUnwrap(settlement["loss"] as? JSON)
+        XCTAssertEqual(try jsonString(call("storage_missing_settle",target,command:command)),try jsonString(settlement))
+        XCTAssertEqual(loss["last_known_sha256"] as? String,proof["sha256"] as? String)
+        XCTAssertEqual(int(loss,"last_known_size"),previewBytes.count)
+        XCTAssertEqual(loss["relative_path"] as? String,previewPath)
+        XCTAssertEqual(try Data(contentsOf:original),png)
+
+        let destination = directory.appendingPathComponent("backup-after-preview-settlement")
+        let backup = try call("backup_create",["path":destination.path])
+        XCTAssertEqual(backup["status"] as? String,"complete")
+        let files = try StorageObjectFiles(root:destination)
+        let manifest = try JSONDecoder().decode(StorageSnapshotManifest.self,
+            from:files.read("manifest.json",maximum:StorageSnapshotBudget.manifestByteLimit))
+        let operation = try XCTUnwrap(UUID(uuidString:manifest.operationID))
+        XCTAssertEqual(try StorageSnapshot.verify(files,operation:operation,budget:.production()),
+                       backup["manifest_sha256"] as? String)
+        XCTAssertEqual(try files.read("managed/" + originalPath,maximum:png.count),png)
+        XCTAssertFalse(try files.regularFileExists("managed/" + previewPath))
+        let restored = try call("restore_preview",["path":destination.path])
+        XCTAssertEqual(restored["state"] as? String,"complete")
+        XCTAssertTrue((restored["unavailable"] as? [JSON])?.contains {
+            $0["authority"] as? String == "attachment:" + id + ":preview" && $0["reason"] as? String == "managed_file_loss"
+        } == true)
+    }
+
     func testManagedImportRetryReusesBytesAndStartupSettlesOnlyAbandonedJobs() throws {
         let p = try project(), t = try ready(p)
         try write("art/committed.txt", "committed bytes"); try write("art/retried.txt", "retried bytes"); try write("art/abandoned.txt", "abandoned bytes")

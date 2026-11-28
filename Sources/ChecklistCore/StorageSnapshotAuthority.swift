@@ -22,9 +22,14 @@ struct StorageSnapshotInventory {
 
 enum StorageSnapshotAuthority {
     /// Resolve only captured descriptors, never filesystem links. Every hop
-    /// stays within its own immutable capture and terminates at an included file.
+    /// stays within its own capture and terminates at a canonical file descriptor.
     static func validateCapturedLinks(_ objects: [StorageSnapshotObject]) throws {
-        let entries = Dictionary(uniqueKeysWithValues: objects.map { ($0.relativePath, $0) })
+        var entries: [String:StorageSnapshotObject] = [:]
+        for object in objects {
+            guard entries.updateValue(object,forKey:object.relativePath) == nil else {
+                throw StorageSnapshotFailure.unsupportedAuthority
+            }
+        }
         for link in objects where link.kind == "symlink" {
             _ = try capturedLinkClosure(link.relativePath,entries:entries)
         }
@@ -57,14 +62,62 @@ enum StorageSnapshotAuthority {
         }
     }
 
+    /// Canonical and embedded capture records describe the same immutable tree.
+    static func captureEntries(_ value: JSON, relativeRoot: String?, attribution: String,
+                               onlyRelativePath: String? = nil, check: () throws -> Void = {}) throws -> (objects:[StorageSnapshotObject], deleted:[String]) {
+        func text(_ record: JSON, _ field: String) throws -> String {
+            guard let value = record[field] as? String, !value.isEmpty else {throw StorageSnapshotFailure.unsupportedAuthority}
+            return value
+        }
+        let id = try text(value,"id"), project = try text(value,"project_id")
+        let path = try text(value,"snapshot_path")
+        let pathParts = try StorageObjectFiles.parts(path,absolute:path.hasPrefix("/"))
+        guard let familyIndex = pathParts.lastIndex(of:"source-captures") else {throw StorageSnapshotFailure.unsupportedAuthority}
+        let family = relativeRoot ?? pathParts[familyIndex...].joined(separator:"/")
+        let legacy = "source-captures/" + project + "/" + id + "/source"
+        let current = "source-captures/project-" + hash(Data(project.utf8)) + "/" + id + "/source"
+        guard family.utf8.elementsEqual(legacy.utf8) || family.utf8.elementsEqual(current.utf8),
+              let files = value["files"] as? [JSON] else {throw StorageSnapshotFailure.unsupportedAuthority}
+        var paths: Set<String> = [], captured: [StorageSnapshotObject] = [], deleted: [String] = []
+        for file in files {
+            try check()
+            let name = try text(file,"path"), source = family + "/" + name
+            if let onlyRelativePath, !source.utf8.elementsEqual(onlyRelativePath.utf8) {continue}
+            _ = try StorageObjectFiles.parts(name)
+            guard paths.insert(name).inserted else {throw StorageSnapshotFailure.unsupportedAuthority}
+            let kind = try text(file,"kind"), authority = attribution + ":" + id + ":" + name
+            if kind == "deleted" {deleted.append(authority);continue}
+            guard let digest = file["sha256"] as? String, ManagedFileLoss.validDigest(digest) else {
+                throw StorageSnapshotFailure.unsupportedAuthority
+            }
+            switch kind {
+            case "file":
+                guard let size = (file["size"] as? NSNumber)?.int64Value, size >= 0 else {throw StorageSnapshotFailure.unsupportedAuthority}
+                captured.append(.init(relativePath:source,kind:kind,expectedSHA256:digest,expectedSize:size,
+                    executable:file["executable"] as? Bool == true,linkTarget:nil,authorities:[authority]))
+            case "symlink":
+                let target = try text(file,"target")
+                guard !target.hasPrefix("/"), !target.contains("\0"), StorageObjectFiles.sha(Data(target.utf8)) == digest else {
+                    throw StorageSnapshotFailure.unsupportedAuthority
+                }
+                captured.append(.init(relativePath:source,kind:kind,expectedSHA256:digest,expectedSize:nil,
+                    executable:false,linkTarget:target,authorities:[authority]))
+            default: throw StorageSnapshotFailure.unsupportedAuthority
+            }
+        }
+        return (captured,deleted)
+    }
+
     // Closed current authority catalog, not a permission grant from a path.
     static let knownTypes = Set(EnvelopeFamily.catalog.keys)
 
     static func inventory(_ db: Database, root: URL, budget: StorageSnapshotBudget, objectRoot: URL? = nil,
-                          checkUnsettledOriginal: ((String) throws -> Bool)? = nil,
+                          permitLegacyUnknownAbsence: Bool = false, checkUnsettledOriginal: ((String) throws -> Bool)? = nil,
+                          checkManagedLoss: ((StorageSnapshotObject) throws -> Bool)? = nil,
                           retainedExists: (String) throws -> Bool) throws -> StorageSnapshotInventory {
         var objects: [String: StorageSnapshotObject] = [:]
         var attributions: [String: Set<String>] = [:]
+        var omittedCaptureDescriptors: [Data:StorageSnapshotObject] = [:]
         var unavailable: [StorageSnapshotAbsence] = [], external: [String] = []
         let relocation = try ManagedPathRelocation.snapshotPlan(db, root: root, budget: budget, objectRoot: objectRoot)
         var working = StorageSnapshotWorkingBytes(budget)
@@ -83,42 +136,25 @@ enum StorageSnapshotAuthority {
                   value.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { throw StorageSnapshotFailure.unsupportedAuthority }
             return value
         }
-        // Done cleanup keeps canonical evidence. Its durable exact outcomes explain
-        // unavailable bytes without modifying immutable manifests or capture lists.
-        let cleanedRows = try Row.fetchCursor(db,sql:"SELECT " + CommandRouter.canonicalRecordColumns + ", " + StorageSnapshotWorkingBytes.envelopeLength + " FROM records WHERE type='storage_job' AND json_extract(data,'$.cause')='done_evidence'")
-        struct CleanedObject: Hashable {
-            let sha: String?
-            let size: Int64?
-            let kind: String?
+        let cleaned = try ManagedFileLoss.doneEvidenceOmissions(db,permitLegacyUnknownAbsence:permitLegacyUnknownAbsence,
+            check:budget.check,requireEnvelope:working.requireEnvelope,retain:{try working.retain($0)})
+        let losses = try ManagedFileLoss.load(db,check:budget.check,retain:{try working.retain($0)})
+        func present(_ value: StorageSnapshotObject) throws -> Bool {
+            if let checkManagedLoss {return try checkManagedLoss(value)}
+            return try retainedExists(value.relativePath)
         }
-        // A receipt can repeat the same removed descriptor across many historical
-        // passes. Retain only the exact matching fields, once per path/descriptor.
-        // Full canonical envelopes are checked again by the streaming pass below.
-        var cleaned: [String:Set<CleanedObject>] = [:]
-        while let row = try cleanedRows.next() {
-            try autoreleasepool {
-                try budget.check()
-                try working.requireEnvelope(row)
-                let receipt = try GRDBRecordEnvelopeAdapter.decode(row).object
-                try CommandRouter.visitTicketObjectDeletionObjects(db,receipt:receipt) {object in
-                    try budget.check()
-                    if ["removed","already_missing"].contains(object["state"] as? String ?? ""),let path = object["relative_path"] as? String {
-                        let descriptor = CleanedObject(sha:object["sha256"] as? String,size:(object["size"] as? NSNumber)?.int64Value,kind:object["kind"] as? String)
-                        if cleaned[path]?.contains(descriptor) != true {
-                            try working.retain(160 + path.utf8.count + (descriptor.sha?.utf8.count ?? 0) + (descriptor.kind?.utf8.count ?? 0))
-                            cleaned[path,default:[]].insert(descriptor)
-                        }
-                    }
-                }
-            }
+        func omission(_ value: StorageSnapshotObject, useDoneCleanupReceipt: Bool,
+                      lossAuthority: String?) throws -> String? {
+            let authority = lossAuthority ?? value.authorities.first
+            if let authority, ManagedFileLoss.recorded(losses,for:value,authority:authority) != nil,
+               try !present(value) {return "managed_file_loss"}
+            if useDoneCleanupReceipt, cleaned[Data(value.relativePath.utf8)]?.contains(where:{$0.matches(value)}) == true,
+               try !present(value) {return "evidence_cleaned"}
+            return nil
         }
-        func add(_ value: StorageSnapshotObject, useDoneCleanupReceipt: Bool = true) throws {
-            if useDoneCleanupReceipt, cleaned[value.relativePath]?.contains(where: {object in
-                (value.expectedSHA256 == nil || object.sha == value.expectedSHA256) &&
-                (value.expectedSize == nil || object.size == value.expectedSize) &&
-                object.kind == value.kind
-            }) == true, try !retainedExists(value.relativePath) {
-                for authority in value.authorities {try recordAbsence(authority, "evidence_cleaned")}
+        func add(_ value: StorageSnapshotObject, useDoneCleanupReceipt: Bool = true, assessOmission: Bool = true) throws {
+            if assessOmission, let reason = try omission(value,useDoneCleanupReceipt:useDoneCleanupReceipt,lossAuthority:nil) {
+                for authority in value.authorities {try recordAbsence(authority,reason)}
                 return
             }
             for authority in value.authorities where attributions[value.relativePath]?.contains(authority) != true {
@@ -158,47 +194,43 @@ enum StorageSnapshotAuthority {
                 useDoneCleanupReceipt:useDoneCleanupReceipt)
             if let size, size > budget.maximumObjectBytes { throw budget.capacityFailure("snapshot_object_bytes") }
         }
-        func capture(_ value: [String: Any], attribution: String) throws {
-            let id = try text(value, "id"), project = try text(value, "project_id")
-            let path = try text(value, "snapshot_path")
-            let decision = try relocation.decision(path, family: "source-captures", root: root)
-            let pathParts = try StorageObjectFiles.parts(path, absolute: path.hasPrefix("/"))
-            guard let familyIndex = pathParts.lastIndex(of: "source-captures") else { throw StorageSnapshotFailure.unsupportedAuthority }
-            let family = decision.relative ?? pathParts[familyIndex...].joined(separator: "/")
-            if decision.relative == nil { try recordAbsence(attribution, "outside_store_root") }
-            let legacy = "source-captures/" + project + "/" + id + "/source"
-            let current = "source-captures/project-" + hash(Data(project.utf8)) + "/" + id + "/source"
-            guard family.utf8.elementsEqual(legacy.utf8) || family.utf8.elementsEqual(current.utf8),
-                  let files = value["files"] as? [[String: Any]] else { throw StorageSnapshotFailure.unsupportedAuthority }
-            var entries: [String: [String: Any]] = [:]
-            for file in files {
+        func capture(_ value: JSON, attribution: String) throws {
+            let id = try text(value,"id"), path = try text(value,"snapshot_path")
+            let decision = try relocation.decision(path,family:"source-captures",root:root)
+            let capture = try captureEntries(value,relativeRoot:decision.relative,attribution:attribution,check:budget.check)
+            if decision.relative == nil {try recordAbsence(attribution,"outside_store_root")}
+            for authority in capture.deleted {try recordAbsence(authority,"captured_deleted")}
+            guard decision.relative != nil else {try validateCapturedLinks(capture.objects);return}
+            let lossAuthority = "source_capture:" + id
+            var omitted: [String:String] = [:]
+            for object in capture.objects {
                 try budget.check()
-                let name = try text(file, "path"); _ = try StorageObjectFiles.parts(name)
-                guard entries[name] == nil else { throw StorageSnapshotFailure.unsupportedAuthority }; entries[name] = file
+                omitted[object.relativePath] = try omission(object,useDoneCleanupReceipt:true,lossAuthority:lossAuthority)
             }
-            var captured: [StorageSnapshotObject] = []
-            for (name, file) in entries {
+            for object in capture.objects {
                 try budget.check()
-                let kind = try text(file, "kind"), authority = attribution + ":" + id + ":" + name
-                if kind == "deleted" { try recordAbsence(authority, "captured_deleted"); continue }
-                let sha = try digest(file["sha256"]), source = family + "/" + name
-                if kind == "file" {
-                    guard let size = (file["size"] as? NSNumber)?.int64Value, size >= 0 else { throw StorageSnapshotFailure.unsupportedAuthority }
-                    captured.append(.init(relativePath: source, kind: "file", expectedSHA256: sha, expectedSize: size,
-                        executable: file["executable"] as? Bool == true, linkTarget: nil, authorities: [authority]))
-                } else if kind == "symlink" {
-                    let target = try text(file, "target")
-                    guard !target.hasPrefix("/"), !target.contains("\0"), StorageObjectFiles.sha(Data(target.utf8)) == sha else { throw StorageSnapshotFailure.unsupportedAuthority }
-                    captured.append(.init(relativePath: source, kind: "symlink", expectedSHA256: sha, expectedSize: nil,
-                        executable: false, linkTarget: target, authorities: [authority]))
-                } else { throw StorageSnapshotFailure.unsupportedAuthority }
-            }
-            // Available links are checked once in the complete deduplicated
-            // inventory below. Unavailable captures still require a valid graph.
-            guard decision.relative != nil else { try validateCapturedLinks(captured); return }
-            for object in captured {
-                try add(object)
-                if let size = object.expectedSize, size > budget.maximumObjectBytes { throw budget.capacityFailure("snapshot_object_bytes") }
+                let reason = omitted[object.relativePath]
+                if reason != nil || !omittedCaptureDescriptors.isEmpty {
+                    let key = Data(object.relativePath.utf8)
+                    var descriptor = object
+                    descriptor.authorities = []
+                    if let known = omittedCaptureDescriptors[key], known != descriptor {
+                        throw StorageSnapshotFailure.unsupportedAuthority
+                    }
+                    if let reason {
+                        if let retained = objects[object.relativePath], retained != descriptor {
+                            throw StorageSnapshotFailure.unsupportedAuthority
+                        }
+                        if omittedCaptureDescriptors[key] == nil {
+                            try working.retain(192 + key.count + (descriptor.linkTarget?.utf8.count ?? 0))
+                            omittedCaptureDescriptors[key] = descriptor
+                        }
+                        for authority in object.authorities {try recordAbsence(authority,reason)}
+                        continue
+                    }
+                }
+                try add(object,assessOmission:false)
+                if let size = object.expectedSize, size > budget.maximumObjectBytes {throw budget.capacityFailure("snapshot_object_bytes")}
             }
         }
         let rows = try Row.fetchCursor(db, sql: "SELECT " + CommandRouter.canonicalRecordColumns + ", " + StorageSnapshotWorkingBytes.envelopeLength + " FROM records ORDER BY id")
@@ -332,11 +364,13 @@ enum StorageSnapshotAuthority {
                                     let path = try text(object,field)
                                     guard path.hasPrefix(field == "stage" ? "staging/attachment-imports/" : "objects/") else { throw StorageSnapshotFailure.unsupportedAuthority }
                                     _ = try StorageObjectFiles.parts(path)
-                                    if try retainedExists(path) {
-                                        try regular(path: root.appendingPathComponent(path).path, family: field == "stage" ? "staging" : "objects", sha: sha, size: size.int64Value, authority: authority + ":" + field + ":" + (object["representation"] as? String ?? ""))
+                                    let required = state == "finalized" && field == "final" && object["representation"] as? String == "original"
+                                    if try required || retainedExists(path) {
+                                        try regular(path:root.appendingPathComponent(path).path,family:field == "stage" ? "staging" : "objects",
+                                            sha:sha,size:size.int64Value,authority:authority + ":" + field + ":" + (object["representation"] as? String ?? ""),
+                                            useDoneCleanupReceipt:!required)
                                     } else {
-                                        guard !(state == "finalized" && field == "final" && object["representation"] as? String == "original") else { throw StorageSnapshotFailure.incomplete }
-                                        try recordAbsence(authority + ":" + field + ":" + (object["representation"] as? String ?? ""), "pending_not_materialized")
+                                        try recordAbsence(authority + ":" + field + ":" + (object["representation"] as? String ?? ""),"pending_not_materialized")
                                     }
                                 }
                             }
@@ -382,7 +416,12 @@ enum StorageSnapshotAuthority {
             descriptor.authorities = attributions[descriptor.relativePath, default: []].sorted()
             return descriptor
         }.sorted { $0.relativePath < $1.relativePath }
-        try validateCapturedLinks(ordered)
+        // Include exact absent capture descriptors when proving the closed
+        // graph. A retained link still carries its real bytes, even when an
+        // authorized missing target means it will be dangling after restore.
+        // Nothing traverses a live link during copy, verification or restore.
+        let missingCaptureObjects = omittedCaptureDescriptors.values.filter {objects[$0.relativePath] == nil}
+        try validateCapturedLinks(ordered + missingCaptureObjects)
         return .init(objects: ordered,
             unavailable: unavailable.sorted { $0.authority < $1.authority }, externalReferences: external.sorted())
     }

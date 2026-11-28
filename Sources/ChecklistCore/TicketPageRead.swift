@@ -54,13 +54,7 @@ extension CommandRouter {
         let allProjects = view != nil && p["project_id"] == nil
         let projectIDs: [String]
         if allProjects { try owner(c); projectIDs = try projects(db,c).filter { !bool($0,"archived") }.compactMap { $0["id"] as? String } }
-        else {
-            if !c.isOwner, let requested = p["project_id"] as? String,
-               !c.projectIDs.contains(where: { SnapshotRecordIdentity($0) == SnapshotRecordIdentity(requested) }) {
-                throw CoreError("FORBIDDEN", "This project is outside the exact connection grant.")
-            }
-            projectIDs = [try scope(db,p,c)]
-        }
+        else {projectIDs = [try scope(db,p,c)]}
         let projectJSON = try jsonStringArray(projectIDs)
         let triage = try listGroup(db,p,key:"triage_id",projects:projectIDs,kind:"triage")
         let epic = try listGroup(db,p,key:"epic_id",projects:projectIDs,kind:"epic")

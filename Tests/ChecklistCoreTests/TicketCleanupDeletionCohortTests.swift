@@ -61,10 +61,12 @@ extension TicketLifecycleCleanupTests {
                         let plan = TicketObjectDeletionPlan(objects:objects)
                         let expected = try legacyEnqueue(db,task:task,cause:cause,plan:plan)
                         let actual = try self.router.enqueueTicketObjectDeletion(db,project:projectID,task:task,cause:cause,plan:plan)
+                        XCTAssertEqual(actual["cleanup_absence_protocol"] as? Int,cause == "done_evidence" ? 1 : nil)
                         func comparison(_ receipt: JSON) throws -> (String,String?) {
                             let id = try XCTUnwrap(receipt["id"] as? String)
                             var value = receipt
                             value.removeValue(forKey:"id");value.removeValue(forKey:"created_at")
+                            value.removeValue(forKey:"cleanup_absence_protocol")
                             let marker = try String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",arguments:["ticket-cleanup-backup-seen:" + id])
                             return (try jsonString(value),marker)
                         }
@@ -214,12 +216,14 @@ extension TicketLifecycleCleanupTests {
             peakPinned = max(peakPinned,cohort.backup?.verifiedCopies.count ?? 0)
             for manifest in cohort.backup?.verifiedManifests.values ?? Dictionary<String,TicketObjectRemovalVerification>().values {manifests.insert(ObjectIdentifier(manifest))}
         },observeSQL:{sql in
-            if sql.contains("FROM records ORDER BY rowid") {corpus += 1}
-            if sql.contains("FROM records WHERE type IN (") {media += 1}
+            if sql.hasSuffix("FROM records ORDER BY records.rowid") {corpus += 1}
+            if sql.contains("SELECT rowid FROM records INDEXED BY records_scope WHERE type IN (") {media += 1}
             if sql.contains("octet_length(value) AS bytes") {generations += 1}
         }))
         XCTAssertGreaterThan(cohort.turns,2,"Writer chunks and the second candidate admission reuse the initial observation")
-        XCTAssertEqual(corpus,1);XCTAssertEqual(media,1);XCTAssertEqual(generations,1)
+        XCTAssertEqual(corpus,1,"One record stream supplies the cohort")
+        XCTAssertEqual(media,1,"One media authority observation supplies the cohort")
+        XCTAssertEqual(generations,1,"One backup generation observation supplies the cohort")
         XCTAssertEqual(manifests.count,1,"A single pinned manifest survives candidate continuations without a new hash")
         XCTAssertLessThanOrEqual(peakPinned,256)
         let actual = try deletionCohortReceipt(receipts[0])

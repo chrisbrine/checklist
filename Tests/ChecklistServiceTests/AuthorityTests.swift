@@ -250,6 +250,8 @@ final class AuthorityTests: XCTestCase {
         XCTAssertTrue(Peer.requiresAfterCommand("message_send"))
         XCTAssertTrue(Peer.requiresAfterCommand("attachment_read"),"Availability repairs and managed leases keep hooks")
         XCTAssertFalse(Peer.requiresAfterCommand("attachment_missing_list"),"Missing-original census is read-only")
+        XCTAssertFalse(Peer.requiresAfterCommand("storage_missing_list"),"Managed-file census is read-only")
+        XCTAssertTrue(Peer.requiresAfterCommand("storage_missing_settle"))
         XCTAssertFalse(Peer.requiresAfterCommand("tool_catalog"))
         coordinator.workHealthWake?.cancel()
     }

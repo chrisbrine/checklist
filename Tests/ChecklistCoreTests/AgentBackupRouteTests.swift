@@ -1,4 +1,5 @@
 import XCTest
+import Darwin
 import Foundation
 import GRDB
 @testable import ChecklistCore
@@ -25,6 +26,71 @@ final class AgentBackupRouteTests: XCTestCase {
             XCTAssertEqual(jsonObject(event["data"])["origin"] as? String,"agent")
             XCTAssertEqual(jsonObject(event["data"])["session_id"] as? String,c.sessionID)
         }
+    }
+
+    func testCL529WorkerBackupFailureKeepsForeignIdentityInOwnerAttention() throws {
+        let f = try StorageFixture(fast:true), local = try f.project(), router = try XCTUnwrap(f.router)
+        let localID = try XCTUnwrap(local["id"] as? String)
+        let foreignWorkspace = f.base.appendingPathComponent("foreign-workspace")
+        try FileManager.default.createDirectory(at:foreignWorkspace,withIntermediateDirectories:true)
+        let foreign = try XCTUnwrap(f.call("project_create",["name":"Private project","key_prefix":"PRV",
+            "root_path":foreignWorkspace.path])["data"] as? JSON)
+        let foreignID = try XCTUnwrap(foreign["id"] as? String)
+        _ = try f.call("epic_create",["project_id":foreignID,"name":"Private epic"])
+        let task = try f.task(foreign), taskID = try XCTUnwrap(task["id"] as? String)
+        let ticketKey = try XCTUnwrap(task["key"] as? String)
+        var caller = try worker(f,local)
+        // A second grant does not broaden the workspace this operation authenticated.
+        caller.projectIDs.append(foreignID)
+        let captureID = UUID().uuidString.lowercased()
+        let captureRoot = "source-captures/project-" + ChecklistCore.hash(Data(foreignID.utf8)) + "/" + captureID + "/source"
+        let relative = captureRoot + "/private.md", bytes = Data("Foreign source fixture".utf8)
+        try FileManager.default.createDirectory(at:f.root.appendingPathComponent(captureRoot),withIntermediateDirectories:true)
+        try router.dbQueue.write { db in
+            try router.save(db,["id":captureID,"project_id":foreignID,"task_id":taskID,"revision":1,"snapshot_path":captureRoot,
+                                "files":[["path":"private.md","kind":"file","sha256":ChecklistCore.hash(bytes),"size":bytes.count]]],
+                            type:"source_capture")
+        }
+
+        let lane = DispatchQueue(label:"worker-backup-failure-scope")
+        router.configureCommandOperations(on:lane)
+        func result(command: String) throws -> JSON {
+            let accepted = try XCTUnwrap(f.call("backup_create",["project_id":localID],command:command,caller:caller)["data"] as? JSON)
+            let finished = DispatchSemaphore(value:0)
+            lane.async {finished.signal()}
+            guard finished.wait(timeout:.now()+30) == .success else {
+                throw CoreError("FIXTURE_TIMEOUT","Worker backup operation did not finish.")
+            }
+            let failed = try XCTUnwrap(f.call("operation_get",["project_id":localID,
+                "operation_id":try XCTUnwrap(accepted["operation_id"] as? String)],caller:caller)["data"] as? JSON)
+            XCTAssertEqual(failed["state"] as? String,"failed")
+            return try XCTUnwrap(failed["error"] as? JSON)
+        }
+        func assertRedacted(_ error: JSON, secrets: [String]) throws {
+            XCTAssertEqual(error["code"] as? String,"BACKUP_IO_ERROR")
+            let details = try XCTUnwrap(error["details"] as? JSON)
+            XCTAssertEqual(Set(details.keys),["reason","command_outcome","retryable","next_step"])
+            XCTAssertEqual(details["reason"] as? String,"file_missing")
+            XCTAssertEqual(details["command_outcome"] as? String,"rejected")
+            let publicError = try jsonString(error)
+            for secret in secrets {XCTAssertFalse(publicError.contains(secret))}
+        }
+
+        let command = UUID().uuidString.lowercased()
+        try assertRedacted(result(command:command),secrets:[foreignID,"Private project",taskID,ticketKey,captureID,relative])
+        let ownerStatus = try XCTUnwrap(f.call("storage_status")["data"] as? JSON)
+        let attention = try XCTUnwrap(ownerStatus["backup_missing_attachment_attention"] as? JSON)
+        for (key,value) in ["command_id":command,"project_id":foreignID,"project_name":"Private project","task_id":taskID,
+                             "ticket_key":ticketKey,"source_capture_id":captureID,"relative_path":relative] {
+            XCTAssertEqual(attention[key] as? String,value,key)
+        }
+
+        let unattributed = "objects/unknown-private-location"
+        router.commandOperations.backupExecutionProbe = {phase in
+            if phase == "inventory_started" {throw StorageSnapshotFailure.failed("openat",path:unattributed,root:f.root.path,code:ENOENT)}
+        }
+        defer {router.commandOperations.backupExecutionProbe = nil}
+        try assertRedacted(result(command:UUID().uuidString.lowercased()),secrets:[unattributed])
     }
 
     func testBackupHistoryScopesProvenancePaginationAndCurrentGrants() throws {

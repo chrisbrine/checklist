@@ -26,9 +26,8 @@ extension CommandRouter {
         var result: [(rowid: Int64, delivery: JSON, message: JSON)] = []
         var seen = Set<Data>()
         let oldestHookNote = Date().timeIntervalSince1970 - Self.codexHookNoteWindow
-        let projects = (params["project_id"] as? String).map { [$0] } ?? caller.projectIDs.sorted()
+        let projects = try (params["project_id"] as? String).map { [$0] } ?? effectiveProjectIDs(db,caller).sorted()
         for pid in projects where seen.insert(Data(pid.utf8)).inserted {
-            guard caller.projectIDs.contains(where: { EnvelopeStorageIdentity.equal($0,pid) }) else { continue }
             do { _ = try scope(db,["project_id":pid],caller) }
             catch let error as CoreError where ["FORBIDDEN","ROOT_MISMATCH","NOT_FOUND"].contains(error.code) { continue }
             // A session read error reaches the decorator as unavailable. It is no proof of an empty inbox.
@@ -130,7 +129,8 @@ extension CommandRouter {
         var confirmed: [String] = [],skipped: [String] = []
         for id in ids {
             var delivery = try record(db,id,type:"delivery")
-            guard let pid = delivery["project_id"] as? String,caller.projectIDs.contains(where: { EnvelopeStorageIdentity.equal($0,pid) }),
+            guard let pid = delivery["project_id"] as? String,
+                  try caller.projectIDs.contains(where: { EnvelopeStorageIdentity.equal($0,pid) }) || orchestratorGrant(db,caller) != nil,
                   delivery["recipient_session_id"] as? String == sid else { throw CoreError("NOT_FOUND","This delivery is unavailable.") }
             _ = try scope(db,["project_id":pid],caller)
             guard let session = try pendingNoteRecord(db,sid,pid,type:"session"),canReceive(session,project:pid),

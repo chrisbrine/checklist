@@ -131,6 +131,11 @@ extension TicketLifecycleCleanupTests {
                 XCTAssertTrue(refsNew.contains(Data(referenceProject.utf8)))
                 XCTAssertFalse(refsNew.contains(Data(unrelatedProject.utf8)))
                 XCTAssertEqual(new.tokens,old.tokens.filter {refsOld.contains($0.key) || ownedOld.contains($0.key)})
+                let full = try self.router.ticketCleanupInventory(db,task:task,objectsForReferences:{_ in []})
+                let scoped = try self.router.ticketCleanupInventory(db,task:task,manualPurgeBudget:.init(),objectsForReferences:{_ in []})
+                XCTAssertEqual(scoped.rows.map(\.key),full.rows.map(\.key))
+                XCTAssertEqual(scoped.tokens,full.tokens)
+                XCTAssertEqual(scoped.retainedBytes,full.retainedBytes)
             }
         }
     }
@@ -160,7 +165,7 @@ extension TicketLifecycleCleanupTests {
                 return PurgeRow(id:envelope.id,type:envelope.type,project:envelope.projectID,value:envelope.object)
             }
             let legacy = try self.router.ticketPurgeReferenceGraph(task:task,inventory:legacyInventory)
-            let current = try self.router.ticketPurgePlan(db,task:task)
+            let current = try self.router.ticketPurgePlan(db,task:task,manualPurgeBudget:.init())
             XCTAssertEqual(Set(current.owned.map(\.key)),legacy.owned)
             XCTAssertEqual(Set(current.shared.map(\.key)),Set(legacy.shared.map(\.key)))
             XCTAssertEqual(Set(current.removed.map(\.key)),Set(legacy.removed.map(\.key)))

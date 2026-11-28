@@ -1,0 +1,22 @@
+{
+  "designate": {
+    "command_id": "00000000-0000-0000-0000-000000000531",
+    "expected_revision": 0,
+    "action": "designate",
+    "session_id": "00000000-0000-0000-0000-000000000532"
+  },
+  "revoke": {
+    "command_id": "00000000-0000-0000-0000-000000000533",
+    "expected_revision": 1,
+    "action": "revoke"
+  },
+  "current": {
+    "revision": 1,
+    "designation": {
+      "session_id": "00000000-0000-0000-0000-000000000532",
+      "project_id": "00000000-0000-0000-0000-000000000001",
+      "label": "Orchard project coordinator",
+      "active": true
+    }
+  }
+}

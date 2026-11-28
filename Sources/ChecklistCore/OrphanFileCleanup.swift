@@ -40,14 +40,37 @@ extension CommandRouter {
         guard !captures.isEmpty, let files = try? StorageObjectFiles(root: root) else { return removed }
         for capture in captures {
             do {
-                let committed = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM records WHERE id=CAST(? AS TEXT) AND type='source_capture'", arguments: [Data(capture.id.utf8)]) ?? 1
-                if committed == 0, try removeManagedTree(files, relative: capture.directory) { removed.append(capture.id) }
+                let id = Data(capture.id.utf8)
+                let committed = try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM records WHERE id=CAST(? AS TEXT) AND type='source_capture')",arguments:[id]) == true
+                if !committed, try !hasCommittedCaptureReference(db,capture:capture),
+                   try removeManagedTree(files, relative: capture.directory) { removed.append(capture.id) }
                 _ = try removeManagedFile(files, relative: capture.marker)
             } catch {
                 // The marker stays; startup retries this capture conservatively.
             }
         }
         return removed
+    }
+
+    /// Backup also treats an embedded capture in a submission as a file
+    /// authority. A missing top-level row does not make that tree orphaned.
+    private func hasCommittedCaptureReference(_ db: Database, capture: PendingSourceCapture) throws -> Bool {
+        let id = Data(capture.id.utf8), relative = capture.directory + "/source"
+        let paths = [Data(relative.utf8),Data(root.appendingPathComponent(relative).path.utf8)]
+        return try Bool.fetchOne(db,sql:"""
+            SELECT EXISTS(
+                SELECT 1 FROM records WHERE type IN ('manifest','source_execution') AND
+                CASE WHEN json_valid(data) THEN CASE type
+                    WHEN 'manifest' THEN
+                        json_extract(data,'$.evidence.source_capture.id')=CAST(? AS TEXT) OR
+                        json_extract(data,'$.evidence.source_capture.snapshot_path') IN (CAST(? AS TEXT),CAST(? AS TEXT))
+                    WHEN 'source_execution' THEN
+                        json_extract(data,'$.source_capture_id')=CAST(? AS TEXT) OR
+                        json_extract(data,'$.working_directory') IN (CAST(? AS TEXT),CAST(? AS TEXT))
+                    ELSE 1 END
+                ELSE 1 END
+            )
+            """,arguments:StatementArguments([id] + paths + [id] + paths)) ?? true
     }
 
     /// Startup only: no command of this router is in flight yet.
@@ -141,8 +164,12 @@ extension CommandRouter {
             if job["cancellation_cleanup_complete"] as? Bool != true { _ = try? finishCanceledMediaImport(db,job:job) }
             return
         }
-        guard ["reserved", "staging", "finalized"].contains(job["state"] as? String ?? "") else { return }
-        guard let created = (job["created_at"] as? String).flatMap(formatter.date(from:)), current.timeIntervalSince(created) >= Self.abandonedImportGrace,
+        let resumesAbandonment = job["state"] as? String == "settled"
+            && job["settled_reason"] as? String == "abandoned_without_receipt"
+            && job["abandoned_cleanup_complete"] as? Bool == false
+        guard resumesAbandonment || ["reserved", "staging", "finalized"].contains(job["state"] as? String ?? "") else { return }
+        guard !db.isInsideTransaction,
+              let created = (job["created_at"] as? String).flatMap(formatter.date(from:)), current.timeIntervalSince(created) >= Self.abandonedImportGrace,
               let principal = job["parent_principal"] as? String, let command = job["parent_command_id"] as? String, let digest = job["intent_digest"] as? String,
               let attachmentID = job["attachment_id"] as? String, let pid = job["project_id"] as? String else { return }
         let jobID = try StoredRecord(job, family: "storage_job").string("id")
@@ -152,27 +179,58 @@ extension CommandRouter {
                 _ = try scoped(db,attachmentID,pid,type:"attachment")
                 return
             } catch let error as CoreError where error.code == "NOT_FOUND" {
-                // Path references are still checked before any unlink below.
+                // Check path references as well as the prospective attachment ID.
             }
-            for object in (job["objects"] as? [JSON] ?? []) {
-                for field in ["stage", "final"] {
-                    guard let path = object[field] as? String, path.hasPrefix(field == "stage" ? "staging/attachment-imports/" : "objects/") else { continue }
-                    try removeManagedImportStage(db, files: files, path: path)
+            let ownsPaths = try jobID == managedImportKey(principal:principal,command:command)
+            let hasDescriptors = job["objects"] != nil && (job["objects"] as? [JSON])?.isEmpty != true
+            if hasDescriptors && !ownsPaths { throw managedImportFailure("invalid_abandoned_job_ownership") }
+            let objects = try hasDescriptors ? managedImportObjects(job) : []
+            let paths = try objects.flatMap { object -> [String] in
+                let descriptor = StoredRecord(object,family:"storage_job")
+                return [try descriptor.string("stage"),try descriptor.string("final")]
+            }
+            let stageDirectory = "staging/attachment-imports/" + jobID
+            var partials: [String] = []
+            if ownsPaths {
+                let names: [String]
+                do { names = try managedDirectoryEntries(files,relative:stageDirectory) }
+                catch where StorageFolderAccess.isMissing(error) { names = [] }
+                partials = names.compactMap { name in
+                    for prefix in ["original.partial-","preview.partial-"] where name.hasPrefix(prefix) {
+                        if UUID(uuidString:String(name.dropFirst(prefix.count))) != nil {return stageDirectory + "/" + name}
+                    }
+                    return nil
                 }
             }
-            // Job-owned partial stages from an interrupted rename.
-            let stageDirectory = "staging/attachment-imports/" + (jobID)
-            for name in (try? managedDirectoryEntries(files, relative: stageDirectory)) ?? [] where name.contains(".partial-") {
-                _ = try removeManagedFile(files, relative: stageDirectory + "/" + name)
+            for path in paths + partials {
+                guard try attachmentReferencesToObject(db,relative:path).isEmpty else {
+                    throw managedImportFailure("staging_reference_retained")
+                }
             }
+            try StorageSnapshotRetention.requireNoCapture(root:files.root)
+            if !resumesAbandonment {
+                // A finalized original is required by backup. Commit the end of
+                // that authority before any cleanup can remove its bytes.
+                try withValidatedDomainTransaction(db) {
+                    let latest = try self.record(db,jobID,type:"storage_job")
+                    guard int(latest,"revision") == int(job,"revision") else {throw self.managedImportFailure("abandoned_job_changed")}
+                    job["state"] = "settled"; job["settled_reason"] = "abandoned_without_receipt"; job["settled_at"] = now()
+                    job["abandoned_cleanup_complete"] = paths.isEmpty && partials.isEmpty
+                    job = self.revised(job)
+                    try self.save(db,job,type:"storage_job"); return .commit
+                }
+            }
+            guard job["abandoned_cleanup_complete"] as? Bool == false else {return}
+            for path in paths {try removeManagedImportStage(db,files:files,path:path)}
+            for path in partials { _ = try removeManagedFile(files,relative:path) }
             try withValidatedDomainTransaction(db) {
-                let latest = try self.record(db, jobID, type: "storage_job")
-                guard int(latest, "revision") == int(job, "revision") else { return .rollback }
-                job["state"] = "settled"; job["settled_reason"] = "abandoned_without_receipt"; job["settled_at"] = now()
-                try self.save(db, self.revised(job), type: "storage_job"); return .commit
+                job["abandoned_cleanup_complete"] = true
+                job = self.revised(job)
+                try self.save(db,job,type:"storage_job"); return .commit
             }
         } catch {
-            // Kept for a later startup; a referenced object stops the sweep for this job.
+            // A committed settlement remains in force. Startup can finish the
+            // same exact job without restoring required-file authority.
         }
     }
 
@@ -192,7 +250,10 @@ extension CommandRouter {
 
     func removeManagedTree(_ files: StorageObjectFiles, relative: String) throws -> Bool {
         try StorageSnapshotRetention.requireNoCapture(root:files.root)
-        guard relative.hasPrefix("source-captures/") else {
+        let parts = try StorageObjectFiles.parts(relative)
+        guard parts.count == 3,parts[0] == "source-captures",
+              parts[1].range(of:"^project-[0-9a-f]{64}$",options:.regularExpression) != nil,
+              UUID(uuidString:parts[2]) != nil else {
             throw CoreError("CLEANUP_PATH_REFUSED","A capture cleanup can remove only a source capture directory.")
         }
         let parentFD: Int32, name: String
@@ -213,7 +274,7 @@ extension CommandRouter {
 
     private func directoryEntries(_ parent: Int32, _ name: String) throws -> [String] {
         let fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-        guard fd >= 0 else { throw CoreError("CLEANUP_IO", "A pending directory could not be opened.") }
+        guard fd >= 0 else { throw CoreError("CLEANUP_IO", "A pending directory could not be opened.",details:["posix_errno":errno]) }
         guard let stream = fdopendir(fd) else { Darwin.close(fd); throw CoreError("CLEANUP_IO", "A pending directory could not be read.") }
         defer { closedir(stream) }
         var names: [String] = []

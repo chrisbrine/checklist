@@ -35,8 +35,26 @@ struct TicketPurgePlan {
 }
 
 struct PreparedManualTicketPurge {
+    struct Writes {
+        let commandRows: String
+        let commandCount: Int
+        let recordIDsByType: [(type: String, ids: String, count: Int)]
+        let eventSequences: String
+
+        init(plan: TicketPurgePlan, commands: [Row], budget: ManualTicketPurgeBudget) throws {
+            commandRows = try jsonString(commands.map { $0["cleanup_row"] as Int64 })
+            commandCount = commands.count
+            recordIDsByType = try Dictionary(grouping:plan.removed,by:\.type).map { type, rows in
+                (type,try jsonString(rows.map(\.id)),rows.count)
+            }
+            eventSequences = try jsonString(plan.events.map { $0["seq"] as Int64 })
+            try budget.retain(commandRows.utf8.count + eventSequences.utf8.count)
+            for entry in recordIDsByType {try budget.retain(entry.type.utf8.count + entry.ids.utf8.count)}
+        }
+    }
+
     let plan: TicketPurgePlan
-    let expiredCommands: [Row]
+    let writes: Writes
     let reader: DatabaseQueue
     let version: Int64
 
@@ -68,7 +86,7 @@ extension CommandRouter {
         let containers: Set<String> = ["project","session","profile","status","tag","policy_revision","project_context_revision","taxonomy_revision","group","batch","batch_claim","relation","task"]
         var owned = Set(all.filter {$0.project == pid && !containers.contains($0.type) && !MediaRecordRegistry.families.contains($0.type) && $0.type != "storage_hold" && !($0.type == "storage_job" && $0.value["kind"] as? String == Self.ticketObjectDeletionKind) && ($0.value["task_id"] as? String).map {Data($0.utf8) == taskKey} == true}.map(\.key))
         owned.formUnion(all.filter {$0.project == pid && $0.type == "relation" && ($0.value["source_task_id"] as? String).map {Data($0.utf8) == taskKey} == true}.map(\.key))
-        let ownerFields = ["message_id","attempt_id","parent_attempt_id","request_id","review_request_id","manifest_id","membership_id","delegation_id","conversation_id","source_capture_id"]
+        let ownerFields = TicketCleanupInventory.ownershipParentFields
         // Index parent ownership once, then walk each child at most once.
         var children: [Data:[Data]] = [:]
         for row in all where row.project == pid && !containers.contains(row.type) && !MediaRecordRegistry.families.contains(row.type) && row.type != "storage_hold" && !(row.type == "storage_job" && row.value["kind"] as? String == Self.ticketObjectDeletionKind) {
@@ -266,7 +284,8 @@ extension CommandRouter {
             let commands = try budget.measuring("purge_receipt_observation_ms") {
                 try ticketPurgeExpiringCommands(db,task:task,plan:plan,budget:budget)
             }
-            return .init(plan:plan,expiredCommands:commands,reader:reader,version:version)
+            let writes = try PreparedManualTicketPurge.Writes(plan:plan,commands:commands,budget:budget)
+            return .init(plan:plan,writes:writes,reader:reader,version:version)
         }
     }
 
@@ -295,7 +314,7 @@ extension CommandRouter {
         return observation.commands[tid] ?? []
     }
 
-    func taskPurge(_ db: Database,_ p: JSON,_ c: Caller, automatic: Bool = false, prepared: TicketPurgePlan? = nil, expiredCommands: [Row]? = nil, writerDeadline: MaintenanceDeadline? = nil) throws -> JSON {
+    func taskPurge(_ db: Database,_ p: JSON,_ c: Caller, automatic: Bool = false, prepared: TicketPurgePlan? = nil, expiredCommands: [Row]? = nil, preparedWrites: PreparedManualTicketPurge.Writes? = nil, writerDeadline: MaintenanceDeadline? = nil) throws -> JSON {
         try owner(c);let pid = try scope(db,p,c,write:!automatic),task = try self.task(db,p,pid)
         try revision(p,task);try requirePurgeSafe(db,task:task,automatic:automatic)
         let plan = try prepared ?? ticketPurgePlan(db,task:task,allowSourceCacheEnumeration:false)
@@ -303,19 +322,39 @@ extension CommandRouter {
         let tid = (try StoredRecord(task, family: "task").string("id"))
         // Expiring receipts keeps idempotency ownership/digests but prevents a
         // retry of an earlier create/note/read-modify command returning purged text.
-        let receipts = try expiredCommands ?? ticketPurgeExpiringCommands(db,task:task,plan:plan,budget:automatic ? nil : .init())
-        for receipt in receipts {
+        let expired: Int
+        if let preparedWrites {
+            // The reader's data version was rechecked inside this transaction.
+            // Its selected rowids still identify the exact command receipts.
             try writerDeadline?.check()
-            try db.execute(sql:"UPDATE commands SET result=? WHERE principal=CAST(? AS TEXT) AND command_id=CAST(? AS TEXT)",arguments:[Self.prunedResult,receipt["cleanup_principal"] as Data,receipt["cleanup_command_id"] as Data])
+            try db.execute(sql:"UPDATE commands SET result=? WHERE rowid IN (SELECT value FROM json_each(?))",
+                           arguments:[Self.prunedResult,preparedWrites.commandRows])
+            guard db.changesCount == preparedWrites.commandCount else {throw TicketPurgeSnapshotChanged()}
+            expired = preparedWrites.commandCount
+        } else {
+            let receipts = try expiredCommands ?? ticketPurgeExpiringCommands(db,task:task,plan:plan,budget:automatic ? nil : .init())
+            for receipt in receipts {
+                try writerDeadline?.check()
+                try db.execute(sql:"UPDATE commands SET result=? WHERE principal=CAST(? AS TEXT) AND command_id=CAST(? AS TEXT)",arguments:[Self.prunedResult,receipt["cleanup_principal"] as Data,receipt["cleanup_command_id"] as Data])
+            }
+            expired = receipts.count
         }
         // Retire in-flight operation snapshots before they can publish private
         // replies captured on the other side of this permanent-removal commit.
         try CommandOperationPurgeEpoch.advance(db,project:pid)
-        let expired = receipts.count
         let deletion = try enqueueTicketObjectDeletion(db,project:pid,task:tid,cause:"task_purge",plan:plan.byteDeletion)
-        for row in plan.removed {
-            try writerDeadline?.check()
-            try db.execute(sql:"DELETE FROM records WHERE id=CAST(? AS TEXT) AND project_id=CAST(? AS TEXT) AND type=CAST(? AS TEXT)",arguments:[Data(row.id.utf8),Data(pid.utf8),Data(row.type.utf8)])
+        if let preparedWrites {
+            for entry in preparedWrites.recordIDsByType {
+                try writerDeadline?.check()
+                try db.execute(sql:"DELETE FROM records WHERE project_id=CAST(? AS TEXT) AND type=CAST(? AS TEXT) AND id IN (SELECT value FROM json_each(?))",
+                               arguments:[Data(pid.utf8),Data(entry.type.utf8),entry.ids])
+                guard db.changesCount == entry.count else {throw TicketPurgeSnapshotChanged()}
+            }
+        } else {
+            for row in plan.removed {
+                try writerDeadline?.check()
+                try db.execute(sql:"DELETE FROM records WHERE id=CAST(? AS TEXT) AND project_id=CAST(? AS TEXT) AND type=CAST(? AS TEXT)",arguments:[Data(row.id.utf8),Data(pid.utf8),Data(row.type.utf8)])
+            }
         }
         for group in plan.groups {
             try writerDeadline?.check()
@@ -327,9 +366,16 @@ extension CommandRouter {
             "purged": true, "purged_at": now(), "purged_by": automatic ? "system:ticket_cleanup" : c.principal, "trashed": true, "archived": true,
         ]
         try save(db,tombstone,type:"task")
-        for row in plan.events {
+        if let preparedWrites {
             try writerDeadline?.check()
-            try db.execute(sql:"UPDATE events SET data='{}' WHERE seq=? AND project_id=CAST(? AS TEXT)",arguments:[row["seq"] as Int64,Data(pid.utf8)])
+            try db.execute(sql:"UPDATE events SET data='{}' WHERE project_id=CAST(? AS TEXT) AND seq IN (SELECT value FROM json_each(?))",
+                           arguments:[Data(pid.utf8),preparedWrites.eventSequences])
+            guard db.changesCount == plan.events.count else {throw TicketPurgeSnapshotChanged()}
+        } else {
+            for row in plan.events {
+                try writerDeadline?.check()
+                try db.execute(sql:"UPDATE events SET data='{}' WHERE seq=? AND project_id=CAST(? AS TEXT)",arguments:[row["seq"] as Int64,Data(pid.utf8)])
+            }
         }
         var counts: JSON = ["removed_records":plan.removed.count,"retained_shared_records":plan.shared.count,"scrubbed_history_events":plan.events.count,"expired_command_results":expired,"managed_bytes_deleted":0]
         if automatic {counts["origin"] = "automatic_cleanup"}

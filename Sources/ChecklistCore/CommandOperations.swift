@@ -293,7 +293,8 @@ extension CommandRouter {
         "media_intake_preview","media_intake_capture","media_intake_confirm","media_round_publish","media_context_reconcile","project_icon_import",
         "task_purge_preview","task_purge","epic_delete","media_round_delete",
         "policy_preview","policy_propose","policy_apply","status_retire","relation_import",
-        "media_publication_preview","media_type_adopt","media_type_retire","media_context_approve","media_round_finish","media_round_successor"
+        "media_publication_preview","media_type_adopt","media_type_retire","media_context_approve","media_round_finish","media_round_successor",
+        BatchReviewOverlay.method
     ])
     static let operationEvidenceMethods = sourceTargetMethods.union([
         "review_context","review_prepare","review_batch_inputs","work_takeover",
@@ -302,7 +303,7 @@ extension CommandRouter {
     static let operationCredentialMethods: Set<String> = ["work_claim","batch_claim","work_takeover","work_child_accept"]
     /// Methods that needsCommandOperation routes for some inputs only. The catalog
     /// and docs/mcp-contract.md name them; CommandOperationTests checks both.
-    static let conditionalOperationMethods: Set<String> = sourceCaptureMethods.union(operationEvidenceMethods)
+    static let conditionalOperationMethods: Set<String> = sourceCaptureMethods.union(operationEvidenceMethods.subtracting(alwaysOperationMethods))
         .union(["project_edit","project_settings_save","task_archive","attachment_read","attachment_add"])
     /// Operation methods that run as synchronous reads, without write admission.
     static var readOperationMethods: Set<String> {alwaysOperationMethods.union(conditionalOperationMethods).intersection(readMethods)}
@@ -409,7 +410,13 @@ extension CommandRouter {
                 if !Self.readMethods.contains(operation["method"] as? String ?? "") {envelope["command_id"] = command}
                 envelope["write_admission"] = operation["reply_write_admission"]
                 value["result"] = self.ownerManagedPathProjection(envelope,caller:caller)
-            } else {value["result"] = self.ownerManagedPathProjection(result,caller:caller)}
+            } else {
+                if operation["method"] as? String == BatchReviewOverlay.method,
+                   let admission = operation["reply_write_admission"] {
+                    result["write_admission"] = admission
+                }
+                value["result"] = self.ownerManagedPathProjection(result,caller:caller)
+            }
         } else if operation["state"] as? String == "failed",operation["error"] == nil,let errorCommand = operation["error_result_command_id"] as? String {
             guard errorCommand == Self.commandOperationID(principal:caller.principal,command:"error:" + (operation["operation_id"] as! String)),
                   let receipt = try Row.fetchOne(db,sql:"SELECT digest,result FROM commands WHERE principal=? AND command_id=?",arguments:[caller.principal,errorCommand]) else {throw Self.expiredCommandError(operation["command_id"] as! String)}
@@ -619,7 +626,7 @@ extension CommandRouter {
                 // Its brief marker and terminal publication still obey admission.
                 // Media deletion admits each writer transaction separately.
                 // A blocked pass returns to this scheduler after capture.
-                if job.method == "backup_create" || job.method == "media_round_delete" {return try performSeparatelyAdmittedOperation(job)}
+                if ["backup_create","media_round_delete",BatchReviewOverlay.method].contains(job.method) {return try performSeparatelyAdmittedOperation(job)}
                 // CL-353 F1: a read method runs exactly as its synchronous read:
                 // read pool, no backup write admission, so a capture never waits
                 // for it and it runs during a capture. A writer continuation inside
@@ -691,7 +698,8 @@ extension CommandRouter {
             let generation = try backupWriteAuthorization(params:params,caller:job.caller)
             guard generation == job.generation else {throw CoreError("CONNECTION_REVOKED","The operation's session authorization changed before application.")}
             let markRunning = {
-                try self.dbQueue.write {db in
+                let label = job.method == BatchReviewOverlay.method ? "batch_review_record_running" : #function
+                try self.dbQueue.write(work: label) {db in
                     guard var value = try self.operationRecord(db,id:job.id) else {throw CoreError("OPERATION_MISSING","The accepted operation record is missing.")}
                     try self.authorizeOperation(db,value,params:params,caller:job.caller)
                     value["state"] = "running"
@@ -699,11 +707,11 @@ extension CommandRouter {
                     value["updated_at"] = now();try self.saveOperation(db,value)
                 }
             }
-            if Self.readMethods.contains(job.method) || job.method == "backup_create" || job.method == "media_round_delete" {
+            if Self.readMethods.contains(job.method) || ["backup_create","media_round_delete",BatchReviewOverlay.method].contains(job.method) {
                 // Never write during a capture. A read started while admission is
                 // closed checks authority on the pool; status reports it as running.
                 if try backupWrites.withImmediateAccess(markRunning) == nil {
-                    if job.method == "backup_create" || job.method == "media_round_delete" {return nil}
+                    if ["backup_create","media_round_delete",BatchReviewOverlay.method].contains(job.method) {return nil}
                     try readForPreparation {db in
                         guard let value = try self.operationRecord(db,id:job.id) else {throw CoreError("OPERATION_MISSING","The accepted operation record is missing.")}
                         try self.authorizeOperation(db,value,params:params,caller:job.caller)
@@ -712,7 +720,7 @@ extension CommandRouter {
             } else {try markRunning()}
             commandOperations.executionProbe?(job.id)
             switch job.method {
-            case "media_round_delete", "epic_delete", "import_rollback", "task_archive", "backup_incomplete_retire", "work_checkpoint", "work_child_accept":
+            case "media_round_delete", "epic_delete", "import_rollback", "task_archive", "backup_incomplete_retire", "work_checkpoint", "work_child_accept", BatchReviewOverlay.method:
                 output = try handle(method:job.method,params:params,caller:job.caller,observeOperationWriterWait:nil,
                                     expectedAuthorizationGeneration:job.generation)
             default:
@@ -734,8 +742,9 @@ extension CommandRouter {
         let command = try text(params,"command_id",max:100)
         // Same-ID recovery acceptance must not replace the sidecar between this
         // terminal commit and retirement of the preceding attempt's admission.
+        let label = job.method == BatchReviewOverlay.method ? "batch_review_record_finish" : #function
         try commandOperations.withAdmission(principal:job.caller.principal,command:command) {
-        try dbQueue.write {db in
+        try dbQueue.write(work: label) {db in
                 guard var value = try self.operationRecord(db,id:job.id) else {throw CoreError("OPERATION_MISSING","The accepted operation record is missing.")}
                 let committedBackup = job.method == "backup_create" && output == nil
                     ? try Row.fetchOne(db,sql:"SELECT digest FROM commands WHERE principal=? AND command_id=?",arguments:[job.caller.principal,command]) : nil
@@ -745,27 +754,42 @@ extension CommandRouter {
                 if let output {
                     // Successful replies have one privacy/retention owner. The
                     // final transaction publishes both reply and terminal state.
-                    var durable = output
-                    if var data = durable["data"] as? JSON {data.removeValue(forKey:"claim_token");durable["data"] = self.redactBatchClaims(data)}
-                    if job.method == "attachment_read",!job.caller.isOwner {
-                        durable = try self.attachmentOperationReceipt(durable,params:params,operation:&value)
-                    }
-                    let existing = try Row.fetchOne(db,sql:"SELECT digest,result FROM commands WHERE principal=? AND command_id=?",arguments:[job.caller.principal,value["command_id"] as! String])
-                    if let existing {
-                        guard existing["digest"] as String == value["digest"] as? String else {throw CoreError("IDEMPOTENCY_CONFLICT","The operation receipt no longer matches its accepted intent.")}
-                    }
-                    // Never resurrect a reply scrubbed by a concurrent purge.
-                    // Purge/deletion advance their own epoch. Their content-free
-                    // success receipts can still be scrubbed by receipt identity.
-                    let pruned = existing.map {Self.isPrunedResult(jsonObject($0["result"]))} == true
-                    let expired = try pruned || (!["task_purge","media_round_delete"].contains(job.method) && purgeEpoch.changed(in:db))
-                    if expired {durable = jsonObject(Self.prunedResult)}
-                    let media = Self.mediaOwnerMethods.contains(job.method) || Self.mediaWorkerMethods.contains(job.method)
-                    if !media || existing == nil {
-                        try db.execute(sql:"INSERT INTO commands(principal,command_id,digest,result) VALUES (?,?,?,?) ON CONFLICT(principal,command_id) DO UPDATE SET result=excluded.result",
-                            arguments:[job.caller.principal,value["command_id"] as! String,value["digest"] as! String,try jsonString(media && !expired ? (durable["data"] as? JSON ?? durable) : durable)])
-                    } else if expired {
-                        try db.execute(sql:"UPDATE commands SET result=? WHERE principal=? AND command_id=?",arguments:[Self.prunedResult,job.caller.principal,value["command_id"] as! String])
+                    if job.method == BatchReviewOverlay.method {
+                        // The atomic verdict publication already owns the complete
+                        // result. Resolve only its digest and later purge epoch here.
+                        let digest = try self.storeString(db,sql:"SELECT digest FROM commands WHERE principal=? AND command_id=?",
+                                                          arguments:[job.caller.principal,command])
+                        guard let digest else {throw StoreRecovery.required("batch_review_receipt_unavailable")}
+                        guard digest == value["digest"] as? String else {
+                            throw CoreError("IDEMPOTENCY_CONFLICT","The batch verdict receipt no longer matches its accepted intent.")
+                        }
+                        if try purgeEpoch.changed(in:db) {
+                            try db.execute(sql:"UPDATE commands SET result=? WHERE principal=? AND command_id=?",
+                                           arguments:[Self.prunedResult,job.caller.principal,command])
+                        }
+                    } else {
+                        var durable = output
+                        if var data = durable["data"] as? JSON {data.removeValue(forKey:"claim_token");durable["data"] = self.redactBatchClaims(data)}
+                        if job.method == "attachment_read",!job.caller.isOwner {
+                            durable = try self.attachmentOperationReceipt(durable,params:params,operation:&value)
+                        }
+                        let existing = try Row.fetchOne(db,sql:"SELECT digest,result FROM commands WHERE principal=? AND command_id=?",arguments:[job.caller.principal,value["command_id"] as! String])
+                        if let existing {
+                            guard existing["digest"] as String == value["digest"] as? String else {throw CoreError("IDEMPOTENCY_CONFLICT","The operation receipt no longer matches its accepted intent.")}
+                        }
+                        // Never resurrect a reply scrubbed by a concurrent purge.
+                        // Purge/deletion advance their own epoch. Their content-free
+                        // success receipts can still be scrubbed by receipt identity.
+                        let pruned = existing.map {Self.isPrunedResult(jsonObject($0["result"]))} == true
+                        let expired = try pruned || (!["task_purge","media_round_delete"].contains(job.method) && purgeEpoch.changed(in:db))
+                        if expired {durable = jsonObject(Self.prunedResult)}
+                        let media = Self.mediaOwnerMethods.contains(job.method) || Self.mediaWorkerMethods.contains(job.method)
+                        if !media || existing == nil {
+                            try db.execute(sql:"INSERT INTO commands(principal,command_id,digest,result) VALUES (?,?,?,?) ON CONFLICT(principal,command_id) DO UPDATE SET result=excluded.result",
+                                arguments:[job.caller.principal,value["command_id"] as! String,value["digest"] as! String,try jsonString(media && !expired ? (durable["data"] as? JSON ?? durable) : durable)])
+                        } else if expired {
+                            try db.execute(sql:"UPDATE commands SET result=? WHERE principal=? AND command_id=?",arguments:[Self.prunedResult,job.caller.principal,value["command_id"] as! String])
+                        }
                     }
                     value["reply_write_admission"] = output["write_admission"]
                     value["state"] = "succeeded";value.removeValue(forKey:"outcome_unknown");value.removeValue(forKey:"error")
@@ -794,7 +818,8 @@ extension CommandRouter {
                     let receipt: JSON = expired ? jsonObject(Self.prunedResult) : ["command_id":value["command_id"]!,"error":error]
                     try db.execute(sql:"INSERT INTO commands(principal,command_id,digest,result) VALUES (?,?,?,?) ON CONFLICT(principal,command_id) DO UPDATE SET result=excluded.result",arguments:[job.caller.principal,errorCommand,errorDigest,try jsonString(receipt)])
                     value["state"] = "failed";value["error_result_command_id"] = errorCommand;value.removeValue(forKey:"error")
-                    value["recoverable"] = uncertain && !expired && !["backup_create","media_round_delete"].contains(job.method);value["outcome_unknown"] = uncertain
+                    let batchDeferred = job.method == BatchReviewOverlay.method && failure.code == "BATCH_REVIEW_RETRY"
+                    value["recoverable"] = (uncertain || batchDeferred) && !expired && !["backup_create","media_round_delete"].contains(job.method);value["outcome_unknown"] = uncertain
                 }
                 if value["started_at"] == nil {value["started_at"] = outcome.startedAt}
                 value["finished_at"] = now();value["updated_at"] = now();try self.saveOperation(db,value)

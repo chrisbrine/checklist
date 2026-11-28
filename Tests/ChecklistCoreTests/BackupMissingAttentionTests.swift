@@ -99,6 +99,97 @@ final class BackupMissingAttentionTests: XCTestCase {
         XCTAssertTrue(try data(f,"service_info")[attentionField] is NSNull)
     }
 
+    func testManagedDismissalFollowsOnlyTheExactFile() throws {
+        let f = try StorageFixture(fast:true),project = try f.project(),task = try f.task(project)
+        let capture = uuid()
+        let path = "source-captures/project-fixture/" + capture + "/source/docs/readme.md"
+        let original: JSON = [
+            "reason":"file_missing","next_step":"Recover the file.",
+            "family":"source_capture","record_id":capture,"relative_path":path,
+            "project_id":project["id"]!,"project_name":project["name"]!,"task_id":task["id"]!,
+        ]
+        let first = uuid(), retry = uuid(), differentFile = uuid()
+        func record(_ command: String, _ details: JSON) {
+            f.router!.recordBackupAttention(command:command,error:CoreError("BACKUP_IO_ERROR","Fixture missing file",details:details))
+        }
+        record(first,original)
+        let dismissal = try data(f,"backup_attention_dismiss",["failure_id":first])
+        record(retry,original)
+        let repeated = try XCTUnwrap(data(f,"storage_status")[attentionField] as? JSON)
+        XCTAssertEqual(repeated["command_id"] as? String,retry)
+        XCTAssertEqual(repeated["failure_id"] as? String,first)
+        XCTAssertEqual(try jsonString(try XCTUnwrap(repeated["dismissal"] as? JSON)),
+                       try jsonString(try XCTUnwrap(dismissal["dismissal"] as? JSON)))
+        XCTAssertTrue(try data(f,"service_info")[attentionField] is NSNull)
+
+        let otherPath = path + ".other"
+        var next = original
+        next["relative_path"] = otherPath
+        record(differentFile,next)
+        let attention = try XCTUnwrap(data(f,"service_info")[attentionField] as? JSON)
+        XCTAssertEqual(attention["failure_id"] as? String,differentFile)
+        XCTAssertEqual(attention["relative_path"] as? String,otherPath)
+        XCTAssertNil(attention["dismissal"])
+        XCTAssertThrowsError(try data(f,"backup_attention_dismiss",["failure_id":first])) {
+            XCTAssertEqual(($0 as? CoreError)?.code,"BACKUP_ATTENTION_CHANGED")
+        }
+    }
+
+    func testLegacyAttachmentDismissalSurvivesNamedRetry() throws {
+        let f = try StorageFixture(fast:true),project = try f.project(),task = try f.task(project)
+        let attachment = try add(f,project:project,task:task,name:"legacy-missing.bin",byte:1)
+        let path = URL(fileURLWithPath:try XCTUnwrap(attachment["path"] as? String))
+        try FileManager.default.moveItem(at:path,to:f.base.appendingPathComponent("retained-legacy"))
+        let old = uuid()
+        f.router!.recordBackupAttention(command:old,error:CoreError("BACKUP_IO_ERROR","Fixture legacy file loss",
+            details:["reason":"file_missing","next_step":"Recover the file.","project_id":project["id"]!,
+                     "attachment_id":attachment["id"]!,"representation":"original"]))
+        _ = try data(f,"backup_attention_dismiss",["failure_id":old])
+        let named = try refusedBackup(f,attachment:attachment,label:"named-retry-of-legacy-missing")
+        XCTAssertEqual(named["family"] as? String,"attachment_original")
+        XCTAssertEqual(named["failure_id"] as? String,old)
+        XCTAssertEqual((named["dismissal"] as? JSON)?["origin"] as? String,"human_ui")
+        XCTAssertTrue(try data(f,"service_info")[attentionField] is NSNull)
+    }
+
+    func testManagedReportsMatchExactPathForRequestAndNote() throws {
+        let f = try StorageFixture(fast:true),project = try f.project(),task = try f.task(project)
+        let agent = try worker(f,project:project,workspace:f.workspace)
+        let capture = uuid()
+        let path = "source-captures/project-fixture/" + capture + "/source/docs/readme.md"
+        let sibling = path + ".other"
+        func request(_ report: String) throws -> JSON {
+            try data(f,"human_request_create",["project_id":project["id"]!,"task_id":task["id"]!,
+                "title":"Backup missing " + report,"blocking":false,
+                "questions":[["id":"action","prompt":"How should this file be recovered?"]]],caller:agent)
+        }
+        let exact = try request(path)
+        _ = try request(sibling)
+        let note = try data(f,"message_send",["project_id":project["id"]!,"task_id":task["id"]!,
+            "body":"The backup refused because the file `" + path + "` is missing."],caller:agent)
+        f.router!.recordBackupAttention(command:uuid(),error:CoreError("BACKUP_IO_ERROR","Fixture missing capture",
+            details:["reason":"file_missing","next_step":"Recover the file.","family":"source_capture","record_id":capture,
+                     "relative_path":path,"project_id":project["id"]!,"task_id":task["id"]!]))
+        let linked = try XCTUnwrap(data(f,"service_info")[attentionField] as? JSON)
+        XCTAssertEqual(linked["request_id"] as? String,exact["id"] as? String)
+        XCTAssertEqual(linked["needs_you_request_id"] as? String,exact["id"] as? String)
+        XCTAssertNil(linked["note_id"])
+
+        // A redacted report can identify the exact current attempt by command ID.
+        let log = "source-executions/project-fixture/" + uuid() + "/output.log"
+        let logCommand = uuid()
+        let logNote = try data(f,"message_send",["project_id":project["id"]!,"task_id":task["id"]!,
+            "body":"The backup refused due to a missing file. The command ID was " + logCommand + "."],caller:agent)
+        f.router!.recordBackupAttention(command:logCommand,error:CoreError("BACKUP_IO_ERROR","Fixture missing execution log",
+            details:["reason":"file_missing","next_step":"Recover the file.","family":"source_execution_output","record_id":uuid(),
+                     "relative_path":log,"project_id":project["id"]!,"task_id":task["id"]!]))
+        let linkedNote = try XCTUnwrap(data(f,"service_info")[attentionField] as? JSON)
+        XCTAssertNil(linkedNote["request_id"])
+        XCTAssertEqual(linkedNote["note_id"] as? String,logNote["id"] as? String)
+        XCTAssertEqual(linkedNote["note_project_id"] as? String,project["id"] as? String)
+        XCTAssertNotEqual(linkedNote["note_id"] as? String,note["id"] as? String)
+    }
+
     func testOpenCrossProjectRequestRepresentsFailureAndExactRecordOpensAfterArchive() throws {
         let f = try StorageFixture(fast:true),project = try f.project(),task = try f.task(project)
         let otherWorkspace = f.base.appendingPathComponent("reporting-workspace")

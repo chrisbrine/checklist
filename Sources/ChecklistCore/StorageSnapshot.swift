@@ -36,6 +36,8 @@ struct StorageSnapshotManifest: Codable {
     var tableRows: [String:Int]? = nil
     // Added without changing format 1; older verified generations have no time.
     var capturedAt: String? = nil
+    // Earlier generations accepted some historical already-missing outcomes.
+    var managedLossProtocol: Int? = nil
 }
 struct StorageSnapshotReceipt {
     let kind = "checklist-store-snapshot"
@@ -128,6 +130,7 @@ enum StorageSnapshot {
                     _ = try SchemaMigrations.inspect(db)
                     let inventory = try StorageSnapshotAuthority.inventory(db,root:source,budget:budget,
                         checkUnsettledOriginal:sourceFiles.regularFileExists,
+                        checkManagedLoss:{try ManagedFileLoss.exists(sourceFiles,descriptor:$0)},
                         retainedExists:{try sourceFiles.regularOrLinkExists($0)})
                     return (inventory, try Int.fetchOne(db, sql: "PRAGMA user_version") ?? -1, try recordFamilyCounts(db), try tableCounts(db))
                 }
@@ -143,7 +146,7 @@ enum StorageSnapshot {
                 try budget.check()
                 let size: Int64
                 if object.kind == "file" {
-                    size = try sourceFiles.size(object.relativePath)
+                    size = try requiredPath(sourceFiles,object.relativePath) {try sourceFiles.size(object.relativePath)}
                     guard object.expectedSize == nil || object.expectedSize == size else { throw StorageSnapshotFailure.sourceChanged }
                     oversized = oversized || size > budget.maximumObjectBytes
                 } else { size = Int64(object.linkTarget?.utf8.count ?? 0) }
@@ -167,7 +170,8 @@ enum StorageSnapshot {
             for object in materialized { total = try budget.adding(object.size,to:total) }
             for descriptor in inventory.objects where descriptor.kind == "symlink" {
                 try budget.check()
-                guard let target = descriptor.linkTarget, try sourceFiles.linkTarget(descriptor.relativePath) == target,
+                let observed = try requiredPath(sourceFiles,descriptor.relativePath) {try sourceFiles.linkTarget(descriptor.relativePath)}
+                guard let target = descriptor.linkTarget, observed == target,
                       let expected = descriptor.expectedSHA256 else { throw StorageSnapshotFailure.sourceChanged }
                 total = try budget.adding(Int64(target.utf8.count), to: total)
                 try stage.writeLink("managed/" + descriptor.relativePath, target: target)
@@ -178,7 +182,8 @@ enum StorageSnapshot {
             let manifest = StorageSnapshotManifest(format: 3, kind: kind, operationID: operation.uuidString.lowercased(),
                 storeID: storeID, sourceRoot: source.path, schema: schema, databaseSHA256: database.0,
                 databaseSize: database.1, objects: materialized.sorted { $0.descriptor.relativePath < $1.descriptor.relativePath },
-                unavailable: inventory.unavailable, externalReferences: inventory.externalReferences, recordFamilies: families, tableRows: tables, capturedAt: capturedAt)
+                unavailable: inventory.unavailable, externalReferences: inventory.externalReferences, recordFamilies: families,
+                tableRows: tables, capturedAt: capturedAt, managedLossProtocol: 1)
             let manifestData = try encoded(manifest)
             budget.measurement.bytes = total + Int64(manifestData.count)
             budget.measurement.lowerBound = false
@@ -283,6 +288,18 @@ enum StorageSnapshot {
         return .init(operationID: operation, manifestSHA256: digest)
     }
 
+    private static func requiredPath<T>(_ files: StorageObjectFiles, _ path: String, _ read: () throws -> T) throws -> T {
+        do {return try read()}
+        catch {
+            let code: Int32?
+            if let failure = error as? StorageSnapshotFailure, case .systemCall(let system) = failure {
+                code = system.code
+            } else {code = ((error as? CoreError)?.details["posix_errno"] as? NSNumber)?.int32Value}
+            guard code == ENOENT else {throw error}
+            throw StorageSnapshotFailure.failed("fstatat",path:path,root:files.root.path,code:ENOENT)
+        }
+    }
+
     static func verify(_ files: StorageObjectFiles, operation: UUID, budget: StorageSnapshotBudget,
                        stageWitness: [Data: StorageFileDigestIdentity]? = nil) throws -> String {
         try budget.notify("verify_started")
@@ -292,12 +309,13 @@ enum StorageSnapshot {
         guard manifestSize <= budget.maximumManifestBytes else { throw budget.capacityFailure("snapshot_manifest_capacity") }
         let manifestData = try files.read("manifest.json", maximum: budget.maximumManifestBytes)
         try autoreleasepool {
-            guard let shape = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any], Set(shape.keys).subtracting(["recordFamilies","tableRows","capturedAt"]) == [
+            guard let shape = try JSONSerialization.jsonObject(with: manifestData) as? [String: Any], Set(shape.keys).subtracting(["recordFamilies","tableRows","capturedAt","managedLossProtocol"]) == [
                 "format", "kind", "operationID", "storeID", "sourceRoot", "schema", "databaseSHA256", "databaseSize", "objects", "unavailable", "externalReferences"
             ] else { throw StorageSnapshotFailure.incomplete }
         }
         try budget.check()
         let manifest = try JSONDecoder().decode(StorageSnapshotManifest.self, from: manifestData)
+        guard manifest.managedLossProtocol == nil || manifest.managedLossProtocol == 1 else {throw StorageSnapshotFailure.incomplete}
         guard [1, 2, 3].contains(manifest.format), manifest.kind == kind, manifest.operationID == operation.uuidString.lowercased(),
               UUID(uuidString: manifest.storeID) != nil, (0...SchemaMigrations.currentSchema).contains(manifest.schema), manifest.objects.count <= budget.maximumObjects else { throw StorageSnapshotFailure.incomplete }
         if let capturedAt = manifest.capturedAt {
@@ -326,7 +344,10 @@ enum StorageSnapshot {
                 if let counts = manifest.tableRows { guard counts == (try tableCounts(db)) else {throw StorageSnapshotFailure.incomplete} }
                 guard try Int.fetchOne(db, sql: "PRAGMA user_version") == manifest.schema else { throw StorageSnapshotFailure.incomplete }
                 let sourceRoot = URL(fileURLWithPath: manifest.sourceRoot, isDirectory: true)
-                return try StorageSnapshotAuthority.inventory(db, root: sourceRoot, budget: budget, objectRoot: files.root.appendingPathComponent("managed")) { relative in
+                return try StorageSnapshotAuthority.inventory(db,root:sourceRoot,budget:budget,
+                    objectRoot:files.root.appendingPathComponent("managed"),
+                    permitLegacyUnknownAbsence:manifest.managedLossProtocol == nil,
+                    checkManagedLoss:{try ManagedFileLoss.exists(inventoryFiles,descriptor:$0,relativePath:"managed/" + $0.relativePath)}) {relative in
                     let path = "managed/" + relative
                     // Only fresh owned stages have this exact no-follow listing.
                     // Publication rechecks its identity after hashing and rename.
@@ -345,7 +366,8 @@ enum StorageSnapshot {
         var total = try budget.adding(database.1, to: 0)
         total = try budget.adding(Int64(intentData.count), to: total)
         total = try budget.adding(Int64(manifestData.count), to: total)
-        try StorageSnapshotAuthority.validateCapturedLinks(manifest.objects.map(\.descriptor))
+        // The inventory reconstructed from the captured database has already
+        // validated the graph, including every exact unavailable target.
         for object in manifest.objects {
             let path = "managed/" + object.descriptor.relativePath
             _ = try StorageObjectFiles.parts(path)

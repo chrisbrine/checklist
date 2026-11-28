@@ -337,7 +337,7 @@ extension CommandRouter {
     func inbox(_ db: Database,_ p: JSON,_ c: Caller) throws -> JSON {
         guard let sid = c.sessionID else { throw CoreError("FORBIDDEN","This connection has no bound recipient.") }
         let pids: [String]
-        if p["project_id"] != nil { pids = [try scope(db,p,c)] } else { pids = c.projectIDs.filter { c.role != "assistant" || (c.assistantGrants[$0]?["read"] == true && c.assistantGrants[$0]?["receive_messages"] == true) } }
+        if p["project_id"] != nil { pids = [try scope(db,p,c)] } else { pids = try effectiveProjectIDs(db,c).filter { c.role != "assistant" || (c.assistantGrants[$0]?["read"] == true && c.assistantGrants[$0]?["receive_messages"] == true) } }
         var deliveries: [JSON] = [],skippedMalformed = 0
         for pid in pids {
             try assistantPermission(c,pid,"receive_messages")

@@ -1,3 +1,4 @@
+import ChecklistFileAccess
 import Foundation
 import GRDB
 
@@ -268,16 +269,30 @@ extension CommandRouter {
         var manual: [String:[Row]] = [:]
         guard !targets.isEmpty else {return TicketCleanupCommandObservation()}
         let keys = try jsonString(needles.keys.map {String(decoding:$0,as:UTF8.self)})
-        let cursor = try Row.fetchCursor(db,sql: Self.ticketPurgeReceiptScopesSQL() + "\n" + """
+        let manualPrefilter = manualPurgeBudget != nil
+        let receiptKeys = manualPrefilter ? ", receipt_keys AS MATERIALIZED (SELECT CAST(value AS BLOB) FROM json_each(?))" : ""
+        let unrelated = manualPrefilter ? """
+            CASE WHEN octet_length(c.result)<=\(TicketCleanupInventory.rowByteLimit) AND json_valid(c.result) THEN NOT EXISTS(
+                SELECT 1 FROM json_tree(c.result) AS token
+                WHERE (token.type='text' AND CAST(token.atom AS BLOB) IN (SELECT * FROM receipt_keys))
+                   OR (typeof(token.key)='text' AND CAST(token.key AS BLOB) IN (SELECT * FROM receipt_keys))
+            ) ELSE 0 END
+            """ : "0"
+        var arguments = try Self.ticketPurgeReceiptScopeArguments()
+        if manualPrefilter {arguments += StatementArguments([keys])}
+        let resultArguments: StatementArguments = [TicketCleanupInventory.rowByteLimit,Self.prunedResult]
+        arguments += resultArguments
+        let cursor = try Row.fetchCursor(db,sql:Self.ticketPurgeReceiptScopesSQL() + receiptKeys + "\n" + """
             SELECT c.rowid AS cleanup_row,c.principal,c.command_id,CAST(c.principal AS BLOB) AS cleanup_principal,
                    CAST(c.command_id AS BLOB) AS cleanup_command_id,
                    octet_length(c.principal) + octet_length(c.command_id) AS identity_bytes,
                    length(CAST(c.result AS BLOB)) AS result_bytes,
                    CASE WHEN length(CAST(c.result AS BLOB))<=? THEN c.result END AS result,
-                   scopes.position IS NOT NULL AS private_receipt,CAST(scopes.project AS BLOB) AS receipt_project
+                   scopes.position IS NOT NULL AS private_receipt,CAST(scopes.project AS BLOB) AS receipt_project,
+                   \(unrelated) AS no_sql_reference
             FROM commands c LEFT JOIN scopes ON scopes.position=c.rowid
             WHERE c.result<>?
-            """,arguments: try Self.ticketPurgeReceiptScopeArguments() + [TicketCleanupInventory.rowByteLimit,Self.prunedResult])
+            """,arguments:arguments)
         while let row = try cursor.next() {
             guard targets.contains(where:{selected.errors[$0] == nil}) else {break}
             try autoreleasepool {
@@ -290,7 +305,14 @@ extension CommandRouter {
                 let raw: String? = row["result"]
                 if targets.contains(where:{!matched.contains($0) && selected.errors[$0] == nil}) {
                     var inspected = false
-                    if let raw,let payload = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) {
+                    if row["no_sql_reference"] as Bool,let raw,raw.utf8.count == row["result_bytes"] as Int {
+                        // Plain, validated JSON has identical string bytes in
+                        // SQLite and Foundation. Unusual encodings use the old proof.
+                        inspected = raw.utf8.withContiguousStorageIfAvailable {
+                            checklist_json_is_plain_object($0.baseAddress,$0.count) != 0
+                        } ?? false
+                    }
+                    if !inspected,let raw,let payload = try? JSONSerialization.jsonObject(with:Data(raw.utf8)) {
                         var budget = 2000000
                         inspected = Self.visitTicketPurgeReceiptTokens(payload,budget:&budget) {
                             matched.formUnion(needles[Data($0.utf8)] ?? [])

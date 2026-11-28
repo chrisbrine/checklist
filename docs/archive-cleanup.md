@@ -55,6 +55,10 @@ Playtest reviewers can set `retain_cited_files:true` with their assessed pass/re
 
 Trusted-owner preview and confirmation each prepare on a read snapshot. The ticket can have more than 4,096 selected records, history events or command receipts. Confirmation selects exact command primary keys before taking the writer. It scans complete result values and keys when necessary, including oversized results through SQLite, and retains only receipt identities in the plan. Ordinary results need an exact removed ID. Private operation receipts with no discoverable ID follow their recorded project or store scope. A foreign result is preserved when its scope and contents prove it is unrelated. Command identities and intent digests survive the scrub.
 
+The project index narrows potential direct and inherited owners for UUID projects. The candidate query admits possible owners for normal validation. The reference proof still validates the full record corpus and checks exact references across projects.
+
+During confirmation, SQLite tests complete string values and keys in command results. Plain JSON that has no matching key or value needs no further decoding. Matching, malformed and unusually encoded results still receive the existing receipt proof, and private receipt scope applies independently. Confirmation prepares bound command row IDs, project-and-type record IDs and event sequences on that same snapshot. The writer rechecks the snapshot version in its transaction and applies the selected changes in batches. Each batch must affect the planned number of rows. The existing SQLite and transaction deadline still cover the entire write.
+
 | Limit | Reason |
 | --- | --- |
 | 64 MiB of charged plan state per observation | Bounds the estimated retained decoded records, reference tokens, history, receipt identities, backup summaries and byte descriptors. The estimate includes capacity for indexes and serialization. Process RSS also includes SQLite, temporary decoding, the shared backup index and the rest of the service. |

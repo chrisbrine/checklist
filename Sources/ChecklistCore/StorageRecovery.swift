@@ -141,12 +141,36 @@ extension CommandRouter {
         }
     }
 
-    private func authorizeStorageBackup(_ db: Database,params: JSON,caller: Caller) throws {
-        if caller.isOwner { return }
+    @discardableResult
+    private func authorizeStorageBackup(_ db: Database,params: JSON,caller: Caller) throws -> String? {
+        if caller.isOwner { return nil }
         try worker(caller)
         let pid = try scope(db,params,caller,write:true)
         try requireAgentEditAuthority(db,project:record(db,pid,type:"project"),caller:caller)
+        return pid
     }
+
+    private func visibleBackupFailure(_ failure: CoreError, caller: Caller, project: String?) -> CoreError {
+        guard !caller.isOwner, failure.code == "BACKUP_IO_ERROR", failure.details["reason"] as? String == "file_missing",
+              project == nil || !EnvelopeStorageIdentity.equal(project,failure.details["project_id"] as? String) else {
+            return failure
+        }
+        let step = "Do not retry. Keep the store and existing backups and report this command ID to the owner."
+        return CoreError("BACKUP_IO_ERROR","The backup could not find a required managed file. " + step,
+            details:["reason":"file_missing","command_outcome":"rejected","retryable":false,"next_step":step])
+    }
+    /// A pending or failed publication can rename the entire destination.
+    /// Keep every managed namespace outside that directory's authority.
+    func permitsStorageBackupPublication(_ destination: URL) throws -> Bool {
+        // Path opens later reject directory symlinks. Compare normalized case
+        // aliases here without using a synchronous external path lookup.
+        let path = try StorageFolderAccess.lexicalPath(destination.path).precomposedStringWithCanonicalMapping.lowercased()
+        let store = try StorageFolderAccess.lexicalPath(root.path).precomposedStringWithCanonicalMapping.lowercased()
+        guard !containsPath(path,store) else {return false}
+        return !["objects","icons","source-captures","source-executions","source-build-cache","staging"]
+            .contains {containsPath(store + "/" + $0,path)}
+    }
+
     private func storageBackupDestination(params: JSON,caller: Caller,command: String) throws -> URL {
         if caller.isOwner,params["path"] != nil {
             return URL(fileURLWithPath:try text(params,"path"),isDirectory:true).standardizedFileURL
@@ -167,8 +191,9 @@ extension CommandRouter {
         budget.beginTiming(operation: "backup_create", command: params["command_id"] as? String)
         var timingOutcome = "failed"
         defer { budget.finishTiming(outcome: timingOutcome) }
+        var authorizedProject: String? = nil
         do {
-            try readForPreparation { try authorizeStorageBackup($0,params:params,caller:caller) }
+            authorizedProject = try readForPreparation { try authorizeStorageBackup($0,params:params,caller:caller) }
             try backupWrites.beginCapture()
             defer {backupWrites.endBackup(router:self)}
             var budget = budget
@@ -199,6 +224,11 @@ extension CommandRouter {
             return result
         } catch {
             let reported = budget.reporting(error)
+            // Keep the captured failure in owner attention. The operation reply
+            // can expose names only from its authenticated requested workspace.
+            if let failure = reported as? CoreError {
+                throw visibleBackupFailure(failure,caller:caller,project:authorizedProject)
+            }
             guard let failure = reported as? StorageSnapshotFailure else {throw reported}
             let code: String, message: String
             switch failure {
@@ -216,15 +246,16 @@ extension CommandRouter {
                 throw CoreError("OUTCOME_UNKNOWN","Backup publication could not be confirmed. Check the last change using the original command before retrying.",details:["command_id":params["command_id"] ?? "","command_outcome":"unknown","reason":"backup_publication_uncertain"])
             case .limit, .freeSpace, .deadline: throw reported // Converted by the shared budget above.
             }
-            // CL-362: the path and errno stay in the reply and the log. This command
-            // ID is finished (a rejected operation stays failed), so every retry uses a new one.
+            // CL-362: retain full system diagnostics for the owner and the log.
+            // A rejected operation stays failed under its original command ID.
             let report = StorageFailureReport(failure)
             report.log()
             var details = report.details
             details["command_outcome"] = "rejected"
             details["next_step"] = report.backupNextStep
             let cause = report.system == nil ? "" : " " + report.explanation
-            throw CoreError(code,message + cause + " " + report.backupNextStep,details:details)
+            let publicFailure = CoreError(code,message + cause + " " + report.backupNextStep,details:details)
+            throw visibleBackupFailure(publicFailure,caller:caller,project:authorizedProject)
         }
     }
     private func createStorageBackup(params: JSON,caller: Caller,budget: StorageSnapshotBudget,retention: StorageSnapshotRetention) throws -> JSON {
@@ -260,9 +291,9 @@ extension CommandRouter {
             return (identity, operation, replay)
         }
         if var replay { replay["replayed"] = true;return replay }
-        guard destination.path != root.standardizedFileURL.path,
-              !destination.path.hasPrefix(root.standardizedFileURL.path + "/objects/"),
-              !destination.path.hasPrefix(root.standardizedFileURL.path + "/source-captures/") else { throw CoreError("INVALID_INPUT","Choose a separate backup destination.") }
+        guard try permitsStorageBackupPublication(destination) else {
+            throw CoreError("INVALID_INPUT","Choose a backup destination outside active managed files.")
+        }
         let parent = destination.deletingLastPathComponent(), name = destination.lastPathComponent
         let stage = parent.appendingPathComponent(StorageSnapshot.names(operation).staging)
         func commitBackup(_ receipt: StorageSnapshotReceipt) throws -> JSON {

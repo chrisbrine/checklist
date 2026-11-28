@@ -1,0 +1,59 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Trusted app Checklist orchestrator designation",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["designate", "revoke", "current"],
+  "properties": {
+    "designate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command_id", "expected_revision", "action", "session_id"],
+      "properties": {
+        "command_id": {"$ref": "#/$defs/uuid"},
+        "expected_revision": {"$ref": "#/$defs/revision"},
+        "action": {"const": "designate"},
+        "session_id": {"$ref": "#/$defs/sessionID"}
+      }
+    },
+    "revoke": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["command_id", "expected_revision", "action"],
+      "properties": {
+        "command_id": {"$ref": "#/$defs/uuid"},
+        "expected_revision": {"$ref": "#/$defs/revision"},
+        "action": {"const": "revoke"}
+      }
+    },
+    "current": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["revision", "designation"],
+      "properties": {
+        "revision": {"$ref": "#/$defs/revision"},
+        "designation": {
+          "oneOf": [
+            {"type": "null"},
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["session_id", "project_id", "label", "active"],
+              "properties": {
+                "session_id": {"$ref": "#/$defs/sessionID"},
+                "project_id": {"$ref": "#/$defs/uuid"},
+                "label": {"type": "string"},
+                "active": {"type": "boolean"}
+              }
+            }
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "uuid": {"type": "string", "format": "uuid"},
+    "revision": {"type": "integer", "minimum": 0},
+    "sessionID": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S"}
+  }
+}

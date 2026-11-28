@@ -82,7 +82,7 @@ extension CommandRouter {
           try dbQueue.writeWithoutTransaction { db in
             var result: JSON = [:]
             try self.withValidatedDomainTransaction(db) {
-            var session = try scoped(db, resumption.sessionID, resumption.projectID, type: "session")
+            var session = try scoped(db, resumption.sessionID, resumption.projectID, type: "session", includeOrchestrator: false)
             guard EnvelopeStorageIdentity.equal(session["installation"] as? String ?? "", resumption.oldInstallation),
                   EnvelopeStorageIdentity.equal(session["execution_domain"] as? String ?? "", resumption.oldExecutionDomain),
                   EnvelopeStorageIdentity.equal(session["provider"] as? String ?? "", resumption.provider),
@@ -225,7 +225,7 @@ extension CommandRouter {
           try dbQueue.writeWithoutTransaction { db in
             var result: JSON = [:]
             try self.withValidatedDomainTransaction(db) {
-            var session = try scoped(db, proof.sessionID, proof.projectID, type: "session")
+            var session = try scoped(db, proof.sessionID, proof.projectID, type: "session", includeOrchestrator: false)
             guard EnvelopeStorageIdentity.equal(session["installation"] as? String ?? "", proof.installation),
                   EnvelopeStorageIdentity.equal(session["execution_domain"] as? String ?? "", proof.executionDomain),
                   EnvelopeStorageIdentity.equal(session["provider"] as? String ?? "", proof.provider),

@@ -106,6 +106,7 @@ extension CommandRouter {
                     "revision"),
                     path:selected ?? path,
                     sha256:a["sha256"] as? String,
+                    wasAvailable:a["availability"] as? String == "available",
                     failure:failure)
             }
             // CL-404: a read of the original's bytes (also a preview with no separate file) refuses a cleaned original.
@@ -205,13 +206,14 @@ extension CommandRouter {
         guard let stored = attachment["path"] as? String else { throw Self.cleanedOriginalError }
         let size = (attachment["size"] as? NSNumber)?.int64Value ?? 0
         guard Int64(offset) < size || (offset == 0 && size == 0) else { throw CoreError("INVALID_INPUT","offset is past the end of this \(size)-byte file.") }
-        // CL-404: a failed range read records the same availability observation as a whole-file
-        // read. The writer path marks an available original unavailable and its import job
-        // repair_required. A bad range or a cleaned original records nothing.
+        // CL-404: keep the exact original basis for an availability observation.
+        // A worker receives the read failure before the admitted observation writes.
+        // A bad range or a cleaned original records nothing.
         func observed(_ failure: CoreError) throws -> Error {
             ManagedOriginalReadFailure(projectID:try StoredRecord(attachment,family:"Attachments").string("project_id"),
                 attachmentID:try StoredRecord(attachment,family:"Attachments").string("id"),revision:int(attachment,"revision"),
-                path:stored,sha256:attachment["sha256"] as? String,failure:failure)
+                path:stored,sha256:attachment["sha256"] as? String,
+                wasAvailable:attachment["availability"] as? String == "available",failure:failure)
         }
         let bytes: Data
         do { bytes = try StorageObjectFiles(root:root).read(try managedRelative(stored,family:"objects"),offset:Int64(offset),length:length,expectedSize:size) }

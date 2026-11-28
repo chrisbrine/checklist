@@ -9,8 +9,14 @@ extension CommandRouter {
         if c.role == "assistant" && method == "session_register" { throw CoreError("FORBIDDEN","Assistants connect through owner enrollment and never register a work session.") }
         let id: String
         if c.isOwner { id = p["session_id"] as? String ?? uuid() } else { guard let sid = c.sessionID else { throw CoreError("FORBIDDEN","This connection has no bound native session.") }; id = sid }
-        if !c.isOwner,(try? scoped(db,id,pid,type:"session")) == nil { throw CoreError("FORBIDDEN","Pair this connection in the app before registering its session.") }
-        var r = (try? scoped(db,id,pid,type:"session")) ?? ["id":id,"project_id":pid,"revision":0,"created_at":now()]
+        let registered = try? scoped(db,id,pid,type:"session",includeOrchestrator:false)
+        if registered == nil {
+            if c.isOwner,try orchestratorSession(db,pid,id:id) != nil {
+                throw CoreError("BINDING_CHANGED","Change this conversation's registration in its original project.")
+            }
+            guard c.isOwner else {throw CoreError("FORBIDDEN","Register or update this conversation in its original project.")}
+        }
+        var r = registered ?? ["id":id,"project_id":pid,"revision":0,"created_at":now()]
         let original = r
         if !c.isOwner, p["state"] as? String == "revoked" || bool(r,"owner_revoked") || bool(r,"owner_reconnect_allowed") || ["revoked","ended"].contains(r["state"] as? String ?? "") {
             throw CoreError("FORBIDDEN","Only the owner can disconnect a conversation or allow it again.")

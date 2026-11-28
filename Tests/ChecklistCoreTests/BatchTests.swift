@@ -195,6 +195,167 @@ extension CoreTests {
         XCTAssertEqual(strings(retry,"task_ids"),[second["id"] as! String]);XCTAssertEqual(strings(retry["triage"] as! JSON,"task_ids"),[second["id"] as! String])
         try assertEmptyTriage(p,group);try assertEmptyTriage(p,reviewGroup)
     }
+
+    private func batchReviewPublicationFixture() throws -> (project: JSON, reviewer: Caller, input: JSON, claims: [JSON]) {
+        let project = try self.project()
+        let tickets = try ["First verdict", "Second verdict"].map { try ready(project, task(project, $0)) }
+        let implementation = try triage(project)
+        for ticket in tickets { try addTriage(project, implementation, ticket) }
+        let prepared = try prepareImplementationBatch(project, implementation, tickets)
+        let claimed = try claimFixedBatch(project, prepared)["claims"] as! [JSON]
+        _ = try call("batch_submit", ["project_id": project["id"]!, "batch_id": prepared["id"]!, "expected_revision": 1,
+                                      "members": try claimed.map { try batchArtifactInput(project, $0) }])
+        let reviewer = Caller(role: "owner", installation: "publication-reviewer", projectIDs: [])
+        let reviewTriage = try triage(project, "Publication review", phase: "review")
+        for ticket in tickets { try addTriage(project, reviewTriage, ticket) }
+        let batch = try prepareReviewBatch(project, reviewTriage, tickets, reviewer)
+        let claims = try claimFixedBatch(project, batch, reviewer)["claims"] as! [JSON]
+        let verdicts: [JSON] = claims.enumerated().map { index, claim in
+            var input: JSON = ["attempt_id": claim["id"]!, "claim_token": claim["claim_token"]!,
+                               "review_request_id": claim["review_request_id"]!, "target_manifest_id": claim["manifest_id"]!,
+                               "gate": "review", "verdict": index == 0 ? "blocked" : "reject"]
+            if index == 0 { input["reason"] = "Synthetic reviewer-side wait" }
+            else { input["findings"] = [["client_ref": "defect", "description": "The second result needs work"]] }
+            return input
+        }
+        return (project, reviewer,
+                ["project_id": project["id"]!, "batch_id": batch["id"]!, "expected_revision": 1,
+                 "command_id": uuid(), "members": verdicts], claims)
+    }
+
+    func testPreparedBatchReviewMatchesDirectVerdictsAndReplaysOriginalOrder() throws {
+        let fixture = try batchReviewPublicationFixture()
+        let project = try XCTUnwrap(fixture.project["id"] as? String)
+        let files = try router.prepareCommandFiles(method: "batch_review_record", params: fixture.input, caller: fixture.reviewer)
+        func state(_ db: Database, since sequence: Int) throws -> [String] {
+            let attempts = try fixture.claims.map { claim in
+                let attempt = try router.record(db, claim["id"] as! String, type: "attempt")
+                let task = try router.record(db, attempt["task_id"] as! String, type: "task")
+                let request = try router.record(db, attempt["review_request_id"] as! String, type: "review_request")
+                return try jsonString(["attempt": attempt["state"]!, "status": task["status_id"]!,
+                                       "request": request["state"]!, "target": task["current_manifest_id"] ?? NSNull()])
+            }
+            let events = try String.fetchAll(db, sql: "SELECT kind FROM events WHERE project_id=? AND seq>? ORDER BY seq",
+                                             arguments: [project, sequence])
+            return attempts + events
+        }
+        func outcomes(_ value: JSON) throws -> String {
+            let results = try XCTUnwrap(value["results"] as? [JSON])
+            return try jsonString(results.map {
+                $0.filter { ["task_id", "gate", "verdict", "key", "title", "review_request_id", "manifest_id"].contains($0.key) }
+            })
+        }
+        let sequence = try router.dbQueue.read { try Int.fetchOne($0, sql: "SELECT MAX(seq) FROM events")! }
+        let reference = try router.dbQueue.writeWithoutTransaction { db -> (String, [String]) in
+            router.commandPreparation = files
+            defer { router.commandPreparation = CommandPreparation() }
+            var result = ("", [String]())
+            try router.withValidatedDomainTransaction(db) {
+                let direct = try router.batchWork(db, fixture.input, fixture.reviewer, "batch_review_record")
+                result = (try outcomes(direct), try state(db, since: sequence))
+                return .rollback
+            }
+            return result
+        }
+        let first = try router.handle(method: "batch_review_record", params: fixture.input, caller: fixture.reviewer)
+        XCTAssertEqual(try outcomes(XCTUnwrap(first["data"] as? JSON)), reference.0)
+        XCTAssertEqual(try router.dbQueue.read { try state($0, since: sequence) }, reference.1)
+        let replay = try router.handle(method: "batch_review_record", params: fixture.input, caller: fixture.reviewer)
+        XCTAssertEqual(replay["replayed"] as? Bool, true)
+        XCTAssertEqual(try jsonString(XCTUnwrap(first["data"] as? JSON)), try jsonString(XCTUnwrap(replay["data"] as? JSON)))
+        XCTAssertEqual(first["event_cursor"] as? String, replay["event_cursor"] as? String)
+        XCTAssertEqual(try router.dbQueue.read { try state($0, since: sequence) }, reference.1)
+    }
+
+    func testPreparedBatchReviewLateRefusalLeavesAllMembersLive() throws {
+        let fixture = try batchReviewPublicationFixture()
+        var input = fixture.input
+        var verdicts = input["members"] as! [JSON]
+        verdicts[1]["target_manifest_id"] = uuid()
+        input["members"] = verdicts
+        let before = try call("snapshot")
+        assertCode("REVIEW_TARGET_MISMATCH") {
+            _ = try router.handle(method: "batch_review_record", params: input, caller: fixture.reviewer)
+        }
+        let after = try call("snapshot")
+        for key in ["attempts", "tasks", "events", "groups"] {
+            XCTAssertEqual(try jsonString(before[key]!), try jsonString(after[key]!))
+        }
+        _ = try router.handle(method: "batch_review_record", params: fixture.input, caller: fixture.reviewer)
+    }
+
+    func testPreparedBatchReviewRechecksExactLiveSetAfterAnInterveningRelease() throws {
+        let fixture = try batchReviewPublicationFixture()
+        router.batchReviewPreparedProbe = {
+            self.router.batchReviewPreparedProbe = nil
+            let released = fixture.claims[1]
+            try self.call("work_release", ["project_id": fixture.project["id"]!, "attempt_id": released["id"]!,
+                                          "claim_token": released["claim_token"]!, "reason": "Release during preparation"],
+                          fixture.reviewer)
+        }
+        assertCode("STALE_CLAIM") {
+            _ = try router.handle(method: "batch_review_record", params: fixture.input, caller: fixture.reviewer)
+        }
+        let state = try router.dbQueue.read {
+            try router.record($0, fixture.claims[0]["id"] as! String, type: "attempt")["state"] as? String
+        }
+        XCTAssertEqual(state, "active")
+    }
+
+    func testPreparedBatchReviewPublishesAnExistingBackupQueueHeadUnderItsOriginalID() throws {
+        let fixture = try batchReviewPublicationFixture()
+        let router = try XCTUnwrap(self.router)
+        let command = try XCTUnwrap(fixture.input["command_id"] as? String)
+        try router.backupWrites.beginCapture()
+        defer { router.backupWrites.endBackup(router:router) }
+        let queued = try router.handle(method:"batch_review_record",params:fixture.input,caller:fixture.reviewer)
+        XCTAssertEqual(queued["command_outcome"] as? String,"queued")
+        router.configureCommandOperations(on:DispatchQueue(label:"test-batch-review-legacy-operations"))
+        let beforeRelease = try router.handle(method:"batch_review_record",params:fixture.input,caller:fixture.reviewer)
+        XCTAssertEqual(beforeRelease["command_outcome"] as? String,"queued")
+        let drained = expectation(description:"Original backup-queued verdict finished")
+        drained.assertForOverFulfill = false
+        router.observeWriteAdmission { [weak router] in
+            if router?.writeAdmissionStatus["locked"] as? Bool == false { drained.fulfill() }
+        }
+        defer { router.observeWriteAdmission {} }
+        router.backupWrites.endCapture(router:router)
+        wait(for:[drained],timeout:15)
+        let status = try call("command_status",["project_id":fixture.project["id"]!,"command_id":command],fixture.reviewer)
+        XCTAssertEqual(status["state"] as? String,"applied")
+        XCTAssertNil(status["operation_id"])
+        let result = try XCTUnwrap(status["result"] as? JSON)
+        let data = try XCTUnwrap(result["data"] as? JSON)
+        XCTAssertEqual((data["results"] as? [JSON])?.compactMap { $0["verdict"] as? String },["blocked","reject"])
+        let replay = try router.handle(method:"batch_review_record",params:fixture.input,caller:fixture.reviewer)
+        XCTAssertEqual(replay["replayed"] as? Bool,true)
+        XCTAssertEqual(try jsonString(XCTUnwrap(replay["data"] as? JSON)),try jsonString(data))
+        XCTAssertFalse(try router.hasCommandOperation(params:fixture.input,caller:fixture.reviewer))
+    }
+
+    func testPreparedBatchReviewRefusesAReplacedStoreFolderBeforePublication() throws {
+        let fixture = try batchReviewPublicationFixture()
+        let original = router.root
+        let renamed = original.deletingLastPathComponent().appendingPathComponent("moved-" + uuid(),isDirectory:true)
+        router.batchReviewPreparedProbe = {
+            try FileManager.default.moveItem(at:original,to:renamed)
+            try FileManager.default.createDirectory(at:original,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+        }
+        defer {
+            router.batchReviewPreparedProbe = nil
+            if FileManager.default.fileExists(atPath:renamed.path) {
+                do {
+                    if FileManager.default.fileExists(atPath:original.path) {
+                        try FileManager.default.moveItem(at:original,to:renamed.appendingPathComponent("replacement-probe"))
+                    }
+                    try FileManager.default.moveItem(at:renamed,to:original)
+                } catch { XCTFail("Could not restore the owned fixture: \(error)") }
+            }
+        }
+        assertCode("STORAGE_GATE_UNAVAILABLE") {
+            _ = try router.handle(method:"batch_review_record",params:fixture.input,caller:fixture.reviewer)
+        }
+    }
     func testPhaseCompletionOverridesLegacyMilestoneAndZeroGateCompletionStaysHonest() throws {
         var p = try project();p = try call("policy_apply",["project_id":p["id"]!,"expected_revision":p["revision"]!,"policy":["required_gates":[]]])
         let task = try ready(p,self.task(p)),group = try triage(p);try addTriage(p,group,task,"review_accepted")

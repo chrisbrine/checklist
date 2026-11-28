@@ -59,7 +59,7 @@ extension TicketLifecycleCleanupTests {
         var corpusStreams = 0,jobStreams = 0
         let prepared = try router.readers!.read {db in
             db.trace {if case .statement(let statement) = $0 {
-                if statement.sql.contains("FROM records ORDER BY rowid") {corpusStreams += 1}
+                if statement.sql.hasSuffix("FROM records ORDER BY records.rowid") {corpusStreams += 1}
                 if statement.sql.contains("records_scope"),statement.sql.contains("storage_job") {jobStreams += 1}
             }}
             defer {db.trace(nil)}

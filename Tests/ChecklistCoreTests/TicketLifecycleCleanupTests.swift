@@ -153,6 +153,39 @@ final class TicketLifecycleCleanupTests: XCTestCase {
         let recovered = try router.dbQueue.read {try router.record($0,attachment["id"] as! String,type:"attachment")}
         XCTAssertEqual(recovered["availability"] as? String,"original_missing")
     }
+    func testCL529DoneCleanupFencesAnUnavailableOriginalThatReappeared() throws {
+        let (_,_,attachment) = try fixture()
+        let id = try XCTUnwrap(attachment["id"] as? String)
+        let path = try XCTUnwrap(attachment["path"] as? String)
+        try router.dbQueue.writeWithoutTransaction { db in
+            var unavailable = try router.record(db,id,type:"attachment")
+            unavailable["availability"] = "unavailable"
+            try router.withValidatedDomainTransaction(db) {
+                try router.save(db,router.revised(unavailable),type:"attachment");return .commit
+            }
+        }
+        // The exact bytes are present even though an older read found them unavailable.
+        XCTAssertTrue(FileManager.default.fileExists(atPath:path))
+        try pass()
+        try router.dbQueue.writeWithoutTransaction { db in
+            try db.execute(sql:"""
+                CREATE TEMP TRIGGER reject_unavailable_cleanup_outcome BEFORE INSERT ON events
+                WHEN NEW.kind='ticket_evidence_cleanup_outcome'
+                BEGIN SELECT RAISE(ABORT,'fixture outcome write failed'); END
+                """)
+        }
+        try router.runTicketObjectDeletionCohort()
+        XCTAssertFalse(FileManager.default.fileExists(atPath:path))
+        let stored = try router.dbQueue.read {try router.record($0,id,type:"attachment")}
+        XCTAssertEqual(stored["availability"] as? String,CommandRouter.originalCleanupPending)
+        try router.dbQueue.writeWithoutTransaction { db in
+            try db.execute(sql:"DROP TRIGGER reject_unavailable_cleanup_outcome")
+        }
+        try finish()
+        let recovered = try router.dbQueue.read {try router.record($0,id,type:"attachment")}
+        XCTAssertEqual(recovered["availability"] as? String,"original_missing")
+        XCTAssertNotNil(try AttachmentOriginalLoss.recorded(in:recovered))
+    }
     // Deletion-engine fixtures inspect the full internal projection. Public read
     // summary/detail paging is covered separately by TicketCleanupReceiptReadTests.
     func receipts(_ p: JSON) throws -> [JSON] {
@@ -277,6 +310,106 @@ final class TicketLifecycleCleanupTests: XCTestCase {
 }
 
 extension TicketLifecycleCleanupTests {
+    func testCL529DoneCaptureOutcomeRollbackKeepsBackupVerifiable() throws {
+        let (project,task,attachment) = try fixture()
+        let pid = project["id"] as! String,tid = task["id"] as! String,cid = uuid(),mid = uuid()
+        let source = "source-captures/" + pid + "/" + cid + "/source"
+        let captureFile = source + "/docs/evidence.md"
+        let preview = "objects/" + uuid() + ".preview.png"
+        let bytes = Data("captured evidence".utf8), files = try StorageObjectFiles(root:router.root)
+        let capture: JSON = ["id":cid,"project_id":pid,"task_id":tid,"revision":1,"snapshot_path":source,
+            "files":[["path":"docs/evidence.md","kind":"file","sha256":ChecklistCore.hash(bytes),"size":bytes.count]]]
+        let manifest: JSON = ["id":mid,"project_id":pid,"task_id":tid,"revision":1,"evidence":["source_capture":capture]]
+        try files.writeNew(captureFile,bytes:bytes)
+        try files.writeNew(preview,bytes:Data("owned preview".utf8))
+        try write {db in
+            try self.router.save(db,capture,type:"source_capture")
+            try self.router.save(db,manifest,type:"manifest")
+            var a = try self.router.record(db,attachment["id"] as! String,type:"attachment")
+            a["preview_path"] = preview
+            try self.router.save(db,self.router.revised(a),type:"attachment")
+        }
+        try pass()
+        try router.dbQueue.writeWithoutTransaction {db in
+            try db.execute(sql:"""
+                CREATE TEMP TRIGGER reject_capture_cleanup_outcome BEFORE INSERT ON events
+                WHEN NEW.kind='ticket_evidence_cleanup_outcome'
+                BEGIN SELECT RAISE(ABORT,'fixture outcome write failed'); END
+                """)
+        }
+        for _ in 0..<4 {
+            router.ticketCleanupYieldAt = nil
+            try router.runTicketObjectDeletionCohort()
+            if try !files.regularOrLinkExists(captureFile), try !files.regularOrLinkExists(preview) {break}
+        }
+        XCTAssertFalse(try files.regularOrLinkExists(captureFile))
+        XCTAssertFalse(try files.regularOrLinkExists(preview))
+        let saved = try router.dbQueue.read {db in
+            try (jsonString(router.record(db,cid,type:"source_capture")),jsonString(router.record(db,mid,type:"manifest")))
+        }
+        XCTAssertEqual(saved.0,try jsonString(capture))
+        XCTAssertEqual(saved.1,try jsonString(manifest))
+        let destination = directory.appendingPathComponent("capture-fence-backup")
+        XCTAssertEqual(try call("backup_create",["path":destination.path])["status"] as? String,"complete")
+        let previewResult = try call("restore_preview",["path":destination.path])
+        XCTAssertEqual(previewResult["state"] as? String,"complete")
+    }
+
+    func testCL529DonePreviewAliasKeepsBackupVerifiableAfterOutcomeRollback() throws {
+        let (_,_,attachment) = try fixture()
+        let id = attachment["id"] as! String
+        let path = attachment["path"] as! String
+        try write {db in
+            var a = try self.router.record(db,id,type:"attachment")
+            a["preview_path"] = a["path"]
+            try self.router.save(db,self.router.revised(a),type:"attachment")
+        }
+        try pass()
+        try router.dbQueue.writeWithoutTransaction {db in
+            try db.execute(sql:"""
+                CREATE TEMP TRIGGER reject_preview_cleanup_outcome BEFORE INSERT ON events
+                WHEN NEW.kind='ticket_evidence_cleanup_outcome'
+                BEGIN SELECT RAISE(ABORT,'fixture outcome write failed'); END
+                """)
+        }
+        try router.runTicketObjectDeletionCohort()
+        XCTAssertFalse(FileManager.default.fileExists(atPath:path))
+        let destination = directory.appendingPathComponent("preview-alias-backup")
+        XCTAssertEqual(try call("backup_create",["path":destination.path])["status"] as? String,"complete")
+    }
+
+    func testCL529DoneCaptureCleanupDoesNotAccountForPreviouslyMissingFiles() throws {
+        let (project,task,_) = try fixture()
+        let pid = project["id"] as! String,cid = uuid()
+        let bytes = Data("missing evidence".utf8)
+        let capture: JSON = ["id":cid,"project_id":pid,"task_id":task["id"]!,"revision":1,
+            "snapshot_path":"source-captures/" + pid + "/" + cid + "/source",
+            "files":[["path":"missing.md","kind":"file","sha256":ChecklistCore.hash(bytes),"size":bytes.count]]]
+        try write {db in try self.router.save(db,capture,type:"source_capture")}
+        try pass()
+        try finish()
+        XCTAssertThrowsError(try call("backup_create",["path":directory.appendingPathComponent("missing-capture-backup").path])) {
+            XCTAssertEqual(($0 as? CoreError)?.code,"BACKUP_IO_ERROR")
+        }
+    }
+
+    func testCL529PendingCaptureCleanupKeepsEmbeddedManifestAuthority() throws {
+        let (project,task,_) = try fixture()
+        let pid = project["id"] as! String,cid = uuid(),mid = uuid()
+        let pending = PendingSourceCapture(id:cid,namespace:"project-" + ChecklistCore.hash(Data(pid.utf8)))
+        let source = pending.directory + "/source", bytes = Data("submitted evidence".utf8)
+        let capture: JSON = ["id":cid,"project_id":pid,"task_id":task["id"]!,"revision":1,"snapshot_path":source,
+            "files":[["path":"evidence.md","kind":"file","sha256":ChecklistCore.hash(bytes),"size":bytes.count]]]
+        let manifest: JSON = ["id":mid,"project_id":pid,"task_id":task["id"]!,"revision":1,"evidence":["source_capture":capture]]
+        let files = try StorageObjectFiles(root:router.root)
+        try router.recordPendingSourceCapture(pending)
+        try files.writeNew(source + "/evidence.md",bytes:bytes)
+        try write {db in try self.router.save(db,manifest,type:"manifest")}
+        try router.dbQueue.writeWithoutTransaction {db in try router.sweepPendingSourceCaptures(db)}
+        XCTAssertEqual(try files.read(source + "/evidence.md",maximum:100),bytes)
+        XCTAssertFalse(try files.regularOrLinkExists(pending.marker))
+    }
+
     func testDoneCapturePreviewsAndLinksCleanWithoutChangingManifestAndBackupRemainsValid() throws {
         let (p,t,a) = try fixture(),pid = p["id"] as! String,tid = t["id"] as! String,cid = uuid(),mid = uuid()
         let path = "source-captures/" + pid + "/" + cid + "/source",previewPath = "objects/" + uuid() + ".preview.png"

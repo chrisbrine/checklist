@@ -365,7 +365,8 @@ extension CommandRouter {
     /// size, modification time, executable bit and symlink target, plus the capture folder.
     /// A content write, an added or removed entry, a replacement or an executable-bit change
     /// changes it; a permission or ownership change alone does not.
-    func captureObservation(_ capture: JSON) throws -> [String: String] {
+    func captureObservation(_ capture: JSON, check: () throws -> Void = {}) throws -> [String: String] {
+        try check()
         guard let stored = capture["snapshot_path"] as? String,let local = try? managedURL(stored,family:"source-captures") else { throw CoreError("EVIDENCE_STALE","The managed source capture is unavailable.") }
         let path = local.path, captured = try StorageObjectFiles(root:local)
         func describe(_ relative: String) throws -> String {
@@ -385,6 +386,7 @@ extension CommandRouter {
         var result: [String: String] = [".": try describe(".")]
         guard let enumerator = FileManager.default.enumerator(atPath:path) else { throw CoreError("EVIDENCE_STALE","Captured source is unreadable.") }
         for case let relative as String in enumerator {
+            try check()
             let value = try describe(relative)
             result[relative] = value
         }
@@ -469,7 +471,19 @@ extension CommandRouter {
         // b906f027); a permission-only change keeps the observation. Only a capture that this
         // command did not prepare is validated here.
         let preparation = commandPreparation
-        if let id = capture["id"] as? String, let observed = preparation.validatedCaptures[id] {
+        if let id = capture["id"] as? String, let overlay = BatchReviewOverlay.current, overlay.router === self {
+            if preparation.failedCaptures.contains(id) {
+                throw CoreError("EVIDENCE_STALE","Captured source bytes changed or disappeared.")
+            }
+            let before = try captureObservation(capture)
+            if let prepared = preparation.validatedCaptures[id] {
+                guard prepared == before else { throw CoreError("EVIDENCE_STALE","Captured source changed after it was checked. Read the current target and retry.") }
+            } else {
+                try validateCapturedFiles(capture)
+                guard try captureObservation(capture) == before else { throw CoreError("EVIDENCE_STALE","Captured source changed while it was checked.") }
+            }
+            overlay.captures[id] = (capture, before)
+        } else if let id = capture["id"] as? String, let observed = preparation.validatedCaptures[id] {
             guard (try? captureObservation(capture)) == observed else { throw CoreError("EVIDENCE_STALE","Captured source changed after it was checked. Read the current target and retry.") }
         } else if let id = capture["id"] as? String, preparation.failedCaptures.contains(id) {
             throw CoreError("EVIDENCE_STALE","Captured source bytes changed or disappeared.")

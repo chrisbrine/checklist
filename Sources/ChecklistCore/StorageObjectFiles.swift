@@ -326,16 +326,20 @@ final class StorageObjectFiles {
     }
 
     func regularOrLinkExists(_ path: String) throws -> Bool {
-        try entryExists(path,allowSymlink:true)
+        try entryExists(path,requiredType:nil)
     }
 
     func regularFileExists(_ path: String) throws -> Bool {
-        try entryExists(path,allowSymlink:false)
+        try entryExists(path,requiredType:S_IFREG)
     }
 
-    private func entryExists(_ path: String, allowSymlink: Bool) throws -> Bool {
+    func symbolicLinkExists(_ path: String) throws -> Bool {
+        try entryExists(path,requiredType:S_IFLNK)
+    }
+
+    private func entryExists(_ path: String, requiredType: mode_t?) throws -> Bool {
         func parentIsMissing(_ error: Error) -> Bool {
-            if allowSymlink {return StorageFolderAccess.isMissing(error)}
+            if requiredType == nil {return StorageFolderAccess.isMissing(error)}
             if let failure = error as? StorageSnapshotFailure,case .systemCall(let system) = failure {
                 return system.code == ENOENT
             }
@@ -348,7 +352,9 @@ final class StorageObjectFiles {
                 throw StorageSnapshotFailure.failed("fstatat",path:path,root:root.path)
             }
             let type = info.st_mode & S_IFMT
-            guard type == S_IFREG || (allowSymlink && type == S_IFLNK) else { throw StorageSnapshotFailure.unsupportedAuthority }
+            guard requiredType.map({type == $0}) ?? (type == S_IFREG || type == S_IFLNK) else {
+                throw StorageSnapshotFailure.unsupportedAuthority
+            }
             return true
         }
         if walkDirectories {

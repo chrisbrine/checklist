@@ -1,6 +1,7 @@
 import ChecklistTestSupport
 import XCTest
 import Foundation
+import GRDB
 import Darwin
 @testable import ChecklistCore
 
@@ -12,6 +13,58 @@ final class StorageBackupIncompletePublicationTests: XCTestCase {
         print(try jsonString(["kind":"backup_quarantine_test_interval","lease":lease,
                               "started_at":StoredClock.shared.string(from:start.0),
                               "fault_to_return_ms":durationMS,"loadavg":Array(load.prefix(max(0,Int(count))))]))
+    }
+
+    func testCL529BackupPublicationAndLegacyQuarantineKeepManagedAssetNamespaces() throws {
+        let f = try StorageFixture(), project = try f.project(), router = try XCTUnwrap(f.router)
+        for family in ["icons","source-executions","staging"] {
+            let parent = f.root.appendingPathComponent(family)
+            try FileManager.default.createDirectory(at:parent,withIntermediateDirectories:true)
+            let destination = parent.appendingPathComponent("owned-new-publication")
+            XCTAssertThrowsError(try router.executeStorageBackup(params:["command_id":uuid(),"path":destination.path],
+                                                                  caller:f.owner)) {
+                XCTAssertEqual(($0 as? CoreError)?.code,"INVALID_INPUT")
+            }
+            XCTAssertFalse(FileManager.default.fileExists(atPath:destination.path))
+        }
+
+        // A build that accepted an icon directory as its destination could
+        // publish before committing its receipt. Model that exact older intent.
+        let pid = try XCTUnwrap(project["id"] as? String), iconID = uuid()
+        let parent = f.root.appendingPathComponent("icons")
+        let name = "project-" + ChecklistCore.hash(Data(pid.utf8))
+        let destination = parent.appendingPathComponent(name)
+        let operation = UUID(), command = uuid()
+        let params: JSON = ["command_id":command,"path":destination.path]
+        let key = try router.pendingStorageCommandKey(principal:f.owner.principal,command:command)
+        let digest = ChecklistCore.hash(Data(("backup_create" + (try jsonString(params))).utf8))
+        let storeID = try router.dbQueue.read { db in
+            try StoreIdentityReceipt.decode(Data(XCTUnwrap(String.fetchOne(db,sql:
+                "SELECT value FROM metadata WHERE key='store_identity'")).utf8)).logical_store_id
+        }
+        try ArchiveStorageGate.withExclusive(root:f.root) { permit in
+            _ = try StorageSnapshot.build(StorageSnapshotSource(source:f.root,parent:parent,storeID:storeID,
+                                             publicationName:name,permit:permit),operation:operation,budget:.production())
+        }
+        let bytes = Data("owned icon bytes".utf8), relative = "icons/" + name + "/" + iconID + ".png"
+        let icon = f.root.appendingPathComponent(relative)
+        try StorageObjectFiles(root:f.root).writeNew(relative,bytes:bytes)
+        try router.dbQueue.writeWithoutTransaction { db in
+            try router.withValidatedDomainTransaction(db) {
+                var record = try router.record(db,pid,type:"project")
+                record["icon_path"] = relative; record["icon_asset"] = ["id":iconID,"sha256":ChecklistCore.hash(bytes)]
+                try router.save(db,router.revised(record),type:"project")
+                let intent: JSON = ["kind":"backup_create","intent_digest":digest,"operation_id":operation.uuidString.lowercased(),"state":"pending"]
+                try db.execute(sql:"INSERT INTO metadata(key,value) VALUES (?,?)",arguments:[key,try jsonString(intent)])
+                return .commit
+            }
+        }
+        try StorageSnapshotRetention.withCapture(root:f.root) { retention in
+            router.quarantineFailedBackupPublication(params:params,caller:f.owner,error:StorageSnapshotFailure.canceled,
+                                                      retention:retention)
+        }
+        XCTAssertEqual(try Data(contentsOf:icon),bytes)
+        XCTAssertFalse(FileManager.default.fileExists(atPath:destination.appendingPathComponent(".backup-failed.json").path))
     }
 
     func testDefinitePostPublicationDeadlineIsMarkedQuarantinedAndNotRestorable() throws {

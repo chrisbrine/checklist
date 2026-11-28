@@ -126,6 +126,31 @@ final class ArchiveCleanupExecutionTests: XCTestCase {
         XCTAssertEqual(canceled["backup_retention_observation"] as? String,"unavailable")
         XCTAssertTrue(f.files.allSatisfy(exists))
     }
+    func testCL529ArchiveKeepsAnOriginalAlsoRequiredAsAForeignPreview() throws {
+        let f = try fixture()
+        let job = try archive(f)
+        let other = try call("project_create",["name":"Foreign preview","key_prefix":"FP"])
+        let consumer = try call("task_create",["project_id":other["id"]!,"title":"Keep preview"])
+        let (previewOwner,_,_) = try addImage(project:other,task:consumer)
+        let original = f.files[0]
+        let file = URL(fileURLWithPath:try XCTUnwrap(original["path"] as? String))
+        let before = try Data(contentsOf:file)
+        let previewPath = try router.managedRelative(file.path,family:"objects")
+        // An older record can share a physical path. Publish the foreign
+        // preview after queueing so execution must recheck its authority.
+        try transaction { db in
+            var attachment = try router.record(db,previewOwner["id"] as! String,type:"attachment")
+            attachment["preview_path"] = previewPath
+            try router.save(db,router.revised(attachment),type:"attachment")
+        }
+        try makeDue(job)
+        try router.runStorageMaintenance()
+        XCTAssertEqual(try Data(contentsOf:file),before)
+        XCTAssertEqual(try record(original["id"] as! String,"attachment")["availability"] as? String,"available")
+        let preview = try call("attachment_read",["project_id":other["id"]!,"attachment_id":previewOwner["id"]!,"representation":"preview"])
+        XCTAssertEqual(preview["url"] as? String,file.path)
+    }
+
     func testActualImagePreviewSurvivesOriginalCleanupAndRemainsReadableAsPreviewOnly() throws {
         let f = try fixture()
         let (a,source,bytes) = try addImage(project:f.project,task:f.task)

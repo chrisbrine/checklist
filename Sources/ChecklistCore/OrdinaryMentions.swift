@@ -36,7 +36,8 @@ extension CommandRouter {
     private func mentionCaller(_ db: Database, caller: Caller, project: String) throws {
         try worker(caller)
         guard !caller.isOwner else { return }
-        guard caller.projectIDs.contains(where: { mentionEqual($0, project) }), let sid = caller.sessionID,
+        _ = try scope(db,["project_id":project],caller)
+        guard let sid = caller.sessionID,
               let session = try? scoped(db, sid, project, type: "session"), mentionRecipient(session, project: project) != nil else {
             throw CoreError("FORBIDDEN", "Ordinary mentions require this exact currently enrolled worker and project.")
         }

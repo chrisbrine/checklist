@@ -43,6 +43,7 @@ public final class CommandRouter: @unchecked Sendable {
     let serviceLease: StorageServiceLease?
     let storageAdmission = StorageAdmission()
     let backupWrites = BackupWriteQueue()
+    let managedOriginalAvailability = ManagedOriginalAvailability()
     let automaticBackupRetentionLock = NSLock()
     var qualificationBackupPruneListedURL: ((URL,URL) -> URL)? // Test-only URL spelling seam; nil keeps filesystem enumeration.
     var automaticBackupRetentionTrashRoot: URL? // Owned fixture directory only; nil uses the production Trash.
@@ -59,7 +60,19 @@ public final class CommandRouter: @unchecked Sendable {
     let commandOperations = CommandOperations()
     let workClaimRecordChanges = WorkClaimRecordChanges()
     // Per-command/transaction state, accessed only on the sole writer connection.
-    var taskReferenceFrame: TaskReferenceFrame?
+    private var writerTaskReferenceFrame: TaskReferenceFrame?
+    var taskReferenceFrame: TaskReferenceFrame? {
+        get {
+            if let overlay = BatchReviewOverlay.current, overlay.router === self { return overlay.references }
+            return writerTaskReferenceFrame
+        }
+        set {
+            if let overlay = BatchReviewOverlay.current, overlay.router === self { overlay.references = newValue }
+            else { writerTaskReferenceFrame = newValue }
+        }
+    }
+    /// Owned-test seam after the verdict overlay has released its read snapshot.
+    var batchReviewPreparedProbe: (() throws -> Void)?
     var managedAttachmentPreparation: ManagedAttachmentPreparation?
     var managedImportRecoveryFailures: [Data:Int] = [:]
     var managedImportMaintenanceAfterRow: Int64 = 0
@@ -104,7 +117,10 @@ public final class CommandRouter: @unchecked Sendable {
     // cleared inside the serialized writer; preparation itself never reads them.
     private var preparationStorage = CommandPreparation()
     var commandPreparation: CommandPreparation {
-        get { preparationLock.lock(); defer { preparationLock.unlock() }; return preparationStorage }
+        get {
+            if let overlay = BatchReviewOverlay.current, overlay.router === self { return overlay.files }
+            return preparationLock.withLock { preparationStorage }
+        }
         set { preparationLock.lock(); preparationStorage = newValue; preparationLock.unlock() }
     }
     var inlineSourceCaptures: [PendingSourceCapture] = []
@@ -230,8 +246,8 @@ public final class CommandRouter: @unchecked Sendable {
     }
     func records(_ db: Database, type: String, project: String? = nil) throws -> [JSON] {
         // Media preparation shadows records with a TEMP view without the scope index.
-        let indexedExecutions = type == "source_execution" && db.configuration.label != MediaPreparationOverlay.label
-        let sparseGlobalFamily = project == nil && (type == "project" || indexedExecutions)
+        let sparseGlobalFamily = project == nil && ["project", "source_execution"].contains(type)
+            && !Self.hasRecordOverlay(db)
         var query = "SELECT " + Self.canonicalRecordColumns + " FROM records WHERE " + (sparseGlobalFamily
             ? "rowid IN (\(Self.globalFamilyRowIDs))"
             : "type = CAST(? AS TEXT)")
@@ -241,9 +257,11 @@ public final class CommandRouter: @unchecked Sendable {
             if type == "session" { query += " AND " + Self.sessionProjectCandidate; arguments += [Data(project.utf8),Data(project.utf8)] }
             else { query += " AND project_id = CAST(? AS TEXT)"; arguments.append(Data(project.utf8)) }
         }
-        return try readSnapshotCache.records(db,key:["records",type,project]) {
+        var values = try readSnapshotCache.records(db,key:["records",type,project]) {
             try self.fetchStoreRows(db,sql:query + " ORDER BY rowid",arguments:StatementArguments(arguments))
         }
+        if type == "session",let project,let orchestrator = try orchestratorSession(db,project) {values.append(orchestrator)}
+        return values
     }
     // The scope index starts with project_id. Seek to each next project_id and
     // look up rows of the requested type by (project_id,type).
@@ -259,9 +277,13 @@ public final class CommandRouter: @unchecked Sendable {
         WHERE records.project_id IS scopes.project_id AND records.type = CAST(? AS TEXT)
         """
     /// A pure read runs on a read-only connection; a write there asks for the writer path.
+    static func hasRecordOverlay(_ db: Database) -> Bool {
+        [MediaPreparationOverlay.label, BatchReviewOverlay.label].contains(db.configuration.label)
+    }
+
     func requireWriter(_ db: Database) throws {
-        // The media preparation overlay writes only TEMP rows on its read-only connection.
-        if db.configuration.readonly && db.configuration.label != MediaPreparationOverlay.label { throw CoreError("WRITER_REQUIRED", "This read needs the writer path.") }
+        // Preparation overlays write only TEMP rows on their read-only connection.
+        if db.configuration.readonly && !Self.hasRecordOverlay(db) { throw CoreError("WRITER_REQUIRED", "This read needs the writer path.") }
     }
     func save(_ db: Database, _ value: JSON, type: String) throws {
         try requireWriter(db)
@@ -272,7 +294,7 @@ public final class CommandRouter: @unchecked Sendable {
         let envelope = try GRDBRecordEnvelopeAdapter.compareSave(incoming:incoming,previous:previous)
         guard case .text(let raw) = incoming.data else { throw GRDBRecordEnvelopeAdapter.failure(EnvelopeFailure(.sqlData)) }
         let referenceWrite = try prepareTaskReferenceWrite(db,previous:previous,next:envelope)
-        if db.configuration.label == MediaPreparationOverlay.label {
+        if Self.hasRecordOverlay(db) {
             // The overlay view takes plain INSERT/UPDATE (a view cannot UPSERT); same effect.
             if previous == nil {
                 try db.execute(sql:"INSERT INTO records(id,project_id,type,revision,data) VALUES (CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),?,CAST(? AS TEXT))",arguments:[Data(envelope.id.utf8),envelope.projectID.map { Data($0.utf8) },Data(envelope.type.utf8),envelope.revision,Data(raw.utf8)])
@@ -282,7 +304,7 @@ public final class CommandRouter: @unchecked Sendable {
         } else {
             try executeStoreStatement(db,sql:"INSERT INTO records(id,project_id,type,revision,data) VALUES (CAST(? AS TEXT),CAST(? AS TEXT),CAST(? AS TEXT),?,CAST(? AS TEXT)) ON CONFLICT(id) DO UPDATE SET project_id=excluded.project_id,type=excluded.type,revision=excluded.revision,data=excluded.data",arguments:[Data(envelope.id.utf8),envelope.projectID.map { Data($0.utf8) },Data(envelope.type.utf8),envelope.revision,Data(raw.utf8)])
         }
-        if type == "attempt", previous == nil, db.configuration.label != MediaPreparationOverlay.label, fixtureStoreStatement == nil {
+        if type == "attempt", previous == nil, !Self.hasRecordOverlay(db), fixtureStoreStatement == nil {
             includeInsertedAttemptInTaskRecordSelection(db,attempt:envelope.object,rowID:db.lastInsertedRowID)
         } else {
             invalidateTaskRecordSelection(db,type:type)
@@ -372,35 +394,42 @@ public final class CommandRouter: @unchecked Sendable {
     func worker(_ caller: Caller) throws { guard caller.role == "worker" || caller.isOwner else { throw CoreError("FORBIDDEN", "Assistant connections cannot handle work or change workflow rules.") } }
     func scope(_ db: Database, _ p: JSON, _ caller: Caller, write: Bool = false) throws -> String {
         let pid = try text(p,"project_id",max:100)
-        guard caller.isOwner || caller.projectIDs.contains(where: { EnvelopeStorageIdentity.equal($0,pid) }) else { throw CoreError("FORBIDDEN", "This project is outside the connection grant.") }
+        let enrolled = caller.projectIDs.contains(where: { EnvelopeStorageIdentity.equal($0,pid) })
+        let crossProject = !caller.isOwner && !enrolled
+        if crossProject,try orchestratorGrant(db,caller) == nil {
+            throw CoreError("FORBIDDEN", "This project is outside the connection grant.")
+        }
         let project = try record(db,pid,type:"project")
         try assistantPermission(caller,pid,"read")
         if !caller.isOwner,let sid = caller.sessionID {
             // A named session must exist in this project. A missing record fails closed;
             // it never skips the execution-domain check.
             let session: JSON
-            do { session = try scoped(db,sid,pid,type:"session") }
+            do { session = try scoped(db,sid,pid,type:"session",includeOrchestrator:crossProject) }
             catch let error as CoreError where error.code == "NOT_FOUND" { throw CoreError("FORBIDDEN","This connection has no registered session in this project.") }
             guard !bool(session,"restore_quarantined") else {throw CoreError("CONNECTION_REVOKED","Restored sessions require fresh native identity revalidation.")}
             if session["execution_domain"] != nil || caller.executionDomain != nil {
                 guard let domain = caller.executionDomain,session["execution_domain"] as? String == domain else { throw CoreError("FORBIDDEN","This connection does not match its verified host execution domain.") }
             }
         }
-        if caller.role == "worker" {
+        if caller.role == "worker" && !crossProject {
             guard let path = caller.workspace, let root = project["root_path"] as? String, !root.isEmpty, containsPath(root,canonical(path)) else { throw CoreError("ROOT_MISMATCH", "The worker's actual workspace is not bound to this project.") }
         }
-        if write && bool(project,"archived") { throw CoreError("PROJECT_ARCHIVED", "Restore the project before changing it.") }
+        if write && bool(project,"archived"),!crossProject,try orchestratorGrant(db,caller) == nil {
+            throw CoreError("PROJECT_ARCHIVED", "Restore the project before changing it.")
+        }
         return pid
     }
-    func scoped(_ db: Database, _ id: String, _ project: String, type: String) throws -> JSON {
+    func scoped(_ db: Database, _ id: String, _ project: String, type: String, includeOrchestrator: Bool = true) throws -> JSON {
         var query = "SELECT " + Self.canonicalRecordColumns + " FROM records WHERE id = CAST(? AS TEXT) AND type = CAST(? AS TEXT) AND "
         var arguments: [DatabaseValueConvertible] = [Data(id.utf8),Data(type.utf8)]
         if type == "session" { query += Self.sessionProjectCandidate; arguments += [Data(project.utf8),Data(project.utf8)] }
         else { query += "project_id = CAST(? AS TEXT)"; arguments.append(Data(project.utf8)) }
         if MediaRoundDeletionGraph.mayOwn(type) {query += " AND " + MediaRoundDeletionGraph.visibleSQL()}
         let values = try readSnapshotCache.records(db,key:["scoped",id,project,type]) {try self.fetchStoreRows(db,sql:query,arguments:StatementArguments(arguments))}
-        guard let value = values.first else { throw CoreError("NOT_FOUND", "This record is not available in this project.") }
-        return value
+        if let value = values.first {return value}
+        if type == "session",includeOrchestrator,let session = try orchestratorSession(db,project,id:id) {return session}
+        throw CoreError("NOT_FOUND", "This record is not available in this project.")
     }
     func task(_ db: Database, _ p: JSON, _ pid: String) throws -> JSON {
         if let id = p["task_id"] as? String ?? p["id"] as? String { return try scoped(db,id,pid,type:"task") }
@@ -492,7 +521,7 @@ public final class CommandRouter: @unchecked Sendable {
                         expectedGeneration:expectedAuthorizationGeneration,preferImmediateWriter:independentRead)
                 }
                 // The scheduled deletion admits its own bounded writer steps.
-                if scheduled,method == "media_round_delete",!legacyReserved {return nil}
+                if scheduled, ["media_round_delete", BatchReviewOverlay.method].contains(method), !legacyReserved {return nil}
                 // CL-410: a hook confirmation is refused during a capture and never queued. The note repeats at a later tool call.
                 if method == "codex_hook_confirm",!legacyReserved {
                     switch backupWrites.admitWriterDependentRead() {
@@ -516,9 +545,15 @@ public final class CommandRouter: @unchecked Sendable {
                 observeStoragePhase:observeStoragePhase,expectedAuthorizationGeneration:expectedAuthorizationGeneration,independentRead:independentRead))
         }
     }
-    func executeBackupQueuedWrite(method: String,params: JSON,caller: Caller) throws -> JSON {
+    func executeBackupQueuedWrite(method: String,params: JSON,caller: Caller, authorizationGeneration: String? = nil) throws -> JSON {
         try ServiceHoldWatchdog.withWorkLabel(method) {
-            try autoreleasepool {try handleCommand(method:method,params:params,caller:caller)}
+            try autoreleasepool {
+                if method == BatchReviewOverlay.method {
+                    return try handleCommand(method:method,params:params,caller:caller,
+                                             expectedAuthorizationGeneration:authorizationGeneration,batchReviewAdmission:.backupQueueHead)
+                }
+                return try handleCommand(method:method,params:params,caller:caller)
+            }
         }
     }
     /// Internal native-send fences require a committed receipt before external
@@ -538,7 +573,7 @@ public final class CommandRouter: @unchecked Sendable {
     }
     private func handleCommand(method: String, params: [String: Any], caller: Caller,
                                observeStoragePhase: ((String,TimeInterval) -> Void)? = nil,expectedAuthorizationGeneration: String? = nil,
-                               independentRead: Bool = false) throws -> [String: Any] {
+                               independentRead: Bool = false, batchReviewAdmission: BatchReviewAdmission = .ordinary) throws -> [String: Any] {
         func storagePhaseStart() -> TimeInterval? { observeStoragePhase.map { _ in ProcessInfo.processInfo.systemUptime } }
         func finishStoragePhase(_ phase: String, since start: TimeInterval?) {
             if let start { observeStoragePhase?(phase,ProcessInfo.processInfo.systemUptime-start) }
@@ -600,6 +635,17 @@ public final class CommandRouter: @unchecked Sendable {
         }
         let operationLease = try storageAdmission.acquire()
         defer { operationLease.finish() }
+        if method == BatchReviewOverlay.method {
+            do {
+                let output = try executeBatchReview(params: params, caller: caller, expectedGeneration: expectedAuthorizationGeneration,
+                                                    admission: batchReviewAdmission)
+                let decorated = readers.map { addingRecipientNotices($0, output: output, params: params, caller: caller) } ?? output
+                return commandManagedPathProjection(decorated, caller: caller, command: params["command_id"] as? String)
+            } catch let error as DatabaseError {
+                guard let command = params["command_id"] as? String else { throw error }
+                throw storageOutcomeFailure(error, command: command)
+            }
+        }
         if Self.storageRestoreMethods.contains(method) {return try executeStorageRestore(method:method,params:params,caller:caller)}
         if Self.storageBackupPruningMethods.contains(method) {
             return try executeStorageBackupPruning(method:method,params:params,caller:caller,
@@ -621,6 +667,17 @@ public final class CommandRouter: @unchecked Sendable {
             guard let readers else {throw CoreError("CLEANUP_READ_LANE_UNAVAILABLE","A purge preview needs a separate read lane. Retry the preview.")}
             return commandManagedPathProjection(try executePureRead(readers,method:method,params:params,caller:caller),caller:caller,command:params["command_id"] as? String)
         }
+        if method == "storage_missing_list" {
+            guard let readers else {
+                throw CoreError("STORAGE_CENSUS_READ_LANE_UNAVAILABLE","The managed-file census needs a separate read lane. Retry the census.")
+            }
+            return try executePureRead(readers,method:method,params:params,caller:caller,
+                expectedAuthorizationGeneration:independentRead ? expectedAuthorizationGeneration : nil)
+        }
+        let workerOriginalRange = caller.role == "worker" && method == "attachment_read"
+            && params["representation"] as? String == "original"
+            && (params["offset"] != nil || params["length"] != nil)
+        if workerOriginalRange, readers == nil { throw readerUnavailable() }
         // CL-72: a pure read runs on a read-only connection, without the object gate or the
         // writer. A read that turns out to write (for example a first cleanup preview) runs
         // again on the writer path below.
@@ -629,6 +686,11 @@ public final class CommandRouter: @unchecked Sendable {
                 let generation = independentRead ? expectedAuthorizationGeneration : nil
                 return commandManagedPathProjection(try executePureRead(readers,method:method,params:params,caller:caller,
                     expectedAuthorizationGeneration:generation),caller:caller,command:params["command_id"] as? String)
+            }
+            catch let failure as ManagedOriginalReadFailure where workerOriginalRange {
+                managedOriginalAvailability.submit(failure, caller:caller,
+                    authorizationGeneration:expectedAuthorizationGeneration, router:self)
+                throw failure.failure
             }
             catch let error where Self.needsWriter(error) {}
         }
@@ -744,7 +806,7 @@ public final class CommandRouter: @unchecked Sendable {
                     // anything. The snapshot and transaction exclude WAL races.
                     guard let preparedPurge else {throw TicketPurgeSnapshotChanged()}
                     try preparedPurge.validate()
-                    data = try self.taskPurge(db,params,caller,prepared:preparedPurge.plan,expiredCommands:preparedPurge.expiredCommands,writerDeadline:purgeDeadline)
+                    data = try self.taskPurge(db,params,caller,prepared:preparedPurge.plan,preparedWrites:preparedPurge.writes,writerDeadline:purgeDeadline)
                 } else if let preparedClaim {
                     // Authorization and the original command receipt have
                     // already established the writer's SQLite snapshot.
@@ -778,8 +840,10 @@ public final class CommandRouter: @unchecked Sendable {
                 }
                 // The failed read transaction has rolled back. Persist only its
                 // bounded availability observation in a separate transaction.
-                try? self.persistManagedAttachmentReadFailure(db,method:method,params:params,caller:caller,error:error)
-                if let observation = error as? ManagedOriginalReadFailure { throw observation.failure }
+                if let observation = error as? ManagedOriginalReadFailure {
+                    try? self.persistManagedAttachmentReadFailure(db,observation:observation,caller:caller)
+                    throw observation.failure
+                }
                 if let databaseError = error as? DatabaseError, let command = params["command_id"] as? String {
                     throw self.storageOutcomeFailure(databaseError,command:command)
                 }
@@ -860,6 +924,7 @@ public final class CommandRouter: @unchecked Sendable {
     /// does not establish that drain itself.
     public func closeStore() throws {
         epicReferenceIndex.stop()
+        managedOriginalAvailability.close()
         if let walCheckpoint {
             dbQueue.writeWithoutTransaction(work:"sqlite_checkpoint_lane_close") { walCheckpoint.remove(from:$0) }
             try walCheckpoint.close()
@@ -871,8 +936,8 @@ public final class CommandRouter: @unchecked Sendable {
     }
     /// Every read method starts on the read-only connections (finding 2a41447f). A read that
     /// writes (an owner's original read issues a reader hold; an availability repair or a
-    /// cleanup preview saves a record) or a failed managed-original read, whose observation
-    /// must be recorded, runs again on the writer path.
+    /// cleanup preview saves a record) or a failed whole-file read can run again on the
+    /// writer path. A worker's failed range read defers its availability observation.
     static let pureReadMethods: Set<String> = readMethods
     static func needsWriter(_ error: Error) -> Bool {
         if error is ManagedOriginalReadFailure { return true }

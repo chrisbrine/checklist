@@ -269,6 +269,33 @@ extension TicketLifecycleCleanupTests {
         XCTAssertEqual(try serviceBackupCount(),0)
     }
 
+    func testCL529AutomaticMissingCaptureNamesProjectTicketAndFile() throws {
+        try confirmRetention()
+        let (project, task, _) = try waitingFile()
+        let projectID = try XCTUnwrap(project["id"] as? String), taskID = try XCTUnwrap(task["id"] as? String)
+        let captureID = uuid(), capturePath = "source-captures/project-" + ChecklistCore.hash(Data(projectID.utf8)) + "/" + captureID + "/source"
+        try FileManager.default.createDirectory(at:router.root.appendingPathComponent(capturePath),withIntermediateDirectories:true)
+        let bytes = Data("Captured source fixture".utf8)
+        try router.dbQueue.write { db in
+            try router.save(db,["id":captureID,"project_id":projectID,"task_id":taskID,"revision":1,"snapshot_path":capturePath,
+                                "files":[["path":"missing.md","kind":"file","sha256":ChecklistCore.hash(bytes),"size":bytes.count]]],
+                            type:"source_capture")
+        }
+        let due = try XCTUnwrap(try deadline())
+        XCTAssertFalse(router.startDoneEvidenceBackupIfDue(at:due.addingTimeInterval(1)))
+        let status = try call("storage_status",[:])
+        let automatic = try XCTUnwrap(status["automatic_backup"] as? JSON)
+        let attention = try XCTUnwrap(status["backup_missing_attachment_attention"] as? JSON)
+        XCTAssertEqual(automatic["state"] as? String,"failed")
+        XCTAssertEqual(automatic["error_code"] as? String,"BACKUP_IO_ERROR")
+        for (key, value) in ["project_id":projectID,"task_id":taskID,"family":"source_capture",
+                             "source_capture_id":captureID,"relative_path":capturePath + "/missing.md"] {
+            XCTAssertEqual(automatic[key] as? String,value,key)
+            XCTAssertEqual(attention[key] as? String,value,key)
+        }
+        XCTAssertEqual(automatic["command_id"] as? String,attention["command_id"] as? String)
+    }
+
     func testCL514AutomaticCapacityRefusalAppearsInOwnerStatusAndClearsAfterVerification() throws {
         try confirmRetention()
         let (project, _, _) = try waitingFile()

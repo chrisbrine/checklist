@@ -9,6 +9,16 @@ final class StorageSettingsSummaryTests: XCTestCase {
         XCTAssertEqual(rows.map(\.value), ["Failed", "Free space on the backup volume.", "2026-01-01T15:00:00Z"])
         XCTAssertEqual(StorageSettingsSummary.automaticBackup(["state": "complete"]).map(\.value), ["Verified"])
     }
+    func testMissingManagedFileAttentionNamesProjectTicketAndFile() {
+        let attempt: [String:Any] = [
+            "state":"failed","reason":"file_missing","family":"source_capture",
+            "project_name":"Test project","ticket_key":"T-2",
+            "relative_path":"source-captures/project-identifier/capture/source/readme.md",
+        ]
+        let title = "Backup blocked by a missing managed file · Test project · T-2 · readme.md"
+        XCTAssertEqual(StorageSettingsSummary.backupAttentionTitle(attempt),title)
+        XCTAssertEqual(StorageSettingsSummary.automaticBackup(attempt).first { $0.label == "Failure" }?.value,title)
+    }
     func testPreviewShowsSourceCaptureTimeAndVerificationTime() {
         let rows = StorageSettingsSummary.preview(["path":"/backup","source_root":"/source-installation","store_id":"store-id","captured_at":"2026-10-23T12:34:56Z","verified_at":"2026-10-24T01:02:03Z"])
         XCTAssertEqual(rows.first {$0.label == "Source installation"}?.value,"/source-installation")

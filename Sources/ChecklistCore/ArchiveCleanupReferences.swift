@@ -90,6 +90,11 @@ extension CommandRouter {
         for (rowIndex,value) in graph.enumerated() {
             let type = value["record_type"] as? String ?? ""
             if type == "attachment" {
+                // Preview authority survives archive cleanup, even when the
+                // preview shares this attachment's exact original path.
+                if let preview = value["preview_path"] as? String, mentions(preview) {
+                    holds.insert(.sharedLiveReference)
+                }
                 if cleanupJobEqual(value["id"],aid) { continue }
                 if value["availability"] as? String == "available",
                    !bool(value,"unlinked") || value["mode"] as? String == "managed",

@@ -80,7 +80,7 @@ final class ArchiveReferenceObservationTests: XCTestCase {
     func testProjectionPreservesCanonicalRefusalsEvenForUnrelatedRows() throws {
         let f = try ReadPerformanceFixture("CL-150"),r = f.router
         try f.save([("message",["id":"unrelated","project_id":"p","revision":1])])
-        let cases: [(String,String,String)] = [
+        var cases: [(String,String,String)] = [
             ("message",#"{"id":"unrelated","id":"unrelated","project_id":"p","revision":1}"#,"duplicateEnvelopeField"),
             ("message",#"{}"#,"jsonIdentity"),
             ("message",#"{"id":"different","project_id":"p","revision":1}"#,"identityMismatch"),
@@ -91,6 +91,10 @@ final class ArchiveReferenceObservationTests: XCTestCase {
             ("session",#"{"id":"unrelated","project_id":"p","revision":1,"project_ids":[1]}"#,"ownershipShape"),
             ("storage_hold",#"{"id":"unrelated","project_id":"p","revision":1,"kind":"media_reference","owner_id":"owner","owner_kind":"media_target","attachment_id":"a","expires_at":0}"#,"ownershipShape")
         ]
+        let prefixes = ["Plain text", "한국어", "e\u{0301}", "📎"]
+        for prefix in prefixes {
+            cases.append(("message", #"{"id":"unrelated","project_id":"p","revision":1,"nested":["\#(prefix)\ud800"]}"#, "jsonObject"))
+        }
         try r.dbQueue.write { db in
             for (type,data,reason) in cases {
                 try db.execute(sql:"UPDATE records SET type=?,data=? WHERE id='unrelated'",arguments:[type,data])
@@ -101,12 +105,60 @@ final class ArchiveReferenceObservationTests: XCTestCase {
                 XCTAssertEqual(limitedError?.code,fullError?.code,reason)
                 XCTAssertEqual(limitedError?.details["reason"] as? String,fullError?.details["reason"] as? String,reason)
             }
+            for prefix in prefixes {
+                for suffix in [#"plain"#, #"\u0041"#, #"\ud83d\udcce"#, #"\\ud800"#] {
+                    let data = #"{"id":"unrelated","project_id":"p","revision":1,"nested":["\#(prefix)\#(suffix)"]}"#
+                    try db.execute(sql:"UPDATE records SET type='message',data=? WHERE id='unrelated'",arguments:[data])
+                    XCTAssertNoThrow(try legacyArchiveCleanupReferenceRows(db))
+                    XCTAssertNoThrow(try r.archiveCleanupRelevantReferenceRows(db,attachments:[]))
+                }
+            }
             try db.execute(sql:"UPDATE records SET type='message',data=CAST(? AS BLOB) WHERE id='unrelated'",arguments:[Data(#"{"id":"unrelated","project_id":"p","revision":1}"#.utf8)])
             XCTAssertThrowsError(try r.archiveCleanupRelevantReferenceRows(db,attachments:[])) { XCTAssertEqual(($0 as? CoreError)?.details["reason"] as? String,"sqlData") }
             try db.execute(sql:"UPDATE records SET data=CAST(? AS TEXT) WHERE id='unrelated'",arguments:[Data([0xff])])
             XCTAssertThrowsError(try r.archiveCleanupRelevantReferenceRows(db,attachments:[])) { XCTAssertEqual(($0 as? CoreError)?.details["reason"] as? String,"sqlData") }
 
         }
+    }
+
+    func testDuplicateUnrelatedEdgeMentionsKeepTheSameCrossProjectHoldWithinBudget() throws {
+        let f = try ReadPerformanceFixture("CL-512"), r = f.router
+        let project = try f.call("project_create", ["name": "Archive original", "key_prefix": "AO"])
+        let task = try f.call("task_create", ["project_id": project["id"]!, "title": "Archive original owner"])
+        let foreignProject = try f.call("project_create", ["name": "Archive outside references", "key_prefix": "AR"])
+        let foreignTask = try f.call("task_create", ["project_id": foreignProject["id"]!, "title": "Foreign references"])
+        let foreignID = try XCTUnwrap(foreignTask["id"] as? String)
+        let path = r.root.appendingPathComponent("objects/duplicate-edge-original").path
+        let attachment: JSON = ["id": "duplicate-edge-original", "project_id": project["id"]!, "task_id": task["id"]!,
+                                "mode": "managed", "availability": "available", "revision": 1, "path": path]
+        let requestID = "duplicate-edge-foreign-request"
+        var unrelated: JSON = ["id": "duplicate-edge-unrelated", "project_id": foreignProject["id"]!,
+                               "task_id": foreignID, "revision": 1, "refs": [foreignID]]
+        try f.save([
+            ("attachment", attachment),
+            ("request", ["id": requestID, "project_id": foreignProject["id"]!, "task_id": foreignID,
+                         "path": path, "state": "pending", "revision": 1]),
+            ("message", unrelated),
+        ])
+
+        func observe() throws -> (Set<Data>, Set<ArchiveCleanupJob.Hold>) {
+            try r.dbQueue.read { db in
+                let limited = try r.archiveCleanupRelevantReferenceGraph(
+                    db, attachments: [attachment], budget: .init(byteLimit: 128 * 1024))
+                let holds = try r.completeArchiveCleanupHolds(db, attachment: attachment, task: task,
+                                                             considerArchiving: true, currentIndex: limited.index)
+                return (limited.selected, holds)
+            }
+        }
+        let single = try observe()
+        unrelated["refs"] = Array(repeating: foreignID, count: 4096)
+        unrelated["revision"] = 2
+        try f.save([("message", unrelated)])
+        let repeated = try observe()
+        XCTAssertEqual(repeated.0, single.0)
+        XCTAssertEqual(repeated.1, single.1)
+        XCTAssertTrue(repeated.0.contains(Data(requestID.utf8)))
+        XCTAssertTrue(repeated.1.contains(.pendingHumanInspection))
     }
 
     func testObservationRefusesExpiredAndOverBudgetProofsWithoutPoisoningReader() throws {
