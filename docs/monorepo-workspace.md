@@ -460,37 +460,36 @@ name and reports the reason. If the original name is occupied, apply keeps
 both entries and reports the stage. A later cleanup checks the root and
 descendants of each candidate. Marker-held preview also walks those entries.
 A recovery row reports the current `recovery_path` and `recovery_provenance`.
-A recorded stage matches the entry's device, inode, type and birth time,
-plus the source parent's device, inode and birth time. Renaming the stage in
-that parent or moving an ancestor preserves the match. Moving the stage to a
-different immediate parent removes that proof. A reused inode or path cannot
-supply the missing identity.
+`recovery_entries` lists every matching path when several entries are held.
+Cleanup matches an open intent by device, inode, entry type and birth time.
+The source parent's device, inode and birth time anchor name-based proof.
+An ancestor rename preserves that parent identity. A file with more than
+one hard link holds as `unverified` at every matching path in the scan.
+Links outside the scan count too. A source, stage or destination name
+cannot settle a linked intent. Directories keep their name-and-identity
+rules because their link counts include structural links.
 
-Before staging, cleanup writes each intent and nonce to the caller-owned
-`.checklist-scratch-stages.jsonl` journal beside the publication lock. It
-syncs the journal and its parent before each move batch. Check the recorded
-names before searching by inode. A matching stage name
-reports `recorded` and leaves the intent open even if a hard link exists at
-the source name. A matching source with no entry at the stage name settles
-an unused or restored intent. Ordinary hard links to an unstaged source
-do not hold the workspace. If neither recorded name matches, a matching
-file with a single link is a renamed stage. Multiple links leave the
-matching paths held as `unverified`. This check counts links outside the
-cleanup scope. Directories use their name and identity because their link
-counts include structural links.
+Before staging, cleanup writes and syncs the intent and nonce to the
+caller-owned `.checklist-scratch-stages.jsonl` journal beside the
+publication lock. When a matching file has exactly one link, a match at the
+recorded stage name is `recorded`. The matching original name with a
+vacant stage name establishes an unused or restored entry. When neither
+name matches, a single matching entry in that parent holds as a renamed
+stage. An intent with no match remains open and does not add a hold.
 
-Preview makes no journal changes. Apply records a finished move after
-confirming the staged entry left its stage name and reached the recorded
-Trash destination. A link at the planned destination cannot prove a move.
-The unique destination basename and destination parent can establish that
-outcome after an interruption for an entry with a single link.
+Preview makes no journal changes. Apply verifies the recorded Trash
+destination after a direct rename. Apply rechecks carried intents by
+identity, link count and names before closing them with a whole-tree
+move or rollback. A rollback of a linked stage leaves its intent open.
+Older records without the required identities and entries or parents
+without birth time still use the reserved-name fallback.
 
-When a whole-tree move or rollback succeeds, cleanup rechecks the carried
-intents under the new tree path using the same name order. It syncs the
-changed rename directories and writes the verified descendant outcomes
-with the enclosing outcome in the same journal batch. An entry or parent
-without a birth time and older journal records without both identities have
-no recorded match.
+After checking a linked file's origin, remove the confirmed extra link
+or the verified fixture file through the usual Trash workflow. A link
+parked in the same-volume Trash still counts until that link is removed.
+Renaming a verified fixture outside the reserved format clears its
+reserved-name hold. While multiple links still match an open intent,
+cleanup continues to hold them under the link rule.
 
 A reserved-format name with no matching identity remains held as
 `unverified`. Earlier genuine stages and fixture names share that format.

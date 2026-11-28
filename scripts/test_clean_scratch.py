@@ -2664,7 +2664,10 @@ class CleanScratchTests(unittest.TestCase):
             self.assertEqual(code, 0)
             row = next(row for row in rows if row['path'] == str(workspace))
             self.assertEqual(row['recovery_path'], str(staged))
-            self.assertEqual(row['recovery_provenance'], 'recorded')
+            self.assertEqual(row['recovery_provenance'], 'unverified')
+            at_destination = next(row for row in rows if row['path'] == str(self.trash))
+            self.assertEqual(at_destination['recovery_path'], str(destination))
+            self.assertEqual(at_destination['recovery_provenance'], 'unverified')
             self.assertIn(record['nonce'], cleanup.read_stage_records())
         self.assertEqual(staged.read_bytes(), b'fixture bytes')
         self.assertEqual(destination.read_bytes(), b'fixture bytes')
@@ -2686,7 +2689,9 @@ class CleanScratchTests(unittest.TestCase):
         row, = rows
         self.assertEqual(row['recovery_path'], str(counterexample))
         self.assertEqual(row['recovery_provenance'], 'unverified')
-        self.assertNotIn('recovery_entries', row)
+        self.assertEqual({entry['recovery_path'] for entry in row['recovery_entries']},
+                         {str(counterexample), str(source), str(source.with_name('ordinary-alias.o'))})
+        self.assertTrue(all(entry['recovery_provenance'] == 'unverified' for entry in row['recovery_entries']))
         self.assertIn(record['nonce'], cleanup.read_stage_records())
 
     def test_confirmed_trash_rename_closes_stage_with_an_external_hard_link(self):
@@ -2706,6 +2711,78 @@ class CleanScratchTests(unittest.TestCase):
         self.assertEqual(destination.stat().st_ino, alias.stat().st_ino)
         self.assertEqual(destination.stat().st_nlink, 2)
         self.assertEqual(cleanup.read_stage_records(), {})
+
+    def test_link_count_observation_protects_all_identity_matches_in_a_scan(self):
+        workspace = self.item('checkout')
+        source = self.write(workspace, '.build/output.o', b'fixture bytes')
+        with patch.object(cleanup.ScratchTrash, 'rename_exclusive', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                cleanup.ScratchTrash().stage(source)
+        before_link = cleanup.path_stamp(source)
+        alias = workspace / 'other-parent/alias.o'
+        alias.parent.mkdir()
+        os.link(source, alias)
+        inventory = {source: before_link, alias: cleanup.path_stamp(alias)}
+        records = cleanup.stage_index()
+
+        recovery = cleanup.recovery_summary(inventory.items(), records)
+        self.assertEqual({entry['recovery_path']: entry['recovery_provenance']
+                          for entry in recovery['recovery_entries']},
+                         {str(source): 'unverified', str(alias): 'unverified'})
+        self.assertEqual(cleanup.planned_stage_outcomes({'inventory': inventory, 'moves': []}, records), ({}, {}))
+
+    def test_enclosing_finish_keeps_intent_linked_at_completion_open(self):
+        workspace = self.item('checkout')
+        source = self.write(workspace, '.build/output.o', b'fixture bytes')
+        with patch.object(cleanup.ScratchTrash, 'rename_exclusive', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                cleanup.ScratchTrash().stage(source)
+        nonce, = cleanup.read_stage_records()
+        self.mark(workspace, release=True)
+        rename = cleanup.ScratchTrash.rename_exclusive
+
+        def link_after_move(trash, staged, destination):
+            rename(trash, staged, destination)
+            if destination.parent == self.trash:
+                os.link(destination / source.relative_to(workspace), self.root / 'late-alias.o')
+
+        with patch.object(cleanup.ScratchTrash, 'rename_exclusive', new=link_after_move):
+            code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        move, = [row for row in rows if row['action'] == 'trash_move']
+        moved = Path(move['trash'])
+        self.assertEqual(set(cleanup.read_stage_records()), {nonce})
+        self.qualification = self.trash
+        code, rows = self.run_cleanup()
+        self.assertEqual(code, 0)
+        row = next(row for row in rows if row['path'] == str(moved))
+        self.assertEqual(row['recovery_path'], str(moved / source.relative_to(workspace)))
+        self.assertEqual(row['recovery_provenance'], 'unverified')
+        self.assertEqual(row['eligible_paths'], [])
+
+    def test_rollback_keeps_multiply_linked_intent_open(self):
+        workspace = self.item('checkout')
+        source = self.write(workspace, '.build/output.o', b'fixture bytes')
+        self.write(workspace, 'notes', b'private evidence')
+        (source.parent / 'retained-link').symlink_to('missing')
+        os.link(source, self.root / 'external-alias.o')
+
+        def refuse(paths, *, staged):
+            self.assertEqual(paths, [source])
+            self.assertTrue(staged.is_file())
+            raise ValueError('synthetic Trash refusal')
+
+        code, rows = self.run_cleanup(apply=True, mover=refuse)
+        self.assertEqual(code, 1)
+        record, = cleanup.read_stage_records().values()
+        self.assertEqual(record['source'], str(source))
+
+        code, rows = self.run_cleanup()
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]['recovery_path'], str(source))
+        self.assertEqual(rows[0]['recovery_provenance'], 'unverified')
+        self.assertEqual(rows[0]['eligible_paths'], [])
 
     def test_finished_trash_move_closes_stage_record(self):
         workspace = self.item('released')

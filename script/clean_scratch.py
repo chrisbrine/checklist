@@ -197,16 +197,31 @@ def unique_stage_entry(stamp):
     return stat.S_ISDIR(stamp[2]) or stamp[7] == 1
 
 
-def matching_stage_intents(path, stamp, records, parent_stamp=None):
+def linked_stage_identities(entries, records):
+    # Use the strongest evidence from the scan for each inode. A link
+    # created during a scan can make two observations disagree.
+    return {tuple(stage_identity(stamp)) for _, stamp in entries
+            if stamp is not None and stamp[6] is not None and not unique_stage_entry(stamp)
+            and any(record.get('source_parent') is not None and matches_stage_identity(stamp, record)
+                    for record in records.get(stamp[1], ()))}
+
+
+def matching_stage_intents(path, stamp, records, parent_stamp=None, *, linked=()):
     if not records or stamp is None or stamp[6] is None:
         return
     matching = [record for record in records.get(stamp[1], ()) if matches_stage_identity(stamp, record)]
     if not matching:
         return
+    if not unique_stage_entry(stamp) or tuple(stage_identity(stamp)) in linked:
+        # Hard links share the file identity. Names, including a source,
+        # stage or destination name, cannot settle a linked intent.
+        for record in matching:
+            if record.get('source_parent') is not None:
+                yield record, 'ambiguous'
+        return
     parent = stage_parent_identity(parent_stamp if parent_stamp is not None else path_stamp(path.parent))
     if parent is None:
         return
-    unique = unique_stage_entry(stamp)
     for record in matching:
         in_source_parent = parent == record.get('source_parent')
         if in_source_parent:
@@ -225,24 +240,24 @@ def matching_stage_intents(path, stamp, records, parent_stamp=None):
                 continue
 
         destination = record.get('destination')
-        if (unique and isinstance(destination, str) and path.name == os.path.basename(destination)
+        if (isinstance(destination, str) and path.name == os.path.basename(destination)
                 and parent == record.get('destination_parent')):
             yield record, 'finished'
         elif in_source_parent:
-            yield record, 'staged' if unique else 'ambiguous'
+            yield record, 'staged'
 
 
-def stage_provenance(path, stamp, records):
+def stage_provenance(path, stamp, records, linked=()):
     ambiguous = False
-    for _, state in matching_stage_intents(path, stamp, records):
+    for _, state in matching_stage_intents(path, stamp, records, linked=linked):
         if state == 'staged':
             return 'recorded'
         ambiguous |= state == 'ambiguous'
     return 'unverified' if ambiguous else None
 
 
-def recovery_details(path, stamp, records):
-    provenance = stage_provenance(path, stamp, records)
+def recovery_details(path, stamp, records, linked=()):
+    provenance = stage_provenance(path, stamp, records, linked)
     if provenance is None:
         if not RETIRING_NAME.fullmatch(path.name):
             return {}
@@ -251,9 +266,14 @@ def recovery_details(path, stamp, records):
 
 
 def recovery_summary(entries, records):
+    linked = ()
+    if records:
+        entries = [(path, stamp) for path, stamp in entries
+                   if RETIRING_NAME.fullmatch(path.name) or (stamp is not None and stamp[1] in records)]
+        linked = linked_stage_identities(entries, records)
     found = {}
     for path, stamp in entries:
-        if details := recovery_details(path, stamp, records):
+        if details := recovery_details(path, stamp, records, linked):
             found[details['recovery_path']] = details
     if not found:
         return {}
@@ -1589,8 +1609,9 @@ def planned_stage_outcomes(decision, records):
         return carried, settled
     before = decision['inventory']
     moves = set(decision['moves'])
+    linked = linked_stage_identities(before.items(), records)
     for path, stamp in before.items():
-        for record, state in matching_stage_intents(path, stamp, records, before.get(path.parent)):
+        for record, state in matching_stage_intents(path, stamp, records, before.get(path.parent), linked=linked):
             selected = next((parent for parent in (path, *path.parents) if parent in moves), None)
             nonce = record['nonce']
             if selected is None:
@@ -1609,7 +1630,9 @@ def stage_completions(decision, path, staged, target, outcome, intents):
     if record is None or record.get(field) != str(target.absolute()):
         return []
     parent = record.get(field + '_parent')
-    if (path_stamp(staged) is not None or not matches_stage_identity(path_stamp(target), record)
+    observed = path_stamp(target)
+    if (path_stamp(staged) is not None or not matches_stage_identity(observed, record)
+            or (outcome == 'restored' and not unique_stage_entry(observed))
             or (parent is not None and stage_parent_identity(path_stamp(target.parent)) != parent)):
         return []
 
@@ -1622,13 +1645,17 @@ def stage_completions(decision, path, staged, target, outcome, intents):
     return completed
 
 
-def finish_stage_batch(stage_batch, trash, completed):
+def finish_stage_batch(stage_batch, trash, completed, intents):
     # Intents that never reached rename are safe to close. An attempted
     # rename with an uncertain outcome remains open.
     for _, path in stage_batch:
         staged = trash.prepared_stages.pop(path, None)
         if staged is not None:
-            completed.append((stage_nonce(staged), 'unused', ()))
+            nonce = stage_nonce(staged)
+            intent = intents.get(nonce)
+            observed = path_stamp(path)
+            if intent and (not matches_stage_identity(observed, intent) or unique_stage_entry(observed)):
+                completed.append((nonce, 'unused', ()))
 
     if completed:
         # Close a moved or restored stage only after its rename is durable.
@@ -1771,7 +1798,8 @@ def validate_staged(decision, source, staged, modes, keep, session_id, include_r
         # Staging changes source ctime and the direct parent's directory stamp.
         # The full walk still has to find exactly the same children in both.
         length = 5 if path == source else 3 if path == source.parent else len(stamp)
-        if observed is None or observed[:length] != stamp[:length]:
+        if (observed is None or observed[:length] != stamp[:length]
+                or (path == source and observed[6:] != stamp[6:])):
             raise ValueError('item changed during inspection/Trash moves; stopped')
     if reason := workspace_protection(item, actual):
         raise ValueError(reason)
@@ -2032,7 +2060,7 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
             break
 
     try:
-        finish_stage_batch(stage_batch, trash, completed)
+        finish_stage_batch(stage_batch, trash, completed, intents)
     except (OSError, ValueError) as error:
         for decision in decisions:
             move_error(decision, ValueError('could not finish scratch stage journal: ' + str(error)), stop=True)
