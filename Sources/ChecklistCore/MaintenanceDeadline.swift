@@ -4,13 +4,21 @@ import SQLite3
 
 struct MaintenanceStepDeferred: Error {}
 
+func isMaintenanceDeferral(_ error: Error) -> Bool {
+    if error is MaintenanceStepDeferred { return true }
+    guard let error = error as? DatabaseError else { return false }
+    return error.resultCode == .SQLITE_BUSY || error.resultCode == .SQLITE_INTERRUPT
+}
+
 /// A monotonic deadline shared by gate and writer. Leave headroom for SQLite
 /// rollback after an interrupt. A filesystem syscall can still overshoot it.
 struct MaintenanceDeadline {
     private let end: DispatchTime
+    let pruneTiming: RoutinePruneWriterTiming?
 
-    init(seconds: TimeInterval = 0.2) {
+    init(seconds: TimeInterval = 0.2, pruneTiming: RoutinePruneWriterTiming? = nil) {
         end = .now() + max(0, seconds)
+        self.pruneTiming = pruneTiming
     }
 
     func check() throws {
@@ -36,6 +44,12 @@ struct MaintenanceDeadline {
         // handler without executing opcodes. Maintenance yields on contention.
         sqlite3_busy_timeout(connection, 0)
         defer { sqlite3_busy_timeout(connection, StorageBootstrap.writerBusyTimeoutMS) }
+        return try withProgressHandler(db, body)
+    }
+
+    func withProgressHandler<T>(_ db: Database, _ body: () throws -> T) throws -> T {
+        try check()
+        let connection = db.sqliteConnection
         var uptime = end.uptimeNanoseconds
         return try withUnsafeMutablePointer(to: &uptime) { pointer in
             sqlite3_progress_handler(connection, 100, { context in

@@ -54,8 +54,9 @@ extension CommandRouter {
     /// The only outer commit owner validates after its complete callback. Nested
     /// calls share the frame and restore its snapshot with an actual savepoint.
     func withValidatedDomainTransaction(_ db: Database, deadline: MaintenanceDeadline? = nil,
+                                        transactionKind: Database.TransactionKind? = nil,
                                         preparedReferences: (() -> PreparedTaskReferences?)? = nil,
-                                        validationFinished: (() -> Void)? = nil,
+                                        transactionFinishing: (() -> Void)? = nil,
                                         _ body: () throws -> Database.TransactionCompletion) throws {
         if let frame = taskReferenceFrame {
             guard frame.database == ObjectIdentifier(db), db.isInsideTransaction else { throw referenceBoundaryFailure() }
@@ -80,11 +81,11 @@ extension CommandRouter {
         taskReferenceFrame = frame
         defer { taskReferenceFrame = nil }
         try deadline?.check()
-        try db.inTransaction(deadline == nil ? nil : .immediate) {
+        try db.inTransaction(transactionKind ?? (deadline == nil ? nil : .immediate)) {
+            defer { transactionFinishing?() }
             try deadline?.check()
             let completion = try body()
             if case .commit = completion {
-                defer { validationFinished?() }
                 try deadline?.check()
                 try validateCurrentTaskReferences(db, frame, deadline: deadline, prepared: preparedReferences?())
                 try deadline?.check()

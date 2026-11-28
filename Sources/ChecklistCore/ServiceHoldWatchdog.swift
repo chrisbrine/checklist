@@ -4,6 +4,8 @@ import Foundation
 public final class ServiceHoldWatchdog: @unchecked Sendable {
     public struct Hold: Sendable {
         public let startedAt: Date
+        public let startedUptime: TimeInterval
+        public let endedUptime: TimeInterval
         public let durationMS: Double
         public let resource: String
         public let work: String
@@ -24,7 +26,7 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
         var reported = false
 
         func hold(at now: TimeInterval, active: Bool, activities: [String: Double] = [:]) -> Hold {
-            Hold(startedAt: date, durationMS: (now - uptime) * 1000,
+            Hold(startedAt: date, startedUptime: uptime, endedUptime: now, durationMS: (now - uptime) * 1000,
                  resource: resource, work: work, activities: activities, active: active)
         }
     }
@@ -35,6 +37,7 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
     private let timer: DispatchSourceTimer
     private var sink: (@Sendable (Hold) -> Void)?
     private var maximumSink: (@Sendable (Hold) -> Void)?
+    private var workHealthHoldSink: (@Sendable (Hold) -> Void)?
     private var maxima: [String: [String: Double]] = [:]
     private var occupied: [UInt64: Occupancy] = [:]
     private var recent: [Hold] = []
@@ -52,6 +55,10 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
             maximumSink = maximum
         }
         timer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250), leeway: .milliseconds(25))
+    }
+
+    public func observeWorkHealthHolds(_ observer: @escaping @Sendable (Hold) -> Void) {
+        lock.withLock { workHealthHoldSink = observer }
     }
 
     public static func withWorkLabel<T>(_ label: String, _ body: () throws -> T) rethrows -> T {
@@ -85,6 +92,9 @@ public final class ServiceHoldWatchdog: @unchecked Sendable {
             if let maximumSink, hold.durationMS > (maxima[hold.resource]?[hold.work] ?? 0) {
                 maxima[hold.resource, default: [:]][hold.work] = hold.durationMS
                 maximumSink(hold)
+            }
+            if let workHealthHoldSink, hold.work.hasPrefix("work_health_") {
+                workHealthHoldSink(hold)
             }
             guard hold.durationMS > 1000 else { return }
             recent.append(hold)

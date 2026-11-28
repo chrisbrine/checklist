@@ -493,11 +493,20 @@ extension EvidenceAuthorityTests {
         router.workHealthPreparationProbe = {throw CoreError("TEST_PREPARATION_FAILURE","Owned failure")}
         defer {router.workHealthPreparationProbe = nil}
         XCTAssertThrowsError(try router.runWorkHealthChecks())
-        try router.dbQueue.read {db in
-            let state = CommandRouter.workHealthChangeJournal.name + "_state"
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT active FROM \(state)"),0)
-        }
+        XCTAssertFalse(router.workHealthChangeJournal.isCapturing)
         router.workHealthPreparationProbe = nil
         XCTAssertEqual(try router.runWorkHealthChecks()["inspected"] as? Int,1)
+    }
+
+    func testWorkHealthWriterKeepsMainWALFullWithTemporaryMemoryJournal() throws {
+        // The default disposable fixture intentionally switches main to NORMAL.
+        let durable = try CommandRouter(root: directory.appendingPathComponent("durable-health-writer"))
+        defer { try? durable.closeStore() }
+        _ = try durable.runWorkHealthChecks()
+        try durable.dbQueue.read { db in
+            XCTAssertEqual(try String.fetchOne(db, sql: "PRAGMA main.journal_mode"), "wal")
+            XCTAssertEqual(try Int.fetchOne(db, sql: "PRAGMA main.synchronous"), 2)
+            XCTAssertEqual(try String.fetchOne(db, sql: "PRAGMA temp.journal_mode"), "memory")
+        }
     }
 }

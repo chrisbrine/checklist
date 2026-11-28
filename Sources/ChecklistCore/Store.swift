@@ -26,6 +26,8 @@ public final class CommandRouter: @unchecked Sendable {
     let cursorKey: SymmetricKey
     var workHealthScanPosition: Int64 = 0
     let workHealthPreparationLock = NSLock()
+    let workHealthChangeJournal = WorkHealthPreparationChanges()
+    private(set) var workHealthObservationSetupFailure: String?
     /// Owned-test seam at the expensive work-health read boundary.
     var workHealthPreparationProbe: (@Sendable () throws -> Void)?
     private let preparationLock = NSLock()
@@ -194,6 +196,11 @@ public final class CommandRouter: @unchecked Sendable {
         }
         if fixtureTrackEpicReferences { try dbQueue.writeWithoutTransaction { try epicReferenceIndex.install($0) } }
         try backupWrites.restore(root:root,incarnation:incarnation,admission:storageAdmission)
+        // TEMP capture definitions are connection-local and installed before
+        // the router accepts commands. A failed advisory setup leaves ordinary
+        // storage available and is reported by the health worker.
+        do { try opened.queue.writeWithoutTransaction { try workHealthChangeJournal.installSchema($0) } }
+        catch { workHealthObservationSetupFailure = error.localizedDescription }
         opened.queue.add(transactionObserver:workClaimRecordChanges)
         if let serviceLease, let checkpoint = try? WALCheckpointLane(files:gateFiles,incarnation:incarnation,
                                                                    admission:storageAdmission,serviceLease:serviceLease),

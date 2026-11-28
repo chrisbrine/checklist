@@ -2,14 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Managed original loss commands and backup attention",
   "type": "object",
-  "required": ["list", "listing", "settle", "settlement", "backup_missing_attachment_attention"],
+  "required": ["list", "listing", "settle", "settlement", "backup_missing_attachment_attention", "dismiss", "dismissed"],
   "additionalProperties": false,
   "properties": {
     "list": {"$ref": "#/$defs/list"},
     "listing": {"$ref": "#/$defs/listing"},
     "settle": {"$ref": "#/$defs/settle"},
     "settlement": {"$ref": "#/$defs/settlement"},
-    "backup_missing_attachment_attention": {"$ref": "#/$defs/attention"}
+    "backup_missing_attachment_attention": {"$ref": "#/$defs/attention"},
+    "dismiss": {"$ref": "#/$defs/dismiss"},
+    "dismissed": {"$ref": "#/$defs/dismissed"}
   },
   "$defs": {
     "uuid": {"type": "string", "format": "uuid"},
@@ -88,10 +90,11 @@
     },
     "attention": {
       "type": "object",
-      "required": ["command_id", "error_code", "failed_at", "reason", "next_step", "project_id", "project_name", "attachment_id", "attachment_name", "representation"],
+      "required": ["command_id", "failure_id", "error_code", "failed_at", "reason", "next_step", "project_id", "project_name", "attachment_id", "attachment_name", "representation"],
       "additionalProperties": false,
       "properties": {
         "command_id": {"$ref": "#/$defs/uuid"},
+        "failure_id": {"$ref": "#/$defs/uuid"},
         "error_code": {"const": "BACKUP_IO_ERROR"},
         "failed_at": {"type": "string", "format": "date-time"},
         "reason": {"const": "file_missing"},
@@ -102,9 +105,49 @@
         "ticket_key": {"type": "string"},
         "attachment_id": {"$ref": "#/$defs/uuid"},
         "attachment_name": {"type": "string"},
-        "representation": {"enum": ["original", "preview"]}
+        "representation": {"enum": ["original", "preview"]},
+        "request_id": {"$ref": "#/$defs/uuid"},
+        "request_is_open": {"const": true},
+        "needs_you_request_id": {"$ref": "#/$defs/uuid"},
+        "note_id": {"$ref": "#/$defs/uuid"},
+        "note_project_id": {"$ref": "#/$defs/uuid"},
+        "dismissal": {"$ref": "#/$defs/dismissal"}
       },
-      "dependentRequired": {"ticket_key": ["task_id"]}
+      "dependentRequired": {
+        "ticket_key": ["task_id"],
+        "request_is_open": ["request_id"],
+        "needs_you_request_id": ["request_id", "request_is_open"],
+        "note_id": ["note_project_id"],
+        "note_project_id": ["note_id"]
+      }
+    },
+    "dismiss": {
+      "type": "object",
+      "required": ["failure_id", "command_id"],
+      "additionalProperties": false,
+      "properties": {
+        "failure_id": {"$ref": "#/$defs/uuid"},
+        "command_id": {"$ref": "#/$defs/uuid"}
+      }
+    },
+    "dismissed": {
+      "type": "object",
+      "required": ["failure_id", "dismissal"],
+      "additionalProperties": false,
+      "properties": {
+        "failure_id": {"$ref": "#/$defs/uuid"},
+        "dismissal": {"$ref": "#/$defs/dismissal"}
+      }
+    },
+    "dismissal": {
+      "type": "object",
+      "required": ["origin", "actor", "dismissed_at"],
+      "additionalProperties": false,
+      "properties": {
+        "origin": {"const": "human_ui"},
+        "actor": {"type": "string", "minLength": 1},
+        "dismissed_at": {"type": "string", "format": "date-time"}
+      }
     }
   }
 }

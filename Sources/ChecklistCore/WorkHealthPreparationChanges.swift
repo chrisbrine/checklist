@@ -1,121 +1,279 @@
+import ChecklistFileAccess
 import Foundation
 import GRDB
+import SQLite3
 
-/// Identifier-only changes made by the sole writer while health reads its page.
-/// A refused observation never refuses the domain write that caused it.
-struct WorkHealthPreparationChanges {
-    struct Change {
+/// TEMP triggers publish byte-exact changes through SQLite's virtual-table
+/// transaction callbacks. The health reader takes an immutable committed view.
+final class WorkHealthPreparationChanges: @unchecked Sendable {
+    struct Change: Hashable {
         let id: Data
         let type: Data
         let project: Data
         let task: Data
+
+        fileprivate var byteCount: Int { id.count + type.count + project.count + task.count }
+
+        fileprivate var validIdentityBytes: Bool {
+            [id, type, project, task].allSatisfy { value in
+                guard let text = String(data:value,encoding:.utf8) else { return false }
+                return Data(text.utf8) == value
+            }
+        }
     }
 
     struct InstallationStep {
-        let object: String?
+        let object: String
         let sql: String
     }
 
     struct Snapshot {
-        fileprivate let units: Int
+        let revision: UInt64
         let changes: [Change]
-        let changedIDs: Set<Data>
+
+        func validatedChanges() -> [Change]? {
+            changes.allSatisfy(\.validIdentityBytes) ? changes : nil
+        }
+    }
+
+    private struct Committed {
+        var rows: [Change] = []
+        var seen: Set<Change> = []
+        var bytes = 0
+        var refused = false
+    }
+
+    private struct Savepoint {
+        var count = 0
+        var bytes = 0
+        var refused = false
+        var touched = false
+    }
+
+    private struct Pending {
+        let observation: UInt64
+        var rows: [Change] = []
+        var seen: Set<Change> = []
+        var state = Savepoint()
+        var savepoints: [Int32: Savepoint] = [:]
+
+        mutating func rollback(to index: Int32) {
+            let target = savepoints[index] ?? Savepoint()
+            for row in rows.dropFirst(target.count) { seen.remove(row) }
+            rows.removeLast(rows.count - target.count)
+            state = target
+            savepoints = savepoints.filter { $0.key <= index }
+        }
+    }
+
+    private enum TransactionEvent: Int32 {
+        case begin = 1, commit, rollback, savepoint, release, rollbackTo
     }
 
     let name = "work_health_changes_" + UUID().uuidString.replacingOccurrences(of:"-",with:"")
+    private let activityLock = NSLock()
+    private var active = false
+    private var suspended = false
+    private var observation: UInt64 = 0
+    private var revision: UInt64 = 0
+    private var committed = Committed()
+    private var pending: Pending?
+    // Schema registration is confined to the connection during router startup.
+    private var registered = false
+    private var activityFunction: String { name + "_capturing" }
+    private var moduleName: String { name + "_module" }
+    var isCapturing: Bool { activityLock.withLock { active && !suspended } }
+    var revisionMarker: UInt64 { activityLock.withLock { revision } }
+
     private static let rowLimit = 4096
     private static let byteLimit = 1024 * 1024
     private static let families = ["task", "attempt", "project", "group", "status", "tag"]
-    private static let definitionSuffixes = ["", "_state", "_count", "_insert", "_update_conflict", "_update", "_delete"]
     private var familySQL: String { Self.families.map {"CAST('\($0)' AS BLOB)"}.joined(separator:",") }
 
-    /// Construct these SQL strings before asking for the writer. Each item can
-    /// commit on its own while all capture triggers remain inactive.
     var installationSteps: [InstallationStep] {
-        // BEFORE INSERT sees a replaced row even when recursive_triggers is OFF.
+        // BEFORE triggers see displaced rows even with recursive triggers off.
         let prior = capture("SELECT id AS source_id,type AS source_type,project_id AS source_project,data AS source_data FROM main.records WHERE id=NEW.id AND CAST(type AS BLOB) IN (\(familySQL))")
         let inserted = capture(source("NEW"))
-        let active = "(SELECT active FROM \(name)_state)=1"
-        // UPDATE OR REPLACE suppresses the displaced row's DELETE trigger too.
-        // Ordinary same-ID updates need no extra conflict observation.
+        let active = "\(activityFunction)()"
         return [
-            .init(object:name,sql:"CREATE TEMP TABLE \(name)(id BLOB NOT NULL,type BLOB NOT NULL,project BLOB NOT NULL,task BLOB NOT NULL,PRIMARY KEY(id,type,project,task)) WITHOUT ROWID"),
-            .init(object:name+"_state",sql:"CREATE TEMP TABLE \(name)_state(singleton INTEGER PRIMARY KEY CHECK(singleton=1),units INTEGER NOT NULL,bytes INTEGER NOT NULL,refused INTEGER NOT NULL,active INTEGER NOT NULL) WITHOUT ROWID"),
-            .init(object:nil,sql:"INSERT INTO \(name)_state VALUES(1,0,0,0,0)"),
-            .init(object:name+"_count",sql:"""
-                CREATE TEMP TRIGGER \(name)_count AFTER INSERT ON \(name) BEGIN
-                    UPDATE \(name)_state SET units=units+1,bytes=bytes+length(NEW.id)+length(NEW.type)+length(NEW.project)+length(NEW.task);
-                END
-                """),
-            .init(object:name+"_insert",sql:"CREATE TEMP TRIGGER \(name)_insert BEFORE INSERT ON main.records WHEN \(active) BEGIN \(prior) \(inserted) END"),
-            .init(object:name+"_update_conflict",sql:"CREATE TEMP TRIGGER \(name)_update_conflict BEFORE UPDATE ON main.records WHEN \(active) AND (typeof(OLD.id)!=typeof(NEW.id) OR CAST(OLD.id AS BLOB) IS NOT CAST(NEW.id AS BLOB)) BEGIN \(prior) END"),
-            .init(object:name+"_update",sql:"CREATE TEMP TRIGGER \(name)_update AFTER UPDATE ON main.records WHEN \(active) BEGIN \(capture(source("OLD"))) \(inserted) END"),
-            .init(object:name+"_delete",sql:"CREATE TEMP TRIGGER \(name)_delete AFTER DELETE ON main.records WHEN \(active) BEGIN \(capture(source("OLD"))) END")
+            .init(object:name,sql:"CREATE VIRTUAL TABLE IF NOT EXISTS temp.\(name) USING \(moduleName)"),
+            .init(object:name+"_insert",sql:"CREATE TEMP TRIGGER IF NOT EXISTS \(name)_insert BEFORE INSERT ON main.records WHEN \(active) BEGIN \(prior) \(inserted) END"),
+            .init(object:name+"_update_conflict",sql:"CREATE TEMP TRIGGER IF NOT EXISTS \(name)_update_conflict BEFORE UPDATE ON main.records WHEN \(active) AND (typeof(OLD.id)!=typeof(NEW.id) OR CAST(OLD.id AS BLOB) IS NOT CAST(NEW.id AS BLOB)) BEGIN \(prior) END"),
+            .init(object:name+"_update",sql:"CREATE TEMP TRIGGER IF NOT EXISTS \(name)_update AFTER UPDATE ON main.records WHEN \(active) BEGIN \(capture(source("OLD"))) \(inserted) END"),
+            .init(object:name+"_delete",sql:"CREATE TEMP TRIGGER IF NOT EXISTS \(name)_delete AFTER DELETE ON main.records WHEN \(active) BEGIN \(capture(source("OLD"))) END")
         ]
     }
 
+    func installSchema(_ db: Database) throws {
+        for step in installationSteps { try prepareStep(db,step) }
+    }
+
     func prepareStep(_ db: Database, _ step: InstallationStep, deadline: MaintenanceDeadline? = nil) throws {
-        let exists: Bool?
-        if let object = step.object {
-            exists = try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=?)",arguments:[object])
-        } else {
-            exists = try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM \(name)_state)")
+        try deadline?.check()
+        if !registered {
+            let context = Unmanaged.passRetained(self).toOpaque()
+            let code = moduleName.withCString { module in
+                checklist_register_health_observation(db.sqliteConnection,module,context,{ context, event, index in
+                    guard let context,let event = TransactionEvent(rawValue:event) else { return }
+                    Unmanaged<WorkHealthPreparationChanges>.fromOpaque(context).takeUnretainedValue().transaction(event,index:index)
+                },{ context, columns in
+                    guard let context,let columns else { return }
+                    Unmanaged<WorkHealthPreparationChanges>.fromOpaque(context).takeUnretainedValue().append(columns)
+                },{ context in
+                    if let context { Unmanaged<WorkHealthPreparationChanges>.fromOpaque(context).release() }
+                })
+            }
+            guard code == SQLITE_OK else {
+                throw CoreError("WORK_HEALTH_JOURNAL_UNAVAILABLE","Could not register the work health observation table.")
+            }
+            db.add(function: DatabaseFunction(activityFunction, argumentCount: 0) { [self] _ in isCapturing })
+            registered = true
         }
-        guard exists != true else {return}
-        // Only TEMP schema or state changes. There is no need to reserve the
-        // main SQLite write lock with BEGIN IMMEDIATE for these steps.
-        try withTempTransaction(db,deadline:deadline) {try db.execute(sql:step.sql)}
+        try db.execute(sql:step.sql)
     }
 
-    func install(_ db: Database) throws -> Int64 {
-        for step in installationSteps {try prepareStep(db,step)}
-        return try recordChanges(db,deadline:nil)
+    /// Retire the previous observation on the maintenance worker, before it
+    /// asks for the writer. An in-flight older transaction cannot publish here.
+    func reset() {
+        let retired = activityLock.withLock {
+            active = false
+            observation &+= 1
+            revision &+= 1
+            let retired = committed
+            committed = Committed()
+            return retired
+        }
+        withExtendedLifetime(retired) {}
     }
 
-    /// Reuse the writer's TEMP schema so health wakes do not repeatedly compile
-    /// triggers or invalidate the SQLite statement cache used by commands.
-    func start(_ db: Database) throws -> Int64 {
-        if let version = try startIfPrepared(db) {return version}
-        return try install(db)
+    /// The sole SQLite read in prepare and the apply fence. Inside a deferred
+    /// transaction this PRAGMA opens the main WAL snapshot, so a later commit
+    /// by another connection prevents a stale read-to-write upgrade.
+    func dataVersion(_ db: Database) throws -> Int64? {
+        try Int64.fetchOne(db.cachedStatement(sql:"PRAGMA main.data_version"))
+    }
+
+    func arm() { activityLock.withLock { active = true } }
+    func stop() { activityLock.withLock { active = false } }
+
+    func withoutCapture<T>(_ body: () throws -> T) rethrows -> T {
+        let previous = activityLock.withLock {
+            let previous = suspended
+            suspended = true
+            return previous
+        }
+        defer { activityLock.withLock { suspended = previous } }
+        return try body()
+    }
+
+    func snapshot() -> Snapshot? {
+        activityLock.withLock {
+            guard !committed.refused else { return nil }
+            return Snapshot(revision:revision,changes:committed.rows)
+        }
+    }
+
+    private func transaction(_ event: TransactionEvent,index: Int32) {
+        activityLock.withLock {
+            switch event {
+            case .begin:
+                pending = Pending(observation:observation)
+            case .commit:
+                guard let current = pending else { return }
+                pending = nil
+                guard active,current.observation == observation,current.state.touched else { return }
+                committed.rows.append(contentsOf:current.rows)
+                committed.seen.formUnion(current.seen)
+                committed.bytes += current.state.bytes
+                committed.refused = current.state.refused
+                revision &+= 1
+            case .rollback:
+                pending = nil
+            case .savepoint:
+                if let state = pending?.state,pending?.savepoints[index] == nil {
+                    pending?.savepoints[index] = state
+                }
+            case .release:
+                if let savepoints = pending?.savepoints {
+                    pending?.savepoints = savepoints.filter { $0.key < index }
+                }
+            case .rollbackTo:
+                pending?.rollback(to:index)
+            }
+        }
+    }
+
+    private func append(_ columns: UnsafePointer<OpaquePointer?>) {
+        activityLock.withLock {
+            guard active,!suspended,pending?.observation == observation,!committed.refused,
+                  pending?.state.refused == false else { return }
+            pending?.state.touched = true
+            guard sqlite3_value_int(columns[4]) == 1 else { pending?.state.refused = true;return }
+            var bytes = 0
+            for index in 0..<4 {
+                bytes += Int(sqlite3_value_bytes(columns[index]))
+                if bytes > Self.byteLimit { pending?.state.refused = true;return }
+            }
+            func value(_ index: Int) -> Data {
+                guard let raw = sqlite3_value_blob(columns[index]) else { return Data() }
+                return Data(bytes:raw,count:Int(sqlite3_value_bytes(columns[index])))
+            }
+            let row = Change(id:value(0),type:value(1),project:value(2),task:value(3))
+            guard let pendingCount = pending?.state.count,let pendingBytes = pending?.state.bytes else { return }
+            guard !committed.seen.contains(row),pending?.seen.contains(row) != true else { return }
+            guard committed.rows.count + pendingCount < Self.rowLimit,
+                  committed.bytes + pendingBytes + bytes <= Self.byteLimit else { pending?.state.refused = true;return }
+            pending?.rows.append(row)
+            pending?.seen.insert(row)
+            pending?.state.count += 1
+            pending?.state.bytes += bytes
+        }
+    }
+
+    // Raw SQLite fixtures exercise the in-transaction view and interrupted
+    // schema setup. Production uses installSchema, reset, arm and snapshot.
+    var retainedUnitCount: Int {
+        activityLock.withLock { committed.rows.count + (pending?.rows.count ?? 0) }
     }
 
     func startIfPrepared(_ db: Database, deadline: MaintenanceDeadline? = nil) throws -> Int64? {
-        let expected = Self.definitionSuffixes.map { name + $0 }
-        let placeholders = Array(repeating:"?",count:expected.count).joined(separator:",")
-        guard try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM temp.sqlite_schema WHERE name IN (\(placeholders))",arguments:StatementArguments(expected)) == expected.count,
-              try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM \(name)_state)") == true else {return nil}
-        return try recordChanges(db,deadline:deadline)
-    }
-
-    private func recordChanges(_ db: Database, deadline: MaintenanceDeadline?) throws -> Int64 {
-        var version: Int64?
-        try withTempTransaction(db,deadline:deadline) {
-            try db.execute(sql:"DELETE FROM \(name); UPDATE \(name)_state SET units=0,bytes=0,refused=0,active=1")
-            version = try Int64.fetchOne(db,sql:"PRAGMA data_version")
+        for step in installationSteps {
+            guard try Bool.fetchOne(db,sql:"SELECT EXISTS(SELECT 1 FROM temp.sqlite_schema WHERE name=?)",
+                                   arguments:[step.object]) == true else { return nil }
         }
-        return version!
+        try deadline?.check()
+        guard let version = try dataVersion(db) else { return nil }
+        reset()
+        arm()
+        return version
     }
 
-    private func withTempTransaction(_ db: Database, deadline: MaintenanceDeadline?, _ body: () throws -> Void) throws {
-        func commit() throws -> Database.TransactionCompletion {
-            try deadline?.check()
-            try body()
-            try deadline?.check()
-            return .commit
+    func start(_ db: Database) throws -> Int64 {
+        if let version = try startIfPrepared(db) { return version }
+        return try install(db)
+    }
+
+    func install(_ db: Database) throws -> Int64 {
+        try installSchema(db)
+        guard let version = try startIfPrepared(db) else {
+            throw CoreError("WORK_HEALTH_JOURNAL_UNAVAILABLE","Could not start work health observation.")
         }
-        if db.isInsideTransaction {try db.inSavepoint(commit)}
-        else {try db.inTransaction(.deferred,commit)}
+        return version
     }
 
-    /// At rest ordinary commands pay only the trigger's active check.
-    func stop(_ db: Database) throws {
-        try db.execute(sql:"UPDATE \(name)_state SET active=0")
+    func read(_ db: Database,version: Int64) throws -> [Change]? {
+        try readSnapshot(db,version:version,previous:nil)?.changes
     }
 
-    /// The health worker checks changes before it applies any advisory state.
-    /// Its own successful writes must not invalidate later candidates in the page.
-    func resume(_ db: Database) throws {
-        try db.execute(sql:"UPDATE \(name)_state SET active=1")
+    func readSnapshot(_ db: Database,version: Int64,previous: Snapshot?) throws -> Snapshot? {
+        guard try dataVersion(db) == version else { return nil }
+        let result: Snapshot? = activityLock.withLock {
+            guard !committed.refused,pending?.state.refused != true else { return nil }
+            let rows = pending.map { committed.rows + $0.rows } ?? committed.rows
+            return Snapshot(revision:revision,changes:rows)
+        }
+        guard let result,result.validatedChanges() != nil else { return nil }
+        return result
     }
 
     private func source(_ row: String) -> String {
@@ -148,58 +306,17 @@ struct WorkHealthPreparationChanges {
                     AND (SELECT COUNT(*) FROM json_each(payload) WHERE CAST(key AS BLOB)=CAST('task_id' AS BLOB))<=1,0) AS valid
             FROM (\(safe))
             """
-        let absent = "NOT EXISTS(SELECT 1 FROM \(name) seen WHERE seen.id=c.id AND seen.type=c.type AND seen.project=c.project AND seen.task=c.task)"
-        let size = "length(c.id)+length(c.type)+length(c.project)+length(c.task)"
         return """
-            UPDATE \(name)_state SET refused=1 WHERE refused=0 AND EXISTS(SELECT 1 FROM (\(candidate)) c WHERE NOT c.valid);
-            UPDATE \(name)_state SET refused=1 WHERE refused=0 AND EXISTS(SELECT 1 FROM (\(candidate)) c WHERE c.valid AND \(absent) AND (units>=\(Self.rowLimit) OR bytes+\(size)>\(Self.byteLimit)));
-            INSERT INTO \(name)(id,type,project,task) SELECT c.id,c.type,c.project,c.task FROM (\(candidate)) c
-                WHERE c.valid AND (SELECT refused=0 AND units<\(Self.rowLimit) AND bytes+\(size)<=\(Self.byteLimit) FROM \(name)_state) AND \(absent);
+            INSERT INTO \(name)(id,type,project,task,valid)
+                SELECT c.id,c.type,c.project,c.task,c.valid FROM (\(candidate)) c;
             """
     }
 
-    /// Only other connections advance this writer's data_version. Its ordinary
-    /// writes are instead checked through the bounded identifier journal.
-    func read(_ db: Database,version: Int64) throws -> [Change]? {
-        try readSnapshot(db,version:version,previous:nil)?.changes
-    }
-
-    /// Between the start and end of one observation the journal only adds
-    /// distinct rows. Compare the sticky refusal flag even if the count stayed
-    /// the same, and validate external writes on every candidate's transaction.
-    func readSnapshot(_ db: Database,version: Int64,previous: Snapshot?) throws -> Snapshot? {
-        guard try Int64.fetchOne(db,sql:"PRAGMA data_version") == version,
-              let state = try Row.fetchOne(db,sql:"SELECT units,refused FROM \(name)_state"),state["refused"] as Int == 0 else {return nil}
-        let units: Int = state["units"]
-        if let previous,previous.units == units {return previous}
-        let rows = try Row.fetchAll(db,sql:"SELECT id,type,project,task FROM \(name) ORDER BY id,type,project,task")
-        guard rows.count == units,rows.count<=Self.rowLimit else {return nil}
-        let families = Set(Self.families.map {Data($0.utf8)})
-        var changes: [Change] = [],changedIDs = Set<Data>(),bytes = 0
-        for row in rows {
-            guard let id = row["id"] as Data?,let type = row["type"] as Data?,
-                  let project = row["project"] as Data?,let task = row["task"] as Data?,
-                  !id.isEmpty,families.contains(type) else {return nil}
-            for value in [id,type,project,task] {
-                guard let text = String(data:value,encoding:.utf8),Data(text.utf8)==value else {return nil}
-                bytes += value.count
-                guard bytes<=Self.byteLimit else {return nil}
-            }
-            changes.append(.init(id:id,type:type,project:project,task:task))
-            changedIDs.insert(id)
-        }
-        return Snapshot(units:units,changes:changes,changedIDs:changedIDs)
-    }
-
     func remove(_ db: Database) throws {
-        try db.execute(sql:"""
-            DROP TRIGGER IF EXISTS temp.\(name)_insert;
-            DROP TRIGGER IF EXISTS temp.\(name)_update;
-            DROP TRIGGER IF EXISTS temp.\(name)_update_conflict;
-            DROP TRIGGER IF EXISTS temp.\(name)_delete;
-            DROP TRIGGER IF EXISTS temp.\(name)_count;
-            DROP TABLE IF EXISTS temp.\(name);
-            DROP TABLE IF EXISTS temp.\(name)_state;
-            """)
+        reset()
+        for step in installationSteps.dropFirst().reversed() {
+            try db.execute(sql:"DROP TRIGGER IF EXISTS temp.\(step.object)")
+        }
+        try db.execute(sql:"DROP TABLE IF EXISTS temp.\(name)")
     }
 }

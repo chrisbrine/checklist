@@ -491,8 +491,15 @@ final class ChecklistStore: ObservableObject {
     var currentProject: Record? { projectID.flatMap { project($0) } }
     var outstandingRequests: [Record] { requests.filter { !["answered", "canceled", "superseded", "resolved"].contains(Canceled.normalized($0.string("state"))) } }
     var yourTasks: [Record] { tasks.filter { !$0.bool("archived") && !$0.bool("trashed") && ($0.string("planned_assignee") == "human" || $0.object("planned_assignee")["kind"] as? String == "human" || $0.string("assignee") == "human") && !["done", "completed", "canceled"].contains(Canceled.normalized($0.string("status_category"))) } }
-    var backupAttentionItems: [Record] {StorageSettingsSummary.backupAttentionItems(service.values).map {Record(values:$0)}}
-    var needsCount: Int { (ticketCatalog.needsCount ?? (outstandingRequests.count + yourTasks.count)) + backupAttentionItems.count }
+    var backupAttentionItems: [Record] {StorageSettingsSummary.standaloneBackupAttentionItems(service.values).map {Record(values:$0)}}
+    var missingAttachmentAttention: Record? {
+        let attention = service.object("backup_missing_attachment_attention")
+        return attention.isEmpty ? nil : Record(values: attention)
+    }
+    var needsCount: Int {
+        let requestAndTicketCount = ticketCatalog.needsCount ?? (outstandingRequests.count + yourTasks.count)
+        return requestAndTicketCount + backupAttentionItems.filter { !$0.bool("request_is_open") }.count
+    }
     var service: Record { (usesTicketPages || page == .overview ? ticketCatalog.service : workspaceObservation.page?.service) ?? selectedTicketDisplay?.service ?? otherDetailObservation.page?.service ?? Record(values: data["service"] as? [String: Any] ?? [:]) }
     var buildLabel: String { BuildIdentity.current }
 
@@ -2226,7 +2233,8 @@ final class ChecklistStore: ObservableObject {
         // The owner count also spans all projects: request/task changes can alter
         // the badge even when the selected project's rows are unchanged.
         let catalogAffected=reset || rows.contains {families($0).contains("all")}
-        let needsAffected=reset || rows.contains {!families($0).isDisjoint(with:["all","requests","tasks"])}
+        let needsFamilies: Set<String> = missingAttachmentAttention == nil ? ["all","requests","tasks"] : ["all","requests","tasks","messages"]
+        let needsAffected=reset || rows.contains {!families($0).isDisjoint(with:needsFamilies)}
         let visible=rows.filter {inProject($0,projectID)}
         let ticketAffected=catalogAffected || needsAffected || visible.contains {row in let f=families(row);return !f.isDisjoint(with:["all","tasks","groups"]) || !search.isEmpty && f.contains("messages")}
         let workspaceAffected=catalogAffected || needsAffected || visible.contains {row in

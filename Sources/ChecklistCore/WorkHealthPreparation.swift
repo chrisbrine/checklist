@@ -8,8 +8,9 @@ struct WorkHealthApplyTiming {
     private let startedAt = Date()
     private let started = ProcessInfo.processInfo.systemUptime
     var bodyStarted: TimeInterval?
+    var fenceFinished: TimeInterval?
     var bodyFinished: TimeInterval?
-    var validationFinished: TimeInterval?
+    var transactionFinishing: TimeInterval?
     var finished: TimeInterval?
     var commitRequested = false
     var completed = false
@@ -30,10 +31,14 @@ struct WorkHealthApplyTiming {
         if let bodyStarted, let bodyFinished {
             value["begin_ms"] = (bodyStarted - started) * 1000
             value["body_ms"] = (bodyFinished - bodyStarted) * 1000
+            if let fenceFinished {
+                value["fence_ms"] = (fenceFinished - bodyStarted) * 1000
+                value["callback_ms"] = (bodyFinished - fenceFinished) * 1000
+            }
             value["validation_and_finish_ms"] = (finished - bodyFinished) * 1000
-            if let validationFinished {
-                value["validation_ms"] = (validationFinished - bodyFinished) * 1000
-                value["commit_or_rollback_ms"] = (finished - validationFinished) * 1000
+            if let transactionFinishing {
+                value["validation_ms"] = (transactionFinishing - bodyFinished) * 1000
+                value["commit_or_rollback_ms"] = (finished - transactionFinishing) * 1000
             }
         } else {
             value["begin_ms"] = (finished - started) * 1000

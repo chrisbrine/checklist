@@ -70,7 +70,10 @@ extension CommandRouter {
     static let pruneBatch = 500
     static let cursorPruneBatch = 1_000
     static let prunedResult = "{\"pruned\":true,\"retention_days\":30}"
-    static let routinePruneStepBudget: TimeInterval = 0.2
+    // Leave headroom inside 500 ms for time outside SQLite's opcode checks.
+    // The writer also needs time for durable WAL commit and rollback.
+    static let routinePruneStepBudget: TimeInterval = 0.15
+    static let routinePruneWriterBudget: TimeInterval = 0.1
 
     /// `budgetStops` counts steps that SQLite stopped at the time limit (no change kept).
     struct PruneCounts: Equatable { var cursors = 0, commandResults = 0, cleanupPreviews = 0, attachmentReadResults = 0, budgetStops = 0 }
@@ -127,10 +130,15 @@ extension CommandRouter {
     /// The commands table has no timestamp. Each pass records (time, highest rowid) at most
     /// hourly in `metadata`; a row at or below the newest mark older than the retention
     /// period is older than that period.
-    func commandRetentionCutoff(_ db: Database, now: TimeInterval, refresh: Bool = true) throws -> Int64? {
+    struct CommandRetentionMark {
+        let previous: String?
+        let replacement: String?
+        let cutoff: Int64?
+    }
+
+    static func prepareCommandRetentionMark(_ db: Database, now: TimeInterval) throws -> CommandRetentionMark {
         let raw = try String.fetchOne(db, sql: "SELECT value FROM metadata WHERE key='command_retention_marks'")
-        var marks = Self.decodeCommandRetentionMarks(raw)
-        if !refresh { return marks.last { now - $0[0] >= Self.commandResultRetention }.map { Int64($0[1]) } }
+        var marks = decodeCommandRetentionMarks(raw)
         if marks.last.map({ now - $0[0] >= Self.commandMarkInterval }) ?? true {
             let top = try Int64.fetchOne(db, sql: "SELECT COALESCE(MAX(rowid),0) FROM commands") ?? 0
             marks.append([now, Double(top)])
@@ -139,10 +147,19 @@ extension CommandRouter {
         // Keep the newest expired mark (the cutoff) and every newer mark.
         marks = Array(marks.drop { mark in now - mark[0] >= Self.commandResultRetention && mark != expired.last })
         let encoded = try jsonString(marks)
-        if encoded != raw {
-            try db.execute(sql: "INSERT OR REPLACE INTO metadata(key,value) VALUES ('command_retention_marks',?)", arguments: [encoded])
-        }
-        return expired.last.map { Int64($0[1]) }
+        return CommandRetentionMark(previous: raw, replacement: encoded == raw ? nil : encoded,
+                                    cutoff: expired.last.map { Int64($0[1]) })
+    }
+
+    static func applyCommandRetentionMark(_ db: Database, previous: String?, replacement: String) throws {
+        // Use the highest row observed in the reader snapshot. Later inserts
+        // receive an age mark on a later pass. Never overwrite another mark.
+        try db.execute(sql: """
+            INSERT OR REPLACE INTO metadata(key,value)
+            SELECT 'command_retention_marks', ?
+            WHERE (SELECT value FROM metadata WHERE key='command_retention_marks') IS ?
+            """, arguments: [replacement, previous])
+        guard db.changesCount == 1 else { throw MaintenanceStepDeferred() }
     }
 
     private static func decodeCommandRetentionMarks(_ raw: String?) -> [[Double]] {

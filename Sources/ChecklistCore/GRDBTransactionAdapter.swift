@@ -96,12 +96,11 @@ final class GRDBTransactionAdapter: TransactionStorage, @unchecked Sendable {
                     return foreground == 0
                 }
                 guard canRun else { return nil }
-                return try measure(label) {
+                return try measure(label, pruneTiming: deadline.pruneTiming) {
                     try deadline.withSQLite(db) { try updates(db, deadline) }
                 }
             }
-        } catch is MaintenanceStepDeferred { return nil }
-        catch let error as DatabaseError where error.resultCode == .SQLITE_BUSY || error.resultCode == .SQLITE_INTERRUPT { return nil }
+        } catch where isMaintenanceDeferral(error) { return nil }
     }
 
     private func withForeground<T>(_ body: () throws -> T) rethrows -> T {
@@ -120,10 +119,12 @@ final class GRDBTransactionAdapter: TransactionStorage, @unchecked Sendable {
         return try body()
     }
 
-    private func measure<T>(_ work: String, _ body: () throws -> T) rethrows -> T {
+    private func measure<T>(_ work: String, pruneTiming: RoutinePruneWriterTiming? = nil,
+                            _ body: () throws -> T) rethrows -> T {
         let watchdog = ServiceHoldWatchdog.shared
+        pruneTiming?.beginHold()
         let id = watchdog.begin(resource: "writer", work: work)
-        defer { watchdog.end(id) }
+        defer { watchdog.end(id, activities: pruneTiming?.endHold() ?? [:]) }
         return try body()
     }
 

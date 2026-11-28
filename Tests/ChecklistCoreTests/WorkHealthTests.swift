@@ -229,10 +229,14 @@ extension EvidenceAuthorityTests {
         }
         let original = try requestBytes()
         let writes = LockedTestState<[String]>([])
+        let immediateBegins = LockedTestState(0)
         try router.dbQueue.read { db in
             db.trace { event in
-                if case .statement(let statement) = event, statement.expandedSQL.hasPrefix("INSERT INTO records(") {
-                    writes.withLock { $0.append(statement.expandedSQL) }
+                guard case .statement(let statement) = event else { return }
+                if statement.sql.hasPrefix("INSERT INTO records(") {
+                    writes.withLock { $0.append(statement.sql) }
+                } else if statement.sql.uppercased().hasPrefix("BEGIN IMMEDIATE") {
+                    immediateBegins.withLock { $0 += 1 }
                 }
             }
         }
@@ -247,6 +251,7 @@ extension EvidenceAuthorityTests {
         XCTAssertFalse(writes.snapshot.isEmpty)
         XCTAssertEqual(try requestBytes(),original)
         writes.withLock { $0 = [] }
+        immediateBegins.withLock { $0 = 0 }
         for offset in [1.0, 600.0, 1199.0] {
             let result = try router.runWorkHealthChecks(at:firstCheck.addingTimeInterval(offset))
             XCTAssertEqual(result["inspected"] as? Int,1)
@@ -254,6 +259,7 @@ extension EvidenceAuthorityTests {
             XCTAssertEqual(try requestBytes(),original)
         }
         XCTAssertTrue(writes.snapshot.isEmpty,"Waiting checks leave the main record store unwritten")
+        XCTAssertEqual(immediateBegins.snapshot,0,"A quiet health check should not reserve the main write lock")
 
         try checkHealth(at:firstCheck.addingTimeInterval(1202))
         XCTAssertEqual(try health(p,t)["state"] as? String,"no_response")
@@ -265,6 +271,54 @@ extension EvidenceAuthorityTests {
         let reply = try respondHealth(p,t,request:messageID,caller:worker)
         XCTAssertEqual(reply["outcome"] as? String,"resumed")
         XCTAssertNotEqual(try requestBytes(),original,"The actual outcome still updates the correlated request")
+    }
+
+    func testWorkHealthDefersWhenPinnedSnapshotGoesStaleBeforeFirstWrite() throws {
+        let project = try self.project(), task = try ready(project)
+        let handler = try native(project,"health-external-progress",domain:"health-external-progress")
+        let attempt = try claim(project,task,caller:handler)
+        let attemptID = try XCTUnwrap(attempt["id"] as? String)
+        let checkDate = Date()
+        let progressStamp = healthStamp(checkDate)
+        try setAttemptClock(attempt,checkDate.addingTimeInterval(-1_500))
+        var configuration = Configuration()
+        configuration.prepareDatabase { db in
+            try SchemaMigrations.installStorageCollation(db)
+            CommandRouter.installTicketSearchFunctions(db)
+        }
+        let external = try DatabaseQueue(path:router.root.appendingPathComponent("checklist.sqlite").path,
+                                         configuration:configuration)
+        defer { try? external.close() }
+
+        let originalStatement = router.fixtureStoreStatement
+        var externalCommitted = false
+        router.fixtureStoreStatement = { db, sql, arguments in
+            if !externalCommitted, sql.hasPrefix("INSERT INTO records(") {
+                // The writer has pinned and checked its snapshot. Commit new
+                // progress immediately before it tries to save the stale note.
+                try external.write { externalDB in
+                    try externalDB.execute(sql:"UPDATE records SET data=json_set(data,'$.health_progress_at',?) WHERE id=?",
+                                           arguments:[progressStamp,attemptID])
+                    XCTAssertEqual(externalDB.changesCount,1)
+                }
+                externalCommitted = true
+            }
+            if let originalStatement { try originalStatement(db,sql,arguments) }
+            else { try db.cachedStatement(sql:sql).execute(arguments:arguments) }
+        }
+        defer { router.fixtureStoreStatement = originalStatement }
+
+        let stale = try router.runWorkHealthChecks(at:checkDate)
+        XCTAssertTrue(externalCommitted)
+        XCTAssertEqual(stale["deferred_count"] as? Int,1)
+        XCTAssertTrue(try healthNotes(task).isEmpty)
+
+        let fresh = try router.runWorkHealthChecks(at:checkDate)
+        XCTAssertEqual(fresh["inspected"] as? Int,1)
+        let view = try health(project,task)
+        XCTAssertEqual(view["state"] as? String,"current")
+        XCTAssertNil(view["request_id"])
+        XCTAssertTrue(try healthNotes(task).isEmpty)
     }
     func testWorkHealthLivenessMetadataAndRepeatedCheckpointDoNotAdvanceProgress() throws {
         let p = try project(), t = try ready(p), w = try native(p,"health-live",domain:"health-L"), a = try claim(p,t,caller:w)
@@ -1035,5 +1089,282 @@ extension EvidenceAuthorityTests {
         XCTAssertTrue(try XCTUnwrap(tool["description"] as? String).contains("progress, known_wait or both"))
         try ageHealthAttempt(a); try checkHealth()
         XCTAssertTrue(try XCTUnwrap(try healthNotes(t).first?["body"] as? String).contains("known_wait for a known wait"))
+    }
+
+    func testGeneratedMixedWorkHealthOutcomesMatchBaseline() throws {
+        enum Ticket: String, CaseIterable {
+            case missingEpic, nullEpic, claimed, waiting, review, released, parked, closed, queued, fresh
+        }
+        struct Cohort {
+            let order: [Ticket]
+            let tasks: [Ticket: JSON]
+            let attempts: [Ticket: JSON]
+            let handlers: [Ticket: Caller]
+        }
+        let started = Date()
+        let reference = Date(timeIntervalSince1970: 1_700_000_000)
+        let quiet = reference.addingTimeInterval(-1_500)
+        let project = try self.project()
+        let projectID = try XCTUnwrap(project["id"] as? String)
+        var cohorts: [Cohort] = []
+        var identities = [projectID: "health-project"]
+        for rotation in [0, 3, 7] {
+            let cases = Ticket.allCases
+            let order = Array(cases.dropFirst(rotation)) + Array(cases.prefix(rotation))
+            var tasks: [Ticket: JSON] = [:]
+            var attempts: [Ticket: JSON] = [:]
+            var handlers: [Ticket: Caller] = [:]
+            for scenario in order {
+                let label = "health-\(rotation)-\(scenario.rawValue)"
+                let task = try ready(project, kind: scenario == .review ? "question" : "work")
+                let taskID = try XCTUnwrap(task["id"] as? String)
+                tasks[scenario] = task
+                identities[taskID] = "\(label)-task"
+                switch scenario {
+                case .missingEpic, .nullEpic, .claimed, .waiting, .released, .fresh:
+                    let handler = try native(project, label, domain: label)
+                    let attempt = try claim(project, task, caller: handler)
+                    if scenario == .waiting {
+                        try healthCheckpoint(project, task, attempt, handler, wait: "Fixture build queue")
+                    }
+                    let clock = scenario == .fresh ? reference.addingTimeInterval(-60) : quiet
+                    try setAttemptClock(attempt, clock)
+                    attempts[scenario] = attempt
+                    handlers[scenario] = handler
+                case .review:
+                    let author = try claim(project, task)
+                    var input = auth(project, author)
+                    input["acceptance_revision"] = task["acceptance_revision"]
+                    input["evidence_manifest"] = ["kind": "decision", "decision": ["text": "Synthetic health review target"]]
+                    let submission = try call("work_submit", input)
+                    let reviewer = try native(project, label, domain: label, provider: "claude")
+                    let attempt = try reviewClaim(project, submission, reviewer)
+                    try setAttemptClock(attempt, quiet)
+                    attempts[scenario] = attempt
+                    handlers[scenario] = reviewer
+                    identities[try XCTUnwrap(submission["manifest_id"] as? String)] = "\(label)-manifest"
+                case .parked:
+                    let coordinator = try native(project, label, domain: label)
+                    let triage = try orchestratedHealthTriage(project, [task], coordinator)
+                    try setHealthStatus(task, "review")
+                    try setTriageClock(triage, quiet)
+                    handlers[scenario] = coordinator
+                    identities[try XCTUnwrap(triage["id"] as? String)] = "\(label)-triage"
+                case .closed:
+                    try setHealthStatus(task, "done")
+                case .queued:
+                    break
+                }
+                if let attempt = attempts[scenario] {
+                    identities[try XCTUnwrap(attempt["id"] as? String)] = "\(label)-attempt"
+                }
+                if let handler = handlers[scenario] {
+                    identities[try XCTUnwrap(handler.sessionID)] = "\(label)-handler"
+                }
+            }
+            cohorts.append(.init(order: order, tasks: tasks, attempts: attempts, handlers: handlers))
+        }
+
+        let legacyIDs = try cohorts.flatMap { cohort in
+            try [Ticket.missingEpic, .nullEpic].map { try XCTUnwrap(cohort.tasks[$0]?["id"] as? String) }
+        }
+        try router.dbQueue.writeWithoutTransaction { db in
+            for (index, id) in legacyIDs.enumerated() {
+                // These retained envelopes predate the required-Epic command boundary.
+                if index.isMultiple(of: 2) {
+                    try db.execute(sql: "UPDATE records SET data=json_remove(data,'$.epic_id') WHERE id=?", arguments: [id])
+                } else {
+                    try db.execute(sql: "UPDATE records SET data=json_set(data,'$.epic_id',NULL) WHERE id=?", arguments: [id])
+                }
+            }
+        }
+        func legacyEnvelopes() throws -> [Data] {
+            try router.dbQueue.read { db in
+                try legacyIDs.map { id in
+                    try XCTUnwrap(Data.fetchOne(db, sql: "SELECT CAST(data AS BLOB) FROM records WHERE id=?", arguments: [id]))
+                }
+            }
+        }
+        let originalLegacy = try legacyEnvelopes()
+
+        func sweep(_ date: Date) throws -> Int {
+            var pages = 0
+            // One finite pass over all generated tickets, including page boundaries.
+            for _ in 0...cohorts.count * Ticket.allCases.count / 10 {
+                let result = try router.runWorkHealthChecks(at: date)
+                pages += 1
+                XCTAssertNil(result["deferred"], "An isolated fixture sweep should complete its page")
+                XCTAssertEqual(result["deferred_count"] as? Int, 0)
+                if result["has_more"] as? Bool != true { return pages }
+            }
+            XCTFail("The mixed fixture did not finish a bounded sweep")
+            return pages
+        }
+        func snapshot() throws -> [[JSON]] {
+            try cohorts.map { cohort in
+                try cohort.order.map { scenario in
+                    let task = try XCTUnwrap(cohort.tasks[scenario])
+                    let stored = try healthTask(project, task)
+                    let messages = try healthRows("message", task: task)
+                    let checks = Set(messages.filter { $0["health_request"] != nil }.compactMap { $0["id"] as? String })
+                    return [
+                        "ticket": scenario.rawValue,
+                        "status": try XCTUnwrap(stored["status_category"]),
+                        "revision": try XCTUnwrap(stored["revision"]),
+                        "attempt": stored["active_attempt_id"] ?? NSNull(),
+                        "health": try health(project, task),
+                        "notes": messages.filter { row in
+                            row["kind"] as? String == "work_health" ||
+                                checks.contains(row["reply_to"] as? String ?? "")
+                        },
+                    ]
+                }
+            }
+        }
+        func request(_ cohort: Cohort, _ scenario: Ticket) throws -> String {
+            let task = try XCTUnwrap(cohort.tasks[scenario])
+            return try XCTUnwrap(health(project, task)["request_id"] as? String, scenario.rawValue)
+        }
+        func outcome(_ id: String) throws -> String? {
+            try router.dbQueue.read { db in
+                (try router.record(db, id, type: "message")["health_request"] as? JSON)?["outcome"] as? String
+            }
+        }
+
+        XCTAssertGreaterThan(try sweep(reference), 1)
+        XCTAssertEqual(try legacyEnvelopes(), originalLegacy)
+        let first = try snapshot()
+        for cohort in cohorts {
+            for scenario in [Ticket.claimed, .waiting, .review, .released, .parked] {
+                let view = try health(project, XCTUnwrap(cohort.tasks[scenario]))
+                let target = try XCTUnwrap(view["current_target"] as? JSON)
+                XCTAssertEqual(view["state"] as? String, "awaiting_response", scenario.rawValue)
+                XCTAssertEqual(target["session_id"] as? String, cohort.handlers[scenario]?.sessionID, scenario.rawValue)
+                XCTAssertEqual(target["phase"] as? String, [.review, .parked].contains(scenario) ? "review" : "implementation")
+                XCTAssertNotNil(view["request_id"])
+            }
+            let waits = try health(project, XCTUnwrap(cohort.tasks[.waiting]))["known_waits"] as? [JSON]
+            XCTAssertEqual(waits?.first?["reason"] as? String, "Fixture build queue")
+            for scenario in [Ticket.closed, .queued] {
+                let view = try health(project, XCTUnwrap(cohort.tasks[scenario]))
+                XCTAssertEqual(view["state"] as? String, "inactive", scenario.rawValue)
+                XCTAssertNil(view["request_id"])
+            }
+            let fresh = try health(project, XCTUnwrap(cohort.tasks[.fresh]))
+            XCTAssertEqual(fresh["state"] as? String, "current")
+            XCTAssertNil(fresh["request_id"])
+        }
+
+        let ended = try cohorts.map { cohort in
+            (try request(cohort, .released), try request(cohort, .parked))
+        }
+        for cohort in cohorts {
+            try releaseHealthAttempt(project, XCTUnwrap(cohort.attempts[.released]), XCTUnwrap(cohort.handlers[.released]))
+            try setHealthStatus(XCTUnwrap(cohort.tasks[.parked]), "parked")
+        }
+        _ = try sweep(reference.addingTimeInterval(1_205))
+        XCTAssertEqual(try legacyEnvelopes(), originalLegacy)
+        let settled = try snapshot()
+        for (queued, parked) in ended {
+            XCTAssertEqual(try outcome(queued), "ticket_queued")
+            XCTAssertEqual(try outcome(parked), "ticket_parked")
+        }
+
+        var replies: [[JSON]] = []
+        for (index, cohort) in cohorts.enumerated() {
+            let claimed = try XCTUnwrap(cohort.tasks[.claimed])
+            XCTAssertEqual(try health(project, claimed)["state"] as? String, "no_response")
+            let requestID = try request(cohort, .claimed)
+            let replacement = try native(project, "health-replacement-\(index)", domain: "health-new-\(index)")
+            let newAttempt = try call("work_takeover", [
+                "project_id": projectID, "task_id": try XCTUnwrap(claimed["id"]),
+                "expected_revision": try XCTUnwrap(healthTask(project, claimed)["revision"]),
+                "reason": "Explicit mixed-fixture handoff",
+            ], replacement)
+            try setAttemptClock(newAttempt, reference.addingTimeInterval(1_210))
+            let replacementID = try XCTUnwrap(newAttempt["id"] as? String)
+            identities[replacementID] = "health-replacement-\(index)-attempt"
+            identities[try XCTUnwrap(replacement.sessionID)] = "health-replacement-\(index)-handler"
+            let revision = try XCTUnwrap(healthTask(project, claimed)["revision"] as? Int)
+            let late = try respondHealth(project, claimed, request: requestID, caller: XCTUnwrap(cohort.handlers[.claimed]))
+            XCTAssertEqual(late["outcome"] as? String, "fresh_claim_or_handoff_required")
+            let retained = try healthTask(project, claimed)
+            XCTAssertEqual(retained["active_attempt_id"] as? String, replacementID)
+            XCTAssertEqual(retained["revision"] as? Int, revision)
+
+            let waiting = try XCTUnwrap(cohort.tasks[.waiting])
+            let holder = try XCTUnwrap(cohort.handlers[.waiting])
+            let input: JSON = [
+                "project_id": projectID, "task_id": try XCTUnwrap(waiting["id"]),
+                "request_id": try request(cohort, .waiting),
+                "expected_revision": try XCTUnwrap(healthTask(project, waiting)["revision"]),
+                "known_wait": "Awaiting the synthetic check runner",
+            ]
+            let commandID = uuid()
+            let reply = try call("work_health_respond", input, holder, command: commandID)
+            XCTAssertEqual(reply["outcome"] as? String, "resumed")
+            let replay = try call("work_health_respond", input, holder, command: commandID)
+            XCTAssertEqual(try jsonString(replay), try jsonString(reply))
+            let waits = try health(project, waiting)["known_waits"] as? [JSON] ?? []
+            XCTAssertTrue(waits.contains { $0["reason"] as? String == "Awaiting the synthetic check runner" })
+            replies.append([late, reply])
+        }
+
+        // Preserve semantic identities and cross-record references, including
+        // UUIDs printed in notes. Only generated IDs, progress hashes and
+        // fields stamped by the actual wall clock need normalization.
+        let uuidPattern = try NSRegularExpression(pattern: #"(?i)\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b"#)
+        let clockFields: Set<String> = ["last_seen", "created_at", "updated_at", "baseline_at", "observed_at",
+                                        "next_check_at", "outcome_at", "since", "started_at"]
+        let tokenFields: Set<String> = ["progress_token", "relayed_progress_token"]
+        let dateParser = ISO8601DateFormatter()
+        func wallClockDate(_ value: Any?) -> Date? {
+            guard let string = value as? String, let date = dateParser.date(from: string),
+                  abs(date.timeIntervalSince(started)) < 600 else { return nil }
+            return date
+        }
+        var opaque: [String: String] = [:]
+        func alias(_ key: String, kind: String) -> String {
+            if let known = identities[key] ?? opaque[key] { return known }
+            let assigned = "\(kind)-\(opaque.count)"
+            opaque[key] = assigned
+            return assigned
+        }
+        func normalize(_ value: Any, key: String = "") -> Any {
+            if let object = value as? JSON {
+                var sorted: JSON = [:]
+                for name in object.keys.sorted() { sorted[name] = normalize(object[name]!, key: name) }
+                if object["last_response_id"] != nil, let baseline = wallClockDate(object["baseline_at"]),
+                   let dueStamp = object["next_check_at"] as? String, let due = dateParser.date(from: dueStamp) {
+                    // The command stamps baseline and due in successive wall-clock reads.
+                    let delay = due.timeIntervalSince(baseline)
+                    XCTAssertTrue((1_200...1_201).contains(delay), "A reply grants one inactivity interval")
+                    sorted["next_check_at"] = "<wall-clock-plus-inactivity>"
+                }
+                return sorted
+            }
+            if let array = value as? [Any] { return array.map { normalize($0, key: key) } }
+            guard let string = value as? String else { return value }
+            if tokenFields.contains(key), !string.isEmpty { return alias(string, kind: "progress-token") }
+            if clockFields.contains(key), wallClockDate(string) != nil {
+                return "<wall-clock>"
+            }
+            let source = string as NSString
+            let matches = uuidPattern.matches(in: string, range: NSRange(location: 0, length: source.length))
+            let replacements = matches.map { ($0.range, alias(source.substring(with: $0.range), kind: "generated-id")) }
+            let changed = NSMutableString(string: string)
+            for (range, replacement) in replacements.reversed() { changed.replaceCharacters(in: range, with: replacement) }
+            return changed as String
+        }
+        let observed = try jsonString(normalize(["initial": first, "settled": settled, "replies": replies, "final": snapshot()] as JSON))
+        let bytes = Data((observed + "\n").utf8)
+        let environment = ProcessInfo.processInfo.environment
+        if let output = environment["CHECKLIST_P530_HEALTH_OUTPUT"] {
+            try bytes.write(to: URL(fileURLWithPath: output))
+        }
+        if let baseline = environment["CHECKLIST_P530_HEALTH_BASELINE"] {
+            let expected = try Data(contentsOf: URL(fileURLWithPath: baseline))
+            XCTAssertTrue(bytes == expected, "Normalized health outcomes differ from the base production run")
+        }
     }
 }

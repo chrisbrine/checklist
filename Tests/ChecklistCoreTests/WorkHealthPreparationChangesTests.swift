@@ -44,6 +44,33 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
         }
     }
 
+    func testCapturePausesWithoutWritingAndRestoresAfterThrow() throws {
+        struct Fault: Error {}
+        try withDatabase { db in
+            let journal = WorkHealthPreparationChanges()
+            let version = try journal.install(db)
+            defer { try? journal.remove(db) }
+            let ignored = UUID().uuidString
+            let recorded = UUID().uuidString
+            let before = db.totalChangesCount
+            XCTAssertThrowsError(try journal.withoutCapture {
+                XCTAssertFalse(journal.isCapturing)
+                XCTAssertEqual(db.totalChangesCount, before)
+                try Self.insert(db, id: ignored, type: "task")
+                throw Fault()
+            })
+            XCTAssertTrue(journal.isCapturing)
+            XCTAssertEqual(db.totalChangesCount, before + 1)
+            try Self.insert(db, id: recorded, type: "task")
+            let changes = try XCTUnwrap(journal.read(db, version: version))
+            XCTAssertEqual(changes.map(\.id), [Data(recorded.utf8)])
+            let beforeStop = db.totalChangesCount
+            journal.stop()
+            XCTAssertFalse(journal.isCapturing)
+            XCTAssertEqual(db.totalChangesCount, beforeStop)
+        }
+    }
+
     func testUpdatesCaptureOldAndNewIdentityScopeAndTaskWithoutRevisionChange() throws {
         for family in Self.families {
             try withDatabase {db in
@@ -218,7 +245,7 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
             let id = UUID().uuidString,task = "task\0suffix"
             try Self.insert(db,id:id,type:"attempt",task:task)
             XCTAssertNil(try journal.read(db,version:version))
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM \(journal.name)"),0)
+            XCTAssertEqual(journal.retainedUnitCount,0)
             let raw = try XCTUnwrap(Data.fetchOne(db,sql:"SELECT CAST(data AS BLOB) FROM records WHERE id=CAST(? AS TEXT)",arguments:[Data(id.utf8)]))
             let retained = try XCTUnwrap(JSONSerialization.jsonObject(with:raw) as? [String:String])
             XCTAssertEqual(Data(try XCTUnwrap(retained["task_id"]).utf8),Data(task.utf8),"The refusal must preserve the original domain write")
@@ -235,7 +262,7 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
             try insert.execute(arguments:["overflow",Self.project])
             XCTAssertNil(try journal.read(db,version:version))
             XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM records"),4097)
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM \(journal.name)"),4096)
+            XCTAssertEqual(journal.retainedUnitCount,4096)
         }
     }
 
@@ -249,7 +276,7 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
             try Self.insert(db,id:"exceeds-byte-budget",type:"task")
             XCTAssertNil(try journal.read(db,version:version))
             XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM records"),2)
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM \(journal.name)"),1)
+            XCTAssertEqual(journal.retainedUnitCount,1)
         }
     }
 
@@ -292,6 +319,70 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
         }
     }
 
+    func testNestedSavepointRollbackKeepsEarlierCaptureAndClearsItsRefusal() throws {
+        try withDatabase { db in
+            let journal = WorkHealthPreparationChanges()
+            let version = try journal.install(db)
+            defer { try? journal.remove(db) }
+            let outer = UUID().uuidString
+            let retained = UUID().uuidString
+            let discarded = UUID().uuidString
+            let malformed = UUID().uuidString
+            let expected = Set([Data(outer.utf8), Data(retained.utf8)])
+
+            try db.inTransaction {
+                try Self.insert(db, id: outer, type: "task")
+                try db.inSavepoint {
+                    try Self.insert(db, id: retained, type: "attempt", task: outer)
+                    try db.inSavepoint {
+                        try Self.insert(db, id: discarded, type: "group")
+                        try db.execute(sql: "INSERT INTO records VALUES (?,NULL,'task',1,'{')", arguments: [malformed])
+                        XCTAssertEqual(journal.retainedUnitCount, 3)
+                        XCTAssertNil(try journal.read(db, version: version))
+                        return .rollback
+                    }
+                    XCTAssertEqual(journal.retainedUnitCount, 2)
+                    XCTAssertEqual(Set(try XCTUnwrap(journal.read(db, version: version)).map(\.id)), expected)
+                    return .commit
+                }
+                return .commit
+            }
+            XCTAssertEqual(Set(try XCTUnwrap(journal.read(db, version: version)).map(\.id)), expected)
+            XCTAssertEqual(Set(try String.fetchAll(db, sql: "SELECT id FROM records").map { Data($0.utf8) }), expected)
+        }
+    }
+
+    func testStatementAbortUndoesCaptureAndRefusalWithoutRollingBackEarlierWrites() throws {
+        try withDatabase { db in
+            let journal = WorkHealthPreparationChanges()
+            let version = try journal.install(db)
+            defer { try? journal.remove(db) }
+            let retained = UUID().uuidString
+            let discarded = UUID().uuidString
+            let malformed = UUID().uuidString
+
+            try db.inTransaction {
+                try Self.insert(db, id: retained, type: "task")
+                // The third row collides with the earlier statement. ABORT
+                // rolls back this statement's domain writes and trigger work.
+                XCTAssertThrowsError(try db.execute(sql: """
+                    INSERT OR ABORT INTO records VALUES
+                        (?,NULL,'attempt',1,'{}'),
+                        (?,NULL,'task',1,'{'),
+                        (?,NULL,'task',1,'{}')
+                    """, arguments: [discarded, malformed, retained])) { error in
+                    XCTAssertEqual((error as? DatabaseError)?.resultCode, .SQLITE_CONSTRAINT)
+                }
+                XCTAssertTrue(db.isInsideTransaction)
+                XCTAssertEqual(journal.retainedUnitCount, 1)
+                XCTAssertEqual(try XCTUnwrap(journal.read(db, version: version)).map(\.id), [Data(retained.utf8)])
+                return .commit
+            }
+            XCTAssertEqual(try XCTUnwrap(journal.read(db, version: version)).map(\.id), [Data(retained.utf8)])
+            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT id FROM records"), [retained])
+        }
+    }
+
     func testRemoveCleansArtifactsAndJournalCanBeInstalledAgain() throws {
         try withDatabase {db in
             let journal = WorkHealthPreparationChanges(),version = try journal.install(db)
@@ -312,13 +403,34 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
             let schemaVersion = try Int.fetchOne(db,sql:"PRAGMA temp.schema_version")
             let first = UUID().uuidString,idle = UUID().uuidString,next = UUID().uuidString
             try Self.insert(db,id:first,type:"task")
-            try journal.stop(db)
+            journal.stop()
             try Self.insert(db,id:idle,type:"attempt")
             XCTAssertEqual(try XCTUnwrap(journal.read(db,version:version)).map(\.id),[Data(first.utf8)])
             let nextVersion = try journal.start(db)
             try Self.insert(db,id:next,type:"task")
             XCTAssertEqual(try Int.fetchOne(db,sql:"PRAGMA temp.schema_version"),schemaVersion)
             XCTAssertEqual(try XCTUnwrap(journal.read(db,version:nextVersion)).map(\.id),[Data(next.utf8)])
+        }
+    }
+
+    func testEmptyObservationArmsWithoutATransactionOrRowChange() throws {
+        try withDatabase { db in
+            let journal = WorkHealthPreparationChanges()
+            let version = try journal.start(db)
+            journal.stop()
+            let before = db.totalChangesCount
+            var transactions: [String] = []
+            db.trace { event in
+                guard case .statement(let statement) = event else { return }
+                let sql = statement.sql.uppercased()
+                if sql.hasPrefix("BEGIN ") || sql.hasPrefix("SAVEPOINT ") { transactions.append(sql) }
+            }
+            defer { db.trace(nil) }
+
+            XCTAssertEqual(try journal.startIfPrepared(db), version)
+            XCTAssertTrue(journal.isCapturing)
+            XCTAssertEqual(db.totalChangesCount, before)
+            XCTAssertTrue(transactions.isEmpty)
         }
     }
 
@@ -334,8 +446,8 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
                 XCTAssertNil(try journal.startIfPrepared(db))
             }
             try Self.insert(db,id:UUID().uuidString,type:"task")
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT active FROM \(journal.name)_state"),0)
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT COUNT(*) FROM \(journal.name)"),0)
+            XCTAssertFalse(journal.isCapturing)
+            XCTAssertEqual(journal.retainedUnitCount,0)
 
             let last = try XCTUnwrap(steps.last)
             try db.inSavepoint {
@@ -364,7 +476,7 @@ final class WorkHealthPreparationChangesTests: XCTestCase {
             XCTAssertEqual(try journal.readSnapshot(db,version:version,previous:changed)?.changes.map(\.id),[Data(watchedID.utf8)])
 
             try db.execute(sql:"INSERT INTO records VALUES(?,?,'task',1,'{')",arguments:[UUID().uuidString,Self.project])
-            XCTAssertEqual(try Int.fetchOne(db,sql:"SELECT units FROM \(journal.name)_state"),1)
+            XCTAssertEqual(journal.retainedUnitCount,1)
             XCTAssertNil(try journal.readSnapshot(db,version:version,previous:changed))
         }
     }

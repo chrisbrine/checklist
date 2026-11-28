@@ -107,6 +107,10 @@ enum StorageBootstrap {
                 if !fresh { try openingCheck?.require(.writerOpened, database: db) }
                 try SchemaMigrations.installStorageCollation(db);try prepareDatabase(db)
                 try db.execute(sql:"PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA busy_timeout=\(Self.writerBusyTimeoutMS)")
+                // The writer's TEMP fences are rebuilt with the connection.
+                // Keep their rollback journal off disk, including when they
+                // participate in a durable main-WAL transaction.
+                try db.execute(sql:"PRAGMA temp.journal_mode=MEMORY")
             }
             let queue: DatabaseQueue
             do { queue = try measured("sqlite.writer-open") { try DatabaseQueue(path:writableURI(database),configuration:configuration) } }

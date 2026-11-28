@@ -128,6 +128,8 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     var workHealthFailures = 0
     var workHealthRunning = false
     var workHealthRecheck = false
+    private let recordSlotWorkHealth: Bool
+    private var workHealthDiagnosticTurn = 0
     private let timingDiagnosticsLock = NSLock()
     private var timingDiagnostics = CallTimingLog.enabled
     var timingDiagnosticsEnabled: Bool {
@@ -149,6 +151,7 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         self.nativeRelayPolicy = SlotNativeRelayPolicy(instance:instance,storeRoot:enrollmentFile.deletingLastPathComponent(),incarnation:router.storeIncarnation,environment:environment)
         self.credentials = credentials ?? .production(root: enrollmentFile.deletingLastPathComponent())
         self.enforcesQueueIsolation = startBackgroundWork
+        self.recordSlotWorkHealth = startBackgroundWork && instance.slot != nil
         self.enrollmentFile = enrollmentFile
         let gui=ChecklistPaths.serviceExecutable.deletingLastPathComponent().appendingPathComponent("ChecklistApp").resolvingSymlinksInPath()
         self.expectedOwnerPath=gui.path
@@ -204,11 +207,18 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
             let startDate = Date()
             do {
                 let turn = try router.runRoutinePruneTurn(batchLimit: &routinePruneBatch)
-                if CallTimingLog.enabled || turn.counts.values.contains(where: { $0 > 0 }) {
+                if CallTimingLog.enabled || ChecklistInstance.current.slot != nil || turn.counts.values.contains(where: { $0 > 0 }) {
                     var load = [Double](repeating: 0, count: 3)
                     let observed = getloadavg(&load, 3)
+                    let formatter = ISO8601DateFormatter()
+                    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                    let steps = turn.steps.map { step -> [String: Any] in
+                        ["work": step.work, "resource": step.resource, "outcome": step.outcome,
+                         "started_at": formatter.string(from: step.startedAt), "duration_ms": step.durationMS,
+                         "activities_ms": step.activitiesMS]
+                    }
                     CallTimingLog.write(["scope": "routine_prune", "counts": turn.counts,
-                                         "started_at": ISO8601DateFormatter().string(from: startDate),
+                                         "started_at": formatter.string(from: startDate), "steps": steps,
                                          "loadavg": Array(load.prefix(max(0, Int(observed)))),
                                          "start_uptime_s": started, "duration_ms": (ProcessInfo.processInfo.systemUptime - started) * 1000])
                 }
@@ -232,6 +242,14 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         case deferred
         case completed(enabled: Bool,changed: Int,hasMore: Bool,yielded: Bool)
         case failed(String)
+
+        var diagnosticName: String {
+            switch self {
+            case .deferred: "deferred"
+            case .completed(_, _, _, let yielded): yielded ? "yielded" : "completed"
+            case .failed: "failed"
+            }
+        }
     }
     func runWorkHealth(check: (@Sendable () throws -> [String:Any])? = nil) {
         requireCommandQueue()
@@ -240,7 +258,16 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
         guard router.writeAdmissionStatus["locked"] as? Bool != true else {return}
         workHealthRunning = true
         let recordTiming = timingDiagnosticsEnabled
+        let diagnosticTurn: Int?
+        if recordSlotWorkHealth && check == nil {
+            workHealthDiagnosticTurn += 1
+            diagnosticTurn = workHealthDiagnosticTurn
+        } else {
+            diagnosticTurn = nil
+        }
         workHealthQueue.async { [self] in
+            let startLoad = diagnosticTurn.map { _ in CommandQueueBusyPeriods.loadAverage() }
+            let startedAt = diagnosticTurn.map { _ in Date() }
             let started = ProcessInfo.processInfo.systemUptime
             let outcome: WorkHealthOutcome
             do {
@@ -251,7 +278,21 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
                     outcome = .completed(enabled:result["enabled"] as? Bool == true,changed:result["changed"] as? Int ?? 0,hasMore:result["has_more"] as? Bool == true,yielded:result["deferred"] as? Bool == true)
                 } else {outcome = .deferred}
             } catch {outcome = .failed(error.localizedDescription)}
-            if recordTiming {CallTimingLog.write(["scope":"work_health_maintenance","start_uptime_s":started,"duration_ms":(ProcessInfo.processInfo.systemUptime-started)*1000])}
+            let ended = ProcessInfo.processInfo.systemUptime
+            if let diagnosticTurn, let startedAt, let startLoad {
+                let endedAt = Date()
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                CallTimingLog.write([
+                    "scope": "work_health_maintenance", "turn": diagnosticTurn,
+                    "start_uptime_s": started, "end_uptime_s": ended, "duration_ms": (ended - started) * 1000,
+                    "started_at": formatter.string(from: startedAt), "ended_at": formatter.string(from: endedAt),
+                    "start_loadavg": startLoad, "loadavg": CommandQueueBusyPeriods.loadAverage(),
+                    "outcome": outcome.diagnosticName
+                ])
+            } else if recordTiming {
+                CallTimingLog.write(["scope":"work_health_maintenance","start_uptime_s":started,"duration_ms":(ended-started)*1000])
+            }
             queue.async { [self] in finishWorkHealth(outcome,check:check) }
         }
     }
@@ -1173,6 +1214,9 @@ do {
         { busyPeriods.recordMaximum($0) }
     } else { nil }
     ServiceHoldWatchdog.shared.observe({ busyPeriods.record($0) }, maximum: observeMaximum)
+    if ChecklistInstance.current.slot != nil {
+        ServiceHoldWatchdog.shared.observeWorkHealthHolds { busyPeriods.recordCompletedWorkHealthHold($0) }
+    }
     let router = try CommandRouter(root: ChecklistPaths.root, serviceLease: storageLease,
                                    cliCommand: ChecklistInstance.current.cliCommand, openingCheck: slotInspection?.openingCheck)
     if ChecklistInstance.current.slot == nil, let source=ProcessInfo.processInfo.environment["CHECKLIST_PROJECT_ROOT"], FileManager.default.fileExists(atPath:source) {

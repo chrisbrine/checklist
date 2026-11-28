@@ -209,13 +209,18 @@ def check() -> dict:
     bad['reason'] = 'snapshot_deadline'
     reject('backup-capacity-attention', bad, 'deadline with capacity error code')
     for section, field in [('listing', 'missing_count'), ('settlement', 'original_loss'),
-                           ('backup_missing_attachment_attention', 'attachment_id')]:
+                           ('backup_missing_attachment_attention', 'attachment_id'),
+                           ('backup_missing_attachment_attention', 'request_id'), ('dismiss', 'failure_id'),
+                           ('dismissed', 'dismissal')]:
         bad = copy.deepcopy(examples['attachment-original-loss'])
         bad[section].pop(field)
         reject('attachment-original-loss', bad, section + ' missing ' + field)
     bad = copy.deepcopy(examples['attachment-original-loss'])
     bad['settlement']['original_loss']['last_known_size'] = -1
     reject('attachment-original-loss', bad, 'negative last known size')
+    bad = copy.deepcopy(examples['attachment-original-loss'])
+    bad['dismissed']['dismissal']['origin'] = 'agent'
+    reject('attachment-original-loss', bad, 'agent dismissal provenance')
     for section, field, value in [('preview', 'path', '/synthetic/outside-backups'),
                                   ('retire', 'include_unrecorded', True),
                                   ('retire', 'preview_sha256', 'not-an-exact-preview'),

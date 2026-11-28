@@ -80,7 +80,7 @@ extension CommandRouter {
             info["native_recovery"] = try nativeResumptionRecovery(db,caller:c,projects:c.projectIDs)
             if c.isOwner {
                 info["backup_capacity_attention"] = try backupCapacityAttention(db) as Any? ?? NSNull()
-                info["backup_missing_attachment_attention"] = try backupMissingAttachmentAttention(db) as Any? ?? NSNull()
+                info["backup_missing_attachment_attention"] = try backupAttentionForNeedsYou(db) as Any? ?? NSNull()
             }
             if let version = readSnapshotCache.readVersion(db) {info["read_version"] = version}
             return info
@@ -100,6 +100,7 @@ extension CommandRouter {
         case "snapshot": try owner(c); return try snapshot(db,c:c)
         case "diagnostics_summary": return try diagnosticsSummary(db,p,c)
         case "storage_status": return try storageStatus(db,caller:c)
+        case "backup_attention_dismiss": return try dismissBackupAttention(db,params:p,caller:c)
         // An archived project leaves the ordinary project list; include_archived lists it for a restore.
         case "project_list", "assistant_projects": return ["projects":try projects(db,c).filter { bool(p,"include_archived") || !bool($0,"archived") }]
         case "project_resolve":

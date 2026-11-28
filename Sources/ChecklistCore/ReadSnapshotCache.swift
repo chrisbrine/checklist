@@ -3,14 +3,15 @@ import GRDB
 import CryptoKit
 import SQLite3
 
-/// Canonical records only: projections, time-dependent health, authority and
-/// cursors are recomputed on every request. One bounded snapshot is retained.
+/// Canonical records and the small backup attention link for a pinned snapshot.
+/// Time-dependent health, authority and cursors are recomputed on every request.
 final class ReadSnapshotCache {
     private final class Snapshot {
         weak var database: Database?
         let version: Int
         let namespace: Data
         var entries: [Data:[JSON]] = [:]
+        var backupAttention: (version: String, value: JSON)?
         var bytes = 0
         var records = 0
         init(_ db: Database, version: Int, namespace: Data) {
@@ -33,6 +34,15 @@ final class ReadSnapshotCache {
     func readVersion(_ db: Database) -> String? {
         guard let frame = Thread.current.threadDictionary[contextKey] as? Frame,frame.snapshot.database === db else {return nil}
         return frame.readVersion
+    }
+
+    func backupAttention(_ db: Database, load: () throws -> JSON) rethrows -> JSON {
+        guard let frame = Thread.current.threadDictionary[contextKey] as? Frame,
+              frame.snapshot.database === db, let version = frame.readVersion else {return try load()}
+        if let cached = frame.snapshot.backupAttention, cached.version == version {return cached.value}
+        let projection = try load()
+        frame.snapshot.backupAttention = (version,projection)
+        return projection
     }
 
     private func snapshotReadVersion(_ db: Database,namespace: Data) -> String? {

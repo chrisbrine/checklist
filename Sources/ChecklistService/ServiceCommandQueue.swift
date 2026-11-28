@@ -107,15 +107,29 @@ final class CommandQueueBusyPeriods: @unchecked Sendable {
     }
 
     func recordMaximum(_ hold: ServiceHoldWatchdog.Hold) {
+        recordTiming(hold, scope: "service_hold_maximum")
+    }
+
+    func recordCompletedWorkHealthHold(_ hold: ServiceHoldWatchdog.Hold) {
+        recordTiming(hold, scope: "service_hold_completed")
+    }
+
+    static func loadAverage() -> [Double] {
+        var averages = [Double](repeating: 0, count: 3)
+        let sampleCount = getloadavg(&averages, 3)
+        return Array(averages.prefix(max(0, Int(sampleCount))))
+    }
+
+    private func recordTiming(_ hold: ServiceHoldWatchdog.Hold, scope: String) {
         lane.async {
-            var averages = [Double](repeating: 0, count: 3)
-            let sampleCount = getloadavg(&averages, 3)
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             CallTimingLog.write([
-                "scope": "service_hold_maximum", "resource": hold.resource, "work": hold.work,
+                "scope": scope, "resource": hold.resource, "work": hold.work,
                 "duration_ms": hold.durationMS, "started_at": formatter.string(from: hold.startedAt),
-                "observed_at": formatter.string(from: Date()), "loadavg": Array(averages.prefix(max(0, Int(sampleCount))))
+                "activities_ms": hold.activities,
+                "start_uptime_s": hold.startedUptime, "end_uptime_s": hold.endedUptime,
+                "observed_at": formatter.string(from: Date()), "loadavg": Self.loadAverage()
             ])
         }
     }

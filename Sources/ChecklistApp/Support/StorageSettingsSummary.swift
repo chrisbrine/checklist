@@ -61,6 +61,9 @@ struct StorageSettingsSummary {
             return item
         }
     }
+    static func standaloneBackupAttentionItems(_ info: [String:Any]) -> [[String:Any]] {
+        backupAttentionItems(info).filter { $0["dismissal"] == nil && $0["needs_you_request_id"] == nil }
+    }
     static func automaticBackup(_ raw: Any?) -> [Row] {
         guard let attempt = raw as? [String: Any], let state = attempt["state"] as? String else {
             return [Row(label: "Last attempt", value: "None recorded")]

@@ -12,8 +12,35 @@ extension CommandRouter {
     }
 
     func backupMissingAttachmentAttention(_ db: Database) throws -> JSON? {
-        try String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",
-                            arguments:[Self.backupMissingAttachmentAttentionKey]).map {jsonObject($0)}
+        guard let raw = try String.fetchOne(db,sql:"SELECT value FROM metadata WHERE key=?",
+                                            arguments:[Self.backupMissingAttachmentAttentionKey]) else {return nil}
+        var attention = jsonObject(raw)
+        // A pre-CL-533 failure is already an episode, identified by its attempt.
+        attention["failure_id"] = attention["failure_id"] ?? attention["command_id"]
+        return attention
+    }
+
+    func dismissBackupAttention(_ db: Database, params: JSON, caller: Caller) throws -> JSON {
+        try owner(caller)
+        let failure = try text(params,"failure_id",max:100)
+        guard var attention = try backupMissingAttachmentAttention(db),
+              attention["failure_id"] as? String == failure else {
+            throw CoreError("BACKUP_ATTENTION_CHANGED","The backup failure has changed. Check the current failure before dismissing it.")
+        }
+        if attention["dismissal"] == nil {
+            let dismissal: JSON = ["origin":"human_ui","actor":caller.principal,"dismissed_at":now()]
+            attention["dismissal"] = dismissal
+            try saveBackupAttention(db,key:Self.backupMissingAttachmentAttentionKey,item:attention)
+            try event(db,caller:caller,project:attention["project_id"] as? String,
+                      entity:attention["task_id"] as? String,kind:"backup_missing_attachment_attention_dismissed",
+                      data:dismissal.merging(["failure_id":failure,"attachment_id":attention["attachment_id"] ?? NSNull()]) {_,value in value})
+        }
+        return ["failure_id":failure,"dismissal":attention["dismissal"] ?? NSNull()]
+    }
+
+    private func saveBackupAttention(_ db: Database, key: String, item: JSON) throws {
+        try db.execute(sql: "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
+                       arguments: [key, try jsonString(item)])
     }
 
     func backupErrorNamingMissingAttachment(_ error: Error, stage: URL, folderAccess: StorageFolderAccess) -> CoreError? {
@@ -93,8 +120,19 @@ extension CommandRouter {
                 for field in ["reason","next_step"] + fields {
                     item[field] = error.details[field]
                 }
-                try db.execute(sql: "INSERT OR REPLACE INTO metadata(key,value) VALUES (?,?)",
-                               arguments: [key, try jsonString(item)])
+                if missing {
+                    let identity = ["error_code","reason","project_id","attachment_id","representation"]
+                    if let prior = try backupMissingAttachmentAttention(db),
+                       identity.allSatisfy({(prior[$0] as? String) == (item[$0] as? String)}) {
+                        item["failure_id"] = prior["failure_id"]
+                        item["dismissal"] = prior["dismissal"]
+                    } else {
+                        item["failure_id"] = command
+                    }
+                }
+                let replacedKey = missing ? Self.backupCapacityAttentionKey : Self.backupMissingAttachmentAttentionKey
+                try db.execute(sql:"DELETE FROM metadata WHERE key=?",arguments:[replacedKey])
+                try saveBackupAttention(db,key:key,item:item)
                 let caller = Caller(role: "owner", installation: Self.doneEvidenceBackupInstallation, projectIDs: [])
                 try event(db,caller:caller,project:nil,entity:nil,kind:kind,data:["error_code":error.code])
             }

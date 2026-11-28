@@ -318,8 +318,6 @@ extension CommandRouter {
         }
     }
 
-    static let workHealthChangeJournal = WorkHealthPreparationChanges()
-
     /// Prepare the page and progress clocks without the object gate or writer.
     /// Commit one advisory candidate per writer turn. Restarting resets only
     /// the scan position; durable requests stay in SQL.
@@ -327,10 +325,10 @@ extension CommandRouter {
         let lease = try storageAdmission.acquire(); defer { lease.finish() }
         workHealthPreparationLock.lock();defer {workHealthPreparationLock.unlock()}
         let position = workHealthScanPosition
-        let fence = Self.workHealthChangeJournal
+        let fence = workHealthChangeJournal
         let deferred: JSON = ["scanned":0,"inspected":0,"changed":0,"has_more":false,"enabled":true,"deferred":true]
         guard let version = try startWorkHealthJournal(fence) else {return deferred}
-        defer { _ = try? withMaintenanceWriter(label: "work_health_finish") {db,_ in try fence.stop(db)} }
+        defer { fence.stop() }
         var configuration = Configuration();configuration.readonly = true
         configuration.prepareDatabase {db in
             try SchemaMigrations.installStorageCollation(db);Self.installTicketSearchFunctions(db)
@@ -345,55 +343,79 @@ extension CommandRouter {
             return result
         }}
         enum CandidateOutcome {
-            case stale, journalRefused
+            case stale, journalRefused, changedWhilePreparing
             case applied(inspected: Bool, changed: Bool)
         }
         var scanned = 0, inspected = 0, changed = 0, refused = 0
         var blocked = false
-        var journal: WorkHealthPreparationChanges.Snapshot?
+        var validatedSnapshot: (revision: UInt64, changes: [WorkHealthPreparationChanges.Change])?
         for item in page.items {
             var admitted = false
-            var timing: WorkHealthApplyTiming?
-            defer { timing?.reportIfSlow() }
-            let outcome = try withMaintenanceWriter(label: "work_health_apply") {db,deadline in
-                admitted = true
-                var result = CandidateOutcome.stale
-                var validatedReferences: PreparedTaskReferences?
-                timing = WorkHealthApplyTiming()
-                defer { timing?.finished = ProcessInfo.processInfo.systemUptime }
-                try withValidatedDomainTransaction(db,deadline:deadline,preparedReferences:{validatedReferences},validationFinished:{
-                    timing?.validationFinished = ProcessInfo.processInfo.systemUptime
-                }) {
-                    timing?.bodyStarted = ProcessInfo.processInfo.systemUptime
-                    defer { timing?.bodyFinished = ProcessInfo.processInfo.systemUptime }
-                    guard let current = try fence.readSnapshot(db,version:version,previous:journal) else {
-                        result = .journalRefused
-                        return .rollback
-                    }
-                    journal = current
-                    guard try workHealthPreparationIsCurrent(db,changes:current.changes,dependencies:item.dependencies) else {return .rollback}
-                    // Unrelated captures may revise the same Epic. Revalidate
-                    // a changed reference at commit without deferring health.
-                    if let references = item.references, references.targetIDs.isDisjoint(with:current.changedIDs) {
-                        validatedReferences = references
-                    }
-                    switch item.action {
-                    case .unheld(let category):
-                        try fence.stop(db)
-                        result = .applied(inspected:false,changed:try endUnheldWorkHealth(db,task:item.task,category:category))
-                    case .inspect(let progress):
-                        try fence.stop(db)
-                        result = .applied(inspected:true,changed:try checkWorkHealth(db,task:item.task,at:date,prepared:progress))
-                    case .skip:
-                        result = .applied(inspected:false,changed:false)
-                        return .rollback
-                    }
-                    try fence.resume(db)
-                    timing?.commitRequested = true
-                    return .commit
+            var outcome: CandidateOutcome?
+            for _ in 0..<2 {
+                guard let snapshot = fence.snapshot() else {
+                    outcome = .journalRefused
+                    break
                 }
-                timing?.completed = true
-                return result
+                if validatedSnapshot?.revision != snapshot.revision {
+                    guard let changes = snapshot.validatedChanges() else {
+                        outcome = .journalRefused
+                        break
+                    }
+                    validatedSnapshot = (snapshot.revision,changes)
+                }
+                guard let changes = validatedSnapshot?.changes else { break }
+                let current = changes.isEmpty ? item.dependencies.complete : try observer.read { db in
+                    try autoreleasepool {
+                        try workHealthPreparationIsCurrent(db,changes:changes,dependencies:item.dependencies)
+                    }
+                }
+                let references: PreparedTaskReferences? = item.references.flatMap { proof in
+                    changes.contains { proof.targetIDs.contains($0.id) } ? nil : proof
+                }
+                var timing: WorkHealthApplyTiming?
+                defer { timing?.reportIfSlow() }
+                outcome = try withMaintenanceWriter(label:"work_health_apply") { db,deadline in
+                    admitted = true
+                    // The reader may have prepared while another command was
+                    // committing. Yield without opening a SQLite transaction.
+                    guard fence.revisionMarker == snapshot.revision else { return .changedWhilePreparing }
+                    var result = CandidateOutcome.stale
+                    timing = WorkHealthApplyTiming()
+                    defer { timing?.finished = ProcessInfo.processInfo.systemUptime }
+                    try withValidatedDomainTransaction(db,deadline:deadline,transactionKind:.deferred,preparedReferences:{references},transactionFinishing:{
+                        timing?.transactionFinishing = ProcessInfo.processInfo.systemUptime
+                    }) {
+                        timing?.bodyStarted = ProcessInfo.processInfo.systemUptime
+                        defer { timing?.bodyFinished = ProcessInfo.processInfo.systemUptime }
+                        // This one marker read also pins the deferred WAL snapshot.
+                        // A later external commit makes an upgrade fail BUSY_SNAPSHOT.
+                        guard try fence.dataVersion(db) == version else {
+                            result = .journalRefused
+                            return .rollback
+                        }
+                        guard current else { return .rollback }
+                        timing?.fenceFinished = ProcessInfo.processInfo.systemUptime
+                        let written = db.totalChangesCount
+                        try fence.withoutCapture {
+                            switch item.action {
+                            case .unheld(let category):
+                                result = .applied(inspected:false,changed:try endUnheldWorkHealth(db,task:item.task,category:category))
+                            case .inspect(let progress):
+                                result = .applied(inspected:true,changed:try checkWorkHealth(db,task:item.task,at:date,prepared:progress))
+                            case .skip:
+                                result = .applied(inspected:false,changed:false)
+                            }
+                        }
+                        guard db.totalChangesCount != written else { return .rollback }
+                        timing?.commitRequested = true
+                        return .commit
+                    }
+                    timing?.completed = true
+                    return result
+                }
+                if case .changedWhilePreparing? = outcome { continue }
+                break
             }
             if case .journalRefused? = outcome {blocked = true;break}
             if outcome == nil && !admitted {blocked = true;break}
@@ -413,20 +435,16 @@ extension CommandRouter {
     }
 
     private func startWorkHealthJournal(_ fence: WorkHealthPreparationChanges) throws -> Int64? {
-        func activate() throws -> Int64?? {
-            try withMaintenanceWriter(label:"work_health_prepare") {db,deadline in
-                try fence.startIfPrepared(db,deadline:deadline)
-            }
+        if let error = workHealthObservationSetupFailure {
+            throw CoreError("WORK_HEALTH_JOURNAL_UNAVAILABLE","Could not prepare work health observation.",details:["reason":error])
         }
-        guard let ready = try activate() else {return nil}
-        if let ready {return ready}
-        for step in fence.installationSteps {
-            let installed: Void? = try withMaintenanceWriter(label:"work_health_prepare_schema") {db,deadline in
-                try fence.prepareStep(db,step,deadline:deadline)
-            }
-            guard installed != nil else {return nil}
+        fence.reset()
+        return try withMaintenanceWriter(label:"work_health_prepare") { db,deadline in
+            guard let version = try fence.dataVersion(db) else { throw MaintenanceStepDeferred() }
+            try deadline.check()
+            fence.arm()
+            return version
         }
-        return try activate() ?? nil
     }
 
     private func prepareWorkHealthPage(_ db: Database,after position: Int64) throws -> WorkHealthPreparedPage {

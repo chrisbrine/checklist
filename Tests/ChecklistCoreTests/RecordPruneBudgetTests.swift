@@ -109,6 +109,56 @@ extension CoreTests {
         XCTAssertEqual(done.budgetStops, 0)
     }
 
+    func testCommandPruneTimeoutRollsBackAfterChangingRows() throws {
+        try oldCommandFixture(commands: 600, jobs: 3)
+        let budget: TimeInterval = 0.5
+        var markBeforeRollback: String?
+        var apply: CommandRouter.RoutinePruneTurn.Step?
+        let stopped = try router.pruneRoutineRecords(stepBudget: budget, afterCommandMutation: { db in
+            XCTAssertTrue(db.isInsideTransaction)
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM commands WHERE result=?",
+                                            arguments: [CommandRouter.prunedResult]), CommandRouter.pruneBatch)
+            markBeforeRollback = try String.fetchOne(db, sql: "SELECT value FROM metadata WHERE key='command_retention_marks'")
+            Thread.sleep(forTimeInterval: budget)
+        }, observeStep: { step in
+            if step.work == "routine_prune_command_results" { apply = step }
+        })
+        XCTAssertEqual(stopped.commandResults, 0)
+        XCTAssertGreaterThan(stopped.budgetStops, 0)
+        let measured = try XCTUnwrap(apply)
+        XCTAssertEqual(measured.outcome, "deferred")
+        XCTAssertEqual(measured.activitiesMS["commit"], 0)
+        XCTAssertGreaterThan(try XCTUnwrap(measured.activitiesMS["rollback"]), 0)
+        XCTAssertFalse(try router.dbQueue.writeWithoutTransaction { $0.isInsideTransaction })
+        try router.dbQueue.read { db in
+            XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM commands WHERE result=?",
+                                            arguments: [CommandRouter.prunedResult]), 0)
+            let mark = try XCTUnwrap(markBeforeRollback)
+            XCTAssertEqual(try String.fetchOne(db, sql: "SELECT value FROM metadata WHERE key='command_retention_marks'"), mark)
+            XCTAssertEqual(try JSONDecoder().decode([[Double]].self, from: Data(mark.utf8)).count, 2)
+        }
+        let later = try router.pruneRoutineRecords(stepBudget: 60)
+        XCTAssertEqual(later.commandResults, CommandRouter.pruneBatch)
+        XCTAssertEqual(later.budgetStops, 0)
+    }
+
+    func testRetentionMarkPreparationDoesNotOverwriteAChangedMark() throws {
+        try oldCommandFixture(commands: 12, jobs: 0)
+        let time = Date().timeIntervalSince1970
+        let plan = try router.dbQueue.read { try CommandRouter.prepareCommandRetentionMark($0, now: time) }
+        let planned = try XCTUnwrap(plan.replacement)
+        let fresher = try jsonString([[time, 12.0]])
+        try router.dbQueue.write { db in
+            try db.execute(sql: "UPDATE metadata SET value=? WHERE key='command_retention_marks'", arguments: [fresher])
+        }
+        XCTAssertThrowsError(try router.dbQueue.write { db in
+            try CommandRouter.applyCommandRetentionMark(db, previous: plan.previous, replacement: planned)
+        }) { XCTAssertTrue($0 is MaintenanceStepDeferred) }
+        let current = try router.dbQueue.read { try CommandRouter.prepareCommandRetentionMark($0, now: time) }
+        XCTAssertEqual(current.previous, fresher)
+        XCTAssertNil(current.replacement)
+    }
+
     func testRoutinePruneRetriesAPlanWithANewProtectedParent() throws {
         try oldCommandFixture(commands: 12, jobs: 3)
         let stopped = try router.pruneRoutineRecords(beforeCommandApply: {
@@ -173,7 +223,9 @@ extension CoreTests {
                 XCTAssertNil(result)
                 let wall = ProcessInfo.processInfo.systemUptime - start
                 XCTAssertLessThan(wall, 1)
-                print("PRUNE-BEGIN wall_ms=\(wall * 1000)")
+                var load = [Double](repeating: 0, count: 3)
+                _ = getloadavg(&load, 3)
+                print("PRUNE-BEGIN utc=\(ISO8601DateFormatter().string(from: Date())) load=\(load) wall_ms=\(wall * 1000)")
                 return .rollback
             }
         }

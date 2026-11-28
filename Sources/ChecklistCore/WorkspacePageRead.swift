@@ -115,7 +115,19 @@ extension CommandRouter {
             case "completed_since":
                 args += ["since":sinceDate!.timeIntervalSince1970]
                 filter += " AND r.type='task' AND COALESCE(json_extract(r.data,'$.trashed'),0)=0 AND checklist_timestamp(json_extract(r.data,'$.completed_at'))>:since AND EXISTS (SELECT 1 FROM records s WHERE s.id=json_extract(r.data,'$.status_id') AND s.type='status' AND s.project_id=r.project_id AND json_extract(s.data,'$.category') IN ('done','completed'))"
-            case "record":filter = "(r.project_id IN (SELECT value FROM json_each(:projects)) OR (r.type='project' AND r.id IN (SELECT value FROM json_each(:projects)))) AND r.id=:record AND r.type IN ('request','group','project')"
+            case "record":
+                // An exact request may be linked from store-wide backup attention
+                // even when its project is archived. An explicit project still
+                // scopes the lookup, and note lookups always need that scope.
+                args += ["anyRequest":p["project_id"] == nil ? 1 : 0,"scopedNote":p["project_id"] != nil ? 1 : 0]
+                filter = """
+                    r.id=:record AND (
+                        (r.type='project' AND r.id IN (SELECT value FROM json_each(:projects)))
+                        OR (r.type='request' AND :anyRequest=1)
+                        OR (r.project_id IN (SELECT value FROM json_each(:projects))
+                            AND (r.type IN ('request','group') OR (r.type='message' AND :scopedNote=1)))
+                    )
+                    """
             default:break
             }
             filter += " AND (:query='' OR checklist_contains(COALESCE(json_extract(r.data,'$.title'),'')||' '||COALESCE(json_extract(r.data,'$.name'),'')||' '||COALESCE(json_extract(r.data,'$.label'),'')||' '||COALESCE(json_extract(r.data,'$.native_conversation_title'),'')||' '||COALESCE(json_extract(r.data,'$.key'),'')||' '||COALESCE(json_extract(r.data,'$.brief'),''),:query))"

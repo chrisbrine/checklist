@@ -17,6 +17,8 @@ import Observation
         var heldReply: [String:Any] = [:]
         var waitStarted = false
         var pageSize: Int?
+        var backupAttention: [String:Any]?
+        var dismissedFailure: String?
         init(_ preferences: UserDefaults) {
             self.preferences = preferences
             preferences.set(Page.needsYou.rawValue, forKey:"lastPage")
@@ -34,13 +36,21 @@ import Observation
             let next = offset + values.count < all.count ? String(offset + values.count) : nil
             return ["workspace_version":1,"surface":surface,"record_id":params["record_id"] ?? "",
                     "rows":values,"total":all.count,"needs_you_count":rows.count,"has_more":next != nil,"next_cursor":next as Any? ?? NSNull(),"previous_cursor":offset > 0 ? String(max(0,offset - limit)) : NSNull(),
-                    "projects":[["id":"p","name":"Synthetic project"]],"service":["store_incarnation":"synthetic"],"content_cursor":"content"]
+                    "projects":[["id":"p","name":"Synthetic project"]],
+                    "service":["store_incarnation":"synthetic","backup_missing_attachment_attention":backupAttention as Any? ?? NSNull()],
+                    "content_cursor":"content"]
         }
         func transport(_ method: String, _ params: [String:Any]) async throws -> [String:Any] {
             if method == "changes_wait" {
                 waitStarted = true
                 try await Task.sleep(nanoseconds:30_000_000_000)
                 throw CancellationError()
+            }
+            if method == "backup_attention_dismiss",
+               let failure = params["failure_id"] as? String, failure == backupAttention?["failure_id"] as? String {
+                dismissedFailure = failure
+                backupAttention = nil
+                return ["failure_id":failure]
             }
             guard method == "workspace_page" else { throw NSError(domain:"UnexpectedNeedsYouRead",code:1) }
             calls.append(params)
@@ -56,7 +66,8 @@ import Observation
         func store() -> ChecklistStore {
             ChecklistStore(draftJournal:LocalDraftJournal(directory:root),preferences:preferences,restorePendingCommand:false,
                            desktopAlerts:DesktopAlertCoordinator(sink:RefreshAlertSink()),
-                           requestTransport:{ [self] in try await transport($0,$1) },navigationMemory:DetailItemNavigationMemory())
+                           requestTransport:{ [self] in try await transport($0,$1) },navigationMemory:DetailItemNavigationMemory(),
+                           pendingCommandPersistence:PendingCommandPersistence(read:{_ in nil},save:{_,_ in},remove:{_ in}))
         }
         func clean() { release(); try? FileManager.default.removeItem(at:root) }
     }
@@ -68,6 +79,35 @@ import Observation
     private func coverage() -> [String:Any] {
         ["event_cursor":"next","coverage":["schema_version":2,"complete":true,"reset":false,
           "changes":[["project_id":"p","families":["requests"],"all_tasks":true]]]]
+    }
+    func testBackupNoticeCountsOnceWithOpenRequestAndDismissalDropsStandaloneBadge() async throws {
+        let f = Fixture(isolatedDefaults("NeedsRefreshBackupNotice").preferences); defer { f.clean() }
+        let failure: [String:Any] = ["failure_id":"missing-original","reason":"file_missing","project_name":"Garden Game",
+                                    "ticket_key":"GG-26","attachment_name":"Level preview.png"]
+        f.backupAttention = failure.merging(["request_id":"c","needs_you_request_id":"c","request_is_open":true]) { _,new in new }
+        let store = f.store()
+        await store.refresh()
+        XCTAssertEqual(store.needsCount,3)
+        XCTAssertTrue(store.backupAttentionItems.isEmpty)
+        XCTAssertEqual(store.missingAttachmentAttention?.string("request_id"),"c")
+
+        f.backupAttention = failure.merging(["request_id":"c","request_is_open":true]) { _,new in new }
+        await store.refresh(quiet:true)
+        XCTAssertEqual(store.needsCount,3,"A snoozed open request already contributes to the count")
+        XCTAssertEqual(store.backupAttentionItems.count,1)
+
+        f.rows.removeLast()
+        f.backupAttention = failure.merging(["request_id":"c"]) { _,new in new }
+        await store.refresh(quiet:true)
+        XCTAssertEqual(store.needsCount,3,"A standalone failure has one count after its request closes")
+        let shown = try XCTUnwrap(store.backupAttentionItems.first)
+        XCTAssertEqual(StorageSettingsSummary.backupAttentionTitle(shown.values),
+                       "Backup blocked by a missing original · Garden Game · GG-26 · Level preview.png")
+        store.run("backup_attention_dismiss",["failure_id":shown.string("failure_id")])
+        try await until { !store.busy }
+        XCTAssertEqual(f.dismissedFailure,"missing-original")
+        XCTAssertEqual(store.needsCount,2)
+        XCTAssertTrue(store.backupAttentionItems.isEmpty)
     }
     func testBackgroundRefreshKeepsRowsThenReconcilesChangedAddedAndRemovedIdentities() async throws {
         let f = Fixture(isolatedDefaults("NeedsRefreshDiff").preferences); defer { f.clean() }
