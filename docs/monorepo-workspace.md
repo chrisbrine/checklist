@@ -468,20 +468,29 @@ supply the missing identity.
 
 Before staging, cleanup writes each intent and nonce to the caller-owned
 `.checklist-scratch-stages.jsonl` journal beside the publication lock. It
-syncs the journal and its parent before each move batch. The intent is
-written until the entry leaves its source name in the recorded parent.
-Observing the same entry at that source settles the intent, including
-when a person returns it there. Preview only reports the observation.
-Apply closes it in the journal. A verified Trash move finishes the record.
-A successful rollback restores it. The unique planned Trash name and
-destination parent provide proof after an interruption before resolution.
+syncs the journal and its parent before each move batch. Check the recorded
+names before searching by inode. A matching stage name
+reports `recorded` and leaves the intent open even if a hard link exists at
+the source name. A matching source with no entry at the stage name settles
+an unused or restored intent. Ordinary hard links to an unstaged source
+do not hold the workspace. If neither recorded name matches, a matching
+file with a single link is a renamed stage. Multiple links leave the
+matching paths held as `unverified`. This check counts links outside the
+cleanup scope. Directories use their name and identity because their link
+counts include structural links.
 
-When a whole-tree move or rollback succeeds, cleanup closes the open
-intents for verified descendants it carried at their recorded source,
-staging or final Trash names. It syncs the changed rename directories
-and writes the descendant outcomes with the enclosing outcome in the same
-journal batch. An entry or parent without a birth time and older journal
-records without both identities have no recorded match.
+Preview makes no journal changes. Apply records a finished move after
+confirming the staged entry left its stage name and reached the recorded
+Trash destination. A link at the planned destination cannot prove a move.
+The unique destination basename and destination parent can establish that
+outcome after an interruption for an entry with a single link.
+
+When a whole-tree move or rollback succeeds, cleanup rechecks the carried
+intents under the new tree path using the same name order. It syncs the
+changed rename directories and writes the verified descendant outcomes
+with the enclosing outcome in the same journal batch. An entry or parent
+without a birth time and older journal records without both identities have
+no recorded match.
 
 A reserved-format name with no matching identity remains held as
 `unverified`. Earlier genuine stages and fixture names share that format.

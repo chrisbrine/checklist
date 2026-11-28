@@ -133,7 +133,7 @@ def write_stage_records(entries):
         # before another rename can move the entry away from that proof.
         settled.update((record['nonce'], state)
                        for record, state in matching_stage_intents(source, stamp, records, parent_stamp)
-                       if state != 'staged')
+                       if state in ('restored', 'finished'))
         intent = {'version': 2, 'nonce': stage_nonce(staged), 'state': 'written', 'name': staged.name,
                   'source': str(source.absolute()), 'path': str(staged.absolute()),
                   'identity': stage_identity(stamp), 'source_parent': stage_parent_identity(parent_stamp)}
@@ -143,6 +143,7 @@ def write_stage_records(entries):
         intents.append(intent)
     append_stage_journal(chain((resolved_stage_record(nonce, state) for nonce, state in sorted(settled.items())),
                                intents))
+    return {intent['nonce']: intent for intent in intents}
 
 
 def read_stage_records():
@@ -167,11 +168,13 @@ def read_stage_records():
                     continue
                 identity = record.get('identity')
                 state = record.get('state')
+                name = record.get('name')
                 if state in ('finished', 'restored', 'unused'):
                     records.pop(nonce, None)
                 elif (state == 'written' and isinstance(identity, list) and len(identity) == 4
                       and all(type(n) is int for n in identity[:3])
-                      and isinstance(record.get('source'), str) and isinstance(record.get('name'), str)):
+                      and isinstance(record.get('source'), str) and isinstance(name, str) and '/' not in name
+                      and RETIRING_NAME.fullmatch(name) and name.endswith('-' + nonce)):
                     records[nonce] = record
     except OSError:
         return {}
@@ -185,37 +188,65 @@ def stage_index():
     return by_inode
 
 
+def matches_stage_identity(stamp, record):
+    return stamp is not None and stage_identity(stamp) == record['identity']
+
+
+def unique_stage_entry(stamp):
+    # A directory's link count includes its structural links.
+    return stat.S_ISDIR(stamp[2]) or stamp[7] == 1
+
+
 def matching_stage_intents(path, stamp, records, parent_stamp=None):
     if not records or stamp is None or stamp[6] is None:
         return
-    matching = [record for record in records.get(stamp[1], ()) if record['identity'] == stage_identity(stamp)]
+    matching = [record for record in records.get(stamp[1], ()) if matches_stage_identity(stamp, record)]
     if not matching:
         return
     parent = stage_parent_identity(parent_stamp if parent_stamp is not None else path_stamp(path.parent))
     if parent is None:
         return
+    unique = unique_stage_entry(stamp)
     for record in matching:
+        in_source_parent = parent == record.get('source_parent')
+        if in_source_parent:
+            if path.name == record['name']:
+                yield record, 'staged'
+                continue
+            staged = path_stamp(path.parent / record['name'])
+            if matches_stage_identity(staged, record):
+                continue
+
+            source_name = os.path.basename(record['source'])
+            source = stamp if path.name == source_name else path_stamp(path.parent / source_name)
+            if matches_stage_identity(source, record):
+                if path.name == source_name and staged is None:
+                    yield record, 'restored'
+                continue
+
         destination = record.get('destination')
-        if (isinstance(destination, str) and path.name == os.path.basename(destination)
+        if (unique and isinstance(destination, str) and path.name == os.path.basename(destination)
                 and parent == record.get('destination_parent')):
             yield record, 'finished'
-        elif parent == record.get('source_parent'):
-            # A matching entry back at its source is either unused or
-            # restored. Either outcome is safe, including after a parent rename.
-            yield record, 'restored' if path.name == os.path.basename(record['source']) else 'staged'
+        elif in_source_parent:
+            yield record, 'staged' if unique else 'ambiguous'
 
 
-def recorded_stage(path, stamp, records):
-    return any(state == 'staged' for _, state in matching_stage_intents(path, stamp, records))
+def stage_provenance(path, stamp, records):
+    ambiguous = False
+    for _, state in matching_stage_intents(path, stamp, records):
+        if state == 'staged':
+            return 'recorded'
+        ambiguous |= state == 'ambiguous'
+    return 'unverified' if ambiguous else None
 
 
 def recovery_details(path, stamp, records):
-    if recorded_stage(path, stamp, records):
-        provenance = 'recorded'
-    elif RETIRING_NAME.fullmatch(path.name):
+    provenance = stage_provenance(path, stamp, records)
+    if provenance is None:
+        if not RETIRING_NAME.fullmatch(path.name):
+            return {}
         provenance = 'unverified'
-    else:
-        return {}
     return {'recovery_path': str(path), 'recovery_provenance': provenance}
 
 
@@ -330,9 +361,11 @@ class ScratchTrash:
                   for path, stamp in entries if path not in self.prepared_stages}
         if stages:
             destinations = destinations or {}
-            write_stage_records((path, staged, stamp, destinations.get(path))
-                                for path, (staged, stamp) in stages.items())
+            records = write_stage_records((path, staged, stamp, destinations.get(path))
+                                          for path, (staged, stamp) in stages.items())
             self.prepared_stages.update((path, staged) for path, (staged, _) in stages.items())
+            return records
+        return {}
 
     def stage(self, path):
         if path not in self.prepared_stages:
@@ -385,7 +418,7 @@ def metadata_stamp(metadata):
     # filesystem without a positive birth time cannot establish provenance.
     birth = birth if birth is not None and math.isfinite(birth) and birth > 0 else None
     return (metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size,
-            metadata.st_mtime_ns, metadata.st_ctime_ns, birth)
+            metadata.st_mtime_ns, metadata.st_ctime_ns, birth, metadata.st_nlink)
 
 
 def path_stamp(path, *, follow_symlinks=False):
@@ -910,7 +943,7 @@ def session_items(item, records=None):
     # directories are not cleanup candidates. A marked root keeps its ordinary
     # whole-item protections (including malformed markers failing closed).
     try:
-        if (RETIRING_NAME.fullmatch(item.name) or (records and recorded_stage(item, path_stamp(item), records))
+        if (RETIRING_NAME.fullmatch(item.name) or (records and stage_provenance(item, path_stamp(item), records))
                 or item.is_symlink() or not item.is_dir()
                 or read_marker(item) is not None
                 or re.fullmatch(r'ws[a-z]*\d+', item.name) or private_copy(item, allow_build_only=False)):
@@ -930,7 +963,7 @@ def session_items(item, records=None):
         # candidate only in a container that was already split.
         if records:
             kept = set(copies)
-            return [child for child in entries if child in kept or recorded_stage(child, path_stamp(child), records)]
+            return [child for child in entries if child in kept or stage_provenance(child, path_stamp(child), records)]
         return copies
     except (OSError, ValueError):
         return [item]
@@ -1561,11 +1594,32 @@ def planned_stage_outcomes(decision, records):
             selected = next((parent for parent in (path, *path.parents) if parent in moves), None)
             nonce = record['nonce']
             if selected is None:
-                if state != 'staged':
+                if state in ('restored', 'finished'):
                     settled[nonce] = state
-            elif selected != path and (state != 'staged' or path.name == record['name']):
-                carried.setdefault(selected, set()).add(nonce)
+            elif selected != path and (state in ('restored', 'finished')
+                                       or (state == 'staged' and path.name == record['name'])):
+                carried.setdefault(selected, {})[nonce] = path, record, state
     return carried, settled
+
+
+def stage_completions(decision, path, staged, target, outcome, intents):
+    nonce = stage_nonce(staged)
+    record = intents.get(nonce)
+    field = 'destination' if outcome == 'finished' else 'source'
+    if record is None or record.get(field) != str(target.absolute()):
+        return []
+    parent = record.get(field + '_parent')
+    if (path_stamp(staged) is not None or not matches_stage_identity(path_stamp(target), record)
+            or (parent is not None and stage_parent_identity(path_stamp(target.parent)) != parent)):
+        return []
+
+    completed = [(nonce, outcome, (path.parent, target.parent))]
+    for child, prior, expected in decision['carried_stages'].get(path, {}).values():
+        relocated = staged_path(child, path, target)
+        index = {prior['identity'][1]: [prior]}
+        if any(state == expected for _, state in matching_stage_intents(relocated, path_stamp(relocated), index)):
+            completed.append((prior['nonce'], outcome, ()))
+    return completed
 
 
 def finish_stage_batch(stage_batch, trash, completed):
@@ -1802,7 +1856,8 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
                 move_error(decision, error, path)
     stage_batch = [(decision, path) for decision, path in batch if mover is not None or path in prepared]
     try:
-        trash.prepare_stages(((path, decision['inventory'][path]) for decision, path in stage_batch), prepared)
+        intents = trash.prepare_stages(((path, decision['inventory'][path]) for decision, path in stage_batch),
+                                       prepared)
     except (OSError, ValueError) as error:
         for decision, path in stage_batch:
             move_error(decision, error, path, stop=True)
@@ -1932,11 +1987,9 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
                             decision['public'].update(recovery_details(staged, stamp, stage_index()))
                     else:
                         relocate_recovery(decision['public'], staged, path)
-                        completed.append((stage_nonce(staged), 'restored', (path.parent,)))
-                        completed.extend((nonce, 'restored', ()) for nonce in decision['carried_stages'].get(path, ()))
+                        completed.extend(stage_completions(decision, path, staged, path, 'restored', intents))
                 elif destination is not None:
-                    completed.append((stage_nonce(staged), 'finished', (path.parent, destination.parent)))
-                    completed.extend((nonce, 'finished', ()) for nonce in decision['carried_stages'].get(path, ()))
+                    completed.extend(stage_completions(decision, path, staged, destination, 'finished', intents))
                 restore_modes(modes, {path: restore_path} if restore_path is not None else {})
                 changed_dirs = set(modes)
                 expected = decision['inventory']
