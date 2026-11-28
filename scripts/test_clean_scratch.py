@@ -2615,9 +2615,10 @@ class CleanScratchTests(unittest.TestCase):
         append = cleanup.append_stage_journal
 
         def observe(records):
-            batch = list(records)
-            batches.append(batch)
-            append(batch)
+            journal = cleanup.stage_records_path()
+            offset = journal.stat().st_size
+            append(records)
+            batches.append([json.loads(line) for line in journal.read_bytes()[offset:].splitlines() if line])
 
         def refuse(paths, *, staged):
             self.assertEqual(paths, [workspace])
@@ -2694,7 +2695,7 @@ class CleanScratchTests(unittest.TestCase):
         self.assertTrue(all(entry['recovery_provenance'] == 'unverified' for entry in row['recovery_entries']))
         self.assertIn(record['nonce'], cleanup.read_stage_records())
 
-    def test_confirmed_trash_rename_closes_stage_with_an_external_hard_link(self):
+    def test_confirmed_trash_rename_keeps_multiply_linked_intent_open(self):
         workspace = self.item('checkout')
         source = self.write(workspace, '.build/output.o', b'fixture bytes')
         self.write(workspace, 'notes', b'private evidence')
@@ -2710,7 +2711,8 @@ class CleanScratchTests(unittest.TestCase):
         destination = Path(move['trash'])
         self.assertEqual(destination.stat().st_ino, alias.stat().st_ino)
         self.assertEqual(destination.stat().st_nlink, 2)
-        self.assertEqual(cleanup.read_stage_records(), {})
+        record, = cleanup.read_stage_records().values()
+        self.assertEqual(record['destination'], str(destination))
 
     def test_link_count_observation_protects_all_identity_matches_in_a_scan(self):
         workspace = self.item('checkout')
@@ -2783,6 +2785,88 @@ class CleanScratchTests(unittest.TestCase):
         self.assertEqual(rows[0]['recovery_path'], str(source))
         self.assertEqual(rows[0]['recovery_provenance'], 'unverified')
         self.assertEqual(rows[0]['eligible_paths'], [])
+
+    def test_held_intent_refreshes_link_count_inside_journal_writer(self):
+        workspace = self.item('checkout')
+        source = self.write(workspace, '.build/output.o', b'fixture bytes')
+        with patch.object(cleanup.ScratchTrash, 'rename_exclusive', side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                cleanup.ScratchTrash().stage(source)
+        nonce, = cleanup.read_stage_records()
+        self.mark(workspace)
+        append = cleanup.append_stage_journal
+
+        def link_at_append(records):
+            records = list(records)
+            self.assertEqual([proof.intent['nonce'] for proof in records], [nonce])
+            os.link(source, self.root / 'new-outside-link.o')
+            append(records)
+
+        with patch.object(cleanup, 'append_stage_journal', new=link_at_append):
+            code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+        self.assertIn(nonce, cleanup.read_stage_records())
+        code, rows = self.run_cleanup()
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]['recovery_path'], str(source))
+        self.assertEqual(rows[0]['recovery_provenance'], 'unverified')
+
+    def test_each_terminal_row_refreshes_its_own_link_count(self):
+        workspace = self.item('checkout')
+        sources = {self.write(workspace, '.build/first.o'), self.write(workspace, '.build/second.o')}
+        with patch.object(cleanup.ScratchTrash, 'rename_exclusive', side_effect=KeyboardInterrupt):
+            for source in sorted(sources):
+                with self.assertRaises(KeyboardInterrupt):
+                    cleanup.ScratchTrash().stage(source)
+        self.mark(workspace)
+        fresh = cleanup.fresh_stage_settlement
+        linked = []
+
+        def link_the_next_file(proof):
+            result = fresh(proof)
+            if not linked:
+                other, = sources - {proof.path}
+                os.link(other, self.root / 'other-link.o')
+                linked.append(other)
+            return result
+
+        with patch.object(cleanup, 'fresh_stage_settlement', new=link_the_next_file):
+            code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+        record, = cleanup.read_stage_records().values()
+        self.assertEqual(record['source'], str(linked[0]))
+
+    def test_unused_intent_rechecks_original_name_after_preflight_stops(self):
+        workspace = self.item('checkout')
+        source = self.write(workspace, '.build/output.o', b'fixture bytes')
+        self.write(workspace, 'notes', b'private bytes')
+        (source.parent / 'retained-link').symlink_to('missing')
+        samples = iter([[], [workspace]])
+        append = cleanup.append_stage_journal
+        renamed = source.with_name('renamed-output.o')
+
+        def rename_before_unused_row(records):
+            records = list(records)
+            if any(isinstance(proof, cleanup.StageSettlement) and proof.outcome == 'unused' for proof in records):
+                source.rename(renamed)
+            append(records)
+
+        with patch.object(cleanup, 'append_stage_journal', new=rename_before_unused_row):
+            code, rows = self.run_cleanup(apply=True, process_reader=lambda: next(samples))
+
+        self.assertEqual(code, 1)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+        self.assertEqual(renamed.read_bytes(), b'fixture bytes')
+        record, = cleanup.read_stage_records().values()
+        self.assertEqual(record['source'], str(source))
+        code, rows = self.run_cleanup()
+        self.assertEqual(code, 0)
+        self.assertEqual(rows[0]['recovery_path'], str(renamed))
+        self.assertEqual(rows[0]['recovery_provenance'], 'recorded')
 
     def test_finished_trash_move_closes_stage_record(self):
         workspace = self.item('released')

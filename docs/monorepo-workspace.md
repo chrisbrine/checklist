@@ -477,12 +477,20 @@ vacant stage name establishes an unused or restored entry. When neither
 name matches, a single matching entry in that parent holds as a renamed
 stage. An intent with no match remains open and does not add a hold.
 
-Preview makes no journal changes. Apply verifies the recorded Trash
-destination after a direct rename. Apply rechecks carried intents by
-identity, link count and names before closing them with a whole-tree
-move or rollback. A rollback of a linked stage leaves its intent open.
-Older records without the required identities and entries or parents
-without birth time still use the reserved-name fallback.
+Preview makes no journal changes. At each terminal journal write, apply
+refreshes the identities and link counts at the recorded source and
+staging names and the recorded Trash destination, if present. It uses
+no-follow stats and reads the matching entry last. A rename that already
+succeeded still leaves the intent open if the file is linked at the
+closing check. Apply checks unused and restored intents the same way.
+For a carried entry it checks the relocated names and the enclosing
+move or rollback. Earlier inventory stamps supply candidate paths.
+Only the current observations can prove closure.
+
+The journal check narrows the observation interval before the terminal
+write. It does not lock out unrelated filesystem writers. Older records
+without the required identities and entries or parents without birth
+time still use the reserved-name fallback.
 
 After checking a linked file's origin, remove the confirmed extra link
 or the verified fixture file through the usual Trash workflow. A link

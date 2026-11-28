@@ -10,6 +10,7 @@ import ctypes
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
+from dataclasses import dataclass
 import hashlib
 from itertools import chain
 import json
@@ -103,24 +104,96 @@ def sync_directory(path):
         os.close(descriptor)
 
 
+@dataclass(frozen=True)
+class StageSettlement:
+    intent: dict
+    path: Path
+    observed: str
+    outcome: str
+    enclosing: "StageSettlement | None" = None
+
+
+def fresh_stage_settlement(proof):
+    """Check the recorded locations immediately before emitting a terminal row."""
+    enclosing = proof.enclosing
+    if enclosing is not None and fresh_stage_settlement(enclosing) is None:
+        return None
+
+    intent = proof.intent
+    source = Path(intent['source'])
+    destination = Path(intent['destination']) if 'destination' in intent else None
+    if enclosing is not None:
+        enclosing_source = Path(enclosing.intent['source'])
+        source = staged_path(source, enclosing_source, enclosing.path)
+        if destination is not None:
+            destination = staged_path(destination, enclosing_source, enclosing.path)
+    if proof.observed == 'finished':
+        if destination is None:
+            return None
+        destination = proof.path.parent / destination.name
+        if intent.get('source_parent') == intent.get('destination_parent'):
+            source = proof.path.parent / source.name
+    else:
+        source = proof.path.parent / source.name
+        if destination is not None and intent.get('source_parent') == intent.get('destination_parent'):
+            destination = proof.path.parent / destination.name
+    stage = source.with_name(intent['name'])
+    expected_path = {'restored': source, 'staged': stage, 'finished': destination}[proof.observed]
+    if proof.path != expected_path or intent['identity'][3] is None:
+        return None
+
+    locations = ((source, intent.get('source_parent')), (stage, intent.get('source_parent')),
+                 (destination, intent.get('destination_parent')))
+    parents = {}
+    other_paths = {}
+    for path, recorded_parent in locations:
+        if path is None:
+            continue
+        parent = path.parent
+        if parent not in parents:
+            parents[parent] = stage_parent_identity(path_stamp(parent))
+        if parents[parent] != recorded_parent or recorded_parent is None:
+            return None
+        if path != expected_path:
+            other_paths[path] = path_stamp(path)
+
+    # Read the matching entry last. Even a link outside this directory
+    # changes its link count without changing the directory's metadata.
+    observed = path_stamp(expected_path)
+    if (not matches_stage_identity(observed, intent) or not unique_stage_entry(observed)
+            or any(matches_stage_identity(stamp, intent) for stamp in other_paths.values())):
+        return None
+    if proof.observed != 'staged' and (stage == expected_path or other_paths.get(stage) is not None):
+        return None
+    return {'version': 2, 'nonce': intent['nonce'], 'state': proof.outcome}
+
+
 def append_stage_journal(records):
     path = stage_records_path()
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags, 0o600)
-    with os.fdopen(fd, 'wb') as output:
+    with os.fdopen(fd, 'wb', buffering=0) as output:
         if not owned_regular(output.fileno()):
             raise ValueError('scratch stage journal must be a caller-owned regular file: ' + str(path))
-        # An interrupted append can leave a partial trailing line.
-        output.write(b'\n')
+        wrote = False
         for record in records:
-            output.write(json.dumps(record).encode() + b'\n')
-        output.flush()
+            if isinstance(record, StageSettlement):
+                record = fresh_stage_settlement(record)
+                if record is None:
+                    continue
+            elif record.get('state') != 'written':
+                raise ValueError('scratch stage terminal records require fresh proof')
+            line = json.dumps(record).encode() + b'\n'
+            if not wrote:
+                # An interrupted append can leave a partial trailing line.
+                line = b'\n' + line
+            if output.write(line) != len(line):
+                raise OSError('incomplete write to scratch stage journal')
+            wrote = True
+        if not wrote:
+            return
         os.fsync(output.fileno())
     sync_directory(path.parent)
-
-
-def resolved_stage_record(nonce, outcome):
-    return {'version': 2, 'nonce': nonce, 'state': outcome}
 
 
 def write_stage_records(entries):
@@ -131,7 +204,7 @@ def write_stage_records(entries):
         parent_stamp = path_stamp(source.parent)
         # A direct retry already has proof of the older outcome. Record it
         # before another rename can move the entry away from that proof.
-        settled.update((record['nonce'], state)
+        settled.update((record['nonce'], StageSettlement(record, source, state, state))
                        for record, state in matching_stage_intents(source, stamp, records, parent_stamp)
                        if state in ('restored', 'finished'))
         intent = {'version': 2, 'nonce': stage_nonce(staged), 'state': 'written', 'name': staged.name,
@@ -141,8 +214,7 @@ def write_stage_records(entries):
             intent['destination'] = str(destination.absolute())
             intent['destination_parent'] = stage_parent_identity(path_stamp(destination.parent))
         intents.append(intent)
-    append_stage_journal(chain((resolved_stage_record(nonce, state) for nonce, state in sorted(settled.items())),
-                               intents))
+    append_stage_journal(chain((settled[nonce] for nonce in sorted(settled)), intents))
     return {intent['nonce']: intent for intent in intents}
 
 
@@ -1616,7 +1688,7 @@ def planned_stage_outcomes(decision, records):
             nonce = record['nonce']
             if selected is None:
                 if state in ('restored', 'finished'):
-                    settled[nonce] = state
+                    settled[nonce] = StageSettlement(record, path, state, state)
             elif selected != path and (state in ('restored', 'finished')
                                        or (state == 'staged' and path.name == record['name'])):
                 carried.setdefault(selected, {})[nonce] = path, record, state
@@ -1624,44 +1696,29 @@ def planned_stage_outcomes(decision, records):
 
 
 def stage_completions(decision, path, staged, target, outcome, intents):
-    nonce = stage_nonce(staged)
-    record = intents.get(nonce)
+    record = intents.get(stage_nonce(staged))
     field = 'destination' if outcome == 'finished' else 'source'
     if record is None or record.get(field) != str(target.absolute()):
         return []
-    parent = record.get(field + '_parent')
-    observed = path_stamp(target)
-    if (path_stamp(staged) is not None or not matches_stage_identity(observed, record)
-            or (outcome == 'restored' and not unique_stage_entry(observed))
-            or (parent is not None and stage_parent_identity(path_stamp(target.parent)) != parent)):
-        return []
-
-    completed = [(nonce, outcome, (path.parent, target.parent))]
+    enclosing = StageSettlement(record, target, outcome, outcome)
+    completed = [(enclosing, (path.parent, target.parent))]
     for child, prior, expected in decision['carried_stages'].get(path, {}).values():
         relocated = staged_path(child, path, target)
-        index = {prior['identity'][1]: [prior]}
-        if any(state == expected for _, state in matching_stage_intents(relocated, path_stamp(relocated), index)):
-            completed.append((prior['nonce'], outcome, ()))
+        completed.append((StageSettlement(prior, relocated, expected, outcome, enclosing), ()))
     return completed
 
 
 def finish_stage_batch(stage_batch, trash, completed, intents):
-    # Intents that never reached rename are safe to close. An attempted
-    # rename with an uncertain outcome remains open.
     for _, path in stage_batch:
         staged = trash.prepared_stages.pop(path, None)
-        if staged is not None:
-            nonce = stage_nonce(staged)
-            intent = intents.get(nonce)
-            observed = path_stamp(path)
-            if intent and (not matches_stage_identity(observed, intent) or unique_stage_entry(observed)):
-                completed.append((nonce, 'unused', ()))
+        if staged is not None and (intent := intents.get(stage_nonce(staged))):
+            completed.append((StageSettlement(intent, path, 'restored', 'unused'), ()))
 
     if completed:
-        # Close a moved or restored stage only after its rename is durable.
-        for parent in sorted({parent for _, _, parents in completed for parent in parents}):
+        # Finish durability work before refreshing the names for the journal.
+        for parent in sorted({parent for _, parents in completed for parent in parents}):
             sync_directory(parent)
-        append_stage_journal(resolved_stage_record(nonce, outcome) for nonce, outcome, _ in completed)
+        append_stage_journal(proof for proof, _ in completed)
 
 
 def permission_root(item, kind, session_id):
@@ -2151,7 +2208,7 @@ def clean_candidates(sessions, qualification, repo, installed_info, keep, apply,
                 public = preview_public(decision)
                 carried, settled = planned_stage_outcomes(decision, records)
                 if settled:
-                    append_stage_journal(resolved_stage_record(nonce, state) for nonce, state in sorted(settled.items()))
+                    append_stage_journal(settled[nonce] for nonce in sorted(settled))
                 if decision['moves']:
                     decision['carried_stages'] = carried
                     public.update(action='trashed', destinations=[], moved_count=0, moved_bytes=0)
