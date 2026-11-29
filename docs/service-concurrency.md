@@ -321,3 +321,26 @@ The third turn returned after 166.409 s, at 19:51:41.257 UTC, load
 262.52 / 155.35 / 127.16. A process sample at 19:50:59.092 UTC, load
 212.54 / 133.70 / 118.60, found 1,012 prune-lane samples in the independent
 reader running the eligibility query.
+
+### Rounds 33 and 34 on 29 November 2026
+
+Installed build 475 (round 31) held the writer 1,099 to 3,155 ms in `routine_prune_cursors` and 1,486 and 3,641 ms in `work_health_apply` at host load 100 to 387. The cursor step opened a writer transaction with no work. Under a created load an empty cursor `COMMIT` took 115.936 ms wall time and 0.130 ms thread CPU, and work-health apply had a p95 of 200.541 ms at utility priority and 6.187 ms at user-initiated priority for the same work. Round 33 selects cursor rows on a reader, skips an empty batch, deletes at most 32 rows per transaction, and runs the writer sections of every routine prune step and of work-health apply and prepare at user-initiated priority. Reader preparation stays at utility priority.
+
+Signed build 483 (`0d2409d977dfc3c6`) on slot 2, seeded from the live backup of 28 November 23:11:19 UTC, under the 32-client burst and same-ticket churn:
+
+| Step | Resource | Longest hold | Load at the start of the window |
+| --- | --- | ---: | --- |
+| `work_health_apply` (7,308 holds) | Writer | 8.527 ms | 51.15 / 76.13 / 76.44 |
+| `work_health_prepare` (745 holds) | Writer | 3.526 ms | 76.66 / 70.87 / 60.34 |
+| `routine_prune_retention_mark`, during backup verification | Writer | 205.433 ms, 205.001 ms in `COMMIT` | 129.57 / 108.12 / 80.69 |
+| `routine_prune_protection_fence` | Writer | 7.695 ms | 115.14 / 83.91 / 66.50 |
+| `ticket_cleanup.commit` | Writer and gate | 116.446 ms writer, 116.482 ms gate | 79.75 / 100.47 / 83.57 |
+| `attachment_import.recovery` | Writer and gate | 26.753 ms writer, 26.819 ms gate | 76.65 / 99.48 / 83.32 |
+| `backup_create`, first writer step | Writer and gate | 5.333 ms writer, 0.299 ms gate | 81.32 / 71.49 / 60.38 |
+| `sqlite_checkpoint_passive` | WAL checkpoint only, neither writer nor gate | 310.479 ms | 135.32 / 102.63 / 76.67 |
+
+Work health acquired no archive-gate hold. Eight queued edits finished in FIFO order before the next prune writer, and 1,190 burst reads answered without waiting on the command queue, the writer or the gate.
+
+On the same copy the command-result reader stopped at its 150 ms budget on every pass, so the backlog stayed at 130 for three passes and no result was retired. Round 34 scans bounded rowid pages, resumes interrupted reader work and reuses parent keys while the protection fence holds; the writer keeps its rollback deadline. On signed build 487 the slot backlog went 146 → 0 → 0 → 0 with a 13.486 ms command writer hold. Six cold reader slices ran longer than 500 ms, up to 1.217 s, without holding the writer or the gate. One pass of 500 old results took 5,778.455 ms wall with the earlier correlated selector on the component fixture, 68.118 ms wall and 47.673 ms thread CPU with a 3.157 ms writer hold in round 34, and 1,909.358 ms wall and 1,670.483 ms thread CPU with a 21.700 ms writer hold on the live-backup copy.
+
+The first hour of installed build 483, 00:12:49 to 01:12:49 UTC on 29 November at load 25 to 36, had nine periods over one second. None was a prune, retention, maintenance, purge, cleanup or work-health period, and no writer period exceeded one second.
