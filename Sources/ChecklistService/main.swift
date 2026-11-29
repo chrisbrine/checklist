@@ -108,6 +108,7 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
     let routinePruneQueue = DispatchQueue(label:"org.checklist.record-prune",qos:.utility,autoreleaseFrequency:.workItem)
     private var routinePruneBatch = 500 // Confined to routinePruneQueue.
     private var routineCursorAfter: Int64?
+    private var routineCommandScan = CommandRouter.CommandResultPruneScan()
     let workHealthQueue = DispatchQueue(label:"org.checklist.work-health",qos:.utility,autoreleaseFrequency:.workItem)
     let commandOperationQueue = DispatchQueue(label:"org.checklist.command-operations",qos:.userInitiated,attributes:.concurrent)
     // These requests can wait for a storage writer before replying. Keep each
@@ -208,7 +209,8 @@ final class Coordinator: NSObject, NSXPCListenerDelegate, @unchecked Sendable {
             let started = ProcessInfo.processInfo.systemUptime
             let startDate = Date()
             do {
-                let turn = try router.runRoutinePruneTurn(batchLimit: &routinePruneBatch, cursorAfter: routineCursorAfter)
+                let turn = try router.runRoutinePruneTurn(batchLimit: &routinePruneBatch, cursorAfter: routineCursorAfter,
+                                                        commandScan: &routineCommandScan)
                 routineCursorAfter = turn.cursorAfter
                 if recordSlotTiming || CallTimingLog.enabled || turn.counts.values.contains(where: { $0 > 0 }) {
                     recordRoutinePruneTurn(started: started, date: startDate, startLoad: startLoad, turn: turn)

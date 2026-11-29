@@ -123,14 +123,15 @@ The local Codex `assistant_relay` bootstrap is a distinct assistant access path:
 
 A connected native worker calls `orchestrator_designation_apply_answer {project_id, command_id, request_id, response_id}` after the owner answers its request in the app. Use the request's project ID. The command designates the caller and accepts only those four fields. The service checks that the request belongs to that project and conversation. The answer must have `origin: human_ui` and `source_session_id: human`, be complete with action `answered` or `send`, match the current form revision and recorded form identity, and be the latest complete response on the answered request.
 
-The service checks selected option labels from the current form and the response's `custom_text` and `text` values. It collapses whitespace and lowercases each value before matching. Exactly one full value must match this sequence in order:
+The service checks the full text of each selected option label and each typed response (`custom_text` or `text`). It collapses whitespace and lowercases each value before matching. Exactly one value must state the entire grant. The question's wording supplies no part of that grant.
 
-1. Optional `yes` followed by commas or spaces.
-2. Optional grant wording. Use `Checklist orchestrator`, `orchestrator`, `you` or `this session` followed by `should have`, `may have`, `can have`, `has`, `can use` or `may use`. The two orchestrator names can start with `the`. Alternatively, use an optional `grant`, `give` or `allow` followed by an optional orchestrator name or `this session`.
-3. Optional `access to` or `access across`, with optional `full` before `access`.
-4. Optional `everything in`, then `all projects` or `every project`, with an optional final period or exclamation mark.
+- Start with an optional `yes` followed by commas or spaces.
+- Name `the Checklist orchestrator`, `the orchestrator`, `you` or `this session`. The orchestrator names can omit `the`.
+- For a statement, use the grantee followed by `should have`, `may have`, `can have`, `has` or `gets`, then `access to` or `access across`. `Full` may precede `access`. The grantee may also be followed by `can use` or `may use` directly.
+- For an instruction, use `grant`, `give` or `allow`, followed by the grantee and the access phrase.
+- End with `all projects` or `every project`, optionally preceded by `everything in`. A final period or exclamation mark is optional.
 
-A value that contains `all projects` or `every project` but fails the full match refuses the response. A bare scope phrase in step 4 also refuses if its question contains negative or limiting words such as `no`, `not`, `never`, `deny`, `restrict`, `revoke`, `without`, `exclude`, `except`, `block` or `limit`. An explicit affirmative grant clause can qualify in that question. For example, `Yes, grant this session access to all projects.` qualifies. A grant alongside the exact value `no`, `not now` or `keep` in the same question refuses the answer.
+`Checklist orchestrator should have access to everything in all projects` and `Yes, grant this session access to all projects.` qualify. A scope-only answer such as `All projects`, `Every project` or `Yes, all projects` returns `no_grant_in_answer`, even on a question that explicitly asks for authorization. Negated and conditional grants also refuse. A value that contains `all projects` or `every project` but fails the full match refuses the response. A grant alongside the exact value `no`, `not now` or `keep` in the same question also refuses.
 
 The owner answer must have a matching answer event in the request ticket's history. New answer events bind to the store incarnation and a digest of the store root. For a historical event without those fields, the service verifies the matching requester session and original native installation, and the matching trusted owner event with the same request, response and form revision. A restored store can use a legacy answer only if the answer was recorded after the restore. Test slots require new, store-bound answers even when a seeded backup retains the source incarnation. Both paths require a readable answer time and the original native installation. The service treats the enrollment generation as separate from that installation.
 

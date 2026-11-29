@@ -228,7 +228,7 @@ extension CommandRouter {
             throw orchestratorAnswerRefusal("answer_superseded","The owner gave a later complete answer. Use that response.")
         }
         guard let stated = Self.orchestratorGrantText(request:request,response:response) else {
-            throw orchestratorAnswerRefusal("no_grant_in_answer","The owner's answer must explicitly grant access to all projects or every project.")
+            throw orchestratorAnswerRefusal("no_grant_in_answer","The owner's answer must name who receives access and expressly grant them access to all projects or every project.")
         }
         guard let answeredAt = response["created_at"] as? String,let answered = StoredClock.shared.date(from:answeredAt) else {
             throw orchestratorAnswerRefusal("answer_time_unknown","This response has no readable answer time. Use a new owner answer.")
@@ -271,9 +271,13 @@ extension CommandRouter {
         return String(value[..<separator])
     }
 
-    private static let orchestratorGrantPattern = #"\A(?:yes[, ]+)?(?:(?:(?:the )?checklist orchestrator|(?:the )?orchestrator|you|this session) (?:should have|may have|can have|has|can use|may use) |(?:grant |give |allow )?(?:(?:the )?checklist orchestrator |(?:the )?orchestrator |this session )?)?(?:(?:full )?access (?:to |across ))?(?:everything in )?(?:all projects|every project)[.!]?\z"#
-    private static let orchestratorScopeFragment = #"\A(?:yes[, ]+)?(?:everything in )?(?:all projects|every project)[.!]?\z"#
-    private static let restrictiveQuestion = #"\b(?:no|not|never|cannot|deny|denied|restrict\w*|revoke\w*|without|exclude\w*|except|block\w*|limit\w*|(?:don|doesn|shouldn|can|mustn)['’]t)\b"#
+    private static let orchestratorGrantPattern: String = {
+        let grantee = #"(?:(?:the )?(?:checklist )?orchestrator|you|this session)"#
+        let access = #"(?:full )?access (?:to|across)"#
+        let statement = #"\#(grantee) (?:(?:should have|may have|can have|has|gets) \#(access)|can use|may use)"#
+        let instruction = #"(?:grant|give|allow) \#(grantee) \#(access)"#
+        return #"\A(?:yes[, ]+)?(?:\#(statement)|\#(instruction)) (?:everything in )?(?:all projects|every project)[.!]?\z"#
+    }()
 
     private static func orchestratorGrantText(request: JSON,response: JSON) -> String? {
         let questions = request["questions"] as? [JSON] ?? []
@@ -289,8 +293,6 @@ extension CommandRouter {
             for (value,words) in zip(values,normalized) {
                 if words.range(of:orchestratorGrantPattern,options:.regularExpression) != nil {
                     if normalized.contains(where:{["no","not now","keep"].contains($0)}) {return nil}
-                    if words.range(of:orchestratorScopeFragment,options:.regularExpression) != nil,
-                       (question["prompt"] as? String ?? "").lowercased().range(of:restrictiveQuestion,options:.regularExpression) != nil {return nil}
                     grants.append(value)
                 } else if words.contains("all projects") || words.contains("every project") {return nil}
             }

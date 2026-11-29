@@ -169,7 +169,7 @@ extension CoreTests {
 extension CoreTests {
     private func orchestratorRequest(_ worker: Caller, ticket: JSON, questions: [JSON] = [
         ["id":"scope","type":"choice","prompt":"Which projects should the orchestrator access?","allow_custom":true,
-         "options":[["id":"all","label":"All projects"],["id":"keep","label":"Keep"]]]
+         "options":[["id":"all","label":"Grant this session access to all projects."],["id":"keep","label":"Keep"]]]
     ], caseNumber: Int? = nil, superseding answer: JSON? = nil) throws -> JSON {
         let suffix = caseNumber.map { " (fixture \($0))" } ?? ""
         let form = questions.map { question in
@@ -338,12 +338,43 @@ extension CoreTests {
         assertOrchestratorAnswerRefusal("answer_from_other_installation",legacy,worker)
     }
 
+    func testCL532ApplyAnswerRejectsScopeWithoutAuthorization() throws {
+        let home = try orchestratorProject("Scope is not authorization")
+        let worker = try orchestratorWorker(home,label:"requester")
+        let ticket = try task(home)
+        let cases: [(prompt: String, question: JSON, answer: JSON)] = [
+            ("Which projects should I clean up?", ["type":"text"], ["text":"All projects"]),
+            ("Where should the scheduled work run?", ["type":"choice",
+                "options":[["id":"scope","label":"Every project"]]], ["option_ids":["scope"]]),
+            ("Should I rerun the tests everywhere?", ["type":"text"], ["text":"Yes, all projects"]),
+            ("Which files should I inventory?", ["type":"choice","allow_custom":true,"options":[] as [JSON]],
+                ["custom_text":"Everything in all projects"]),
+            ("What access should this session have?", ["type":"text"], ["text":"All projects"]),
+            ("Do you authorize this session to access every project?", ["type":"text"], ["text":"Access to every project"]),
+            ("Should access reach all projects?", ["type":"text"], ["text":"Grant access to all projects"]),
+            ("Who should have access?", ["type":"text"], ["text":"The orchestrator, all projects"])
+        ]
+        for (index, fixture) in cases.enumerated() {
+            let question = fixture.question.merging(["id":"scope","prompt":fixture.prompt]) {_,new in new}
+            let request = try orchestratorRequest(worker,ticket:ticket,questions:[question],caseNumber:index)
+            let input = fixture.answer.merging(["question_id":"scope"]) {_,new in new}
+            let answer = try answerOrchestratorRequest(request,answers:[input])
+            assertOrchestratorAnswerRefusal("no_grant_in_answer",orchestratorAnswerInput(request,answer),worker)
+        }
+        XCTAssertTrue(try call("checklist_orchestrator_get")["designation"] is NSNull)
+    }
+
     func testCL532ApplyAnswerRecognizesOnlyAnUnqualifiedGrant() throws {
         let home = try orchestratorProject("Grant grammar"), worker = try orchestratorWorker(home,label:"requester")
         let ticket = try task(home)
         let refused = ["not now","keep","no","Do not grant access to all projects","Not every project",
                        "Allow access to all projects except one","All projects?","I am considering every project",
-                       "All projects, but only after review","All projects are archived"]
+                       "All projects, but only after review","All projects are archived",
+                       "Do not give this session access to every project.",
+                       "The Checklist orchestrator should not have access to all projects.",
+                       "Grant this session access to all projects if the tests pass.",
+                       "If the tests pass, give the orchestrator access to every project.",
+                       "Give this session access to every project except one."]
         for (index,words) in refused.enumerated() {
             let request = try orchestratorRequest(worker,ticket:ticket,caseNumber:index)
             let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","custom_text":words]])
@@ -351,18 +382,26 @@ extension CoreTests {
         }
         let questions = ["Which project access should be denied?","Which projects should the orchestrator access?"]
         for (index,prompt) in questions.enumerated() {
+            let label = index == 0 ? "All projects" : "Grant this session access to all projects."
             let request = try orchestratorRequest(worker,ticket:ticket,questions:[
                 ["id":"scope","type":"choice","prompt":prompt,"multiple":true,
-                 "options":[["id":"all","label":"All projects"],["id":"no","label":"No"]]]
+                 "options":[["id":"all","label":label],["id":"no","label":"No"]]]
             ],caseNumber:refused.count + index)
             let selected = prompt.contains("denied") ? ["all"] : ["all","no"]
             let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","option_ids":selected]])
             assertOrchestratorAnswerRefusal("no_grant_in_answer",orchestratorAnswerInput(request,answer),worker)
         }
-        let request = try orchestratorRequest(worker,ticket:ticket,questions:[
-            ["id":"scope","type":"text","prompt":"Which projects should the orchestrator access?"]
-        ],caseNumber:refused.count + questions.count)
-        let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","text":"Yes, allow access to every project."]])
-        XCTAssertEqual(try call("orchestrator_designation_apply_answer",orchestratorAnswerInput(request,answer),worker)["status"] as? String,"designated_from_answer")
+        let grants = ["Yes, allow this session access to every project.",
+                      "The Checklist orchestrator should have access to all projects.",
+                      "The orchestrator gets full access across all projects.",
+                      "You can use every project.",
+                      "Give this session access to every project."]
+        for (index, grant) in grants.enumerated() {
+            let request = try orchestratorRequest(worker,ticket:ticket,questions:[
+                ["id":"scope","type":"text","prompt":"Which projects should the orchestrator access?"]
+            ],caseNumber:refused.count + questions.count + index)
+            let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","text":grant]])
+            XCTAssertEqual(try call("orchestrator_designation_apply_answer",orchestratorAnswerInput(request,answer),worker)["status"] as? String,"designated_from_answer")
+        }
     }
 }

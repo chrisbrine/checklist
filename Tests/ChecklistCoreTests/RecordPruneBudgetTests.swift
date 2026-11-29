@@ -53,7 +53,14 @@ extension CoreTests {
             var jobs = (0..<random.next(8)).map { _ in jobShapes[random.next(jobShapes.count)] }
             if scenario % 12 == 5 { jobs.append("{"); withInvalidJob += 1 }
             try router.dbQueue.write { try replacePruneFixture($0, commands: commands, jobs: jobs) }
-            XCTAssertEqual(try prunable(CommandRouter.prunableCommandResultsSQL), try prunable(Self.correlatedCommandResultsSQL), "scenario \(scenario)")
+            let reference = try prunable(Self.correlatedCommandResultsSQL)
+            XCTAssertEqual(try prunable(CommandRouter.prunableCommandResultsSQL), reference, "scenario \(scenario)")
+            let bounded = try router.dbQueue.read { db in
+                var scan = CommandRouter.CommandResultPruneScan()
+                try scan.captureParents(db, deadline: .init(seconds: 10), pageLimit: 8)
+                return try scan.selectCommands(db, cutoff: Int64.max, after: nil, limit: 500).rows
+            }
+            XCTAssertEqual(bounded, reference, "paged selector, scenario \(scenario)")
             compared += commands.count
         }
         XCTAssertGreaterThan(compared, 500)
@@ -85,12 +92,13 @@ extension CoreTests {
         XCTAssertTrue(try plan(Self.correlatedCommandResultsSQL).contains { $0.contains("CORRELATED") }, "control: the earlier form reads storage jobs per candidate")
     }
 
-    private func oldCommandFixture(commands: Int, jobs: Int) throws {
+    private func oldCommandFixture(commands: Int, jobs: Int, aged: Int? = nil) throws {
         try router.dbQueue.write { db in
             try replacePruneFixture(db,
                 commands: (0..<commands).map { ("principal-\($0 % 7)", "command-\($0)", "{\"data\":{\"index\":\($0)}}") },
                 jobs: (0..<jobs).map { "{\"parent_command_id\":\"job-parent-\($0)\",\"parent_principal\":\"principal-\($0 % 7)\",\"state\":\"succeeded\",\"phase\":\"done\",\"bytes\":\($0 * 17)}" })
-            let top = try Int64.fetchOne(db, sql: "SELECT MAX(rowid) FROM commands") ?? 0
+            let top = try Int64.fetchOne(db, sql: "SELECT rowid FROM commands ORDER BY rowid LIMIT 1 OFFSET ?",
+                                         arguments: [(aged ?? commands) - 1]) ?? 0
             try db.execute(sql: "INSERT OR REPLACE INTO metadata(key,value) VALUES ('command_retention_marks',?)", arguments: [try jsonString([[Date().timeIntervalSince1970 - 31 * 86_400, Double(top)]])])
         }
     }
@@ -348,33 +356,173 @@ extension CoreTests {
         XCTAssertEqual(try router.dbQueue.read { try Int.fetchOne($0, sql: "PRAGMA busy_timeout") }, 5_000)
     }
 
-    /// Live-store shape of 21 Nov 2026. Compare both 500-row passes on the
-    /// same shape, with the reference result selected before either writes.
-    func testCommandResultPruneAtLiveStorageJobCount() throws {
-        try oldCommandFixture(commands: 63_261, jobs: 23_637)
-        func cpuSeconds() -> Double {
-            var usage = rusage()
-            getrusage(RUSAGE_SELF, &usage)
-            return Double(usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) +
-                Double(usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1_000_000
+    func testCommandResultPruneInvalidatesCachedParentsAfterRemoval() throws {
+        try oldCommandFixture(commands: 12, jobs: 0)
+        try router.dbQueue.write { db in
+            try db.execute(sql: """
+                INSERT INTO records(id,project_id,type,revision,data) VALUES
+                ('protecting-job','project','storage_job',1,'{"parent_command_id":"command-0","parent_principal":"principal-0"}')
+                """)
         }
-        func measured(_ name: String, from started: Date, cpu: Double) {
+        var scan = CommandRouter.CommandResultPruneScan()
+        XCTAssertEqual(try router.pruneRoutineRecords(commandScan: &scan).commandResults, 11)
+        XCTAssertTrue(scan.parentsReady)
+        try router.dbQueue.write { try $0.execute(sql: "DELETE FROM records WHERE id='protecting-job'") }
+        XCTAssertEqual(try router.pruneRoutineRecords(commandScan: &scan).commandResults, 1)
+    }
+
+    func testCommandResultPruneResumesBoundedParentAndCommandPages() throws {
+        try oldCommandFixture(commands: 30, jobs: 4_100)
+        try router.dbQueue.read { db in
+            var scan = CommandRouter.CommandResultPruneScan()
+            try scan.captureParents(db, deadline: .init(seconds: 10), pageLimit: 1)
+            XCTAssertFalse(scan.parentsReady)
+            XCTAssertEqual(scan.parents.count, CommandRouter.commandPruneParentPageSize)
+            XCTAssertTrue(try scan.selectCommands(db, cutoff: Int64.max, after: nil, limit: 500).rows.isEmpty)
+            try scan.captureParents(db, deadline: .init(seconds: 10), pageLimit: 2)
+            XCTAssertTrue(scan.parentsReady)
+            XCTAssertEqual(scan.parents.count, 4_100)
+            scan.commandPageSize = 10
+            let first = try scan.selectCommands(db, cutoff: Int64.max, after: nil, limit: 30)
+            let second = try scan.selectCommands(db, cutoff: Int64.max, after: first.next, limit: 30)
+            let third = try scan.selectCommands(db, cutoff: Int64.max, after: second.next, limit: 30)
+            XCTAssertEqual([first.rows.count, second.rows.count, third.rows.count], [10, 10, 10])
+            XCTAssertEqual(Set(first.rows + second.rows + third.rows).count, 30)
+        }
+    }
+
+    /// Same live-size fixture for the earlier correlated form and the first
+    /// production 500-result pass, followed by natural backlog retirement.
+    func testCommandResultPruneAtLiveStorageJobCount() throws {
+        try oldCommandFixture(commands: 63_261, jobs: 24_059, aged: 1_250)
+        let cutoff = try router.dbQueue.read { db in
+            try XCTUnwrap(CommandRouter.prepareCommandRetentionMark(db, now: Date().timeIntervalSince1970).cutoff)
+        }
+        let oldStarted = Date(), oldUptime = ProcessInfo.processInfo.systemUptime
+        var storedCPU: Double = 0
+        let baseline = try router.dbQueue.read { db in
+            let cpu = pruneTestThreadCPU()
+            defer { storedCPU = pruneTestThreadCPU() - cpu }
+            return try Int64.fetchAll(db, sql: Self.correlatedCommandResultsSQL + " LIMIT 500", arguments: [cutoff, CommandRouter.prunedResult])
+        }
+        printPruneMeasurement("correlated_control_500", start: oldStarted,
+                              duration: ProcessInfo.processInfo.systemUptime - oldUptime, cpu: storedCPU)
+        XCTAssertEqual(baseline.count, 500)
+        let priorStarted = Date(), priorUptime = ProcessInfo.processInfo.systemUptime
+        let prior = try router.dbQueue.read { db in
+            let cpu = pruneTestThreadCPU()
+            defer { storedCPU = pruneTestThreadCPU() - cpu }
+            return try Int64.fetchAll(db, sql: CommandRouter.prunableCommandResultsSQL + " LIMIT 500", arguments: [cutoff, CommandRouter.prunedResult])
+        }
+        printPruneMeasurement("build_483_select_500", start: priorStarted,
+                              duration: ProcessInfo.processInfo.systemUptime - priorUptime, cpu: storedCPU)
+        XCTAssertEqual(prior, baseline)
+        var scan = CommandRouter.CommandResultPruneScan()
+        var limit = CommandRouter.pruneBatch
+        var backlog = 1_250
+        for expected in [500, 500, 250] {
+            let started = Date(), uptime = ProcessInfo.processInfo.systemUptime
+            let turn = try router.runRoutinePruneTurn(batchLimit: &limit, commandScan: &scan)
+            observePruneTurn(turn.steps, source: "component", started: started, uptime: uptime, before: backlog)
+            let retired = try XCTUnwrap(turn.counts["command_results"])
+            XCTAssertEqual(retired, expected)
+            backlog -= retired
+            let tombstones = try router.dbQueue.read {
+                try Int64.fetchAll($0, sql: "SELECT rowid FROM commands WHERE rowid <= ? AND result=? ORDER BY rowid", arguments: [cutoff, CommandRouter.prunedResult])
+            }
+            XCTAssertEqual(tombstones.count, 1_250 - backlog)
+            if expected == 500 && backlog == 750 { XCTAssertEqual(tombstones, baseline) }
+            if let apply = turn.steps.first(where: { $0.work == "routine_prune_command_results" }) {
+                XCTAssertLessThan(apply.durationMS, 250)
+                XCTAssertNotNil(apply.activitiesMS["thread_cpu"])
+            }
+        }
+        XCTAssertEqual(backlog, 0)
+        XCTAssertEqual(try router.runRoutinePruneTurn(batchLimit: &limit, commandScan: &scan).counts["command_results"], 0)
+    }
+
+    /// Explicit owned-slot qualification. First observe the natural signed
+    /// turns, then stop the service. Use a later retention mark on that same
+    /// copy when its actual current cutoff cannot supply 500 eligible rows.
+    func testOwnedSlotCommandResultPrune500() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard let fingerprint = env["CHECKLIST_P511D_STOPPED_SLOT_FINGERPRINT"] else {
+            throw XCTSkip("This qualification requires the fingerprint of the assigned, stopped test slot.")
+        }
+        let slot = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Checklist Test Instances/slot-2", isDirectory: true)
+        func readObject(_ name: String) throws -> JSON {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: slot.appendingPathComponent(name))) as? JSON)
+        }
+        let metadata = try readObject("slot.json"), binding = try readObject(".checklist-workspace.json")
+        let seed = try XCTUnwrap(metadata["seed"] as? JSON)
+        let thread = try XCTUnwrap(env["CODEX_THREAD_ID"])
+        guard metadata["mode"] as? String == "stopped", metadata["source_fingerprint"] as? String == fingerprint,
+              (metadata["tickets"] as? [String])?.contains("CL-512") == true, seed["kind"] as? String == "backup",
+              binding["session_id"] as? String == thread else {
+            throw CoreError("TEST_SLOT_MISMATCH", "The owned stopped backup slot did not match the qualification request.")
+        }
+        let root = slot.appendingPathComponent("data", isDirectory: true)
+        let lease = try StorageServiceLease(root: root)
+        let copied = try CommandRouter(root: root, serviceLease: lease,
+                                       cliCommand: slot.appendingPathComponent("Checklist Test 2.app/Contents/MacOS/checklist").path)
+        defer { try? copied.closeStore() }
+        let (asOf, cutoff, reference) = try copied.dbQueue.read { db in
+            let raw = try XCTUnwrap(String.fetchOne(db, sql: "SELECT value FROM metadata WHERE key='command_retention_marks'"))
+            let marks = try JSONDecoder().decode([[Double]].self, from: Data(raw.utf8))
+            let latestTime = try XCTUnwrap(marks.last?.first)
+            let now = Date(timeIntervalSince1970: latestTime + CommandRouter.commandResultRetention + 1)
+            let cutoff = try XCTUnwrap(CommandRouter.prepareCommandRetentionMark(db, now: now.timeIntervalSince1970).cutoff)
+            let rows = try Int64.fetchAll(db, sql: CommandRouter.prunableCommandResultsSQL + " LIMIT 500",
+                                         arguments: [cutoff, CommandRouter.prunedResult])
+            return (now, cutoff, rows)
+        }
+        XCTAssertEqual(reference.count, 500)
+        print("PRUNE-OWNED-SEED fingerprint=\(fingerprint) manifest=\(seed["source_hash"] ?? "") as_of=\(StoredClock.shared.string(from: asOf)) cutoff=\(cutoff) selected=\(reference.count)")
+        guard reference.count == 500 else { return }
+        var scan = CommandRouter.CommandResultPruneScan()
+        for attempt in 1...6 {
+            var steps: [CommandRouter.RoutinePruneTurn.Step] = []
+            let started = Date(), uptime = ProcessInfo.processInfo.systemUptime
+            let result = try copied.pruneRoutineRecords(now: asOf, commandScan: &scan, observeStep: { steps.append($0) })
+            observePruneTurn(steps, source: "owned_slot_\(attempt)", started: started, uptime: uptime, before: reference.count)
+            if result.commandResults == 0 { continue }
+            XCTAssertEqual(result.commandResults, reference.count)
+            let slots = Array(repeating: "?", count: reference.count).joined(separator: ",")
+            let retired = try copied.dbQueue.read { db in
+                try Int64.fetchAll(db, sql: "SELECT rowid FROM commands WHERE rowid IN (\(slots)) AND result=? ORDER BY rowid",
+                                   arguments: StatementArguments(reference) + StatementArguments([CommandRouter.prunedResult]))
+            }
+            XCTAssertEqual(retired, reference)
+            let apply = try XCTUnwrap(steps.first(where: { $0.work == "routine_prune_command_results" }))
+            XCTAssertLessThan(apply.durationMS, 250)
+            XCTAssertNotNil(apply.activitiesMS["thread_cpu"])
+            return
+        }
+        XCTFail("The owned copied store did not commit a 500-result pass within six turns.")
+    }
+
+    private func pruneTestThreadCPU() -> Double {
+        var value = timespec()
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &value)
+        return Double(value.tv_sec) + Double(value.tv_nsec) / 1_000_000_000
+    }
+
+    private func printPruneMeasurement(_ label: String, start: Date, duration: Double, cpu: Double) {
+        var load = [Double](repeating: 0, count: 3)
+        _ = getloadavg(&load, 3)
+        print("PRUNE-TIMING \(label) utc=\(StoredClock.shared.string(from: start)) load=\(load) wall_s=\(duration) thread_cpu_s=\(cpu)")
+    }
+
+    private func observePruneTurn(_ steps: [CommandRouter.RoutinePruneTurn.Step], source: String,
+                                  started: Date, uptime: Double, before: Int) {
+        let elapsed = ProcessInfo.processInfo.systemUptime - uptime
+        let cpu = steps.reduce(0) { $0 + ($1.activitiesMS["thread_cpu"] ?? 0) }
+        printPruneMeasurement("\(source)_backlog_\(before)", start: started, duration: elapsed, cpu: cpu / 1_000)
+        for step in steps {
             var load = [Double](repeating: 0, count: 3)
             _ = getloadavg(&load, 3)
-            print("PRUNE-TIMING \(name) utc=\(ISO8601DateFormatter().string(from: started)) load=\(load) wall_s=\(Date().timeIntervalSince(started)) cpu_s=\(cpuSeconds() - cpu)")
+            print("PRUNE-STEP source=\(source) utc=\(StoredClock.shared.string(from: step.startedAt)) load=\(load) work=\(step.work) outcome=\(step.outcome) wall_ms=\(step.durationMS) activities=\(step.activitiesMS)")
         }
-        let oldStarted = Date(), oldCPU = cpuSeconds()
-        let baseline = try router.dbQueue.read {
-            try Int64.fetchAll($0, sql: Self.correlatedCommandResultsSQL + " LIMIT 500", arguments: [Int64.max, CommandRouter.prunedResult])
-        }
-        measured("correlated_control_500", from: oldStarted, cpu: oldCPU)
-        XCTAssertEqual(baseline.count, 500)
-        let started = Date(), cpu = cpuSeconds()
-        let counts = try router.pruneRoutineRecords(stepBudget: 60)
-        measured("current_pass_500", from: started, cpu: cpu)
-        XCTAssertEqual(counts.commandResults, CommandRouter.pruneBatch)
-        XCTAssertEqual(try router.dbQueue.read {
-            try Int64.fetchAll($0, sql: "SELECT rowid FROM commands WHERE result=? ORDER BY rowid", arguments: [CommandRouter.prunedResult])
-        }, baseline)
     }
 }

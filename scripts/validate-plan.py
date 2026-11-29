@@ -190,7 +190,7 @@ def check() -> dict:
         bad = copy.deepcopy(orchestrator)
         del bad['apply_answer'][field]
         reject('checklist-orchestrator', bad, 'apply_answer missing ' + field)
-    for field in ('session_id', 'answer_text', 'expected_revision'):
+    for field in ('session_id', 'answer_text', 'question', 'option_label', 'expected_revision'):
         bad = copy.deepcopy(orchestrator)
         bad['apply_answer'][field] = 'caller-supplied value'
         reject('checklist-orchestrator', bad, 'apply_answer with ' + field)

@@ -71,6 +71,12 @@ extension CommandRouter {
     static let cursorPruneBatch = 1_000
     static let cursorPrunePageSize = 4_096
     static let routinePruneRowsPerStatement = 32
+    static let commandPruneReaderBudget: TimeInterval = 0.2
+    static let commandPruneParentPageSize = 2_048
+    static let commandPruneParentSlicesPerTurn = 256
+    static let commandPruneParentTurnBudget: TimeInterval = 30
+    static let commandPrunePageSize = 4_096
+    static let commandPrunePagesPerTurn = 8
     static let prunedResult = "{\"pruned\":true,\"retention_days\":30}"
     // Leave headroom inside 500 ms for time outside SQLite's opcode checks.
     // The writer also needs time for durable WAL commit and rollback.
@@ -81,6 +87,8 @@ extension CommandRouter {
     struct PruneCounts: Equatable {
         var cursors = 0, commandResults = 0, cleanupPreviews = 0, attachmentReadResults = 0, budgetStops = 0
         var cursorAfter: Int64?
+        var commandScanContinues = false
+        var commandApplyDeferred = false
     }
 
     static func cursorPrunePageSQL(resuming: Bool) -> String {
@@ -124,14 +132,23 @@ extension CommandRouter {
           SELECT \(pruneJobParentSQL("r")) AS parent
           FROM records r INDEXED BY records_scope WHERE r.type='storage_job'
         )
-        SELECT c.rowid FROM commands c WHERE c.rowid <= ? AND c.result <> ?
-          AND CASE WHEN json_valid(c.result) THEN json_type(c.result,'$.data.policy') IS NULL AND json_type(c.result,'$._connection_registration') IS NULL ELSE 0 END
-          AND COALESCE(CASE WHEN json_valid(c.result) THEN
-              CASE WHEN json_type(c.result,'$.pruned')='true' THEN json_extract(c.result,'$.\(MediaRoundDeletionHistory.projectionProgressField)') END END,'')
-              NOT IN (SELECT key FROM metadata WHERE key GLOB '\(MediaRoundDeletionHistory.progressPrefix)*')
+        SELECT c.rowid FROM commands c WHERE c.rowid <= ? AND \(commandPruneEligibilitySQL)
+          AND \(commandPruneProjectionKeySQL) NOT IN (SELECT key FROM metadata WHERE key GLOB '\(MediaRoundDeletionHistory.progressPrefix)*')
           AND NOT EXISTS (SELECT 1 FROM job_parents WHERE parent IS NULL)
           AND json_array(c.command_id,c.principal) NOT IN (SELECT parent FROM job_parents WHERE parent IS NOT NULL)
           ORDER BY c.rowid
+        """
+
+    // The production range scan and the single-statement reference share the
+    // eligibility tests unrelated to storage parents.
+    static let commandPruneEligibilitySQL = """
+        c.result <> ?
+          AND CASE WHEN json_valid(c.result) THEN json_type(c.result,'$.data.policy') IS NULL AND json_type(c.result,'$._connection_registration') IS NULL ELSE 0 END
+        """
+
+    static let commandPruneProjectionKeySQL = """
+        COALESCE(CASE WHEN json_valid(c.result) THEN
+          CASE WHEN json_type(c.result,'$.pruned')='true' THEN json_extract(c.result,'$.\(MediaRoundDeletionHistory.projectionProgressField)') END END,'')
         """
 
     static func pruneJobParentSQL(_ alias: String) -> String {

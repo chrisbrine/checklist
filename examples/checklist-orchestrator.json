@@ -34,7 +34,7 @@
         "source": "owner_answer",
         "request_id": "00000000-0000-0000-0000-000000000534",
         "response_id": "00000000-0000-0000-0000-000000000535",
-        "answer_text": "Yes, grant this session access to all projects.",
+        "answer_text": "The Checklist orchestrator should have access to all projects.",
         "answered_at": "2026-10-01T12:00:00Z"
       }
     }
