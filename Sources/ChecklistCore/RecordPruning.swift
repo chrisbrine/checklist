@@ -69,6 +69,8 @@ extension CommandRouter {
     static let routinePruneInterval: TimeInterval = 600
     static let pruneBatch = 500
     static let cursorPruneBatch = 1_000
+    static let cursorPrunePageSize = 4_096
+    static let routinePruneRowsPerStatement = 32
     static let prunedResult = "{\"pruned\":true,\"retention_days\":30}"
     // Leave headroom inside 500 ms for time outside SQLite's opcode checks.
     // The writer also needs time for durable WAL commit and rollback.
@@ -76,7 +78,40 @@ extension CommandRouter {
     static let routinePruneWriterBudget: TimeInterval = 0.1
 
     /// `budgetStops` counts steps that SQLite stopped at the time limit (no change kept).
-    struct PruneCounts: Equatable { var cursors = 0, commandResults = 0, cleanupPreviews = 0, attachmentReadResults = 0, budgetStops = 0 }
+    struct PruneCounts: Equatable {
+        var cursors = 0, commandResults = 0, cleanupPreviews = 0, attachmentReadResults = 0, budgetStops = 0
+        var cursorAfter: Int64?
+    }
+
+    static func cursorPrunePageSQL(resuming: Bool) -> String {
+        let range = resuming ? " WHERE rowid > ?" : ""
+        return "SELECT rowid, created_at < ? FROM cursors\(range) ORDER BY rowid LIMIT ?"
+    }
+
+    /// Advance even across a page of fresh rows. A later sweep rechecks their age.
+    static func prepareCursorPrunePage(_ db: Database, cutoff: TimeInterval, after: Int64?) throws
+        -> (expired: [Int64], next: Int64?) {
+        var arguments = StatementArguments([cutoff])
+        if let after { arguments += StatementArguments([after]) }
+        arguments += StatementArguments([cursorPrunePageSize])
+        let page = try Row.fetchCursor(db, sql: cursorPrunePageSQL(resuming: after != nil), arguments: arguments)
+        var visited = 0
+        var last: Int64?
+        var expired: [Int64] = []
+        while let row = try page.next() {
+            let id: Int64 = row[0]
+            let isExpired: Bool = row[1]
+            visited += 1
+            last = id
+            if isExpired { expired.append(id) }
+            if expired.count == cursorPruneBatch { return (expired, last) }
+        }
+        return (expired, visited == cursorPrunePageSize ? last : nil)
+    }
+
+    static func cursorPruneDeleteSQL(placeholders: String) -> String {
+        "DELETE FROM cursors WHERE rowid IN (\(placeholders)) AND created_at < ?"
+    }
 
     /// Old command results that pruning may replace with the tombstone. A result stays when
     /// it carries a policy or a connection registration, when a storage job names its command

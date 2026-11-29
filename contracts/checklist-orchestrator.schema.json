@@ -1,10 +1,33 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Trusted app Checklist orchestrator designation",
+  "title": "Checklist orchestrator designation from an owner answer",
   "type": "object",
   "additionalProperties": false,
-  "required": ["designate", "revoke", "current"],
+  "required": ["apply_answer", "applied", "designate", "revoke", "current"],
   "properties": {
+    "apply_answer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["project_id", "command_id", "request_id", "response_id"],
+      "properties": {
+        "project_id": {"$ref": "#/$defs/uuid"},
+        "command_id": {"$ref": "#/$defs/uuid"},
+        "request_id": {"$ref": "#/$defs/uuid"},
+        "response_id": {"$ref": "#/$defs/uuid"}
+      }
+    },
+    "applied": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "request_id", "response_id", "session_id", "already_applied"],
+      "properties": {
+        "status": {"const": "designated_from_answer"},
+        "request_id": {"$ref": "#/$defs/uuid"},
+        "response_id": {"$ref": "#/$defs/uuid"},
+        "session_id": {"$ref": "#/$defs/sessionID"},
+        "already_applied": {"type": "boolean"}
+      }
+    },
     "designate": {
       "type": "object",
       "additionalProperties": false,
@@ -43,7 +66,8 @@
                 "session_id": {"$ref": "#/$defs/sessionID"},
                 "project_id": {"$ref": "#/$defs/uuid"},
                 "label": {"type": "string"},
-                "active": {"type": "boolean"}
+                "active": {"type": "boolean"},
+                "owner_confirmation": {"$ref": "#/$defs/ownerConfirmation"}
               }
             }
           ]
@@ -54,6 +78,18 @@
   "$defs": {
     "uuid": {"type": "string", "format": "uuid"},
     "revision": {"type": "integer", "minimum": 0},
-    "sessionID": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S"}
+    "sessionID": {"type": "string", "minLength": 1, "maxLength": 100, "pattern": "\\S"},
+    "ownerConfirmation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "request_id", "response_id", "answer_text", "answered_at"],
+      "properties": {
+        "source": {"const": "owner_answer"},
+        "request_id": {"$ref": "#/$defs/uuid"},
+        "response_id": {"$ref": "#/$defs/uuid"},
+        "answer_text": {"type": "string", "minLength": 1, "pattern": "\\S"},
+        "answered_at": {"type": "string", "format": "date-time"}
+      }
+    }
   }
 }

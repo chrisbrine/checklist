@@ -39,6 +39,7 @@ extension CommandRouter {
         switch method {
         case "checklist_orchestrator_get": return try orchestratorSettings(db,c)
         case "checklist_orchestrator_set": return try setOrchestrator(db,p,c)
+        case "orchestrator_designation_apply_answer": return try applyOrchestratorAnswer(db,p,c)
         case "service_info":
             var info = baseServiceInfo(c)
             info["project_ids"] = try effectiveProjectIDs(db,c)

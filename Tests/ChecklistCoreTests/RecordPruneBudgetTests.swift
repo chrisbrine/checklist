@@ -159,6 +159,122 @@ extension CoreTests {
         XCTAssertNil(current.replacement)
     }
 
+    func testCursorPrunePagesMatchTheEarlierAgeFilterAcrossGaps() throws {
+        let cutoff = 10.0
+        try router.dbQueue.write { db in
+            try db.execute(sql: """
+                WITH RECURSIVE ids(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM ids WHERE n<13000)
+                INSERT INTO cursors(rowid,token,principal,scope,sequence,incarnation,created_at)
+                  SELECT 2*n-8,'cursor-'||n,'p','s',1,'i',
+                    CASE WHEN n<5000 THEN 10 WHEN n%11=0 THEN 9 WHEN n%3=0 THEN 10 ELSE 11 END
+                  FROM ids
+                """)
+        }
+        let reader = try router.openMaintenanceReader()
+        defer { try? reader.close() }
+        try reader.read { db in
+            let expected = try Int64.fetchAll(db, sql: "SELECT rowid FROM cursors WHERE created_at < ? ORDER BY rowid",
+                                             arguments: [cutoff])
+            let leading = try CommandRouter.prepareCursorPrunePage(db, cutoff: cutoff, after: nil)
+            XCTAssertTrue(leading.expired.isEmpty)
+            XCTAssertNotNil(leading.next)
+            var after: Int64?
+            var selected: [Int64] = []
+            repeat {
+                let page = try CommandRouter.prepareCursorPrunePage(db, cutoff: cutoff, after: after)
+                selected.append(contentsOf: page.expired)
+                if let next = page.next, let after { XCTAssertGreaterThan(next, after) }
+                after = page.next
+            } while after != nil
+            XCTAssertEqual(selected, expected)
+        }
+    }
+
+    func testRoutinePruneApplyPlansUseKeyLookups() throws {
+        try router.dbQueue.read { db in
+            func plan(_ sql: String, _ arguments: StatementArguments) throws -> [String] {
+                let rows = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql, arguments: arguments)
+                return rows.map { $0["detail"] }
+            }
+            let previous = try plan(
+                "DELETE FROM cursors WHERE rowid IN (SELECT rowid FROM cursors WHERE created_at < ? LIMIT ?)", [0, 1000])
+            XCTAssertTrue(previous.contains { $0.contains("SCAN cursors") }, previous.joined(separator: "\n"))
+            let nextPage = try plan(CommandRouter.cursorPrunePageSQL(resuming: true), [0, 4096, 4096])
+            XCTAssertTrue(nextPage.contains { $0.contains("INTEGER PRIMARY KEY") && $0.contains("rowid>?") })
+            let cursorApply = try plan(CommandRouter.cursorPruneDeleteSQL(placeholders: "?,?"), [1, 2, 0])
+            XCTAssertEqual(cursorApply.count, 1)
+            XCTAssertTrue(cursorApply[0].contains("INTEGER PRIMARY KEY"))
+            let preview = try plan(RoutineCanonicalRecordRetirement.cleanupPreview.deletionSQL(placeholders: "?,?"),
+                                   [1, 2, "2026-11-01"])
+            XCTAssertTrue(preview.contains { $0.contains("SEARCH selected USING INTEGER PRIMARY KEY") })
+            XCTAssertTrue(preview.contains { $0.contains("SEARCH p USING INTEGER PRIMARY KEY") })
+            XCTAssertFalse(preview.contains { $0.contains("SCAN") }, preview.joined(separator: "\n"))
+            print("PRUNE-PROJECT-PLANS old=\(previous) page=\(nextPage) cursor=\(cursorApply) preview=\(preview)")
+        }
+    }
+
+    func testLargeCursorPruneWriterHoldsUnderLoad() throws {
+        guard ProcessInfo.processInfo.environment["CHECKLIST_CURSOR_PRUNE_LOAD"] == "1" else {
+            throw XCTSkip("Run with the cursor qualification CPU load.")
+        }
+        let rowCount = 200_000
+        let now = Date()
+        let cutoff = now.timeIntervalSince1970 - CommandRouter.cursorRowRetention
+        let lastPage = Int64(rowCount - CommandRouter.cursorPrunePageSize)
+        try router.dbQueue.write { db in
+            try db.execute(sql: """
+                WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<?)
+                INSERT INTO cursors(rowid,token,principal,scope,sequence,incarnation,created_at)
+                  SELECT n,'cursor-'||n,'p','s',1,'i',CASE WHEN n>? THEN ? ELSE ? END FROM ids
+                """, arguments: [rowCount, rowCount - 128, cutoff - 1, cutoff])
+            try db.execute(sql: "INSERT OR REPLACE INTO metadata(key,value) VALUES ('command_retention_marks',?)",
+                           arguments: [try jsonString([[now.timeIntervalSince1970, 0]])])
+        }
+        var holds: [CommandRouter.RoutinePruneTurn.Step] = []
+        let observe: (CommandRouter.RoutinePruneTurn.Step) -> Void = { step in
+            guard step.resource == "writer" else { return }
+            var load = [Double](repeating: 0, count: 3)
+            _ = getloadavg(&load, 3)
+            print("CURSOR-WRITER utc=\(StoredClock.shared.string(from: step.startedAt)) load=\(load) wall_ms=\(step.durationMS) outcome=\(step.outcome) phases=\(step.activitiesMS)")
+            holds.append(step)
+        }
+        let empty = try router.pruneRoutineRecords(now: now, observeStep: observe)
+        XCTAssertEqual(empty.cursors, 0)
+        XCTAssertTrue(holds.isEmpty, "A page of fresh rows never enters the writer.")
+        var removed = 0
+        var after: Int64? = lastPage
+        for _ in 0..<12 where removed < 128 {
+            let pass = try router.pruneRoutineRecords(now: now, cursorAfter: after, observeStep: observe)
+            removed += pass.cursors
+            after = pass.cursorAfter
+        }
+        XCTAssertEqual(removed, 128)
+        XCTAssertGreaterThanOrEqual(holds.count, 4)
+        for hold in holds { XCTAssertLessThan(hold.durationMS, 250, "\(hold.work) \(hold.activitiesMS)") }
+        XCTAssertEqual(try router.dbQueue.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM cursors")
+        }, rowCount - removed)
+    }
+
+    func testEarlierCursorScanProgressHandlerInterruptsSQLite() throws {
+        try router.dbQueue.write { db in
+            try db.execute(sql: """
+                WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<20000)
+                INSERT INTO cursors(token,principal,scope,sequence,incarnation,created_at)
+                  SELECT 'cursor-'||n,'p','s',1,'i',10 FROM ids
+                """)
+        }
+        try router.dbQueue.read { db in
+            let deadline = MaintenanceDeadline(seconds: 0.05)
+            XCTAssertThrowsError(try deadline.withProgressHandler(db) {
+                Thread.sleep(forTimeInterval: 0.051)
+                return try Int64.fetchAll(db, sql: "SELECT rowid FROM cursors WHERE created_at < ? LIMIT ?", arguments: [0, 1000])
+            }) { error in
+                XCTAssertEqual((error as? DatabaseError)?.resultCode, .SQLITE_INTERRUPT)
+            }
+        }
+    }
+
     func testRoutinePruneRetriesAPlanWithANewProtectedParent() throws {
         try oldCommandFixture(commands: 12, jobs: 3)
         let stopped = try router.pruneRoutineRecords(beforeCommandApply: {

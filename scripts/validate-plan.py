@@ -185,6 +185,30 @@ def check() -> dict:
         bad = copy.deepcopy(examples['checklist-orchestrator'])
         bad[section][field] = value
         reject('checklist-orchestrator', bad, f'{section} with invalid {field}')
+    orchestrator = examples['checklist-orchestrator']
+    for field in ('project_id', 'command_id', 'request_id', 'response_id'):
+        bad = copy.deepcopy(orchestrator)
+        del bad['apply_answer'][field]
+        reject('checklist-orchestrator', bad, 'apply_answer missing ' + field)
+    for field in ('session_id', 'answer_text', 'expected_revision'):
+        bad = copy.deepcopy(orchestrator)
+        bad['apply_answer'][field] = 'caller-supplied value'
+        reject('checklist-orchestrator', bad, 'apply_answer with ' + field)
+    for field, value in (('status', 'designated'), ('already_applied', 'false')):
+        bad = copy.deepcopy(orchestrator)
+        bad['applied'][field] = value
+        reject('checklist-orchestrator', bad, 'applied with invalid ' + field)
+    for field, value in (('source', 'agent'), ('answered_at', 0), ('answer_text', ' ')):
+        bad = copy.deepcopy(orchestrator)
+        bad['current']['designation']['owner_confirmation'][field] = value
+        reject('checklist-orchestrator', bad, 'owner confirmation with invalid ' + field)
+    designation = orchestrator['current']['designation']
+    confirmation = designation['owner_confirmation']
+    for field in ('request_id', 'response_id'):
+        if orchestrator['apply_answer'][field] != orchestrator['applied'][field] or orchestrator['applied'][field] != confirmation[field]:
+            errors.append(f'checklist-orchestrator: applied reply and owner confirmation must keep the original {field}')
+    if designation['session_id'] != orchestrator['applied']['session_id']:
+        errors.append('checklist-orchestrator: Settings must show the designated session from the reply')
     for name in ('work-authority-operation', 'batch-review-operation'):
         operation = examples[name]
         if operation['command_id'] != operation['data']['command_id']:

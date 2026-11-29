@@ -77,12 +77,13 @@ extension CommandRouter {
         public let nextDelay: TimeInterval
         public let counts: [String: Int]
         public let steps: [Step]
+        public let cursorAfter: Int64?
     }
 
-    public func runRoutinePruneTurn(batchLimit: inout Int) throws -> RoutinePruneTurn {
+    public func runRoutinePruneTurn(batchLimit: inout Int, cursorAfter: Int64? = nil) throws -> RoutinePruneTurn {
         batchLimit = max(1, min(Self.pruneBatch, batchLimit))
         var steps: [RoutinePruneTurn.Step] = []
-        let counts = try pruneRoutineRecords(batchLimit: batchLimit, observeStep: { steps.append($0) })
+        let counts = try pruneRoutineRecords(batchLimit: batchLimit, cursorAfter: cursorAfter, observeStep: { steps.append($0) })
         if counts.budgetStops > 0 && counts.commandResults == 0 {
             batchLimit = max(1, batchLimit / 2)
         } else if counts.commandResults == batchLimit {
@@ -90,27 +91,32 @@ extension CommandRouter {
         }
         let delay: TimeInterval
         if counts.budgetStops > 0 { delay = 5 }
-        else if counts.commandResults > 0 || counts.cursors == Self.cursorPruneBatch ||
+        else if counts.commandResults > 0 || counts.cursorAfter != nil ||
                   counts.cleanupPreviews == Self.pruneBatch || counts.attachmentReadResults == Self.attachmentReadPruneBatch { delay = 2 }
         else { delay = Self.routinePruneInterval }
         return RoutinePruneTurn(nextDelay: delay, counts: [
             "cursors": counts.cursors, "command_results": counts.commandResults,
             "cleanup_previews": counts.cleanupPreviews, "attachment_read_results": counts.attachmentReadResults,
             "budget_stops": counts.budgetStops
-        ], steps: steps)
+        ], steps: steps, cursorAfter: counts.cursorAfter)
     }
 
     @discardableResult
     func pruneRoutineRecords(now: Date = Date(), stepBudget: TimeInterval? = nil,
-                             batchLimit: Int = CommandRouter.pruneBatch, beforeCommandApply: (() throws -> Void)? = nil,
+                             batchLimit: Int = CommandRouter.pruneBatch, cursorAfter: Int64? = nil,
+                             beforeCommandApply: (() throws -> Void)? = nil,
                              afterCommandMutation: ((Database) throws -> Void)? = nil,
                              observeStep: ((RoutinePruneTurn.Step) -> Void)? = nil) throws -> PruneCounts {
         let lease = try storageAdmission.acquire()
         defer { lease.finish() }
         let reader = try openMaintenanceReader()
         defer { try? reader.close() }
-        var counts = PruneCounts()
+        var counts = PruneCounts(cursorAfter: cursorAfter)
         func placeholders(_ count: Int) -> String { Array(repeating: "?", count: count).joined(separator: ",") }
+        func batches(_ rows: [Int64]) -> [ArraySlice<Int64>] {
+            let size = Self.routinePruneRowsPerStatement
+            return stride(from: 0, to: rows.count, by: size).map { rows[$0..<min($0 + size, rows.count)] }
+        }
 
         func prepare<T>(_ label: String, seconds: TimeInterval, _ select: (Database) throws -> T) throws -> T? {
             let startedAt = Date()
@@ -145,7 +151,7 @@ extension CommandRouter {
             defer {
                 if let step = timing.step(work: label, outcome: outcome) { observeStep?(step) }
             }
-            let result = try withMaintenanceWriter(label: label, deadline: deadline) { db, deadline in
+            let result = try withUserInitiatedMaintenanceWriter(label: label, deadline: deadline) { db, deadline in
                 try timing.transaction(db, deadline: deadline) { try body(db, deadline) }
             }
             if result == nil { counts.budgetStops += 1 }
@@ -166,11 +172,26 @@ extension CommandRouter {
             }
         }
 
-        counts.cursors = try apply("routine_prune_cursors", seconds: writeBudget) { db, _ in
-            try db.execute(sql: "DELETE FROM cursors WHERE rowid IN (SELECT rowid FROM cursors WHERE created_at < ? LIMIT ?)",
-                           arguments: [time - Self.cursorRowRetention, Self.cursorPruneBatch])
-            return db.changesCount
-        } ?? 0
+        let cursorCutoff = time - Self.cursorRowRetention
+        if let page = try prepare("routine_prune_prepare_cursors", seconds: readBudget, { db in
+            try Self.prepareCursorPrunePage(db, cutoff: cursorCutoff, after: cursorAfter)
+        }) {
+            var finished = true
+            for rows in batches(page.expired) {
+                let removed = try apply("routine_prune_cursors", seconds: writeBudget) { db, _ in
+                    try db.execute(sql: Self.cursorPruneDeleteSQL(placeholders: placeholders(rows.count)),
+                                   arguments: StatementArguments(rows) + StatementArguments([cursorCutoff]))
+                    return db.changesCount
+                }
+                guard let removed else {
+                    finished = false
+                    break
+                }
+                counts.cursors += removed
+                counts.cursorAfter = rows.last
+            }
+            if finished { counts.cursorAfter = page.next }
+        }
         if let cutoff = mark?.cutoff, readBudget > 0,
            let fence = try apply("routine_prune_protection_fence", seconds: Self.routinePruneWriterBudget, { db, deadline in
                try Self.routinePruneFence(db, cutoff: cutoff, deadline: deadline)
@@ -180,34 +201,42 @@ extension CommandRouter {
                                   arguments: [cutoff, Self.prunedResult, batchLimit])
            }), !rows.isEmpty {
             try beforeCommandApply?()
-            counts.commandResults = try apply("routine_prune_command_results", seconds: writeBudget) { db, _ in
+            counts.commandResults = try apply("routine_prune_command_results", seconds: writeBudget) { db, deadline in
                 guard try Self.routinePruneToken(db) == fence else { throw MaintenanceStepDeferred() }
-                try db.execute(sql: "UPDATE commands SET result=? WHERE rowid IN (\(placeholders(rows.count)))",
-                               arguments: StatementArguments([Self.prunedResult]) + StatementArguments(rows))
-                let changed = db.changesCount
+                var changed = 0
+                for batch in batches(rows) {
+                    try deadline.check()
+                    try db.execute(sql: "UPDATE commands SET result=? WHERE rowid IN (\(placeholders(batch.count)))",
+                                   arguments: StatementArguments([Self.prunedResult]) + StatementArguments(batch))
+                    changed += db.changesCount
+                }
                 try afterCommandMutation?(db)
                 return changed
             } ?? 0
         }
 
         let previewCutoff = StoredClock.shared.string(from: now.addingTimeInterval(-Self.cleanupPreviewRetention))
-        let previewSelection = RoutineCanonicalRecordRetirement.cleanupPreview.selectionSQL
+        let preview = RoutineCanonicalRecordRetirement.cleanupPreview
         if let previews = try prepare("routine_prune_prepare_cleanup_previews", seconds: readBudget, { db in
-            try Int64.fetchAll(db, sql: previewSelection + " LIMIT ?", arguments: [previewCutoff, Self.pruneBatch])
+            try Int64.fetchAll(db, sql: preview.selectionSQL + " LIMIT ?", arguments: [previewCutoff, Self.pruneBatch])
         }), !previews.isEmpty {
-            counts.cleanupPreviews = try apply("routine_prune_cleanup_previews", seconds: writeBudget) { db, _ in
-                // Recheck only the selected IDs so a refreshed preview keeps its lease.
-                let sql = previewSelection + " AND p.rowid IN (\(placeholders(previews.count)))"
-                try db.execute(sql: "DELETE FROM records WHERE rowid IN (\(sql))",
-                               arguments: StatementArguments([previewCutoff]) + StatementArguments(previews))
-                return db.changesCount
+            counts.cleanupPreviews = try apply("routine_prune_cleanup_previews", seconds: writeBudget) { db, deadline in
+                var changed = 0
+                for batch in batches(previews) {
+                    try deadline.check()
+                    // Recheck only the selected IDs so a refreshed preview keeps its lease.
+                    let sql = preview.deletionSQL(placeholders: placeholders(batch.count))
+                    try db.execute(sql: sql, arguments: StatementArguments(batch) + StatementArguments([previewCutoff]))
+                    changed += db.changesCount
+                }
+                return changed
             } ?? 0
         }
         if let receipts = try prepare("routine_prune_prepare_attachment_read_results", seconds: readBudget, {
             try legacyAttachmentReadPruneRows($0)
         }), !receipts.isEmpty {
-            counts.attachmentReadResults = try apply("routine_prune_attachment_read_results", seconds: writeBudget) { db, _ in
-                try pruneAttachmentReadResults(db, rows: receipts)
+            counts.attachmentReadResults = try apply("routine_prune_attachment_read_results", seconds: writeBudget) { db, deadline in
+                try pruneAttachmentReadResults(db, rows: receipts, deadline: deadline)
             } ?? 0
         }
         return counts

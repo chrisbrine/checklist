@@ -72,6 +72,20 @@ extension CommandRouter {
         return try dbQueue.tryMaintenanceWrite(label: label, deadline: deadline, body)
     }
 
+    /// Raise the calling thread only for writer admission and the SQLite
+    /// callback. GRDB's synchronous hop alone does not apply its queue's QoS
+    /// when it runs inline on a utility caller.
+    func withUserInitiatedMaintenanceWriter<T>(label: String, deadline: MaintenanceDeadline = .init(),
+                                               _ body: (Database, MaintenanceDeadline) throws -> T) throws -> T? {
+        try withoutActuallyEscaping(body) { operation in
+            var result: Result<T?, Error>?
+            DispatchWorkItem(qos: .userInitiated, flags: .enforceQoS) {
+                result = Result { try self.withMaintenanceWriter(label: label, deadline: deadline, operation) }
+            }.perform()
+            return try result!.get()
+        }
+    }
+
     /// Admission may inspect the backup queue. Acquire it before the archive
     /// gate so the gate cannot be held behind backup journal publication.
     func withMaintenanceGateAndWriter<T>(label: String,

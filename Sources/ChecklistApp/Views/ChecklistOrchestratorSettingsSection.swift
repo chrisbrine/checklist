@@ -4,36 +4,33 @@ struct ChecklistOrchestratorSettingsSection: View {
     @EnvironmentObject private var store: ChecklistStore
     @State private var revision: Int?
     @State private var designation: [String: Any]?
-    @State private var sessionID = ""
     @State private var error: String?
 
-    private var trimmedID: String {sessionID.trimmingCharacters(in:.whitespacesAndNewlines)}
     private var changeBlockReason: String? {
         store.writeBlockReason ?? (revision == nil ? "Load the current designation before saving." : nil)
     }
 
     var body: some View {
         Section("Checklist orchestrator") {
-            Text("Designate one connected worker to use agent commands in every project, including archived projects. Copy the exact session ID from the orchestrator’s service_info.")
-                .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
             if let designation {
                 LabeledContent("Designated session",value:designation["label"] as? String ?? "")
                 Text(designation["session_id"] as? String ?? "").textSelection(.enabled)
+                if let answer = designation["owner_confirmation"] as? [String:Any],
+                   let text = answer["answer_text"] as? String,let time = answer["answered_at"] as? String {
+                    LabeledContent("Owner answer",value:text).textSelection(.enabled)
+                    if let date = ISO8601DateFormatter().date(from:time) {
+                        LabeledContent("Answered") {Text(date,format:.dateTime.year().month().day().hour().minute().second())}
+                    }
+                }
                 if designation["active"] as? Bool != true {
-                    Text("Access ended. To grant access again, reconnect the conversation and designate it again.")
+                    Text("Access ended. The conversation can reapply its owner answer after reconnecting.")
                         .checklistFont(.callout)
                 }
-                Button("Revoke access",role:.destructive) {save(action:"revoke")}
+                Button("Revoke access",role:.destructive) {revoke()}
                     .checklistDisabled([(changeBlockReason != nil,changeBlockReason ?? "")])
             } else if revision != nil {
                 Text("No session designated").foregroundStyle(Color.checklistSecondaryText)
             }
-            TextField("Native session ID",text:$sessionID)
-                .accessibilityIdentifier("checklistOrchestratorSessionID")
-            Button(designation == nil ? "Designate orchestrator" : "Update designation") {
-                save(action:"designate")
-            }.checklistDisabled([(changeBlockReason != nil,changeBlockReason ?? ""),
-                                 (trimmedID.isEmpty,"Enter the exact native session ID.")])
             if let error {
                 Text(error).checklistFont(.callout)
                 Button("Reload designation") {Task {await load()}}
@@ -63,18 +60,15 @@ struct ChecklistOrchestratorSettingsSection: View {
         error = nil
     }
 
-    private func save(action: String) {
+    private func revoke() {
         guard changeBlockReason == nil,let revision else {return}
         let scope = store.storeIncarnation
-        var params: [String:Any] = ["action":action,"expected_revision":revision]
-        if action == "designate" {params["session_id"] = trimmedID}
-        store.run("checklist_orchestrator_set",params, failure:{ failure in
+        store.run("checklist_orchestrator_set",["action":"revoke","expected_revision":revision],failure:{ failure in
             guard scope == store.storeIncarnation else {return}
             error = PlainError.text(failure)
         },alertsOnRefusal:false,completion:{ value in
             guard scope == store.storeIncarnation else {return}
             accept(value)
-            sessionID = ""
         })
     }
 }

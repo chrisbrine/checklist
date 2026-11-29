@@ -32,6 +32,7 @@ public final class CommandRouter: @unchecked Sendable {
     var workHealthPreparationProbe: (@Sendable () throws -> Void)?
     private let preparationLock = NSLock()
     let root: URL
+    let allowsLegacyOrchestratorAnswers: Bool
     private let gateFiles: StorageObjectFiles
     private var walCheckpoint: WALCheckpointLane?
     let managedCapturePaths: [Data:String]
@@ -157,6 +158,7 @@ public final class CommandRouter: @unchecked Sendable {
         self.fixtureOmitsEpicReferenceIndex = !fixtureTrackEpicReferences
         let root = StoreDirectory.anchoredRoot(root)
         self.root = root
+        self.allowsLegacyOrchestratorAnswers = openingCheck == nil
         self.serviceLease = serviceLease
         self.cliCommand = cliCommand
         self.providerPlugins = providerPlugins

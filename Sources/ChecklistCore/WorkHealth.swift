@@ -375,7 +375,7 @@ extension CommandRouter {
                 }
                 var timing: WorkHealthApplyTiming?
                 defer { timing?.reportIfSlow() }
-                outcome = try withMaintenanceWriter(label:"work_health_apply") { db,deadline in
+                outcome = try withUserInitiatedMaintenanceWriter(label:"work_health_apply") { db,deadline in
                     admitted = true
                     // The reader may have prepared while another command was
                     // committing. Yield without opening a SQLite transaction.
@@ -439,7 +439,7 @@ extension CommandRouter {
             throw CoreError("WORK_HEALTH_JOURNAL_UNAVAILABLE","Could not prepare work health observation.",details:["reason":error])
         }
         fence.reset()
-        return try withMaintenanceWriter(label:"work_health_prepare") { db,deadline in
+        return try withUserInitiatedMaintenanceWriter(label:"work_health_prepare") { db,deadline in
             guard let version = try fence.dataVersion(db) else { throw MaintenanceStepDeferred() }
             try deadline.check()
             fence.arm()

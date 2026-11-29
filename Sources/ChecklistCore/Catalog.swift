@@ -81,6 +81,7 @@ extension CommandRouter {
             fields["import_receipt_get"] = ["receipt_id"]
         }
         if c.role != "assistant" { fields["backup_create"] = ["qualification_name","reason"] }
+        if c.role == "worker" { fields["orchestrator_designation_apply_answer"] = ["request_id","response_id"] }
         if c.role != "assistant" { fields["backup_retention_apply_answer"] = ["request_id","response_id"] }
         if c.role != "assistant" { fields["backup_retention_status"] = [] }
         if c.role != "assistant" {
@@ -287,7 +288,10 @@ extension CommandRouter {
             if name == "backup_prune" || name == "backup_incomplete_retire" {properties["preview_sha256"] = ["type":"string","pattern":"^[0-9a-f]{64}$"]}
         }
         var required: [String] = []
-        if name == "backup_retention_apply_answer" {required += ["request_id","response_id"]}
+        if name == "backup_retention_apply_answer" || name == "orchestrator_designation_apply_answer" {
+            required += ["request_id","response_id"]
+        }
+        if name == "orchestrator_designation_apply_answer" {properties.removeValue(forKey:"expected_revision")}
         if name == "backup_pin" {required += ["path","pinned"]}
         if name == "backup_prune" || name == "backup_incomplete_retire" {required.append("preview_sha256")}
         if !Self.readMethods.contains(name) { required.append("command_id") }
@@ -409,6 +413,7 @@ extension CommandRouter {
         case "work_recover":return "Revoke a stopped attempt with explicit observation_refs and file_state_refs, action=confirm_stopped_revoke and reason. Name every unresolved source execution and its expected revision. Agent recovery is labeled as agent action; timeouts never prove a stop. Requires allowed agent_rule_changes."
         case "finding_waive","direction_waive":return "Record a reasoned waiver with caller provenance. Agent callers create agent waivers, never owner approvals. Requires allowed agent_rule_changes."
         case "project_icon_import":return "Import a PNG, JPEG or WebP up to 5 MiB from inside the caller's enrolled workspace. Requires current project revision and allowed agent_rule_changes."
+        case "orchestrator_designation_apply_answer":return "Apply a complete owner answer granting access to all projects from a request this worker created. Send request_id and response_id. The service designates the caller and retains the owner's answer and provenance. Use the same original command_id to recover its receipt."
         case "backup_retention_apply_answer":return "Apply the backup retention rule from the owner's own answer. Send request_id and response_id, never numbers. The service checks that the complete human_ui response belongs to this project's request and that the selected option label or custom text states \"Newest N, plus one per day for D days\"; it then records the rule as confirmed with those IDs. It moves no files; the rule applies after the next completed backup. A later owner save in Settings replaces it."
         case "backup_retention_status":return "Read whether automatic backup retention applies and what its last run did: the rule, rule_source, last_result, last_error, moved_count, retry_due and recent history. The reply has no folder paths and no request IDs. It moves no files."
         case "backup_retention_get":return "Read the installation backup retention proposal or bound owner-confirmed setting, pins and recent automatic-retention history. Unconfirmed rules remove nothing."

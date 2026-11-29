@@ -6,6 +6,13 @@
 enum RoutineCanonicalRecordRetirement: String {
     case cleanupPreview = "cleanup_preview"
 
+    func deletionSQL(placeholders: String) -> String {
+        """
+        DELETE FROM records AS selected WHERE selected.rowid IN (\(placeholders))
+          AND EXISTS (\(selectionSQL) AND p.rowid = selected.rowid)
+        """
+    }
+
     var selectionSQL: String {
         switch self {
         case .cleanupPreview:

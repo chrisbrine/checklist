@@ -1,4 +1,17 @@
 {
+  "apply_answer": {
+    "project_id": "00000000-0000-0000-0000-000000000001",
+    "command_id": "00000000-0000-0000-0000-000000000536",
+    "request_id": "00000000-0000-0000-0000-000000000534",
+    "response_id": "00000000-0000-0000-0000-000000000535"
+  },
+  "applied": {
+    "status": "designated_from_answer",
+    "request_id": "00000000-0000-0000-0000-000000000534",
+    "response_id": "00000000-0000-0000-0000-000000000535",
+    "session_id": "00000000-0000-0000-0000-000000000532",
+    "already_applied": false
+  },
   "designate": {
     "command_id": "00000000-0000-0000-0000-000000000531",
     "expected_revision": 0,
@@ -16,7 +29,14 @@
       "session_id": "00000000-0000-0000-0000-000000000532",
       "project_id": "00000000-0000-0000-0000-000000000001",
       "label": "Orchard project coordinator",
-      "active": true
+      "active": true,
+      "owner_confirmation": {
+        "source": "owner_answer",
+        "request_id": "00000000-0000-0000-0000-000000000534",
+        "response_id": "00000000-0000-0000-0000-000000000535",
+        "answer_text": "Yes, grant this session access to all projects.",
+        "answered_at": "2026-10-01T12:00:00Z"
+      }
     }
   }
 }

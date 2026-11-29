@@ -130,7 +130,8 @@ extension CommandRouter {
         try save(db,r,type:"request")
         try event(db,caller:c,project:pid,entity:r["task_id"] as? String,kind:"human_request_answered",data:["request_id":(try StoredRecord(r,
             family: "Requests").requiredValue("id")),"complete":complete,"response_id":(try StoredRecord(response, family: "Requests").requiredValue("id")),
-            "form_revision":int(r,"form_revision",default:1)])
+            "form_revision":int(r,"form_revision",default:1),"answer_store_incarnation":incarnation,
+            "answer_store_binding":hash(Data(root.path.utf8))])
         try db.execute(sql:"DELETE FROM metadata WHERE key=?",arguments:[try pendingStorageCommandKey(principal:c.principal,command:text(p,"command_id"))])
         r["message"] = message
         let counts = try ownerNeedsYouCounts(db)

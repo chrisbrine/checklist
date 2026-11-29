@@ -10,11 +10,11 @@ extension CoreTests {
         return try call("project_create",["name":name,"root_path":root.path])
     }
 
-    private func orchestratorWorker(_ project: JSON, label: String) throws -> Caller {
+    private func orchestratorWorker(_ project: JSON, label: String, installation suppliedInstallation: String? = nil) throws -> Caller {
         let id = try XCTUnwrap(project["id"] as? String)
         let root = try XCTUnwrap(project["root_path"] as? String)
         let sessionID = UUID().uuidString.lowercased()
-        let installation = "fixture-" + label
+        let installation = suppliedInstallation ?? ("fixture-" + label)
         let domain = "codex:orchestrator-fixture:" + label
         _ = try call("session_register",["project_id":id,"session_id":sessionID,"installation":installation,
             "provider":"codex","workspace":root,"execution_domain":domain,"label":label])
@@ -163,5 +163,206 @@ extension CoreTests {
         let settings = try call("checklist_orchestrator_get")
         XCTAssertFalse(bool(try XCTUnwrap(settings["designation"] as? JSON),"active"))
         assertCode("FORBIDDEN") {_ = try self.call("task_list",["project_id":pid],worker)}
+    }
+}
+
+extension CoreTests {
+    private func orchestratorRequest(_ worker: Caller, ticket: JSON, questions: [JSON] = [
+        ["id":"scope","type":"choice","prompt":"Which projects should the orchestrator access?","allow_custom":true,
+         "options":[["id":"all","label":"All projects"],["id":"keep","label":"Keep"]]]
+    ], caseNumber: Int? = nil, superseding answer: JSON? = nil) throws -> JSON {
+        let suffix = caseNumber.map { " (fixture \($0))" } ?? ""
+        let form = questions.map { question in
+            question.merging(["prompt":(question["prompt"] as? String ?? "") + suffix]) {_,new in new}
+        }
+        var input: JSON = ["project_id":worker.projectIDs[0],"task_id":ticket["id"]!,
+            "title":"Orchestrator project access" + suffix,"blocking":false,"questions":form]
+        if let answer {
+            input["supersedes_answer_id"] = answer["id"]
+            input["supersede_reason"] = "The fixture needs a new owner decision after the prior designation changed."
+        }
+        return try call("human_request_create",input,worker)
+    }
+
+    private func answerOrchestratorRequest(_ request: JSON, answers: [JSON], response: String = "answered") throws -> JSON {
+        let updated = try call("human_request_answer",["project_id":request["project_id"]!,"request_id":request["id"]!,
+            "expected_revision":request["revision"]!,"response":response,"answers":answers,"explanation":"Fixture response"])
+        let saved = try XCTUnwrap(updated["responses"] as? [JSON])
+        return try XCTUnwrap(saved.last)
+    }
+
+    private func orchestratorAnswerInput(_ request: JSON,_ answer: JSON) -> JSON {
+        ["project_id":request["project_id"]!,"request_id":request["id"]!,"response_id":answer["id"]!]
+    }
+
+    private func assertOrchestratorAnswerRefusal(_ reason: String,_ input: JSON,_ caller: Caller,
+                                                 file: StaticString = #filePath,line: UInt = #line) {
+        XCTAssertThrowsError(try call("orchestrator_designation_apply_answer",input,caller),file:file,line:line) { error in
+            XCTAssertEqual((error as? CoreError)?.code,"ORCHESTRATOR_DESIGNATION_ANSWER_REFUSED",file:file,line:line)
+            XCTAssertEqual((error as? CoreError)?.details["reason"] as? String,reason,file:file,line:line)
+        }
+    }
+
+    func testCL532ApplyAnswerAcrossProjectsReconnectReplayAndRevoke() throws {
+        let home = try orchestratorProject("Answer home"), target = try orchestratorProject("Answer target")
+        let archived = try orchestratorProject("Answer archived")
+        let original = try orchestratorWorker(home,label:"applying worker",installation:"fixture-native/" + uuid())
+        let other = try orchestratorWorker(target,label:"scoped worker")
+        let homeTicket = try task(home), targetTicket = try task(target), archivedTicket = try task(archived)
+        let targetID = other.projectIDs[0], archivedID = try XCTUnwrap(archived["id"] as? String)
+        _ = try call("project_archive",["project_id":archivedID,"expected_revision":archived["revision"]!,"archived":true])
+        let request = try orchestratorRequest(original,ticket:homeTicket)
+        let words = "Checklist orchestrator should have access to everything in all projects"
+        let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","custom_text":words]])
+        let input = orchestratorAnswerInput(request,answer), firstCommand = uuid()
+        assertCode("FORBIDDEN") {_ = try call("task_get",["project_id":targetID,"task_id":targetTicket["id"]!],original)}
+        assertCode("FORBIDDEN") {_ = try call("orchestrator_designation_apply_answer",input,owner)}
+        assertCode("INVALID_INPUT") {
+            _ = try call("orchestrator_designation_apply_answer",input.merging(["session_id":other.sessionID!]) {_,new in new},original)
+        }
+        let first = try call("orchestrator_designation_apply_answer",input,original,firstCommand)
+        XCTAssertEqual(first["status"] as? String,"designated_from_answer")
+        XCTAssertEqual(first["session_id"] as? String,original.sessionID)
+        XCTAssertEqual(first["request_id"] as? String,request["id"] as? String)
+        XCTAssertEqual(first["response_id"] as? String,answer["id"] as? String)
+        XCTAssertFalse(bool(first,"already_applied"))
+        XCTAssertFalse(bool(try call("orchestrator_designation_apply_answer",input,original,firstCommand),"already_applied"))
+        XCTAssertTrue(bool(try call("orchestrator_designation_apply_answer",input,original),"already_applied"))
+        let projects = try call("service_info",[:],original)
+        XCTAssertEqual(Set(strings(projects,"project_ids")),Set([original.projectIDs[0],targetID,archivedID]))
+        XCTAssertEqual(projects["role"] as? String,"worker")
+        XCTAssertEqual(try call("task_get",["project_id":targetID,"task_id":targetTicket["id"]!],original)["id"] as? String,targetTicket["id"] as? String)
+        let note = try call("message_send",["project_id":archivedID,"task_id":archivedTicket["id"]!,"body":"Archived project fixture."],original)
+        XCTAssertEqual(note["origin"] as? String,"agent")
+        XCTAssertEqual(note["project_id"] as? String,archivedID)
+        assertCode("FORBIDDEN") {_ = try call("human_request_answer",[:],original)}
+        assertCode("FORBIDDEN") {_ = try call("checklist_orchestrator_set",[:],original)}
+        assertCode("FORBIDDEN") {_ = try call("snapshot",[:],original)}
+        let settings = try call("checklist_orchestrator_get")
+        let designation = try XCTUnwrap(settings["designation"] as? JSON)
+        let confirmation = try XCTUnwrap(designation["owner_confirmation"] as? JSON)
+        XCTAssertEqual(confirmation["source"] as? String,"owner_answer")
+        XCTAssertEqual(confirmation["answer_text"] as? String,words)
+        XCTAssertEqual(confirmation["answered_at"] as? String,answer["created_at"] as? String)
+        let history = try call("history_list",["project_id":home["id"]!,"task_id":homeTicket["id"]!],original)
+        let applyEvents = (history["events"] as? [JSON] ?? []).filter {$0["kind"] as? String == "checklist_orchestrator_answer_applied"}
+        XCTAssertEqual(applyEvents.count,1)
+        XCTAssertEqual(applyEvents.first?["actor"] as? String,original.principal)
+        XCTAssertEqual((applyEvents.first?["data"] as? JSON)?["origin"] as? String,"agent")
+
+        var reconnected = original
+        reconnected.installation = "fixture-native/" + uuid()
+        _ = try call("session_register",["project_id":home["id"]!,"session_id":original.sessionID!,
+            "installation":reconnected.installation,"execution_domain":reconnected.executionDomain!])
+        assertCode("FORBIDDEN") {_ = try call("task_list",["project_id":targetID],reconnected)}
+        XCTAssertFalse(bool(try call("orchestrator_designation_apply_answer",input,reconnected),"already_applied"))
+        XCTAssertNoThrow(try call("task_list",["project_id":targetID],reconnected))
+        let current = try call("checklist_orchestrator_get")
+        _ = try call("checklist_orchestrator_set",["action":"revoke","expected_revision":current["revision"]!])
+        assertCode("FORBIDDEN") {_ = try call("task_list",["project_id":targetID],reconnected)}
+        assertOrchestratorAnswerRefusal("revoked_after_answer",input,reconnected)
+        XCTAssertEqual(strings(try call("service_info",[:],other),"project_ids"),[targetID])
+        // A fresh answer recorded after the revocation can grant again, even in the same wall-clock second.
+        let newRequest = try orchestratorRequest(reconnected,ticket:homeTicket,superseding:answer)
+        let newAnswer = try answerOrchestratorRequest(newRequest,answers:[["question_id":"scope","option_ids":["all"]]])
+        XCTAssertFalse(bool(try call("orchestrator_designation_apply_answer",orchestratorAnswerInput(newRequest,newAnswer),reconnected),"already_applied"))
+        assertOrchestratorAnswerRefusal("revoked_after_answer",input,reconnected)
+    }
+
+    func testCL532ApplyAnswerRefusalReasonsAndLegacyProvenance() throws {
+        let home = try orchestratorProject("Refusal home"), worker = try orchestratorWorker(home,label:"requester")
+        let other = try orchestratorWorker(home,label:"other worker"), ticket = try task(home)
+        let request = try orchestratorRequest(worker,ticket:ticket)
+        let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","option_ids":["all"]]])
+        let input = orchestratorAnswerInput(request,answer)
+        assertOrchestratorAnswerRefusal("request_not_in_project",input.merging(["request_id":uuid()]) {_,new in new},worker)
+        assertOrchestratorAnswerRefusal("request_not_created_by_caller",input,other)
+        assertOrchestratorAnswerRefusal("response_not_on_request",input.merging(["response_id":uuid()]) {_,new in new},worker)
+        let requestID = try XCTUnwrap(request["id"] as? String)
+        func changeRequest(_ change: (inout JSON, inout JSON) -> Void) throws {
+            try router.dbQueue.write {db in
+                var saved = try router.record(db,requestID,type:"request"),first = answer
+                change(&saved,&first)
+                if (saved["responses"] as? [JSON])?.count != 2 {saved["responses"] = [first]}
+                try router.save(db,saved,type:"request")
+            }
+        }
+        try changeRequest {_, response in response["origin"] = "agent"}
+        assertOrchestratorAnswerRefusal("response_not_from_owner",input,worker)
+        try changeRequest {_, response in response["complete"] = false}
+        assertOrchestratorAnswerRefusal("answer_not_complete",input,worker)
+        try changeRequest {_, response in response["form_revision"] = int(answer,"form_revision") - 1}
+        assertOrchestratorAnswerRefusal("answer_for_old_form",input,worker)
+        try changeRequest {_, response in response["form_identity"] = "other-form"}
+        assertOrchestratorAnswerRefusal("answer_for_old_form",input,worker)
+        try changeRequest {saved, response in
+            saved["responses"] = [response,response.merging(["id":uuid()]) {_,new in new}]
+        }
+        assertOrchestratorAnswerRefusal("answer_superseded",input,worker)
+        try changeRequest {saved, response in saved["responses"] = [response];response["created_at"] = "undated"}
+        assertOrchestratorAnswerRefusal("answer_time_unknown",input,worker)
+        try changeRequest {saved, _ in saved["requester"] = "another-installation:" + worker.sessionID!}
+        assertOrchestratorAnswerRefusal("answer_from_other_installation",input,worker)
+        try changeRequest {saved, _ in saved["requester"] = worker.principal}
+        try router.dbQueue.write {db in
+            try db.execute(sql:"UPDATE events SET data=json_set(data,'$.answer_store_binding','foreign') WHERE kind='human_request_answered'")
+        }
+        assertOrchestratorAnswerRefusal("answer_from_other_installation",input,worker)
+        try router.dbQueue.write {db in
+            // Model the historical event shape used before answer-store binding.
+            try db.execute(sql:"UPDATE events SET data=json_remove(data,'$.answer_store_binding','$.answer_store_incarnation') WHERE kind='human_request_answered'")
+            try db.execute(sql:"INSERT INTO metadata(key,value) VALUES ('restore_receipt',?)",
+                           arguments:[try jsonString(["restored_at":"2099-01-01T00:00:00Z"])])
+        }
+        assertOrchestratorAnswerRefusal("answer_from_other_installation",input,worker)
+        try router.dbQueue.write {db in
+            try db.execute(sql:"UPDATE metadata SET value=? WHERE key='restore_receipt'",
+                           arguments:[try jsonString(["restored_at":"2020-01-01T00:00:00Z"])])
+        }
+        _ = try call("session_update",["project_id":home["id"]!,"session_id":worker.sessionID!,"expected_revision":1,"state":"ended"])
+        assertOrchestratorAnswerRefusal("session_not_registered",input,worker)
+        _ = try call("session_register",["project_id":home["id"]!,"session_id":worker.sessionID!,"state":"connected"])
+        _ = try designateOrchestrator(other)
+        assertOrchestratorAnswerRefusal("newer_designation_exists",input,worker)
+        let newerRequest = try orchestratorRequest(worker,ticket:ticket,superseding:answer)
+        let newerAnswer = try answerOrchestratorRequest(newerRequest,answers:[["question_id":"scope","option_ids":["all"]]])
+        try router.dbQueue.write {db in
+            try db.execute(sql:"UPDATE events SET data=json_remove(data,'$.answer_store_binding','$.answer_store_incarnation') WHERE kind='human_request_answered'")
+        }
+        let legacy = orchestratorAnswerInput(newerRequest,newerAnswer)
+        XCTAssertEqual(try call("orchestrator_designation_apply_answer",legacy,worker)["status"] as? String,"designated_from_answer")
+        try router.closeStore()
+        router = try CommandRouter(root:directory,serviceLease:nil,cliCommand:"synthetic",
+            providerPlugins:.bundled,automaticBackupRetentionTrashRoot:nil,fixtureTrackEpicReferences:false,
+            openingCheck:StoreOpeningCheck {_ in})
+        assertOrchestratorAnswerRefusal("answer_from_other_installation",legacy,worker)
+    }
+
+    func testCL532ApplyAnswerRecognizesOnlyAnUnqualifiedGrant() throws {
+        let home = try orchestratorProject("Grant grammar"), worker = try orchestratorWorker(home,label:"requester")
+        let ticket = try task(home)
+        let refused = ["not now","keep","no","Do not grant access to all projects","Not every project",
+                       "Allow access to all projects except one","All projects?","I am considering every project",
+                       "All projects, but only after review","All projects are archived"]
+        for (index,words) in refused.enumerated() {
+            let request = try orchestratorRequest(worker,ticket:ticket,caseNumber:index)
+            let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","custom_text":words]])
+            assertOrchestratorAnswerRefusal("no_grant_in_answer",orchestratorAnswerInput(request,answer),worker)
+        }
+        let questions = ["Which project access should be denied?","Which projects should the orchestrator access?"]
+        for (index,prompt) in questions.enumerated() {
+            let request = try orchestratorRequest(worker,ticket:ticket,questions:[
+                ["id":"scope","type":"choice","prompt":prompt,"multiple":true,
+                 "options":[["id":"all","label":"All projects"],["id":"no","label":"No"]]]
+            ],caseNumber:refused.count + index)
+            let selected = prompt.contains("denied") ? ["all"] : ["all","no"]
+            let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","option_ids":selected]])
+            assertOrchestratorAnswerRefusal("no_grant_in_answer",orchestratorAnswerInput(request,answer),worker)
+        }
+        let request = try orchestratorRequest(worker,ticket:ticket,questions:[
+            ["id":"scope","type":"text","prompt":"Which projects should the orchestrator access?"]
+        ],caseNumber:refused.count + questions.count)
+        let answer = try answerOrchestratorRequest(request,answers:[["question_id":"scope","text":"Yes, allow access to every project."]])
+        XCTAssertEqual(try call("orchestrator_designation_apply_answer",orchestratorAnswerInput(request,answer),worker)["status"] as? String,"designated_from_answer")
     }
 }

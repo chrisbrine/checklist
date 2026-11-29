@@ -81,9 +81,10 @@ extension CommandRouter {
     }
 
     /// Recheck each selected operation by its metadata key and current receipt.
-    func pruneAttachmentReadResults(_ db: Database, rows: [(Int64, String)]) throws -> Int {
+    func pruneAttachmentReadResults(_ db: Database, rows: [(Int64, String)], deadline: MaintenanceDeadline) throws -> Int {
         var count = 0
         for (row, operation) in rows {
+            try deadline.check()
             try db.execute(sql: """
                 UPDATE commands AS c SET result=json_set(json_remove(result,'$.data.content_base64'),'$.attachment_read_expired',json('true'))
                 WHERE c.rowid=? AND EXISTS (SELECT 1 FROM metadata m WHERE m.key=? AND \(Self.legacyAttachmentReadPruneCondition))
