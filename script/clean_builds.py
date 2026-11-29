@@ -1102,12 +1102,284 @@ def post_install_build(repo, capture):
     return status
 
 
-def post_install_release(repo, release=None):
-    """The install hook's foreground step (CL-372). The CLI finds its native session
-    through its parent processes, so this runs while the installer is still alive:
-    after the installer exits, a reparented process gets a refusal, not a status."""
-    status = _release(repo, release)
-    print(json.dumps({'action': 'post_install_release', 'release_done': _release_report(status)}), flush=True)
+def post_install_release(repo, release=None, *, sessions_root=None, qualification_root=None,
+                         installed_info=None, release_timeout=120, apply_timeout=20 * 60,
+                         report_timeout=120, _release_phase=False):
+    """Run bounded cleanup with the installer as the native CLI's ancestor."""
+    from contextlib import redirect_stdout
+    from io import StringIO
+    import signal
+    import time
+    import uuid
+    from clean_scratch import APPLY_RUN_ID, APPLY_TIMED_OUT, TRASH_UNCOVERED_ROUTES
+    import publication_lock as publication
+
+    session = native_session()
+    scratch = str(sessions_root or f'/private/tmp/claude-{os.getuid()}')
+    qualification = str(qualification_root or Path.home() / 'Library/Caches/ChecklistQualification')
+    repo = Path(repo).resolve()
+    script_dir = Path(__file__).resolve().parent
+
+    if _release_phase:
+        def release_installation(_repo):
+            if not session or session in {'.', '..'} or '/' in session:
+                return 2
+            readiness = ServiceReadiness()
+            cli = Path('/Applications/Checklist.app/Contents/MacOS/checklist')
+            workspace = release_workspace(_repo, os.environ)
+            print(json.dumps({'action': 'release_workspace', 'workspace': str(workspace)}), flush=True)
+            reader = cli_status_reader(cli, workspace, os.environ.get('CHECKLIST_PROJECT_ID'),
+                                       timeout=readiness.call_timeout, identity=True)
+            roots = ticket_roots(Path(scratch), Path(qualification), session)
+            status = release_finished(roots, session, lambda keys: readiness.read(
+                reader, keys, probe=lambda: probe_service(cli, readiness.call_timeout)), installing=True)
+            if readiness.failure is not None:
+                error = readiness.failure
+                print(json.dumps({'action': 'release_done', 'status': 'failed',
+                                  'code': error_code(error) or error_code(error.__cause__),
+                                  'reason': str(error), 'attempts': readiness.attempts,
+                                  'waited_seconds': round(readiness.waited_seconds, 3)}), flush=True)
+            return status
+        return _release(repo, release_installation)
+
+    def parse_rows(output, errors=''):
+        rows = []
+        for line in output.splitlines():
+            try:
+                row = json.loads(line)
+                if isinstance(row, dict):
+                    rows.append(row)
+                    continue
+            except ValueError:
+                pass
+            errors += line + '\n'
+        return rows, errors.strip()
+
+    def run_bounded(command, timeout, *, payload=None, environment=None, pass_fds=()):
+        stdin = subprocess.PIPE if payload is not None else subprocess.DEVNULL
+        with subprocess.Popen(command, stdin=stdin, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, start_new_session=True,
+                              env=environment, pass_fds=pass_fds) as child:
+            try:
+                options = {'timeout': timeout}
+                if payload is not None:
+                    options['input'] = json.dumps(payload)
+                output, errors = child.communicate(**options)
+                status = {0: 'ok', 2: 'skipped', APPLY_TIMED_OUT: 'timed_out'}.get(child.returncode, 'failed')
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                try:
+                    output, errors = child.communicate(timeout=2)
+                except subprocess.TimeoutExpired as error:
+                    # An escaped descendant can still hold a pipe after the
+                    # bounded child's process group has been stopped.
+                    def decoded(value):
+                        return value.decode(errors='replace') if isinstance(value, bytes) else value or ''
+                    output, errors = decoded(error.stdout), decoded(error.stderr)
+                status = 'timed_out'
+        rows, errors = parse_rows(output, errors)
+        return status, rows, errors
+
+    def run_observation(command, payload=None):
+        try:
+            return run_bounded(command, report_timeout, payload=payload, environment=default_environment)
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            return 'failed', [], str(error)
+
+    def unknown_trash_coverage(reason):
+        return {'status': 'incomplete', 'current_usage': 'unknown',
+                'reasons': [reason], 'uncovered_routes': list(TRASH_UNCOVERED_ROUTES)}
+
+    started = time.monotonic()
+    default_environment = os.environ.copy()
+    lock_value = default_environment.pop(publication.INHERITED_FD, None)
+    log_name = default_environment.get('CHECKLIST_POST_INSTALL_CLEANUP_LOG')
+    cleanup_attempt = default_environment.get('CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT')
+    run_id = uuid.uuid4().hex
+    updates = []
+    if release is not None:
+        # Test adapters can supply fixture status without invoking the installed CLI.
+        with redirect_stdout(StringIO()) as output:
+            release_status = _release(repo, release)
+        updates, release_errors = parse_rows(output.getvalue())
+        release_state = _release_report(release_status)['status']
+    elif not session or session in {'.', '..'} or '/' in session:
+        release_state, release_errors = 'skipped', 'no caller session exported'
+    else:
+        command = [sys.executable, '-c', """
+import sys
+sys.path.insert(0, sys.argv[1])
+from clean_builds import post_install_release
+sys.exit(post_install_release(sys.argv[2], sessions_root=sys.argv[3],
+                              qualification_root=sys.argv[4], _release_phase=True))
+""", str(script_dir), str(repo), scratch, qualification]
+        release_state, updates, release_errors = run_bounded(
+            command, release_timeout, environment=default_environment)
+
+    budget = int(float(os.environ.get('CHECKLIST_CLEANUP_BUDGET_GB', DEFAULT_BUDGET_GB)) * 1e9)
+    report = {'action': 'post_install_release', 'release_done': {'status': release_state},
+              'release_updates': updates, 'budget_bytes': budget, 'moved_bytes': 0,
+              'trash_bytes': None, 'trash_verified_bytes': 0,
+              'trash_coverage': unknown_trash_coverage('Trash measurement was skipped'),
+              'scratch_apply': {'status': 'skipped'}, 'retained': [],
+              'retained_complete': False, 'over_budget': None, 'scratch_size': {'status': 'skipped'}}
+    if release_errors:
+        report['release_done']['reason'] = release_errors
+    status = {'ok': 0, 'skipped': 2}.get(release_state, 1)
+    if session and status != 2:
+        authority = {row['path']: row['authority'] for row in updates
+                     if 'path' in row and 'authority' in row}
+        rows = []
+        apply_status = 'skipped'
+        apply_errors = ''
+        workspace = next((row['workspace'] for row in updates
+                          if row.get('action') == 'release_workspace'), None)
+        if release is not None and workspace is None:
+            workspace = str(release_workspace(repo, os.environ))
+        if workspace and (authority or release_state != 'timed_out'):
+            soft_timeout = apply_timeout - min(30, apply_timeout / 3)
+            command = [sys.executable, str(script_dir / 'clean_scratch.py'), '--apply',
+                       '--installing-session', str(soft_timeout),
+                       '--repo', workspace, '--sessions-root', scratch,
+                       '--qualification-root', qualification, '--session-id', session,
+                       '--keep-qualified', str(repo)]
+            if log_name:
+                capture = Path(log_name).parent
+                if capture.parent.name == 'build' and capture.parent.parent.name == '.local':
+                    command.extend(['--keep-qualified', str(capture.parents[2])])
+            if installed_info is not None:
+                command.extend(['--installed-info', str(installed_info)])
+            apply_environment = dict(default_environment, **{APPLY_RUN_ID: run_id})
+            inherited = ()
+            try:
+                if lock_value:
+                    fd = int(lock_value)
+                    publication.borrow(fd, publication.publication_path())
+                    inherited = (fd,)
+                    apply_environment[publication.INHERITED_FD] = lock_value
+                apply_status, rows, apply_errors = run_bounded(
+                    command, apply_timeout, payload=authority,
+                    environment=apply_environment, pass_fds=inherited)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                apply_status, apply_errors = 'failed', str(error)
+        report['scratch_apply'] = {'status': apply_status, 'timeout_seconds': apply_timeout}
+        errors = [row for row in rows if row.get('action') == 'kept_error']
+        if errors:
+            report['scratch_apply']['errors'] = errors
+        if apply_errors:
+            report['scratch_apply']['reason'] = apply_errors
+
+        # Native rename receipts are flushed before destination sync. A completed
+        # receipt or item summary adds durability/settlement information.
+        moves = {}
+        for row in rows:
+            action = row.get('action')
+            if action in ('rename_receipt', 'trash_move'):
+                key = (row['source'], row['trash'])
+                moves[key] = {**moves.get(key, {}), **row}
+            for receipt in row.get('destinations', ()):
+                key = (receipt['source'], receipt['trash'])
+                if key in moves:
+                    moves[key].update(receipt)
+
+        # Keep retained sizing independent of Trash enumeration. Read-only
+        # children can time out independently and keep any completed rows.
+        command = [sys.executable, '-c', """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from clean_scratch import observe_source_absence, reconcile_install_trash, session_storage
+def report(action, inspect):
+    try:
+        row = inspect()
+    except (OSError, ValueError) as error:
+        row = {'reason': str(error)}
+    print(json.dumps({'action': action, **row}), flush=True)
+request = json.load(sys.stdin)
+report('source_absence', lambda: observe_source_absence(request['sources']))
+report('scratch_reconcile', lambda: reconcile_install_trash(request['run_id'], request['announced']))
+report('scratch_size', lambda: session_storage(Path(sys.argv[2]), sys.argv[3]))
+""", str(script_dir), scratch, session]
+        request = {'run_id': run_id, 'sources': [move['source'] for move in moves.values()],
+                   'announced': [move['nonce'] for move in moves.values() if 'nonce' in move]}
+        outcome, observations, errors = run_observation(command, request)
+        observed = {row['action']: row for row in observations if 'action' in row}
+        reconcile = observed.get('scratch_reconcile', {})
+        for move in reconcile.get('moves', ()):
+            moves.setdefault((move['source'], move['trash']), move)
+        absence = observed.get('source_absence', {}) | reconcile.get('source_absence', {})
+        journal_states = reconcile.get('journal_states', {})
+        for move in moves.values():
+            move.update(action='trash_move', source_absent=absence.get(move['source']))
+            move.setdefault('journal_state', journal_states.get(move.get('nonce'), 'unknown'))
+            move.setdefault('final_gate_ms', None)
+            move.setdefault('residual_window_ms', None)
+            if apply_status != 'ok':
+                move.setdefault('durability', 'unknown')
+        unresolved = reconcile.get('unresolved', [])
+        missing_reconciliation = apply_status != 'ok' and 'moves' not in reconcile
+        source_checks_complete = all(move['source_absent'] is not None for move in moves.values())
+        report.update(moved_bytes=sum(move['bytes'] for move in moves.values()),
+                      scratch_moves=list(moves.values()),
+                      unresolved_scratch_moves=unresolved,
+                      scratch_receipts_complete=(not unresolved and not missing_reconciliation
+                                                 and source_checks_complete))
+        if missing_reconciliation and (reason := reconcile.get('reason') or errors):
+            report['scratch_apply']['reconciliation_reason'] = reason
+        trash_command = [sys.executable, '-c', """
+import json, sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from clean_scratch import trash_usage
+print(json.dumps(trash_usage([Path(sys.argv[2]) / '.local/build'],
+                             cleanup_log=Path(sys.argv[3]) if sys.argv[3] else None,
+                             cleanup_attempt=sys.argv[4] or None)), flush=True)
+""", str(script_dir), str(repo), log_name or '', cleanup_attempt or '']
+        trash_outcome, trash_rows, trash_errors = run_observation(trash_command)
+        trash = next((row for row in trash_rows if 'trash_bytes' in row), None)
+        if trash is not None:
+            report.update(trash)
+        else:
+            reason = ('Trash measurement timed out' if trash_outcome == 'timed_out'
+                      else trash_errors or 'Trash measurement did not complete')
+            report['trash_coverage'] = unknown_trash_coverage(reason)
+        size = observed.get('scratch_size', {})
+        if 'session_scratch_bytes' not in size:
+            report['scratch_size'] = {'status': 'timed_out' if outcome == 'timed_out' else 'failed',
+                                      'timeout_seconds': report_timeout,
+                                      'reason': size.get('reason') or errors or 'retained sizing incomplete'}
+            status = 1
+        else:
+            complete = size.get('complete') is True
+            report['scratch_size'] = {'status': 'ok' if complete else 'incomplete',
+                                      'timeout_seconds': report_timeout}
+            report['retained_complete'] = complete
+            if complete:
+                report['session_scratch_bytes'] = size['session_scratch_bytes']
+                report['over_budget'] = size['session_scratch_bytes'] > budget
+            else:
+                report['scratch_size']['reason'] = size.get('reason') or 'retained sizing incomplete'
+                status = 1
+            reasons = {row['path']: row['reason'] for row in rows if 'path' in row and 'reason' in row}
+            reasons.update({row['path']: row['reason'] for row in updates
+                            if row.get('action') == 'kept' and row['path'] not in reasons})
+            general_error = next((row['reason'] for row in rows
+                                  if row.get('action') == 'kept_error' and 'path' not in row), None)
+            fallback = {'timed_out': 'scratch apply reached its time limit before reporting this folder',
+                        'failed': general_error or 'scratch apply could not inspect this folder',
+                        'skipped': 'scratch apply skipped without verified release authority',
+                        'ok': 'folder remained outside the cleanup candidates'}
+            report['retained'] = [{**folder, 'reason': reasons.get(folder['path']) or folder['reason']
+                                   or fallback[apply_status]}
+                                  for folder in size['folders']]
+        status = int(status != 0 or apply_status != 'ok' or not report['scratch_receipts_complete']
+                     or not all(move['source_absent'] for move in moves.values()))
+    report['elapsed_seconds'] = round(time.monotonic() - started, 3)
+    sys.stdout.write(json.dumps(report) + '\n')
+    sys.stdout.flush()
     return status
 
 

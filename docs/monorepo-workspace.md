@@ -160,7 +160,7 @@ CHECKLIST_BUILD_CONFIGURATION=release CHECKLIST_SIGN_IDENTITY=- \
   --allow-source-edits-and-clean
 ```
 
-The runner marks the output root with the owning native session, label/purpose, required exact `--source-fingerprint` and required ticket keys (`--ticket`, or `CHECKLIST_TICKETS`) before saving originals or building, and passes the keys to every measured stage. If no native ID is exported, supply `--session-id <actual session ID>`; exported identities cannot be overridden. Keep failed outputs protected for inspection. Mark any separately created enclosing qualification run and warmed checkout at creation too, before source/store copies. After preserving the evidence externally, only the owner releases a disposable run; released obsolete fingerprinted runs under `~/Library/Caches/ChecklistQualification` are eligible for whole-run Trash retirement, while the latest installed round stays. Unmarked runs older than seven days are reported with sizes and never retired automatically. See the [root marker procedure](../skills/checklist/references/driven-sessions.md#scratch-cleanup-and-cache-settings).
+The runner marks the output root with the owning native session, label/purpose, required exact `--source-fingerprint` and required ticket keys (`--ticket`, or `CHECKLIST_TICKETS`) before saving originals or building, and passes the keys to every measured stage. If no native ID is exported, supply `--session-id <actual session ID>`; exported identities cannot be overridden. Keep failed outputs protected for inspection. Mark any separately created enclosing qualification run and warmed checkout at creation too, before source/store copies. After preserving the evidence externally, only the owner releases a disposable run; released obsolete fingerprinted runs under `~/Library/Caches/ChecklistQualification` are eligible for whole-run Trash retirement, while the latest installed round stays. An unmarked run can retire whole after seven days without metadata changes if no process currently uses it. The usual workspace, Git, link and installed-round checks still apply. See the [root marker procedure](../skills/checklist/references/driven-sessions.md#scratch-cleanup-and-cache-settings).
 
 If a shared Swift build-slot wrapper applies, run the entire Python command
 through that wrapper so its child Swift commands remain in one reserved slot.
@@ -209,35 +209,63 @@ without a paired `lane-<id>/source`. Paired lanes for every configuration remain
 warm. Stage-only and failed install runs do not retire anything. Cleanup failure
 is logged without turning a successful install into a failed installation.
 
-Each install is a round boundary (CL-359). After it hands back the installer lease and starts the
-build cleanup, also when that cleanup cannot start or fails, the same hook runs the `clean_scratch.py --release-done` step
-in the foreground of the installer (CL-372). The CLI finds its native session through its parent
-processes, so a process that outlives the installer gets a refusal, not a status. This step can add up to about 90 seconds
-to an install (60 for the service wait, 90 with the status reads), plus the scan of the
-marked folders. It covers the installing session (the
-exported `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID` or `CHECKLIST_SESSION_ID`): every
-marked folder of that session whose tickets are all Done or canceled is released.
-Release changes only the marker. The folder moves to the Trash at the next
-`clean_scratch.py --apply`, which still keeps a folder that a running process
-uses. Folders of open or unknown tickets stay marked. With no exported session
-the hook reports `release_done` as skipped. A status read failure keeps the remaining
-markers and prints the CLI's refusal code when available. Either result prints the
-command to run later from the registered project folder in the installing session.
-A release failure never fails the install.
+Each install is a round boundary (CL-359). After handing back the build lease,
+the hook calls `clean_builds.post_install_release` in the install foreground,
+even if the separate build cleanup cannot start. The Checklist CLI finds the
+native session through parent processes. The call uses the actual installing
+session from `CODEX_THREAD_ID`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_SESSION_ID`
+or `CHECKLIST_SESSION_ID`.
 
-The release step waits up to 60 seconds for `checklist service status`, which does
-not require a project or native session. Each probe gets at most 10 seconds
-and a definite refusal stops the wait immediately. After a healthy answer,
-the hook reads project and ticket status once per request through the native
-session. A scoped refusal such as `NATIVE_SESSION_MISMATCH` ends the release with
-the original code. The hook uses `CHECKLIST_WORKSPACE` if set, then a local clone
-origin if available. For a Git archive, invoke the installer from the registered
-Checklist checkout or set `CHECKLIST_WORKSPACE` to that checkout. The
-`release_done_service_wait` log records the probe result, attempts and elapsed
-seconds. The probe and all status reads share the 90-second limit. The foreground step ends with a
-`post_install_release` line and the background step with a `post_install_build` line, in either order;
-each reports its own result. `clean_builds.post_install` runs both steps for a run by hand from a session, and
-its `post_install` line reports both results; a failure of either returns 1.
+The release phase has a two-minute hard limit, including discovery and marker
+writes. Service readiness may use up to 60 seconds within the 90-second
+readiness and ticket-status budget. A scoped refusal such as
+`NATIVE_SESSION_MISMATCH` keeps its original code. Use the registered project
+checkout as the caller workspace, or set `CHECKLIST_WORKSPACE` to that checkout.
+
+Mark a folder for automatic ticket release with `--project-id UUID` and
+`--ticket-id KEY=UUID` for each registered `--ticket KEY`. Install and manual
+apply re-read the project, immutable ticket ID and status at the staged rename
+gate, including for explicit owner releases and genuine nested registrations.
+Each ticket must be Done or Canceled. A reopened ticket, unavailable status
+or changed marker keeps the folder. The service read and filesystem rename
+are separate observations.
+
+Re-mark an unresolved ticket registration to supply exact project and ticket
+IDs. A ticket-free manual owner release from d709732 remains eligible when
+the owner, directory and marker checks pass. Unmarked folders stay outside
+install apply.
+
+An owner release publishes a replacement marker atomically. Only the exact
+marker and directory observations from an uncontested write can preserve the
+previous quiet time. Release checks the marker stamp, directory activity
+events and the direct entries around the exchange. A directory touch restarts
+the quiet period. A competing marker edit or interrupted exchange keeps the
+workspace for inspection. macOS can coalesce directory write events. A
+transient entry that appears and disappears within the exchange can leave the
+same event and entry set as the exchange alone.
+
+Apply has a 20-minute hard limit and reserves time to settle pending moves.
+It keeps the installing checkout and a separately supplied stage checkout.
+During a promotion it borrows the parent's validated publication descriptor.
+The separate background build cleanup releases its copy of that descriptor.
+A two-minute report pass checks the original source names and reconciles
+interrupted runs from their journal intents and rename receipts. A separate
+two-minute pass measures Trash. Each pass reports its own timeout. A missing
+source by itself cannot prove a rename. Read `scratch_receipts_complete` and
+`unresolved_scratch_moves` for gaps, including the observed staged path and identity.
+If sizing fails or the scratch roots change during sizing, `retained_complete`
+is false and `over_budget` stays unknown. A damaged stage journal prevents
+uncertain retirement. Read-only large-folder reporting still runs.
+
+The `post_install_release` JSON report includes release and apply status,
+logical bytes moved, verified move receipts, Trash measurements, and a reason
+for each retained session folder over 1 GB when sizing completes. Retry with
+the same bounded entry from the installing session. Cleanup status is recorded
+separately from the install result. A failed lease handback preserves the lock.
+If timing-file cleanup fails after verification, the installer reports the
+path and preserves the successful exit status. Bounded background build cleanup emits
+its receipts into the append-only capture log. `clean_builds.post_install`
+continues to run the build cleanup and ticket release for manual use.
 A fingerprint folder without a readable `capture-manifest.json` (for example an
 old capture that holds only `build-info.json`) is kept and reported with the
 reason `no capture manifest`; it does not stop the build cleanup.
@@ -405,9 +433,10 @@ Evidence of open tickets stays.
 
 An unmarked round folder with its own `.build` can still hold independently
 registered workspaces (CL-524). When the cache is the parent folder's only
-private-copy indicator, scratch cleanup previews each marked child with its own
-reason. A protected child can stay while eligible released siblings move to the
-Trash. The parent cache, loose evidence and unmarked children stay. Each
+private-copy indicator, scratch cleanup previews marked children and unmarked
+children with private-copy layouts. It keeps unmarked children until the
+seven-day idle rule applies. A protected child can stay while eligible siblings
+move to the Trash. The parent cache, loose evidence and unrelated subfolders stay. Each
 workspace depends on the round directory's identity, directory metadata within
 its shared build caches and build identity receipts outside the independently
 discovered workspaces. A shared receipt for the installed or immediate rollback
@@ -449,11 +478,26 @@ caches and writes inside a workspace with a stable identity can continue.
 Build identity receipts keep their checks. An ordinary shared directory can
 disappear if it held no tracked shared dependencies.
 
-Apply then samples process use of the staged path and original workspace again.
-After that sample, only in-memory path matching and the prepared exclusive
-rename to the Trash remain. The same order applies to whole workspaces and
-partial moves. Only the Trash rename produces a receipt, which still names
-the original source.
+Apply completes staging and preflight before the final gate. Every check in
+the gate takes a fresh observation. Whole workspaces and partial moves use
+the same order.
+
+1. Re-read the status of every bound ticket.
+2. Verify any retained counterpart against current files.
+3. Check the shared build cache, receipts and workspace markers again.
+4. Compare the staged tree with the plan using names, device and inode, size,
+   mode and metadata stamps.
+5. Sample current process use for this workspace, including open files and
+   current directories. Dispatch the prepared exclusive Trash rename at once.
+
+The whole final gate is the window in which changes can go undetected.
+A change to any checked object after its observation can escape detection
+before the rename returns, even while a later check runs. The report lists
+each move and its `final_gate_ms`, from the start of the ticket check to the
+return of the native rename. `residual_window_ms` measures the part from the
+start of the final process sample to that same return. A receipt recovered
+only from the stage journal has neither measurement. A moved folder remains
+restorable from the Trash until the owner empties it.
 
 If a check fails, apply attempts an exclusive rename back to the original
 name and reports the reason. If the original name is occupied, apply keeps
@@ -533,7 +577,7 @@ entry and before the rename completes. Closing that interval requires kernel
 coordination between open and rename. The 28 November 2026 fixture measured
 the native `lsof` and `ps` observation and the exclusive rename for each path.
 The tools expose command return times. The time each process entry was read
-is unavailable.
+is unavailable. These historical measurements predate the final gate.
 
 | Fixture path | Payload files | Load before sample → after rename | Sample start to return | `lsof` return to rename completion | Sample return to rename completion | Rename syscall |
 | --- | ---: | --- | ---: | ---: | ---: | ---: |
@@ -558,8 +602,55 @@ emit a `size_report` JSON line. It gives the `du -sk` sizes of the session scrat
 folders, `.local/evidence`, `.local/build` and
 `~/Library/Caches/ChecklistQualification` (a `--only` run reports only its own
 group). Above `--budget-gb` (default 50, or `CHECKLIST_CLEANUP_BUDGET_GB`), the run
-also writes a `WARNING: CLEANUP BUDGET EXCEEDED` line to stderr. Bytes in the Trash
-stay on disk until the owner empties the Trash.
+also writes a `WARNING: CLEANUP BUDGET EXCEEDED` line to stderr. A new `--mark`
+uses the same budget. Over budget, it returns `OVER_BUDGET` with the ten largest
+retained folders and their reasons. Use `--allow-over-budget --reason TEXT`
+to register a needed workspace and record why in its marker.
+
+`--preview` and `--release-done` include the size, age and `mark_command` for
+unmarked folders larger than 1 GB. Set `CHECKLIST_TICKET` to the actual owning
+ticket and run the reported command to adopt a folder before it ages out.
+Append `--project-id PROJECT_UUID` and `--ticket-id KEY=TICKET_UUID` to bind
+known ticket identities for automatic release.
+An unmarked session folder or qualification run can move whole after seven
+days without metadata changes and a fresh process-use check for open files and
+current directories. Only current open files and current directories protect
+against process use. A process that has exited leaves no observable history
+of its use. An unmarked source archive without `.git` metadata can contain
+edits the check cannot see. The seven-day rule can move the entire folder to
+the Trash, where the owner can restore it. Mark persistent workspaces at
+creation, as required by AGENTS.md. Git metadata, hidden index entries and
+unrecoverable local refs or stash keep the affected checkout. Shared round
+containers and legacy persistent workspace names keep their protections.
+Foreign session scratch requires an explicit owner release.
+
+Resolve the canonical SwiftPM path through `clean_scratch.py --worker-debug-path
+WORKSPACE` before a managed worker build or test. Run the check from the owning
+session and pass the result as `--scratch-path`. For assigned slots, hand off
+the verified path to the worker. The canonical path is `<workspace>/.build`.
+An existing alternate `src/.build` causes a layout refusal while the held marker
+protects the workspace. A safely released registered stage can retire an
+independent duplicate while preserving the canonical cache and release lane.
+
+Mark the workspace that stages a release with `--mark --stage`. Ordinary
+workers can shed rebuildable release lanes at `src/.local/build`. A copied
+capture needs a matching counterpart in the retained checkout with the exact
+captured source and canonical manifest. Apply verifies an app counterpart's
+signature, receipt freshness, binaries and resource inventory, including both
+bundled LaunchAgent plists. Independent nested receipts receive their own
+fingerprint checks. A recognized build receipt with missing or invalid
+identity retains the affected workspace. Qualification roots
+retain the installed and immediate rollback fingerprints.
+
+`trash_bytes` reports the verified current allocation for recorded scratch,
+post-install builds, alternate stage checkouts and same-install obsolete
+bundle retirements. When current allocation cannot be measured, `trash_bytes`
+is unknown and `trash_verified_bytes` shows the measured subtotal.
+`trash_coverage.current_usage` distinguishes partial from unknown current
+usage. `trash_unverified_bytes` and `trash_unverified_logical_bytes` report
+historical estimates separately. Coverage identifies standalone cleanup
+without persisted receipts.
+Only the owner empties the Trash.
 In a preview of either command, the `du` calls run in the background while the folders are
 inspected: each group root is sized as its own block plus parallel `du -sk` calls of up to
 16 children (a hard link shared by two calls counts twice). An apply sizes the folders

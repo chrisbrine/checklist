@@ -3,9 +3,11 @@
 import argparse
 import ctypes
 import json
+import math
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 import uuid
@@ -140,7 +142,44 @@ function run(argv) {
     return results
 
 
-def retire(bundles, keep=None):
+def trash_identity(metadata):
+    birth = getattr(metadata, 'st_birthtime', None)
+    birth = birth if birth is not None and math.isfinite(birth) and birth > 0 else None
+    return [metadata.st_dev, metadata.st_ino, stat.S_IFMT(metadata.st_mode),
+            birth]
+
+
+def bundle_move_receipt(source, destination, size, original):
+    row = {'action': 'post_install_bundle_trashed', 'path': str(source), 'trash': str(destination),
+           'bytes': size, 'trash_identity': None, 'trash_parent_identity': None}
+    try:
+        try:
+            source.lstat()
+        except FileNotFoundError:
+            pass
+        else:
+            raise ValueError('retired bundle source still exists')
+        if original[-1] is None:
+            raise ValueError('retired bundle identity has no birth time')
+        row['trash_identity'] = original
+        try:
+            parent = trash_identity(destination.parent.lstat())
+            if parent[2] != stat.S_IFDIR or parent[3] is None:
+                raise ValueError('bundle Trash parent is not an identified directory')
+            row['trash_parent_identity'] = [parent[0], parent[1], parent[3]]
+            if trash_identity(destination.lstat()) != original:
+                raise ValueError('bundle Trash destination identity does not match the source')
+        except PermissionError:
+            # The native result names the move and the source is absent. A
+            # reader must still match this identity before counting its bytes.
+            return row
+    except (OSError, ValueError) as error:
+        row['trash_identity'] = None
+        row['reason'] = str(error)
+    return row
+
+
+def retire(bundles, keep=None, *, receipt=None):
     # Resolve aliases for process matching, but move the applications entry itself.
     paths = tuple(executable_paths())
     kept_timestamp = previous_timestamp(keep) if keep else None
@@ -164,9 +203,20 @@ def retire(bundles, keep=None):
             continue
         try:
             size = bundle_size(bundle)
+            original = trash_identity(bundle.lstat()) if receipt is not None else None
             destination = trash(bundle)
             moved += size
             print('moved: ' + str(bundle) + ' -> ' + str(destination))
+            if receipt is not None:
+                row = bundle_move_receipt(bundle, destination, size, original)
+                try:
+                    receipt(row)
+                except OSError as error:
+                    print(f'Could not record the Trash move for {bundle}: {error}', file=sys.stderr)
+                    failed = True
+                if row['trash_identity'] is None:
+                    print(f'Could not verify Trash receipt for {bundle}: {row["reason"]}', file=sys.stderr)
+                    failed = True
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
             print('failed: ' + str(bundle) + ' (' + detail + ')', file=sys.stderr)
@@ -189,16 +239,33 @@ def main():
     applications = args.applications_root.expanduser().resolve()
     if not applications.is_dir(): raise ValueError('Applications folder does not exist: ' + str(applications))
     with publication_lock('rollback bundle retirement', inherited=inherited_fd()):
+        log = os.environ.get('CHECKLIST_POST_INSTALL_CLEANUP_LOG')
+        attempt = os.environ.get('CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT')
+        if args.after_install and log and attempt:
+            descriptor = os.open(log, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600)
+            with os.fdopen(descriptor, 'wb', buffering=0) as stream:
+                metadata = os.fstat(stream.fileno())
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid():
+                    raise ValueError('Bundle retirement receipt log is not a caller-owned regular file.')
+
+                def receipt(row):
+                    data = (json.dumps(dict(row, attempt=attempt)) + '\n').encode()
+                    if stream.write(data) != len(data):
+                        raise OSError('could not append the complete bundle retirement receipt')
+
+                status = retire_selected(args, applications, receipt=receipt)
+                receipt({'action': 'post_install_bundle_finished', 'status': status})
+                return status
         return retire_selected(args, applications)
 
 
-def retire_selected(args, applications):
+def retire_selected(args, applications, *, receipt=None):
     if args.after_install:
         keep = application_path(args.keep, applications) if args.keep else None
         if keep and not (keep.name.startswith('.Checklist-previous-') and keep.name.endswith('.app')):
             raise ValueError('--keep must name a .Checklist-previous-*.app bundle in the applications folder.')
         bundles = sorted(path for path in applications.iterdir() if path.name.startswith('.Checklist-') and path.name.endswith('.app'))
-        return retire(bundles, keep)
+        return retire(bundles, keep, receipt=receipt)
     value = args.retire_previous
     if not value:
         value, record = latest_previous(REPO / '.local/build')

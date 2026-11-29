@@ -44,6 +44,7 @@ if ! mkdir "$BUILD_ROOT/.build-lock" 2>/dev/null; then
   exit 1
 fi
 BUILD_LOCK_OWNED=1
+INSTALL_VERIFIED=0
 INCOMING=""
 STAGE_ASSEMBLY=""
 BUILD_SOURCE=""
@@ -91,7 +92,7 @@ cleanup() {
     rmdir "$BUILD_ROOT/.build-lock" || { echo "Cleanup failed to release build lock: $BUILD_ROOT/.build-lock" >&2; cleanup_failed=1; }
   fi
   if [ -n "$INCOMING" ] && [ -d "$INCOMING" ]; then echo "A verified install stage remains for reconciliation: $INCOMING" >&2; fi
-  if [ "$status" = 0 ] && [ "$cleanup_failed" = 1 ]; then status=1; fi
+  if [ "$status" = 0 ] && [ "$cleanup_failed" = 1 ] && [ "${INSTALL_VERIFIED:-0}" != 1 ]; then status=1; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -426,6 +427,8 @@ RECOVERY_ARGS=()
 case "$MODE" in --debug|--logs|--telemetry) RECOVERY_ARGS+=(--replace-only);; esac
 CHECKLIST_PUBLICATION_FD="$PUBLICATION_FD" python3 "$ROOT_DIR/script/install_recovery.py" "$ROOT_DIR" "$DEST" "$INCOMING" "$PREVIOUS" "$REJECTED" \
   "$UPGRADE_PREPARATION" "$INSTALL_STARTED" ${RECOVERY_ARGS[@]+"${RECOVERY_ARGS[@]}"}
+# Verified installs report teardown failures without replacing their success.
+if [ -z "${RECOVERY_ARGS[0]:-}" ]; then INSTALL_VERIFIED=1; fi
 INCOMING=""
 phase stop install
 phase finish
@@ -447,39 +450,124 @@ if [ "$HAD_PREVIOUS" != 1 ]; then PREVIOUS=""; fi
 python3 "$ROOT_DIR/script/install_skill.py" --apply --source "$DEST/Contents/Resources/skills/checklist" >"$CAPTURE_DIR/skill-install.jsonl" 2>"$CAPTURE_DIR/skill-install.stderr" || echo "Warning: the Checklist skill copies were not all installed; report: $CAPTURE_DIR/skill-install.jsonl" >&2
 if [ -s "$CAPTURE_DIR/skill-install.stderr" ]; then cat "$CAPTURE_DIR/skill-install.stderr" >&2 || true; fi
 echo "Skill install report: $CAPTURE_DIR/skill-install.jsonl"
-if ! CHECKLIST_PUBLICATION_FD="$PUBLICATION_FD" python3 "$ROOT_DIR/script/retire_old_bundles.py" --after-install --keep "$PREVIOUS"; then
+POST_INSTALL_CLEANUP_ATTEMPT="$(date -u +%Y%m%dT%H%M%SZ)-$$" || POST_INSTALL_CLEANUP_ATTEMPT="unknown-time-$$"
+if ! CHECKLIST_PUBLICATION_FD="$PUBLICATION_FD" \
+  CHECKLIST_POST_INSTALL_CLEANUP_LOG="$CAPTURE_DIR/post-install-cleanup.jsonl" \
+  CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT="$POST_INSTALL_CLEANUP_ATTEMPT" \
+  python3 "$ROOT_DIR/script/retire_old_bundles.py" --after-install --keep "$PREVIOUS"; then
   echo "Warning: old Checklist bundles could not all move to the Trash; see the retirement output." >&2
 fi
-publication_release
 echo "After the installed checks pass, retire the previous bundle: python3 \"$ROOT_DIR/script/retire_old_bundles.py\" --retire-previous"
 # Keep cleanup after installed checks and off the installation result path.
 post_install_cleanup() {
   local cleanup_log="$CAPTURE_DIR/post-install-cleanup.jsonl"
   local release_status=0
-  : >"$cleanup_log" 2>/dev/null || true
+  # Retain the receipts from previous cleanups of this capture.
+  local cleanup_attempt="${POST_INSTALL_CLEANUP_ATTEMPT:-shell-$$}"
+  printf '{"action":"post_install_cleanup_started","attempt":"%s"}\n' "$cleanup_attempt" >>"$cleanup_log" 2>/dev/null || true
+  # A promotion parent still owns its borrowed descriptor. Keep the shell's
+  # copy for the foreground apply and close it in the background subshell.
+  if [ -z "${CHECKLIST_PUBLICATION_FD:-}" ] && [ -n "${PUBLICATION_FD:-}" ]; then
+    publication_release || echo "Warning: could not close the installer publication descriptor." >&2
+  fi
   # Hand back the installer lease before starting a separately leased cleanup.
   # A concurrent builder wins safely: cleanup refuses its held lock.
+  # Installation has passed. A failed handback leaves the lock for
+  # reconciliation and must not become an EXIT-trap installation failure.
+  BUILD_LOCK_OWNED=0
   if rmdir "$BUILD_ROOT/.build-lock"; then
-    BUILD_LOCK_OWNED=0
-    nohup python3 - "$ROOT_DIR" "$CAPTURE_DIR" >>"$cleanup_log" 2>&1 <<'PYCLEAN' &
-import sys
+    (
+      if [ -n "${PUBLICATION_FD:-}" ]; then publication_release || exit 1; fi
+      exec nohup python3 - "$ROOT_DIR" "$CAPTURE_DIR" "$cleanup_attempt"
+    ) >>"$cleanup_log" 2>&1 <<'PYCLEAN' &
+import json, os, signal, subprocess, sys
+
+worker = r"""
+import json, os, stat, sys
 from pathlib import Path
 sys.path.insert(0,str(Path(sys.argv[1])/'script'))
 from clean_builds import post_install_build
+
+class BuildReceiptOutput:
+    def __init__(self, stream):
+        self.stream = stream
+        self.pending = ''
+
+    def write(self, text):
+        # Keep each record in one append when the foreground shares this log.
+        self.pending += text
+        while '\n' in self.pending:
+            line, self.pending = self.pending.split('\n', 1)
+            self.write_line(line)
+        return len(text)
+
+    def write_line(self, line):
+        try:
+            row = json.loads(line)
+        except ValueError:
+            self.stream.write(line + '\n')
+            self.stream.flush()
+            return
+        if isinstance(row, dict) and row.get('action') == 'trashed':
+            try:
+                destination = Path(row['trash'])
+                entry = destination.lstat()
+                parent = destination.parent.lstat()
+                row['trash_identity'] = [entry.st_dev, entry.st_ino, stat.S_IFMT(entry.st_mode),
+                                         getattr(entry, 'st_birthtime', None)]
+                row['trash_parent_identity'] = [parent.st_dev, parent.st_ino,
+                                                getattr(parent, 'st_birthtime', None)]
+            except (OSError, KeyError):
+                row['trash_identity'] = None
+            line = json.dumps(row, sort_keys=True)
+        self.stream.write(line + '\n')
+        self.stream.flush()
+
+    def flush(self):
+        if self.pending:
+            line, self.pending = self.pending, ''
+            self.write_line(line)
+        self.stream.flush()
+
+sys.stdout = BuildReceiptOutput(sys.stdout)
 try:
-    sys.exit(post_install_build(*sys.argv[1:]))
+    status = post_install_build(*sys.argv[1:3])
 except Exception as error:
     print('Cleanup refused: '+str(error), file=sys.stderr)
-    sys.exit(1)
+    status = 1
+sys.exit(status)
+"""
+result = {'action': 'post_install_build_finished', 'attempt': sys.argv[3], 'status': 1}
+try:
+    child = subprocess.Popen([sys.executable, '-u', '-c', worker, *sys.argv[1:3]],
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+    try:
+        result['status'] = child.wait(timeout=120)
+    except subprocess.TimeoutExpired:
+        result['reason'] = 'background build cleanup reached its 120-second limit'
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            result['reason'] = 'background build cleanup did not stop within the reporting limit'
+except OSError as error:
+    result['reason'] = str(error)
+sys.stdout.write(json.dumps(result) + '\n')
+sys.stdout.flush()
+sys.exit(result['status'])
 PYCLEAN
     echo "Build cleanup started in background (pid $!); report: $cleanup_log"
   else
+    printf '{"action":"post_install_build_finished","attempt":"%s","status":1,"reason":"installer build lease handback failed"}\n' "$cleanup_attempt" >>"$cleanup_log" 2>/dev/null || true
     echo "Warning: build cleanup could not acquire its own lease; run script/clean_builds.py --preview." >&2
   fi
-  # CL-372: the release's status reads stay in the foreground. The CLI finds its native
-  # session through its parent processes, and a process that outlives this script has none.
-  # Bounded: 60 s service wait, 90 s with the reads. A failure never fails the install.
-  python3 - "$ROOT_DIR" >>"$cleanup_log" <<'PYRELEASE' || release_status=$?
+  # CL-372: status reads stay under the installer for native session authority.
+  CHECKLIST_PUBLICATION_FD="${PUBLICATION_FD:-}" CHECKLIST_POST_INSTALL_CLEANUP_LOG="$cleanup_log" \
+  CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT="$cleanup_attempt" \
+    python3 - "$ROOT_DIR" >>"$cleanup_log" 2>&1 <<'PYRELEASE' || release_status=$?
 import json, sys
 from pathlib import Path
 try:
@@ -490,18 +578,25 @@ except Exception as error:
     print(json.dumps({'action':'post_install_release','release_done':{'status':'failed','reason':f'{type(error).__name__}: {error}'}}), flush=True)
     sys.exit(1)
 PYRELEASE
-  case "$release_status" in
-    0) echo "Post-install release finished; report: $cleanup_log" ;;
-    2) echo "Warning: post-install release skipped (no session exported); report: $cleanup_log" >&2 ;;
-    *) echo "Warning: post-install release failed and kept its markers; the install is not affected; report: $cleanup_log" >&2 ;;
-  esac
-  if [ "$release_status" = 2 ]; then
-    printf '%s\n' 'Set INSTALLING_SESSION_ID to the actual installing session ID. Run this from its registered Checklist project folder.' \
-      '  python3 script/clean_scratch.py --release-done --repo "$PWD" --session-id "$INSTALLING_SESSION_ID"' >&2
-  elif [ "$release_status" != 0 ]; then
-    printf '%s\n' 'Run this from your registered Checklist project folder in the installing session.' \
-      '  python3 script/clean_scratch.py --release-done --repo "$PWD"' >&2
+  if [ -n "${PUBLICATION_FD:-}" ]; then
+    publication_release || echo "Warning: could not close the installer publication descriptor." >&2
   fi
+  case "$release_status" in
+    0) echo "Post-install scratch cleanup finished; report: $cleanup_log" ;;
+    2) echo "Warning: post-install scratch cleanup skipped (no session exported); report: $cleanup_log" >&2 ;;
+    *) echo "Warning: post-install scratch cleanup incomplete; report: $cleanup_log" >&2 ;;
+  esac
+  local retry_log retry
+  printf -v retry_log '%q' "$cleanup_log"
+  retry="CHECKLIST_POST_INSTALL_CLEANUP_LOG=$retry_log python3 -c 'import sys; sys.path.insert(0, \"script\"); from clean_builds import post_install_release; sys.exit(post_install_release(\".\"))'"
+  if [ "$release_status" = 2 ]; then
+    printf '%s\n' 'From the installing session and its registered Checklist project folder, supply its actual native session ID if the host exports none.' \
+      "  CHECKLIST_SESSION_ID=\"\$INSTALLING_SESSION_ID\" $retry" >&2
+  elif [ "$release_status" != 0 ]; then
+    printf '%s\n' 'From your registered Checklist project folder in the installing session, rerun the bounded post-install entry.' \
+      "  $retry" >&2
+  fi
+  return 0
 }
 post_install_cleanup
 # Interactive modes can wait indefinitely; retire older bundles before entering them.

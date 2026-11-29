@@ -12,7 +12,7 @@ import tempfile
 import time
 import stat
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'script'))
@@ -931,7 +931,7 @@ class CleanupTests(unittest.TestCase):
             self.assertIn('parent='+shell,text)
             self.assertNotIn('build done',text)
             self.assertLess(result.stdout.index('Build cleanup started in background'),
-                            result.stdout.index('Post-install release finished'))
+                            result.stdout.index('Post-install scratch cleanup finished'))
             self.assertFalse((self.build/'.build-lock').exists())
         finally:
             (capture/'allow-build-cleanup').touch()
@@ -947,15 +947,16 @@ class CleanupTests(unittest.TestCase):
         self.assertLess(body.index("<<'PYCLEAN' &"),body.index("<<'PYRELEASE'"))
 
     def test_hook_release_failure_or_skip_keeps_the_install_successful(self):
-        for body,expected in ((" return 1",'release failed'),(" return 2",'release skipped'),
-                              (" raise RuntimeError('fixture')",'release failed'),(" sys.exit(70)",'release failed')):
+        for body,expected in ((" return 1",'cleanup incomplete'),(" return 2",'cleanup skipped'),
+                              (" raise RuntimeError('fixture')",'cleanup incomplete'),(" sys.exit(70)",'cleanup incomplete')):
             with self.subTest(body=body):
                 result,_,log=self.hook_run(body)
                 self.assertEqual(result.returncode,0,result.stderr)
                 self.assertIn(expected,result.stderr)
-                self.assertIn('python3 script/clean_scratch.py --release-done --repo "$PWD"', result.stderr)
-                if expected == 'release skipped':
-                    self.assertIn('--session-id "$INSTALLING_SESSION_ID"', result.stderr)
+                self.assertIn('post_install_release', result.stderr)
+                self.assertNotIn('clean_scratch.py --apply', result.stderr)
+                if expected == 'cleanup skipped':
+                    self.assertIn('CHECKLIST_SESSION_ID="$INSTALLING_SESSION_ID"', result.stderr)
         result,_,log=self.hook_run(" raise RuntimeError('fixture')")
         self.assertIn('RuntimeError: fixture',log.read_text())
 
@@ -970,7 +971,7 @@ class CleanupTests(unittest.TestCase):
 
     def test_post_install_steps_report_their_own_result(self):
         output=io.StringIO()
-        with contextlib.redirect_stdout(output):
+        with contextlib.redirect_stdout(output), patch.object(clean, 'native_session', return_value=None):
             self.assertEqual(clean.post_install_release(self.repo,release=lambda repo:2),2)
             self.assertEqual(clean.post_install_release(self.repo,release=lambda repo:(_ for _ in ()).throw(RuntimeError('fixture'))),1)
             self.assertEqual(clean.post_install_build(self.repo,self.build/'missing'),1)
@@ -1364,6 +1365,130 @@ class ReleaseDoneAfterInstallTests(unittest.TestCase):
         self.assertTrue(clean_scratch.ticket_released(done))
         self.assertEqual(clean_scratch.native_session({'CLAUDE_CODE_SESSION_ID': 'installer'}), 'installer')
 
+    def test_post_install_applies_the_release_in_the_same_hook_and_reports_retained_folders(self):
+        done = self.work('done', ['CL-1'])
+        kept = self.work('open', ['CL-2'])
+        foreign = self.work('foreign', ['CL-1'], session='other')
+        for folder in (done, kept, foreign):
+            (folder / 'payload').write_bytes(b'scratch bytes' * 4096)
+        trash = self.root / 'Trash'
+        trash.mkdir()
+        installed = self.root / 'installed-info.json'
+        installed.write_text(json.dumps({'source_fingerprint': 'a' * 64}))
+        installer_repo = self.root / 'installing-checkout'
+        installer_repo.mkdir()
+        project_id = '00000000-0000-0000-0000-000000000151'
+        done_id = '00000000-0000-0000-0000-000000000152'
+        held_id = '00000000-0000-0000-0000-000000000153'
+        for folder, key, ticket in ((done, 'CL-1', done_id), (kept, 'CL-2', held_id)):
+            clean_scratch.write_marker(folder, 'installer', 'package', tickets=[key],
+                                       ticket_binding={'project_id': project_id, 'tickets': {key: ticket}})
+        old = max(max(stamp[4:6]) for stamp in clean_scratch.inventory(done).values()) / 1e9
+        output = io.StringIO()
+        commands = []
+        real_clean = clean_scratch.clean
+        real_popen = subprocess.Popen
+
+        statuses = {'CL-1': {'project_id': project_id, 'id': done_id, 'status_category': 'done'},
+                    'CL-2': {'project_id': project_id, 'id': held_id, 'status_category': 'active'}}
+
+        def read_status(keys):
+            return {key: statuses[key] for key in keys}
+
+        def release(repo):
+            return clean_scratch.release_finished([done, kept], 'installer', read_status, installing=True)
+
+        def fixture_process(command, **kwargs):
+            if command[0] != sys.executable:
+                return real_popen(command, **kwargs)
+            commands.append(command)
+            if '--apply' in command:
+                self.assertEqual(command[command.index('--session-id') + 1], 'installer')
+                self.assertIn('--installing-session', command)
+                self.assertNotIn('--include-released', command)
+                self.assertTrue(clean_scratch.ticket_released(done))
+                after = (done / clean_scratch.WORKSPACE_MARKER).stat().st_ctime_ns / 1e9
+                clock = lambda: (old + after) / 2 + clean_scratch.QUIET_SECONDS
+                with patch.object(sys, 'argv', command[1:]), \
+                     patch.object(clean_scratch, 'git_objects', return_value=set()), \
+                     patch.object(clean_scratch, 'cli_status_reader', return_value=read_status), \
+                     patch.object(clean_scratch, 'clean',
+                                  side_effect=lambda *a, **kw: real_clean(*a, **kw, clock=clock,
+                                                                        process_reader=lambda: [])), \
+                     patch.object(sys, 'stdin', io.StringIO(json.dumps({
+                         str(done): clean_scratch.install_release_stamp(done)}))), \
+                     contextlib.redirect_stdout(io.StringIO()) as child_output:
+                    status = clean_scratch.main()
+                completed = child_output.getvalue()
+            elif 'session_storage' in command[2]:
+                status = 0
+                completed = '\n'.join(json.dumps(row) for row in (
+                    {'action': 'scratch_reconcile', 'moves': [], 'unresolved': []},
+                    {'action': 'source_absence', str(done): not done.exists()},
+                    {'action': 'scratch_size', **clean_scratch.session_storage(self.sessions, 'installer')},
+                ))
+            else:
+                self.assertIn('trash_usage', command[2])
+                status = 0
+                completed = json.dumps(clean_scratch.trash_usage())
+            child = MagicMock(returncode=status)
+            child.communicate.return_value = (completed, '')
+            return contextlib.nullcontext(child)
+
+        with patch.dict(os.environ, CODEX_THREAD_ID='installer', CHECKLIST_TRASH_DIR=str(trash)), \
+             patch.object(clean_scratch.publication, 'publication_path', return_value=self.root / 'lock'), \
+             patch.object(clean_scratch, 'LARGE_FOLDER_BYTES', 1024), \
+             patch.object(clean, 'release_workspace', return_value=self.root), \
+             patch.object(clean.subprocess, 'Popen', side_effect=fixture_process), \
+             contextlib.redirect_stdout(output):
+            status = clean.post_install_release(installer_repo, release=release, sessions_root=self.sessions,
+                                                qualification_root=self.qualification, installed_info=installed)
+
+        self.assertEqual(status, 0)
+        self.assertEqual(len(commands), 3)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['release_done']['status'], 'ok')
+        self.assertEqual(report['scratch_apply']['status'], 'ok')
+        self.assertGreater(report['moved_bytes'], 0)
+        self.assertGreater(report['trash_bytes'], 0)
+        move, = report['scratch_moves']
+        self.assertEqual(move['source'], str(done))
+        self.assertTrue(move['source_absent'])
+        self.assertFalse(done.exists())
+        self.assertTrue((Path(move['trash']) / 'payload').is_file())
+        retained, = report['retained']
+        self.assertEqual(retained['path'], str(kept))
+        self.assertEqual(retained['reason'], 'open or unknown ticket status: CL-2')
+        self.assertTrue(foreign.exists())
+
+    def test_post_install_times_out_apply_but_sizes_remaining_scratch(self):
+        kept = self.work('waiting', ['CL-1'])
+        output = io.StringIO()
+        apply, size, trash = MagicMock(pid=1234), MagicMock(returncode=0), MagicMock(returncode=0)
+        trash.communicate.return_value = ('{"trash_bytes":0}', '')
+        apply.communicate.side_effect = [subprocess.TimeoutExpired('scratch apply', 1), ('', '')]
+        size.communicate.return_value = (json.dumps(
+            {'action': 'scratch_size', 'complete': True, 'session_scratch_bytes': 51 * 10**9, 'trash_bytes': 0,
+             'folders': [{'path': str(kept), 'bytes': 51 * 10**9, 'reason': None}]}), '')
+        with patch.dict(os.environ, CODEX_THREAD_ID='installer'), \
+             patch.object(clean, 'release_workspace', return_value=self.root), \
+             patch.object(clean.subprocess, 'Popen',
+                          side_effect=[contextlib.nullcontext(apply), contextlib.nullcontext(size),
+                                       contextlib.nullcontext(trash)]), \
+             patch.object(os, 'killpg') as kill, contextlib.redirect_stdout(output):
+            status = clean.post_install_release(self.root, release=lambda repo: 0,
+                                                sessions_root=self.sessions, qualification_root=self.qualification,
+                                                apply_timeout=1, report_timeout=2)
+        self.assertEqual(status, 1)
+        kill.assert_called_once()
+        apply.communicate.assert_any_call(timeout=1, input='{}')
+        self.assertEqual(size.communicate.call_args.kwargs['timeout'], 2)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['scratch_apply']['status'], 'timed_out')
+        self.assertTrue(report['over_budget'])
+        self.assertIn('time limit', report['retained'][0]['reason'])
+        self.assertTrue(kept.exists())
+
     def test_missing_session_skips_and_status_failure_reports(self):
         self.work('done', ['CL-1'])
         errors = io.StringIO()
@@ -1381,6 +1506,565 @@ class ReleaseDoneAfterInstallTests(unittest.TestCase):
                                         sessions_root=self.sessions, qualification_root=self.qualification)
         self.assertEqual(result, 1)
         self.assertFalse(clean_scratch.read_marker(self.scratch/'done')['released'])
+
+
+
+class PostInstallReviewBlockerTests(unittest.TestCase):
+    setUp = ReleaseDoneAfterInstallTests.setUp
+    work = ReleaseDoneAfterInstallTests.work
+
+    def isolate_trash(self):
+        fake_home = self.root / 'fixture-home'
+        trash = self.root / 'Trash'
+        trash.mkdir()
+        environment = {
+            'HOME': str(fake_home),
+            'CODEX_THREAD_ID': 'installer',
+            'CHECKLIST_TRASH_DIR': str(trash),
+        }
+        self.enterContext(patch.dict(os.environ, environment))
+        return trash
+
+    def test_b1_install_child_borrows_promotion_lock_and_renames_quiet_released_workspace(self):
+        trash = self.isolate_trash()
+        done = self.work('already-released', None)
+        (done / 'work.md').write_text('finished fixture')
+        marker = clean_scratch.write_marker(done, 'installer', release=True)
+        marker['release_origin'] = 'owner'
+        (done / clean_scratch.WORKSPACE_MARKER).write_text(json.dumps(marker))
+        repo = self.root / 'installer-repo'
+        subprocess.run(['git', 'init', '-q', str(repo)], capture_output=True, check=True, timeout=10)
+        installed = self.root / 'installed.json'
+        installed.write_text(json.dumps({'source_fingerprint': 'a' * 64}))
+        output = io.StringIO()
+        real_popen = subprocess.Popen
+
+        def fixture_apply(command, **kwargs):
+            if '--apply' in command:
+                # Keep the actual subprocess, publication lock and native rename.
+                # The fixture clock supplies quiet time without a real wait.
+                bootstrap = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, str(Path(sys.argv[1]).parent))
+import clean_scratch as c
+sys.argv = sys.argv[1:]
+clean = c.clean
+c.clean = lambda *args, **kwargs: clean(
+    *args, **kwargs, clock=lambda: time.time() + 7200, process_reader=lambda: [])
+sys.exit(c.main())
+"""
+                command = [sys.executable, '-c', bootstrap, *command[1:]]
+            return real_popen(command, **kwargs)
+
+        def release(_repo):
+            stamp = clean_scratch.path_stamp(done)
+            authority = {
+                'root_id': [stamp[0], stamp[1], stamp[6]],
+                'marker_stamp': list(clean_scratch.path_stamp(done / clean_scratch.WORKSPACE_MARKER)),
+            }
+            print(json.dumps({'path': str(done), 'action': 'already_released', 'authority': authority}))
+            return 0
+
+        with clean_scratch.publication_lock('test slot promote fixture') as fd, \
+             patch.dict(os.environ, {clean_scratch.publication.INHERITED_FD: str(fd)}), \
+             patch.object(clean.subprocess, 'Popen', side_effect=fixture_apply), \
+             contextlib.redirect_stdout(output):
+            status = clean.post_install_release(
+                repo, release=release, sessions_root=self.sessions, qualification_root=self.qualification,
+                installed_info=installed, apply_timeout=12, report_timeout=12)
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['scratch_apply']['status'], 'ok', f'entry {status}: {report!r}')
+        self.assertEqual(status, 0)
+        self.assertFalse(done.exists())
+        move, = report['scratch_moves']
+        self.assertTrue(move['source_absent'])
+        self.assertGreaterEqual(move['residual_window_ms'], 0)
+        self.assertGreaterEqual(move['final_gate_ms'], move['residual_window_ms'])
+        self.assertEqual((Path(move['trash']) / 'work.md').read_text(), 'finished fixture')
+        self.assertEqual(Path(move['trash']).parent, trash)
+
+
+    def test_b1_shell_passes_promotion_descriptor_only_to_foreground(self):
+        trash = self.isolate_trash()
+        repo = self.root / 'repo'
+        helpers = repo / 'script'
+        helpers.mkdir(parents=True)
+        build = repo / '.local/build'
+        capture = build / ('a' * 64)
+        capture.mkdir(parents=True)
+        (build / '.build-lock').mkdir()
+        obsolete = capture / 'obsolete'
+        obsolete.mkdir()
+        (obsolete / 'payload').write_bytes(b'b' * 4096)
+        destination = trash / 'build-move'
+        helpers.joinpath('clean_builds.py').write_text("""
+import json, os
+from pathlib import Path
+def post_install_build(repo, capture):
+    assert 'CHECKLIST_PUBLICATION_FD' not in os.environ
+    source, trash = Path(capture) / 'obsolete', Path(os.environ['FIXTURE_BUILD_TRASH'])
+    source.rename(trash)
+    print(json.dumps({'path': str(source), 'trash': str(trash), 'action': 'trashed'}))
+    return 0
+def post_install_release(repo):
+    fd = int(os.environ['CHECKLIST_PUBLICATION_FD'])
+    current = os.fstat(fd)
+    expected = Path(os.environ['FIXTURE_PUBLICATION_PATH']).stat()
+    assert (current.st_dev, current.st_ino) == (expected.st_dev, expected.st_ino)
+    log = Path(os.environ['CHECKLIST_POST_INSTALL_CLEANUP_LOG']).read_text().splitlines()
+    assert "bundle attempt " + os.environ['CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT'] in log
+    print('foreground verified the promotion descriptor')
+    return 0
+""")
+        helpers.joinpath('retire_old_bundles.py').write_text("""
+import os
+from pathlib import Path
+descriptor = os.fstat(int(os.environ['CHECKLIST_PUBLICATION_FD']))
+publication = Path(os.environ['FIXTURE_PUBLICATION_PATH']).stat()
+assert (descriptor.st_dev, descriptor.st_ino) == (publication.st_dev, publication.st_ino)
+with open(os.environ['CHECKLIST_POST_INSTALL_CLEANUP_LOG'], 'a') as log:
+    print("bundle attempt " + os.environ['CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT'], file=log)
+""")
+        source = (ROOT / 'script/build_and_run.sh').read_text()
+        lock_helper = source[source.index('publication_release() {'):
+                             source.index('# Only generated output')]
+        start = source.index('post_install_cleanup() {')
+        install_tail = source[source.index('POST_INSTALL_CLEANUP_ATTEMPT='):start]
+        self.assertIn('retire_old_bundles.py" --after-install', install_tail)
+        self.assertNotIn('\npublication_release\n', install_tail)
+        hook = source[start:source.index('# Interactive modes', start)]
+        code = """set -euo pipefail
+PUBLICATION_FD="$CHECKLIST_PUBLICATION_FD"
+PREVIOUS=""
+rmdir() { mv "$1" "$1-released"; }
+""" + lock_helper + install_tail + hook + "\nwait"
+        with clean_scratch.publication_lock('fixture promotion shell') as fd:
+            result = subprocess.run(
+                ['/bin/bash', '-c', code], capture_output=True, text=True, check=True,
+                pass_fds=(fd,), timeout=15, env=dict(os.environ, CHECKLIST_PUBLICATION_FD=str(fd),
+                    ROOT_DIR=str(repo), BUILD_ROOT=str(build), CAPTURE_DIR=str(capture),
+                    FIXTURE_BUILD_TRASH=str(destination),
+                    FIXTURE_PUBLICATION_PATH=str(clean_scratch.publication.publication_path())))
+
+        self.assertIn('scratch cleanup finished', result.stdout)
+        log = (capture / 'post-install-cleanup.jsonl').read_text().splitlines()
+        self.assertIn('foreground verified the promotion descriptor', log)
+        receipt, = [json.loads(line) for line in log if '"action": "trashed"' in line]
+        self.assertEqual(receipt['trash_identity'],
+                         clean_scratch.stage_identity(clean_scratch.path_stamp(destination)))
+        self.assertEqual(receipt['trash_parent_identity'],
+                         clean_scratch.stage_parent_identity(clean_scratch.path_stamp(destination.parent)))
+        self.assertFalse(obsolete.exists())
+        self.assertEqual((destination / 'payload').read_bytes(), b'b' * 4096)
+
+    def test_b9_post_install_build_and_scratch_destinations_are_measured_at_current_size(self):
+        trash = self.isolate_trash()
+        build = self.root / 'repo/.local/build'
+        capture = build / ('c' * 64)
+        capture.mkdir(parents=True)
+        build_destination = trash / 'old-build'
+        build_destination.mkdir()
+        (build_destination / 'payload').write_bytes(b'b' * 10000)
+        (capture / 'post-install-cleanup.jsonl').write_text(json.dumps({
+            'action': 'trashed', 'kind': 'build', 'path': str(capture / 'source'),
+            'trash': str(build_destination), 'bytes': 10**10,
+            'trash_identity': clean_scratch.stage_identity(clean_scratch.path_stamp(build_destination)),
+        }) + '\n')
+
+        moved = self.root / 'scratch-fixture'
+        moved.mkdir()
+        (moved / 'payload').write_bytes(b's' * 10000)
+        mover = clean_scratch.ScratchTrash()
+        stamp = clean_scratch.path_stamp(moved)
+        destination = mover.prepare(moved, stamp)
+        staging = clean_scratch.staging_name(moved, 'c' * 32)
+        staged = moved.with_name(staging)
+        clean_scratch.stage_records_path().parent.mkdir(parents=True, exist_ok=True)
+        clean_scratch.write_stage_records([(moved, staged, stamp, destination)], {moved: 10**10})
+        mover.rename_exclusive(moved, staged)
+        mover.rename_exclusive(staged, destination)
+        expected = sum(clean_scratch.du_sizes([build_destination, destination], strict=True).values())
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            report = clean_scratch.storage_report({'build': [build]}, 10**12)
+
+        self.assertEqual(report['trash_bytes'], expected)
+        self.assertEqual(report['trash_unverified_bytes'], 0)
+
+    def test_b10_release_enumeration_and_marker_writes_share_a_hard_bound(self):
+        self.isolate_trash()
+        output = io.StringIO()
+        release = MagicMock(pid=1234)
+        release.communicate.side_effect = [subprocess.TimeoutExpired('release', 1), ('', '')]
+        ready = MagicMock(returncode=0)
+        ready.communicate.return_value = (json.dumps({
+            'complete': True, 'session_scratch_bytes': 0, 'trash_bytes': 0, 'folders': [],
+            'action': 'scratch_size',
+        }), '')
+
+        def fixture_process(command, **kwargs):
+            is_release = len(command) > 2 and command[1] == '-c' and 'release_phase' in command[2]
+            return contextlib.nullcontext(release if is_release else ready)
+
+        with patch.object(clean, 'release_done', return_value=0), \
+             patch.object(clean.subprocess, 'Popen', side_effect=fixture_process), \
+             patch.object(os, 'killpg'), contextlib.redirect_stdout(output):
+            status = clean.post_install_release(
+                self.root, sessions_root=self.sessions, qualification_root=self.qualification,
+                apply_timeout=3, report_timeout=3)
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['release_done']['status'], 'timed_out')
+        self.assertEqual(status, 1)
+
+    def test_b10_native_move_after_intent_is_reconciled_when_size_inspection_fails(self):
+        trash = self.isolate_trash()
+        done = self.work('interrupted-at-trash-sync', ['CL-1'])
+        payload = b'move returned before stdout reached the parent'
+        (done / 'payload').write_bytes(payload)
+        output = io.StringIO()
+        journal = clean_scratch.stage_records_path()
+        journal.parent.mkdir(parents=True)
+        real_popen = subprocess.Popen
+
+        def fixture_process(command, **kwargs):
+            if '--apply' in command:
+                mover = clean_scratch.ScratchTrash()
+                stamp = clean_scratch.path_stamp(done)
+                destination = mover.prepare(done, stamp)
+                nonce = 'b' * 32
+                staged = done.with_name(clean_scratch.staging_name(done, nonce))
+                # The real child already made this intent durable before the
+                # simulated kernel stop at the next Trash sync.
+                run_id = (kwargs.get('env') or os.environ).get('CHECKLIST_SCRATCH_APPLY_RUN_ID', 'fixture')
+                clean_scratch.append_stage_journal([{
+                    'version': 2, 'nonce': nonce, 'state': 'written', 'name': staged.name,
+                    'source': str(done), 'path': str(staged), 'destination': str(destination),
+                    'identity': clean_scratch.stage_identity(stamp),
+                    'source_parent': clean_scratch.stage_parent_identity(clean_scratch.path_stamp(done.parent)),
+                    'destination_parent': clean_scratch.stage_parent_identity(
+                        clean_scratch.path_stamp(destination.parent)),
+                    'allocated_bytes': 4096, 'logical_bytes': len(payload), 'run_id': run_id,
+                }])
+                mover.rename_exclusive(done, staged)
+                mover.rename_exclusive(staged, destination)
+                child = MagicMock(pid=1234)
+                child.communicate.side_effect = [subprocess.TimeoutExpired('apply', 1), ('', '')]
+                return contextlib.nullcontext(child)
+            if command[0] == sys.executable and command[1] == '-c' and 'session_storage' in command[2]:
+                bootstrap = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import clean_scratch
+def unavailable(*args, **kwargs):
+    raise PermissionError('fixture retained size unavailable')
+clean_scratch.session_storage = unavailable
+"""
+                command = [*command[:2], bootstrap + command[2], *command[3:]]
+            return real_popen(command, **kwargs)
+
+        with patch.object(clean.subprocess, 'Popen', side_effect=fixture_process), \
+             patch.object(os, 'killpg'), contextlib.redirect_stdout(output):
+            status = clean.post_install_release(
+                self.root, release=lambda _repo: 0, sessions_root=self.sessions,
+                qualification_root=self.qualification, apply_timeout=3, report_timeout=8)
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['moved_bytes'], len(payload), report)
+        move, = report['scratch_moves']
+        self.assertTrue(move['source_absent'])
+        self.assertTrue(move['reconciled_from_journal'])
+        self.assertIsNone(move['final_gate_ms'])
+        self.assertIsNone(move['residual_window_ms'])
+        self.assertEqual((Path(move['trash']) / 'payload').read_bytes(), payload)
+        self.assertEqual(Path(move['trash']).parent, trash)
+        self.assertEqual(report['scratch_size']['status'], 'failed')
+        self.assertFalse(report['retained_complete'])
+        self.assertIsNone(report['over_budget'])
+        self.assertIsNotNone(report['trash_bytes'])
+        self.assertEqual(status, 1)
+
+
+
+class PostInstallCoverageTests(unittest.TestCase):
+    setUp = ReleaseDoneAfterInstallTests.setUp
+    work = ReleaseDoneAfterInstallTests.work
+    isolate_trash = PostInstallReviewBlockerTests.isolate_trash
+
+    def test_c9_alternate_capture_counts_current_same_install_bundle_and_build_allocations(self):
+        trash = self.isolate_trash()
+        repo = self.root / 'installer'
+        repo.mkdir()
+        build = self.root / 'alternate/.local/build'
+        capture = build / ('a' * 64)
+        capture.mkdir(parents=True)
+        destination = trash / 'obsolete-output'
+        destination.mkdir()
+        (destination / 'payload').write_bytes(b'build' * 3000)
+        misplaced = self.root / 'not-trash'
+        misplaced.mkdir()
+        (misplaced / 'payload').write_bytes(b'outside-trash' * 20_000)
+        applications = self.root / 'Applications'
+        applications.mkdir()
+        obsolete_bundle = applications / '.Checklist-previous-20260101T000000Z-9.app'
+        obsolete_bundle.mkdir()
+        (obsolete_bundle / 'payload').write_bytes(b'old bundle' * 20_000)
+        log = capture / 'post-install-cleanup.jsonl'
+        attempt = 'fixture-install'
+        rows = []
+        for path in (destination, misplaced):
+            rows.append({'action': 'trashed', 'kind': 'build', 'path': str(capture / path.name),
+                         'trash': str(path), 'bytes': 10**10,
+                         'trash_identity': clean_scratch.stage_identity(clean_scratch.path_stamp(path)),
+                         'trash_parent_identity': clean_scratch.stage_parent_identity(
+                             clean_scratch.path_stamp(path.parent))})
+        rows.append({'action': 'post_install_build_finished', 'attempt': attempt, 'status': 0})
+        log.write_text(''.join(json.dumps(row) + '\n' for row in rows))
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'script/retire_old_bundles.py'), '--after-install',
+             '--keep', '', '--applications-root', str(applications)],
+            env=dict(os.environ, CHECKLIST_POST_INSTALL_CLEANUP_LOG=str(log),
+                     CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT=attempt),
+            capture_output=True, text=True, timeout=15, check=True)
+        self.assertIn('moved: ', result.stdout)
+        retired, = trash.glob('.Checklist-*.app')
+        self.assertFalse(obsolete_bundle.exists())
+        receipts = [json.loads(line) for line in log.read_text().splitlines()]
+        receipt, = [row for row in receipts if row['action'] == 'post_install_bundle_trashed']
+        self.assertEqual(receipt['attempt'], attempt)
+        self.assertEqual(receipt['path'], str(obsolete_bundle))
+        self.assertEqual(receipt['trash'], str(retired))
+        self.assertEqual(receipt['trash_identity'], clean_scratch.stage_identity(clean_scratch.path_stamp(retired)))
+        self.assertEqual(receipt['trash_parent_identity'],
+                         clean_scratch.stage_parent_identity(clean_scratch.path_stamp(trash)))
+        self.assertIn({'action': 'post_install_bundle_finished', 'attempt': attempt, 'status': 0},
+                      receipts)
+        expected = clean_scratch.du_sizes([destination, retired], strict=True)
+        output = io.StringIO()
+        real_popen = subprocess.Popen
+
+        def fixture_process(command, **kwargs):
+            if '--apply' in command:
+                child = MagicMock(returncode=0)
+                child.communicate.return_value = ('', '')
+                return contextlib.nullcontext(child)
+            return real_popen(command, **kwargs)
+
+        with patch.dict(os.environ, CHECKLIST_POST_INSTALL_CLEANUP_LOG=str(log),
+                        CHECKLIST_POST_INSTALL_CLEANUP_ATTEMPT=attempt), \
+             patch.object(clean.subprocess, 'Popen', side_effect=fixture_process), \
+             contextlib.redirect_stdout(output):
+            clean.post_install_release(repo, release=lambda _: 0, sessions_root=self.sessions,
+                                       qualification_root=self.qualification, report_timeout=8)
+
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['trash_bytes'], sum(expected.values()), report)
+        self.assertEqual(report['trash_verified_bytes'], sum(expected.values()), report)
+        coverage = report['trash_coverage']
+        self.assertNotIn('retire_old_bundles.py --after-install', coverage['uncovered_routes'])
+        self.assertIn('standalone build, evidence, slot, and bundle retirement',
+                      coverage['uncovered_routes'])
+        self.assertEqual(coverage['current_usage'], 'partial')
+        self.assertEqual(report['trash_unverified_bytes'], 0)
+
+        retired.rename(self.root / 'restored-by-owner.app')
+        retired.mkdir()
+        (retired / 'unrelated').write_bytes(b'unrelated' * 20_000)
+        usage = clean_scratch.trash_usage([build], cleanup_log=log, cleanup_attempt=attempt)
+        self.assertEqual(usage['trash_bytes'], expected[destination])
+
+    def test_r6_replaced_trash_parent_keeps_its_receipt_historical(self):
+        trash = self.isolate_trash()
+        build = self.root / 'installer/.local/build'
+        capture = build / ('f' * 64)
+        capture.mkdir(parents=True)
+        log = capture / 'post-install-cleanup.jsonl'
+        destination = trash / 'same-item'
+        destination.mkdir()
+        (destination / 'payload').write_bytes(b'payload' * 3000)
+        logical = 10**9
+        log.write_text(json.dumps({
+            'action': 'trashed', 'path': str(capture / 'obsolete'), 'trash': str(destination),
+            'trash_identity': clean_scratch.stage_identity(clean_scratch.path_stamp(destination)),
+            'trash_parent_identity': clean_scratch.stage_parent_identity(clean_scratch.path_stamp(trash)),
+            'bytes': logical,
+        }) + '\n')
+        renamed_trash = trash.rename(self.root / 'old-trash')
+        trash.mkdir()
+        (renamed_trash / destination.name).rename(destination)
+
+        usage = clean_scratch.trash_usage([build], cleanup_log=log)
+
+        self.assertIsNone(usage['trash_bytes'])
+        self.assertEqual(usage['trash_verified_bytes'], 0)
+        self.assertEqual(usage['trash_unverified_logical_bytes'], logical)
+        self.assertEqual(usage['trash_coverage']['current_usage'], 'unknown')
+        self.assertEqual(usage['trash_unknown_entries'], 1)
+
+    def test_r7_failed_lease_handback_keeps_success_through_real_exit_trap(self):
+        repo = self.root / 'installer'
+        helpers = repo / 'script'
+        helpers.mkdir(parents=True)
+        build = repo / '.local/build'
+        capture = build / ('b' * 64)
+        capture.mkdir(parents=True)
+        lock = build / '.build-lock'
+        lock.mkdir()
+        evidence = lock / 'unexpected'
+        evidence.write_text('preserve fixture lock')
+        helpers.joinpath('clean_builds.py').write_text(
+            'def post_install_release(repo):\n    raise TimeoutError("fixture cleanup failure")\n')
+        source = (ROOT / 'script/build_and_run.sh').read_text()
+        exit_trap = source[source.index('cleanup() {'):source.index('TIMING_FILE="$(mktemp')]
+        start = source.index('post_install_cleanup() {')
+        hook = source[start:source.index('# Interactive modes', start)]
+        code = """set -euo pipefail
+STAGE_ASSEMBLY='' VERIFICATION_RECEIPT='' TIMING_FILE='' INCOMING='' PUBLICATION_FD=''
+BUILD_LOCK_OWNED=1
+rmdir() { [ -f "$1/unexpected" ] && return 1; return 2; }
+""" + exit_trap + '\necho "Installed successfully"\n' + hook
+        result = subprocess.run(['/bin/bash', '-c', code], capture_output=True, text=True, timeout=8,
+                                env=dict(os.environ, ROOT_DIR=str(repo), BUILD_ROOT=str(build),
+                                         CAPTURE_DIR=str(capture), CHECKLIST_PUBLICATION_FD=''))
+        self.assertEqual(result.returncode, 0, (result.stdout, result.stderr))
+        self.assertIn('Installed successfully', result.stdout)
+        self.assertIn('Warning: build cleanup', result.stderr)
+        self.assertIn('scratch cleanup incomplete', result.stderr)
+        self.assertNotIn('Cleanup failed to release build lock', result.stderr)
+        self.assertEqual(evidence.read_text(), 'preserve fixture lock')
+
+    def test_c10_timing_cleanup_refusal_preserves_only_verified_install_success(self):
+        build = self.root / '.local/build'
+        build.mkdir(parents=True)
+        timing = build / 'timing.fixture'
+        timing.write_text('preserve timing after refusal')
+        source = (ROOT / 'script/build_and_run.sh').read_text()
+        initialize = source[source.index('BUILD_LOCK_OWNED=1'):source.index('publication_acquire() {')]
+        exit_trap = source[source.index('cleanup() {'):source.index('TIMING_FILE="$(mktemp')]
+        start = source.index('# Installed verification is mandatory')
+        verify = source[start:source.index('phase stop install', start)]
+        code = 'set -euo pipefail\n' + initialize + """
+BUILD_LOCK_OWNED=0
+rm() { [ "$#" = 2 ] && [ "$1" = -f ] && [ "$2" = "$TIMING_FILE" ] && return 73; return 74; }
+python3() {
+  [[ "$1" = */install_recovery.py ]] || return 75
+  if [ "$VERIFY_STATUS" != 0 ]; then return "$VERIFY_STATUS"; fi
+  if [ "$MODE" = --debug ]; then [ "$#" = 9 ] && [ "$9" = --replace-only ]; else [ "$#" = 8 ]; fi
+}
+""" + exit_trap + verify + '\necho "Installed successfully"\nexit "$FINAL_STATUS"\n'
+        for mode, verification, final, expected in [
+            ('--verify', 0, 0, 0),
+            ('--verify', 42, 0, 42),
+            ('--verify', 0, 43, 43),
+            ('--debug', 0, 0, 1),
+        ]:
+            with self.subTest(mode=mode, verification=verification, final=final):
+                result = subprocess.run(
+                    ['/bin/bash', '-c', code], capture_output=True, text=True, timeout=8,
+                    env=dict(os.environ, ROOT_DIR=str(self.root), BUILD_ROOT=str(build), MODE=mode,
+                             TIMING_FILE=str(timing), VERIFY_STATUS=str(verification), FINAL_STATUS=str(final),
+                             DEST='fixture-dest', PREVIOUS='fixture-previous', REJECTED='fixture-rejected',
+                             UPGRADE_PREPARATION='{}', INSTALL_STARTED='0'),
+                )
+                self.assertEqual(result.returncode, expected, (result.stdout, result.stderr))
+                self.assertIn(f'Cleanup failed for timing file: {timing}', result.stderr)
+                self.assertEqual('Installed successfully' in result.stdout, verification == 0)
+                self.assertEqual(timing.read_text(), 'preserve timing after refusal')
+
+    def test_a3_retained_sizing_completes_even_if_trash_measurement_times_out(self):
+        self.isolate_trash()
+        output = io.StringIO()
+
+        def fake_process(command, **kwargs):
+            process = MagicMock(returncode=0, pid=1234)
+            if 'trash_usage' in command[2] and '--apply' not in command:
+                process.communicate.side_effect = [subprocess.TimeoutExpired('trash sizing', 1), ('', '')]
+            elif 'session_storage' in command[2] and '--apply' not in command:
+                row = {'action': 'scratch_size', 'complete': True, 'session_scratch_bytes': 3, 'folders': []}
+                process.communicate.return_value = (json.dumps(row), '')
+            else:
+                process.communicate.return_value = ('', '')
+            return contextlib.nullcontext(process)
+
+        with patch.object(clean.subprocess, 'Popen', side_effect=fake_process), \
+             patch.object(os, 'killpg'), contextlib.redirect_stdout(output):
+            clean.post_install_release(self.root, release=lambda _: 0, sessions_root=self.sessions,
+                                       qualification_root=self.qualification, report_timeout=1)
+
+        report = json.loads(output.getvalue())
+        self.assertTrue(report['retained_complete'], report)
+        self.assertEqual(report['session_scratch_bytes'], 3)
+        self.assertEqual(report['trash_coverage']['current_usage'], 'unknown')
+
+    def test_c11_post_install_marks_new_scratch_root_incomplete(self):
+        self.isolate_trash()
+        existing = self.work('already retained', ['CL-1'])
+        waiting = self.work('open ticket', ['CL-2'])
+        newly_published = self.sessions / 'spare-Checklist-new' / 'installer' / 'scratchpad' / 'new worker'
+        allocations = {existing: 2 * 10**9, waiting: 3 * 10**9, existing.parent: 5 * 10**9,
+                       newly_published: 51 * 10**9, newly_published.parent: 51 * 10**9}
+        size_observations = []
+        output = io.StringIO()
+
+        def sizes(paths):
+            newly_published.mkdir(parents=True, exist_ok=True)
+            return {path: allocations[path] for path in paths}
+
+        def fixture_process(command, **kwargs):
+            if '--apply' in command:
+                rows = [{'action': 'preview', 'path': str(existing),
+                         'reason': 'running process uses this workspace'}]
+            elif 'session_storage' in command[2]:
+                observed = clean_scratch.session_storage(self.sessions, 'installer')
+                size_observations.append(observed)
+                rows = [{'action': 'scratch_size', **observed}]
+            else:
+                rows = []
+            child = MagicMock(returncode=0)
+            child.communicate.return_value = ('\n'.join(map(json.dumps, rows)), '')
+            return contextlib.nullcontext(child)
+
+        def release(_repo):
+            print(json.dumps({'action': 'kept', 'path': str(waiting), 'reason': 'ticket CL-2 is open'}))
+            return 0
+
+        with patch.object(clean_scratch, 'background_sizes', return_value=sizes), \
+             patch.object(clean, 'release_workspace', return_value=self.root), \
+             patch.object(clean.subprocess, 'Popen', side_effect=fixture_process), \
+             contextlib.redirect_stdout(output):
+            status = clean.post_install_release(self.root, release=release, sessions_root=self.sessions,
+                                                qualification_root=self.qualification)
+
+        self.assertTrue(newly_published.is_dir())
+        report = json.loads(output.getvalue())
+        self.assertFalse(report['retained_complete'], report)
+        self.assertIsNone(report['over_budget'])
+        self.assertEqual(report['scratch_size']['status'], 'incomplete')
+        self.assertIn('changed during size inspection', report['scratch_size']['reason'])
+        self.assertEqual({row['path']: row['reason'] for row in report['retained']},
+                         {str(existing): 'running process uses this workspace',
+                          str(waiting): 'ticket CL-2 is open'})
+        observed, = size_observations
+        self.assertFalse(observed['complete'], observed)
+        self.assertEqual(status, 1)
+
+    def test_a5_reconciliation_reports_observed_staging_identity(self):
+        self.isolate_trash()
+        source = self.work('staged-fixture', ['CL-1'])
+        stamp = clean_scratch.path_stamp(source)
+        mover = clean_scratch.ScratchTrash()
+        destination = mover.prepare(source, stamp)
+        staged = source.with_name(clean_scratch.staging_name(source, 'a' * 32))
+        clean_scratch.stage_records_path().parent.mkdir(parents=True)
+        clean_scratch.write_stage_records([(source, staged, stamp, destination)], {source: 4096},
+                                          run_id='fixture-stopped-between-renames', logical={source: 100})
+        mover.rename_exclusive(source, staged)
+        receipt, = clean_scratch.reconcile_install_trash('fixture-stopped-between-renames')['unresolved']
+        self.assertEqual(receipt.get('staged_path'), str(staged), receipt)
+        self.assertEqual(receipt['staged_identity'], clean_scratch.stage_identity(stamp))
+
 
 
 class TmpdirIsolationTests(unittest.TestCase):

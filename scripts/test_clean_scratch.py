@@ -1,11 +1,15 @@
 """Scratch cleanup tests use temporary fixtures only; never real scratch or Trash."""
 import ast
+import errno
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, contextmanager, redirect_stdout
+from datetime import datetime, timezone
 import io
 import json
 import os
 from pathlib import Path
+import plistlib
+import shutil
 import subprocess
 import stat
 import sys
@@ -19,6 +23,102 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'script'))
 import clean_scratch as cleanup
 import publication_lock as publication
 from retire_old_bundles import trash
+
+
+def capture_pair(test, worker, capture_source=b'immutable checkout source', *, stage=False):
+    """Write both sides of the captured source layout with a real manifest digest."""
+    inventory_helper = Path(cleanup.__file__).with_name('build_input_inventory.py')
+    agents = ('org.checklist.service.plist', 'org.checklist.coordination.plist')
+    files = {
+        'VERSION': b'0.0.1\n',
+        'Package.swift': test.package,
+        'Package.resolved': b'{}\n',
+        'Sources/File.swift': capture_source,
+        'Resources/AppIcon.icns': b'fixture icon',
+        'script/build_input_inventory.py': inventory_helper.read_bytes(),
+    }
+    for agent in agents:
+        files['Resources/' + agent] = (inventory_helper.parent.parent / 'Resources' / agent).read_bytes()
+    for folder in ('skills', 'plugins', 'templates'):
+        files[folder + '/fixture/payload.txt'] = folder.encode()
+    inputs = [{'path': path, 'sha256': cleanup.hashlib.sha256(payload).hexdigest(),
+               'size': len(payload), 'executable': False} for path, payload in sorted(files.items())]
+    manifest = {'inputs': inputs, 'configuration': 'release',
+                'toolchain': 'fixture', 'build_scope': 'install'}
+    canonical = json.dumps(manifest, sort_keys=True, separators=(',', ':')).encode()
+    fingerprint = cleanup.hashlib.sha256(canonical).hexdigest()
+    manifest.update(schema_version=1, source_root=str(test.repo), source_fingerprint=fingerprint,
+                    build_id=fingerprint[:16], build_number=10, production_version='0.0.1',
+                    version='0.0.1.1', signing_profile='ad-hoc', signing_identity_sha256='e' * 64,
+                    installable=True)
+    lane = Path('.local/build') / fingerprint
+    original, local = test.repo / lane, worker / 'src' / lane
+    for capture in (original, local):
+        test.write(capture, 'capture-manifest.json', json.dumps(manifest).encode())
+        for path, payload in files.items():
+            test.write(capture, 'source/' + path, payload)
+        if not stage:
+            continue
+        names = ('ChecklistApp', 'ChecklistService', 'checklist')
+        resources = 'Checklist.app/Contents/Resources/'
+        test.write(capture, resources + 'build-info.json', json.dumps(manifest).encode())
+        test.write(capture, resources + 'source-manifest.json', json.dumps(manifest).encode())
+        test.write(capture, resources + 'AppIcon.icns', files['Resources/AppIcon.icns'])
+        for agent in agents:
+            test.write(capture, 'Checklist.app/Contents/Library/LaunchAgents/' + agent,
+                       files['Resources/' + agent])
+        for path, content in files.items():
+            if path.split('/', 1)[0] in {'skills', 'plugins', 'templates'}:
+                test.write(capture, resources + path, content)
+        plist = {'CFBundleIdentifier': 'org.checklist.app', 'CFBundleExecutable': 'ChecklistApp',
+                 'CFBundleIconFile': 'AppIcon', 'CFBundleShortVersionString': '0.0.1',
+                 'CFBundleVersion': '10', 'ChecklistVersion': '0.0.1.1',
+                 'ChecklistBuildID': manifest['build_id']}
+        test.write(capture, 'Checklist.app/Contents/Info.plist', plistlib.dumps(plist))
+        for name in names:
+            test.write(capture, 'Checklist.app/Contents/MacOS/' + name, name.encode()).chmod(0o755)
+        write_stage_receipt(test, capture, manifest)
+    return fingerprint, original, local
+
+
+def write_stage_receipt(test, capture, manifest, *, bundle=None):
+    binaries = (bundle if bundle is not None else capture / 'Checklist.app') / 'Contents/MacOS'
+    receipt = {'schema_version': 1, 'build_id': manifest['build_id'],
+               'source_fingerprint': manifest['source_fingerprint'], 'captured_source_verified': True,
+               'verified_at': datetime.now(timezone.utc).isoformat(), 'binary_sha256': {
+                   name: cleanup.hashlib.sha256((binaries / name).read_bytes()).hexdigest()
+                   for name in ('ChecklistApp', 'ChecklistService', 'checklist')}}
+    return test.write(capture, 'build-verification.json', json.dumps(receipt).encode())
+
+
+def sign_fixture_stage(capture):
+    bundle = capture / 'Checklist.app'
+    codesign = '/usr/bin/codesign'
+    for name in ('ChecklistApp', 'ChecklistService', 'checklist'):
+        binary = bundle / 'Contents/MacOS' / name
+        shutil.copyfile('/usr/bin/true', binary)
+        if name != 'ChecklistApp':
+            subprocess.run([codesign, '--force', '--sign', '-', '--timestamp=none',
+                            '--identifier', 'org.checklist.' + name, str(binary)],
+                           capture_output=True, check=True)
+    subprocess.run([codesign, '--force', '--sign', '-', '--timestamp=none',
+                    '--identifier', 'org.checklist.app', str(bundle)],
+                   capture_output=True, check=True)
+    subprocess.run([codesign, '--verify', '--deep', '--strict', str(bundle)],
+                   capture_output=True, check=True)
+
+
+def fixture_ticket_binding(keys):
+    return {'project_id': '00000000-0000-0000-0000-000000000001',
+            'tickets': {key: f'00000000-0000-0000-0000-{int(key.rsplit("-", 1)[1]) + 1:012}' for key in keys}}
+
+
+def fixture_ticket_status(statuses):
+    def read(keys):
+        binding = fixture_ticket_binding(keys)
+        return {key: {'project_id': binding['project_id'], 'id': binding['tickets'][key],
+                      'status_category': statuses[key]} for key in keys if key in statuses}
+    return read
 
 
 class CleanScratchTests(unittest.TestCase):
@@ -76,6 +176,11 @@ class CleanScratchTests(unittest.TestCase):
                                    apply=apply, process_reader=kwargs.pop('process_reader', lambda: []),
                                    clock=lambda: self.now, session_id=kwargs.pop('session_id', 'session'), **kwargs)
         return result, [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def cli(self):
+        return ['clean_scratch.py', '--session-id', 'session', '--sessions-root', str(self.sessions),
+                '--qualification-root', str(self.qualification), '--repo', str(self.repo),
+                '--installed-info', str(self.installed)]
 
     def test_preview_counts_history_build_unknown_and_git_metadata_without_mutation(self):
         item = self.item()
@@ -285,22 +390,23 @@ class CleanScratchTests(unittest.TestCase):
                     self.write(root, '.git/config', b'preserve')
                 self.assertEqual(self.plan(root, kind='qualification')['moves'], [])
 
-    def test_unmarked_older_than_seven_days_is_reported_with_size_but_never_moved(self):
+    def test_unmarked_qualification_with_link_retains_link_and_store(self):
         root = self.item('unknown', qualification=True)
         self.write(root, 'store/checklist.sqlite', b'unknown-store')
         outside = self.root / 'outside';outside.mkdir();self.write(outside, 'file', b'not counted')
         (root / 'link').symlink_to(outside)
         before = cleanup.inventory(root)
-        self.assertEqual(self.run_cleanup()[1], [])  # Under seven days.
+        self.assertEqual(self.run_cleanup()[1][0]['eligible_paths'], [])  # Under seven days.
         self.now += 8 * 24 * 60 * 60
         for apply in [False, True]:
             result, records = self.run_cleanup(apply=apply, include_released=True)
             self.assertEqual(result, 0)
             self.assertEqual(len(records), 1)
-            self.assertEqual(records[0]['action'], 'unmarked_qualification')
+            self.assertTrue(records[0]['unmarked'])
             self.assertGreater(records[0]['age_seconds'], 7 * 24 * 60 * 60)
             self.assertEqual(records[0]['total_bytes'], sum(e[3] for e in before.values() if not stat.S_ISDIR(e[2])))
             self.assertEqual(records[0]['eligible_paths'], [])
+            self.assertIn('contains links', records[0]['reason'])
             self.assertEqual(cleanup.inventory(root), before)
         self.assertEqual(list(self.trash.iterdir()), [])
 
@@ -362,7 +468,7 @@ class CleanScratchTests(unittest.TestCase):
 
     def test_qualification_marker_cli_and_corrupt_or_linked_roots_fail_closed(self):
         root = self.item('marked-by-cli', qualification=True)
-        with patch.object(sys, 'argv', ['clean_scratch.py', '--mark', str(root),
+        with patch.object(sys, 'argv', self.cli() + ['--mark', str(root),
                 '--purpose', 'qualification', '--source-fingerprint', 'b' * 64, '--ticket', 'CL-1']), redirect_stdout(io.StringIO()):
             self.assertEqual(cleanup.main(), 0)
         self.assertEqual(cleanup.read_marker(root)['source_fingerprint'], 'b' * 64)
@@ -503,14 +609,16 @@ class CleanScratchTests(unittest.TestCase):
 
     def test_mark_and_release_commands_keep_owner_and_require_purpose(self):
         item = self.item('rv2')
-        argv = ['clean_scratch.py', '--session-id', 'session']
+        argv = self.cli()
         for mode in [['--mark', str(item), '--purpose', 'review slot', '--ticket', 'CL-7'], ['--release', str(item)]]:
             with patch.object(sys, 'argv', argv + mode), redirect_stdout(io.StringIO()), \
                  patch.object(cleanup, 'git_objects', side_effect=AssertionError('marker command used Git')):
                 self.assertEqual(cleanup.main(), 0)
         value = cleanup.read_marker(item)
+        self.assertGreater(value.pop('pre_release_marker_ns'), 0)
+        self.assertEqual(value.pop('workspace_identity'), cleanup.workspace_identity(item))
         self.assertEqual(value, {'version': 1, 'session_id': 'session', 'purpose': 'review slot', 'released': True,
-                                 'tickets': ['CL-7']})
+                                 'tickets': ['CL-7'], 'release_origin': 'owner'})
         with self.assertRaisesRegex(ValueError, 'another scratch session'):
             cleanup.write_marker(item, 'foreign', release=True)
         with self.assertRaisesRegex(ValueError, 'nonblank'):
@@ -536,9 +644,10 @@ class CleanScratchTests(unittest.TestCase):
         foreign = self.item('foreign', qualification=True);self.write(foreign, '.build/object')
         self.mark(foreign, session='other-session', release=True)
         own = self.item('own', qualification=True);self.mark(own, release=True)
-        self.assertEqual(list(cleanup.candidates(self.sessions, self.qualification, 'session')), [(own, 'qualification')])
+        self.assertEqual(set(cleanup.candidates(self.sessions, self.qualification, 'session')),
+                         {(own, 'qualification'), (unknown, 'qualification')})
         found = list(cleanup.candidates(self.sessions, self.qualification, 'session', True))
-        self.assertEqual({p for p, _ in found}, {own, foreign})
+        self.assertEqual({p for p, _ in found}, {own, foreign, unknown})
         with self.assertRaisesRegex(ValueError, 'owning session'):
             cleanup.write_marker(foreign, 'session', release=True)
 
@@ -711,7 +820,10 @@ class CleanScratchTests(unittest.TestCase):
         self.assertEqual(len(moves), 1)
         self.assertEqual(moves[0]['source'], str(expected))
         self.assertEqual(moves[0]['bytes'], size)
-        self.assertEqual(summary['destinations'], [{k: v for k, v in moves[0].items() if k != 'action'}])
+        self.assertEqual(moves[0]['journal_state'], 'pending')
+        terminal = {key: value for key, value in moves[0].items() if key != 'action'}
+        terminal['journal_state'] = 'settled'
+        self.assertEqual(summary['destinations'], [terminal])
         self.assertEqual(summary['planned_move_count'], 1)
         self.assertEqual(summary['moved_count'], 1)
         self.assertEqual(summary['moved_bytes'], size)
@@ -1230,7 +1342,8 @@ class CleanScratchTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertLess(elapsed, 60, f'large tree apply took {elapsed:.2f}s')
         self.assertEqual(processes.call_count, 759)  # Planning, 8 group preflights, 3 samples per move.
-        self.assertEqual(inspected.call_count, 750)  # Plan, staged validation and post-move walks.
+        # Plan, staged validation, two fresh walks inside the gate, and post-move.
+        self.assertEqual(inspected.call_count, 1250)
         summaries = [r for r in records if r['action'] == 'trashed']
         self.assertEqual(len(summaries), 250)
         self.assertEqual(sum(r['build_bytes'] for r in summaries), 11_000_032_000)
@@ -1268,7 +1381,8 @@ class CleanScratchTests(unittest.TestCase):
         # A preview starts background sizes after inspection and plans in a process pool (CL-359 speed).
         self.assertTrue(callable(kwargs.pop('after_inspection')))
         self.assertIs(kwargs.pop('preview_pool'), cleanup.preview_executor)
-        self.assertEqual(kwargs, {'session_id': 'session', 'include_released': False})
+        self.assertEqual(kwargs, {'session_id': 'session', 'include_released': False,
+                                  'owned_qualification': False, 'deadline': None})
 
     # CL-359: ticket registration, automatic release and size budget.
     def ticket_item(self, name, tickets, files=True):
@@ -1278,12 +1392,13 @@ class CleanScratchTests(unittest.TestCase):
             self.write(item, 'notes.md', b'unique work ' + name.encode())
             self.write(item, '.build/output.o', b'1234')
             self.write(item, 'store/checklist.sqlite', b'copied store')
-        cleanup.write_marker(item, 'session', 'package workspace', tickets=tickets)
+        cleanup.write_marker(item, 'session', 'package workspace', tickets=tickets,
+                             ticket_binding=fixture_ticket_binding(tickets))
         return item
 
     def test_mark_cli_requires_ticket_and_records_sorted_keys(self):
         item = self.item('P1')
-        base = ['clean_scratch.py', '--session-id', 'session']
+        base = self.cli()
         for bad in [['--mark', str(item), '--purpose', 'package'],
                     ['--mark', str(item), '--purpose', 'package', '--ticket', 'cl-1'],
                     ['--preview', '--ticket', 'CL-1']]:
@@ -1316,7 +1431,8 @@ class CleanScratchTests(unittest.TestCase):
         cleanup.write_marker(untagged, 'session', 'old mark without ticket')
         nested = self.item('container');nested_child = nested / 'P-nested';nested_child.mkdir()
         self.write(nested_child, 'notes.md', b'nested work')
-        cleanup.write_marker(nested_child, 'session', 'nested package', tickets=['CL-1'])
+        cleanup.write_marker(nested_child, 'session', 'nested package', tickets=['CL-1'],
+                             ticket_binding=fixture_ticket_binding(['CL-1']))
         foreign = self.item('P-foreign', session='other')
         cleanup.write_marker(foreign, 'other', 'other session work', tickets=['CL-1'])
         statuses = {'CL-1': 'done', 'CL-2': 'canceled', 'CL-3': 'active'}
@@ -1338,7 +1454,8 @@ class CleanScratchTests(unittest.TestCase):
         self.assertFalse(cleanup.read_marker(foreign)['released'])
         self.assertEqual(cleanup.read_marker(done)['released_for_tickets'], ['CL-1'])
         self.assertTrue(cleanup.ticket_released(done))
-        result, records = self.run_cleanup(apply=True, process_reader=lambda: [running / '.build/output.o'])
+        result, records = self.run_cleanup(apply=True, process_reader=lambda: [running / '.build/output.o'],
+                                           ticket_status_reader=fixture_ticket_status(statuses))
         self.assertEqual(result, 0)
         for path in [done, canceled, nested_child]:
             self.assertFalse(path.exists(), path)
@@ -1369,7 +1486,9 @@ class CleanScratchTests(unittest.TestCase):
         released = [container / f'released-{index}' for index in range(3)]
         for index, folder in enumerate(released, start=2):
             self.write(folder, 'src/.git/config')
-            cleanup.write_marker(folder, 'session', 'finished ticket', tickets=[f'CL-{index}'])
+            keys = [f'CL-{index}']
+            cleanup.write_marker(folder, 'session', 'finished ticket', tickets=keys,
+                                 ticket_binding=fixture_ticket_binding(keys))
         statuses = {'CL-1': 'active', 'CL-2': 'done', 'CL-3': 'done', 'CL-4': 'canceled'}
         with redirect_stdout(io.StringIO()):
             roots = cleanup.ticket_roots(self.sessions, self.qualification, 'session')
@@ -1381,8 +1500,9 @@ class CleanScratchTests(unittest.TestCase):
         result, records = self.run_cleanup()
         self.assertEqual(result, 0)
         by_path = {Path(row['path']): row for row in records}
-        self.assertEqual(set(by_path), {opened, *released})
+        self.assertEqual(set(by_path), {opened, *released, unmarked_output.parents[1]})
         self.assertEqual(by_path[opened]['eligible_paths'], [])
+        self.assertIn('has not been idle for 7 days', by_path[unmarked_output.parents[1]]['reason'])
         for folder in released:
             self.assertEqual(by_path[folder]['eligible_paths'], [str(folder)])
             self.assertTrue(folder.is_dir())
@@ -1390,7 +1510,7 @@ class CleanScratchTests(unittest.TestCase):
 
         container.chmod(0o555)
         self.addCleanup(container.chmod, 0o755)
-        result, records = self.run_cleanup(apply=True)
+        result, records = self.run_cleanup(apply=True, ticket_status_reader=fixture_ticket_status(statuses))
         self.assertEqual(result, 0)
         self.assertEqual(stat.S_IMODE(container.stat().st_mode), 0o555)
         moves = [row for row in records if row['action'] == 'trash_move']
@@ -1489,7 +1609,8 @@ class CleanScratchTests(unittest.TestCase):
                 released = [container / name for name in ('retired-a', 'retired-b')]
                 for workspace in released:
                     self.write(workspace, 'src/work.py', b'released work')
-                    cleanup.write_marker(workspace, session, 'finished work', tickets=['CL-10'])
+                    cleanup.write_marker(workspace, session, 'finished work', tickets=['CL-10'],
+                                         ticket_binding=fixture_ticket_binding(['CL-10']))
                     cleanup.write_marker(workspace, session, release=True, released_for_tickets=['CL-10'])
                 active = container / 'in-progress'
                 sibling_receipt = self.write(active, 'src/build-info.json', b'{}')
@@ -1536,6 +1657,7 @@ class CleanScratchTests(unittest.TestCase):
                      patch.object(cleanup, 'inventory_stamps_match', new=check_inventory):
                     result, rows = self.run_cleanup(
                         apply=True, session_id=session, process_reader=watch_processes,
+                        ticket_status_reader=fixture_ticket_status({'CL-10': 'done'}),
                         after_inspection=write_activity if phase == 'before staging' else None)
 
                 self.assertEqual(writes, [True])
@@ -1629,6 +1751,10 @@ class CleanScratchTests(unittest.TestCase):
         identity = json.dumps({'source_fingerprint': self.fingerprint}).encode()
         self.assert_late_shared_change_refuses('reports/build-info.json', identity)
 
+    def test_new_uppercase_shared_receipt_during_final_workspace_check(self):
+        identity = json.dumps({'source_fingerprint': self.fingerprint}).encode()
+        self.assert_late_shared_change_refuses('reports/BUILD-INFO.JSON', identity)
+
     shared_walk_files = ('.build/cache/deep/old.o', 'module-cache/deep/old.o',
                          'reports/nested/keep.txt')
 
@@ -1701,7 +1827,8 @@ class CleanScratchTests(unittest.TestCase):
 
         @contextmanager
         def check_listing(path):
-            if final_inventory_checked and not during_descent and not writes and Path(path) == listed:
+            if (final_inventory_checked and not during_descent and not writes
+                    and not isinstance(path, int) and Path(path) == listed):
                 with scan(path) as entries:
                     before = list(entries)
                 publish()
@@ -2110,8 +2237,8 @@ class CleanScratchTests(unittest.TestCase):
                             inject('after rename')
                         account_for_move(expected, shared, directories)
 
-                    def after_receipt(decision, path, destination):
-                        record_receipt(decision, path, destination)
+                    def after_receipt(decision, path, destination, timings, unsynced=False):
+                        record_receipt(decision, path, destination, timings, unsynced)
                         if path == first and stage == 'after receipt output':
                             self.assertFalse(first.exists())
                             self.assertTrue(checkout.exists())
@@ -2437,7 +2564,7 @@ class CleanScratchTests(unittest.TestCase):
                                      expected_moves)
                     self.assertEqual(sibling.is_dir(), case in round_wide)
 
-    def test_released_workspace_holds_unverified_legacy_staging_names(self):
+    def test_released_workspace_moves_unrecorded_nested_staging_names(self):
         workspace = self.item('released')
         self.mark(workspace, release=True)
         paths = (
@@ -2448,15 +2575,17 @@ class CleanScratchTests(unittest.TestCase):
         for relative in paths:
             self.write(workspace, relative + '/payload', relative.encode())
 
-        for apply in (False, True):
-            code, rows = self.run_cleanup(apply=apply)
-            self.assertEqual(code, 0)
-            row, = rows
-            self.assertEqual(row['recovery_path'], str(workspace / paths[0]))
-            self.assertEqual(row['recovery_provenance'], 'unverified')
-            self.assertEqual(row['eligible_paths'], [])
+        code, rows = self.run_cleanup()
+        self.assertEqual(code, 0)
+        row, = rows
+        self.assertEqual(row['eligible_paths'], [str(workspace)])
+        self.assertNotIn('recovery_path', row)
+        code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        move, = [row for row in rows if row['action'] == 'trash_move']
+        self.assertFalse(workspace.exists())
         for relative in paths:
-            self.assertEqual((workspace / relative / 'payload').read_bytes(), relative.encode())
+            self.assertEqual((Path(move['trash']) / relative / 'payload').read_bytes(), relative.encode())
 
     def test_released_workspace_can_move_fixtures_outside_reserved_staging_names(self):
         workspace = self.item('released')
@@ -2488,6 +2617,7 @@ class CleanScratchTests(unittest.TestCase):
             self.assertFalse(destination.exists())
             record = cleanup.read_stage_records()[nonce]
             self.assertEqual(Path(record.pop('destination')).parent, self.trash)
+            self.assertGreater(record.pop('allocated_bytes'), 0)
             self.assertEqual(record, {
                 'version': 2, 'nonce': nonce, 'state': 'written', 'name': destination.name, 'path': str(destination),
                 'identity': cleanup.stage_identity(cleanup.path_stamp(source)), 'source': str(source),
@@ -2549,7 +2679,7 @@ class CleanScratchTests(unittest.TestCase):
         self.assertEqual(original.read_bytes(), b'original build')
         self.assertEqual(staged.read_bytes(), b'new occupant')
 
-    def test_unavailable_entry_or_parent_birth_time_uses_reserved_name_fallback(self):
+    def test_unavailable_entry_or_parent_birth_preserves_the_recorded_inode(self):
         for missing in ('entry', 'parent'):
             with self.subTest(missing=missing):
                 workspace = self.item('checkout-' + missing)
@@ -2577,8 +2707,9 @@ class CleanScratchTests(unittest.TestCase):
                     code, rows = self.run_cleanup()
                     self.assertEqual(code, 0)
                     row = next(row for row in rows if row['path'] == str(workspace))
-                    self.assertNotIn('recovery_path', row)
-                    self.assertEqual(row['eligible_paths'], [str(workspace)])
+                    self.assertEqual(row['recovery_path'], str(ordinary))
+                    self.assertEqual(row['recovery_provenance'], 'unverified')
+                    self.assertEqual(row['eligible_paths'], [])
                     self.assertEqual(ordinary.read_bytes(), b'fixture bytes')
                     workspace.rename(self.root / ('parked-' + missing))
 
@@ -3202,6 +3333,19 @@ class CleanScratchTests(unittest.TestCase):
         original_stamp = cleanup.path_stamp
         original_stage = cleanup.ScratchTrash.stage
         original_rename = cleanup.ScratchTrash.rename_exclusive
+        original_inventory = cleanup.inventory
+        ticks = iter((10_000_000, 30_000_000, 45_000_000))
+        timed_events = []
+
+        def time_tick():
+            timed_events.append(tuple(events))
+            return next(ticks)
+
+        def inventory(path, **options):
+            entries = original_inventory(path, **options)
+            if options.get('require_stable_directories'):
+                events.append('final inventory')
+            return entries
 
         def stamp(path, *, follow_symlinks=False):
             events.append('metadata')
@@ -3219,18 +3363,27 @@ class CleanScratchTests(unittest.TestCase):
         def rename(trash, physical, destination):
             if destination.parent == self.trash:
                 self.assertEqual(events.count('staged observation'), 2)
-                self.assertEqual(events[-1], 'staged observation')
+                self.assertEqual(events[-2:], ['final inventory', 'staged observation'])
                 earlier = events.index('staged observation')
-                self.assertEqual(set(events[earlier + 1:-1]), {'metadata'})
-            return original_rename(trash, physical, destination)
+                self.assertEqual(set(events[earlier + 1:-2]), {'metadata'})
+            original_rename(trash, physical, destination)
+            if destination.parent == self.trash:
+                events.append('rename returned')
 
         with patch.object(cleanup, 'path_stamp', side_effect=stamp), \
+             patch.object(cleanup, 'inventory', side_effect=inventory), \
+             patch.object(cleanup.time, 'monotonic_ns', side_effect=time_tick), \
              patch.object(cleanup.ScratchTrash, 'stage', new=stage), \
              patch.object(cleanup.ScratchTrash, 'rename_exclusive', new=rename):
             result, records = self.run_cleanup(apply=True, process_reader=observe)
         self.assertEqual(result, 0)
-        self.assertEqual([row['source'] for row in records if row['action'] == 'trash_move'],
-                         [str(source)])
+        move, = (row for row in records if row['action'] == 'trash_move')
+        self.assertEqual(move['source'], str(source))
+        self.assertNotIn('final inventory', timed_events[0])
+        self.assertEqual(timed_events[1][-1], 'final inventory')
+        self.assertEqual(timed_events[2][-1], 'rename returned')
+        self.assertEqual(move['final_gate_ms'], 35)
+        self.assertEqual(move['residual_window_ms'], 15)
 
     def test_change_during_early_staged_process_observation_is_rechecked_before_trash(self):
         checkout = self.item('checkout')
@@ -3294,26 +3447,34 @@ class CleanScratchTests(unittest.TestCase):
     def test_hand_release_retires_whole_folder(self):
         item = self.ticket_item('P-hand', ['CL-1'])
         self.mark(item, release=True)
-        result, records = self.run_cleanup(apply=True)
+        result, records = self.run_cleanup(apply=True, ticket_status_reader=fixture_ticket_status({'CL-1': 'done'}))
         self.assertEqual(result, 0)
         self.assertFalse(item.exists())
         self.assertEqual(next(r for r in records if r.get('path') == str(item))['moved_count'], 1)
 
     def test_release_ticket_and_release_done_cli_use_fake_read_only_cli(self):
         first = self.ticket_item('P-a', ['CL-1'], files=False)
-        second = self.ticket_item('P-b', ['CL-7'], files=False)
+        second = self.item('P-b')
+        cleanup.write_marker(second, 'session', 'legacy fixture', tickets=['CL-7'])
         third = self.ticket_item('P-c', ['CL-8'], files=False)
+        project = '00000000-0000-0000-0000-000000000201'
+        ids = {'CL-1': '00000000-0000-0000-0000-000000000202',
+               'CL-8': '00000000-0000-0000-0000-000000000203'}
+        for item, key in ((first, 'CL-1'), (third, 'CL-8')):
+            cleanup.write_marker(item, 'session', 'bound fixture',
+                                 ticket_binding={'project_id': project, 'tickets': {key: ids[key]}})
         log = self.root / 'cli-calls.jsonl'
         fake = self.root / 'fake-checklist'
         fake.write_text('#!' + sys.executable + '\n' + '''import json, os, sys
 method, arguments = sys.argv[2], json.loads(sys.argv[3])
 with open(LOG, 'a') as out: out.write(json.dumps([os.getcwd(), sys.argv[1], method, arguments]) + "\\n")
 statuses = {"CL-1": "done", "CL-8": "active"}
-if method == "project_resolve": data = {"projects": [{"id": "project"}]}
-elif method == "task_get": data = {"key": arguments["key"], "status_category": statuses.get(arguments["key"])}
+if method == "project_resolve": data = {"projects": [{"id": PROJECT}]}
+elif method == "task_get": data = {"key": arguments["key"], "status_category": statuses.get(arguments["key"]),
+                                   "id": IDS[arguments["key"]], "project_id": PROJECT}
 else: sys.exit(3)
 print(json.dumps({"data": data}))
-'''.replace('LOG', repr(str(log))))
+'''.replace('LOG', repr(str(log))).replace('PROJECT', repr(project)).replace('IDS', repr(ids)))
         fake.chmod(0o755)
         common = ['clean_scratch.py', '--session-id', 'session', '--sessions-root', str(self.sessions),
                   '--qualification-root', str(self.qualification), '--repo', str(self.repo)]
@@ -3545,6 +3706,969 @@ print(json.dumps({"data": data}))
                                      after_inspection=lambda: events.append('sizes'))
         self.assertEqual((result, events), (0, ['inspect', 'sizes']))
 
+
+class ScratchJournalAndQuietRegressions(unittest.TestCase):
+    setUp = CleanScratchTests.setUp
+    item = CleanScratchTests.item
+    write = CleanScratchTests.write
+    mark = CleanScratchTests.mark
+    run_cleanup = CleanScratchTests.run_cleanup
+    cli = CleanScratchTests.cli
+
+    def test_b6_unreadable_stage_journal_retains_released_worker(self):
+        worker = self.item('released-worker')
+        payload = self.write(worker, 'nested/src/file')
+        self.mark(worker, release=True)
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+            stage = cleanup.ScratchTrash().stage(payload.parent)
+        journal = cleanup.stage_records_path()
+        journal.chmod(0o200)
+        try:
+            status, rows = self.run_cleanup(apply=True)
+            self.assertTrue(stage.is_dir(), 'worker moved while its genuine recovery stage was unreadable')
+            self.assertEqual(status, 1)
+            self.assertIn('journal', rows[-1]['reason'])
+            self.assertEqual(list(self.trash.iterdir()), [])
+        finally:
+            journal.chmod(0o600)
+
+    def test_b6_truncated_journal_keeps_recorded_stage_and_preview_read_only(self):
+        worker = self.item('released-worker')
+        payload = self.write(worker, 'nested/src/file')
+        self.mark(worker, release=True)
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+            stage = cleanup.ScratchTrash().stage(payload.parent)
+        journal = cleanup.stage_records_path()
+        with journal.open('ab') as output:
+            output.write(b'{"incomplete":')
+        journal_bytes = journal.read_bytes()
+        for apply in (False, True):
+            with self.subTest(apply=apply):
+                code, rows = self.run_cleanup(apply=apply)
+                self.assertEqual(code, 1)
+                self.assertIn('incomplete final append', rows[-1]['reason'])
+                self.assertTrue(stage.is_dir())
+                self.assertEqual(journal.read_bytes(), journal_bytes)
+                self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_a2_mark_budget_reports_explicitly_kept_eligible_workspace(self):
+        held = self.item('keep')
+        self.write(held, 'payload', os.urandom(8192))
+        self.mark(held, release=True)
+        new = self.item('new')
+        out = io.StringIO()
+        args = self.cli() + ['--mark', str(new), '--purpose', 'workspace', '--ticket', 'CL-537',
+                             '--budget-gb', '0', '--keep-qualified', str(held)]
+        with patch.object(sys, 'argv', args), redirect_stdout(out), \
+             patch.object(cleanup, 'git_objects', return_value=self.objects), \
+             patch.object(cleanup, 'running_paths', return_value=[]), \
+             patch.object(cleanup.time, 'time', return_value=self.now):
+            self.assertEqual(cleanup.main(), 1)
+        result = json.loads(out.getvalue())
+        self.assertEqual(result['code'], 'OVER_BUDGET')
+        match, = (row for row in result['retained'] if row['path'] == str(held))
+        self.assertIn('explicitly retained', match['reason'])
+
+    def test_a3_receipt_keeps_pending_journal_when_source_reappears(self):
+        worker = self.item('released-worker')
+        self.write(worker, 'payload', b'hand-in')
+        self.mark(worker, release=True)
+        rename = cleanup.ScratchTrash.rename_exclusive
+        stat_path = cleanup.path_stamp
+
+        def reappear(trash, source, destination):
+            rename(trash, source, destination)
+            if destination.parent == self.trash:
+                self.write(worker, 'new-work', b'keep this')
+
+        def hide_destination(path, **kwargs):
+            if Path(path).parent == self.trash:
+                raise PermissionError(errno.EPERM, 'fixture Trash invisibility')
+            return stat_path(path, **kwargs)
+
+        with patch.object(cleanup.ScratchTrash, 'rename_exclusive', new=reappear), \
+             patch.object(cleanup, 'path_stamp', side_effect=hide_destination):
+            _, rows = self.run_cleanup(apply=True)
+        move, = [row for row in rows if row['action'] == 'trash_move']
+        self.assertEqual(move['journal_state'], 'pending')
+        self.assertIn(move['stage_nonce'], cleanup.read_stage_records())
+        self.assertEqual((worker / 'new-work').read_bytes(), b'keep this')
+        self.assertEqual((Path(move['trash']) / 'payload').read_bytes(), b'hand-in')
+
+    def test_b7_release_preserves_concurrent_root_activity(self):
+        worker = self.item('quiet-worker')
+        self.write(worker, 'payload')
+        self.mark(worker)
+        sync = os.fsync
+        injected = False
+
+        def change_root_during_release(fd):
+            nonlocal injected
+            if not injected:
+                os.utime(worker, (self.now - 10, self.now - 10))
+                injected = True
+            return sync(fd)
+
+        with patch.object(os, 'fsync', side_effect=change_root_during_release):
+            cleanup.write_marker(worker, 'session', release=True)
+        self.assertTrue(injected)
+        code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(worker.is_dir(), 'marker update hid concurrent directory activity')
+        self.assertIn('last 45 minutes', rows[-1]['reason'])
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+
+class GitCheckoutRetirementTests(unittest.TestCase):
+    setUp = CleanScratchTests.setUp
+    item = CleanScratchTests.item
+    write = CleanScratchTests.write
+    mark = CleanScratchTests.mark
+    plan = CleanScratchTests.plan
+    run_cleanup = CleanScratchTests.run_cleanup
+
+    def git(self, checkout, *args):
+        env = {name: value for name, value in os.environ.items() if not name.startswith('GIT_')}
+        env.update(GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL='/dev/null')
+        return subprocess.run(
+            ['git', '-C', str(checkout), '-c', 'user.name=Fixture User',
+             '-c', 'user.email=fixture@example.invalid', '-c', 'core.hooksPath=/dev/null',
+             '-c', 'commit.gpgsign=false', *args],
+            check=True, capture_output=True, env=env,
+        ).stdout
+
+    def checkout(self, name):
+        checkout = self.item(name)
+        self.git(checkout, 'init', '-q', '--template=')
+        return checkout
+
+    def tracked_checkout(self, name):
+        checkout = self.checkout(name)
+        source = self.write(checkout, 'source.txt', b'committed work')
+        self.git(checkout, 'add', '--', source.name)
+        self.git(checkout, 'commit', '-qm', 'fixture')
+        return checkout, source
+
+    def assert_retained(self, checkout, message):
+        code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        self.assertTrue(checkout.exists(), f'checkout moved to Trash: {rows}')
+        row, = [row for row in rows if row['path'] == str(checkout)]
+        self.assertIn(message, row['reason'])
+        self.assertEqual(row['eligible_paths'], [])
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_idle_checkout_keeps_assume_unchanged_edit(self):
+        checkout, source = self.tracked_checkout('assume-unchanged')
+        self.git(checkout, 'update-index', '--assume-unchanged', source.name)
+        source.write_bytes(b'private edit to an assume-unchanged file')
+        self.assertEqual(self.git(checkout, 'status', '--porcelain=v1'), b'')
+        self.now += 8 * 24 * 3600
+        self.assert_retained(checkout, 'assume-unchanged')
+        self.assertEqual(source.read_bytes(), b'private edit to an assume-unchanged file')
+
+    def test_released_checkout_keeps_skip_worktree_edit(self):
+        checkout, source = self.tracked_checkout('skip-worktree')
+        self.git(checkout, 'update-index', '--skip-worktree', source.name)
+        source.write_bytes(b'private edit to a skipped file')
+        self.mark(checkout, release=True)
+        self.assertEqual(self.git(checkout, 'status', '--porcelain=v1', '--untracked-files=no'), b'')
+        self.assert_retained(checkout, 'skip-worktree')
+        self.assertEqual(source.read_bytes(), b'private edit to a skipped file')
+
+    def test_released_clean_checkout_keeps_local_history_and_stash(self):
+        checkout, source = self.tracked_checkout('local-history')
+        source.write_bytes(b'work saved only in a local stash')
+        self.git(checkout, 'stash', 'push', '-qm', 'fixture stash')
+        expected = self.git(checkout, 'rev-parse', 'refs/stash')
+        self.mark(checkout, release=True)
+        self.assertEqual(self.git(checkout, 'status', '--porcelain=v1', '--untracked-files=no'), b'')
+        self.assert_retained(checkout, 'Git history')
+        self.assertEqual(self.git(checkout, 'rev-parse', 'refs/stash'), expected)
+
+    def test_idle_unmarked_empty_checkout_keeps_git_metadata(self):
+        checkout = self.checkout('unmarked-git-metadata')
+        self.now += 8 * 24 * 3600
+        self.assert_retained(checkout, 'Git metadata')
+        self.assertTrue((checkout / '.git/HEAD').is_file())
+
+
+    def test_partial_cache_cleanup_keeps_uppercase_git_control_directory(self):
+        folder = self.item('uppercase-git')
+        control = self.write(folder, 'src/.build/tool/.GIT/config', b'fixture Git metadata')
+        self.write(folder, 'notes', b'local notes')
+        status, rows = self.run_cleanup(apply=True)
+        self.assertEqual(status, 0, rows)
+        self.assertTrue(control.is_file(), 'cache cleanup removed Git metadata under .GIT')
+
+
+
+class ScratchCleanupAcceptanceTests(unittest.TestCase):
+    setUp = CleanScratchTests.setUp
+    item = CleanScratchTests.item
+    write = CleanScratchTests.write
+    mark = CleanScratchTests.mark
+    plan = CleanScratchTests.plan
+    run_cleanup = CleanScratchTests.run_cleanup
+    cli = CleanScratchTests.cli
+
+    def command(self, *arguments):
+        stream = io.StringIO()
+        with patch.object(sys, 'argv', self.cli() + list(arguments)), redirect_stdout(stream), \
+             patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(cleanup, 'git_objects', return_value=self.objects), \
+             patch.object(cleanup, 'running_paths', return_value=[]), \
+             patch.object(cleanup, 'preview_executor', side_effect=lambda _: ThreadPoolExecutor(max_workers=2)):
+            code = cleanup.main()
+        return code, [json.loads(line) for line in stream.getvalue().splitlines()]
+
+    def test_idle_unmarked_folders_in_both_roots_and_open_files_and_cwd(self):
+        scratch, qualification, opened, cwd = (
+            self.item('scratch'), self.item('qualification', qualification=True),
+            self.item('open-qualification', qualification=True), self.item('cwd'),
+        )
+        dirty = self.item('git-work')
+        subprocess.run(['git', 'init', '-q', str(dirty)], check=True, capture_output=True)
+        for folder in (scratch, qualification, opened, cwd, dirty):
+            self.write(folder, 'unique work.txt', folder.name.encode())
+        self.now = time.time() + 6 * 86400
+        status, rows = self.run_cleanup()
+        self.assertEqual(status, 0)
+        self.assertTrue(all(not row['eligible_paths'] for row in rows))
+        self.assertTrue(all(abs(row['age_seconds'] - 6 * 86400) < 60 for row in rows))
+
+        self.now += 2 * 86400
+        with (opened / 'unique work.txt').open('rb') as file:
+            status, rows = self.run_cleanup(apply=True, process_reader=lambda: [Path(file.name), cwd])
+        self.assertEqual(status, 0)
+        moves = {Path(row['source']): row for row in rows if row['action'] == 'trash_move'}
+        self.assertEqual(set(moves), {scratch, qualification})
+        for source, receipt in moves.items():
+            self.assertIn('idle for at least 7 days', receipt['reason'])
+            self.assertFalse(source.exists())
+            self.assertEqual((Path(receipt['trash']) / 'unique work.txt').read_text(), source.name)
+        retained = {Path(row['path']): row['reason'] for row in rows if row['action'] == 'preview'}
+        self.assertIn('running process', retained[opened])
+        self.assertIn('running process', retained[cwd])
+        self.assertIn('uncommitted Git work', retained[dirty])
+
+    def test_preview_and_release_done_report_large_unmarked_folders_with_command(self):
+        scratch = self.item('folder with spaces')
+        qualify = self.item('unmarked run', qualification=True)
+        foreign = self.item('foreign', session='other')
+        for folder in (scratch, qualify, foreign):
+            with (folder / 'large').open('wb') as stream:
+                stream.truncate(cleanup.LARGE_FOLDER_BYTES + 1)
+        before = {folder: cleanup.inventory(folder) for folder in (scratch, qualify, foreign)}
+        with patch.object(cleanup, 'cli_status_reader', return_value=lambda keys: {}):
+            for mode in ('--preview', '--release-done'):
+                with self.subTest(mode=mode):
+                    code, rows = self.command(mode)
+                    self.assertEqual(code, 0)
+                    found = {Path(row['path']): row for row in rows if 'mark_command' in row}
+                    self.assertEqual(set(found), {scratch, qualify})
+                    for path, row in found.items():
+                        self.assertEqual(row['total_bytes'], cleanup.LARGE_FOLDER_BYTES + 1)
+                        self.assertGreaterEqual(row['age_seconds'], 0)
+                        self.assertIn('--mark ' + cleanup.shlex.quote(str(path)), row['mark_command'])
+                        self.assertIn('--session-id session', row['mark_command'])
+                        self.assertIn('--ticket "${CHECKLIST_TICKET:', row['mark_command'])
+        self.assertEqual({folder: cleanup.inventory(folder) for folder in before}, before)
+
+    def test_c11_corrupt_journal_still_reports_large_unmarked_folders(self):
+        worker = self.item('large unmarked worker')
+        with (worker / 'large').open('wb') as stream:
+            stream.truncate(cleanup.LARGE_FOLDER_BYTES + 1)
+        journal = cleanup.stage_records_path()
+        damaged = b'{"incomplete":'
+        journal.write_bytes(damaged)
+
+        with patch.object(cleanup, 'cli_status_reader', return_value=lambda keys: {}):
+            for mode, expected_status in (('--preview', 1), ('--release-done', 0)):
+                with self.subTest(mode=mode):
+                    code, rows = self.command(mode)
+                    self.assertEqual(code, expected_status)
+                    row, = (row for row in rows if row['action'] == 'unmarked_folder')
+                    self.assertEqual(row['path'], str(worker))
+                    self.assertEqual(row['total_bytes'], cleanup.LARGE_FOLDER_BYTES + 1)
+                    self.assertGreaterEqual(row['age_seconds'], 0)
+                    self.assertIn('--mark ' + cleanup.shlex.quote(str(worker)), row['mark_command'])
+                    self.assertIn('--session-id session', row['mark_command'])
+                    self.assertIn('incomplete final append', row['reason'])
+
+        with patch.object(cleanup, 'background_sizes',
+                          return_value=lambda paths: dict.fromkeys(paths, cleanup.LARGE_FOLDER_BYTES + 1)):
+            observed = cleanup.session_storage(self.sessions, 'session')
+        self.assertFalse(observed['complete'], observed)
+        self.assertIn('incomplete final append', observed['reason'])
+        self.assertEqual([row['path'] for row in observed['folders']], [str(worker)])
+        self.assertEqual(journal.read_bytes(), damaged)
+        self.assertTrue((worker / 'large').is_file())
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_mark_refuses_over_budget_and_records_override(self):
+        held = []
+        for i in range(11):
+            folder = self.item(f'held-{i:02d}')
+            self.write(folder, 'work', os.urandom((i + 1) * 8192))
+            self.mark(folder)
+            held.append(folder)
+        new = self.item('new')
+        arguments = ['--mark', str(new), '--purpose', 'work', '--ticket', 'CL-537', '--budget-gb', '0']
+        status, rows = self.command(*arguments)
+        self.assertEqual(status, 1)
+        refusal, = rows
+        self.assertEqual(refusal['code'], 'OVER_BUDGET')
+        self.assertEqual([row['path'] for row in refusal['retained']], list(map(str, reversed(held[1:]))))
+        self.assertTrue(all('persistent workspace marker' in row['reason'] for row in refusal['retained']))
+        self.assertIsNone(cleanup.read_marker(new))
+        status, rows = self.command(*arguments, '--allow-over-budget', '--reason', 'urgent verification')
+        self.assertEqual(status, 0)
+        self.assertEqual(cleanup.read_marker(new)['over_budget_reason'], 'urgent verification')
+        self.assertEqual(rows[0]['over_budget_reason'], 'urgent verification')
+
+    def test_budget_refusal_retains_rows_when_rollback_identity_is_ambiguous(self):
+        folder = self.item('held')
+        self.write(folder, 'payload', os.urandom(8192))
+        self.mark(folder)
+        target = self.item('new')
+        with patch.object(cleanup, 'installation_observation',
+                          side_effect=ValueError('previous installed identity unavailable')):
+            status, rows = self.command('--mark', str(target), '--purpose', 'work',
+                                        '--ticket', 'CL-537', '--budget-gb', '0')
+        self.assertEqual(status, 1)
+        self.assertEqual(rows[0]['code'], 'OVER_BUDGET')
+        held, = [row for row in rows[0]['retained'] if row['path'] == str(folder)]
+        self.assertIn('persistent workspace marker', held['reason'])
+
+    def test_shared_round_reports_large_cache_evidence_and_direct_marked_worker(self):
+        root = self.item('round')
+        cache = self.write(root, '.build/cache', os.urandom(8192)).parent
+        evidence = self.write(root, 'evidence/report', os.urandom(8192)).parent
+        worker = self.write(root, 'tmp/work', os.urandom(8192)).parent
+        self.mark(worker)
+        self.assertIn(worker, cleanup.ticket_roots(self.sessions, self.qualification, 'session'))
+        self.assertEqual(list(cleanup.candidates(self.sessions, self.qualification, 'session')),
+                         [(worker, 'session')])
+        with patch.object(cleanup, 'LARGE_FOLDER_BYTES', 1024):
+            result = cleanup.session_storage(self.sessions, 'session')
+        rows = {Path(row['path']): row for row in result['folders']}
+        self.assertEqual(set(rows), {root, cache, evidence, worker})
+        self.assertIn('shared round cache or evidence', rows[evidence]['reason'])
+
+    def test_stage_workspace_retains_lane_and_ordinary_worker_retires_lane_and_debug_copies(self):
+        stage = self.item('stage')
+        ordinary = self.item('worker')
+        binding = fixture_ticket_binding(['CL-537'])
+        code, _ = self.command('--mark', str(stage), '--purpose', 'release build',
+                               '--ticket', 'CL-537', '--project-id', binding['project_id'],
+                               '--ticket-id', 'CL-537=' + binding['tickets']['CL-537'], '--stage')
+        self.assertEqual(code, 0)
+        self.assertIs(cleanup.read_marker(stage)['stage'], True)
+        for folder in (stage, ordinary):
+            self.write(folder, 'src/.local/build/capture/artifact')
+            self.write(folder, '.build/artifact')
+            self.write(folder, 'src/.build/artifact')
+            self.write(folder, 'ongoing-notes.md', b'unique notes')
+        self.mark(stage, release=True)
+        code, rows = self.run_cleanup()
+        self.assertEqual(code, 0)
+        rows = {Path(row['path']): row for row in rows}
+        self.assertEqual(rows[stage]['eligible_paths'], [str(stage / 'src/.build')])
+        self.assertEqual(set(rows[ordinary]['eligible_paths']),
+                         {str(ordinary / part) for part in ('.build', 'src/.build', 'src/.local/build')})
+        self.assertIn('rebuildable release lane outside a stage workspace', rows[ordinary]['reasons'])
+        code, rows = self.run_cleanup(apply=True, ticket_status_reader=fixture_ticket_status({'CL-537': 'done'}))
+        self.assertEqual(code, 0, rows)
+        self.assertTrue((stage / 'src/.local/build/capture/artifact').is_file())
+        self.assertTrue((stage / '.build/artifact').is_file())
+        self.assertFalse((stage / 'src/.build').exists())
+        self.assertFalse((ordinary / 'src/.local/build').exists())
+        self.assertLessEqual(sum((ordinary / part).exists() for part in ('.build', 'src/.build')), 1)
+        self.assertTrue((ordinary / 'ongoing-notes.md').is_file())
+
+    def test_trash_permission_failure_settles_with_receipt_without_opening_destination(self):
+        # Both behaviors occur under macOS privacy restrictions. Test the
+        # directory fsync failure with and without a readable destination stat.
+        for hide_destination in (False, True):
+            with self.subTest(hide_destination=hide_destination):
+                folder = self.item(f'released-{hide_destination}')
+                self.write(folder, 'payload')
+                self.mark(folder, release=True)
+                folder.chmod(0o555)
+                sync, stamp = cleanup.sync_directory, cleanup.path_stamp
+                open_real = os.open
+
+                def sync_source(path):
+                    if path == self.trash:
+                        raise PermissionError(errno.EPERM, 'synthetic Trash open refusal', str(path))
+                    return sync(path)
+
+                def privacy_stat(path, **options):
+                    if hide_destination and Path(path).parent == self.trash:
+                        raise PermissionError(errno.EPERM, 'synthetic Trash stat refusal', str(path))
+                    return stamp(path, **options)
+
+                def privacy_open(path, *args, **kwargs):
+                    if Path(path).parent == self.trash:
+                        raise PermissionError(errno.EPERM, 'synthetic Trash reopen refusal', str(path))
+                    return open_real(path, *args, **kwargs)
+
+                with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+                     patch.object(cleanup, 'sync_directory', side_effect=sync_source), \
+                     patch.object(cleanup, 'path_stamp', side_effect=privacy_stat), \
+                     patch.object(os, 'open', side_effect=privacy_open):
+                    code, rows = self.run_cleanup(apply=True)
+                    self.assertEqual(code, 0)
+                    move, = (row for row in rows if row['action'] == 'trash_move')
+                    self.assertEqual(move['durability'], 'unsynced')
+                    self.assertFalse(any(row['action'] == 'kept_error' for row in rows))
+                    self.assertFalse(folder.exists())
+                    self.assertEqual(cleanup.read_stage_records(), {})
+                    code, rows = self.run_cleanup()
+                    self.assertEqual(code, 0)
+                    self.assertFalse(any('recovery_path' in row for row in rows))
+                    usage = cleanup.trash_usage()
+                    field = 'trash_unverified_bytes' if hide_destination else 'trash_bytes'
+                    self.assertGreater(usage[field], 0)
+                    if hide_destination:
+                        self.assertIsNone(usage['trash_bytes'])
+                        self.assertEqual(usage['trash_verified_bytes'], 0)
+                        self.assertEqual(usage['trash_coverage']['status'], 'incomplete')
+                self.assertEqual((Path(move['trash']) / 'payload').read_bytes(), b'generated')
+                self.assertEqual(stat.S_IMODE(Path(move['trash']).stat().st_mode), 0o555)
+
+    def test_process_snapshot_ignores_only_internal_move_descriptors(self):
+        folder = self.item('fixture')
+        opened = folder / 'real-open'
+        output = (f'p{os.getpid()}\nf4\nn{folder / "mode-fd"}\nfcwd\nn{folder}\n'
+                  f'f5\nn{opened}\np{os.getpid() + 1}\nf4\nn{folder / "other-pid"}\n')
+        with patch.object(cleanup.subprocess, 'run',
+                          return_value=subprocess.CompletedProcess([], 0, output, '')), \
+             patch.object(cleanup.subprocess, 'check_output', return_value=''):
+            paths = cleanup.running_paths(ignore_fds=[4])
+        self.assertEqual(set(paths), {folder, opened, folder / 'other-pid'})
+
+    def test_deadline_after_staging_rolls_back_and_settles(self):
+        folder = self.item('released')
+        self.write(folder, 'payload')
+        self.mark(folder, release=True)
+        stage = cleanup.ScratchTrash.stage
+        expires = False
+
+        def expire_after_stage(trash, path):
+            nonlocal expires
+            staged = stage(trash, path)
+            expires = True
+            return staged
+
+        with patch.object(cleanup.ScratchTrash, 'stage', new=expire_after_stage), \
+             patch.object(cleanup, 'apply_timed_out', side_effect=lambda _: expires):
+            code, rows = self.run_cleanup(apply=True, deadline=1)
+        self.assertEqual(code, cleanup.APPLY_TIMED_OUT)
+        self.assertEqual((folder / 'payload').read_bytes(), b'generated')
+        self.assertEqual(list(self.trash.iterdir()), [])
+        self.assertEqual(cleanup.read_stage_records(), {})
+        self.assertIn('reached its time limit', rows[-1]['reason'])
+
+    def test_clean_git_worktree_release_ignores_generated_marker_but_keeps_work(self):
+        clean = self.item('clean')
+        dirty = self.item('dirty')
+        for folder in (clean, dirty):
+            subprocess.run(['git', 'init', '-q', str(folder)], check=True, capture_output=True)
+            self.mark(folder, release=True)
+        self.write(dirty, 'work.txt', b'new content')
+        with patch.dict(os.environ, GIT_DIR=str(clean / '.git'), GIT_WORK_TREE=str(clean)):
+            code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        self.assertFalse(clean.exists())
+        self.assertEqual((dirty / 'work.txt').read_bytes(), b'new content')
+        item, = (row for row in rows if row.get('path') == str(dirty))
+        self.assertIn('uncommitted Git work', item['reason'])
+
+    def test_copied_release_lane_does_not_claim_previous_round_but_real_copies_do(self):
+        current = self.root / 'Applications/Checklist.app/Contents/Resources/build-info.json'
+        previous = self.root / 'Applications/.Checklist-previous-20261129T120000Z-1.app/Contents/Resources/build-info.json'
+        worker = self.item('wP522')
+        previous_id, _, _ = capture_pair(self, worker, b'previous installed source')
+        capture_pair(self, worker, b'another copied capture')
+        self.write(current.parent, current.name, json.dumps({'source_fingerprint': self.fingerprint}).encode())
+        self.write(previous.parent, previous.name, json.dumps({'source_fingerprint': previous_id}).encode())
+        self.installed = current
+        self.mark(worker, release=True)
+        qualified = self.item('qual-previous', qualification=True)
+        cleanup.mark_qualification(qualified, previous_id, 'previous installed round')
+        self.mark(qualified, release=True)
+        stage = self.item('stage-previous')
+        self.write(stage, 'src/.local/build/receipt/build-info.json',
+                   json.dumps({'source_fingerprint': previous_id}).encode())
+        cleanup.write_marker(stage, 'session', 'stage workspace', stage=True)
+        self.mark(stage, release=True)
+        code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        self.assertFalse(worker.exists())
+        self.assertEqual([row['source'] for row in rows if row['action'] == 'trash_move'], [str(worker)])
+        for folder in (qualified, stage):
+            self.assertTrue(folder.exists())
+            reason = next(row['reason'] for row in rows if row.get('path') == str(folder))
+            self.assertIn('previous installed round', reason)
+
+    def test_released_workers_with_exact_fixture_layouts_move_but_recorded_stage_holds(self):
+        fixtures = {
+            'chk528': 'fx-stripped/checklist-clean-scratch-test-kvrnqpo1/trash/.src-' +
+                      '1' * 32 + '.checklist-retiring-' + '2' * 32,
+            'wP513': 'release-probe-fixtures/CL-523',
+            'wV524b': ('review-V524c/fixtures/checklist-V524b-tgsk9_5z/'
+                       'sessions/Fixture-Checklist/fixture-foreign/scratchpad/unreleased'),
+            'wV524l': ('review-V524l/V524d/tmp/checklist-v524d-ej2ngicb/acceptance/'
+                       'sessions/-Users-Fixture-Checklist/fixture-session/scratchpad/ordinary-round/open-ticket'),
+        }
+        roots = []
+        for name, path in fixtures.items():
+            folder = self.item(name)
+            payload = self.write(folder, path + '/payload')
+            if name != 'chk528':
+                owner = 'fixture-foreign' if name == 'wV524b' else 'fixture-session'
+                payload.with_name(cleanup.WORKSPACE_MARKER).write_text(json.dumps(
+                    {'version': 1, 'session_id': owner, 'purpose': 'test', 'released': False}))
+            self.mark(folder, release=True)
+            roots.append(folder)
+        real = self.item('recorded-stage')
+        payload = self.write(real, 'fixtures/trash/generated')
+        self.mark(real, release=True)
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+            staged = cleanup.ScratchTrash().stage(payload)
+            code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        self.assertEqual({Path(row['source']) for row in rows if row['action'] == 'trash_move'}, set(roots))
+        held, = (row for row in rows if row.get('path') == str(real))
+        self.assertEqual(held['recovery_path'], str(staged))
+        self.assertEqual(held['recovery_provenance'], 'recorded')
+        self.assertTrue(staged.exists())
+
+
+
+class WorkspaceProvenanceTests(unittest.TestCase):
+    setUp = CleanScratchTests.setUp
+    item = CleanScratchTests.item
+    write = CleanScratchTests.write
+    mark = CleanScratchTests.mark
+    run_cleanup = CleanScratchTests.run_cleanup
+
+    def test_b3_held_nested_registration_in_tmp_keeps_released_parent(self):
+        workers = (
+            self.item('released-worker'),
+            self.item('released-qualification', qualification=True),
+        )
+        for worker in workers:
+            entry = self.write(worker, 'qa/tmp/open-ticket/edit.txt', b'uncommitted evidence')
+            cleanup.write_marker(entry.parent, 'session', 'open ticket', tickets=['CL-71'])
+            self.mark(worker, release=True)
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([row for row in rows if row['action'] == 'trash_move'], [])
+        for worker in workers:
+            self.assertEqual((worker / 'qa/tmp/open-ticket/edit.txt').read_bytes(), b'uncommitted evidence')
+            row = next(row for row in rows if row.get('path') == str(worker))
+            self.assertIn('persistent workspace marker', row['reason'])
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_c2_observed_held_workspace_copy_in_tmp_keeps_unique_edits(self):
+        original = self.item('held-sibling')
+        original_payload = self.write(original, 'src/Sources/Edited.swift', b'original version')
+        self.mark(original)
+        worker = self.item('released-worker')
+        copy = worker / 'qa/tmp/investigation'
+        copy.parent.mkdir(parents=True)
+        shutil.copytree(original, copy)
+        original_marker = original / cleanup.WORKSPACE_MARKER
+        copy_marker = copy / cleanup.WORKSPACE_MARKER
+        copy_payload = self.write(copy, 'src/Sources/Edited.swift', b'only copy of the edit')
+        self.assertNotEqual(cleanup.workspace_identity(original), cleanup.workspace_identity(copy))
+        self.assertFalse((copy / 'src/.git').exists())
+        self.mark(worker, release=True)
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows), rows)
+        self.assertEqual(copy_payload.read_bytes(), b'only copy of the edit')
+        self.assertEqual(original_payload.read_bytes(), b'original version')
+        self.assertEqual(original_marker.read_bytes(), copy_marker.read_bytes())
+        self.assertEqual(list(self.trash.iterdir()), [])
+        held = next(row for row in rows if row.get('path') == str(worker))
+        self.assertIn('persistent workspace marker', held['reason'])
+
+    def test_c2_synthetic_marker_layout_holds_when_its_owner_exists_on_a_spare_host(self):
+        worker = self.item('released-worker')
+        nested = ('qa/fixtures/checklist-V524b-tgsk9_5z/sessions/Fixture-Checklist/'
+                  'fixture-foreign/scratchpad/unreleased')
+        payload = self.write(worker, f'{nested}/payload', b'only copy of the edit')
+        self.write(worker, f'{nested}/{cleanup.WORKSPACE_MARKER}', json.dumps({
+            'version': 1, 'session_id': 'fixture-foreign', 'purpose': 'test', 'released': False,
+        }).encode())
+        self.item('hosted-worker', host='spare-proof', session='fixture-foreign')
+        self.mark(worker, release=True)
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows), rows)
+        self.assertEqual(payload.read_bytes(), b'only copy of the edit')
+        held = next(row for row in rows if row.get('path') == str(worker))
+        self.assertIn('persistent workspace marker', held['reason'])
+
+    def test_b3_ambiguous_legacy_nested_scratch_owner_still_holds(self):
+        worker = self.item('released-worker')
+        self.mark(worker, release=True)
+        nested = 'qa/tmp/sessions/-Users-Checklist/secondary-session/scratchpad/open-ticket'
+        legacy = self.write(worker, f'{nested}/{cleanup.WORKSPACE_MARKER}', json.dumps({
+            'version': 1, 'session_id': 'secondary-session', 'purpose': 'open ticket',
+            'tickets': ['CL-71'], 'released': False,
+        }).encode())
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        self.assertTrue(legacy.is_file(), rows)
+        self.assertIn('persistent workspace marker', rows[-1]['reason'])
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    def test_r2_released_workers_keep_transferred_legacy_held_markers(self):
+        retained = {}
+        for qualified in (True, False):
+            name = 'qualification-in-progress' if qualified else 'workspace-in-progress'
+            original = self.item(name, qualification=True)
+            payload = self.write(original, 'evidence/only-copy.txt', b'open workspace evidence')
+            marker = {'version': 1, 'purpose': 'held workspace', 'session_id': 'other-session',
+                      'released': False}
+            if qualified:
+                marker.update(purpose='held qualification for CL-51', tickets=['CL-51'],
+                              source_fingerprint=self.fingerprint)
+            self.write(original, cleanup.WORKSPACE_MARKER, json.dumps(marker).encode())
+            worker = self.item('released-' + name)
+            fixture_dir = worker / ('release-probe-fixtures' if qualified else 'tmp')
+            fixture_dir.mkdir()
+            nested = fixture_dir / original.name
+            original.rename(nested)
+            self.mark(worker, release=True)
+            self.assertEqual(cleanup.read_marker(nested), marker)
+            retained[worker] = nested / payload.relative_to(original)
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows), rows)
+        for worker, payload in retained.items():
+            with self.subTest(worker=worker.name):
+                self.assertEqual(payload.read_bytes(), b'open workspace evidence')
+                row = next(row for row in rows if row.get('path') == str(worker))
+                self.assertIn('persistent workspace marker', row['reason'])
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_r3_only_complete_install_and_rollback_capture_survives_bad_counterpart_source(self):
+        workers = [self.item('current-worker'), self.item('rollback-worker')]
+        for worker in workers:
+            self.mark(worker, release=True)
+        current, original, local = capture_pair(self, workers[0], b'current source', stage=True)
+        previous, rollback, previous_local = capture_pair(self, workers[1], b'rollback source', stage=True)
+        self.installed = self.write(self.root, 'Applications/Checklist.app/Contents/Resources/build-info.json',
+                                    json.dumps({'source_fingerprint': current}).encode())
+        self.write(self.root, 'Applications/.Checklist-previous-20261129T120000Z-1.app/'
+                              'Contents/Resources/build-info.json',
+                   json.dumps({'source_fingerprint': previous}).encode())
+        self.write(original, 'source/Sources/File.swift', b'corrupted copy')
+        (rollback / 'source/Sources/File.swift').rename(self.root / 'withdrawn-source.swift')
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertTrue(local.is_dir(), 'the only intact installed capture was moved')
+        self.assertTrue(previous_local.is_dir(), 'the only intact rollback capture was moved')
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+        self.assertIn('latest installed round', rows[0]['reason'])
+        self.assertIn('previous installed round', rows[1]['reason'])
+
+    def test_r3_rechecks_captured_source_after_worker_is_staged(self):
+        worker = self.item('counterpart-modified-after-staging')
+        self.mark(worker, release=True)
+        fingerprint, original, local = capture_pair(self, worker)
+        self.installed.write_text(json.dumps({'source_fingerprint': fingerprint}))
+        stage = cleanup.ScratchTrash.stage
+
+        def alter_after_stage(trash, source):
+            staged = stage(trash, source)
+            self.write(original, 'source/Sources/File.swift', b'corrupt now')
+            return staged
+
+        with patch.object(cleanup.ScratchTrash, 'stage', new=alter_after_stage):
+            code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 1, rows)
+        self.assertTrue(local.is_dir(), 'the final gate missed a change to the retained source')
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    def test_r3_incomplete_bundle_resources_keep_the_only_verified_stage(self):
+        worker = self.item('counterpart-missing-bundle-icon')
+        self.mark(worker, release=True)
+        fingerprint, original, local = capture_pair(self, worker, stage=True)
+        self.installed.write_text(json.dumps({'source_fingerprint': fingerprint}))
+        (original / 'Checklist.app/Contents/Resources/AppIcon.icns').rename(self.root / 'withdrawn-icon')
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertTrue(local.is_dir(), 'the only stage with the required bundle icon moved')
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'native signed macOS stage fixtures')
+    def test_c4_generated_signed_stage_protection_matrix(self):
+        cases = ('LaunchAgents missing', 'receipt predates stage change', 'worker-only resource')
+        cells = [(identity, case) for identity in ('latest installed round', 'previous installed round')
+                 for case in cases]
+        for index, (identity, case) in enumerate(cells):
+            with self.subTest(identity=identity, case=case):
+                worker = self.item(f'signed-stage-{index}')
+                self.mark(worker, release=True)
+                fingerprint, retained, local = capture_pair(self, worker, worker.name.encode(), stage=True)
+                # The retained bundle is still validly signed. Its signature can
+                # authenticate its reduced contents without proving completeness.
+                agents = 'Checklist.app/Contents/Library/LaunchAgents'
+                resource = 'Checklist.app/Contents/Resources/WorkerOnly.bundle/payload.txt'
+                if case == 'LaunchAgents missing':
+                    (retained / agents).rename(self.root / f'withdrawn-agents-{index}')
+                if case == 'worker-only resource':
+                    self.write(local, resource, b'only staged resource copy')
+                sign_fixture_stage(retained)
+                sign_fixture_stage(local)
+                manifest = json.loads((retained / 'capture-manifest.json').read_text())
+                prior = write_stage_receipt(self, retained, manifest)
+                current = write_stage_receipt(self, local, manifest)
+                if case == 'receipt predates stage change':
+                    # Metadata can change without invalidating the signature.
+                    # Leave the receipt bytes and mtime in place.
+                    binary = retained / 'Checklist.app/Contents/MacOS/ChecklistService'
+                    before = binary.stat()
+                    os.utime(binary, ns=(before.st_atime_ns, prior.stat().st_mtime_ns + 1000000))
+                else:
+                    # Simulate an interruption between bundle and receipt publication.
+                    self.assertNotEqual(json.loads(prior.read_bytes())['binary_sha256'],
+                                        json.loads(current.read_bytes())['binary_sha256'])
+                    current.write_bytes(prior.read_bytes())
+                info = json.dumps({'source_fingerprint': fingerprint}).encode()
+                if identity.startswith('latest'):
+                    self.installed.write_bytes(info)
+                else:
+                    self.installed = self.write(self.root, 'Applications/Checklist.app/Contents/Resources/build-info.json',
+                                                json.dumps({'source_fingerprint': self.fingerprint}).encode())
+                    self.write(self.root, 'Applications/.Checklist-previous-20261129T120000Z-1.app/'
+                               'Contents/Resources/build-info.json', info)
+
+                code, rows = self.run_cleanup(apply=True)
+
+                self.assertEqual(code, 0, rows)
+                moves = [row for row in rows if row['action'] == 'trash_move' and row['source'] == str(worker)]
+                protected = resource if case == 'worker-only resource' else agents + '/org.checklist.service.plist'
+                self.assertTrue((local / protected).is_file(), moves)
+                self.assertEqual(moves, [])
+                self.assertTrue(any(identity in row.get('reason', '') and row.get('path') == str(worker)
+                                    for row in rows), rows)
+
+    @unittest.skipUnless(sys.platform == 'darwin', 'native signed macOS stage fixtures')
+    def test_c4_fresh_signed_counterpart_covers_worker_after_stage_publication(self):
+        worker = self.item('complete-signed-copy')
+        self.mark(worker, release=True)
+        fingerprint, retained, local = capture_pair(self, worker, stage=True)
+        manifest = json.loads((retained / 'capture-manifest.json').read_text())
+        for capture in (retained, local):
+            sign_fixture_stage(capture)
+        bundle = retained / 'Checklist.app'
+        temporary = bundle.rename(self.root / 'incoming-stage.app')
+        for capture in (retained, local):
+            # The app is still named by its temporary assembly path when the
+            # installer verifies it. Record the receipt bytes before publication.
+            app = temporary if capture == retained else capture / 'Checklist.app'
+            write_stage_receipt(self, capture, manifest, bundle=app)
+        temporary.rename(bundle)
+        self.installed.write_text(json.dumps({'source_fingerprint': fingerprint}))
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        move, = (row for row in rows if row['action'] == 'trash_move')
+        self.assertEqual(move['source'], str(worker))
+        self.assertGreaterEqual(move['residual_window_ms'], 0)
+        self.assertGreaterEqual(move['final_gate_ms'], move['residual_window_ms'])
+        print(json.dumps({'fixture': 'signed-stage', 'final_gate_ms': move['final_gate_ms'],
+                          'residual_window_ms': move['residual_window_ms']}))
+        self.assertFalse(worker.exists())
+        self.assertTrue((bundle / 'Contents/Library/LaunchAgents/org.checklist.service.plist').is_file())
+
+    def test_r2_ambiguous_fixture_copy_without_an_observed_original_is_held(self):
+        original = self.item('original')
+        self.mark(original)
+        worker = self.item('released-worker')
+        copied = self.write(worker, f'tmp/{cleanup.WORKSPACE_MARKER}',
+                            (original / cleanup.WORKSPACE_MARKER).read_bytes())
+        original.rename(self.root / 'outside-scratch-collection')
+        self.mark(worker, release=True)
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertTrue(copied.is_file(), rows)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows), rows)
+        self.assertIn('persistent workspace marker', rows[-1]['reason'])
+
+    def test_r3_source_and_app_proof_covers_one_observation(self):
+        worker = self.item('counterpart-changed-during-signature-check')
+        self.mark(worker, release=True)
+        fingerprint, original, local = capture_pair(self, worker, stage=True)
+        self.installed.write_text(json.dumps({'source_fingerprint': fingerprint}))
+        verifications = 0
+
+        def codesign(command, **options):
+            self.assertEqual(command[0], '/usr/bin/codesign')
+            self.assertEqual(options['timeout'], 20)
+            self.assertTrue(Path(command[-1]).is_relative_to(original))
+            if '--verify' in command:
+                nonlocal verifications
+                verifications += 1
+                if verifications == 3:
+                    self.write(original, 'source/Sources/File.swift', b'changed after the source scan')
+            return subprocess.CompletedProcess(command, 0, '', 'TeamIdentifier=not set')
+
+        with patch.object(cleanup.subprocess, 'run', side_effect=codesign):
+            code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(verifications, 3)
+        self.assertTrue(local.is_dir(), 'bundle verification accepted an expired source observation')
+        self.assertEqual(code, 1, rows)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    def test_r3_copied_capture_proof_does_not_cover_an_independent_nested_receipt(self):
+        worker = self.item('worker-with-unrelated-qualified-evidence')
+        self.mark(worker, release=True)
+        copied_id, _, local = capture_pair(self, worker)
+        self.assertNotEqual(copied_id, self.fingerprint)
+        qualified = self.write(local, 'qualification/build-info.json',
+                               json.dumps({'source_fingerprint': self.fingerprint}).encode())
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0, rows)
+        self.assertTrue(qualified.is_file(), 'proof for one capture hid separate installed evidence')
+        self.assertIn('latest installed round', rows[-1]['reason'])
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    def test_r3_valid_staged_counterpart_allows_worker_retirement(self):
+        worker = self.item('worker-has-complete-copy')
+        self.mark(worker, release=True)
+        fingerprint, original, _ = capture_pair(self, worker, stage=True)
+        self.installed.write_text(json.dumps({'source_fingerprint': fingerprint}))
+
+        def codesign(command, **options):
+            self.assertTrue(Path(command[-1]).is_relative_to(original))
+            self.assertEqual(command[0], '/usr/bin/codesign')
+            return subprocess.CompletedProcess(command, 0, '', 'TeamIdentifier=not set')
+
+        with patch.object(cleanup.subprocess, 'run', side_effect=codesign) as signature_checks:
+            _, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(signature_checks.call_count, 12)
+        self.assertFalse(worker.exists(), rows)
+        self.assertTrue(original.is_dir())
+
+    def test_b5_legacy_registered_stage_keeps_checkout_and_release_lane(self):
+        stage = self.item('original-staging-workspace')
+        self.mark(stage, release=True)
+        capture = stage / 'src/.local/build' / self.fingerprint
+        self.write(capture, 'capture-manifest.json', json.dumps({
+            'schema_version': 1, 'source_fingerprint': self.fingerprint,
+            'source_root': str(stage / 'src'),
+        }).encode())
+        cleanup.write_owner_record(capture, ['CL-71'], 'build', 'verified original stage')
+        self.write(capture, 'build-verification.json', json.dumps({
+            'source_fingerprint': self.fingerprint, 'captured_source_verified': True,
+        }).encode())
+        payload = self.write(capture, 'Checklist.app/Contents/Resources/build-info.json',
+                             json.dumps({'source_fingerprint': self.fingerprint}).encode())
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        self.assertTrue(payload.is_file(), rows)
+        row = next(row for row in rows if row.get('path') == str(stage))
+        self.assertIn('latest installed round', row['reason'])
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    def test_b5_keeps_stage_when_counterpart_binary_does_not_match_saved_receipt(self):
+        worker = self.item('only-complete-stage')
+        self.mark(worker, release=True)
+        fingerprint, original, local = capture_pair(self, worker, stage=True)
+        self.installed.write_text(json.dumps({'source_fingerprint': fingerprint}))
+        self.write(original, 'Checklist.app/Contents/MacOS/ChecklistService', b'damaged binary')
+        code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0, rows)
+        self.assertTrue(local.is_dir(), 'the only complete stage was moved using stale receipt hashes')
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+
+    def test_b5_rechecks_retained_counterpart_after_staging(self):
+        worker = self.item('worker-copy')
+        self.mark(worker, release=True)
+        name, original_capture, copied_capture = capture_pair(self, worker)
+        self.installed.write_text(json.dumps({'source_fingerprint': name}))
+        original = original_capture / 'capture-manifest.json'
+        copied = copied_capture / 'capture-manifest.json'
+        manifest = copied.read_bytes()
+        stage = cleanup.ScratchTrash.stage
+
+        def withdraw_original_after_stage(trash, source):
+            staged = stage(trash, source)
+            original.rename(self.root / 'withdrawn-original-manifest')
+            return staged
+
+        with patch.object(cleanup.ScratchTrash, 'stage', new=withdraw_original_after_stage):
+            code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 1)
+        self.assertEqual(copied.read_bytes(), manifest)
+        self.assertFalse(any(row['action'] == 'trash_move' for row in rows))
+        self.assertIn('latest installed round', rows[-1]['reason'])
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_a4_direct_fixture_marker_with_foreign_session_is_a_copy(self):
+        worker = self.item('released-worker')
+        self.mark(worker, release=True)
+        fixture_marker = self.write(worker, f'fixtures/{cleanup.WORKSPACE_MARKER}', json.dumps({
+            'version': 1, 'session_id': 'fixture-session', 'purpose': 'copied test', 'released': False,
+        }).encode())
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        moves = [row for row in rows if row['action'] == 'trash_move']
+        self.assertEqual([row['source'] for row in moves], [str(worker)], rows)
+        self.assertTrue((Path(moves[0]['trash']) / fixture_marker.relative_to(worker)).is_file())
+
+    def test_a5_lane_pruning_keeps_nonregular_entries(self):
+        worker = self.item('unmarked-worker')
+        self.write(worker, 'notes.txt', b'user evidence')
+        artifact = self.write(worker, 'src/.local/build/cache/artifact')
+        link = artifact.with_name('dangling-link')
+        link.symlink_to('nonexistent-target')
+        fifo = artifact.with_name('fifo')
+        os.mkfifo(fifo)
+
+        code, rows = self.run_cleanup(apply=True)
+
+        self.assertEqual(code, 0)
+        self.assertFalse(artifact.exists())
+        self.assertTrue(link.is_symlink(), rows)
+        self.assertTrue(stat_mode_fifo(fifo))
+        self.assertIn(str(artifact), [row['source'] for row in rows if row['action'] == 'trash_move'])
 
 def stat_mode_fifo(path):
     import stat

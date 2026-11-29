@@ -1,5 +1,8 @@
 """Disjoint cleanup preview sizing; temporary trees and injected readers only."""
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -8,9 +11,58 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'script'))
 from cleanup_sizes import background_sizes
+from scripts import test_clean_scratch as scratch_tests
+
+
+class ScratchTrashSizeTests(unittest.TestCase):
+    setUp = scratch_tests.CleanScratchTests.setUp
+    item = scratch_tests.CleanScratchTests.item
+    write = scratch_tests.CleanScratchTests.write
+    mark = scratch_tests.CleanScratchTests.mark
+    run_cleanup = scratch_tests.CleanScratchTests.run_cleanup
+
+    def test_session_size_refuses_if_the_caller_scratch_root_cannot_be_observed(self):
+        cleanup = scratch_tests.cleanup
+        root = self.item('large-workspace')
+        self.write(root, 'bytes', os.urandom(8192))
+        scratch = root.parent
+        original = cleanup.path_stamp
+
+        def deny(path, **kwargs):
+            if Path(path) == scratch:
+                raise PermissionError('fixture cannot stat the caller scratch root')
+            return original(path, **kwargs)
+
+        with patch.object(cleanup, 'path_stamp', side_effect=deny):
+            with self.assertRaisesRegex(PermissionError, 'cannot stat the caller'):
+                cleanup.session_storage(self.sessions, 'session')
+
+    def test_reports_recorded_trash_allocations_and_excludes_removed_or_unrelated_items(self):
+        cleanup = scratch_tests.cleanup
+        self.enterContext(patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)))
+        root = self.item('released')
+        self.write(root, 'real-bytes', os.urandom(28_000))
+        self.write(self.trash, 'unrelated', os.urandom(64_000))
+        self.mark(root, release=True)
+        expected = cleanup.du_sizes([root])[root]
+        self.assertEqual(cleanup.trash_usage()['trash_bytes'], 0)
+
+        code, rows = self.run_cleanup(apply=True)
+        self.assertEqual(code, 0)
+        move, = (row for row in rows if row['action'] == 'trash_move')
+        self.assertFalse(root.exists())
+        output = io.StringIO()
+        groups = cleanup.storage_groups(self.sessions, self.qualification, self.repo)
+        with redirect_stdout(output):
+            report = cleanup.storage_report(groups, 50e9)
+        self.assertEqual(json.loads(output.getvalue())['trash_bytes'], expected)
+        self.assertEqual(report['trash_unverified_bytes'], 0)
+        Path(move['trash']).rename(self.root / 'restored-by-owner')
+        self.assertEqual(cleanup.trash_usage()['trash_bytes'], 0)
 
 
 class CleanupSizeTests(unittest.TestCase):
