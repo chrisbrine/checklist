@@ -452,6 +452,10 @@ class TrashLedgerReplaced(ValueError):
         super().__init__('ledger replaced during run')
 
 
+class TrashReceiptWriteError(OSError):
+    """A native move was confirmed but the receipt write failed."""
+
+
 def final_trash_move(*, check_tickets=None, check_protections, check_entries, process_reader,
                      roots, move, current_stage=None, ledger_generation=None, deadline=None,
                      process_reason='running process began using item; stopped'):
@@ -547,8 +551,7 @@ def append_move_records(path, rows, *, generation=None, intents=()):
         if intents:
             with os.fdopen(os.dup(fd), 'rb') as source:
                 recorded, outcomes, _, _, _ = parse_trash_move_ledger(path, source, metadata_stamp(metadata))
-            if any(intent['id'] in outcomes
-                   or any(recorded.get(intent['id'], {}).get(key) != value for key, value in intent.items())
+            if any(intent['id'] in outcomes or not matching_move_intent(recorded, intent)
                    for intent in intents):
                 raise TrashLedgerReplaced()
         # Preserve a partial prior write so the reader can report incomplete coverage.
@@ -570,6 +573,11 @@ def append_move_records(path, rows, *, generation=None, intents=()):
     return identity
 
 
+def matching_move_intent(recorded, intent):
+    observed = recorded.get(intent['id'], {})
+    return all(observed.get(key) == value for key, value in intent.items())
+
+
 def trash_parent_identity(metadata):
     identity = trash_identity(metadata)
     if identity[2] != stat.S_IFDIR or identity[3] is None:
@@ -580,11 +588,13 @@ def trash_parent_identity(metadata):
 class TrashReceiptBatch:
     """Keep an intent durable before a native move and record its returned destination."""
 
-    def __init__(self, route, sources):
+    def __init__(self, route, sources, *, destinations=None):
         if route not in TRASH_MOVE_ROUTES:
             raise ValueError('unknown Trash move route: ' + str(route))
         self.route = route
         self.sources = tuple(Path(source).absolute() for source in sources)
+        self.destinations = {Path(source).absolute(): Path(destination)
+                             for source, destination in (destinations or {}).items()}
         self.intents = {}
         self.outcomes = {}
         self.staged = {}
@@ -604,10 +614,17 @@ class TrashReceiptBatch:
                 name = '.' + name
             if len(os.fsencode(name)) > 255:
                 name = f'.entry-.checklist-trash-{nonce}'
-            self.intents[source] = {'version': 1, 'state': 'intent', 'id': nonce,
-                                    'route': self.route, 'source': str(source), 'identity': identity,
-                                    'staged': str(source.with_name(name)),
-                                    'source_parent': trash_parent_identity(source.parent.lstat())}
+            staged = source.with_name(name)
+            intent = {'version': 1, 'state': 'intent', 'id': nonce,
+                      'route': self.route, 'source': str(source), 'identity': identity,
+                      'staged': str(staged),
+                      'source_parent': trash_parent_identity(source.parent.lstat())}
+            if (destination := self.destinations.get(source)) is not None:
+                if not destination.is_absolute() or destination in (source, staged):
+                    raise ValueError('invalid prepared Trash destination: ' + str(destination))
+                parent = trash_parent_identity(destination.parent.lstat())
+                intent.update(destination=str(destination), destination_parent=parent)
+            self.intents[source] = intent
         self.ledger_path = trash_move_ledger_path()
         self.generation = None
         if self.intents:
@@ -673,8 +690,10 @@ class TrashReceiptBatch:
         if source in self.outcomes or not destination.is_absolute() or source == destination:
             raise ValueError('invalid native Trash result for ' + str(source))
         timing = {} if final_gate_ms is None else {'final_gate_ms': final_gate_ms}
-        parent = None
+        parent = intent.get('destination_parent')
         try:
+            if 'destination' in intent and str(destination) != intent['destination']:
+                raise ValueError('native Trash result differs from the prepared destination')
             for location in (source, Path(intent['staged'])):
                 try:
                     still_here = trash_identity(location.lstat()) == intent['identity']
@@ -683,7 +702,10 @@ class TrashReceiptBatch:
                 if still_here:
                     raise ValueError('native Trash result left the original entry at ' + str(location))
             try:
-                parent = trash_parent_identity(destination.parent.lstat())
+                observed_parent = trash_parent_identity(destination.parent.lstat())
+                if parent is not None and observed_parent != parent:
+                    raise ValueError('Trash destination parent changed: ' + str(destination.parent))
+                parent = observed_parent
                 if trash_identity(destination.lstat()) != intent['identity']:
                     raise ValueError('Trash destination identity does not match ' + str(source))
             except (FileNotFoundError, PermissionError):
@@ -697,24 +719,34 @@ class TrashReceiptBatch:
                                  'destination': str(destination), 'destination_parent': parent,
                                  'logical_bytes': logical_bytes, **timing}
 
-    def __exit__(self, *_):
-        if not self.intents:
-            return
-        witness_path = trash_move_witness_path(self.ledger_path)
-        moved = [{**self.intents[source], **row, 'generation': self.generation}
-                 for source, row in self.outcomes.items() if row['state'] == 'moved']
+        try:
+            self._persist((source,))
+        except (OSError, ValueError) as error:
+            raise TrashReceiptWriteError(
+                f'Could not persist the confirmed Trash move to {destination}: {error}') from error
+
+    def _persist(self, sources):
+        outcomes = {source: self.outcomes[source] for source in sources if source in self.outcomes}
+        witnesses = [{**self.intents[source], **row, 'generation': self.generation}
+                     for source, row in outcomes.items() if row['state'] == 'moved']
         try:
             if self.generation is None:
                 raise TrashLedgerReplaced()
-            append_move_records(self.ledger_path, self.outcomes.values(), generation=self.generation,
-                                intents=self.intents.values())
+            append_move_records(self.ledger_path, outcomes.values(), generation=self.generation,
+                                intents=tuple(self.intents[source] for source in sources))
         except TrashLedgerReplaced:
-            moved.append({'version': 1, 'state': 'replaced'})
+            witnesses.append({'version': 1, 'state': 'replaced'})
         finally:
             # A later batch can lose the primary ledger too. Keep each
             # confirmed move independently of its primary generation.
-            if moved:
-                append_move_records(witness_path, moved)
+            if witnesses:
+                append_move_records(trash_move_witness_path(self.ledger_path), witnesses)
+
+    def __exit__(self, *_):
+        remaining = tuple(source for source in self.intents
+                          if self.outcomes.get(source, {}).get('state') != 'moved')
+        if remaining:
+            self._persist(remaining)
 
 
 def is_trash_stage(path):
@@ -883,6 +915,13 @@ def parse_trash_move_ledger(path, source, stamp):
                             or stage_path.parent != Path(source_name).parent
                             or stage_path == Path(source_name) or not is_trash_stage(stage_path)):
                         raise ValueError('invalid Trash move stage')
+                if 'destination' in row or 'destination_parent' in row:
+                    destination = row['destination']
+                    parent = row['destination_parent']
+                    if (not Path(destination).is_absolute() or '\0' in destination
+                            or Path(destination) in (Path(source_name), Path(row.get('staged', source_name)))
+                            or parent is not None and not journal_identity(parent, 2)):
+                        raise ValueError('invalid Trash move destination')
                 if 'recorded_at' in row:
                     recorded_at = datetime.fromisoformat(row['recorded_at'])
                     if recorded_at.tzinfo != timezone.utc:
@@ -903,6 +942,10 @@ def parse_trash_move_ledger(path, source, stamp):
                         or logical is not None and (type(logical) is not int or logical < 0)
                         or record_id not in intents or record_id in outcomes):
                     raise ValueError('invalid Trash move receipt')
+                intent = intents[record_id]
+                if ('destination' in intent and destination != intent['destination']
+                        or intent.get('destination_parent') is not None and parent != intent['destination_parent']):
+                    raise ValueError('Trash move receipt differs from the prepared destination')
                 outcomes[record_id] = row
             elif row['state'] == 'retained':
                 if (record_id not in intents or record_id in outcomes
@@ -997,8 +1040,10 @@ def recorded_stage_hold(entries, current_stage=None, *, standalone_only=False, l
     try:
         intents, outcomes, issues, stamp, _ = read_trash_move_ledger(trash_move_ledger_path())
         if current_stage is not None and current_stage[0] == 'standalone':
-            nonce = current_stage[1]
-            if (nonce not in intents or nonce in outcomes or stamp is None
+            expected = current_stage[1]
+            nonce = expected['id']
+            current_stage = ('standalone', nonce)
+            if (not matching_move_intent(intents, expected) or nonce in outcomes or stamp is None
                     or (ledger_generation is not None and stage_identity(stamp) != ledger_generation)):
                 return 'ledger replaced during run'
         if malformed := next((issue for issue in issues if 'invalid or incomplete record' in issue), None):
@@ -1181,11 +1226,10 @@ def check_bundle_entries(bundle, before, *, staged=None):
     return {path / relative: entry for relative, entry in after.items()}
 
 
-def move_staged_bundle(bundle, keep, before, ledger, mover):
+def move_staged_bundle(bundle, keep, before, ledger, mover, target):
     try:
         check_bundle_protections(bundle, keep, before)
         check_bundle_entries(bundle, before)
-        target = mover.prepare(bundle, before[Path('.')])
         staged = ledger.stage(bundle)
     except (OSError, ValueError):
         ledger.retain(bundle)
@@ -1198,7 +1242,7 @@ def move_staged_bundle(bundle, keep, before, ledger, mover):
             check_entries=lambda: check_bundle_entries(bundle, before, staged=staged),
             process_reader=lambda: running_paths(ignore_self_arguments=True),
             roots=(bundle, staged, staged.resolve()),
-            current_stage=('standalone', ledger.intents[bundle]['id']),
+            current_stage=('standalone', ledger.intents[bundle]),
             ledger_generation=ledger.generation,
             move=lambda: mover.move(staged, target),
             process_reason='running process uses this bundle',
@@ -1233,15 +1277,20 @@ def retire(bundles, keep=None, *, receipt=None):
             size = sum(info[3] for info in before.values() if not stat.S_ISDIR(info[2]))
             if mover is None:
                 mover = TrashMover()
-            with TrashReceiptBatch('bundle', [bundle]) as ledger:
+            target = mover.prepare(bundle, before[Path('.')])
+            with TrashReceiptBatch('bundle', [bundle], destinations={bundle: target}) as ledger:
                 try:
-                    destination, original, timings = move_staged_bundle(bundle, keep, before, ledger, mover)
+                    destination, original, timings = move_staged_bundle(bundle, keep, before, ledger, mover, target)
                 except TrashHold as hold:
                     print('kept: ' + str(bundle) + ' (' + str(hold) + ')')
                     continue
                 verification_error = None
                 try:
-                    ledger.record(bundle, destination, logical_bytes=size, final_gate_ms=timings['final_gate_ms'])
+                    try:
+                        ledger.record(bundle, destination, logical_bytes=size, final_gate_ms=timings['final_gate_ms'])
+                    except TrashReceiptWriteError as error:
+                        print(str(error), file=sys.stderr)
+                        failed = True
                 except (OSError, ValueError) as error:
                     verification_error = error
                     print(f'unverified Trash move: {bundle} -> {destination} (final_gate_ms={timings["final_gate_ms"]})')

@@ -1930,11 +1930,13 @@ def trash(folder, root, before, *, verify_source, verify_tickets, verify_staged,
           process_reader, slot_root, slot_entries):
     from clean_scratch import (TrashMover, TrashReceiptBatch, final_trash_move,
                                inventory, inventory_stamps_match, verify_staged_inventory)
+    from retire_old_bundles import TrashReceiptWriteError
 
+    logical_bytes = sum(stamp[3] for stamp in before.values() if not stat.S_ISDIR(stamp[2]))
     mover = TrashMover()
     destination = mover.prepare(folder, before[folder], name=folder.name + '-Checklist-' + uuid.uuid4().hex)
     contained(destination, destination.parent)
-    with TrashReceiptBatch('slot', [folder]) as ledger:
+    with TrashReceiptBatch('slot', [folder], destinations={folder: destination}) as ledger:
         try:
             contained(folder, root)
             verify_source()
@@ -1964,24 +1966,29 @@ def trash(folder, root, before, *, verify_source, verify_tickets, verify_staged,
             return associated | verify_staged_inventory(folder, staged, before)
 
         try:
-            _, timings = final_trash_move(
+            destination, timings = final_trash_move(
                 check_tickets=lambda: verify_tickets(folder, staged, before),
                 check_protections=check_protections,
                 check_entries=check_entries,
                 process_reader=process_reader, roots=(slot_root, folder, staged),
                 move=lambda: mover.move(staged, destination),
-                current_stage=('standalone', ledger.intents[folder]['id']),
+                current_stage=('standalone', ledger.intents[folder]),
                 ledger_generation=ledger.generation,
                 process_reason='Slot is used by a running app or check; retain it.')
         except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
             if ledger.restore(folder):
                 ledger.retain(folder)
             raise ValueError(f'Retain {folder}: {error}') from error
-        logical_bytes = sum(stamp[3] for stamp in before.values() if not stat.S_ISDIR(stamp[2]))
+        receipt_error = None
+        try:
+            ledger.record(folder, destination, logical_bytes=logical_bytes, final_gate_ms=timings['final_gate_ms'])
+        except TrashReceiptWriteError as error:
+            receipt_error = error
         move = {'source': str(folder), 'trash': str(destination), 'bytes': logical_bytes, **timings}
         print('Moved to Trash: ' + str(destination))
         print('Trash move: ' + json.dumps(move, sort_keys=True), flush=True)
-        ledger.record(folder, destination, logical_bytes=logical_bytes, final_gate_ms=timings['final_gate_ms'])
+        if receipt_error is not None:
+            raise receipt_error
         return move
 
 

@@ -386,6 +386,84 @@ class BundleTrashFinalGateTests(unittest.TestCase):
             pass
 
 
+_INTERRUPTED_CLEANUP_CHILD = '''
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path.cwd() / 'script'))
+import clean_builds as clean
+import clean_scratch as cleanup
+import retire_old_bundles as bundles
+import test_instances as slots
+
+root, source, route, point = json.load(sys.stdin)
+root, source = Path(root), Path(source)
+native_move = bundles.TrashMover.move
+record = bundles.TrashReceiptBatch.record
+
+def interrupt(destination=None):
+    print(json.dumps({'destination': str(destination) if destination else None}), flush=True)
+    os._exit(77)
+
+def interrupt_before_staging(batch, candidate):
+    assert candidate == source, candidate
+    if point == 'hard link':
+        destination = Path(batch.intents[candidate]['destination'])
+        os.link(candidate, destination)
+        interrupt(destination)
+    interrupt()
+
+def move_and_interrupt(mover, staged, destination):
+    if point == 'before Trash':
+        interrupt(destination)
+    moved = native_move(mover, staged, destination)
+    if point == 'replacement':
+        moved.rename(root / 'parked')
+        moved.mkdir()
+        (moved / 'payload').write_bytes(b'replacement entry' * 4096)
+    interrupt(moved)
+
+def record_and_interrupt(batch, candidate, destination, *args, **kwargs):
+    assert candidate == source, candidate
+    record(batch, candidate, destination, *args, **kwargs)
+    interrupt(destination)
+
+with ExitStack() as stack:
+    stack.enter_context(patch.object(cleanup.publication, 'publication_path',
+                                     return_value=root / 'publication.lock'))
+    stack.enter_context(patch.object(slots, 'live_root', return_value=root / 'live'))
+    if point in ('before stage', 'hard link'):
+        stack.enter_context(patch.object(bundles.TrashReceiptBatch, 'stage', interrupt_before_staging))
+    elif point == 'after record':
+        stack.enter_context(patch.object(bundles.TrashReceiptBatch, 'record', record_and_interrupt))
+    else:
+        stack.enter_context(patch.object(bundles.TrashMover, 'move', move_and_interrupt))
+    if route == 'slot':
+        stack.enter_context(patch.object(Path, 'home', return_value=root / 'home'))
+        stack.enter_context(patch.object(slots, 'BASE', source.parent))
+        stack.enter_context(patch.object(slots, 'stop'))
+        stack.enter_context(patch.object(slots, 'stopped'))
+        stack.enter_context(patch.object(cleanup, 'running_paths', return_value=[]))
+        stack.enter_context(patch.object(slots, 'run', return_value=subprocess.CompletedProcess(
+            [], 1, '', 'Domain (org.checklist.app.test1) not found.')))
+        slots.destroy(slots.paths(1))
+    else:
+        repo = root / 'repo'
+        if route == 'build':
+            stack.enter_context(clean.build_lock(repo / '.local/build', True))
+        cleaner = clean.Cleaner(repo, root / 'Applications/Checklist.app',
+                                apply=True, process_reader=lambda: [],
+                                status_reader=lambda keys: dict.fromkeys(keys, 'done'))
+        (cleaner.builds if route == 'build' else cleaner.evidence)()
+raise AssertionError(f'{route} did not reach its {point} interruption')
+'''
+
+
 class TrashCoverageBoundaryTests(unittest.TestCase):
     setUp = scratch_tests.CleanScratchTests.setUp
     write = scratch_tests.CleanScratchTests.write
@@ -403,6 +481,142 @@ class TrashCoverageBoundaryTests(unittest.TestCase):
     def allocation(path):
         result = subprocess.check_output(['/usr/bin/du', '-sk', str(path)])
         return int(result.split(b'\t', 1)[0]) * 1024
+
+    def run_interrupted_cleanup(self, route, point):
+        root = self.root / route
+        trash = root / 'Trash'
+        trash.mkdir(parents=True)
+        repo = root / 'repo'
+        build = repo / '.local/build'
+        build.mkdir(parents=True)
+        if route == 'build':
+            installed = root / 'Applications/Checklist.app'
+            info = {'source_fingerprint': 'b' * 64}
+            self.write(installed, 'Contents/Resources/build-info.json', json.dumps(info).encode())
+            (build / 'last-install.json').write_text(json.dumps({
+                'installed': str(installed), 'previous_bundle': None, 'build': info}))
+            source = build / ('swiftpm-' + 'a' * 20)
+        elif route == 'evidence':
+            source = repo / '.local/evidence/CL-1'
+            self.write(source, 'files.json', b'[{"ticket": "CL-1"}]')
+        else:
+            source = root / 'slots/slot-1'
+            self.write(source, 'slot.json', b'{"slot": 1}')
+            (root / 'home/Library/Preferences').mkdir(parents=True)
+            (root / 'home/Library/Saved Application State').mkdir()
+        payload = b'original fixture payload' * 8192
+        if point == 'hard link':
+            source.write_bytes(payload)
+        else:
+            self.write(source, 'payload', payload)
+        identity = bundles.trash_identity(source.lstat())
+        args = json.dumps([str(root), str(source), route, point])
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(trash)):
+            child = subprocess.run([sys.executable, '-B', '-c', _INTERRUPTED_CLEANUP_CHILD],
+                                   cwd=Path(__file__).resolve().parents[1], input=args,
+                                   text=True, capture_output=True, timeout=30)
+            self.assertEqual(child.returncode, 77, (child.stdout, child.stderr))
+            observed = json.loads(child.stdout.splitlines()[-1])['destination']
+            ledger = bundles.trash_move_ledger_path()
+            self.assertEqual(ledger.parent, root)
+            rows = [json.loads(line) for line in ledger.read_text().splitlines() if line]
+            intent, = [row for row in rows if row['state'] == 'intent']
+            outcomes = [row for row in rows if row['id'] == intent['id'] and row['state'] != 'intent']
+            self.assertEqual((intent['route'], intent['source']), (route, str(source)))
+            self.assertEqual(intent['identity'], identity)
+            if point == 'after record':
+                self.assertEqual(len(outcomes), 1, rows)
+                outcome, = outcomes
+                self.assertEqual((outcome['state'], outcome['destination']), ('moved', observed))
+            else:
+                self.assertEqual(outcomes, [])
+
+            cleanup = scratch_tests.cleanup
+            if point in ('after Trash', 'after record', 'unreadable'):
+                destination = Path(observed)
+                self.assertEqual(list(trash.iterdir()), [destination])
+                self.assertFalse(source.exists())
+                self.assertEqual(bundles.trash_identity(destination.lstat()), identity)
+                self.assertEqual((destination / 'payload').read_bytes(), payload)
+                original = self.allocation(destination)
+                self.write(destination, 'extra', b'written after interruption' * 4096)
+                expected = self.allocation(destination)
+                self.assertGreater(expected, original)
+                if point == 'unreadable':
+                    with patch.object(cleanup, 'du_sizes', side_effect=PermissionError('fixture prevents sizing')):
+                        report = cleanup.trash_usage([build])
+                    self.assertIsNone(report['trash_bytes'], report)
+                    self.assertEqual(report['trash_verified_bytes'], 0, report)
+                    self.assertEqual(report['trash_coverage']['status'], 'incomplete', report)
+                    self.assertTrue(any(str(destination) in reason and 'fixture prevents sizing' in reason
+                                        for reason in report['trash_coverage']['reasons']), report)
+                else:
+                    report = cleanup.trash_usage([build])
+                    self.assertEqual((report['trash_bytes'], report['trash_verified_bytes']),
+                                     (expected, expected), report)
+                    self.assertEqual(report['trash_coverage']['status'], 'complete', report)
+            else:
+                report = cleanup.trash_usage([build])
+                self.assertEqual((report['trash_bytes'], report['trash_verified_bytes']), (0, 0), report)
+                if point == 'replacement':
+                    destination = Path(observed)
+                    self.assertEqual(list(trash.iterdir()), [destination])
+                    self.assertFalse(source.exists())
+                    self.assertNotEqual(bundles.trash_identity(destination.lstat()), identity)
+                    self.assertGreater(self.allocation(destination), 0)
+                    parked = root / 'parked'
+                    self.assertEqual(bundles.trash_identity(parked.lstat()), identity)
+                    self.assertEqual((parked / 'payload').read_bytes(), payload)
+                    self.assertEqual(report['trash_coverage']['status'], 'incomplete', report)
+                    self.assertTrue(any(str(destination) in reason for reason in
+                                        report['trash_coverage']['reasons']), report)
+                elif point == 'hard link':
+                    destination = Path(observed)
+                    self.assertEqual(list(trash.iterdir()), [destination])
+                    self.assertGreater(self.allocation(destination), 0)
+                    for path in (source, destination):
+                        self.assertEqual(bundles.trash_identity(path.lstat()), identity)
+                        self.assertEqual(path.lstat().st_nlink, 2)
+                        self.assertEqual(path.read_bytes(), payload)
+                else:
+                    self.assertEqual(list(trash.iterdir()), [])
+                    remaining = source if point == 'before stage' else Path(intent['staged'])
+                    self.assertEqual(bundles.trash_identity(remaining.lstat()), identity)
+                    self.assertEqual((remaining / 'payload').read_bytes(), payload)
+                    if point == 'before Trash':
+                        self.assertFalse(source.exists())
+            self.assertIn('destination', intent)
+            destination = Path(intent['destination'])
+            self.assertEqual(destination.parent, trash)
+            self.assertEqual(intent['destination_parent'], bundles.trash_parent_identity(trash.lstat()))
+            if observed is not None:
+                self.assertEqual(destination, Path(observed))
+
+    def assert_interrupted_cleanup_routes(self, point):
+        for route in ('build', 'evidence', 'slot'):
+            with self.subTest(route=route):
+                self.run_interrupted_cleanup(route, point)
+
+    def test_route_interruption_before_staging_preserves_source_at_original_path(self):
+        self.assert_interrupted_cleanup_routes('before stage')
+
+    def test_interrupted_build_file_with_hard_link_in_trash_preserves_both_paths(self):
+        self.run_interrupted_cleanup('build', 'hard link')
+
+    def test_route_interruption_before_native_trash_preserves_staged_source(self):
+        self.assert_interrupted_cleanup_routes('before Trash')
+
+    def test_route_interruption_after_native_trash_recovers_current_allocation(self):
+        self.assert_interrupted_cleanup_routes('after Trash')
+
+    def test_route_interruption_after_record_has_a_durable_outcome(self):
+        self.assert_interrupted_cleanup_routes('after record')
+
+    def test_route_interruption_with_replaced_destination_excludes_its_allocation(self):
+        self.assert_interrupted_cleanup_routes('replacement')
+
+    def test_interrupted_route_with_unreadable_destination_keeps_coverage_incomplete(self):
+        self.run_interrupted_cleanup('build', 'unreadable')
 
     def test_replacement_during_sizing_reports_the_orphan_in_the_same_report(self):
         cleanup = scratch_tests.cleanup

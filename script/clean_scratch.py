@@ -1291,7 +1291,7 @@ def trash_coverage(reasons, current_usage, ledger_started_at=None):
 
 def trash_move_records(path):
     intents, outcomes, issues, stamp, ledger_started_at = read_trash_move_ledger(path)
-    records, resolved_sources = {}, set()
+    records = {}
     for record_id, move in outcomes.items():
         if move['state'] == 'unverified':
             source = intents[record_id]['source']
@@ -1302,16 +1302,28 @@ def trash_move_records(path):
         intent = intents[record_id]
         records[Path(move['destination'])] = (
             intent['identity'], move['destination_parent'], None, True, move['logical_bytes'])
+    return records, intents, outcomes, issues, stamp, ledger_started_at
+
+
+def unresolved_trash_moves(intents, outcomes, recovered, unavailable):
+    issues, resolved_sources = [], set()
     for record_id, intent in reversed(intents.items()):
         source = Path(intent['source'])
         identity = tuple(intent['identity'])
         source_key = (intent['source'], identity, tuple(intent['source_parent']))
+        if record_id in recovered:
+            resolved_sources.add(source_key)
+            continue
         if record_id in outcomes:
             if outcomes[record_id]['state'] == 'moved':
                 resolved_sources.add(source_key)
             continue
         if source_key in resolved_sources:
             continue  # A later retry recorded the same physical move.
+        if record_id in unavailable:
+            issues.append(f'Could not measure prepared Trash destination at {intent["destination"]} '
+                          f'for {source}: {unavailable[record_id]}')
+            continue
         try:
             if 'staged' in intent:
                 staged = Path(intent['staged'])
@@ -1325,8 +1337,26 @@ def trash_move_records(path):
                 continue  # The move failed before the original entry left.
         except OSError:
             pass
-        issues.append('Trash move intent has no verified outcome: ' + str(source))
-    return records, issues, stamp, ledger_started_at
+        destination = f' (prepared for {intent["destination"]})' if 'destination' in intent else ''
+        issues.append(f'Trash move intent has no verified outcome: {source}{destination}')
+    return issues
+
+
+def trash_source_absent(intent):
+    """A hard link at the destination is insufficient proof of a rename."""
+    if stat.S_ISDIR(intent['identity'][2]):
+        return True  # Directories cannot be hard linked by cleanup callers.
+    for key in ('source', 'staged'):
+        if key not in intent:
+            continue
+        path = Path(intent[key])
+        try:
+            stamp = path_stamp(path)
+        except OSError as error:
+            raise ValueError(f'Could not verify original or staged entry at {path}: {error}') from error
+        if stamp is not None and stage_identity(stamp) == intent['identity']:
+            return False
+    return True
 
 
 def install_trash_receipts(build_roots, cleanup_log, cleanup_attempt):
@@ -1429,9 +1459,10 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None, _retr
     ledger_started_at = None
     unledgered_moves = []
     orphan_destinations = {}
+    intents, outcomes = {}, {}
     try:
         ledger_path = trash_move_ledger_path()
-        standalone, issues, ledger_stamp, ledger_started_at = trash_move_records(ledger_path)
+        standalone, intents, outcomes, issues, ledger_stamp, ledger_started_at = trash_move_records(ledger_path)
         ledger_observed = True
         destinations.update(standalone)  # Same-install logs can repeat these moves.
         incomplete.extend(issues)
@@ -1447,6 +1478,12 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None, _retr
                 incomplete.append('some confirmed Trash moves have no durable ledger receipt')
             for move in witnesses:
                 path = Path(move['destination'])
+                intent = intents.get(move['id'])
+                if (intent is not None
+                        and all(intent[key] == move[key] for key in ('source', 'source_parent', 'identity', 'route'))
+                        and intent.get('destination', move['destination']) == move['destination']
+                        and intent.get('destination_parent') in (None, move['destination_parent'])):
+                    outcomes.setdefault(move['id'], move)
                 row = {'id': move['id'], 'route': move['route'], 'source': move['source'],
                        'trash': str(path), 'bytes': move['logical_bytes'], 'allocated_bytes': None}
                 if 'final_gate_ms' in move:
@@ -1468,25 +1505,46 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None, _retr
                 record['identity'], record.get('destination_parent'), record.get('allocated_bytes'),
                 record['state'] == 'finished' and record.get('trash_confirmed') is True, None)
 
+    recorded_destinations, prepared_destinations = set(destinations), {}
+    for record_id, intent in intents.items():
+        if record_id not in outcomes and 'destination' in intent:
+            path = Path(intent['destination'])
+            prepared_destinations.setdefault(path, []).append(intent)
+            destinations.setdefault(path, (intent['identity'], intent['destination_parent'], None, False, None))
+
+    recovered, unavailable = set(), {}
     for path, (identity, recorded_parent, allocated, confirmed, logical) in destinations.items():
-        if not path.is_absolute() or not known_trash_parent(path.parent):
-            unknown += 1
-            continue
+        prepared = prepared_destinations.get(path, ())
         try:
+            if not path.is_absolute() or not known_trash_parent(path.parent):
+                unknown += 1
+                unavailable.update((intent['id'], 'destination is outside a known Trash folder')
+                                   for intent in prepared)
+                continue
             parent = stage_parent_identity(path_stamp(path.parent))
             if parent is None:
                 raise ValueError('Trash parent identity could not be verified')
             stamp = path_stamp(path)
             matching_orphans = []
+            matching_intents = []
+            matched_receipt = False
             if stamp is not None:
                 current_identity = stage_identity(stamp)
+                matched_receipt = (path in recorded_destinations and identity == current_identity
+                                   and recorded_parent in (None, parent))
                 for move, row in orphan_destinations.get(path, ()):
                     if (move['identity'] == current_identity
                             and move['destination_parent'] in (None, parent)):
                         matching_orphans.append(row)
-                if matching_orphans and (identity != current_identity or recorded_parent not in (None, parent)):
+                matching_intents = [intent for intent in prepared
+                                    if (intent['identity'] == current_identity
+                                        and intent['destination_parent'] in (None, parent))]
+                if ((matching_orphans or matching_intents)
+                        and (identity != current_identity or recorded_parent not in (None, parent))):
                     identity, recorded_parent = current_identity, parent
-                    allocated, confirmed, logical = None, True, matching_orphans[-1]['bytes']
+                    allocated = None
+                    confirmed = bool(matching_orphans)
+                    logical = matching_orphans[-1]['bytes'] if confirmed else None
             if recorded_parent is not None and parent != recorded_parent:
                 raise ValueError('Trash parent identity could not be verified')
             if stamp is None:
@@ -1498,19 +1556,30 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None, _retr
                 observed += 1
                 continue
             measured = du_sizes([path], strict=True)
+            recovered_here = []
+            for intent in matching_intents:
+                try:
+                    if trash_source_absent(intent):
+                        recovered_here.append(intent['id'])
+                except (OSError, ValueError) as error:
+                    unavailable[intent['id']] = str(error)
             if (path not in measured or path_stamp(path) != stamp
                     or stage_parent_identity(path_stamp(path.parent)) != parent):
                 raise ValueError('Trash destination changed during sizing')
-            total += measured[path]
+            if matched_receipt or matching_orphans or recovered_here:
+                total += measured[path]
             for row in matching_orphans:
                 row['allocated_bytes'] = measured[path]
+            recovered.update(recovered_here)
             observed += 1
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             unknown += 1
+            unavailable.update((intent['id'], str(error)) for intent in prepared)
             if confirmed and type(allocated) is int and allocated >= 0:
                 unverified += allocated
             if confirmed and type(logical) is int and logical >= 0:
                 historical_logical += logical
+    incomplete.extend(unresolved_trash_moves(intents, outcomes, recovered, unavailable))
     if unknown:
         incomplete.append('some recorded Trash destinations could not be measured')
     if ledger_observed:

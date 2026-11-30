@@ -2439,19 +2439,19 @@ class StandaloneTrashReceiptTests(unittest.TestCase):
     def assert_retained_before_dispatch(self, route, changed):
         first, second = self.sibling_candidates(route)
         statuses = {'CL-1': 'done', 'CL-2': 'done'}
-        prepare = clean.TrashMover.prepare
+        stage_source = clean.TrashReceiptBatch.stage
         mutations = []
 
-        def prepare_sibling(trash, path, stamp):
+        def stage_sibling(receipt, path):
             if path == second:
                 stage, = first.parent.glob('.' + first.name + '-.checklist-trash-*')
                 mutations.append(stage.stat().st_ino)
                 changed(stage, statuses)
-            return prepare(trash, path, stamp)
+            return stage_source(receipt, path)
 
         cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=lambda: [],
                                 status_reader=lambda keys: {key: statuses[key] for key in keys})
-        with patch.object(clean.TrashMover, 'prepare', prepare_sibling):
+        with patch.object(clean.TrashReceiptBatch, 'stage', stage_sibling):
             rows = self.apply_standalone(cleaner, route)
         self.assertEqual(mutations, [first.stat().st_ino])
         first_row, = [row for row in rows if row['path'] == str(first)]

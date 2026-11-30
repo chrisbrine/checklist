@@ -679,8 +679,20 @@ leave the same original name eligible when its parent identity matches
 and its staged sibling is absent.
 
 For standalone moves, the final gate requires the ledger generation and
-the durable intent prepared for that move. A confirmed rename still
-appears in its run report if the ledger is replaced after the rename.
+the durable intent, including the prepared Trash path and expected entry
+identity. Each confirmed rename syncs its outcome to the ledger before
+the next move. If a process stops after the rename and before the outcome
+is saved, the size report verifies the prepared Trash destination and
+measures its current allocation once. It checks the recorded entry identity
+and the Trash parent identity when available. For entries that can have hard
+links, the original and staged names must also be clear of the recorded
+identity. An unreadable destination keeps coverage incomplete with its
+reason. A replacement at that path contributes no allocation for the
+interrupted move. An interruption before the rename leaves the entry at
+its source or adjacent stage and adds no Trash allocation.
+
+A confirmed rename still appears in its run report if the ledger is
+replaced after the rename.
 An independent receipt preserves that result. The size report lists such
 receipts under `unledgered_moves` with their original logical `bytes`.
 It includes `allocated_bytes` when the destination and its identity can

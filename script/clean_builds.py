@@ -23,7 +23,7 @@ from clean_scratch import (DEFAULT_BUDGET_GB, FINISHED, OWNER_RECORD, SESSION_VA
                            release_finished, running_paths, stage_index, standalone_stage_hold,
                            storage_groups, storage_report, ticket_roots, trash_coverage, used_items,
                            verify_staged_inventory, within, workspace_protection)
-from retire_old_bundles import TrashReceiptBatch, is_trash_stage
+from retire_old_bundles import TrashReceiptBatch, TrashReceiptWriteError, is_trash_stage
 from cleanup_service_wait import CLICallError, ServiceReadiness, error_code
 from verify_install import healthy_status
 import test_instances as slots
@@ -303,13 +303,21 @@ class Cleaner:
         destinations = {}
         trash = TrashMover()
 
-        with TrashReceiptBatch(route, [row[0] for row in selected]) as receipt:
+        for path, before, *_ in selected:
+            try:
+                destinations[path] = trash.prepare(path, before[path])
+            except errors as error:
+                results[path] = error
+
+        with TrashReceiptBatch(route, destinations, destinations=destinations) as receipt:
             try:
                 opened = self.process_reader()
                 ancestors = process_ancestors(opened)
                 if refresh:
                     refresh(ancestors)
                 for path, before, report, eligible, internal_links in selected:
+                    if path not in destinations:
+                        continue
                     try:
                         safe(path)
                         if inventory(path, require_stable_directories=True) != before:
@@ -322,16 +330,14 @@ class Cleaner:
                         if why:
                             report.update(action='kept', reason=why)
                             continue
-                        destination = trash.prepare(path, before[path])
                         if inventory(path, require_stable_directories=True) != before:
                             raise ValueError('item changed during final Trash protection checks; retained')
                         staged[path] = receipt.stage(path)
-                        destinations[path] = destination
                     except errors as error:
                         results[path] = error
 
                 for path, before, report, eligible, internal_links in selected:
-                    if path not in destinations:
+                    if path not in staged or path not in destinations:
                         continue
                     stage, destination = staged[path], destinations[path]
                     capture = path.parent if report['kind'] == 'build_output' else None
@@ -374,7 +380,7 @@ class Cleaner:
                             check_entries=lambda: verify_staged_inventory(path, stage, before),
                             process_reader=sample,
                             roots=(path, stage, capture) if capture is not None else (path, stage),
-                            current_stage=('standalone', receipt.intents[path]['id']),
+                            current_stage=('standalone', receipt.intents[path]),
                             ledger_generation=receipt.generation,
                             move=rename,
                             process_reason='running app, CLI or check began using this path')
@@ -388,6 +394,9 @@ class Cleaner:
                     try:
                         receipt.record(path, results[path], logical_bytes=report['bytes'],
                                        final_gate_ms=timings['final_gate_ms'])
+                    except TrashReceiptWriteError as error:
+                        self.failed = True
+                        report['trash_receipt_error'] = str(error)
                     except (OSError, ValueError) as error:
                         self.failed = True
                         report['trash_receipt_error'] = str(error)
@@ -401,6 +410,8 @@ class Cleaner:
                     results.setdefault(path, error)
             finally:
                 for path, _, selected_report, *_ in selected:
+                    if path not in destinations:
+                        continue
                     outcome = results.get(path)
                     if outcome is not None and not isinstance(outcome, Exception):
                         continue
