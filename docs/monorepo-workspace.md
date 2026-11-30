@@ -642,14 +642,67 @@ fingerprint checks. A recognized build receipt with missing or invalid
 identity retains the affected workspace. Qualification roots
 retain the installed and immediate rollback fingerprints.
 
-`trash_bytes` reports the verified current allocation for recorded scratch,
-post-install builds, alternate stage checkouts and same-install obsolete
-bundle retirements. When current allocation cannot be measured, `trash_bytes`
-is unknown and `trash_verified_bytes` shows the measured subtotal.
-`trash_coverage.current_usage` distinguishes partial from unknown current
-usage. `trash_unverified_bytes` and `trash_unverified_logical_bytes` report
-historical estimates separately. Coverage identifies standalone cleanup
-without persisted receipts.
+`trash_bytes` reports the verified current allocation of recorded scratch,
+build, evidence, test-slot and obsolete-bundle cleanup moves. Standalone and
+install cleanup record native move destinations, including alternate stage
+checkouts and both bundle retirement modes. Slot destroy records the slot
+and its saved application state. The report verifies each destination's
+identity and measures its current allocation. Restoring or emptying a
+recorded item removes its bytes from the total. A destination recorded in
+both the install log and the ledger counts once.
+
+Bundle, build, evidence and slot cleanup record an intent before staging
+the source. An exclusive rename to an adjacent stage binds the verified
+entry. Cleanup prepares a same-volume Trash destination before the
+final gate. Scratch, build, evidence, both bundle modes, and slot and
+saved-state destroy use the same gate for each native Trash rename.
+It reads bound ticket status where applicable, checks the route's
+protections, compares the entry set with the plan, and samples processes
+against both names and the verified device and inode. It then renames
+in the same process. Each move reports `final_gate_ms` from the start of
+that gate through the rename return. `residual_window_ms` measures the
+last process sample through the return. Earlier candidates can wait
+while cleanup prepares the batch. The gate authorizes each candidate
+separately and moves it in that call.
+If cleanup refuses a staged move, it restores the original name only
+when vacant. When an interrupted move leaves the original entry at the
+stage, the report names that location for recovery. Unverified native
+results identify the reported destination and exclude the candidate's bytes.
+
+The final gate checks both Trash journals for unresolved intents. It
+matches the observed device, inode, entry type and recorded birth time
+to the receipt nonce. Renaming the stage or any parent preserves that
+hold. Cleanup also holds a selected child inside a recorded stage.
+A stage-looking name on a different inode carries no journal authority.
+The gate excludes its own exact intent. An earlier unstaged intent can
+leave the same original name eligible when its parent identity matches
+and its staged sibling is absent.
+
+For standalone moves, the final gate requires the ledger generation and
+the durable intent prepared for that move. A confirmed rename still
+appears in its run report if the ledger is replaced after the rename.
+An independent receipt preserves that result. The size report lists such
+receipts under `unledgered_moves` with their original logical `bytes`.
+It includes `allocated_bytes` when the destination and its identity can
+be verified. A verified allocation contributes to the current subtotal
+once, even when an install log also records the move. A departed item
+retains its receipt with unknown current allocation. A replaced ledger
+keeps coverage incomplete with the reason `ledger replaced during run`.
+
+`trash_coverage.status` describes observation of `recorded_routes` since
+`ledger_started_at`, the UTC timestamp of the first dated intent in the
+shared Trash ledger. A missing start time, unreadable receipts or
+destinations, and unresolved move intents keep coverage incomplete.
+`pre_ledger_moves` states that earlier moves without receipts are unknown
+and excluded. Earlier receipts that can still be verified contribute to
+the measured subtotal.
+
+`trash_coverage.current_usage` describes measurement of the available
+receipts. `trash_verified_bytes` gives the measured subtotal even when
+coverage is incomplete. `trash_unverified_bytes` and
+`trash_unverified_logical_bytes` report historical estimates separately.
+Skill-copy maintenance and memory-guard fixture disposal use separate
+commands.
 Only the owner empties the Trash.
 In a preview of either command, the `du` calls run in the background while the folders are
 inspected: each group root is sized as its own block plus parallel `du -sk` calls of up to
@@ -688,9 +741,12 @@ apply cleanup at each round boundary.
 Preview is read-only and apply computes new decisions, inventories and process
 observations. Preview caches one process snapshot for the pass; build apply
 refreshes it once before the batch, then rechecks inventories and installation
-identity under the build lease. Process paths are deduplicated before resolution
-and matched to candidate roots by one prefix test for each path, rather than
-resolved/scanned for every item. Each distinct `ps` command line is parsed once.
+identity under the build lease. Scratch cleanup matches open files and current
+directories by device and inode against the candidate entries. The staged
+check applies the same protection after rename. Process path text also
+supplies a match. An escaped name with missing identity keeps any candidate
+it could refer to. Process paths are deduplicated before resolution. Each
+distinct `ps` command line is parsed once.
 Evidence apply takes one initial process snapshot for eligible items and one
 fresh snapshot before its Trash batch, rechecking only selected trees, markers
 and current ticket statuses. Retained containers and policy refusals need no

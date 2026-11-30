@@ -953,7 +953,7 @@ class ScratchProtectionMatrixTests(unittest.TestCase):
             stage = stage.rename(stage.with_name('observed-stage-renamed'))
         return stage / payload.name
 
-    def run_cell(self, route, protection, name):
+    def run_cell(self, route, protection, name, *, at_final_gate=False):
         case = self.case_root(name)
         statuses = dict.fromkeys(self.tickets, 'done')
         queried = set()
@@ -995,7 +995,40 @@ class ScratchProtectionMatrixTests(unittest.TestCase):
             observed = []
             pending = None
             unique_edit = None
-            if protection in {'held marker', 'uppercase held marker'}:
+            gate_calls = []
+            if at_final_gate:
+                final_gate = cleanup.final_trash_move
+
+                def inject(**gate):
+                    nonlocal observed, pending
+                    original, staged = gate['roots']
+                    self.assertEqual(original, item)
+                    self.assertFalse(item.exists())
+                    gate_calls.append(staged)
+                    if protection == 'held marker':
+                        cleanup.write_marker(staged, 'session', 'late workspace hold')
+                    elif protection == 'new entry':
+                        self.write(staged, 'new-work', b'unique new work')
+                    elif protection == 'recorded stage':
+                        pending = item / self.pending_stage(staged, protection).relative_to(staged)
+                    elif protection in {'installed copy', 'rollback copy'}:
+                        fingerprint = self.previous if protection == 'rollback copy' else self.fingerprint
+                        self.identity(staged / 'qa/late-qualified', fingerprint)
+                    elif protection == 'linked Git state':
+                        self.write(staged, '.git', b'gitdir: /fixture/external-git')
+                    elif protection in {'open file', 'current directory'}:
+                        if protection == 'open file':
+                            handle = stack.enter_context((staged / payload.name).open('rb'))
+                            info = os.fstat(handle.fileno())
+                        else:
+                            info = staged.stat()
+                        observed = cleanup.ProcessSnapshot((), [(info.st_dev, info.st_ino)])
+                    elif protection == 'reopened ticket':
+                        statuses['CL-1'] = 'active'
+                    return final_gate(**gate)
+
+                stack.enter_context(patch.object(cleanup, 'final_trash_move', side_effect=inject))
+            elif protection in {'held marker', 'uppercase held marker'}:
                 hold = item / 'qa/tmp/open-work'
                 hold.mkdir(parents=True)
                 cleanup.write_marker(hold, 'session', 'real held workspace')
@@ -1088,11 +1121,17 @@ class ScratchProtectionMatrixTests(unittest.TestCase):
                 expected = b'hidden edit' if protection == 'hidden Git edit' else b'original work'
                 self.assertEqual(payload.read_bytes(), expected)
                 self.assertEqual(list(self.trash.iterdir()), [])
-                if protection in {'reopened ticket', 'reopened owner-release ticket'}:
+                if not at_final_gate and protection in {'reopened ticket', 'reopened owner-release ticket'}:
                     self.assertIn('CL-2', queried, 'apply did not query the nested bound ticket')
                 if route == 'unsynced-trash':
                     # EPERM is handled after a successful rename, never as eligibility.
                     self.assertEqual(sync_denials, [])
+                if at_final_gate:
+                    self.assertEqual(len(gate_calls), 1, rows)
+                    if protection == 'new entry':
+                        self.assertEqual((item / 'new-work').read_bytes(), b'unique new work')
+                    if protection == 'reopened ticket':
+                        self.assertIn('CL-1', queried)
 
             return [row for row in rows if row.get('path') in (None, str(item))]
 
@@ -1104,6 +1143,29 @@ class ScratchProtectionMatrixTests(unittest.TestCase):
             with self.subTest(route=route, protection=protection):
                 rows = self.run_cell(route, protection, f'cell-{index:02d}')
                 self.assertTrue(any(reason in row.get('reason', '') for row in rows), rows)
+
+    def test_shared_final_gate_retains_late_scratch_protections(self):
+        protections = (
+            ('held marker', 'workspace ownership/release changed'),
+            ('new entry', 'item changed'),
+            ('recorded stage', 'recovery'),
+            ('installed copy', 'latest installed round'),
+            ('rollback copy', 'previous installed round'),
+            ('linked Git state', 'linked Git metadata'),
+            ('open file', 'running process'),
+            ('current directory', 'running process'),
+        )
+        cells = [(route, protection, reason)
+                 for route in self.routes for protection, reason in protections]
+        cells.append(('install-apply', 'reopened ticket', 'CL-1'))
+        self.assertEqual(len(cells), 57)
+        for index, (route, protection, reason) in enumerate(cells):
+            with self.subTest(route=route, protection=protection):
+                rows = self.run_cell(route, protection, f'late-cell-{index:02d}', at_final_gate=True)
+                if route == 'fixtures' and protection == 'new entry':
+                    reason = 'recovery'
+                decisions = [entry for row in rows for entry in (row, *row.get('errors', []))]
+                self.assertTrue(any(reason in entry.get('reason', '') for entry in decisions), rows)
 
     def test_matrix_controls_reach_each_native_move_path(self):
         for route in self.routes:

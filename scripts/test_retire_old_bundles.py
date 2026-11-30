@@ -186,22 +186,31 @@ class RetireOldBundlesTests(unittest.TestCase):
         self.assertEqual(list(self.trash.iterdir()), [])
 
     def test_native_trash_routes_report_destination_without_finder(self):
-        # Only mock native calls; this test cannot reach the real Trash.
-        bundle = self.bundle('.Checklist-snapshot-old.app');destination = self.trash / bundle.name
-        for native in [True, False]:
-            with self.subTest(native=native), \
-                 patch.object(Path, 'exists', return_value=native), patch.object(retirement.subprocess, 'run') as runner:
-                stdout = f'# Moved "{bundle}" to "{destination}"\n' if native else str(destination) + '\n'
-                runner.return_value = subprocess.CompletedProcess([], 0, stdout=stdout, stderr='')
-                self.assertEqual(retirement.native_trash(bundle), destination)
-                command = runner.call_args.args[0]
-                if native: self.assertEqual(command, ['/usr/bin/trash', '--stopOnError', '--verbose', str(bundle)])
+        bundle = self.bundle('.Checklist-snapshot-old\nfixture.app')
+        destination = self.trash / bundle.name
+        metadata = bundle.lstat()
+        stdout = (json.dumps({'path': str(bundle), 'destination': str(destination)}) + '\n').encode()
+        result = subprocess.CompletedProcess([], 0, stdout=stdout, stderr=b'')
+        for identity in (None, (metadata.st_dev, metadata.st_ino)):
+            with self.subTest(identity_checked=identity is not None), \
+                 patch.object(retirement.subprocess, 'run', return_value=result) as runner:
+                self.assertEqual(retirement.native_trash(bundle, identity=identity), destination)
+                runner.assert_called_once()
+                command, = runner.call_args.args
+                self.assertEqual(command[:4], ['/usr/bin/osascript', '-l', 'JavaScript', '-e'])
+                self.assertIn('trashItemAtURLResultingItemURLError', command[4])
+                self.assertNotIn('finder', command[4].casefold())
+                self.assertEqual(command[-1], str(bundle))
+                if identity is None:
+                    self.assertEqual(command[5:-1], [])
                 else:
-                    self.assertEqual(command[:3], ['/usr/bin/osascript', '-l', 'JavaScript'])
-                    self.assertIn('trashItemAtURLResultingItemURLError', command[4])
-                    self.assertNotIn('Finder', command[4]);self.assertEqual(command[-1], str(bundle))
-                self.assertTrue(runner.call_args.kwargs['check'])
-        self.assertTrue(bundle.is_dir());self.assertEqual(list(self.trash.iterdir()), [])
+                    guard, = command[5:-1]
+                    self.assertTrue(guard.startswith(retirement.TRASH_IDENTITY_PREFIX))
+                    self.assertEqual(json.loads(guard.removeprefix(retirement.TRASH_IDENTITY_PREFIX)),
+                                     [[str(device_or_inode) for device_or_inode in identity]])
+                self.assertEqual(runner.call_args.kwargs, {'capture_output': True, 'timeout': 45})
+        self.assertTrue(bundle.is_dir())
+        self.assertEqual(list(self.trash.iterdir()), [])
 
     def test_source_has_no_permanent_delete_calls_and_is_executable(self):
         tree = ast.parse(SCRIPT.read_text())
@@ -278,7 +287,11 @@ raise SystemExit(int(exit_code))
                     self.assertNotIn('After the installed checks pass', result.stdout)
                 else:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertIn('fixture cleanup exit '+str(cleanup), (capture/'post-install-cleanup.jsonl').read_text())
+                    cleanup_log = (capture / 'post-install-cleanup.jsonl').read_text()
+                    self.assertIn('fixture cleanup exit '+str(cleanup), cleanup_log)
+                    started = json.loads(cleanup_log.splitlines()[0])
+                    self.assertEqual(started['action'], 'post_install_cleanup_started')
+                    self.assertTrue(started['attempt'])
                     self.assertFalse((build/'.build-lock').exists())
                     self.assertEqual(calls[1:-2], [
                         [str(REPO / 'script/install_skill.py'), '--apply', '--source',
@@ -286,7 +299,10 @@ raise SystemExit(int(exit_code))
                         [str(SCRIPT), '--after-install', '--keep', str(previous) if had_previous == '1' else ''],
                     ])
                     # CL-372: the release is in the foreground and the build cleanup in the background, in either order.
-                    self.assertCountEqual(calls[-2:], [['-', str(REPO), str(capture)], ['-', str(REPO)]])
+                    self.assertCountEqual(calls[-2:], [
+                        ['-', str(REPO), str(capture), started['attempt']],
+                        ['-', str(REPO)],
+                    ])
                     self.assertIn('Build cleanup started in background', result.stdout)
                     self.assertEqual('Warning: old Checklist bundles' in result.stderr, bool(retire))
                     self.assertNotIn('Warning: build cleanup', result.stderr)

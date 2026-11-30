@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import select
 import shutil
 import subprocess
 import stat
@@ -246,6 +247,61 @@ class CleanScratchTests(unittest.TestCase):
         with patch.object(cleanup.subprocess, 'run', return_value=lsof), \
              patch.object(cleanup.subprocess, 'check_output', return_value=f'{item}/source\n'):
             self.assertEqual(cleanup.running_paths(), [(item / 'source').resolve()])
+
+    def test_lsof_non_utf8_name_matches_device_and_inode_in_preview_and_apply(self):
+        worker, control = self.item('native-identity'), self.item('unrelated')
+        payload = self.write(worker, 'payload')
+        self.write(control, 'payload')
+        self.now = time.time() + 8 * 86400
+        metadata = payload.stat()
+        # Darwin APFS refuses invalid UTF-8 names (EILSEQ). Exercise the
+        # sampler's binary stream with bytes that cannot spell either root.
+        observed = os.fsencode(worker.parent) + b'/from-lsof-\xff/payload'
+        output = (f'p10\0\nf3\0D0x{metadata.st_dev:x}\0i{metadata.st_ino}\0n'.encode()
+                  + observed + b'\0\n')
+        result = subprocess.CompletedProcess([], 0, stdout=output, stderr=b'')
+        with patch.object(cleanup.subprocess, 'run', return_value=result), \
+             patch.object(cleanup.subprocess, 'check_output', return_value=b''):
+            processes = cleanup.running_paths()
+        self.assertEqual(cleanup.used_items(processes, [worker, control]), set())
+        self.assertEqual(cleanup.used_items(processes, [worker], entries=cleanup.inventory(worker)), {worker})
+        other_device = cleanup.ProcessSnapshot([], [(metadata.st_dev + 1, metadata.st_ino)])
+        self.assertEqual(cleanup.used_items(other_device, [worker], entries=cleanup.inventory(worker)), set())
+        for preview_pool in (None, cleanup.preview_executor):
+            with self.subTest(preview_pool=preview_pool):
+                code, rows = self.run_cleanup(process_reader=lambda: processes, preview_pool=preview_pool)
+                self.assertEqual(code, 0, rows)
+                by_path = {row['path']: row for row in rows}
+                self.assertIn('running process', by_path[str(worker)]['reason'])
+                self.assertEqual(by_path[str(control)]['eligible_paths'], [str(control)])
+        code, rows = self.run_cleanup(apply=True, process_reader=lambda: processes)
+        self.assertEqual(code, 0, rows)
+        self.assertEqual([row['source'] for row in rows if row['action'] == 'trash_move'], [str(control)])
+        self.assertTrue(payload.is_file())
+
+    def test_lsof_ambiguous_name_without_full_identity_holds_every_possible_match(self):
+        newline = self.item('worker\nname')
+        slash = self.item('worker\\nname')
+        control = self.item('unrelated')
+        for folder in (newline, slash, control):
+            self.write(folder, 'payload')
+        self.now = time.time() + 8 * 86400
+        # No inode for the first record and no device for the second. A
+        # literal backslash and escaped newline both match the display hint.
+        first = os.fsencode(slash / 'payload')
+        second = os.fsencode(newline.parent) + b'/worker\xffname/payload'
+        output = b'p10\0\nf3\0D0x100000e\0n' + first + b'\0\nfcwd\0i42\0n' + second + b'\0\n'
+        result = subprocess.CompletedProcess([], 0, stdout=output, stderr=b'')
+        with patch.object(cleanup.subprocess, 'run', return_value=result), \
+             patch.object(cleanup.subprocess, 'check_output', return_value=b''):
+            processes = cleanup.running_paths()
+        code, rows = self.run_cleanup(apply=True, process_reader=lambda: processes)
+        self.assertEqual(code, 0, rows)
+        self.assertEqual([row['source'] for row in rows if row['action'] == 'trash_move'], [str(control)])
+        for folder in (newline, slash):
+            self.assertTrue((folder / 'payload').is_file())
+            self.assertIn('running process', next(row['reason'] for row in rows
+                                                   if row.get('path') == str(folder)))
 
     def test_process_path_resolution_matches_individual_resolution(self):
         item = self.item()
@@ -3918,7 +3974,8 @@ class ScratchCleanupAcceptanceTests(unittest.TestCase):
              patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
              patch.object(cleanup, 'git_objects', return_value=self.objects), \
              patch.object(cleanup, 'running_paths', return_value=[]), \
-             patch.object(cleanup, 'preview_executor', side_effect=lambda _: ThreadPoolExecutor(max_workers=2)):
+             patch.object(cleanup, 'preview_executor',
+                          side_effect=lambda _objects, **_options: ThreadPoolExecutor(max_workers=2)):
             code = cleanup.main()
         return code, [json.loads(line) for line in stream.getvalue().splitlines()]
 
@@ -3951,6 +4008,92 @@ class ScratchCleanupAcceptanceTests(unittest.TestCase):
         self.assertIn('running process', retained[opened])
         self.assertIn('running process', retained[cwd])
         self.assertIn('uncommitted Git work', retained[dirty])
+
+    def native_process_holder(self, resources, files=(), *, cwd=None):
+        # Pass filenames through stdin so the command-line path fallback
+        # cannot mask an lsof matching error.
+        program = """
+from contextlib import ExitStack
+import json, select, sys
+with ExitStack() as opened:
+    for path in json.loads(sys.stdin.readline()):
+        opened.enter_context(open(path, 'rb'))
+    print('ready', flush=True)
+    select.select([sys.stdin], [], [], 90)
+"""
+        holder = resources.enter_context(subprocess.Popen(
+            [sys.executable, '-B', '-c', program], cwd=cwd, stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        resources.callback(holder.terminate)
+        holder.stdin.write(json.dumps(list(map(os.fspath, files))) + '\n')
+        holder.stdin.flush()
+        self.assertTrue(select.select([holder.stdout], [], [], 10)[0], 'holder did not become ready')
+        self.assertEqual(holder.stdout.readline().strip(), 'ready')
+        return holder
+
+    def assert_native_process_identities_hold(self, suffixes):
+        opened = {self.item(f'open {name}') for name in suffixes}
+        current = {self.item(f'cwd {name}') for name in suffixes}
+        control = self.item('idle with space')
+        for folder in opened | current | {control}:
+            self.write(folder, 'payload', b'only copy')
+        self.now = time.time() + 8 * 86400
+        with ExitStack() as resources:
+            holders = [self.native_process_holder(resources, [folder / 'payload' for folder in opened])]
+            holders.extend(self.native_process_holder(resources, cwd=folder) for folder in current)
+            code, rows = self.run_cleanup(apply=True, process_reader=cleanup.running_paths)
+            self.assertEqual(code, 0, rows)
+            self.assertTrue(all(holder.poll() is None for holder in holders))
+            moves = {Path(row['source']): row for row in rows if row.get('action') == 'trash_move'}
+            self.assertEqual(set(moves), {control}, rows)
+            self.assertEqual((Path(moves[control]['trash']) / 'payload').read_bytes(), b'only copy')
+            retained = {Path(row['path']): row['reason'] for row in rows if row['action'] == 'preview'}
+            for folder in opened | current:
+                self.assertIn('running process', retained[folder])
+                self.assertEqual((folder / 'payload').read_bytes(), b'only copy')
+
+    def test_native_process_identities_hold_escaped_workspaces_and_move_idle_control(self):
+        # These spellings are legal on APFS and exercise what lsof changes,
+        # plus an ordinary space that needs no escaping.
+        self.assert_native_process_identities_hold(('line\nbreak', 'tab\tstop', 'back\\slash', 'with space'))
+
+    def test_native_process_identities_hold_non_utf8_workspaces_if_supported(self):
+        invalid_name = os.fsdecode(b'invalid-\xff')
+        try:
+            (self.root / invalid_name).mkdir()
+        except OSError as error:
+            if error.errno != errno.EILSEQ:
+                raise
+            self.skipTest('this APFS volume refuses non-UTF-8 names (EILSEQ)')
+        self.assert_native_process_identities_hold((invalid_name,))
+
+    def test_native_process_identities_hold_when_use_begins_under_staged_name(self):
+        for use in ('open', 'cwd'):
+            with self.subTest(use=use), ExitStack() as resources:
+                folder = self.item(f'{use}\nworker')
+                payload = self.write(folder, 'payload', b'only copy')
+                self.now = time.time() + 8 * 86400
+                stage = cleanup.ScratchTrash.stage
+                holders = []
+
+                def start_using_staged(trash, path):
+                    staged = stage(trash, path)
+                    if path == folder:
+                        if use == 'open':
+                            holders.append(self.native_process_holder(resources, [staged / payload.name]))
+                        else:
+                            holders.append(self.native_process_holder(resources, cwd=staged))
+                    return staged
+
+                with patch.object(cleanup.ScratchTrash, 'stage', new=start_using_staged):
+                    code, rows = self.run_cleanup(apply=True, process_reader=cleanup.running_paths)
+                holder, = holders
+                self.assertIsNone(holder.poll())
+                self.assertEqual(code, 1, rows)
+                self.assertFalse(any(row.get('action') == 'trash_move' for row in rows), rows)
+                self.assertEqual(payload.read_bytes(), b'only copy')
+                self.assertTrue(any('running process' in row.get('reason', '') for row in rows), rows)
+                folder.rename(self.root / ('held-' + use))
 
     def test_preview_and_release_done_report_large_unmarked_folders_with_command(self):
         scratch = self.item('folder with spaces')
@@ -4141,13 +4284,15 @@ class ScratchCleanupAcceptanceTests(unittest.TestCase):
     def test_process_snapshot_ignores_only_internal_move_descriptors(self):
         folder = self.item('fixture')
         opened = folder / 'real-open'
-        output = (f'p{os.getpid()}\nf4\nn{folder / "mode-fd"}\nfcwd\nn{folder}\n'
-                  f'f5\nn{opened}\np{os.getpid() + 1}\nf4\nn{folder / "other-pid"}\n')
+        output = (f'p{os.getpid()}\0\nf4\0D0x100000e\0i10\0n{folder / "mode-fd"}\0\n'
+                  f'fcwd\0D0x100000e\0i11\0n{folder}\0\nf5\0D0x100000e\0i12\0n{opened}\0\n'
+                  f'p{os.getpid() + 1}\0\nf4\0D0x100000e\0i13\0n{folder / "other-pid"}\0\n').encode()
         with patch.object(cleanup.subprocess, 'run',
                           return_value=subprocess.CompletedProcess([], 0, output, '')), \
              patch.object(cleanup.subprocess, 'check_output', return_value=''):
             paths = cleanup.running_paths(ignore_fds=[4])
         self.assertEqual(set(paths), {folder, opened, folder / 'other-pid'})
+        self.assertEqual(paths.identities, {(0x100000E, 11), (0x100000E, 12), (0x100000E, 13)})
 
     def test_deadline_after_staging_rolls_back_and_settles(self):
         folder = self.item('released')

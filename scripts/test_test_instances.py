@@ -426,10 +426,16 @@ class DestroyCleanupTests(unittest.TestCase):
         self.addCleanup(identity.stop)
 
     @contextmanager
-    def slot(self, number=4, populated=True):
+    def slot(self, number=4, populated=True, *, unused_only=False, home_leaf=None):
+        import clean_scratch
+
         with test_directory() as directory, ExitStack() as stack:
             home = Path(directory).resolve()
+            if home_leaf is not None:
+                home /= home_leaf
+                home.mkdir()
             stack.enter_context(patch.object(harness.Path, 'home', return_value=home))
+            stack.enter_context(patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(home / '.Trash')))
             stack.enter_context(patch.object(harness, 'BASE', home / 'slots'))
             p = harness.paths(number)
             p['folder'].mkdir(parents=True)
@@ -451,8 +457,11 @@ class DestroyCleanupTests(unittest.TestCase):
             for folder in preserved_state + ([saved] if populated else []): folder.mkdir()
             calls = []
             stopped = stack.enter_context(patch.object(harness, 'stop'))
+            stack.enter_context(patch.object(harness, 'stopped'))
+            stack.enter_context(patch.object(clean_scratch, 'running_paths', return_value=[]))
             def run(command, **kwargs):
-                self.assertEqual(stopped.call_count, 1, 'cleanup must follow stop')
+                self.assertEqual(stopped.call_count, 0 if unused_only else 1,
+                                 'explicit cleanup must follow stop; idle cleanup must never stop')
                 command = [str(value) for value in command]; calls.append(command)
                 if command[0] == 'security': raise AssertionError('destroy must never run security: ' + str(command))
                 self.assertEqual(command[:2], ['defaults', 'delete'])
@@ -489,6 +498,405 @@ class DestroyCleanupTests(unittest.TestCase):
                 self.assertIn('Destroy receipt:', state.output.getvalue())
                 self.assertEqual(sorted(state.calls), [['defaults', 'delete', domain] for domain in sorted(state.domains)])
 
+    def test_destroy_receipts_count_slot_and_saved_state_only_while_in_trash(self):
+        from clean_scratch import trash_move_ledger_path, trash_usage
+
+        with self.slot(populated=False, home_leaf='home\nfixture') as state:
+            trash = state.home / '.Trash'
+            restored = state.home / 'restored'
+            restored.mkdir()
+            state.saved.mkdir()
+            sources = [
+                (state.saved, 'window-state', os.urandom(19_000)),
+                (state.p['folder'], 'work.txt', os.urandom(130_000)),
+            ]
+            for folder, name, data in sources:
+                (folder / name).write_bytes(data)
+
+            receipt = harness.destroy(state.p)
+            self.assertEqual(receipt['trashed_count'], 2)
+            self.assertEqual(receipt['trashed'], [str(folder) for folder, _, _ in sources])
+            self.assertEqual([move['source'] for move in receipt['moves']], receipt['trashed'])
+            for move in receipt['moves']:
+                self.assertGreater(move['final_gate_ms'], 0)
+                self.assertGreater(move['residual_window_ms'], 0)
+                self.assertLessEqual(move['residual_window_ms'], move['final_gate_ms'])
+            self.assertFalse(state.p['folder'].exists())
+            self.assertFalse(state.saved.exists())
+            destinations = sorted(trash.iterdir())
+            self.assertEqual(len(destinations), 2)
+            expected_moves = set()
+            for folder, name, data in sources:
+                destination, = [entry for entry in destinations
+                                if entry.name.startswith(folder.name + '-Checklist-')]
+                self.assertEqual((destination / name).read_bytes(), data)
+                expected_moves.add((str(folder), str(destination)))
+            rows = [json.loads(line) for line in trash_move_ledger_path().read_text().splitlines() if line.strip()]
+            intents = {row['id']: row['source'] for row in rows
+                       if row['state'] == 'intent' and row['route'] == 'slot'}
+            self.assertEqual({(intents[row['id']], row['destination']) for row in rows
+                              if row['state'] == 'moved' and row['id'] in intents}, expected_moves)
+            self.assertEqual({(move['source'], move['trash']) for move in receipt['moves']}, expected_moves)
+            self.assertEqual({row['destination']: row['final_gate_ms'] for row in rows if row['state'] == 'moved'},
+                             {move['trash']: move['final_gate_ms'] for move in receipt['moves']})
+
+            def allocated(path):
+                size = subprocess.check_output(['/usr/bin/du', '-sk', str(path)], text=True).split()[0]
+                return int(size) * 1024
+
+            sizes = [allocated(destination) for destination in destinations]
+            self.assertGreater(min(sizes), 0)
+            self.assertEqual(trash_usage()['trash_bytes'], sum(sizes))
+            destinations[0].rename(restored / destinations[0].name)
+            self.assertEqual(trash_usage()['trash_bytes'], sizes[1])
+            destinations[1].rename(restored / destinations[1].name)
+            self.assertEqual(trash_usage()['trash_bytes'], 0)
+
+    def test_destroy_final_gate_retains_replacement_and_new_nested_entry(self):
+        import retire_old_bundles as bundles
+
+        cases = itertools.product([False, True], ['slot', 'saved state'], ['replacement', 'new child'])
+        for unused_only, kind, change in cases:
+            with (self.subTest(unused_only=unused_only, source=kind, change=change),
+                  self.slot(populated=False, unused_only=unused_only) as state):
+                candidate = state.p['folder'] if kind == 'slot' else state.saved
+                candidate.mkdir(exist_ok=True)
+                nested = candidate / 'nested'
+                nested.mkdir()
+                (nested / 'old-payload').write_text('original')
+                replacement = state.home / 'replacement'
+                replacement.mkdir()
+                (replacement / 'slot.json').write_text(json.dumps({'slot': 4}))
+                (replacement / '.checklist-workspace.json').write_text(
+                    json.dumps({'session_id': 'fixture-owner', 'released': False}))
+                (replacement / 'protected-payload').write_text('unique protected work')
+                parked = state.home / 'parked-original'
+                protected_payload = (candidate / 'protected-payload' if change == 'replacement'
+                                     else nested / 'protected-payload')
+                expected_inode = (replacement if change == 'replacement' else candidate).stat().st_ino
+                append = bundles.append_trash_move_ledger
+                injections = []
+
+                def publish_intent(rows):
+                    records = list(rows)
+                    append(records)
+                    if any(row['state'] == 'intent' and row['source'] == str(candidate) for row in records):
+                        if change == 'replacement':
+                            candidate.rename(parked)
+                            replacement.rename(candidate)
+                        else:
+                            protected_payload.write_text('unique protected work')
+                        injections.append(candidate.stat().st_ino)
+
+                refusal = None
+                with patch.object(bundles, 'append_trash_move_ledger', side_effect=publish_intent):
+                    try:
+                        harness.destroy(state.p, unused_only=unused_only)
+                    except (OSError, ValueError) as error:
+                        refusal = error
+
+                self.assertEqual(injections, [expected_inode])
+                trashed = list((state.home / '.Trash').iterdir())
+                self.assertTrue(protected_payload.is_file(),
+                                {'trash': [str(path) for path in trashed], 'error': str(refusal)})
+                self.assertEqual(protected_payload.read_text(), 'unique protected work')
+                self.assertEqual(candidate.stat().st_ino, expected_inode)
+                if change == 'replacement':
+                    self.assertEqual((parked / 'nested/old-payload').read_text(), 'original')
+                self.assertEqual(trashed, [])
+                self.assertIsNotNone(refusal)
+                self.assertIn('retain', str(refusal).lower())
+
+    def test_destroy_final_process_gate_restores_slot_used_by_identity(self):
+        import clean_scratch
+        import retire_old_bundles as bundles
+
+        with self.slot(populated=False, unused_only=True) as state:
+            folder = state.p['folder']
+            payload = folder / 'open\nfile'
+            payload.write_text('newly opened')
+            metadata = payload.stat()
+            append = bundles.append_trash_move_ledger
+            intents = []
+
+            def publish_intent(rows):
+                records = list(rows)
+                append(records)
+                intents.extend(row for row in records if row['state'] == 'intent'
+                               and row['source'] == str(folder))
+
+            def process_reader():
+                if not intents:
+                    return []
+                intent, = intents
+                staged = Path(intent['staged'])
+                self.assertFalse(folder.exists())
+                self.assertEqual((staged / payload.name).stat().st_ino, metadata.st_ino)
+                return clean_scratch.ProcessSnapshot([], [(metadata.st_dev, metadata.st_ino)])
+
+            with (patch.object(bundles, 'append_trash_move_ledger', side_effect=publish_intent),
+                  patch.object(clean_scratch, 'running_paths', side_effect=process_reader)):
+                with self.assertRaisesRegex(ValueError, 'running app or check'):
+                    harness.destroy(state.p, unused_only=True)
+            self.assertEqual(payload.stat().st_ino, metadata.st_ino)
+            self.assertEqual(payload.read_text(), 'newly opened')
+            self.assertEqual(list((state.home / '.Trash').iterdir()), [])
+            intent, = intents
+            self.assertFalse(Path(intent['staged']).exists())
+            ledger = clean_scratch.trash_move_ledger_path()
+            rows = list(map(json.loads, filter(str.strip, ledger.read_text().splitlines())))
+            self.assertEqual([row['state'] for row in rows if row.get('id') == intent['id']],
+                             ['intent', 'retained'])
+
+    def test_destroy_retains_a_nested_entry_added_during_staged_process_preflight(self):
+        import clean_scratch
+        from retire_old_bundles import is_trash_stage
+
+        with self.slot(populated=False, unused_only=True) as state:
+            folder = state.p['folder']
+            (folder / 'nested').mkdir()
+
+            def process_reader():
+                for sibling in folder.parent.iterdir():
+                    if is_trash_stage(sibling):
+                        (sibling / 'nested/late work').write_text('unique')
+                return []
+
+            with patch.object(clean_scratch, 'running_paths', side_effect=process_reader):
+                with self.assertRaisesRegex(ValueError, 'changed during staging or final protection checks'):
+                    harness.destroy(state.p, unused_only=True)
+            self.assertEqual((folder / 'nested/late work').read_text(), 'unique')
+            self.assertFalse(list((state.home / '.Trash').iterdir()))
+
+    def test_destroy_saved_state_rechecks_associated_slot_for_entries_and_final_process_use(self):
+        import clean_scratch
+        from retire_old_bundles import is_trash_stage
+
+        for unused_only, cause in itertools.product((False, True), ('open inode', 'changed entry')):
+            with (self.subTest(unused_only=unused_only, cause=cause),
+                  self.slot(populated=False, unused_only=unused_only) as state,
+                  ExitStack() as descriptors):
+                state.saved.mkdir()
+                (state.saved / 'window-state').write_text('keep the state')
+                nested = state.p['folder'] / 'nested'
+                nested.mkdir()
+                payload = nested / 'held\nfile'
+                payload.write_text('original')
+                samples = []
+                observed_identity = []
+
+                def process_reader():
+                    if not any(is_trash_stage(path) for path in state.saved.parent.iterdir()):
+                        return []
+                    samples.append(cause)
+                    if cause == 'changed entry' and len(samples) == 1:
+                        (nested / 'late work').write_text('preserve this new entry')
+                    if cause == 'open inode' and len(samples) == 2:
+                        descriptor = os.open(payload, os.O_RDONLY)
+                        descriptors.callback(os.close, descriptor)
+                        info = os.fstat(descriptor)
+                        observed_identity.append((info.st_dev, info.st_ino))
+                        return clean_scratch.ProcessSnapshot((), observed_identity)
+                    return []
+
+                with patch.object(clean_scratch, 'running_paths', side_effect=process_reader):
+                    try:
+                        receipt = harness.destroy(state.p, unused_only=unused_only)
+                    except (OSError, ValueError) as error:
+                        refusal = str(error)
+                        receipt = None
+                    else:
+                        refusal = None
+
+                self.assertTrue(samples)
+                self.assertEqual(list((state.home / '.Trash').glob('*')), [], receipt or refusal)
+                self.assertEqual((state.saved / 'window-state').read_text(), 'keep the state')
+                self.assertEqual(payload.read_text(), 'original')
+                if cause == 'open inode':
+                    self.assertEqual(len(observed_identity), 1)
+                    self.assertIn('running app or check', refusal)
+                else:
+                    self.assertEqual((nested / 'late work').read_text(), 'preserve this new entry')
+                    self.assertIn('slot entries changed', refusal.lower())
+
+    def test_destroy_retains_recorded_stage_after_relocation(self):
+        import clean_scratch
+        from retire_old_bundles import TrashReceiptBatch
+
+        cases = itertools.product((False, True), ('slot', 'saved state'),
+                                  ('standalone', 'scratch'), ('nested', 'candidate root'))
+        for unused_only, kind, journal, relocation in cases:
+            with (self.subTest(unused_only=unused_only, source=kind, journal=journal,
+                               relocation=relocation),
+                  self.slot(populated=False, unused_only=unused_only) as state):
+                folder = state.p['folder'] if kind == 'slot' else state.saved
+                folder.mkdir(exist_ok=True)
+                if relocation == 'candidate root':
+                    source = state.home / 'original-location' / 'previous'
+                    source.mkdir(parents=True)
+                    if kind == 'slot':
+                        (folder / 'slot.json').rename(source / 'slot.json')
+                    folder.rename(state.home / 'old-fixture-folder')
+                else:
+                    source = folder / 'original-parent' / 'previous'
+                    source.mkdir(parents=True)
+                (source / 'work').write_text('only copy of retained work')
+                if journal == 'scratch':
+                    clean_scratch.stage_records_path().parent.mkdir(parents=True)
+                    staged = clean_scratch.ScratchTrash().stage(source)
+                else:
+                    with TrashReceiptBatch('build', [source]) as ledger:
+                        staged = ledger.stage(source)
+                recorded = staged.stat()
+                if relocation == 'candidate root':
+                    moved = staged.rename(folder)
+                else:
+                    parent = staged.parent.rename(staged.parent.with_name('new-parent'))
+                    moved = (parent / staged.name).rename(parent / 'recovered-work')
+                self.assertTrue(os.path.samestat(moved.stat(), recorded))
+                before = moved.relative_to(folder)
+
+                try:
+                    receipt = harness.destroy(state.p, unused_only=unused_only)
+                except (OSError, ValueError) as error:
+                    refusal = str(error)
+                else:
+                    refusal = None
+                    for move in receipt['moves']:
+                        if move['source'] == str(folder):
+                            removed = Path(move['trash']) / before
+                            self.assertTrue(os.path.samestat(removed.stat(), recorded))
+                            self.assertEqual((removed / 'work').read_text(), 'only copy of retained work')
+
+                self.assertEqual(list((state.home / '.Trash').glob('*')), [], state.output.getvalue())
+                self.assertIsNotNone(refusal)
+                self.assertIn('recovery', refusal)
+                self.assertTrue(os.path.samestat(moved.stat(), recorded))
+                self.assertEqual((moved / 'work').read_text(), 'only copy of retained work')
+
+    def test_destroy_shared_gate_retention_matrix(self):
+        import clean_scratch
+        from retire_old_bundles import TrashReceiptBatch
+
+        protections = ('replacement', 'new entry', 'reappeared name', 'open file', 'cwd', 'registered job',
+                       'slot lock', 'recorded stage', 'recorded scratch stage', 'uncommitted Git work')
+        idle_protections = ('held marker', 'assigned slot', 'bound tickets')
+        for unused_only, kind in itertools.product((False, True), ('slot', 'saved state')):
+            for protection in protections + (idle_protections if unused_only else ()):
+                with (self.subTest(unused_only=unused_only, source=kind, protection=protection),
+                      self.slot(populated=False, unused_only=unused_only) as state,
+                      ExitStack() as descriptors):
+                    folder = state.p['folder'] if kind == 'slot' else state.saved
+                    folder.mkdir(exist_ok=True)
+                    nested = folder / 'nested'
+                    nested.mkdir()
+                    payload = nested / 'original work'
+                    payload.write_text('original')
+                    original_inode = folder.stat().st_ino
+                    parked = state.home / 'parked-stage'
+                    staged_paths = []
+                    open_files = []
+                    observe_use = []
+                    prepare = TrashReceiptBatch.stage
+
+                    if protection in {'recorded stage', 'recorded scratch stage'}:
+                        child = folder / 'obsolete'
+                        child.mkdir()
+                        (child / 'unsettled work').write_text('recovery needed')
+                        if protection == 'recorded stage':
+                            with TrashReceiptBatch('build', [child]) as ledger:
+                                recovery = ledger.stage(child)
+                        else:
+                            clean_scratch.stage_records_path().parent.mkdir(parents=True)
+                            recovery = clean_scratch.ScratchTrash().stage(child)
+                    if protection == 'uncommitted Git work':
+                        subprocess.run(['git', '-C', str(nested), 'init', '-q'],
+                                       check=True, capture_output=True, timeout=10)
+                    if protection == 'bound tickets':
+                        (nested / clean_scratch.WORKSPACE_MARKER).write_text(json.dumps({
+                            'version': 1, 'session_id': 'fixture-owner', 'purpose': 'ticket-bound slot',
+                            'released': True, 'tickets': ['CL-537'],
+                            'workspace_identity': clean_scratch.workspace_identity(nested),
+                            'ticket_binding': {
+                                'project_id': '00000000-0000-4000-8000-000000000001',
+                                'tickets': {'CL-537': '00000000-0000-4000-8000-000000000002'},
+                            },
+                        }))
+
+                    def stage(ledger, source):
+                        staged = prepare(ledger, source)
+                        if source != folder:
+                            return staged
+                        staged_paths.append(staged)
+                        if protection == 'replacement':
+                            staged.rename(parked)
+                            staged.mkdir()
+                            (staged / 'replacement work').write_text('unrelated')
+                        elif protection == 'new entry':
+                            (staged / 'nested/late work').write_text('unique')
+                        elif protection == 'reappeared name':
+                            folder.mkdir()
+                            (folder / 'new work').write_text('unique')
+                        elif protection == 'held marker':
+                            clean_scratch.write_marker(staged / 'nested', 'fixture-owner', 'hold the slot')
+                        elif protection == 'slot lock':
+                            lock = state.p['folder'].parent / '.slot-4.lock'
+                            lock.mkdir()
+                        elif protection in {'open file', 'cwd'}:
+                            path = staged / payload.relative_to(folder) if protection == 'open file' else staged / 'nested'
+                            fd = os.open(path, os.O_RDONLY)
+                            descriptors.callback(os.close, fd)
+                            open_files.append(fd)
+                        return staged
+
+                    def read_processes():
+                        if not open_files:
+                            return []
+                        info = os.fstat(open_files[-1])
+                        observe_use.append((info.st_dev, info.st_ino))
+                        return clean_scratch.ProcessSnapshot((), observe_use[-1:])
+
+                    def stopped(_slot):
+                        if staged_paths and protection == 'registered job':
+                            raise ValueError('Staged slot is still registered.')
+
+                    # Saved-state retirement checks the logical slot, which has not
+                    # yet moved. Make any new assignment visible at that boundary.
+                    def verify_idle_assignment(staged=None, entries=None):
+                        if protection == 'assigned slot' and (staged is not None or
+                                                              kind == 'saved state' and staged_paths):
+                            raise ValueError('Keep this assigned slot.')
+
+                    receipt = None
+                    refusal = None
+                    with (patch.object(TrashReceiptBatch, 'stage', stage),
+                          patch.object(clean_scratch, 'running_paths', side_effect=read_processes),
+                          patch.object(harness, 'stopped', side_effect=stopped)):
+                        try:
+                            receipt = harness.destroy(state.p, unused_only=unused_only,
+                                                      verify_idle_protection=verify_idle_assignment)
+                        except (OSError, ValueError) as error:
+                            refusal = error
+
+                    trashed = list((state.home / '.Trash').glob('*'))
+                    self.assertFalse(trashed, receipt)
+                    self.assertIsNotNone(refusal)
+                    roots = [folder, parked, *staged_paths]
+                    original, = [path for path in roots if path.is_dir() and path.stat().st_ino == original_inode]
+                    self.assertEqual((original / payload.relative_to(folder)).read_text(), 'original')
+                    if protection in {'open file', 'cwd'}:
+                        self.assertTrue(observe_use)
+                    if protection in {'recorded stage', 'recorded scratch stage'}:
+                        self.assertIn('interrupt', str(refusal))
+                        self.assertEqual((original / recovery.name / 'unsettled work').read_text(),
+                                         'recovery needed')
+                    if protection == 'uncommitted Git work':
+                        self.assertIn('Git work', str(refusal))
+                    if protection == 'slot lock':
+                        self.assertIn('Slot command lock changed', str(refusal))
+                    if protection == 'bound tickets':
+                        self.assertIn('current ticket status unavailable', str(refusal))
+
     def test_replace_cleans_exact_slot_names_before_copying_stage(self):
         identities = [('explicit', {}, 'slot-fixture'),
                       ('codex', {'CODEX_THREAD_ID': 'slot-fixture'}, None),
@@ -518,11 +926,14 @@ class DestroyCleanupTests(unittest.TestCase):
                                             for domain in state.preserved))
                         self.assertTrue(all(folder.is_dir() for folder in state.preserved_state))
                         receipt = json.loads(state.output.getvalue().split('Destroy receipt: ')[1].splitlines()[0])
+                        moves = receipt.pop('moves')
                         self.assertEqual(receipt, {
                             'slot': number, 'keychain': 'not touched; a leftover item of an older slot is ignored',
                             'preference_domains_removed': sorted(state.domains),
                             'preference_domains_missing': [], 'preference_domains_removed_count': 2,
                             'trashed': [str(state.saved), str(state.p['folder'])], 'trashed_count': 2})
+                        self.assertEqual([move['source'] for move in moves], receipt['trashed'])
+                        self.assertTrue(all(move['final_gate_ms'] > 0 for move in moves))
                         info = state.p['bundle'] / 'Contents/Info.plist'
                         info.parent.mkdir(parents=True)
                         info.write_bytes(plistlib.dumps({'CFBundleIdentifier': 'org.checklist.app'}))

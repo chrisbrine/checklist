@@ -16,8 +16,14 @@ import stat
 import subprocess
 import sys
 
-from clean_scratch import (DEFAULT_BUDGET_GB, FINISHED, OWNER_RECORD, SESSION_VARIABLES, WORKSPACE_MARKER, background_sizes, cli_status_reader, du_sizes, inventory, native_session, read_owner_record, release_finished, running_paths, storage_groups, storage_report, ticket_roots, within, workspace_protection)
-from retire_old_bundles import trash, trash_many
+from clean_scratch import (DEFAULT_BUDGET_GB, FINISHED, OWNER_RECORD, SESSION_VARIABLES, WORKSPACE_MARKER,
+                           RETIRING_NAME, TrashHold, TrashMover, background_sizes, cli_status_reader,
+                           du_sizes, final_trash_move, git_work_hold, inventory, metadata_stamp,
+                           native_session, pending_recovery, read_marker, read_owner_record,
+                           release_finished, running_paths, stage_index, standalone_stage_hold,
+                           storage_groups, storage_report, ticket_roots, trash_coverage, used_items,
+                           verify_staged_inventory, within, workspace_protection)
+from retire_old_bundles import TrashReceiptBatch, is_trash_stage
 from cleanup_service_wait import CLICallError, ServiceReadiness, error_code
 from verify_install import healthy_status
 import test_instances as slots
@@ -147,7 +153,12 @@ def process_ancestors(paths):
     return frozenset(parent for path in paths for parent in (path, *path.parents))
 
 
-def protected_reason(path, entries, protected, processes, internal_links=False):
+def protected_reason(path, entries, protected, processes, internal_links=False, *, staged=False):
+    if not staged and (hold := standalone_stage_hold(entries)):
+        return hold
+    if any(RETIRING_NAME.fullmatch(entry.name) for entry in entries):
+        if recovery := pending_recovery(path, entries.items(), stage_index()):
+            return 'interrupted Trash move retained for recovery: ' + recovery['recovery_path']
     if protection := workspace_protection(path, entries):
         return protection
     for target, label in protected:
@@ -161,6 +172,10 @@ def protected_reason(path, entries, protected, processes, internal_links=False):
         return 'running app, CLI or check uses this path'
     for entry, metadata in entries.items():
         if stat.S_ISLNK(metadata[2]) and internal_links:
+            if staged:
+                # Exact staged inventory matches the checked tree. Absolute links
+                # inside it can still name the original root until restoration.
+                continue
             try:
                 target = Path(os.path.abspath(entry.parent / os.readlink(entry)))
                 if not within(target, resolved) or not within(entry.resolve(strict=True), resolved):
@@ -171,12 +186,14 @@ def protected_reason(path, entries, protected, processes, internal_links=False):
             return 'link or special file retained: ' + str(entry)
     if any(p.lstat().st_uid != os.getuid() for p in entries):
         return 'contains files owned by another user'
-    return None
+    # SwiftPM checkouts are regenerable. Preserve their uncommitted or
+    # unverifiable work without treating every clean dependency as unique.
+    return git_work_hold(entries, preserve_unknown=not internal_links, whole_folder=not internal_links)
 
 
 class Cleaner:
     def __init__(self, repo, installed, apply=False, process_reader=running_paths,
-                 mover=trash, status_reader=None, keep=(), batch_mover=trash_many,
+                 mover=None, status_reader=None, keep=(), batch_mover=None,
                  notes_path=None, note_poster=None, attachment_reader=None):
         self.repo = safe(repo)
         self.build = safe(self.repo / '.local/build')
@@ -258,15 +275,173 @@ class Cleaner:
                     report.update(action='kept', reason=why)
                 else:
                     if before_move: before_move()
-                    report.update(action='trashed', trash=str(self.mover(path)))
-                    self.moved += report['bytes']
+                    route = 'evidence' if kind == 'evidence' else 'build'
+                    if self.mover is None:
+                        results = {}
+                        try:
+                            self.move_eligible([(path, before, report, eligible, internal_links)], route, results)
+                        except (OSError, ValueError) as error:
+                            if path not in results or isinstance(results[path], Exception):
+                                raise
+                            self.failed = True
+                            report['trash_receipt_error'] = str(error)
+                        self.move_result(path, report, results)
+                    else:
+                        destination = self.mover(path)
+                        report.update(action='trashed', trash=str(destination))
+                        self.moved += report['bytes']
             print(json.dumps(report, sort_keys=True))
         except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
             self.failed = True
             print(json.dumps({'path': str(path), 'kind': kind, 'action': 'kept_error', 'bytes': None, 'reason': str(error)}))
 
-    def flush_builds(self, refresh=None):
-        """One fresh process observation for the batch; builds also hold their lease."""
+    def move_eligible(self, selected, route, results, refresh=None, stages=None):
+        """Prepare the stages, then authorize and rename one item at a time."""
+        errors = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+        staged = {} if stages is None else stages
+        attempted = set()
+        destinations = {}
+        trash = TrashMover()
+
+        with TrashReceiptBatch(route, [row[0] for row in selected]) as receipt:
+            try:
+                opened = self.process_reader()
+                ancestors = process_ancestors(opened)
+                if refresh:
+                    refresh(ancestors)
+                for path, before, report, eligible, internal_links in selected:
+                    try:
+                        safe(path)
+                        if inventory(path, require_stable_directories=True) != before:
+                            raise ValueError('item changed during Trash intent persistence; retained')
+                        why = protected_reason(path, before, self.protected(), ancestors, internal_links)
+                        if not why and used_items(opened, (path,), entries=before):
+                            why = 'running app, CLI or check uses this path'
+                        if not why and eligible:
+                            why = eligible()
+                        if why:
+                            report.update(action='kept', reason=why)
+                            continue
+                        destination = trash.prepare(path, before[path])
+                        if inventory(path, require_stable_directories=True) != before:
+                            raise ValueError('item changed during final Trash protection checks; retained')
+                        staged[path] = receipt.stage(path)
+                        destinations[path] = destination
+                    except errors as error:
+                        results[path] = error
+
+                for path, before, report, eligible, internal_links in selected:
+                    if path not in destinations:
+                        continue
+                    stage, destination = staged[path], destinations[path]
+                    capture = path.parent if report['kind'] == 'build_output' else None
+
+                    def eligibility():
+                        if eligible and (reason := eligible()):
+                            raise TrashHold(reason)
+
+                    def protections():
+                        if route == 'build':
+                            eligibility()
+                        protected = self.protected()
+                        for target, reason in protected:
+                            if slots.paths_overlap(path, target):
+                                raise TrashHold(reason)
+                        entries = inventory(stage)
+                        reason = protected_reason(stage, entries, protected, frozenset(), internal_links, staged=True)
+                        if not reason:
+                            reason = self.retained_qualification(entries)
+                        if reason:
+                            raise TrashHold(reason)
+                        return entries
+
+                    def sample():
+                        opened = self.process_reader()
+                        # A running copy can have different inodes and paths.
+                        # Interpret the final sample for this capture as well.
+                        if capture is not None and capture.name in running_bundle_builds(process_ancestors(opened)):
+                            raise TrashHold('running app bundle uses this capture')
+                        return opened
+
+                    def rename():
+                        attempted.add(path)
+                        return trash.move(stage, destination)
+
+                    try:
+                        results[path], timings = final_trash_move(
+                            check_tickets=eligibility if route == 'evidence' else None,
+                            check_protections=protections,
+                            check_entries=lambda: verify_staged_inventory(path, stage, before),
+                            process_reader=sample,
+                            roots=(path, stage, capture) if capture is not None else (path, stage),
+                            current_stage=('standalone', receipt.intents[path]['id']),
+                            ledger_generation=receipt.generation,
+                            move=rename,
+                            process_reason='running app, CLI or check began using this path')
+                        report.update(timings)
+                    except TrashHold as error:
+                        report.update(action='kept', reason=str(error))
+                        continue
+                    except errors as error:
+                        results[path] = error
+                        continue
+                    try:
+                        receipt.record(path, results[path], logical_bytes=report['bytes'],
+                                       final_gate_ms=timings['final_gate_ms'])
+                    except (OSError, ValueError) as error:
+                        self.failed = True
+                        report['trash_receipt_error'] = str(error)
+                        report['bytes'] = None
+                        try:
+                            receipt.restore(path)
+                        except (OSError, ValueError) as restore_error:
+                            report['trash_receipt_error'] += '; ' + str(restore_error)
+            except errors as error:
+                for path, *_ in selected:
+                    results.setdefault(path, error)
+            finally:
+                for path, _, selected_report, *_ in selected:
+                    outcome = results.get(path)
+                    if outcome is not None and not isinstance(outcome, Exception):
+                        continue
+                    try:
+                        if receipt.restore(path) or path not in attempted:
+                            receipt.retain(path)
+                    except (OSError, ValueError) as error:
+                        earlier = results.get(path)
+                        if earlier is None and selected_report['action'] == 'kept':
+                            earlier = selected_report['reason']
+                        results[path] = ValueError(f'{earlier}; {error}') if earlier else error
+
+    def retained_qualification(self, entries):
+        """One of the installed rounds still owns this qualified copy."""
+        retained = None
+        for path in entries:
+            if path.name.casefold() != WORKSPACE_MARKER:
+                continue
+            marker = read_marker(path.parent)
+            fingerprint = (marker or {}).get('source_fingerprint')
+            if fingerprint:
+                if retained is None:
+                    retained, _ = installation(self.build, self.installed)
+                if fingerprint in retained:
+                    return 'qualified copy of installed or previous build retained: ' + str(path.parent)
+        return None
+
+    def move_result(self, path, report, results):
+        if path not in results and report['action'] == 'kept':
+            return
+        destination = results.get(path, ValueError('Trash did not report an outcome'))
+        if isinstance(destination, Exception):
+            self.failed = True
+            report.update(action='kept_error', reason=str(destination))
+        else:
+            action = 'trash_unverified' if report['bytes'] is None else 'trashed'
+            report.update(action=action, trash=str(destination))
+            self.moved += report['bytes'] or 0
+
+    def flush_builds(self, refresh=None, capture_use=None):
+        """Batch advisory checks; each production move has its own final gate."""
         try:
             processes = process_ancestors(self.process_reader())
             if refresh: refresh(processes)
@@ -284,12 +459,14 @@ class Cleaner:
                     raise ValueError('item changed during inspection')
                 why = protected_reason(path, before, self.protected(), processes, internal_links)
                 if not why and eligible: why = eligible()
+                if not why and capture_use and report['kind'] == 'build_output':
+                    why = capture_use(path.parent)
                 if why:
                     report.update(action='kept', reason=why)
                     print(json.dumps(report, sort_keys=True))
                     continue
                 if before_move: before_move()
-                selected.append((path, before, report))
+                selected.append((path, before, report, eligible, internal_links))
             except (OSError, ValueError, KeyError, TypeError) as error:
                 self.failed = True
                 report.update(action='kept_error', reason=str(error))
@@ -298,36 +475,58 @@ class Cleaner:
         # A same-volume Trash move needs write on the selected directory itself,
         # not its descendants. Keep only that descriptor open for chmod, never
         # follow links or change retained captures/parents. Restore failed moves.
-        modes = {}
+        modes, results, stages = {}, {}, {}
         try:
-            for path, before, _ in selected:
+            for path, before, *_ in selected:
                 if stat.S_ISDIR(before[path][2]) and not before[path][2] & stat.S_IWUSR:
                     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
                     try:
                         metadata = os.fstat(fd)
-                        if (metadata.st_dev, metadata.st_ino) != before[path][:2]:
+                        if metadata_stamp(metadata) != before[path]:
                             raise ValueError('item changed before permission adjustment: ' + str(path))
                         modes[path] = (stat.S_IMODE(metadata.st_mode), before[path][:2])
                         os.fchmod(fd, modes[path][0] | stat.S_IWUSR)
+                        before[path] = metadata_stamp(os.fstat(fd))
                     finally: os.close(fd)
-            results = self.batch_mover([path for path, _, _ in selected])
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            results = {path: error for path, _, _ in selected}
-        finally:
-            for path, (mode, identity) in modes.items():
-                if path.exists():
-                    # Never chmod a replacement or a link after a failed move.
-                    metadata = path.lstat()
-                    if (metadata.st_dev, metadata.st_ino) == identity and stat.S_ISDIR(metadata.st_mode):
-                        path.chmod(mode, follow_symlinks=False)
-        for path, _, report in selected:
-            destination = results.get(path, ValueError('Trash did not report an outcome'))
-            if isinstance(destination, Exception):
-                self.failed = True
-                report.update(action='kept_error', reason=str(destination))
+            route = 'evidence' if selected[0][2]['kind'] == 'evidence' else 'build'
+            if self.batch_mover is None:
+                self.move_eligible(selected, route, results, refresh, stages)
             else:
-                report.update(action='trashed', trash=str(destination))
-                self.moved += report['bytes']
+                results = self.batch_mover([path for path, *_ in selected])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            self.failed = True
+            for path, _, report, *_ in selected:
+                if path not in results and report['action'] == 'kept':
+                    continue
+                outcome = results.setdefault(path, error)
+                if not isinstance(outcome, Exception):
+                    report['trash_receipt_error'] = str(error)
+        finally:
+            for path, _, report, *_ in selected:
+                if path not in modes:
+                    continue
+                mode, identity = modes[path]
+                # Restore only the opened, verified directory. A retained stage
+                # may still hold it when exclusive restoration was refused.
+                for location in (path, stages.get(path)):
+                    if location is None:
+                        continue
+                    try:
+                        fd = os.open(location, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                        try:
+                            metadata = os.fstat(fd)
+                            if (metadata.st_dev, metadata.st_ino) == identity:
+                                os.fchmod(fd, mode)
+                                break
+                        finally:
+                            os.close(fd)
+                    except (FileNotFoundError, NotADirectoryError):
+                        continue
+                    except OSError as error:
+                        self.failed = True
+                        report['mode_restore_error'] = str(error)
+        for path, _, report, *_ in selected:
+            self.move_result(path, report, results)
             print(json.dumps(report, sort_keys=True))
 
     def preserve_build_info(self, path, folder):
@@ -364,14 +563,23 @@ class Cleaner:
             nonlocal processes, running
             processes = paths
             running = observed(processes)
-        def unchanged_install(folder=None):
+        def unchanged_install():
             if installation(self.build, self.installed)[0] != retained:
                 return 'installation changed; retain build'
-            if folder is not None:
-                if folder.name in running:
-                    return 'running app bundle uses this capture'
-                if folder.resolve() in processes:
-                    return 'running app, CLI or check uses this capture'
+        def capture_use(folder):
+            if folder.name in running:
+                return 'running app bundle uses this capture'
+            if folder.resolve() in processes:
+                return 'running app, CLI or check uses this capture'
+        def capture_hold(folder):
+            if reason := unchanged_install():
+                return reason
+            try:
+                manifest = read_json(folder / 'capture-manifest.json')
+            except (OSError, ValueError) as error:
+                return 'unreadable capture manifest; retain build: ' + str(error)
+            if not isinstance(manifest, dict) or manifest.get('source_fingerprint') != folder.name:
+                return 'capture identity mismatch; retain build'
             return None
         old_keep = self.keep
         self.keep = old_keep + [self.build / key for key in retained]
@@ -379,7 +587,9 @@ class Cleaner:
         try:
             self.process_snapshot = self.processes()
             for folder in sorted(self.build.iterdir()):
-                if folder.name in {'test-impact-map.json', 'test-impact-index.json', 'index-inputs.json'}:
+                if is_trash_stage(folder):
+                    self.item(folder, 'build', reason='interrupted Trash move retained for recovery')
+                elif folder.name in {'test-impact-map.json', 'test-impact-index.json', 'index-inputs.json'}:
                     self.item(folder, 'test_selection_cache', reason='coverage/index selection evidence retained',
                               extra=SHARED)
                 elif FINGERPRINT.fullmatch(folder.name):
@@ -387,7 +597,7 @@ class Cleaner:
                     if folder.name in retained:
                         self.item(folder, 'build', reason='installed/previous build retained', extra=owner)
                         continue
-                    if why := unchanged_install(folder):
+                    if why := unchanged_install() or capture_use(folder):
                         self.item(folder, 'build', reason=why, extra=owner)
                         continue
                     # A capture without a readable manifest (an old build-info-only
@@ -408,19 +618,26 @@ class Cleaner:
                         self.unregistered.append(str(folder))
                     for child in sorted(folder.iterdir()):
                         scratch = bool(SCRATCH.fullmatch(child.name))
-                        if child.name in OUTPUTS or scratch:
-                            self.item(child, 'build_output', eligible=lambda f=folder: unchanged_install(f),
+                        if is_trash_stage(child):
+                            self.item(child, 'build_output', reason='interrupted Trash move retained for recovery')
+                        elif child.name in OUTPUTS or scratch:
+                            self.item(child, 'build_output', eligible=lambda f=folder: capture_hold(f),
                                       internal_links=scratch or child.name == '.build',
                                       before_move=lambda p=child, f=folder: self.preserve_build_info(p, f),
                                       eligible_reason='obsolete copied build output; receipts retained',
                                       extra={'capture_registration': owner['registration'], 'tickets': owner['tickets']})
                 elif SCRATCH.fullmatch(folder.name):
                     lane = self.build / ('lane-' + SCRATCH.fullmatch(folder.name)[1]) / 'source'
-                    why = 'current persistent SwiftPM lane retained' if lane.is_dir() else None
-                    self.item(folder, 'swiftpm_scratch', reason=why, eligible=unchanged_install,
+                    def legacy_hold(lane=lane):
+                        if lane.is_dir():
+                            return 'current persistent SwiftPM lane retained'
+                        return unchanged_install()
+                    self.item(folder, 'swiftpm_scratch', reason=legacy_hold() if lane.is_dir() else None,
+                              eligible=legacy_hold,
                               internal_links=True, extra=SHARED,
                               eligible_reason='legacy SwiftPM scratch has no current persistent lane')
-            if self.apply and self.pending: self.flush_builds(refresh)
+            if self.apply and self.pending:
+                self.flush_builds(refresh, capture_use)
         finally:
             self.pending = None
             self.process_snapshot = None
@@ -650,7 +867,26 @@ class Cleaner:
                     slots.stopped(p)
                     return None
                 def destroy_idle(path):
-                    slots.destroy(p, unused_only=True)
+                    def verify_idle_protection(staged=None, entries=None):
+                        protected = self.protected()
+                        if staged is not None:
+                            for target, reason in protected:
+                                if slots.paths_overlap(path, target):
+                                    raise TrashHold(reason)
+                        actual = path if staged is None else staged
+                        contents = inventory(actual) if entries is None else entries
+                        why = protected_reason(actual, contents, protected, frozenset(),
+                                               staged=staged is not None)
+                        if not why:
+                            why = self.retained_qualification(contents)
+                        if why:
+                            raise TrashHold(why)
+                    receipt = slots.destroy(p, unused_only=True, verify_idle_protection=verify_idle_protection)
+                    for move in (receipt or {}).get('moves', []):
+                        if move['source'] == str(path):
+                            self.reports[path].update(final_gate_ms=move['final_gate_ms'],
+                                                      residual_window_ms=move['residual_window_ms'])
+                            return move['trash']
                     return 'see test_instances Destroy receipt'
                 original = self.mover
                 self.mover = destroy_idle
@@ -1111,7 +1347,7 @@ def post_install_release(repo, release=None, *, sessions_root=None, qualificatio
     import signal
     import time
     import uuid
-    from clean_scratch import APPLY_RUN_ID, APPLY_TIMED_OUT, TRASH_UNCOVERED_ROUTES
+    from clean_scratch import APPLY_RUN_ID, APPLY_TIMED_OUT
     import publication_lock as publication
 
     session = native_session()
@@ -1190,8 +1426,7 @@ def post_install_release(repo, release=None, *, sessions_root=None, qualificatio
             return 'failed', [], str(error)
 
     def unknown_trash_coverage(reason):
-        return {'status': 'incomplete', 'current_usage': 'unknown',
-                'reasons': [reason], 'uncovered_routes': list(TRASH_UNCOVERED_ROUTES)}
+        return trash_coverage([reason], 'unknown')
 
     started = time.monotonic()
     default_environment = os.environ.copy()

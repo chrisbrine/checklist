@@ -13,7 +13,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, nullcontext
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import hashlib
 from itertools import chain
 import json
@@ -33,7 +33,14 @@ import uuid
 
 import publication_lock as publication
 from publication_lock import PublicationBusy, SCRATCH_WAIT_SECONDS, publication_lock
-from retire_old_bundles import previous_timestamp
+from retire_old_bundles import SCRATCH_STAGE_NAME as RETIRING_NAME
+from retire_old_bundles import (TRASH_MOVE_ROUTES, ProcessSnapshot, TrashGateError, TrashHold, TrashMover,
+                                TrashReceiptBatch, command_arguments, final_trash_move, is_trash_stage,
+                                lsof_records, metadata_stamp, owned_regular, previous_timestamp,
+                                read_stage_records, read_trash_move_ledger, read_trash_move_witness,
+                                recorded_stage_hold, resolved_process_paths,
+                                running_paths, stage_identity, stage_parent_identity, stage_records_path,
+                                StageJournalUnavailable, trash_move_ledger_path, used_items)
 
 REPO = Path(__file__).resolve().parents[1]
 BUILD_NAMES = {'.build', 'CompilationCache.noindex', 'CompilationCache', 'module-cache'}
@@ -41,7 +48,6 @@ QUIET_SECONDS = 45 * 60
 UNMARKED_AGE_SECONDS = 7 * 24 * 60 * 60
 WORKSPACE_MARKER = '.checklist-workspace.json'
 BUILD_IDENTITY_NAMES = {'capture-manifest.json', 'build-info.json', 'source-manifest.json', WORKSPACE_MARKER}
-RETIRING_NAME = re.compile(r'^\.(?:.*\.)?checklist-retiring-[0-9a-f]{32}$', re.DOTALL)
 TICKET = re.compile(r'[A-Z][A-Z0-9]*-\d+')
 # Status categories that end a ticket's work; its registered folders may retire (CL-359).
 FINISHED = {'done', 'canceled', 'cancelled'}
@@ -90,27 +96,8 @@ def recovery_reason(path):
     return 'interrupted retirement needs recovery; retained: ' + str(path)
 
 
-def stage_records_path():
-    return publication.publication_path().with_name('.checklist-scratch-stages.jsonl')
-
-
 def stage_nonce(staged):
     return staged.name.rsplit('-', 1)[-1]
-
-
-def stage_identity(stamp):
-    return [stamp[0], stamp[1], stat.S_IFMT(stamp[2]), stamp[6]]
-
-
-def stage_parent_identity(stamp):
-    if stamp and stat.S_ISDIR(stamp[2]) and stamp[6] is not None:
-        return [stamp[0], stamp[1], stamp[6]]
-    return None
-
-
-def owned_regular(descriptor):
-    metadata = os.fstat(descriptor)
-    return stat.S_ISREG(metadata.st_mode) and metadata.st_uid == os.getuid()
 
 
 def sync_directory(path):
@@ -258,89 +245,6 @@ def write_stage_records(entries, allocated=None, *, run_id=None, logical=None):
     return {intent['nonce']: intent for intent in intents}
 
 
-class StageJournalUnavailable(ValueError):
-    """Recovery provenance cannot be established for this cleanup pass."""
-
-
-def journal_identity(value, integer_fields, *, allow_missing_birth=False):
-    if not isinstance(value, list) or len(value) != integer_fields + 1:
-        return False
-    birth = value[-1]
-    return (all(type(n) is int and n >= 0 for n in value[:-1])
-            and ((allow_missing_birth and birth is None)
-                 or (type(birth) in (float, int) and math.isfinite(birth) and birth > 0)))
-
-
-def valid_stage_intent(record, nonce):
-    name = record.get('name')
-    source = record.get('source')
-    if not (isinstance(name, str) and '/' not in name and RETIRING_NAME.fullmatch(name)
-            and name.endswith('-' + nonce) and isinstance(source, str)
-            and Path(source).is_absolute() and '\0' not in source
-            and record.get('path') == str(Path(source).with_name(name))
-            and journal_identity(record.get('identity'), 3, allow_missing_birth=True)):
-        return False
-    if 'source_parent' not in record or (record['source_parent'] is not None
-                                         and not journal_identity(record['source_parent'], 2)):
-        return False
-    if 'destination' not in record:
-        return 'destination_parent' not in record
-    destination = record['destination']
-    return (isinstance(destination, str) and Path(destination).is_absolute()
-            and '\0' not in destination and 'destination_parent' in record
-            and (record['destination_parent'] is None or journal_identity(record['destination_parent'], 2)))
-
-
-def read_stage_records(*, include_finished=False):
-    """Replay complete records; only an absent journal means no history."""
-    path = stage_records_path()
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        return {}
-    except OSError as error:
-        raise StageJournalUnavailable(f'scratch stage journal unavailable at {path}: {error}') from error
-
-    records = {}
-    try:
-        with os.fdopen(fd, 'rb') as source:
-            if not owned_regular(source.fileno()) or os.fstat(source.fileno()).st_nlink != 1:
-                raise ValueError('expected a caller-owned regular file with one link')
-            written = set()
-            for number, line in enumerate(source, 1):
-                if not line.endswith(b'\n'):
-                    raise ValueError(f'incomplete final append on line {number}')
-                if not line.strip():
-                    continue
-                try:
-                    record = json.loads(line)
-                except (ValueError, RecursionError) as error:
-                    raise ValueError(f'invalid record on line {number}') from error
-                if not isinstance(record, dict) or record.get('version') != 2:
-                    raise ValueError(f'unknown record format on line {number}')
-                nonce = record.get('nonce')
-                if not isinstance(nonce, str) or not re.fullmatch('[0-9a-f]{32}', nonce):
-                    raise ValueError(f'invalid nonce on line {number}')
-                state = record.get('state')
-                if state in ('finished', 'restored', 'unused') and nonce not in written:
-                    raise ValueError(f'terminal stage record without a written intent on line {number}')
-                if state == 'finished' and include_finished and nonce in records:
-                    records[nonce] = {**records[nonce], 'state': 'finished',
-                                      'trash_confirmed': record.get('trash_confirmed') is True}
-                elif state in ('finished', 'restored', 'unused'):
-                    records.pop(nonce, None)
-                elif state == 'written' and nonce not in written and valid_stage_intent(record, nonce):
-                    written.add(nonce)
-                    records[nonce] = record
-                else:
-                    raise ValueError(f'invalid stage intent on line {number}')
-            if not written:
-                raise ValueError('stage journal contains no complete intents')
-    except (OSError, ValueError) as error:
-        raise StageJournalUnavailable(f'scratch stage journal unavailable at {path}: {error}') from error
-    return records
-
-
 def stage_index():
     by_inode = {}
     for record in read_stage_records().values():
@@ -484,75 +388,10 @@ def pending_recovery(item, entries, records):
     return recovery_summary(chain(siblings, entries), records, item=item)
 
 
-class ScratchTrash:
-    """Prepare same-volume Trash paths before validation and rename in process."""
-
+class ScratchTrash(TrashMover):
     def __init__(self):
-        self.test_directory = os.environ.get('CHECKLIST_TRASH_DIR')
-        if self.test_directory == '':
-            raise ValueError('CHECKLIST_TRASH_DIR must name a temporary Trash folder.')
-        self.directories = {}
+        super().__init__()
         self.prepared_stages = {}
-        self.rename = ctypes.CDLL(None, use_errno=True).renamex_np
-        self.rename.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint]
-        self.rename.restype = ctypes.c_int
-
-    def directory(self, path, directory, *, create=True):
-        if self.test_directory is not None:
-            result = Path(self.test_directory).expanduser().resolve()
-            result.mkdir(parents=True, exist_ok=True)
-            return result
-
-        # Use the system Trash lookup so external volumes use their own Trash.
-        # Resolve the destination before observing whether the move is safe.
-        ctypes.CDLL('/System/Library/Frameworks/Foundation.framework/Foundation')
-        objc = ctypes.CDLL('/usr/lib/libobjc.A.dylib')
-        pointer = ctypes.c_void_p
-        objc.objc_getClass.argtypes = objc.sel_registerName.argtypes = [ctypes.c_char_p]
-        objc.objc_getClass.restype = objc.sel_registerName.restype = pointer
-
-        def message(receiver, selector, result, *arguments):
-            types, values = zip(*arguments) if arguments else ((), ())
-            send = ctypes.CFUNCTYPE(result, pointer, pointer, *types)(('objc_msgSend', objc))
-            return send(receiver, objc.sel_registerName(selector), *values)
-
-        pool_class = objc.objc_getClass(b'NSAutoreleasePool')
-        pool = message(message(pool_class, b'alloc', pointer), b'init', pointer)
-        try:
-            url = message(objc.objc_getClass(b'NSURL'),
-                          b'fileURLWithFileSystemRepresentation:isDirectory:relativeToURL:', pointer,
-                          (ctypes.c_char_p, os.fsencode(path)), (ctypes.c_bool, directory), (pointer, None))
-            manager = message(objc.objc_getClass(b'NSFileManager'), b'defaultManager', pointer)
-            trash = message(manager, b'URLForDirectory:inDomain:appropriateForURL:create:error:', pointer,
-                            (ctypes.c_ulong, 102), (ctypes.c_ulong, 1),  # NSTrashDirectory, NSUserDomainMask
-                            (pointer, url), (ctypes.c_bool, create), (pointer, None))
-            if not trash:
-                raise OSError('could not locate Trash for ' + str(path))
-            location = message(trash, b'fileSystemRepresentation', ctypes.c_char_p)
-            if not location:
-                raise OSError('Trash has no filesystem path for ' + str(path))
-            return Path(os.fsdecode(location)).resolve()
-        finally:
-            message(pool, b'drain', None)
-
-    def prepare(self, path, entry):
-        device, _, mode = entry[:3]
-        if device not in self.directories:
-            directory = self.directory(path, stat.S_ISDIR(mode))
-            if directory.stat().st_dev != device:
-                raise ValueError('Trash is on a different volume; retained: ' + str(path))
-            self.directories[device] = directory
-        name = f'{path.stem}-{uuid.uuid4().hex}{path.suffix}'
-        if len(os.fsencode(name)) > 255:
-            name = uuid.uuid4().hex
-        return self.directories[device] / name
-
-    def rename_exclusive(self, source, destination):
-        # RENAME_EXCL | RENAME_NOFOLLOW_ANY. Neither replace a name nor follow
-        # a substituted path component.
-        if self.rename(os.fsencode(source), os.fsencode(destination), 0x04 | 0x10):
-            error = ctypes.get_errno()
-            raise OSError(error, os.strerror(error), str(source), None, str(destination))
 
     def prepare_stages(self, entries, destinations=None, allocated=None, *, run_id=None, logical=None):
         stages = {path: (path.with_name(staging_name(path, uuid.uuid4().hex)), stamp)
@@ -609,15 +448,6 @@ def blob_id(path):
         for block in iter(lambda: source.read(1024 * 1024), b''):
             digest.update(block)
     return digest.hexdigest()
-
-
-def metadata_stamp(metadata):
-    birth = getattr(metadata, 'st_birthtime', None)
-    # Use the Darwin stat value consistently across Python versions. A
-    # filesystem without a positive birth time cannot establish provenance.
-    birth = birth if birth is not None and math.isfinite(birth) and birth > 0 else None
-    return (metadata.st_dev, metadata.st_ino, metadata.st_mode, metadata.st_size,
-            metadata.st_mtime_ns, metadata.st_ctime_ns, birth, metadata.st_nlink)
 
 
 def path_stamp(path, *, follow_symlinks=False):
@@ -683,101 +513,6 @@ def tree_summary(root):
                 else:
                     size += metadata.st_size
     return newest, size
-
-
-def running_paths(*, ignore_fds=()):
-    """Observe executable, cwd, open-file and absolute command argument paths.
-
-    Failed process inspection refuses cleanup rather than treating unknown as idle.
-    No process is launched, stopped or signaled by cleanup.
-    """
-    fields = '-Fpfn' if ignore_fds else '-Fpn'
-    result = subprocess.run(['/usr/sbin/lsof', '-nP', '-a', '-u', str(os.getuid()), fields],
-                            capture_output=True, text=True)
-    if result.returncode != 0 or result.stderr.strip():
-        raise ValueError('process inspection incomplete: ' + result.stderr.strip())
-    # lsof repeats shared executables/libraries for many processes. Resolve each
-    # distinct path once; duplicates carry no extra use/protection information.
-    if ignore_fds:
-        # Only the descriptors held by this move are internal. Keep our cwd
-        # and other open-file observations, plus all observations of other PIDs.
-        own_pid, own_process, internal = 'p' + str(os.getpid()), False, False
-        ignored = {'f' + str(fd) for fd in ignore_fds}
-        paths = set()
-        for line in result.stdout.splitlines():
-            if line.startswith('p'):
-                own_process, internal = line == own_pid, False
-            elif line.startswith('f'):
-                internal = own_process and line in ignored
-            elif line.startswith('n/') and not internal:
-                paths.add(line[1:])
-    else:
-        paths = {line[1:] for line in result.stdout.splitlines() if line.startswith('n/')}
-    commands = subprocess.check_output(['/bin/ps', '-axo', 'command='], text=True)
-    # Each distinct command line is parsed once (CL-376: many processes share one).
-    for line in set(commands.splitlines()):
-        for argument in command_arguments(line):
-            value = argument.split('=', 1)[-1] if argument.startswith('-') else argument
-            if value.startswith('/'):
-                paths.add(value)
-    return resolved_process_paths(paths)
-
-
-def resolved_process_paths(paths):
-    """Reuse parent resolution within one observation, including aliased arguments."""
-    parents = {}
-    resolved = []
-    for raw in sorted(paths):
-        path = Path(raw)
-        parent = path.parent
-        if parent not in parents:
-            parents[parent] = parent.resolve()
-        canonical = parents[parent] / path.name
-        if path.name == '..':
-            canonical = canonical.parent.parent
-        elif canonical.is_symlink():
-            canonical = canonical.resolve()
-        resolved.append(canonical)
-    return resolved
-
-
-_SHELL_SYNTAX = re.compile(r'[\'"\\]')
-_SHELL_SPACE = re.compile(r'[ \t\r\n]+')
-
-
-def command_arguments(line):
-    """The words of one ps command line, as shlex.split gives them.
-
-    A line with no quote and no backslash splits at shlex's own whitespace set;
-    the result is the same and needs no per-character parse (CL-376 speed).
-    """
-    if not _SHELL_SYNTAX.search(line):
-        return [word for word in _SHELL_SPACE.split(line) if word]
-    try:
-        return shlex.split(line)
-    except ValueError:
-        # An unmatched quote is possible in a process title; lsof still
-        # supplies cwd/executable/open files. Preserve absolute fragments.
-        return line.split()
-
-
-def used_items(processes, items):
-    """The candidate roots that hold an observed path (the root itself or a path below it).
-
-    One prefix test per observed path, in C (CL-376 speed): no pathlib parent
-    objects for each of many thousand paths.
-    """
-    roots = {os.fspath(item): item for item in items}
-    prefixes = {root: root.rstrip('/') + '/' for root in roots}
-    below_any = tuple(prefixes.values())
-    used = set()
-    for path in processes:
-        text = os.fspath(path)
-        if text in roots:
-            used.add(roots[text])
-        if text.startswith(below_any):
-            used.update(item for root, item in roots.items() if text.startswith(prefixes[root]))
-    return used
 
 
 def children(path):
@@ -1393,14 +1128,19 @@ def du_sizes(paths, *, strict=False):
     existing = [path for path in paths if (path_stamp(path) is not None if strict else os.path.lexists(path))]
     if not existing:
         return {}
-    result = subprocess.run(['/usr/bin/du', '-sk', *map(str, existing)], capture_output=True, text=True)
+    result = subprocess.run(['/usr/bin/du', '-sk', *map(str, existing)], capture_output=True)
     sizes = {}
-    for line in result.stdout.splitlines():
+    # Keep CR and LF inside a single printed path. Subprocess text mode would
+    # convert them before the one known record terminator can be removed.
+    output = os.fsdecode(result.stdout)
+    lines = [output.removesuffix('\n')] if len(existing) == 1 else output.splitlines()
+    for line in lines:
         kilobytes, _, name = line.partition('\t')
         if kilobytes.isdigit():
             sizes[Path(name)] = int(kilobytes) * 1024
     if strict and (result.returncode or set(existing) != sizes.keys()):
-        raise OSError('allocated size inspection incomplete: ' + (result.stderr.strip() or str(existing)))
+        raise OSError('allocated size inspection incomplete: ' +
+                      (os.fsdecode(result.stderr).strip() or str(existing)))
     return sizes
 
 
@@ -1535,9 +1275,58 @@ def storage_report(groups, budget_bytes, sizer=None):
     return report
 
 
-TRASH_UNCOVERED_ROUTES = (
-    'standalone build, evidence, slot, and bundle retirement',
-)
+TRASH_UNCOVERED_ROUTES = ()
+
+
+def trash_coverage(reasons, current_usage, ledger_started_at=None):
+    reasons = list(reasons)
+    if ledger_started_at is None:
+        reasons.append('Trash ledger has no verified start time')
+    return {'status': 'incomplete' if reasons else 'complete', 'reasons': reasons,
+            'current_usage': current_usage, 'uncovered_routes': list(TRASH_UNCOVERED_ROUTES),
+            'recorded_routes': sorted(TRASH_MOVE_ROUTES | {'scratch'}),
+            'ledger_started_at': ledger_started_at,
+            'pre_ledger_moves': 'unreceipted moves before ledger start are unknown and excluded'}
+
+
+def trash_move_records(path):
+    intents, outcomes, issues, stamp, ledger_started_at = read_trash_move_ledger(path)
+    records, resolved_sources = {}, set()
+    for record_id, move in outcomes.items():
+        if move['state'] == 'unverified':
+            source = intents[record_id]['source']
+            issues.append(f'Unverified Trash result for {source} at {move["destination"]}: {move["reason"]}')
+            continue
+        if move['state'] != 'moved':
+            continue
+        intent = intents[record_id]
+        records[Path(move['destination'])] = (
+            intent['identity'], move['destination_parent'], None, True, move['logical_bytes'])
+    for record_id, intent in reversed(intents.items()):
+        source = Path(intent['source'])
+        identity = tuple(intent['identity'])
+        source_key = (intent['source'], identity, tuple(intent['source_parent']))
+        if record_id in outcomes:
+            if outcomes[record_id]['state'] == 'moved':
+                resolved_sources.add(source_key)
+            continue
+        if source_key in resolved_sources:
+            continue  # A later retry recorded the same physical move.
+        try:
+            if 'staged' in intent:
+                staged = Path(intent['staged'])
+                staged_stamp = path_stamp(staged)
+                if staged_stamp is not None and tuple(stage_identity(staged_stamp)) == identity:
+                    issues.append(f'Trash move intent has no verified outcome: {source} (staged at {staged})')
+                    continue
+            observed = path_stamp(source)
+            if (observed is not None and tuple(stage_identity(observed)) == identity
+                    and stage_parent_identity(path_stamp(source.parent)) == intent['source_parent']):
+                continue  # The move failed before the original entry left.
+        except OSError:
+            pass
+        issues.append('Trash move intent has no verified outcome: ' + str(source))
+    return records, issues, stamp, ledger_started_at
 
 
 def install_trash_receipts(build_roots, cleanup_log, cleanup_attempt):
@@ -1627,13 +1416,47 @@ def known_trash_parent(parent):
             and (volume == Path('/') or volume.parent == Path('/Volumes')))
 
 
-def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None):
+def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None, _retry_replacement=True):
     """Measure existing recorded destinations and separate unavailable observations."""
     total, unverified, historical_logical, unknown, observed = 0, 0, 0, 0, 0
     install_records, incomplete = install_trash_receipts(build_roots, cleanup_log, cleanup_attempt)
     destinations = {destination: (row.get('trash_identity'), row.get('trash_parent_identity'),
                                   None, True, row.get('bytes'))
                     for destination, row in install_records.items()}
+    ledger_path = None
+    ledger_stamp = None
+    ledger_observed = False
+    ledger_started_at = None
+    unledgered_moves = []
+    orphan_destinations = {}
+    try:
+        ledger_path = trash_move_ledger_path()
+        standalone, issues, ledger_stamp, ledger_started_at = trash_move_records(ledger_path)
+        ledger_observed = True
+        destinations.update(standalone)  # Same-install logs can repeat these moves.
+        incomplete.extend(issues)
+    except (OSError, ValueError) as error:
+        incomplete.append('standalone Trash ledger unreadable: ' + str(error))
+    if ledger_path is not None:
+        try:
+            witnesses, replaced, issues = read_trash_move_witness(ledger_path)
+            incomplete.extend(issues)
+            if replaced:
+                incomplete.append('ledger replaced during run')
+            elif witnesses:
+                incomplete.append('some confirmed Trash moves have no durable ledger receipt')
+            for move in witnesses:
+                path = Path(move['destination'])
+                row = {'id': move['id'], 'route': move['route'], 'source': move['source'],
+                       'trash': str(path), 'bytes': move['logical_bytes'], 'allocated_bytes': None}
+                if 'final_gate_ms' in move:
+                    row['final_gate_ms'] = move['final_gate_ms']
+                unledgered_moves.append(row)
+                orphan_destinations.setdefault(path, []).append((move, row))
+                destinations.setdefault(path, (
+                    move['identity'], move['destination_parent'], None, True, move['logical_bytes']))
+        except (OSError, ValueError) as error:
+            incomplete.append('standalone Trash move witnesses unreadable: ' + str(error))
     try:
         records = read_stage_records(include_finished=True)
     except (OSError, ValueError) as error:
@@ -1651,9 +1474,21 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None):
             continue
         try:
             parent = stage_parent_identity(path_stamp(path.parent))
-            if parent is None or (recorded_parent is not None and parent != recorded_parent):
+            if parent is None:
                 raise ValueError('Trash parent identity could not be verified')
             stamp = path_stamp(path)
+            matching_orphans = []
+            if stamp is not None:
+                current_identity = stage_identity(stamp)
+                for move, row in orphan_destinations.get(path, ()):
+                    if (move['identity'] == current_identity
+                            and move['destination_parent'] in (None, parent)):
+                        matching_orphans.append(row)
+                if matching_orphans and (identity != current_identity or recorded_parent not in (None, parent)):
+                    identity, recorded_parent = current_identity, parent
+                    allocated, confirmed, logical = None, True, matching_orphans[-1]['bytes']
+            if recorded_parent is not None and parent != recorded_parent:
+                raise ValueError('Trash parent identity could not be verified')
             if stamp is None:
                 observed += 1
                 continue
@@ -1667,6 +1502,8 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None):
                     or stage_parent_identity(path_stamp(path.parent)) != parent):
                 raise ValueError('Trash destination changed during sizing')
             total += measured[path]
+            for row in matching_orphans:
+                row['allocated_bytes'] = measured[path]
             observed += 1
         except (OSError, ValueError):
             unknown += 1
@@ -1676,15 +1513,33 @@ def trash_usage(build_roots=(), *, cleanup_log=None, cleanup_attempt=None):
                 historical_logical += logical
     if unknown:
         incomplete.append('some recorded Trash destinations could not be measured')
-    current_usage = 'unknown' if incomplete and not observed else 'partial'
-    for route in TRASH_UNCOVERED_ROUTES:
-        incomplete.append(f'{route} receipts are outside this ledger')
+    if ledger_observed:
+        try:
+            final_stamp = path_stamp(ledger_path)
+            if final_stamp != ledger_stamp:
+                before = stage_identity(ledger_stamp) if ledger_stamp is not None else None
+                after = stage_identity(final_stamp) if final_stamp is not None else None
+                if before != after:
+                    if _retry_replacement:
+                        refreshed = trash_usage(build_roots, cleanup_log=cleanup_log, cleanup_attempt=cleanup_attempt,
+                                                _retry_replacement=False)
+                        coverage = refreshed['trash_coverage']
+                        if 'ledger replaced during run' not in coverage['reasons']:
+                            coverage['reasons'].append('ledger replaced during run')
+                        coverage['status'] = 'incomplete'
+                        return refreshed
+                    if 'ledger replaced during run' not in incomplete:
+                        incomplete.append('ledger replaced during run')
+                else:
+                    incomplete.append('standalone Trash ledger changed during sizing')
+        except OSError as error:
+            incomplete.append('standalone Trash ledger changed during sizing: ' + str(error))
+    current_usage = ('unknown' if not observed else 'partial') if incomplete else 'complete'
     return {'trash_bytes': total if current_usage != 'unknown' else None,
             'trash_verified_bytes': total, 'trash_unverified_bytes': unverified,
             'trash_unverified_logical_bytes': historical_logical, 'trash_unknown_entries': unknown,
-            'trash_coverage': {'status': 'incomplete', 'reasons': incomplete,
-                               'current_usage': current_usage,
-                               'uncovered_routes': list(TRASH_UNCOVERED_ROUTES)}}
+            'unledgered_moves': unledgered_moves,
+            'trash_coverage': trash_coverage(incomplete, current_usage, ledger_started_at)}
 
 
 def observe_source_absence(paths):
@@ -1770,16 +1625,18 @@ def check_mark_budget(sessions, qualification, repo, installed_info, session_id,
                 except (OSError, ValueError, subprocess.SubprocessError) as error:
                     holds = str(error)
                 else:
-                    holds = (round_holds, objects, used_items(processes, scoped))
+                    holds = (round_holds, objects, used_items(processes, scoped),
+                             getattr(processes, 'identities', ()))
             if isinstance(holds, str):
                 row = held_preview(path, scoped[path], keep, sizer)
                 reason = row['reason'] if row else 'retained pending inspection: ' + holds
             else:
-                round_holds, objects, used = holds
+                round_holds, objects, used, process_identities = holds
                 try:
                     row = preview_one(path, scoped[path], path in used, fingerprint, keep, time.time(),
                                       session_id, False, objects, sizer, previous=previous,
-                                      round_hold=round_holds.get(path.parent), retained_repo=repo)
+                                      round_hold=round_holds.get(path.parent), retained_repo=repo,
+                                      process_identities=process_identities)
                     if row['eligible_paths'] == [str(path)]:
                         continue
                     reason = row['reason']
@@ -2057,9 +1914,17 @@ def copied_fixture_marker(item, root, marker):
     return fixture_session_absent(item, owner)
 
 
+def standalone_stage_hold(entries):
+    if not any(is_trash_stage(path) for path in entries):
+        return None
+    return recorded_stage_hold(entries, standalone_only=True)
+
+
 def workspace_protection(item, before, *, scratch=False):
     # Protect a marked workspace whether it is the scratch item, nested below it,
     # or an ancestor of it. A released outer marker never releases an inner one.
+    if scratch and (reason := standalone_stage_hold(before)):
+        return reason
     released = scratch and released_by(item)
     roots = {p.parent for p in before if p.name.casefold() == WORKSPACE_MARKER}
     roots.update(item.parents)
@@ -2874,7 +2739,7 @@ def plan(item, kind, objects, processes, fingerprint, keep=(), now=None, exhaust
             receipts = (path for path in receipts if not within(path, lane))
             stage_hold = None
         reason = build_identity_hold(receipts, fingerprint, previous) or stage_hold
-    if not reason and any(within(path, item) for path in processes):
+    if not reason and used_items(processes, (item,), entries=before):
         reason = 'running process uses this item'
     if not reason and age <= QUIET_SECONDS:
         reason = 'files or directories changed in the last 45 minutes'
@@ -3015,16 +2880,19 @@ def preview_public(decision):
 
 
 _PREVIEW_OBJECTS = set()
+_PREVIEW_PROCESS_IDENTITIES = frozenset()
 
 
-def _set_preview_objects(objects):
-    """Process-pool initializer: retained Git object IDs are sent once per worker."""
-    global _PREVIEW_OBJECTS
+def _set_preview_objects(objects, process_identities):
+    """Send retained Git and observed process identities once per worker."""
+    global _PREVIEW_OBJECTS, _PREVIEW_PROCESS_IDENTITIES
     _PREVIEW_OBJECTS = objects
+    _PREVIEW_PROCESS_IDENTITIES = process_identities
 
 
 def preview_one(item, kind, in_use, fingerprint, keep, now, session_id, include_released,
-                objects=None, sizer=None, *, previous=None, round_hold=None, records=None, retained_repo=None):
+                objects=None, sizer=None, *, previous=None, round_hold=None, records=None, retained_repo=None,
+                process_identities=()):
     """One read-only preview decision; module-level so a process pool can run it."""
     # An old --preview is never an executable deletion plan.
     if not in_scope(item, kind, session_id, include_released):
@@ -3042,24 +2910,26 @@ def preview_one(item, kind, in_use, fingerprint, keep, now, session_id, include_
             reason = recovery_reason(recovery['recovery_path'])
             held.update(reason=reason, reasons={reason: held['total_bytes']}, **recovery)
         return held
+    identities = _PREVIEW_PROCESS_IDENTITIES if objects is None else process_identities
+    processes = ProcessSnapshot([item] if in_use else [], identities)
     return preview_public(plan(item, kind, _PREVIEW_OBJECTS if objects is None else objects,
-                               [item] if in_use else [], fingerprint, keep, now,
+                               processes, fingerprint, keep, now,
                                previous=previous, round_hold=round_hold, records=records, retained_repo=retained_repo))
 
 
-def preview_executor(objects, workers=PREVIEW_WORKERS):
+def preview_executor(objects, workers=PREVIEW_WORKERS, *, process_identities=()):
     """CLI preview pool: spawned processes give each item plan its own CPU share
     on a loaded host (threads share one interpreter lock). Spawn, not fork:
     background du threads may already run in the parent."""
     import multiprocessing
     from concurrent.futures import ProcessPoolExecutor
     return ProcessPoolExecutor(max_workers=max(1, workers), mp_context=multiprocessing.get_context('spawn'),
-                               initializer=_set_preview_objects, initargs=(objects,))
+                               initializer=_set_preview_objects, initargs=(objects, process_identities))
 
 
 def preview_items(items, objects, used, fingerprint, keep, clock, session_id, include_released,
                   workers=PREVIEW_WORKERS, executor=None, sizer=None, *, previous=None, round_holds=None,
-                  records=None, mark_args=None, retained_repo=None):
+                  records=None, mark_args=None, retained_repo=None, process_identities=()):
     """Read-only preview: the same per-item decisions and output order as apply's
     planning, with held-root du sizes and item plans computed in parallel.
 
@@ -3068,7 +2938,9 @@ def preview_items(items, objects, used, fingerprint, keep, clock, session_id, in
     failed = False
     process_pool = executor is not None
     records = stage_index() if records is None else records
-    with (executor(objects) if process_pool else ThreadPoolExecutor(max_workers=max(1, workers))) as pool, \
+    pool_context = (executor(objects, process_identities=process_identities) if process_pool
+                    else ThreadPoolExecutor(max_workers=max(1, workers)))
+    with pool_context as pool, \
             ThreadPoolExecutor(max_workers=max(1, workers)) as size_pool:
         futures = []
         for item, kind in items:
@@ -3079,12 +2951,13 @@ def preview_items(items, objects, used, fingerprint, keep, clock, session_id, in
                 future = size_pool.submit(preview_one, item, kind, item in used, fingerprint, keep, clock(),
                                           session_id, include_released, objects, sizer,
                                           previous=previous, round_hold=round_hold, records=records,
-                                          retained_repo=retained_repo)
+                                          retained_repo=retained_repo, process_identities=process_identities)
             else:
                 future = pool.submit(preview_one, item, kind, item in used, fingerprint, keep, clock(),
                                      session_id, include_released, None if process_pool else objects,
                                      previous=previous, round_hold=round_hold, records=records,
-                                     retained_repo=retained_repo)
+                                     retained_repo=retained_repo,
+                                     process_identities=() if process_pool else process_identities)
             futures.append((item, future))
         for item, future in futures:
             try:
@@ -3280,6 +3153,17 @@ def inventory_stamps_match(expected):
             return False
     return all((path_stamp(path) or ())[:len(stamp)] == stamp
                for path, stamp in reversed(directories.items()))
+
+
+def verify_staged_inventory(source, staged, before):
+    """Compare the staged tree to the original plan, allowing the root rename."""
+    actual = inventory(staged, require_stable_directories=True)
+    expected = {staged / path.relative_to(source): stamp for path, stamp in before.items()}
+    root = expected[staged]
+    expected[staged] = (*root[:5], actual[staged][5], *root[6:])
+    if os.path.lexists(source) or actual != expected:
+        raise TrashGateError('item changed during staging or final protection checks; retained')
+    return actual
 
 
 def validate_workspace_scope(decision, item, keep, session_id, include_released, *, source=None, staged=None):
@@ -3550,6 +3434,7 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
             continue
         item = Path(decision['path'])
         parent = item.parent
+        planned_entries = decision['inventory']
         shared = shared_snapshots.get(parent, {})
         contents = shared_contents.get(parent, {})
         observed, read_contents = {}, {}
@@ -3558,14 +3443,14 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
             # scanning receipts or inventory. In a split round, also observe
             # after the shared scan so a hold can avoid the inventory pass.
             preflight, first = first, False
-            early_processes = list(process_reader()) if preflight else []
-            if used_items(early_processes, (item,)):
+            early_processes = process_reader() if preflight else ()
+            if used_items(early_processes, (item,), entries=planned_entries):
                 raise ValueError('running process began using item; stopped')
             # A fresh walk rediscovers receipts even when an earlier rename
             # updated the same directory's timestamp.
             round_roots = {parent: rounds[parent]} if parent in rounds else {}
             hold = shared_round_holds(round_roots, fingerprint, previous, observed, read_contents).get(parent)
-            if preflight and round_roots and used_items(process_reader(), (item,)):
+            if preflight and round_roots and used_items(process_reader(), (item,), entries=planned_entries):
                 raise ValueError('running process began using item; stopped')
             if not hold and read_contents.get(parent, {}) != contents:
                 raise ValueError('shared round contents changed during inspection; stopped')
@@ -3575,6 +3460,7 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
         modes = {}
         destination = None
         staged = None
+        receipts = None
         try:
             try:
                 if stop_for_recovery(decision, path, sibling_recovery(path)):
@@ -3590,7 +3476,7 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
             try:
                 if apply_timed_out(deadline):
                     raise ValueError('scratch apply reached its time limit; stopped')
-                if used_items(processes_before_move(process_reader, modes), (item,)):
+                if used_items(processes_before_move(process_reader, modes), (item,), entries=planned_entries):
                     raise ValueError('running process began using item; stopped')
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 move_error(decision, error, path, stop=True)
@@ -3608,7 +3494,7 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
                         staged_shared = shared | {key: (device, inode, mode | stat.S_IWUSR)}
                 actual = validate_staged(decision, path, staged, modes, keep, session_id, include_released)
                 confirm_staged_round(parent, workspaces, staged_shared, contents, fingerprint, previous)
-                if used_items(processes_before_move(process_reader, modes), (item, staged)):
+                if used_items(processes_before_move(process_reader, modes), (item, staged), entries=actual):
                     raise ValueError('running process began using item; stopped')
                 check_staged_policy(actual, installed_info, installations, fingerprint, previous, decision['kind'],
                                     decision.get('retained_repo'), (path, staged))
@@ -3628,13 +3514,15 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
                     raise ValueError('item changed during inspection/Trash moves; stopped')
                 if apply_timed_out(deadline):
                     raise ValueError('scratch apply reached its time limit; stopped')
-                if status_checked and used_items(processes_before_move(process_reader, modes), (item, staged)):
+                if status_checked and used_items(processes_before_move(process_reader, modes),
+                                                 (item, staged), entries=actual):
                     raise ValueError('running process began using item; stopped')
 
-                gate_started = time.monotonic_ns()
-                # Re-observe the move's authority in order. The plan is only
-                # the comparison target for observations made inside this gate.
-                recheck_move_tickets(decision, path, staged, decision.get('ticket_status_reader'))
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                move_error(decision, error, path, stop=True)
+                continue
+
+            def check_protections():
                 current = inventory(staged_item)
                 counterpart = staged_counterpart(staged_item, current, installed_info, installations,
                                                  fingerprint, previous, decision['kind'],
@@ -3646,42 +3534,48 @@ def apply_batch(batch, installations, fingerprint, process_reader, mover,
                                          source=path, staged=staged)
                 if reason := workspace_protection(staged_item, current, scratch=True):
                     raise ValueError(reason)
+                if reason := git_work_hold(current):
+                    raise ValueError(reason + '; stopped before Trash')
                 recovery = sibling_recovery(path, staged) or late_tree_recovery(staged_item, actual, staged)
                 if stop_for_recovery(decision, path, recovery):
-                    continue
+                    raise TrashGateError(decision['public']['reason'])
                 if path_stamp(journal) != prepared_journal:
                     raise ValueError('scratch stage journal changed during inspection; stopped')
+                return current
+
+            def check_entries():
                 if path_stamp(path) is not None:
                     raise ValueError('original name reappeared before Trash')
                 if inventory(staged_item, require_stable_directories=True) != actual:
                     raise ValueError('item changed during inspection/Trash moves; stopped')
-                if apply_timed_out(deadline):
-                    raise ValueError('scratch apply reached its time limit; stopped')
-                process_started = time.monotonic_ns()
-                if used_items(processes_before_move(process_reader, modes), (item, staged)):
-                    raise ValueError('running process began using item; stopped')
-                if apply_timed_out(deadline):
-                    raise ValueError('scratch apply reached its time limit; stopped')
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
-                move_error(decision, error, path, stop=True)
-                continue
-            if mover is None:
-                trash.rename_exclusive(staged, prepared[path])
-                rename_returned = time.monotonic_ns()
-                destination = prepared[path]
-            else:
+                return actual
+
+            def dispatch():
+                nonlocal receipts
+                if mover is None:
+                    return trash.move(staged, prepared[path])
                 # Test adapters get both the receipt source and its physical name.
                 receipts = iter(mover([path], staged=staged))
                 receipt = next(receipts, None)
-                rename_returned = time.monotonic_ns()
                 if receipt is None:
                     raise ValueError('Trash receipts incomplete; inspect paths before retry')
                 source, reported_destination = receipt
                 if source != path:
                     raise ValueError('unexpected or duplicate Trash receipt; stopped')
-                destination = reported_destination
-            timings = {'final_gate_ms': (rename_returned - gate_started) / 1_000_000,
-                       'residual_window_ms': (rename_returned - process_started) / 1_000_000}
+                return reported_destination
+
+            try:
+                destination, timings = final_trash_move(
+                    check_tickets=lambda: recheck_move_tickets(
+                        decision, path, staged, decision.get('ticket_status_reader')),
+                    check_protections=check_protections, check_entries=check_entries,
+                    process_reader=lambda: processes_before_move(process_reader, modes),
+                    roots=(item, staged), move=dispatch, deadline=deadline,
+                    current_stage=('scratch', stage_nonce(staged)))
+            except TrashGateError as error:
+                if not decision.get('stopped'):
+                    move_error(decision, error, path, stop=True)
+                continue
             if mover is None:
                 nonce = stage_nonce(staged)
                 decision.setdefault('journal_nonces', {})[path] = nonce
@@ -3824,6 +3718,7 @@ def clean_candidates(sessions, qualification, repo, installed_info, keep, apply,
     fingerprint, previous, installations = installation_observation(installed_info) if items else (None, None, {})
     processes = process_reader() if items else []
     used = used_items(processes, (item for item, _ in items))
+    process_identities = getattr(processes, 'identities', ())
     shared_snapshots, shared_contents = ({}, {}) if apply else (None, None)
     round_holds = shared_round_holds(rounds, fingerprint, previous, shared_snapshots, shared_contents)
     if not apply:
@@ -3833,7 +3728,8 @@ def clean_candidates(sessions, qualification, repo, installed_info, keep, apply,
         return 1 if preview_items(items, objects, used, fingerprint, keep, clock, session_id,
                                   include_released, executor=preview_pool, sizer=sizer,
                                   previous=previous, round_holds=round_holds, records=records,
-                                  mark_args=(sessions, qualification, repo), retained_repo=repo) or failed else 0
+                                  mark_args=(sessions, qualification, repo), retained_repo=repo,
+                                  process_identities=process_identities) or failed else 0
     trash = None
     for offset in range(0, len(items), ITEM_BATCH_SIZE):
         if apply_timed_out(deadline):
@@ -3855,7 +3751,8 @@ def clean_candidates(sessions, qualification, repo, installed_info, keep, apply,
                 marker_roots = item.parents if item.is_symlink() or not item.is_dir() else (item, *item.parents)
                 markers = {marker: path_stamp(marker)
                            for marker in map(workspace_marker_path, marker_roots)}
-                decision = plan(item, kind, objects, [item] if item in used else [], fingerprint, keep, clock(),
+                observed = ProcessSnapshot([item] if item in used else [], process_identities)
+                decision = plan(item, kind, objects, observed, fingerprint, keep, clock(),
                                 previous=previous, round_hold=round_holds.get(item.parent), records=records,
                                 measure_blocks=mover is None, retained_repo=repo,
                                 install_authority=install_authority if owned_qualification else None)

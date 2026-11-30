@@ -36,6 +36,12 @@ class CleanupTests(unittest.TestCase):
         self.live = self.root / 'live'; self.live.mkdir()
         self.base = self.root / 'slots'; self.base.mkdir()
         self.trash = self.root / 'Trash'; self.trash.mkdir()
+        publication = patch.object(clean_scratch.publication, 'publication_path',
+                                   return_value=self.root / 'publication.lock')
+        publication.start()
+        self.addCleanup(publication.stop)
+        self.cli_roots = ['--sessions-root', str(self.root / 'sessions'),
+                          '--qualification-root', str(self.root / 'qualification')]
         self.ids = ['a'*64, 'b'*64, 'c'*64]
         self.info(self.installed, self.ids[0]); self.info(self.previous, self.ids[1])
         self.record()
@@ -189,7 +195,10 @@ class CleanupTests(unittest.TestCase):
                     else: path.write_text(json.dumps({'source_fingerprint': 'invalid'}))
                     output = io.StringIO()
                     with patch.object(sys, 'argv', ['clean_builds.py', '--preview', '--only', 'builds',
-                            '--repo', str(self.repo), '--installed-app', str(self.installed)]), \
+                            '--repo', str(self.repo), '--installed-app', str(self.installed), *self.cli_roots]), \
+                         patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+                         patch.object(clean_scratch.publication, 'publication_path',
+                                      return_value=self.root / 'publication.lock'), \
                          contextlib.redirect_stdout(output):
                         self.assertEqual(clean.main(), 1)
                     reports = [json.loads(line) for line in output.getvalue().splitlines()]
@@ -287,7 +296,7 @@ class CleanupTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(clean, 'trash_root', return_value=self.trash), patch.object(clean, 'Cleaner', make), \
              patch.object(sys, 'argv', ['clean_builds.py', mode, '--only', 'builds', '--repo', str(self.repo),
-                                        '--installed-app', str(self.installed)]), \
+                                        '--installed-app', str(self.installed), *self.cli_roots]), \
              patch.object(clean, 'storage_report'), patch.object(clean, 'background_sizes', return_value=None), \
              contextlib.redirect_stdout(output):
             status = clean.main()
@@ -709,8 +718,9 @@ class CleanupTests(unittest.TestCase):
 
     def test_idle_slot_preview_then_apply_uses_slot_lock_and_nonstopping_destroy(self):
         p=self.slot()
-        def destroy(value, *, unused_only):
+        def destroy(value, *, unused_only, verify_idle_protection):
             self.assertTrue(unused_only);self.assertTrue((self.base/'.slot-1.lock').exists())
+            verify_idle_protection()
             self.move(value['folder'])
         with patch.object(slots,'launch_state',return_value={'registered':False}),patch.object(slots,'processes',return_value={}):
             with patch.object(slots,'destroy',side_effect=destroy) as mock:
@@ -971,7 +981,8 @@ class CleanupTests(unittest.TestCase):
 
     def test_post_install_steps_report_their_own_result(self):
         output=io.StringIO()
-        with contextlib.redirect_stdout(output), patch.object(clean, 'native_session', return_value=None):
+        with contextlib.redirect_stdout(output), patch.object(clean, 'native_session', return_value=None), \
+             patch.object(clean, 'Cleaner', return_value=self.cleaner):
             self.assertEqual(clean.post_install_release(self.repo,release=lambda repo:2),2)
             self.assertEqual(clean.post_install_release(self.repo,release=lambda repo:(_ for _ in ()).throw(RuntimeError('fixture'))),1)
             self.assertEqual(clean.post_install_build(self.repo,self.build/'missing'),1)
@@ -1075,18 +1086,22 @@ class CleanupTests(unittest.TestCase):
     def test_native_batch_keeps_success_receipts_on_partial_failure(self):
         import retire_old_bundles as bundles
         a=self.root/'a';b=self.root/'b'
-        result=subprocess.CompletedProcess([],5,f'# Moved "{a}" to "{self.trash}/a"\n','b refused')
+        records = [{'path': str(a), 'destination': str(self.trash/'a')},
+                   {'path': str(b), 'error': 'b refused'}]
+        result = subprocess.CompletedProcess([], 5, ''.join(json.dumps(row) + '\n' for row in records).encode(), b'')
         with patch.dict(os.environ,{},clear=True),patch.object(bundles.subprocess,'run',return_value=result) as run:
             outcomes=bundles.trash_many([a,b])
         self.assertEqual(outcomes[a],self.trash/'a');self.assertIsInstance(outcomes[b],ValueError)
         run.assert_called_once()
-        self.assertEqual(run.call_args.args[0],['/usr/bin/trash','--verbose',str(a),str(b)])
+        self.assertEqual(run.call_args.args[0], ['/usr/bin/osascript', '-l', 'JavaScript', '-e',
+                                                 bundles.TRASH_SCRIPT, str(a), str(b)])
         self.assertEqual(run.call_args.kwargs['timeout'],45)
 
     def test_native_batch_timeout_preserves_already_confirmed_destinations(self):
         import retire_old_bundles as bundles
         a=self.root/'a';b=self.root/'b'
-        timeout=subprocess.TimeoutExpired('trash',45,output=f'# Moved "{a}" to "{self.trash}/a"\n'.encode())
+        receipt = json.dumps({'path': str(a), 'destination': str(self.trash/'a')}).encode()
+        timeout = subprocess.TimeoutExpired('osascript', 45, output=receipt + b'\n{"path":')
         with patch.dict(os.environ,{},clear=True),patch.object(bundles.subprocess,'run',side_effect=timeout):
             outcomes=bundles.trash_many([a,b])
         self.assertEqual(outcomes[a],self.trash/'a')
@@ -1301,7 +1316,7 @@ class CleanupTests(unittest.TestCase):
         output = io.StringIO()
         with patch.object(sys, 'argv', ['clean_builds.py', '--preview', '--only', 'evidence', '--repo', str(self.repo),
                                         '--installed-app', str(self.installed), '--project-id', 'project',
-                                        '--status-file', str(status), '--evidence-notes', str(notes)]), \
+                                        '--status-file', str(status), '--evidence-notes', str(notes), *self.cli_roots]), \
              patch.object(clean, 'storage_report'), contextlib.redirect_stdout(output):
             self.assertEqual(clean.main(), 0)
         rows = [json.loads(line) for line in notes.read_text().splitlines()]
@@ -1863,9 +1878,7 @@ class PostInstallCoverageTests(unittest.TestCase):
         self.assertEqual(report['trash_bytes'], sum(expected.values()), report)
         self.assertEqual(report['trash_verified_bytes'], sum(expected.values()), report)
         coverage = report['trash_coverage']
-        self.assertNotIn('retire_old_bundles.py --after-install', coverage['uncovered_routes'])
-        self.assertIn('standalone build, evidence, slot, and bundle retirement',
-                      coverage['uncovered_routes'])
+        self.assertEqual(coverage['uncovered_routes'], [])
         self.assertEqual(coverage['current_usage'], 'partial')
         self.assertEqual(report['trash_unverified_bytes'], 0)
 
@@ -2065,6 +2078,833 @@ python3() {
         self.assertEqual(receipt.get('staged_path'), str(staged), receipt)
         self.assertEqual(receipt['staged_identity'], clean_scratch.stage_identity(stamp))
 
+
+
+class StandaloneTrashReceiptTests(unittest.TestCase):
+    setUp = CleanupTests.setUp
+    record = CleanupTests.record
+    info = CleanupTests.info
+    handin = CleanupTests.handin
+    move = CleanupTests.move
+    move_batch = CleanupTests.move_batch
+
+    def apply_standalone(self, cleaner, route):
+        lease = clean.build_lock(self.build, True) if route == 'build' else contextlib.nullcontext()
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.publication, 'publication_path', return_value=self.root / 'publication.lock'), \
+             contextlib.redirect_stdout(io.StringIO()) as output, lease:
+            (cleaner.builds if route == 'build' else cleaner.evidence)()
+        return [json.loads(line) for line in output.getvalue().splitlines()]
+
+    def recovery_candidate(self, route, index=1):
+        if route == 'evidence':
+            return self.handin(f'CL-{index}')
+        candidate = self.build / f'swiftpm-{index:020x}'
+        candidate.mkdir()
+        return candidate
+
+    def recovery_cleaner(self):
+        return clean.Cleaner(self.repo, self.installed, apply=True, process_reader=lambda: [],
+                             status_reader=lambda keys: dict.fromkeys(keys, 'done'))
+
+    def test_missing_own_intent_after_staging_refuses_move(self):
+        from retire_old_bundles import trash_move_ledger_path
+
+        candidate = self.recovery_candidate('build')
+        payload = b'fixture payload' * 8192
+        (candidate / 'payload').write_bytes(payload)
+        identity = candidate.stat()
+        parked = self.root / 'old-ledger'
+        stage_original = clean_scratch.TrashReceiptBatch.stage
+        injected = []
+
+        def park_ledger(batch, source):
+            stage = stage_original(batch, source)
+            ledger = trash_move_ledger_path()
+            intents, outcomes, issues, _, _ = clean_scratch.read_trash_move_ledger(ledger)
+            nonce = batch.intents[source]['id']
+            self.assertEqual(Path(intents[nonce]['staged']), stage)
+            self.assertEqual((outcomes, issues), ({}, []))
+            self.assertTrue(os.path.samestat(stage.stat(), identity))
+            ledger.rename(parked)
+            injected.append(nonce)
+            return stage
+
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.TrashReceiptBatch, 'stage', park_ledger):
+            rows = self.apply_standalone(self.recovery_cleaner(), 'build')
+            usage = clean_scratch.trash_usage([self.build])
+
+        old_nonce, = injected
+        self.assertIn(old_nonce, parked.read_text())
+        decision, = [row for row in rows if row.get('path') == str(candidate)]
+        self.assertIn(decision['action'], ('kept', 'kept_error'), rows)
+        self.assertTrue(os.path.samestat(candidate.stat(), identity))
+        self.assertEqual((candidate / 'payload').read_bytes(), payload)
+        self.assertEqual(list(self.trash.iterdir()), [])
+        self.assertEqual(usage['trash_coverage']['status'], 'incomplete')
+        self.assertIn('ledger replaced during run', usage['trash_coverage']['reasons'])
+        self.assertEqual(usage['unledgered_moves'], [])
+
+    def move_then_change_ledger(self, change, parked, identity, injected):
+        from retire_old_bundles import trash_move_ledger_path
+
+        move = clean.TrashMover.move
+
+        def replace_after_move(mover, stage, target):
+            result = move(mover, stage, target)
+            if not os.path.samestat(target.stat(), identity):
+                return result
+            ledger = trash_move_ledger_path()
+            ledger.rename(parked)
+            if change == 'replacement':
+                ledger.touch()
+            elif change == 'copied intents':
+                ledger.write_bytes(parked.read_bytes())
+            injected.append(target)
+            return result
+
+        return replace_after_move
+
+    def test_ledger_replacement_after_rename_preserves_confirmed_move(self):
+        cells = [(route, change) for route in ('build', 'evidence')
+                 for change in ('missing', 'replacement', 'copied intents')]
+        for index, (route, change) in enumerate(cells, 1):
+            with self.subTest(route=route, change=change), \
+                 patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+                candidate = self.recovery_candidate(route, index)
+                payload = b'confirmed fixture payload' * 8192
+                (candidate / 'payload').write_bytes(payload)
+                identity = candidate.stat()
+                logical = sum(stamp[3] for stamp in clean_scratch.inventory(candidate).values()
+                              if not stat.S_ISDIR(stamp[2]))
+                parked = self.root / f'old-ledger-{index}'
+                injected = []
+                replace = self.move_then_change_ledger(change, parked, identity, injected)
+                with patch.object(clean.TrashMover, 'move', replace):
+                    rows = self.apply_standalone(self.recovery_cleaner(), route)
+                destination, = injected
+                decision, = [row for row in rows if row.get('path') == str(candidate)]
+                self.assertEqual(decision['action'], 'trashed', rows)
+                self.assertEqual((decision['trash'], decision['bytes']), (str(destination), logical))
+                self.assertFalse(candidate.exists())
+                self.assertTrue(os.path.samestat(destination.stat(), identity))
+                self.assertEqual((destination / 'payload').read_bytes(), payload)
+
+                usage = clean_scratch.trash_usage([self.build])
+                self.assertEqual(usage['trash_coverage']['status'], 'incomplete', usage)
+                self.assertIn('ledger replaced during run', usage['trash_coverage']['reasons'])
+                self.assertTrue(any(row['source'] == str(candidate) and row['bytes'] == logical
+                                    for row in usage['unledgered_moves']), usage)
+                self.assertGreater(usage['trash_verified_bytes'], 0, usage)
+
+    def test_bundle_and_slot_report_confirmed_move_after_ledger_replacement(self):
+        import retire_old_bundles as bundles
+
+        for route in ('bundle', 'slot'):
+            with self.subTest(route=route), patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+                 patch.object(bundles, 'executable_paths', return_value=[]), \
+                 patch.object(bundles, 'running_paths', return_value=[]), \
+                 contextlib.redirect_stdout(io.StringIO()) as output:
+                source = (self.apps / '.Checklist-rejected-fixture.app'
+                          if route == 'bundle' else self.base / 'slot-1')
+                source.mkdir()
+                payload = b'fixture data' * 8192
+                (source / 'payload').write_bytes(payload)
+                identity = source.stat()
+                injected = []
+                replace = self.move_then_change_ledger('replacement', self.root / ('old-' + route),
+                                                      identity, injected)
+
+                with patch.object(clean.TrashMover, 'move', replace):
+                    if route == 'bundle':
+                        earlier = self.apps / '.Checklist-rejected-earlier.app'
+                        earlier.mkdir()
+                        (earlier / 'payload').write_bytes(payload)
+                        earlier_identity = earlier.stat()
+                        receipts = []
+                        bundles.retire([earlier, source], receipt=receipts.append)
+                        earlier_move, move = receipts
+                        self.assertIn(f'moved: {earlier} ->', output.getvalue())
+                        self.assertTrue(os.path.samestat(Path(earlier_move['trash']).stat(), earlier_identity))
+                        self.assertIn(f'moved: {source} ->', output.getvalue())
+                        self.assertEqual(move['bytes'], len(payload))
+                    else:
+                        entries = clean_scratch.inventory(source)
+                        move = slots.trash(source, self.base, entries, verify_source=lambda: None,
+                                           verify_tickets=lambda *_: None, verify_staged=lambda *_: None,
+                                           process_reader=lambda: [], slot_root=source, slot_entries=entries)
+                        self.assertIn('Trash move:', output.getvalue())
+                        self.assertEqual(move['bytes'], len(payload))
+
+                destination, = injected
+                self.assertEqual(move['trash'], str(destination))
+                self.assertFalse(source.exists())
+                self.assertTrue(os.path.samestat(destination.stat(), identity))
+                self.assertEqual((destination / 'payload').read_bytes(), payload)
+                usage = clean_scratch.trash_usage([self.build])
+                self.assertEqual(usage['trash_coverage']['status'], 'incomplete', usage)
+                self.assertIn('ledger replaced during run', usage['trash_coverage']['reasons'])
+                receipt, = [row for row in usage['unledgered_moves'] if row['source'] == str(source)]
+                self.assertEqual((receipt['trash'], receipt['bytes']), (str(destination), len(payload)))
+                if route == 'bundle':
+                    prior, = [row for row in usage['unledgered_moves'] if row['source'] == str(earlier)]
+                    self.assertEqual((prior['trash'], prior['bytes']), (earlier_move['trash'], len(payload)))
+
+    def test_verified_retry_settles_older_intent_for_restored_inode(self):
+        candidate = self.recovery_candidate('build')
+        (candidate / 'payload').write_text('fixture retry work')
+        identity = candidate.stat()
+        restored = self.build / ('swiftpm-' + '2' * 20)
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+            with clean_scratch.TrashReceiptBatch('build', [candidate]):
+                pass
+            first, = self.apply_standalone(self.recovery_cleaner(), 'build')
+            self.assertEqual(first['action'], 'trashed', first)
+            destination = Path(first['trash'])
+            self.assertTrue(os.path.samestat(destination.stat(), identity))
+            self.assertEqual(clean_scratch.trash_usage([self.build])['trash_coverage']['status'], 'complete')
+            destination.rename(restored)
+            self.assertEqual(clean_scratch.trash_usage([self.build])['trash_verified_bytes'], 0)
+            second, = self.apply_standalone(self.recovery_cleaner(), 'build')
+            self.assertEqual(second['action'], 'trashed', second)
+            self.assertTrue(os.path.samestat(Path(second['trash']).stat(), identity))
+
+    def assert_renamed_parent_retains_stage(self, route):
+        from retire_old_bundles import trash_move_ledger_path
+
+        candidate = self.recovery_candidate(route)
+        old_parent = candidate / 'old-parent'
+        source = old_parent / 'interrupted'
+        source.mkdir(parents=True)
+        (source / 'work').write_text('only copy of retained work')
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.publication, 'publication_path',
+                          return_value=self.root / 'publication.lock'):
+            with clean_scratch.TrashReceiptBatch('build', [source]) as batch:
+                stage = batch.stage(source)
+            identity = stage.stat()
+            ledger = trash_move_ledger_path()
+            intent, = (json.loads(line) for line in ledger.read_bytes().splitlines() if line)
+            self.assertEqual(intent['state'], 'intent')
+            self.assertEqual(intent['staged'], str(stage))
+            self.assertEqual(intent['identity'][:2], [identity.st_dev, identity.st_ino])
+            renamed_parent = old_parent.rename(candidate / 'renamed-parent')
+            relocated_stage = renamed_parent / stage.name
+            self.assertTrue(os.path.samestat(relocated_stage.stat(), identity))
+
+            rows = self.apply_standalone(self.recovery_cleaner(), route)
+            usage = clean_scratch.trash_usage([self.build])
+            ledger_rows = [json.loads(line) for line in ledger.read_bytes().splitlines() if line]
+            self.assertEqual([row for row in ledger_rows if row['id'] == intent['id']], [intent])
+
+        decision, = [row for row in rows if row['path'] == str(candidate)]
+        self.assertEqual(usage['trash_coverage']['status'], 'incomplete', usage)
+        self.assertTrue(any(str(source) in reason for reason in usage['trash_coverage']['reasons']))
+        if decision['action'] == 'trashed':
+            moved = Path(decision['trash']) / relocated_stage.relative_to(candidate)
+            self.assertTrue(os.path.samestat(moved.stat(), identity))
+            self.assertEqual((moved / 'work').read_text(), 'only copy of retained work')
+        self.assertIn(decision['action'], ('kept', 'kept_error'), decision)
+        self.assertIn('retained for recovery', decision['reason'], decision)
+        self.assertTrue(os.path.samestat(relocated_stage.stat(), identity))
+        self.assertEqual((relocated_stage / 'work').read_text(), 'only copy of retained work')
+        self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_renamed_parent_does_not_release_recorded_build_stage(self):
+        self.assert_renamed_parent_retains_stage('build')
+
+    def test_renamed_parent_does_not_release_recorded_evidence_stage(self):
+        self.assert_renamed_parent_retains_stage('evidence')
+
+    def test_recorded_inode_at_an_eligible_candidate_name_still_retains(self):
+        for index, route in enumerate(('build', 'evidence'), 1):
+            with self.subTest(route=route), \
+                 patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+                 patch.object(clean_scratch.publication, 'publication_path',
+                              return_value=self.root / 'publication.lock'):
+                source = self.recovery_candidate(route, index)
+                candidate = source.with_name('swiftpm-' + '9' * 20 if route == 'build' else 'CL-9')
+                (source / 'work').write_text('interrupted work')
+                with clean_scratch.TrashReceiptBatch(route, [source]) as batch:
+                    stage = batch.stage(source)
+                identity = stage.stat()
+                stage.rename(candidate)
+                rows = self.apply_standalone(self.recovery_cleaner(), route)
+                decision, = [row for row in rows if row['path'] == str(candidate)]
+                self.assertIn(decision['action'], ('kept', 'kept_error'), decision)
+                self.assertIn('retained for recovery', decision['reason'], decision)
+                self.assertTrue(os.path.samestat(candidate.stat(), identity))
+                self.assertEqual((candidate / 'work').read_text(), 'interrupted work')
+                self.assertEqual(list(self.trash.iterdir()), [])
+
+    def test_stage_names_alone_and_terminal_receipts_allow_retirement(self):
+        cells = [(route, case) for route in ('build', 'evidence')
+                 for case in ('replacement inode', 'retained outcome', 'moved outcome', 'unstaged intent')]
+        for index, (route, case) in enumerate(cells, 1):
+            with self.subTest(route=route, case=case), \
+                 patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+                 patch.object(clean_scratch.publication, 'publication_path',
+                              return_value=self.root / 'publication.lock'):
+                candidate = self.recovery_candidate(route, index)
+                source = candidate / 'ordinary'
+                source.mkdir()
+                (source / 'payload').write_text('fixture work')
+                observed = source
+                with clean_scratch.TrashReceiptBatch(route, [source]) as batch:
+                    if case != 'unstaged intent':
+                        stage = batch.stage(source)
+                        observed = stage
+                        if case == 'replacement inode':
+                            stage.rename(self.root / f'parked-{index}')
+                            stage.mkdir()
+                            (stage / 'payload').write_text('fixture work')
+                        elif case == 'retained outcome':
+                            self.assertTrue(batch.restore(source))
+                            batch.retain(source)
+                            source.rename(stage)
+                        elif case == 'moved outcome':
+                            destination = self.trash / f'prior-move-{index}'
+                            stage.rename(destination)
+                            batch.record(source, destination)
+                            destination.rename(stage)
+                identity = observed.stat()
+                rows = self.apply_standalone(self.recovery_cleaner(), route)
+                moved, = [row for row in rows if row['path'] == str(candidate)]
+                self.assertEqual(moved['action'], 'trashed', moved)
+                destination = Path(moved['trash']) / observed.relative_to(candidate)
+                self.assertTrue(os.path.samestat(destination.stat(), identity))
+                self.assertEqual((destination / 'payload').read_text(), 'fixture work')
+
+    def test_retry_can_stage_the_source_of_an_unstaged_intent(self):
+        for index, route in enumerate(('build', 'evidence'), 1):
+            with self.subTest(route=route), patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+                source = self.recovery_candidate(route, index)
+                payload = source / 'work'
+                payload.write_text('retry work')
+                identity = source.stat()
+                with clean_scratch.TrashReceiptBatch(route, [source]) as earlier:
+                    planned_stage = Path(earlier.intents[source]['staged'])
+                self.assertFalse(planned_stage.exists())
+                self.assertTrue(os.path.samestat(source.stat(), identity))
+
+                rows = self.apply_standalone(self.recovery_cleaner(), route)
+                moved, = [row for row in rows if row['path'] == str(source)]
+                self.assertEqual(moved['action'], 'trashed', moved)
+                self.assertFalse(source.exists())
+                destination = Path(moved['trash'])
+                self.assertTrue(os.path.samestat(destination.stat(), identity))
+                self.assertEqual((destination / payload.name).read_text(), 'retry work')
+
+    def test_child_candidate_cannot_trim_a_relocated_recorded_container(self):
+        for route in ('build', 'evidence'):
+            with self.subTest(route=route), patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+                if route == 'build':
+                    container = CleanupTests.capture(self, self.ids[2])
+                    child, payload = container / '.build', 'bytes'
+                    expected_payload = b'output'
+                else:
+                    container = self.evidence / 'unscoped'
+                    container.mkdir()
+                    child = self.handin().rename(container / 'CL-1')
+                    payload, expected_payload = 'report', b'evidence'
+                child_identity = child.stat()
+                source = container.rename(container.with_name('interrupted-container'))
+                with clean_scratch.TrashReceiptBatch(route, [source]) as batch:
+                    stage = batch.stage(source)
+                stage_identity = stage.stat()
+                stage.rename(container)
+
+                rows = self.apply_standalone(self.recovery_cleaner(), route)
+                decision, = [row for row in rows if row['path'] == str(child)]
+                self.assertIn(decision['action'], ('kept', 'kept_error'), decision)
+                self.assertIn('retained for recovery', decision['reason'], decision)
+                self.assertTrue(os.path.samestat(container.stat(), stage_identity))
+                self.assertTrue(os.path.samestat(child.stat(), child_identity))
+                self.assertEqual((child / payload).read_bytes(), expected_payload)
+                self.assertEqual(list(self.trash.iterdir()), [])
+
+    def sibling_candidates(self, route):
+        if route == 'build':
+            first, second = (self.build / ('swiftpm-' + '1' * 19 + digit) for digit in '12')
+            first.mkdir()
+            second.mkdir()
+        else:
+            first, second = (self.handin(key) for key in ('CL-1', 'CL-2'))
+            (second / 'files.json').write_text(json.dumps([{'ticket': 'CL-2'}]))
+        for path in (first, second):
+            (path / 'payload').write_text(path.name)
+        return first, second
+
+    def assert_retained_before_dispatch(self, route, changed):
+        first, second = self.sibling_candidates(route)
+        statuses = {'CL-1': 'done', 'CL-2': 'done'}
+        prepare = clean.TrashMover.prepare
+        mutations = []
+
+        def prepare_sibling(trash, path, stamp):
+            if path == second:
+                stage, = first.parent.glob('.' + first.name + '-.checklist-trash-*')
+                mutations.append(stage.stat().st_ino)
+                changed(stage, statuses)
+            return prepare(trash, path, stamp)
+
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=lambda: [],
+                                status_reader=lambda keys: {key: statuses[key] for key in keys})
+        with patch.object(clean.TrashMover, 'prepare', prepare_sibling):
+            rows = self.apply_standalone(cleaner, route)
+        self.assertEqual(mutations, [first.stat().st_ino])
+        first_row, = [row for row in rows if row['path'] == str(first)]
+        second_row, = [row for row in rows if row['path'] == str(second)]
+        self.assertEqual(first_row['action'], 'kept', first_row)
+        self.assertEqual(second_row['action'], 'trashed', second_row)
+        self.assertGreater(second_row['final_gate_ms'], 0)
+        self.assertEqual({Path(second_row['trash'])}, set(self.trash.iterdir()))
+        self.assertEqual((first / 'payload').read_text(), first.name)
+        return first, first_row, statuses
+
+    def test_build_marker_and_work_arrive_during_sibling_preparation(self):
+        # The review injected during an unrelated staged check. That hook is
+        # now before dispatch: sibling preparation can still happen then, but
+        # sibling checks cannot run between a successful gate and its rename.
+        def add_work(stage, _statuses):
+            clean_scratch.write_marker(stage, 'fixture-owner', 'hold this build')
+            (stage / 'new-work.txt').write_text('work arrived before Trash dispatch')
+
+        first, decision, _ = self.assert_retained_before_dispatch('build', add_work)
+        self.assertIn('workspace marker', decision['reason'])
+        self.assertEqual((first / 'new-work.txt').read_text(), 'work arrived before Trash dispatch')
+
+    def test_evidence_owner_reopens_during_sibling_preparation(self):
+        def reopen(_stage, statuses):
+            statuses['CL-1'] = 'active'
+
+        _, decision, statuses = self.assert_retained_before_dispatch('evidence', reopen)
+        self.assertIn('CL-1', decision['reason'])
+        self.assertEqual(statuses['CL-1'], 'active')
+
+    def test_second_build_gains_open_descendant_before_its_staged_check(self):
+        first, second = self.sibling_candidates('build')
+        open_files = []
+        observations = []
+        protected_reason = clean.protected_reason
+
+        def read_processes():
+            identities = [os.fstat(fd) for fd in open_files]
+            observations.append([(info.st_dev, info.st_ino) for info in identities])
+            return clean_scratch.ProcessSnapshot((), observations[-1])
+
+        def check_protection(path, entries, protected, processes, internal_links=False, *, staged=False):
+            if staged and path.name.startswith('.' + first.name + '-.checklist-trash-'):
+                stage, = self.build.glob('.' + second.name + '-.checklist-trash-*')
+                fd = os.open(stage / 'payload', os.O_RDONLY)
+                open_files.append(fd)
+                self.addCleanup(os.close, fd)
+                self.assertTrue(observations and not any(observations))
+            return protected_reason(path, entries, protected, processes, internal_links, staged=staged)
+
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=read_processes)
+        with patch.object(clean, 'protected_reason', side_effect=check_protection):
+            rows = self.apply_standalone(cleaner, 'build')
+        fd, = open_files
+        second_row, = [row for row in rows if row['path'] == str(second)]
+        self.assertEqual(second_row['action'], 'kept', second_row)
+        self.assertIn('running app, CLI or check', second_row['reason'])
+        self.assertTrue(os.path.samestat((second / 'payload').stat(), os.fstat(fd)))
+        self.assertTrue(any(observations))
+
+    def test_each_final_sample_precedes_its_own_rename(self):
+        for route in ('build', 'evidence'):
+            with self.subTest(route=route):
+                first, second = self.sibling_candidates(route)
+                events = []
+                protected_reason = clean.protected_reason
+                move = clean.TrashMover.move
+
+                def candidate(stage):
+                    return next(source.name for source in (first, second)
+                                if stage.name.startswith('.' + source.name + '-.checklist-trash-'))
+
+                def protections(path, entries, protected, processes, internal_links=False, *, staged=False):
+                    if staged:
+                        events.append(('protections', candidate(path)))
+                    return protected_reason(path, entries, protected, processes, internal_links, staged=staged)
+
+                def sample():
+                    if events and events[-1][0] == 'protections':
+                        events.append(('sample', events[-1][1]))
+                    return []
+
+                def rename(trash, source, destination):
+                    events.append(('move', candidate(source)))
+                    return move(trash, source, destination)
+
+                cleaner = clean.Cleaner(self.repo, self.installed, apply=True,
+                                        process_reader=sample, status_reader=lambda _: {'CL-1': 'done',
+                                                                                         'CL-2': 'done'})
+                with patch.object(clean, 'protected_reason', protections), \
+                     patch.object(clean.TrashMover, 'move', rename):
+                    rows = self.apply_standalone(cleaner, route)
+                self.assertEqual(events, [(event, source.name) for source in (first, second)
+                                          for event in ('protections', 'sample', 'move')])
+                self.assertEqual(len([row for row in rows if row['action'] == 'trashed']), 2)
+
+    def test_capture_retained_when_external_copy_starts_during_final_inventory(self):
+        capture = self.build / self.ids[2]
+        output = capture / 'products'
+        output.mkdir(parents=True)
+        (capture / 'capture-manifest.json').write_text(json.dumps({'source_fingerprint': capture.name}))
+        (output / 'payload').write_text('work in use by copied app')
+        bundle = self.root / 'external-copy/Checklist.app'
+        self.info(bundle, capture.name)
+        executable = bundle / 'Contents/MacOS/ChecklistApp'
+        executable.parent.mkdir()
+        executable.write_text('fixture app')
+        opened = []
+        verify = clean.verify_staged_inventory
+
+        def start_while_comparing(source, staged, before):
+            current = verify(source, staged, before)
+            if source == output:
+                opened.append(executable)
+            return current
+
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=lambda: list(opened))
+        with patch.object(clean, 'verify_staged_inventory', start_while_comparing):
+            rows = self.apply_standalone(cleaner, 'build')
+        self.assertEqual(opened, [executable])
+        row, = [row for row in rows if row['path'] == str(output)]
+        self.assertEqual(row['action'], 'kept', row)
+        self.assertIn('running app bundle uses this capture', row['reason'])
+        self.assertTrue((output / 'payload').is_file())
+        self.assertFalse(list(self.trash.iterdir()))
+
+    def test_build_and_evidence_final_protections_matrix(self):
+        both = {
+            'workspace marker': 'workspace marker',
+            'recorded stage': 'interrupted Trash move',
+            'explicit keep': 'explicitly retained',
+            'live store': 'live store retained',
+            'qualified copy': 'qualified copy',
+            'uncommitted Git work': 'uncommitted Git work',
+            'new entry': 'changed',
+            'open identity': 'running app, CLI or check',
+            'original name': 'stage retained',
+        }
+        protections = {
+            'build': {**both, 'persistent lane': 'persistent SwiftPM lane',
+                      'changed installation': 'installation changed'},
+            'evidence': {**both, 'reopened ticket': 'open or unknown ticket',
+                         'unreadable ticket status': 'fixture status unavailable'},
+        }
+        stage_source = clean_scratch.TrashReceiptBatch.stage
+        installed_info = self.installed / 'Contents/Resources/build-info.json'
+        install_contents = installed_info.read_bytes()
+        for route, cases in protections.items():
+            for index, (protection, expected_reason) in enumerate(cases.items(), 1):
+                with self.subTest(route=route, protection=protection):
+                    if route == 'build':
+                        source = self.build / f'swiftpm-{index:020x}'
+                        source.mkdir()
+                    else:
+                        source = self.handin(f'CL-1-{index}')
+                    (source / 'payload').write_text('unique payload')
+                    keep = set(self.build.iterdir()) | set(self.evidence.iterdir())
+                    keep.remove(source)
+                    state = {'status': 'done', 'live': self.live, 'identities': []}
+                    observed = []
+
+                    def status(_keys):
+                        if state['status'] == 'unreadable':
+                            raise ValueError('fixture status unavailable')
+                        return {'CL-1': state['status']}
+
+                    cleaner = clean.Cleaner(
+                        self.repo, self.installed, apply=True, keep=keep,
+                        process_reader=lambda: clean_scratch.ProcessSnapshot((), state['identities']),
+                        status_reader=status)
+
+                    def stage_candidate(ledger, path):
+                        stage = stage_source(ledger, path)
+                        if path != source:
+                            return stage
+                        observed.append(stage)
+                        if protection == 'workspace marker':
+                            clean_scratch.write_marker(stage, 'fixture-owner', 'keep build work')
+                        elif protection == 'recorded stage':
+                            child = stage / 'pending-work'
+                            child.mkdir()
+                            with clean_scratch.TrashReceiptBatch('evidence', [child]) as ledger:
+                                ledger.stage(child)
+                        elif protection == 'explicit keep':
+                            cleaner.keep.append(path)
+                        elif protection == 'live store':
+                            state['live'] = stage
+                        elif protection == 'qualified copy':
+                            clean_scratch.write_marker(stage, 'fixture-owner', 'qualified',
+                                                       source_fingerprint=self.ids[0])
+                            clean_scratch.write_marker(stage, 'fixture-owner', release=True)
+                        elif protection == 'uncommitted Git work':
+                            subprocess.run(['git', 'init', '-q', str(stage)], check=True, capture_output=True)
+                        elif protection == 'new entry':
+                            (stage / 'new file').write_text('late change')
+                        elif protection == 'open identity':
+                            opened = (stage / 'payload').stat()
+                            state['identities'].append((opened.st_dev, opened.st_ino))
+                        elif protection == 'original name':
+                            path.mkdir()
+                            (path / 'work').write_text('different workspace')
+                        elif protection == 'persistent lane':
+                            (self.build / f'lane-{index:020x}' / 'source').mkdir(parents=True)
+                        elif protection == 'changed installation':
+                            installed_info.write_text(json.dumps({'source_fingerprint': self.ids[2]}))
+                        elif protection == 'reopened ticket':
+                            state['status'] = 'active'
+                        elif protection == 'unreadable ticket status':
+                            state['status'] = 'unreadable'
+                        return stage
+
+                    try:
+                        with patch.object(clean_scratch.TrashReceiptBatch, 'stage', stage_candidate), \
+                             patch.object(clean.slots, 'live_root', side_effect=lambda: state['live']):
+                            rows = self.apply_standalone(cleaner, route)
+                    finally:
+                        if protection == 'changed installation':
+                            installed_info.write_bytes(install_contents)
+                    staged, = observed
+                    retained, = [row for row in rows if row['path'] == str(source)]
+                    self.assertIn(retained['action'], ('kept', 'kept_error'), retained)
+                    self.assertIn(expected_reason, retained['reason'], retained)
+                    target = staged if staged.exists() else source
+                    self.assertEqual((target / 'payload').read_text(), 'unique payload')
+                    self.assertFalse(list(self.trash.iterdir()), rows)
+
+    def test_intent_write_does_not_authorize_build_or_evidence_replacements(self):
+        import retire_old_bundles as bundles
+
+        append = bundles.append_trash_move_ledger
+        cells = [(route, change) for route in ('build', 'evidence')
+                 for change in ('replace', 'entries', 'process', 'route_policy')]
+        for index, (route, change) in enumerate(cells, 1):
+            with self.subTest(route=route, change=change):
+                if route == 'build':
+                    source = self.build / f'swiftpm-{index:020x}'
+                    source.mkdir()
+                    lock = clean.build_lock(self.build, True)
+                else:
+                    source = self.handin(f'CL-1-exact-layout-{index}')
+                    lock = contextlib.nullcontext()
+                (source / 'obsolete').write_text('rebuildable')
+                parked = self.root / f'original-{index}'
+                protected = self.root / f'replacement-{index}'
+                protected.mkdir()
+                clean_scratch.write_marker(protected, 'fixture-owner', 'preserve this workspace')
+                (protected / 'work.txt').write_text('unique protected work')
+                replacement_inode = protected.stat().st_ino
+                processes = []
+                statuses = {'CL-1': 'done'}
+                injections = []
+
+                def publish_intent(rows):
+                    rows = list(rows)
+                    append(rows)
+                    if not any(row['state'] == 'intent' and row['source'] == str(source) for row in rows):
+                        return
+                    injections.append(change)
+                    if change == 'replace':
+                        source.rename(parked)
+                        protected.rename(source)
+                    elif change == 'entries':
+                        (source / 'new work').write_text('unique')
+                    elif change == 'process':
+                        processes.append(source / 'obsolete')
+                    elif route == 'build':
+                        (self.build / f'lane-{index:020x}' / 'source').mkdir(parents=True)
+                    else:
+                        statuses['CL-1'] = 'active'
+
+                cleaner = clean.Cleaner(self.repo, self.installed, apply=True,
+                                        process_reader=lambda: list(processes),
+                                        status_reader=lambda keys: dict(statuses),
+                                        keep=tuple(self.build.iterdir()) + tuple(self.evidence.iterdir()))
+                cleaner.keep.remove(source)
+                with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+                     patch.object(bundles, 'append_trash_move_ledger', side_effect=publish_intent), \
+                     contextlib.redirect_stdout(io.StringIO()) as output, lock:
+                    (cleaner.builds if route == 'build' else cleaner.evidence)()
+                rows = [json.loads(line) for line in output.getvalue().splitlines()]
+                self.assertEqual(injections, [change], rows)
+                decision, = [row for row in rows if row['path'] == str(source)]
+                self.assertIn(decision['action'], ('kept', 'kept_error'), decision)
+                self.assertFalse(list(self.trash.iterdir()), rows)
+                if change == 'replace':
+                    self.assertEqual(source.stat().st_ino, replacement_inode)
+                    self.assertEqual((source / 'work.txt').read_text(), 'unique protected work')
+                    self.assertTrue((parked / 'obsolete').is_file())
+                else:
+                    self.assertTrue((source / 'obsolete').is_file())
+
+    def test_staged_build_use_and_reopened_evidence_are_retained(self):
+        from retire_old_bundles import is_trash_stage
+
+        build = self.build / ('swiftpm-' + '2' * 20)
+        build.mkdir()
+        (build / 'open').write_text('payload')
+        handin = self.handin()
+        statuses = {'CL-1': 'done'}
+        prepare = clean.TrashMover.prepare
+
+        def prepare_destination(trash, source, stamp):
+            if source == handin:
+                statuses['CL-1'] = 'active'
+            return prepare(trash, source, stamp)
+
+        def observe():
+            for path in self.build.iterdir():
+                if is_trash_stage(path):
+                    info = (path / 'open').stat()
+                    return clean_scratch.ProcessSnapshot((), [(info.st_dev, info.st_ino)])
+            return []
+
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=observe,
+                                status_reader=lambda keys: dict(statuses))
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.publication, 'publication_path', return_value=self.root / 'publication.lock'), \
+             patch.object(clean.TrashMover, 'prepare', prepare_destination), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            with clean.build_lock(self.build, True):
+                cleaner.builds()
+            cleaner.evidence()
+            usage = clean_scratch.trash_usage()
+        rows = [json.loads(line) for line in output.getvalue().splitlines()]
+        reasons = {row['path']: row['reason'] for row in rows if row['action'] == 'kept'}
+        self.assertIn('running app, CLI or check', reasons[str(build)])
+        self.assertIn('CL-1', reasons[str(handin)])
+        self.assertEqual(statuses['CL-1'], 'active')
+        self.assertTrue((build / 'open').is_file())
+        self.assertTrue((handin / 'report').is_file())
+        self.assertFalse(list(self.trash.iterdir()))
+        self.assertEqual(usage['trash_coverage']['status'], 'complete', usage)
+
+    def test_unverified_native_destination_never_counts_original_size(self):
+        source = self.handin()
+        source.chmod(0o555)
+        wrong = self.root / 'unrelated'
+        wrong.mkdir()
+        (wrong / 'work').write_text('unique')
+        destination = self.trash / 'unrelated'
+
+        def incorrect_result(stage, planned_destination):
+            self.assertTrue((stage / 'report').is_file())
+            self.assertEqual(planned_destination.parent, self.trash)
+            wrong.rename(destination)
+            return destination
+
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=lambda: [],
+                                status_reader=lambda keys: {'CL-1': 'done'})
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.publication, 'publication_path', return_value=self.root / 'publication.lock'), \
+             patch.object(clean.TrashMover, 'move', side_effect=incorrect_result), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            cleaner.evidence()
+            usage = clean_scratch.trash_usage()
+        row = json.loads(output.getvalue())
+        self.assertEqual(row['action'], 'trash_unverified', row)
+        self.assertEqual(row['trash'], str(destination), row)
+        self.assertIsNone(row['bytes'], row)
+        self.assertEqual(cleaner.moved, 0)
+        self.assertEqual(usage['trash_coverage']['status'], 'incomplete', usage)
+        self.assertEqual(usage['trash_verified_bytes'], 0, usage)
+        self.assertIn(str(destination), '\n'.join(usage['trash_coverage']['reasons']))
+        self.assertTrue((source / 'report').is_file())
+        self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o555)
+        source.chmod(0o755)
+
+    def test_scratch_holds_only_a_matching_interrupted_standalone_stage(self):
+        workspace = self.root / 'worker'
+        workspace.mkdir()
+        source = workspace / 'hand-in'
+        source.mkdir()
+        lookalike = workspace / ('.hand-in-.checklist-trash-' + 'c' * 32)
+        lookalike.mkdir()
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)):
+            self.assertIsNone(clean_scratch.workspace_protection(
+                workspace, clean_scratch.inventory(workspace), scratch=True))
+            with clean_scratch.TrashReceiptBatch('evidence', [source]) as ledger:
+                staged = ledger.stage(source)
+            reason = clean_scratch.workspace_protection(
+                workspace, clean_scratch.inventory(workspace), scratch=True)
+        self.assertIn(str(staged), reason)
+        self.assertIn('interrupted Trash move retained', reason)
+
+    def assert_report_tracks_trash_move(self, source, cleanup):
+        (source / 'payload').write_bytes(b'current allocated bytes' * 12000)
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True,
+                                process_reader=lambda: [], status_reader=lambda keys: {'CL-1': 'done'})
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.publication, 'publication_path',
+                          return_value=self.root / 'publication.lock'), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            cleanup(cleaner)
+            rows = [json.loads(line) for line in output.getvalue().splitlines()]
+            move, = [row for row in rows if row['action'] == 'trashed']
+            self.assertGreater(move['final_gate_ms'], 0)
+            self.assertFalse(cleaner.failed, rows)
+            self.assertFalse(source.exists())
+            destination = Path(move['trash'])
+            self.assertEqual(destination.parent, self.trash)
+            usage_line = subprocess.check_output(['/usr/bin/du', '-sk', str(destination)])
+            size = int(usage_line.split(b'\t', 1)[0]) * 1024
+            self.assertGreater(size, 0)
+            usage = clean_scratch.storage_report({'build': [self.build]}, 10**9)
+            self.assertEqual(usage['trash_bytes'], size, usage)
+            self.assertEqual(usage['trash_coverage']['status'], 'complete')
+            destination.rename(self.root / 'restored')
+            usage = clean_scratch.storage_report({'build': [self.build]}, 10**9)
+            self.assertEqual(usage['trash_bytes'], 0, usage)
+
+    def test_standalone_build_move_counts_until_it_leaves_trash(self):
+        legacy = self.build / ('swiftpm-' + '1' * 20)
+        legacy.mkdir()
+        self.assert_report_tracks_trash_move(legacy, lambda cleaner: cleaner.builds())
+
+    def test_clean_swiftpm_dependency_checkout_can_retire(self):
+        legacy = self.build / ('swiftpm-' + '1' * 20)
+        checkout = legacy / 'checkouts/dependency'
+        checkout.mkdir(parents=True)
+        git = ['git', '-C', str(checkout), '-c', 'user.name=Fixture',
+               '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
+               '-c', 'core.hooksPath=/dev/null']
+        subprocess.run([*git, 'init', '-q'], check=True, capture_output=True)
+        (checkout / 'tracked.txt').write_text('clean dependency')
+        subprocess.run([*git, 'add', 'tracked.txt'], check=True, capture_output=True)
+        subprocess.run([*git, 'commit', '-qm', 'fixture'], check=True, capture_output=True)
+
+        cleaner = clean.Cleaner(self.repo, self.installed, apply=True, process_reader=lambda: [])
+        rows = self.apply_standalone(cleaner, 'build')
+        row, = [row for row in rows if row['path'] == str(legacy)]
+        self.assertEqual(row['action'], 'trashed', row)
+        self.assertGreater(row['final_gate_ms'], 0)
+        self.assertEqual((Path(row['trash']) / 'checkouts/dependency/tracked.txt').read_text(),
+                         'clean dependency')
+
+    def test_evidence_move_counts_until_it_leaves_trash(self):
+        self.assert_report_tracks_trash_move(self.handin('CL-1\nevidence'), lambda cleaner: cleaner.evidence())
+
+    def test_interrupted_receipt_keeps_coverage_incomplete(self):
+        source = self.handin()
+        destination = self.trash / 'handoff-interrupted'
+        with patch.dict(os.environ, CHECKLIST_TRASH_DIR=str(self.trash)), \
+             patch.object(clean_scratch.publication, 'publication_path',
+                          return_value=self.root / 'publication.lock'):
+            with clean_scratch.TrashReceiptBatch('evidence', [source]):
+                source.rename(destination)
+            usage = clean_scratch.trash_usage()
+        self.assertIsNone(usage['trash_bytes'], usage)
+        self.assertEqual(usage['trash_coverage']['status'], 'incomplete')
+        self.assertIn('Trash move intent has no verified outcome: ' + str(source),
+                      usage['trash_coverage']['reasons'])
+        self.assertTrue((destination / 'report').is_file())
 
 
 class TmpdirIsolationTests(unittest.TestCase):

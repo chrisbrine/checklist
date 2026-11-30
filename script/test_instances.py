@@ -1926,13 +1926,63 @@ def stopped(p):
         raise ValueError('Slot must be stopped, including its CLI/MCP processes.')
 
 
-def trash(folder, root=None):
-    contained(folder, BASE if root is None else root)
-    destination = Path.home() / '.Trash' / (folder.name + '-Checklist-' + uuid.uuid4().hex)
-    contained(destination, Path.home() / '.Trash')
-    destination.parent.mkdir(mode=0o700, exist_ok=True)
-    folder.rename(destination)
-    print('Moved to Trash: ' + str(destination))
+def trash(folder, root, before, *, verify_source, verify_tickets, verify_staged,
+          process_reader, slot_root, slot_entries):
+    from clean_scratch import (TrashMover, TrashReceiptBatch, final_trash_move,
+                               inventory, inventory_stamps_match, verify_staged_inventory)
+
+    mover = TrashMover()
+    destination = mover.prepare(folder, before[folder], name=folder.name + '-Checklist-' + uuid.uuid4().hex)
+    contained(destination, destination.parent)
+    with TrashReceiptBatch('slot', [folder]) as ledger:
+        try:
+            contained(folder, root)
+            verify_source()
+            if not inventory_stamps_match(before):
+                raise ValueError('slot or saved-state entries changed before Trash move')
+            staged = ledger.stage(folder)
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+            ledger.retain(folder)
+            raise ValueError(f'Retain {folder}: {error}') from error
+
+        def check_protections():
+            contained(staged, root)
+            contained(destination, destination.parent)
+            entries = inventory(staged, require_stable_directories=True)
+            verify_staged(folder, staged, entries)
+            return entries
+
+        def check_entries():
+            if folder == slot_root:
+                return verify_staged_inventory(folder, staged, before)
+            # Saved state belongs to the slot. Include its exact, current
+            # entries so inode-only observations there protect this move too.
+            associated = (inventory(slot_root, require_stable_directories=True)
+                          if os.path.lexists(slot_root) else {})
+            if associated != slot_entries:
+                raise ValueError('Slot entries changed before saved-state Trash move.')
+            return associated | verify_staged_inventory(folder, staged, before)
+
+        try:
+            _, timings = final_trash_move(
+                check_tickets=lambda: verify_tickets(folder, staged, before),
+                check_protections=check_protections,
+                check_entries=check_entries,
+                process_reader=process_reader, roots=(slot_root, folder, staged),
+                move=lambda: mover.move(staged, destination),
+                current_stage=('standalone', ledger.intents[folder]['id']),
+                ledger_generation=ledger.generation,
+                process_reason='Slot is used by a running app or check; retain it.')
+        except (ValueError, OSError, KeyError, subprocess.SubprocessError) as error:
+            if ledger.restore(folder):
+                ledger.retain(folder)
+            raise ValueError(f'Retain {folder}: {error}') from error
+        logical_bytes = sum(stamp[3] for stamp in before.values() if not stat.S_ISDIR(stamp[2]))
+        move = {'source': str(folder), 'trash': str(destination), 'bytes': logical_bytes, **timings}
+        print('Moved to Trash: ' + str(destination))
+        print('Trash move: ' + json.dumps(move, sort_keys=True), flush=True)
+        ledger.record(folder, destination, logical_bytes=logical_bytes, final_gate_ms=timings['final_gate_ms'])
+        return move
 
 
 def create(arguments, p):
@@ -2470,15 +2520,28 @@ def stop(p):
     print('Stopped ' + p['label'])
 
 
-def destroy(p, *, unused_only=False):
+def destroy(p, *, unused_only=False, verify_idle_protection=None):
+    from clean_scratch import (WORKSPACE_MARKER, git_work_hold, inventory, path_stamp,
+                               read_marker, running_paths, staged_path, ticket_release_reason,
+                               used_items, workspace_protection)
+
     match = re.fullmatch(r'slot-([1-4])', p['folder'].name)
     if not match or p != paths(int(match[1])):
         raise ValueError('Refusing mismatched slot cleanup identity.')
     number = int(match[1])
-    def require_unused():
-        from clean_scratch import running_paths, within
+    lease = BASE / f'.slot-{number}.lock'
+    lease_stamp = path_stamp(lease)
+
+    def verify_lease():
+        if path_stamp(lease) != lease_stamp:
+            raise ValueError('Slot command lock changed before Trash move.')
+
+    def sample_slot_processes():
         stopped(p)
-        if any(within(path, p['folder'].resolve()) for path in running_paths()):
+        return running_paths()
+
+    def require_unused(*folders, entries=None):
+        if used_items(sample_slot_processes(), (p['folder'], *folders), entries=entries):
             raise ValueError('Slot is used by a running app or check; retain it.')
     if unused_only: require_unused()
     else: stop(p)
@@ -2503,11 +2566,55 @@ def destroy(p, *, unused_only=False):
     if not re.fullmatch(fr'org\.checklist\.app\.test{number}\.savedState', saved.name):
         raise ValueError('Refusing non-slot saved-state identity.')
     if saved.exists() and not saved.is_dir(): raise ValueError('Refusing non-directory saved state: ' + str(saved))
+    candidates = [(folder, root, inventory(folder, require_stable_directories=True))
+                  for folder, root in [(saved, saved_root), (p['folder'], BASE)] if folder.exists()]
+    slot_entries = next((entries for folder, _, entries in candidates if folder == p['folder']), {})
+    slot_stamp = slot_entries.get(p['folder'])
+
+    def verify_source():
+        verify_lease()
+        if path_stamp(p['folder']) != slot_stamp:
+            raise ValueError('slot identity changed before Trash move')
+        if slot_stamp is not None:
+            load(p)
+        if verify_idle_protection is not None:
+            verify_idle_protection()
+
+    def verify_tickets(folder, staged, before):
+        # Explicit destroy is the existing authorization to retire an owned
+        # disposable slot. A ticket-backed idle release needs current authority.
+        if not unused_only:
+            return
+        marker_roots = {staged, *staged.parents}
+        marker_roots.update(staged_path(path.parent, folder, staged) for path in before
+                            if path.name.casefold() == WORKSPACE_MARKER)
+        if folder != p['folder'] and slot_entries:
+            marker_roots.update((p['folder'], *p['folder'].parents))
+            marker_roots.update(path.parent for path in slot_entries if path.name.casefold() == WORKSPACE_MARKER)
+        for root in sorted(marker_roots):
+            marker = read_marker(root)
+            if marker and marker['released'] and marker.get('ticket_binding'):
+                if reason := ticket_release_reason(marker, None):
+                    raise ValueError(f'{reason}; retained: {root}')
+
+    def verify_staged(folder, staged, entries):
+        verify_lease()
+        if folder != p['folder']:
+            verify_source()
+            if unused_only and slot_entries and (reason := workspace_protection(p['folder'], inventory(p['folder']))):
+                raise ValueError(reason)
+        elif verify_idle_protection is not None:
+            verify_idle_protection(staged, entries)
+        if unused_only and (reason := workspace_protection(staged, entries)):
+            raise ValueError(reason)
+        if reason := git_work_hold(entries):
+            raise ValueError(reason)
+        require_unused(folder, staged, entries=entries)
 
     # CL-379: destroy makes no Keychain call. Slots keep credentials in private files in the slot folder.
     receipt = {'slot': number, 'keychain': 'not touched; a leftover item of an older slot is ignored',
                'preference_domains_removed': [],
-               'preference_domains_missing': [], 'trashed': []}
+               'preference_domains_missing': [], 'trashed': [], 'moves': []}
     if unused_only: require_unused()
     for domain, file in files.items():
         had_plist = file.exists()
@@ -2529,11 +2636,12 @@ def destroy(p, *, unused_only=False):
         if file.exists() or file.is_symlink():
             raise ValueError(f'Cannot remove slot preference domain {domain}; plist must be gone: ' + result.stderr)
         receipt['preference_domains_missing' if missing and not had_plist else 'preference_domains_removed'].append(domain)
-    for folder, root in [(saved, saved_root), (p['folder'], BASE)]:
-        if folder.exists():
-            if unused_only: require_unused()
-            trash(folder, root)
-            receipt['trashed'].append(str(folder))
+    for folder, root, entries in candidates:
+        move = trash(folder, root, entries, verify_source=verify_source, verify_tickets=verify_tickets,
+                     verify_staged=verify_staged, process_reader=sample_slot_processes,
+                     slot_root=p['folder'], slot_entries=slot_entries)
+        receipt['moves'].append(move)
+        receipt['trashed'].append(str(folder))
     receipt['preference_domains_removed_count'] = len(receipt['preference_domains_removed'])
     receipt['trashed_count'] = len(receipt['trashed'])
     print('Destroy receipt: ' + json.dumps(receipt, sort_keys=True))
