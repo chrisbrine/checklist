@@ -104,7 +104,7 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 | # | Phase | Sol effort | Gate | Status |
 |---|---|---|---|---|
 | 0a | Contracts: architecture, API, event stream, MCP over HTTP, authentication, PostgreSQL schema, data mapping from every SQLite record type, objects, cache, move format, differential tests, work breakdown | xhigh | Two new Sol reviewers find no blocking issue | started 1 Dec |
-| 0b | Rust workspace and local Compose bundle (PostgreSQL + SeaweedFS) | medium | `cargo build`, `cargo test`, `cargo clippy` pass; Compose bundle starts and passes its health checks | started 1 Dec |
+| 0b | Rust workspace and local Compose bundle (PostgreSQL + Garage) | medium | `cargo build`, `cargo test`, `cargo clippy` pass; Compose bundle starts and passes its health checks | done 1 Dec after 2 fix rounds (reviews `review-0b*.md`); server image 31 MB, 9.6 MiB idle; open should-fix for phase 2: reject Garage-incompatible bucket aliases before provisioning |
 | 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | done 1 Dec: Garage 2.6.0 chosen (peak 117 MiB, 10,000-key delete 1.3 s); the local bundle moves from SeaweedFS to Garage in phase 2 |
 | 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | |
 | 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | |

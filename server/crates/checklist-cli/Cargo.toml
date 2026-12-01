@@ -1,0 +1,14 @@
+[package]
+name = "checklist-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "checklist"
+path = "src/main.rs"
+
+[dependencies]
+checklist-client = { path = "../checklist-client" }
+clap.workspace = true
+tokio.workspace = true

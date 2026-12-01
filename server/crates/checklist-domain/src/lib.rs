@@ -1,0 +1,14 @@
+//! Checklist domain rules and types.
+
+pub mod revision {
+    /// The initial revision of a newly created record.
+    pub const INITIAL: u64 = 1;
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn revisions_start_at_one() {
+        assert_eq!(super::revision::INITIAL, 1);
+    }
+}

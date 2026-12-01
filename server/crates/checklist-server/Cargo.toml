@@ -1,0 +1,17 @@
+[package]
+name = "checklist-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+axum.workspace = true
+checklist-api = { path = "../checklist-api" }
+checklist-objects = { path = "../checklist-objects" }
+checklist-store = { path = "../checklist-store" }
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tikv-jemallocator.workspace = true

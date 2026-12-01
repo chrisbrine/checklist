@@ -52,3 +52,5 @@ __pycache__/
 *.log
 .DS_Store
 ._*
+server/target/
+deploy/local/data/

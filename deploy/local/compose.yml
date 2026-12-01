@@ -1,0 +1,83 @@
+services:
+  postgres:
+    image: postgres:19.0-alpine
+    environment:
+      POSTGRES_DB: checklist
+      POSTGRES_USER: checklist
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - ./data/postgres:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "checklist", "-d", "checklist"]
+      interval: 5s
+      timeout: 3s
+      start_period: 15s
+      retries: 12
+
+  garage:
+    image: dxflrs/garage:v2.6.0
+    environment:
+      GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?Set GARAGE_RPC_SECRET in .env}
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?Set GARAGE_ADMIN_TOKEN in .env}
+      # Garage request logs can include the S3 access key ID.
+      RUST_LOG: "off"
+    volumes:
+      - ./garage.toml:/etc/garage.toml:ro
+      - ./data/garage:/var/lib/garage
+    healthcheck:
+      test: ["CMD", "/garage", "health", "--quiet"]
+      interval: 5s
+      timeout: 3s
+      start_period: 45s
+      retries: 3
+
+  garage-init:
+    image: python:3.14-alpine
+    init: true
+    command: ["python", "-B", "/garage-init.py"]
+    network_mode: service:garage
+    depends_on:
+      garage:
+        condition: service_started
+    environment:
+      GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?Set GARAGE_ADMIN_TOKEN in .env}
+      CHECKLIST_S3_BUCKET: ${CHECKLIST_S3_BUCKET:?Set CHECKLIST_S3_BUCKET in .env}
+      CHECKLIST_S3_ACCESS_KEY: ${CHECKLIST_S3_ACCESS_KEY:?Set CHECKLIST_S3_ACCESS_KEY in .env}
+      CHECKLIST_S3_SECRET_KEY: ${CHECKLIST_S3_SECRET_KEY:?Set CHECKLIST_S3_SECRET_KEY in .env}
+    volumes:
+      - ./garage-init.py:/garage-init.py:ro
+    tmpfs:
+      - /run/garage-init
+    healthcheck:
+      test: ["CMD", "test", "-f", "/run/garage-init/complete"]
+      interval: 2s
+      timeout: 1s
+      start_period: 45s
+      retries: 1
+
+  server:
+    build:
+      context: ../../server
+    depends_on:
+      postgres:
+        condition: service_healthy
+      garage:
+        condition: service_healthy
+      garage-init:
+        condition: service_completed_successfully
+    environment:
+      CHECKLIST_LISTEN_ADDR: 0.0.0.0:8080
+      CHECKLIST_DATABASE_URL: postgresql://checklist:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/checklist
+      CHECKLIST_S3_ENDPOINT: http://garage:3900
+      CHECKLIST_S3_REGION: us-east-1
+      CHECKLIST_S3_BUCKET: ${CHECKLIST_S3_BUCKET:?Set CHECKLIST_S3_BUCKET in .env}
+      CHECKLIST_S3_ACCESS_KEY: ${CHECKLIST_S3_ACCESS_KEY:?Set CHECKLIST_S3_ACCESS_KEY in .env}
+      CHECKLIST_S3_SECRET_KEY: ${CHECKLIST_S3_SECRET_KEY:?Set CHECKLIST_S3_SECRET_KEY in .env}
+    ports:
+      - "127.0.0.1:${CHECKLIST_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      interval: 5s
+      timeout: 4s
+      start_period: 5s
+      retries: 12

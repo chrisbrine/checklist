@@ -1,0 +1,29 @@
+//! HTTP response types shared by Checklist routes.
+
+pub mod health {
+    use serde::Serialize;
+
+    #[derive(Serialize)]
+    #[serde(tag = "status", rename_all = "snake_case")]
+    pub enum Health {
+        Ok,
+        Unavailable { reason: &'static str },
+    }
+
+    impl Health {
+        pub fn is_ok(&self) -> bool {
+            matches!(self, Self::Ok)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::health::Health;
+
+    #[test]
+    fn only_ok_is_healthy() {
+        assert!(Health::Ok.is_ok());
+        assert!(!Health::Unavailable { reason: "database" }.is_ok());
+    }
+}
