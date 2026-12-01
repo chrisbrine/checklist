@@ -42,7 +42,7 @@ pinned decision `2f621029` ("local mode stays the default").
 |---|---|---|
 | `checklist-server`: HTTPS API, event stream, MCP (Streamable HTTP), domain rules, workers | Rust | Any Linux or macOS host |
 | PostgreSQL (current stable major) | | Next to the server |
-| Object store with the S3 API (default SeaweedFS; RustFS or Garage after the comparison) | | Next to the server |
+| Object store with the S3 API: Garage 2.6 (phase 1 result, `object-store-comparison.md`); the server uses only basic S3 calls, so SeaweedFS or RustFS can replace it | | Next to the server |
 | `checklist` CLI: commands, stdio MCP shim, machine host (note delivery, session report) | Rust | Every computer and agent container |
 | macOS app (front end only) | Swift | Any Mac |
 
@@ -105,7 +105,7 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 |---|---|---|---|---|
 | 0a | Contracts: architecture, API, event stream, MCP over HTTP, authentication, PostgreSQL schema, data mapping from every SQLite record type, objects, cache, move format, differential tests, work breakdown | xhigh | Two new Sol reviewers find no blocking issue | started 1 Dec |
 | 0b | Rust workspace and local Compose bundle (PostgreSQL + SeaweedFS) | medium | `cargo build`, `cargo test`, `cargo clippy` pass; Compose bundle starts and passes its health checks | started 1 Dec |
-| 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | started 1 Dec |
+| 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | done 1 Dec: Garage 2.6.0 chosen (peak 117 MiB, 10,000-key delete 1.3 s); the local bundle moves from SeaweedFS to Garage in phase 2 |
 | 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | |
 | 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | |
 | 4 | Object service | high | Clear list equals the removed objects | |
