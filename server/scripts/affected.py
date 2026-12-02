@@ -34,6 +34,7 @@ GATE_PACKAGES = {
     "retention_records": {"checklist-api", "checklist-domain", "checklist-store"},
     "backup_records": {"checklist-api", "checklist-domain", "checklist-store"},
     "project_transfer": {"checklist-api", "checklist-domain", "checklist-store"},
+    "object_retention": {"checklist-api", "checklist-objects", "checklist-store"},
 }
 GATE_PATHS = {
     "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
@@ -50,6 +51,7 @@ GATE_PATHS = {
     "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "backup_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "project_transfer": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "object_retention": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
 SERVICE_GATES = {
@@ -70,6 +72,7 @@ SERVICE_GATES = {
     "retention_records": (DATABASE_URL,),
     "backup_records": (DATABASE_URL,),
     "project_transfer": (DATABASE_URL,),
+    "object_retention": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
 }
 
 

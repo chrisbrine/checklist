@@ -96,6 +96,16 @@ fn failure(outcome: ReceiptOutcome) -> String {
 }
 
 async fn command(f: &Fixture, service: &Retention, method: Method, args: Value) -> ReceiptOutcome {
+    command_with_finish_policy(f, service, method, args, &Runner).await
+}
+
+async fn command_with_finish_policy(
+    f: &Fixture,
+    service: &Retention,
+    method: Method,
+    args: Value,
+    finish_policy: &impl Authorize,
+) -> ReceiptOutcome {
     let signed = sign_command(f, method.name(), Some(PROJECT), &args).await;
     let first = api::submit(
         service,
@@ -113,7 +123,14 @@ async fn command(f: &Fixture, service: &Retention, method: Method, args: Value) 
     let operation = queued(first);
     let (lease, run) = start(f, PROJECT, operation).await;
     service
-        .finish_queued(method, caller(), scope(PROJECT), &run, &lease, &Runner)
+        .finish_queued(
+            method,
+            caller(),
+            scope(PROJECT),
+            &run,
+            &lease,
+            finish_policy,
+        )
         .await
         .unwrap_or_else(|error| panic!("{} operation finish: {error:?}", method.name()));
     f.service
@@ -1426,6 +1443,25 @@ async fn nested_detached_preview_defers_purge() {
 }
 
 async fn purge_with_detached_preview(text: &str) {
+    struct UnrelatedTransaction<'a>(&'a sqlx::PgPool);
+
+    impl Authorize for UnrelatedTransaction<'_> {
+        async fn authorize(
+            &self,
+            db: &mut PgConnection,
+            caller: Caller<'_>,
+            scope: Scope<'_>,
+            access: Access<'_>,
+        ) -> Result<(), Error> {
+            Runner.authorize(db, caller, scope, access).await?;
+            // Advance the PostgreSQL snapshot without changing any Checklist rows.
+            sqlx::query("SELECT pg_current_xact_id()")
+                .execute(self.0)
+                .await?;
+            Ok(())
+        }
+    }
+
     let (_serial, f, service) = regression_fixture().await;
     ticket(&f, "regression-purge", 1, "open", true, 0).await;
     ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
@@ -1452,13 +1488,23 @@ async fn purge_with_detached_preview(text: &str) {
     .await
     .unwrap();
 
+    let finish_policy = UnrelatedTransaction(&f.pool);
     assert_eq!(
-        failure(command(&f, &service, Method::PurgePreview, unrelated_args).await),
+        failure(
+            command_with_finish_policy(
+                &f,
+                &service,
+                Method::PurgePreview,
+                unrelated_args,
+                &finish_policy
+            )
+            .await
+        ),
         PREVIEW_DEFERRED
     );
     assert_eq!(
-        failure(command(&f, &service, Method::Purge,
-            json!({"task_id":"unrelated-ticket","expected_revision":1,"preview_digest":signed_preview["digest"]})).await),
+        failure(command_with_finish_policy(&f, &service, Method::Purge,
+            json!({"task_id":"unrelated-ticket","expected_revision":1,"preview_digest":signed_preview["digest"]}), &finish_policy).await),
         PREVIEW_DEFERRED
     );
     assert!(

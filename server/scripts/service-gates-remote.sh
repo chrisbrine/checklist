@@ -121,7 +121,7 @@ has_client=false
 test_flags=()
 for gate; do
     case $gate in
-        s3_backend|object_lifecycle|media_intake) has_s3=true; has_db=true ;;
+        s3_backend|object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true ;;
         activity|authority|backup_records|communication|identity|media_authoring|owner_slice|project_transfer|projects|retention_records|review|store_admission|triages) has_db=true ;;
         client_protocol) has_client=true ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;

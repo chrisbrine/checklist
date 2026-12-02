@@ -1,4 +1,7 @@
-use super::{archive, failure, lock_work, passes, purge, read_token, revision, validate_snapshot};
+use super::{
+    archive, failure, lock_plan_inputs, lock_work, passes, purge, read_token, revision,
+    validate_snapshot,
+};
 use crate::{
     Error, Store,
     admission::{
@@ -287,7 +290,14 @@ impl Retention {
             let result = self
                 .store
                 .finish_operation(caller, scope, run, lease, policy, async |db| {
-                    if !validate_snapshot(db, project, &prepared.snapshot).await? {
+                    let valid = if matches!(&prepared.plan, Ok(Plan::Purge)) {
+                        // This purge plan is built under these locks. Unrelated
+                        // transactions cannot invalidate an observation it never made.
+                        lock_plan_inputs(db, project).await?
+                    } else {
+                        validate_snapshot(db, project, &prepared.snapshot).await?
+                    };
+                    if !valid {
                         invalidated = true;
                         if attempt == 0 {
                             return Err(Error::Conflict);

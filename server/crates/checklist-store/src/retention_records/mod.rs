@@ -43,15 +43,20 @@ async fn lock_corpus(db: &mut PgConnection) -> Result<bool, Error> {
 }
 
 /// Call after any required removal fences. Project writers lock the corpus
-/// before the work row. Check the snapshot only after both locks are held.
+/// before the work row.
+async fn lock_plan_inputs(db: &mut PgConnection, project: &str) -> Result<bool, Error> {
+    let ready = lock_corpus(db).await?;
+    lock_work(db, project).await?;
+    Ok(ready)
+}
+
+/// Check the snapshot only after locking both plan inputs.
 async fn validate_snapshot(
     db: &mut PgConnection,
     project: &str,
     before: &str,
 ) -> Result<bool, Error> {
-    let ready = lock_corpus(db).await?;
-    lock_work(db, project).await?;
-    if !ready {
+    if !lock_plan_inputs(db, project).await? {
         return Ok(false);
     }
     Ok(sqlx::query_scalar(

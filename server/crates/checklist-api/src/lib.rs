@@ -46,3 +46,4 @@ pub mod activity;
 pub mod retention_records;
 pub mod backup_records;
 pub mod project_transfer;
+pub mod object_retention;

@@ -1,0 +1,75 @@
+//! 4B on the disposable PostgreSQL 19 and Garage 2.6 service gate.
+#[path = "object_retention/cases.rs"]
+mod cases;
+#[allow(dead_code)] // Shared fixtures include cases for other gates.
+#[path = "identity/fixtures.rs"]
+mod identity_fixture;
+
+static MEASUREMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+#[tokio::test]
+async fn schedule_capture_trash_and_typed_exports() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        assert!(std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_none());
+        eprintln!("object_retention skipped: disposable PostgreSQL and Garage are unset");
+        return;
+    }
+    let _exclusive = MEASUREMENT.lock().await;
+    cases::exercise().await;
+}
+
+#[tokio::test]
+async fn schedule_20000_objects_bounded_pages() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        assert!(std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_none());
+        return;
+    }
+    let _exclusive = MEASUREMENT.lock().await;
+    cases::large_schedule().await;
+}
+
+#[tokio::test]
+async fn restart_before_protected_copy() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::restart_before_protected_copy().await;
+}
+
+#[tokio::test]
+async fn restart_after_interrupted_dump() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::restart_capture("dump").await;
+}
+
+#[tokio::test]
+async fn restart_after_partial_manifest() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::restart_capture("manifest").await;
+}
+
+#[tokio::test]
+async fn restart_after_capture_dispatch_before_upload() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::restart_capture("upload").await;
+}
+
+#[tokio::test]
+async fn schedule_pages_fit_the_byte_budget() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::schedule_page_bytes().await;
+}
+
+#[tokio::test]
+#[ignore = "requires PostgreSQL 19 on a disposable loopback tunnel and local PostgreSQL 19 client tools"]
+async fn pg_dump_and_isolated_restore_use_the_exported_snapshot() {
+    cases::real_pg_dump().await;
+}

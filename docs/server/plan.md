@@ -32,6 +32,14 @@ pinned decision `2f621029` ("local mode stays the default").
     client works with T3 Code without changes to T3 Code, through T3's own CLI (`t3 thread
     start|send|show|list --json`, `t3 app`) and the shared agent MCP configuration; where T3 offers
     no route, agents use Checklist through MCP. Phase 0e defines this.
+13. Owner decisions, 3 December 2026: (a) Checklist may stay offline for as long as the cutover needs; no
+    other app uses it. (b) The orchestrator decides which agents connect (all of the owner's agents: Nalgrove
+    agent containers, T3 Code, Mac Claude Desktop and Codex), after tests with synthetic data. (c) Backups
+    follow the NAS setup and stay small: a setting `backup_keep_count` (default 2) keeps that many verified
+    backups and removes older ones; the newest verified backup is never removed. Checklist writes its
+    backups (PostgreSQL dump plus object copy) to the HDD pool (`/mnt/pool/backups/checklist`, separate
+    drives from the SSD that holds the live data); Backrest's nightly `/srv/appdata` snapshot covers the
+    configuration; no continuous WAL archive and no off-box copy. Package 3Hb-2 applies this.
 
 ## Facts this plan uses (measured 1 December 2026)
 
@@ -123,10 +131,11 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 | 2E | Modular build and test tools: affected-crate selection, fast dev profile and linker, one test binary per area, cached Docker dependency layer, measured times | high | Measured: a one-crate change rebuilds and tests only that crate and its dependents; times recorded | done 1 Dec after 1 fix round: `scripts/affected.sh` selects changed crates, dependents and gates; one-line edits rebuild in 0.3-2.6 s; Docker dependency layer cached |
 | 0d | Agents section: received messages per agent, close on Done, owner and agent send | high | Independent Sol review passes | done 1 Dec (reviewed with 0e) |
 | 0e | Minimal pass on the Agents and client contracts; T3 Code integration through its CLI | high | Independent Sol review passes | done 1 Dec after 1 fix round; T3 start/open through its CLI, notes by MCP pickup until T3 can report pending items; simplification decisions in `work-breakdown.md` |
+| 3Hb-2 | Backup retention by count (`backup_keep_count`, default 2) in place of generation retention; backup location on the HDD pool; no WAL archive | high | Independent Sol review passes | queued 3 Dec (after 4B) |
 | 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | done 1 Dec: Garage 2.6.0 chosen (peak 117 MiB, 10,000-key delete 1.3 s); the local bundle moves from SeaweedFS to Garage in phase 2 |
 | 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | phase 2 done 1 Dec: 2A, 2B, 2C, 2D (differential runner with in-process Swift reference), 2E, 2F |
 | 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | done: 3A0, 3A, 3B, 3Ga, 3Gb, 3C, 3D, 3E, 3F, 3Ha, 3Hb, 3Hc (project transfer); in progress: 3Gc; open: follow-up 3Ha-2, 3I |
-| 4 | Object service | high | Clear list equals the removed objects | 4A (versioned uploads and reads, holds, exact transfer) done 2 Dec |
+| 4 | Object service | high | Clear list equals the removed objects | 4A done 2 Dec; 4B (cleanup schedules, Trash, backup capture and proof, portable export) done 3 Dec |
 | 5 | Clients: Rust CLI and MCP shim, machine host; Swift app HTTPS client, server URL and pairing, owner device key | high / xhigh | App works against a remote server with no local files | 5A done 1 Dec; 5B (Rust client, CLI, stdio MCP shim, machine host, Mac templates) done 2 Dec |
 | 6 | Agents section; identity for container agents and T3 Code | high / xhigh | A Nalgrove agent claims and submits a synthetic ticket | |
 | 7 | Move tool: SQLite export, PostgreSQL and object import, counts and hashes; rehearsal on an owned copy | xhigh | Full rehearsal with a measured offline window | |
