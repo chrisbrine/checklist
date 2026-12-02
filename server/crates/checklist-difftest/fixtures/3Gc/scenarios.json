@@ -1,0 +1,18 @@
+{
+  "text": ["The first take.", "The second take."],
+  "instruction": "Use the second line as the exact scope for this review.",
+  "trace": {
+    "unreconciled": "MEDIA_CONTEXT_ATTENTION",
+    "stale_publication": "MEDIA_CONTEXT_CHANGED",
+    "worker_publish": "HUMAN_CHANNEL_REQUIRED",
+    "first_decision": "accepted",
+    "changed_target": "MEDIA_BASIS_CHANGED",
+    "worker_decision": "FORBIDDEN",
+    "changes_follow_up": "worker_reason",
+    "withdraw_linked": "MEDIA_DECISION_IN_USE",
+    "fence_conflict": "MEDIA_CONTEXT_CHANGED",
+    "retired_command": "COMMAND_RESULT_EXPIRED",
+    "keep_original": "kept",
+    "round_absent": "NOT_FOUND"
+  }
+}

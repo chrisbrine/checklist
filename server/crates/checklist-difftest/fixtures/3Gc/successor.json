@@ -1,0 +1,10 @@
+{
+  "atomic_refusal": "MEDIA_BASIS_CHANGED",
+  "worker_gate": "HUMAN_CHANNEL_REQUIRED",
+  "same_basis_carried": true,
+  "same_id_replay": true,
+  "owner_origin": "human_ui",
+  "worker_origin": "agent",
+  "withdrawal": "MEDIA_DECISION_IN_USE",
+  "changed_basis_reason": "basis_changed"
+}

@@ -1,0 +1,11 @@
+{
+  "frozen_order": true,
+  "different_uuid": "IDEMPOTENCY_CONFLICT",
+  "failed_chunk": "REVISION_CONFLICT",
+  "failed_replay": true,
+  "partial_refresh": "INVALID_INPUT",
+  "refreshed": "committed",
+  "successful_replay_preserved_reversal": true,
+  "omitted_pending": true,
+  "old_uncommitted": "MEDIA_BULK_SUPERSEDED"
+}
