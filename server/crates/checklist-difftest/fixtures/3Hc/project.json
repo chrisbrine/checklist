@@ -1,0 +1,50 @@
+{
+  "format": "checklist-project",
+  "schema_version": 1,
+  "exported_at": "2026-01-02T03:04:05Z",
+  "project": {
+    "id": "source-project",
+    "name": "Synthetic source",
+    "key_prefix": "SRC",
+    "brief": "Historical source brief",
+    "policy": {"agent_rule_changes": "allowed"},
+    "root_path": "/synthetic/source-only"
+  },
+  "group": [
+    {"id": "source-epic", "name": "Imported Epic", "kind": "epic"},
+    {"id": "source-triage", "name": "Imported plan", "kind": "triage", "task_ids": ["source-task"], "orchestrator_session_id": "source-issuer"}
+  ],
+  "status": [{"id": "source-status", "name": "Queued", "category": "queued", "sort_order": 1}],
+  "tag": [{"id": "source-tag", "name": "Import tag"}],
+  "task": [
+    {
+      "id": "source-task", "key": "SRC-1", "title": "Synthetic imported task", "epic_id": "source-epic",
+      "status_id": "source-status", "tag_ids": ["source-tag"], "brief": "Imported task brief",
+      "active_attempt_id": "source-attempt", "assigned_session_id": "source-issuer",
+      "claim_token": "synthetic-claim-marker"
+    }
+  ],
+  "attachment": [
+    {"id": "source-file", "task_id": "source-task", "name": "Missing fixture", "path": "files/missing.txt", "mode": "managed", "availability": "original_missing"}
+  ],
+  "request": [
+    {
+      "id": "source-answer", "task_id": "source-task", "kind": "backup_retention_confirm", "origin": "human_ui",
+      "actor": "original-owner", "response": {"origin": "human_ui", "choice": "allow", "actor": "original-owner", "proof_id": "11111111-1111-4111-8111-111111111111"}
+    }
+  ],
+  "session": [
+    {"id": "source-issuer", "display_name": "Source worker", "project_ids": ["source-project"],
+     "access_token": "synthetic-access-marker", "native_endpoint": "synthetic-route-marker"}
+  ],
+  "attempt": [
+    {"id": "source-attempt", "task_id": "source-task", "session_id": "source-issuer", "state": "active", "claim_token": "synthetic-claim-marker"}
+  ],
+  "project_grants": [{"id": "source-grant", "issuer_id": "source-issuer", "permission": "write"}],
+  "issuer_keys": [{"id": "source-key", "issuer_id": "source-issuer", "fingerprint": "synthetic-fingerprint"}],
+  "backup_retention_confirmations": [{"id": "source-consent", "origin": "human_ui", "actor": "original-owner", "newest_count": 3}],
+  "events": [
+    {"id": "source-event-1", "kind": "legacy_note", "actor": "original-owner", "data": {"body": "Same historical note"}},
+    {"id": "source-event-2", "kind": "legacy_note", "actor": "original-owner", "data": {"body": "Same historical note"}}
+  ]
+}

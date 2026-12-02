@@ -13,6 +13,7 @@ checklist-server = { path = "../checklist-server" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-store = { path = "../checklist-store" }
 ring.workspace = true
+object_store.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 uuid.workspace = true

@@ -749,6 +749,7 @@ dependencies = [
  "checklist-server",
  "checklist-store",
  "futures-util",
+ "object_store",
  "rcgen",
  "reqwest",
  "ring",
@@ -768,6 +769,7 @@ dependencies = [
  "ring",
  "serde",
  "serde_jcs",
+ "serde_json",
  "uuid",
 ]
 

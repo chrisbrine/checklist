@@ -1,0 +1,12 @@
+{
+  "session": {"id":"portable-session","display_name":"Fixture worker","profile_id":"portable-profile","provider":"codex","role":"worker"},
+  "profiles": {"id":"portable-profile","display_name":"Portable identity","provider":"codex"},
+  "task_session": {"id":"portable-link","session_id":"portable-session","purpose":"context","state":"linked"},
+  "triage_membership_interval": {"id":"portable-interval","revision":1,"triage_key":"DEST-T9","membership_snapshot":{"label":"Prior membership"}},
+  "triage_membership_exit": {"id":"portable-exit","membership_id":"portable-interval","reason":"removed","triage_revision":3,"previous_membership":{"label":"Prior membership"}},
+  "manifest": {"id":"portable-manifest","digest":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","contributors":[{"principal":"fixture-contributor","session_id":"portable-session"}],"evidence":{"summary":"Detached evidence"}},
+  "media_review_type": {"id":"portable-media","title":"Local review","created_at":"2026-01-02T03:04:05+00:00","record_references":[{"id":"portable-owner","type":"storage_job"},{"id":"portable-hold","type":"storage_hold"}],"signature":"legacy:media"},
+  "storage_job": {"id":"portable-import","kind":"attachment_import","attachment_owner_id":"portable-owner","attachment_owner_kind":"media_intake","state":"prepared"},
+  "storage_hold": {"id":"portable-hold","kind":"media_reference","state":"active","owner_id":"portable-owner","owner_kind":"media_intake","attachment_id":"portable-attachment","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":10},
+  "attachment": {"id":"portable-attachment","name":"Fixture original","mode":"managed","availability":"original_missing","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","size":10}
+}

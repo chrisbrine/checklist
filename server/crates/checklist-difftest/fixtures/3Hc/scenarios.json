@@ -1,0 +1,31 @@
+{
+  "review": {
+    "authority": "historical_unverified",
+    "task_count": 1,
+    "source_reconciliation": true,
+    "missing_file": true,
+    "duplicate_blocked": true,
+    "stale_source_refused": true,
+    "stale_destination_refused": true
+  },
+  "idempotency": {
+    "original_command_replayed": true,
+    "source_replayed": true,
+    "changed_namespace_refused": true,
+    "one_ticket": true
+  },
+  "history": {
+    "owner_attribution": true,
+    "distinct_event_identities": true,
+    "reexport_has_history": true,
+    "reexport_strips_capabilities": true,
+    "destination_authority_unchanged": true,
+    "no_active_claim_or_consent": true
+  },
+  "rollback": {
+    "untouched_removed": true,
+    "receipt_retained": true,
+    "namespace_retained": true,
+    "later_work_refused": true
+  }
+}

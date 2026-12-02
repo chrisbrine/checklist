@@ -10,3 +10,4 @@ ring.workspace = true
 serde.workspace = true
 serde_jcs.workspace = true
 uuid = { workspace = true, features = ["serde"] }
+serde_json.workspace = true
