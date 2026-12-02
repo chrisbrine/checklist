@@ -1,45 +1,35 @@
-use clap::{Parser, Subcommand};
+mod commands;
+mod host;
+mod shim;
+
+use checklist_client::commands::DEFAULT_ORIGIN;
+use clap::Parser;
+use commands::Command;
 use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(version)]
 struct Cli {
+    /// Canonical HTTPS origin for this conversation.
+    #[arg(long, global = true, default_value = DEFAULT_ORIGIN)]
+    server: String,
     #[command(subcommand)]
     command: Command,
 }
 
-#[derive(Subcommand)]
-enum Command {
-    /// Inspect a Checklist server.
-    Server {
-        #[command(subcommand)]
-        command: ServerCommand,
-    },
-}
-
-#[derive(Subcommand)]
-enum ServerCommand {
-    /// Check whether the server process is up.
-    Health {
-        /// The server's base URL.
-        #[arg(long)]
-        url: String,
-    },
-}
-
-#[tokio::main]
+#[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    let Command::Server {
-        command: ServerCommand::Health { url },
-    } = Cli::parse().command;
-
-    match checklist_client::health::check(&url).await {
-        Ok(()) => {
-            println!("ok");
-            ExitCode::SUCCESS
-        }
+    let cli = Cli::parse();
+    if !matches!(cli.command, Command::Server { .. })
+        && checklist_client::commands::validate_origin(&cli.server).is_err()
+    {
+        eprintln!("Checklist requires a canonical HTTPS server origin.");
+        return ExitCode::FAILURE;
+    }
+    match commands::run(&cli.server, cli.command).await {
+        Ok(code) => code,
         Err(error) => {
-            eprintln!("server health check failed: {error}");
+            eprintln!("Checklist: {error}");
             ExitCode::FAILURE
         }
     }
@@ -50,12 +40,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_version_and_server_health() {
+    fn parses_version_health_shim_and_wait() {
         let version = Cli::try_parse_from(["checklist", "--version"])
             .err()
             .unwrap();
         assert_eq!(version.kind(), clap::error::ErrorKind::DisplayVersion);
-        let cli = Cli::try_parse_from([
+        let health = Cli::try_parse_from([
             "checklist",
             "server",
             "health",
@@ -63,9 +53,24 @@ mod tests {
             "http://127.0.0.1:8080",
         ])
         .unwrap();
-        let Command::Server {
-            command: ServerCommand::Health { url },
-        } = cli.command;
-        assert_eq!(url, "http://127.0.0.1:8080");
+        assert!(matches!(health.command, Command::Server { .. }));
+        let shim =
+            Cli::try_parse_from(["checklist", "--server", "https://example.test", "mcp"]).unwrap();
+        assert_eq!(shim.server, "https://example.test");
+        assert!(matches!(
+            shim.command,
+            Command::Mcp {
+                tool_timeout_secs: 60
+            }
+        ));
+        let call =
+            Cli::try_parse_from(["checklist", "call", "operation_get", "--wait=0.25"]).unwrap();
+        assert!(matches!(
+            call.command,
+            Command::Call {
+                wait: Some(0.25),
+                ..
+            }
+        ));
     }
 }

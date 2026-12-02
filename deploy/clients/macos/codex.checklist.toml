@@ -1,0 +1,4 @@
+[mcp_servers.checklist]
+command = "/Applications/Checklist.app/Contents/MacOS/checklist"
+args = ["--server", "https://checklist.nalgrove.home.arpa", "mcp", "--tool-timeout-secs", "60"]
+tool_timeout_sec = 60

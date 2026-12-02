@@ -127,7 +127,7 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 | 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | phase 2 done 1 Dec: 2A, 2B, 2C, 2D (differential runner with in-process Swift reference), 2E, 2F |
 | 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | 3A0, 3A, 3B, 3Ga, 3C (attempts, authority, reservations, takeover, handoff, children, closure) done; 3Gb in progress |
 | 4 | Object service | high | Clear list equals the removed objects | 4A (versioned uploads and reads, holds, exact transfer) done 2 Dec |
-| 5 | Clients: Rust CLI and MCP shim, machine host; Swift app HTTPS client, server URL and pairing, owner device key | high / xhigh | App works against a remote server with no local files | 5A (identity, pairing, signed owner admission) done 1 Dec after 2 fix rounds |
+| 5 | Clients: Rust CLI and MCP shim, machine host; Swift app HTTPS client, server URL and pairing, owner device key | high / xhigh | App works against a remote server with no local files | 5A done 1 Dec; 5B (Rust client, CLI, stdio MCP shim, machine host, Mac templates) done 2 Dec |
 | 6 | Agents section; identity for container agents and T3 Code | high / xhigh | A Nalgrove agent claims and submits a synthetic ticket | |
 | 7 | Move tool: SQLite export, PostgreSQL and object import, counts and hashes; rehearsal on an owned copy | xhigh | Full rehearsal with a measured offline window | |
 | 8 | Nalgrove deployment (Fleet stack, Caddy site, Kuma, backups, pinned tags) | medium | Allowed and refused access; one real operation | |

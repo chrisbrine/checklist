@@ -16,37 +16,39 @@ DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", "crates/checklist-difftest
 # Keep gate ownership in sync with docs/server/work-breakdown.md. A new gate
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
+    "authority": {"checklist-api", "checklist-domain", "checklist-store"},
+    "client_protocol": {"checklist-cli", "checklist-client"},
     "server_base": {"checklist-api", "checklist-client", "checklist-server"},
     "store_admission": {"checklist-store"},
     "identity": {"checklist-api", "checklist-store"},
+    "media_authoring": {"checklist-api", "checklist-domain", "checklist-store"},
     "owner_slice": {"checklist-api", "checklist-store"},
     "projects": {"checklist-api", "checklist-store"},
     "s3_backend": {"checklist-objects"},
     "object_lifecycle": {"checklist-api", "checklist-objects", "checklist-store"},
     "triages": {"checklist-api", "checklist-store"},
-    "media_authoring": {"checklist-api", "checklist-domain", "checklist-store"},
-    "authority": {"checklist-api", "checklist-store"},
 }
 GATE_PATHS = {
+    "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "media_authoring": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "owner_slice": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "projects": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "s3_backend": ("edge",),
     "object_lifecycle": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "triages": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "media_authoring": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
 SERVICE_GATES = {
+    "authority": (DATABASE_URL,),
+    "client_protocol": (),
     "store_admission": (DATABASE_URL,),
     "identity": (DATABASE_URL,),
+    "media_authoring": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
     "projects": (DATABASE_URL,),
     "s3_backend": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "object_lifecycle": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "triages": (DATABASE_URL,),
-    "media_authoring": (DATABASE_URL,),
-    "authority": (DATABASE_URL,),
 }
 
 
@@ -202,6 +204,11 @@ def main():
         paths = set() if args.all else git_changed_paths(ROOT, args.base)
         reason, commands, gates = plan(ROOT, paths, args.mode, args.all)
         if args.service_gates:
+            requested = os.environ.get("CHECKLIST_SERVICE_GATE")
+            if requested:
+                if requested not in gates:
+                    parser.error(f"{requested} is not an affected service gate")
+                gates = {requested}
             for gate in sorted(gates):
                 print(gate)
             return 0

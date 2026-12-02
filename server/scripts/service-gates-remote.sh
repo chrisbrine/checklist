@@ -116,11 +116,14 @@ archive.rename(trash / archive.name)
 PY
 
 has_s3=false
+has_db=false
+has_client=false
 test_flags=()
 for gate; do
     case $gate in
-        s3_backend|object_lifecycle) has_s3=true ;;
-        authority|identity|media_authoring|owner_slice|projects|store_admission|triages) ;;
+        s3_backend|object_lifecycle) has_s3=true; has_db=true ;;
+        authority|identity|media_authoring|owner_slice|projects|store_admission|triages) has_db=true ;;
+        client_protocol) has_client=true ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac
     test_flags+=(--test "$gate")
@@ -134,7 +137,7 @@ ensure_image() {
 pg_image=postgres:19.0-alpine
 garage_image=dxflrs/garage:v2.6.0
 rust_image=rust:1.96.0-bookworm
-ensure_image "$pg_image"
+if $has_db; then ensure_image "$pg_image"; fi
 ensure_image "$rust_image"
 if $has_s3; then ensure_image "$garage_image"; fi
 
@@ -149,25 +152,31 @@ with socket.socket() as pg, socket.socket() as s3, socket.socket() as rpc:
 PY
 )"
 
-create_container --name "$pg" --network host \
-    --tmpfs /fixture-pg:mode=1777 -e PGDATA=/fixture-pg/data -e POSTGRES_HOST_AUTH_METHOD=trust \
-    -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port"
-timeout -k 2 30 docker start "$pg" >/dev/null
-
-# Check the final PostgreSQL listener from inside its own container, after the
-# entrypoint's socket-only initialization server has stopped.
-until_ready 30 timeout 3 docker exec "$pg" pg_isready -q -h 127.0.0.1 -p "$pg_port" -U postgres -d checklist_2b ||
-    { echo 'PostgreSQL readiness timed out.' >&2; exit 1; }
-version=$(timeout 10 docker exec "$pg" psql -h 127.0.0.1 -p "$pg_port" \
-    -U postgres -d checklist_2b -XAtc 'SHOW server_version_num')
-[[ $version == 19???? ]]
-echo "PostgreSQL server_version_num: $version"
-
 cargo_env=(
     -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never
     -e SQLX_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.96.0
-    -e "CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:$pg_port/checklist_2b?sslmode=disable"
 )
+
+if $has_db; then
+    create_container --name "$pg" --network host \
+        --tmpfs /fixture-pg:mode=1777 -e PGDATA=/fixture-pg/data -e POSTGRES_HOST_AUTH_METHOD=trust \
+        -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port"
+    timeout -k 2 30 docker start "$pg" >/dev/null
+
+    # Check the final PostgreSQL listener from inside its own container, after the
+    # entrypoint's socket-only initialization server has stopped.
+    until_ready 30 timeout 3 docker exec "$pg" pg_isready -q -h 127.0.0.1 -p "$pg_port" -U postgres -d checklist_2b ||
+        { echo 'PostgreSQL readiness timed out.' >&2; exit 1; }
+    version=$(timeout 10 docker exec "$pg" psql -h 127.0.0.1 -p "$pg_port" \
+        -U postgres -d checklist_2b -XAtc 'SHOW server_version_num')
+    [[ $version == 19???? ]]
+    echo "PostgreSQL server_version_num: $version"
+    cargo_env+=(-e "CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:$pg_port/checklist_2b?sslmode=disable")
+fi
+
+if $has_client; then
+    cargo_env+=(-e CHECKLIST_5B_SHIM=/scratch/server/target/debug/checklist)
+fi
 
 if $has_s3; then
     cat > "$work/garage.toml" <<CONFIG
@@ -222,6 +231,9 @@ create_container --name "$cargo" --network host \
     --tmpfs /gate-run -v "$root:/scratch" -w /scratch/server \
     --user "$(id -u):$(id -g)" "${cargo_env[@]}" "$rust_image" \
     bash -euc '
+        if [[ -v CHECKLIST_5B_SHIM ]]; then
+            time cargo build --locked -p checklist-cli --bin checklist
+        fi
         if [[ -v CHECKLIST_TEST_S3_ADDR ]]; then
             time cargo build --locked -p checklist-objects --bin checklist-transfer-edge
         fi

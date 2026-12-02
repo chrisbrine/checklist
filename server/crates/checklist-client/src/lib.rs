@@ -1,5 +1,6 @@
 //! Client operations for the Checklist server.
 
+pub mod commands;
 pub mod transport;
 
 pub mod health {
