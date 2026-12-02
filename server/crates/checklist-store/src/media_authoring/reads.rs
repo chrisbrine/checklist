@@ -3,7 +3,7 @@ use super::{
     ATTENTION, Admission, CONTEXT, DEFINITION, Fault, ITEM, Method, ROUND, Record, STATES,
     SUGGESTION, TARGET, TYPE, array, get_record, id,
     lists::PageAccess,
-    pick,
+    manifest as membership, pick,
     records::{Row, child, decode, from_arg, required, select, visible_round},
     rounds::{context_sources, draft_target, manifest, parts, preview, safe_send, task, token},
     targets::target_candidates,
@@ -17,7 +17,9 @@ use ring::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 const DECISION: &str = "media_owner_decision";
 
@@ -316,27 +318,13 @@ pub(super) async fn owner_item(
     round: &Record,
     item: &Record,
 ) -> Result<Value, Fault> {
-    let manifest = manifest(db, round).await?;
-    let member = manifest.as_ref().and_then(|m| {
-        array(&m.body["items"])
-            .iter()
-            .find(|m| m["item_id"] == item.id())
-    });
-    let target = match member {
-        Some(member) => exact_target(db, item, member).await?,
-        None => draft_target(db, item).await?,
-    };
+    let (target, published) = selected_target(db, round, item).await?;
     let decision = decision(db, item).await?;
+    let candidates = target_candidates(db, item, &target).await?;
     let mut result = item.body.clone();
-    result["published"] = json!(member.is_some());
+    result["published"] = json!(published);
     result["task"] = task(db, item).await?;
-    result["candidates"] = json!(
-        target_candidates(db, item, &target)
-            .await?
-            .into_iter()
-            .map(|r| r.body)
-            .collect::<Vec<_>>()
-    );
+    result["candidates"] = json!(candidates.iter().map(|r| &r.body).collect::<Vec<_>>());
     let (history, current) = suggestions(db, round, item, &target).await?;
     result["suggestions"] = json!(history);
     result["agent_suggestions"] = json!(current);
@@ -345,16 +333,31 @@ pub(super) async fn owner_item(
         Some(d) if d.body["review_basis_signature"] == target.body["review_basis_signature"] =>
             required(&d.body, "disposition")?,
         Some(_) => "stale",
-        None if member.is_some() && item.body["stale_predecessor_decision_id"].is_string() =>
-            "stale",
+        None if published && item.body["stale_predecessor_decision_id"].is_string() => "stale",
         None => "pending",
     });
-    result["originals"] = json!(originals(db, &target).await?);
+    result["originals"] = json!(originals(db, &target, &candidates).await?);
     result["target"] = target.body;
     if let Some(decision) = decision {
         result["decision"] = decision.body;
     }
     Ok(result)
+}
+
+pub(crate) async fn selected_target(
+    db: &mut PgConnection,
+    round: &Record,
+    item: &Record,
+) -> Result<(Record, bool), Fault> {
+    let manifest = manifest(db, round).await?;
+    let member = match &manifest {
+        Some(manifest) => membership::member(db, manifest, item.id()).await?,
+        None => None,
+    };
+    match member {
+        Some(member) => Ok((exact_target(db, item, &member).await?, true)),
+        None => Ok((draft_target(db, item).await?, false)),
+    }
 }
 
 pub(super) async fn exact_target(
@@ -388,7 +391,11 @@ async fn decision(db: &mut PgConnection, item: &Record) -> Result<Option<Record>
     }
 }
 
-async fn originals(db: &mut PgConnection, target: &Record) -> Result<Vec<Value>, Fault> {
+async fn originals(
+    db: &mut PgConnection,
+    target: &Record,
+    candidates: &[Record],
+) -> Result<Vec<Value>, Fault> {
     let mut result = Vec::new();
     for value in array(&target.body["attachment_reference_ids"]) {
         let reference = id(value)?;
@@ -408,7 +415,67 @@ async fn originals(db: &mut PgConnection, target: &Record) -> Result<Vec<Value>,
             "availability":"unavailable","unavailable_reason":"missing"})
         }));
     }
+    let mut seen = BTreeSet::new();
+    for slot in managed_slots(candidates) {
+        let reference = required(slot, "object_id")?;
+        if !seen.insert(reference) {
+            continue;
+        }
+        let original = managed_original(db, target, slot).await?;
+        result.push(match original {
+            Some(original) => json!({"reference_id":reference,"object_id":reference,
+                "object_version":original.version,"name":original.name,"size":original.size,
+                "sha256":original.sha256,"availability":"available"}),
+            None => json!({"reference_id":reference,"availability":"unavailable",
+                "unavailable_reason":"reference_unavailable"}),
+        });
+    }
     Ok(result)
+}
+
+pub(crate) fn managed_slots(candidates: &[Record]) -> impl Iterator<Item = &Value> {
+    candidates
+        .iter()
+        .flat_map(|candidate| array(&candidate.body["slots"]))
+        .filter(|slot| slot["object_id"].is_string())
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct ManagedOriginal {
+    pub(crate) id: Uuid,
+    pub(crate) bucket: String,
+    pub(crate) key: String,
+    pub(crate) version: i64,
+    pub(crate) name: String,
+    pub(crate) size: i64,
+    pub(crate) sha256: String,
+}
+
+pub(crate) async fn managed_original(
+    db: &mut PgConnection,
+    target: &Record,
+    slot: &Value,
+) -> Result<Option<ManagedOriginal>, Fault> {
+    let object: Uuid = required(slot, "object_id")?
+        .parse()
+        .map_err(|_| Fault::rule("CANONICAL_RECORD_INVALID"))?;
+    Ok(sqlx::query_as(
+        "SELECT o.id,o.bucket,o.object_key AS key,o.object_version::bigint AS version,
+                o.display_name AS name,o.size::bigint,encode(o.sha256,'hex') AS sha256
+         FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
+         WHERE r.project_id=$1 AND r.ref_kind='media_item_target' AND r.ref_id=$2
+           AND r.representation='original' AND r.active AND r.object_id=$3
+           AND o.project_id=r.project_id AND o.ticket_id IS NOT DISTINCT FROM r.ticket_id
+           AND o.ticket_id IS NOT DISTINCT FROM $4::text
+           AND o.object_version=$5 AND o.size=$6 AND encode(o.sha256,'hex')=$7
+           AND o.bucket_role='managed' AND o.kind='media' AND o.state='available' AND o.provider_version IS NULL
+           AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d
+                           WHERE d.object_id=o.id AND d.state='admitted')
+         FOR SHARE OF o,r",
+    )
+    .bind(target.project()).bind(target.id()).bind(object).bind(slot["object_ticket_id"].as_str())
+    .bind(slot["object_version"].as_i64()).bind(slot["size"].as_i64()).bind(slot["sha256"].as_str())
+    .fetch_optional(db).await?)
 }
 
 pub(super) async fn worker_round(

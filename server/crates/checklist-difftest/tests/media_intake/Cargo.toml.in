@@ -1,0 +1,27 @@
+[package]
+name = "checklist-media-intake-objects"
+version = "0.1.0"
+edition = "2024"
+
+[workspace]
+
+[[test]]
+name = "selected"
+path = "../../crates/checklist-difftest/tests/media_intake/selected.rs"
+
+[dependencies]
+checklist-api = { path = "../../crates/checklist-api" }
+checklist-domain = { path = "../../crates/checklist-domain" }
+checklist-objects = { path = "../../crates/checklist-objects" }
+checklist-store = { path = "../../crates/checklist-store", features = ["media-intake-test-support"] }
+axum = "0.8"
+futures-util = "0.3.32"
+object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
+rcgen = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+uuid = { version = "1", features = ["serde", "v4"] }

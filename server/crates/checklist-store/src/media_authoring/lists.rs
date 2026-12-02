@@ -1,5 +1,6 @@
 use super::{
     Admission, Fault, ITEM, Method, Record, TARGET, array,
+    manifest::{is_paged, push_pages},
     reads::{MAX_CURSOR_AGE, bound, exact_target, open, seal, suggestions},
     records::{child, required, save_payload},
     rounds::{manifest, parts, task},
@@ -222,13 +223,20 @@ const SOURCE: &str = " AS (
  WHERE i.family='media_item' AND i.state IS DISTINCT FROM 'tombstone' AND i.state IS DISTINCT FROM 'deleted'";
 
 fn input(round: &Record, manifest: Option<&Record>, filter: &Filter<'_>) -> QueryBuilder<Postgres> {
-    let mut q = QueryBuilder::new("WITH member AS MATERIALIZED (SELECT * FROM jsonb_to_recordset(");
-    q.push_bind(
-        manifest
-            .map(|m| m.body["items"].clone())
-            .unwrap_or_else(|| json!([])),
-    );
-    q.push("::jsonb) AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed");
+    let mut q = QueryBuilder::new("WITH member AS MATERIALIZED (");
+    if let Some(manifest) = manifest.filter(|record| is_paged(record)) {
+        q.push("SELECT m.* FROM (");
+        push_pages(&mut q, manifest);
+        q.push(") AS page CROSS JOIN LATERAL jsonb_to_recordset(page.details->'items')");
+    } else {
+        q.push("SELECT m.* FROM jsonb_to_recordset(").push_bind(
+            manifest
+                .map(|m| m.body["items"].clone())
+                .unwrap_or_else(|| json!([])),
+        );
+        q.push("::jsonb)");
+    }
+    q.push(" AS m(item_id text,target_id text,target_revision bigint,review_basis_signature text)), listed");
     q.push(SOURCE);
     q.push(" AND i.project_id=")
         .push_bind(round.project())
@@ -342,6 +350,16 @@ fn order_field(
 // uses 100 bytes as a conservative minimum for each encoded reference.
 const MAX_SNAPSHOT_BYTES: usize = 900_000;
 const MAX_SNAPSHOT_ROWS: i64 = (MAX_SNAPSHOT_BYTES / 100) as i64;
+const SNAPSHOT_FIELDS: [&str; 8] = [
+    "id",
+    "revision",
+    "target_id",
+    "order",
+    "decision_id",
+    "disposition",
+    "_manifest_revision",
+    "_manifest_basis",
+];
 
 pub(super) struct ItemPage {
     pub summary: Value,
@@ -421,7 +439,7 @@ impl WindowScope {
         .fetch_optional(&mut *db)
         .await?
         .ok_or_else(reset)?;
-        let rows: Vec<Value> = serde_json::from_value(
+        let mut rows: Vec<Value> = serde_json::from_value(
             crate::projects::read_receipt_payload(db, payload)
                 .await
                 .map_err(|error| match error {
@@ -430,14 +448,38 @@ impl WindowScope {
                 })?,
         )
         .map_err(|_| reset())?;
+        for row in &mut rows {
+            if let Value::Array(fields) = row {
+                if fields.len() != SNAPSHOT_FIELDS.len() {
+                    return Err(reset());
+                }
+                *row = Value::Object(
+                    SNAPSHOT_FIELDS
+                        .iter()
+                        .map(|key| (*key).to_owned())
+                        .zip(std::mem::take(fields))
+                        .collect(),
+                );
+            }
+        }
         if !(1..rows.len()).contains(&offset) {
             return Err(reset());
         }
         Ok((id, offset, rows))
     }
 
-    fn prepare(&self, rows: &[Value]) -> Result<PendingSnapshot, Fault> {
-        let bytes = serde_json::to_vec(rows).map_err(|_| crate::Error::Conflict)?;
+    fn prepare(&self, rows: &[Value], paged: bool) -> Result<PendingSnapshot, Fault> {
+        let bytes = if paged {
+            // Large manifests use the same frozen rows without repeating JSON keys.
+            let compact: Vec<_> = rows
+                .iter()
+                .map(|row| SNAPSHOT_FIELDS.map(|field| &row[field]))
+                .collect();
+            serde_json::to_vec(&compact)
+        } else {
+            serde_json::to_vec(rows)
+        }
+        .map_err(|_| crate::Error::Conflict)?;
         if bytes.len() > MAX_SNAPSHOT_BYTES {
             return Err(Fault::rule("RESULT_TOO_LARGE"));
         }
@@ -535,7 +577,7 @@ pub(super) async fn page(
             _ if refs.len() <= limit => None,
             SnapshotStorage::ReadOnly => None,
             storage => {
-                let pending = scope.prepare(&refs)?;
+                let pending = scope.prepare(&refs, manifest.is_some_and(is_paged))?;
                 let id = pending.id;
                 if let SnapshotStorage::Deferred(slot) = storage {
                     **slot = Some(pending);

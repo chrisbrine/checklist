@@ -1,6 +1,6 @@
 use super::{
     ATTENTION, Admission, CONTEXT, DEFINITION, Fault, ITEM, MANIFEST, Method, ROUND, Record,
-    TARGET, TYPE, array, current_type, get_record, id, insert_record, pick,
+    TARGET, TYPE, array, current_type, get_record, id, insert_record, manifest, pick,
     records::{Row, child, decode, from_arg, new_record, required, select, visible_round},
     replace_head, revision,
     targets::{
@@ -368,13 +368,7 @@ pub(super) async fn manifest(
         return Ok(None);
     };
     let record = child(db, round.project(), MANIFEST, id, "round_id", round.id()).await?;
-    let basis = pick(
-        &record.body,
-        &["round_id", "type_revision_id", "context_id", "items"],
-    );
-    if record.body["digest"] != signature(&basis) {
-        return Err(Fault::rule("CANONICAL_RECORD_INVALID"));
-    }
+    manifest::verify(db, &record).await?;
     Ok(Some(record))
 }
 
@@ -399,7 +393,7 @@ pub(super) async fn preview(
     })
 }
 
-pub(super) async fn token(
+pub(crate) async fn token(
     db: &mut PgConnection,
     round: &Record,
     auth: &Admission,
@@ -615,7 +609,17 @@ async fn used_basis_changes(
             let item = decode(db, ITEM, row).await?;
             after = item.id().to_owned();
             let draft = draft_target(db, &item).await?;
-            let published = match members.get(item.id()).filter(|id| **id != draft.id()) {
+            let paged_member = match &entries {
+                Some(record) if manifest::is_paged(record) => {
+                    manifest::member(db, record, item.id()).await?
+                }
+                _ => None,
+            };
+            let published_id = paged_member
+                .as_ref()
+                .and_then(|member| member["target_id"].as_str())
+                .or_else(|| members.get(item.id()).copied());
+            let published = match published_id.filter(|id| *id != draft.id()) {
                 Some(id) => {
                     Some(child(db, item.project(), TARGET, id, "item_id", item.id()).await?)
                 }

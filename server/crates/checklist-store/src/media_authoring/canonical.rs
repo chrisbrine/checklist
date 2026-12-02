@@ -1,5 +1,9 @@
 use checklist_domain::media_authoring::{atom, bit, number, sha256};
+use ring::digest::{Context, SHA256};
 use serde_json::Value;
+use std::fmt::Write as _;
+
+const MEDIA_CANONICAL_V1: &str = "checklist.media.canonical.v1";
 
 pub fn signature(value: &Value) -> String {
     sha256(&canonical(value))
@@ -7,7 +11,7 @@ pub fn signature(value: &Value) -> String {
 
 pub fn canonical(value: &Value) -> Vec<u8> {
     let mut output = Vec::new();
-    atom(&mut output, "checklist.media.canonical.v1");
+    atom(&mut output, MEDIA_CANONICAL_V1);
     encode(&mut output, value);
     output
 }
@@ -44,6 +48,48 @@ fn encode(out: &mut Vec<u8>, value: &Value) {
                 encode(out, &values[key]);
             }
         }
+    }
+}
+
+/// The canonical v1 manifest basis, with the ordered items encoded one at a time.
+pub(crate) struct ManifestDigest {
+    hash: Context,
+    tail: Vec<u8>,
+}
+
+impl ManifestDigest {
+    pub(crate) fn new(round: &str, definition: &str, context: &str, count: u64) -> Self {
+        let mut prefix = Vec::new();
+        for value in [MEDIA_CANONICAL_V1, "object", "4", "context_id"] {
+            atom(&mut prefix, value);
+        }
+        encode(&mut prefix, &Value::String(context.to_owned()));
+        for value in ["items", "array", &count.to_string()] {
+            atom(&mut prefix, value);
+        }
+        let mut hash = Context::new(&SHA256);
+        hash.update(&prefix);
+        let mut tail = Vec::new();
+        atom(&mut tail, "round_id");
+        encode(&mut tail, &Value::String(round.to_owned()));
+        atom(&mut tail, "type_revision_id");
+        encode(&mut tail, &Value::String(definition.to_owned()));
+        Self { hash, tail }
+    }
+
+    pub(crate) fn push(&mut self, member: &Value) {
+        let mut bytes = Vec::new();
+        encode(&mut bytes, member);
+        self.hash.update(&bytes);
+    }
+
+    pub(crate) fn finish(mut self) -> String {
+        self.hash.update(&self.tail);
+        let mut hex = String::with_capacity(64);
+        for byte in self.hash.finish().as_ref() {
+            write!(&mut hex, "{byte:02x}").expect("write to string");
+        }
+        hex
     }
 }
 

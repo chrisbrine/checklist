@@ -822,6 +822,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "checklist-domain",
+ "checklist-objects",
+ "futures-util",
+ "object_store",
  "ring",
  "serde",
  "serde_jcs",

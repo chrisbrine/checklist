@@ -4,9 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+media-intake-test-support = []
+
 [dependencies]
 base64.workspace = true
 checklist-domain = { path = "../checklist-domain" }
+checklist-objects = { path = "../checklist-objects" }
+futures-util.workspace = true
+object_store.workspace = true
 serde.workspace = true
 ring.workspace = true
 serde_jcs.workspace = true

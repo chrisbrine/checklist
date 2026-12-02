@@ -1,13 +1,14 @@
 //! Transactional media authoring and project-scoped projections.
 
-mod canonical;
+pub(crate) mod canonical;
 pub(crate) mod lists;
+pub(crate) mod manifest;
 pub(crate) mod reads;
 pub(crate) mod records;
-mod rounds;
+pub(crate) mod rounds;
 mod schema;
 mod starters;
-mod targets;
+pub(crate) mod targets;
 mod types;
 
 pub use records::{Record, get_record, insert_record, replace_head};

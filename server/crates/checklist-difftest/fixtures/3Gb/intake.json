@@ -1,0 +1,24 @@
+{
+  "text": "Café\n=1+2\nCafé\n\nLast line",
+  "tsv": "title\ttext\tvotes\r\nLiteral\t=1+2\t2.5\r\n",
+  "selected_text": "Exact selected bytes: Café\n",
+  "sha256_first": "73473dcc12b763085904a5279d048c4d5b3b008c46f1f32443b99de04aa83a14",
+  "trace": {
+    "capture_before_confirm": "MEDIA_PLAN_REQUIRED",
+    "capture_duplicates": "INVALID_INPUT",
+    "duplicate_status": "duplicate",
+    "partial": "partial",
+    "ready": "captured",
+    "publish_incomplete": "MEDIA_CAPTURE_REQUIRED",
+    "stale_basis": "MEDIA_BASIS_CHANGED",
+    "published": "open",
+    "published_items": 3,
+    "allowed_worker": "open",
+    "owner_only_worker": "HUMAN_CHANNEL_REQUIRED",
+    "selected_same_project": "COMMAND_RESULT_EXPIRED",
+    "selected_foreign_project": "COMMAND_RESULT_EXPIRED",
+    "literal_foreign_project": "preview",
+    "selected_text_sha256": "79cb0c31b27b59d28b2eeb99ee210c2177124cffb052ce9e27fb93bc48ea6aaa",
+    "selected_text_published": "open"
+  }
+}

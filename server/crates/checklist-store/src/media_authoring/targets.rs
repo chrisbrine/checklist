@@ -8,7 +8,10 @@ use super::{
     schema::Definition,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use checklist_domain::media_authoring::{MAX_INLINE_TEXT_BYTES, sha256};
+use checklist_domain::{
+    identity::identifier_valid,
+    media_authoring::{MAX_INLINE_TEXT_BYTES, sha256},
+};
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -81,7 +84,7 @@ pub(super) async fn candidates(
     Ok(result)
 }
 
-pub(super) async fn target_candidates(
+pub(crate) async fn target_candidates(
     db: &mut PgConnection,
     item: &Record,
     target: &Record,
@@ -122,6 +125,44 @@ pub fn target_shape(input: ShapeInput<'_>) -> Result<Value, Fault> {
 
 pub fn target_preview(input: ShapeInput<'_>) -> Result<Value, Fault> {
     shape(input, true)
+}
+
+fn text_slot(slot: &Value) -> bool {
+    let managed = [
+        "attachment_id",
+        "object_id",
+        "object_version",
+        "object_ticket_id",
+        "media_kind",
+        "size",
+    ];
+    if managed.iter().all(|key| slot.get(key).is_none()) {
+        return slot["text"].is_string();
+    }
+    let object = slot["object_id"].as_str();
+    slot.as_object().is_some_and(|fields| fields.len() == 9)
+        && slot.get("text").is_none()
+        && slot["media_kind"] == "text"
+        && slot["encoding"] == "utf-8-exact-v1"
+        && object.is_some_and(|id| {
+            uuid::Uuid::parse_str(id).is_ok_and(|parsed| parsed.hyphenated().to_string() == id)
+        })
+        && slot["attachment_id"].as_str() == object
+        && slot["object_version"]
+            .as_i64()
+            .is_some_and(|version| version > 0)
+        && slot
+            .get("object_ticket_id")
+            .is_some_and(|value| value.is_null() || value.as_str().is_some_and(identifier_valid))
+        && slot["size"]
+            .as_u64()
+            .is_some_and(|size| size <= MAX_INLINE_TEXT_BYTES as u64)
+        && slot["sha256"].as_str().is_some_and(|sha| {
+            sha.len() == 64
+                && sha
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
 }
 
 fn shape(input: ShapeInput<'_>, historical: bool) -> Result<Value, Fault> {
@@ -176,7 +217,7 @@ fn shape(input: ShapeInput<'_>, historical: bool) -> Result<Value, Fault> {
             let id = required(slot, "slot_id")?;
             let kind = schema.slot_kind(id);
             let compatible = match kind {
-                Some("text") => slot["text"].is_string(),
+                Some("text") => text_slot(slot),
                 Some(kind) => slot["media_kind"] == kind && slot["attachment_id"].is_string(),
                 None => false,
             };
@@ -322,4 +363,44 @@ pub fn build_manifest(
     }
     basis["record_references"] = json!(references);
     Ok(basis)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_slots_accept_legacy_literals_and_only_exact_managed_references() {
+        assert!(text_slot(
+            &json!({"slot_id":"description","text":"literal"})
+        ));
+        let exact = json!({"slot_id":"description","sha256":"a".repeat(64),
+            "attachment_id":"11dc9f16-48ed-44a7-bd4b-a5f03910f87f",
+            "object_id":"11dc9f16-48ed-44a7-bd4b-a5f03910f87f","object_version":1,
+            "object_ticket_id":null,"media_kind":"text","size":12,"encoding":"utf-8-exact-v1"});
+        assert!(text_slot(&exact));
+        for (field, bad_value) in [
+            ("encoding", json!("utf-8")),
+            (
+                "attachment_id",
+                json!("11dc9f16-48ed-44a7-bd4b-a5f03910f87e"),
+            ),
+            ("sha256", json!("g".repeat(64))),
+            ("object_version", json!(0)),
+            ("size", json!(MAX_INLINE_TEXT_BYTES + 1)),
+            ("text", json!("inline injection")),
+            ("path", json!("extraneous field")),
+        ] {
+            let mut changed = exact.clone();
+            changed[field] = bad_value;
+            assert!(!text_slot(&changed), "{field}");
+        }
+        let mut missing = exact;
+        let mut alias = missing.clone();
+        alias["object_id"] = json!("11DC9F16-48ED-44A7-BD4B-A5F03910F87F");
+        alias["attachment_id"] = alias["object_id"].clone();
+        assert!(!text_slot(&alias));
+        missing.as_object_mut().unwrap().remove("object_ticket_id");
+        assert!(!text_slot(&missing));
+    }
 }
