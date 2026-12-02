@@ -781,7 +781,7 @@ fn owner_spec<'a>(
     }
 }
 
-async fn project_generation(
+pub(super) async fn project_generation(
     db: &mut PgConnection,
     subject: &Subject,
     project: &str,
@@ -797,7 +797,7 @@ async fn project_generation(
     .ok_or(Error::Unauthorized)
 }
 
-async fn check_agent_project(
+pub(super) async fn check_agent_project(
     db: &mut PgConnection,
     subject: &Subject,
     scope: Scope<'_>,

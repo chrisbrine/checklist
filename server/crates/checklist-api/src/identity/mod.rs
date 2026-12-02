@@ -27,7 +27,7 @@ use checklist_store::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use strict_json::StrictJson;
+pub(crate) use strict_json::StrictJson;
 use uuid::Uuid;
 
 const AUTH_BODY_BYTES: usize = 192 * KIB;

@@ -406,6 +406,8 @@ pub(crate) fn operation_method(method: &str) -> Option<&'static str> {
         "status_retire" => Some("status_retire"),
         "relation_import" => Some("relation_import"),
         "epic_delete" => Some("epic_delete"),
+        "media_type_adopt" => Some("media_type_adopt"),
+        "media_type_retire" => Some("media_type_retire"),
         _ => None,
     }
 }

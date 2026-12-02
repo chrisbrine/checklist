@@ -21,3 +21,4 @@ pub mod tickets;
 
 
 pub mod triages;
+pub mod media_authoring;

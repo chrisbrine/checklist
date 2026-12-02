@@ -1,0 +1,624 @@
+use super::canonical::canonical;
+use super::{
+    ATTENTION, Admission, CONTEXT, DEFINITION, Fault, ITEM, Method, ROUND, Record, STATES,
+    SUGGESTION, TARGET, TYPE, array, get_record, id,
+    lists::PageAccess,
+    pick,
+    records::{Row, child, decode, from_arg, required, select, visible_round},
+    rounds::{context_sources, draft_target, manifest, parts, preview, safe_send, task, token},
+    targets::target_candidates,
+    types,
+};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use checklist_domain::media_authoring::MAX_MEDIA_CURSOR_BYTES;
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+use time::OffsetDateTime;
+
+const DECISION: &str = "media_owner_decision";
+
+pub(crate) async fn read(
+    db: &mut PgConnection,
+    method: Method,
+    project: &str,
+    args: &Value,
+    access: &mut PageAccess<'_>,
+) -> Result<Value, Fault> {
+    use Method::*;
+    let auth = access.auth;
+    method.validate(args)?;
+    match method {
+        TypeGet => {
+            let record = from_arg(db, project, TYPE, &args["type_id"]).await?;
+            types::get_view(db, &record, auth).await
+        }
+        TypeList | Navigation => types::list(db, project, auth, method == Navigation).await,
+        RoundList => round_list(db, project, args, auth).await,
+        RoundPage => owner_rounds(db, project, args).await,
+        _ => {
+            let round = visible_round(db, project, &args["round_id"]).await?;
+            match method {
+                RoundGet => worker_round(db, &round, args, access).await,
+                RoundHeader => owner_header(db, &round, auth).await,
+                ItemGet => {
+                    let item = child(
+                        db,
+                        project,
+                        ITEM,
+                        id(&args["item_id"])?,
+                        "round_id",
+                        round.id(),
+                    )
+                    .await?;
+                    owner_item(db, &round, &item).await
+                }
+                ItemPage | ItemCounts => {
+                    super::lists::owner_items(db, &round, args, access, method).await
+                }
+                _ => Err(Fault::rule("INVALID_INPUT")),
+            }
+        }
+    }
+}
+
+pub(super) fn bound(
+    args: &Value,
+    field: &str,
+    default: i64,
+    min: i64,
+    max: i64,
+) -> Result<i64, Fault> {
+    match args.get(field) {
+        None => Ok(default),
+        Some(value) => value
+            .as_i64()
+            .filter(|n| (min..=max).contains(n))
+            .ok_or_else(|| Fault::rule("INVALID_INPUT")),
+    }
+}
+
+const CURSOR_PREFIX: &str = "ml2.";
+pub(super) const MAX_CURSOR_AGE: i64 = 24 * 60 * 60;
+
+pub(super) fn scope(auth: &Admission, method: Method, project: &str, args: &Value) -> Vec<u8> {
+    let mut args = args.clone();
+    if let Some(map) = args.as_object_mut() {
+        map.remove("cursor");
+    }
+    canonical(&json!([method.name(), project, auth.binding, args]))
+}
+
+fn cursor_key(auth: &Admission) -> Result<aead::LessSafeKey, Fault> {
+    let bytes = ring::hmac::sign(&auth.key, b"checklist:media-read-cursor:v2");
+    aead::UnboundKey::new(&aead::AES_256_GCM, bytes.as_ref())
+        .map(aead::LessSafeKey::new)
+        .map_err(|_| Fault::rule("CURSOR_RESET"))
+}
+
+pub(super) fn seal(auth: &Admission, scope: &[u8], value: &Value) -> Result<Value, Fault> {
+    let mut nonce = [0; 12];
+    SystemRandom::new()
+        .fill(&mut nonce)
+        .map_err(|_| Fault::rule("CURSOR_RESET"))?;
+    let mut data = serde_json::to_vec(&json!([OffsetDateTime::now_utc().unix_timestamp(), value]))
+        .map_err(|_| Fault::rule("CURSOR_RESET"))?;
+    cursor_key(auth)?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(scope),
+            &mut data,
+        )
+        .map_err(|_| Fault::rule("CURSOR_RESET"))?;
+    let mut bytes = nonce.to_vec();
+    bytes.extend_from_slice(&data);
+    let wire = format!("{CURSOR_PREFIX}{}", URL_SAFE_NO_PAD.encode(bytes));
+    if wire.len() > MAX_MEDIA_CURSOR_BYTES {
+        return Err(Fault::rule("RESULT_TOO_LARGE"));
+    }
+    Ok(json!(wire))
+}
+
+pub(super) fn open(auth: &Admission, scope: &[u8], value: &Value) -> Result<Value, Fault> {
+    let reset = || Fault::rule("CURSOR_RESET");
+    let input = value
+        .as_str()
+        .filter(|v| v.len() <= MAX_MEDIA_CURSOR_BYTES)
+        .and_then(|v| v.strip_prefix(CURSOR_PREFIX))
+        .ok_or_else(reset)?;
+    let mut bytes = URL_SAFE_NO_PAD.decode(input).map_err(|_| reset())?;
+    let (nonce, data) = bytes.split_at_mut_checked(12).ok_or_else(reset)?;
+    let nonce = aead::Nonce::try_assume_unique_for_key(nonce).map_err(|_| reset())?;
+    let plaintext = cursor_key(auth)?
+        .open_in_place(nonce, aead::Aad::from(scope), data)
+        .map_err(|_| reset())?;
+    let (created, value): (i64, Value) = serde_json::from_slice(plaintext).map_err(|_| reset())?;
+    let age = OffsetDateTime::now_utc()
+        .unix_timestamp()
+        .checked_sub(created)
+        .ok_or_else(reset)?;
+    if !(0..MAX_CURSOR_AGE).contains(&age) {
+        return Err(reset());
+    }
+    Ok(value)
+}
+
+async fn round_list(
+    db: &mut PgConnection,
+    project: &str,
+    args: &Value,
+    auth: &Admission,
+) -> Result<Value, Fault> {
+    let limit = bound(args, "limit", 50, 1, 100)?;
+    let states: Vec<&str> = match args.get("state") {
+        None => Vec::new(),
+        Some(value) => {
+            let values = value
+                .as_array()
+                .filter(|a| (1..=5).contains(&a.len()))
+                .ok_or_else(|| Fault::rule("INVALID_INPUT"))?;
+            if values
+                .iter()
+                .any(|v| v.as_str().is_none_or(|s| !STATES.contains(&s)))
+            {
+                return Err(Fault::rule("INVALID_INPUT"));
+            }
+            STATES
+                .iter()
+                .copied()
+                .filter(|state| values.iter().any(|v| v == *state))
+                .collect()
+        }
+    };
+    let task_id = match args.get("task_id") {
+        Some(value) => {
+            let value = id(value)?;
+            Some(sqlx::query_scalar::<_,String>(
+                "SELECT id::text FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2)
+                 AND NOT purged ORDER BY (id=$2) DESC LIMIT 1")
+                .bind(project).bind(value).fetch_optional(&mut *db).await?.ok_or(crate::Error::NotFound)?)
+        }
+        None => None,
+    };
+    let binding = scope(auth, Method::RoundList, project, args);
+    let after = args
+        .get("cursor")
+        .map(|v| open(auth, &binding, v))
+        .transpose()?;
+    let time = after.as_ref().and_then(|v| v[0].as_str());
+    let after_id = after.as_ref().and_then(|v| v[1].as_str());
+    let mut rows = sqlx::query_scalar::<_,Value>(
+        "SELECT jsonb_build_object('id',m.id,'title',m.details->'title','state',m.state,'revision',m.revision,
+               'type_id',m.type_id,'created_at',COALESCE(m.details->'created_at',to_jsonb(m.authored_at)),
+               'task', CASE WHEN m.task_id IS NULL THEN 'null'::jsonb ELSE
+                   jsonb_build_object('id',m.task_id,'key',t.key) END,
+               '_time',COALESCE(m.authored_at,'-infinity'::timestamptz)::text)
+         FROM checklist.media_records m LEFT JOIN checklist.tickets t
+             ON (m.project_id,m.task_id)=(t.project_id,t.id) AND NOT t.purged
+         WHERE m.project_id=$1 AND m.family='media_round'
+           AND m.state IN ('draft','open','closed','canceled','archived')
+           AND (cardinality($2::text[])=0 OR m.state=ANY($2))
+           AND ($3::text IS NULL OR m.task_id=$3)
+           AND ($4::text IS NULL OR (COALESCE(m.authored_at,'-infinity'::timestamptz),m.id) > ($4::text::timestamptz,$5))
+         ORDER BY m.authored_at NULLS FIRST,m.id LIMIT $6")
+        .bind(project).bind(&states).bind(task_id.as_deref()).bind(time).bind(after_id)
+        .bind(limit+1).fetch_all(&mut *db).await?;
+    let next = if rows.len() > limit as usize {
+        rows.pop();
+        let last = rows.last().ok_or_else(|| Fault::rule("CURSOR_RESET"))?;
+        seal(auth, &binding, &json!([last["_time"], last["id"]]))?
+    } else {
+        Value::Null
+    };
+    for row in &mut rows {
+        row.as_object_mut()
+            .expect("projection object")
+            .remove("_time");
+    }
+    Ok(json!({"rounds":rows,"next_cursor":next}))
+}
+
+async fn owner_rounds(db: &mut PgConnection, project: &str, args: &Value) -> Result<Value, Fault> {
+    let record = from_arg(db, project, TYPE, &args["type_id"]).await?;
+    let state = args
+        .get("state")
+        .map(|v| {
+            v.as_str()
+                .filter(|s| STATES.contains(s))
+                .ok_or_else(|| Fault::rule("INVALID_INPUT"))
+        })
+        .transpose()?
+        .unwrap_or("draft");
+    let offset = bound(args, "offset", 0, 0, 10_000)?;
+    let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
+        "{} WHERE project_id=$1 AND family='media_round'
+        AND type_id=$2 AND state=$3 ORDER BY storage_order LIMIT 101 OFFSET $4",
+        select()
+    )))
+    .bind(project)
+    .bind(record.id())
+    .bind(state)
+    .bind(offset)
+    .fetch_all(&mut *db)
+    .await?;
+    let has_more = rows.len() > 100;
+    let mut values = Vec::new();
+    for row in rows.into_iter().take(100) {
+        values.push(decode(db, ROUND, row).await?.body);
+    }
+    Ok(json!({"rows":values,"offset":offset,"has_more":has_more}))
+}
+
+pub(super) async fn owner_header(
+    db: &mut PgConnection,
+    round: &Record,
+    auth: &Admission,
+) -> Result<Value, Fault> {
+    let (definition, context) = parts(db, round).await?;
+    let mut result = round.body.clone();
+    result["task"] = task(db, round).await?;
+    result["type_revision"] = definition.body;
+    result["observed_context_token"] = json!(token(db, round, auth).await?);
+    result["context_sources"] = json!(
+        context_sources(db, &context)
+            .await?
+            .into_iter()
+            .map(|v| v.body)
+            .collect::<Vec<_>>()
+    );
+    result["context"] = context.body;
+    let mut attention = Vec::new();
+    let mut sources = Vec::new();
+    for value in array(&round.body["attention_ids"]) {
+        let record = child(
+            db,
+            round.project(),
+            ATTENTION,
+            id(value)?,
+            "round_id",
+            round.id(),
+        )
+        .await?;
+        let family = if record.body["proposed_type_revision_id"].is_string() {
+            DEFINITION
+        } else {
+            CONTEXT
+        };
+        let source = get_record(
+            db,
+            round.project(),
+            family,
+            required(&record.body, "source_id")?,
+        )
+        .await?;
+        attention.push(record.body);
+        sources.push(source.body);
+    }
+    result["attention"] = json!(attention);
+    result["attention_sources"] = json!(sources);
+    result["manifest"] = manifest(db, round)
+        .await?
+        .map(|r| r.body)
+        .unwrap_or_else(|| json!({}));
+    let intakes: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',id,'state',state) FROM checklist.media_records
+         WHERE project_id=$1 AND round_id=$2 AND family='media_intake' ORDER BY storage_order LIMIT 100")
+        .bind(round.project()).bind(round.id()).fetch_all(db).await?;
+    result["intakes"] = json!(intakes);
+    Ok(result)
+}
+
+pub(super) async fn owner_item(
+    db: &mut PgConnection,
+    round: &Record,
+    item: &Record,
+) -> Result<Value, Fault> {
+    let manifest = manifest(db, round).await?;
+    let member = manifest.as_ref().and_then(|m| {
+        array(&m.body["items"])
+            .iter()
+            .find(|m| m["item_id"] == item.id())
+    });
+    let target = match member {
+        Some(member) => exact_target(db, item, member).await?,
+        None => draft_target(db, item).await?,
+    };
+    let decision = decision(db, item).await?;
+    let mut result = item.body.clone();
+    result["published"] = json!(member.is_some());
+    result["task"] = task(db, item).await?;
+    result["candidates"] = json!(
+        target_candidates(db, item, &target)
+            .await?
+            .into_iter()
+            .map(|r| r.body)
+            .collect::<Vec<_>>()
+    );
+    let (history, current) = suggestions(db, round, item, &target).await?;
+    result["suggestions"] = json!(history);
+    result["agent_suggestions"] = json!(current);
+    result["disposition"] = json!(match &decision {
+        Some(d) if d.body["disposition"] == "withdrawn" => "pending",
+        Some(d) if d.body["review_basis_signature"] == target.body["review_basis_signature"] =>
+            required(&d.body, "disposition")?,
+        Some(_) => "stale",
+        None if member.is_some() && item.body["stale_predecessor_decision_id"].is_string() =>
+            "stale",
+        None => "pending",
+    });
+    result["originals"] = json!(originals(db, &target).await?);
+    result["target"] = target.body;
+    if let Some(decision) = decision {
+        result["decision"] = decision.body;
+    }
+    Ok(result)
+}
+
+pub(super) async fn exact_target(
+    db: &mut PgConnection,
+    item: &Record,
+    member: &Value,
+) -> Result<Record, Fault> {
+    let target = child(
+        db,
+        item.project(),
+        TARGET,
+        required(member, "target_id")?,
+        "item_id",
+        item.id(),
+    )
+    .await?;
+    if target.body["review_basis_signature"] != member["review_basis_signature"]
+        || target.body["revision"] != member["target_revision"]
+    {
+        return Err(Fault::rule("CANONICAL_RECORD_INVALID"));
+    }
+    Ok(target)
+}
+
+async fn decision(db: &mut PgConnection, item: &Record) -> Result<Option<Record>, Fault> {
+    match item.body["last_decision_id"].as_str() {
+        Some(id) => Ok(Some(
+            child(db, item.project(), DECISION, id, "item_id", item.id()).await?,
+        )),
+        None => Ok(None),
+    }
+}
+
+async fn originals(db: &mut PgConnection, target: &Record) -> Result<Vec<Value>, Fault> {
+    let mut result = Vec::new();
+    for value in array(&target.body["attachment_reference_ids"]) {
+        let reference = id(value)?;
+        let original:Option<Value> = sqlx::query_scalar(
+            "SELECT jsonb_build_object('reference_id',$2::text,'attachment_id',h.attachment_id,
+                'name',o.display_name,'size',o.size,'sha256',encode(o.sha256,'hex'),
+                'availability',CASE WHEN o.state='available' THEN 'available' ELSE 'unavailable' END)
+             FROM checklist.storage_holds h
+             JOIN checklist.objects o ON o.id=h.object_id AND o.project_id=h.project_id
+             WHERE h.project_id=$1 AND h.id=$2 AND h.owner_reference_id=$3
+               AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>clock_timestamp())
+               AND o.bucket_role='managed' AND h.attachment_id IS NOT NULL")
+            .bind(target.project()).bind(reference).bind(target.body["attachment_owner_id"].as_str())
+            .fetch_optional(&mut *db).await?;
+        result.push(original.unwrap_or_else(|| {
+            json!({"reference_id":reference,
+            "availability":"unavailable","unavailable_reason":"missing"})
+        }));
+    }
+    Ok(result)
+}
+
+pub(super) async fn worker_round(
+    db: &mut PgConnection,
+    round: &Record,
+    args: &Value,
+    access: &mut PageAccess<'_>,
+) -> Result<Value, Fault> {
+    let auth = access.auth;
+    let manifest = manifest(db, round).await?;
+    let mut result = pick(
+        &round.body,
+        &[
+            "id",
+            "project_id",
+            "type_id",
+            "title",
+            "state",
+            "revision",
+            "origin",
+            "created_at",
+            "task_id",
+        ],
+    );
+    if round.body["origin"] == "agent" {
+        result["author"] = round.body["author"].clone();
+        result["author_session_id"] = round.body["author_session_id"].clone();
+    }
+    if let Some(closure) = round.body.get("closure") {
+        result["closure"] = pick(
+            closure,
+            &["counts", "total", "closed_at", "follow_ups", "outcomes"],
+        );
+    }
+    if let Some(sent) = round.body.get("last_result_sent") {
+        result["last_result_sent"] = safe_send(sent);
+    }
+    result["task"] = task(db, round).await?;
+    result["observed_context_token"] = json!(token(db, round, auth).await?);
+    result["context_attention"] = json!(!array(&round.body["attention_ids"]).is_empty());
+    result["manifest"] = manifest
+        .as_ref()
+        .map(|r| pick(&r.body, &["id", "digest"]))
+        .unwrap_or_else(|| json!({}));
+    let (definition, context) = parts(db, round).await?;
+    let active = matches!(round.body["state"].as_str(), Some("draft" | "open"));
+    let super::lists::ItemPage { mut summary, rows } = super::lists::page(
+        db,
+        round,
+        manifest.as_ref(),
+        &definition,
+        args,
+        access,
+        Method::RoundGet,
+    )
+    .await?;
+    let mut items = Vec::new();
+    for super::lists::ItemRow {
+        reference: row,
+        item,
+        target,
+        task,
+    } in rows
+    {
+        let mut value = pick(
+            &target.body,
+            &[
+                "title",
+                "metadata",
+                "review_basis_signature",
+                "candidate_ids",
+                "publication_ready",
+            ],
+        );
+        value["id"] = json!(item.id());
+        value["item_id"] = json!(item.id());
+        value["revision"] = row["revision"].clone();
+        value["expected_revision"] = row["revision"].clone();
+        value["target_id"] = json!(target.id());
+        value["task"] = task;
+        value["disposition"] = row["disposition"].clone();
+        if let Some(id) = item.body.get("task_id") {
+            value["task_id"] = id.clone();
+        }
+        if active {
+            let draft;
+            let selected_draft = if item.body["draft_target_id"] == target.id() {
+                &target
+            } else {
+                draft = draft_target(db, &item).await?;
+                &draft
+            };
+            let projected = preview(db, &item, selected_draft, &definition, &context).await?;
+            value["publication_preview"] =
+                pick(&projected, &["review_basis_signature", "publication_ready"]);
+            value["publication_preview"]["target_id"] = json!(selected_draft.id());
+        }
+        if let Some(id) = row["decision_id"].as_str().filter(|v| !v.is_empty()) {
+            let decision = child(db, item.project(), DECISION, id, "item_id", item.id()).await?;
+            let mut safe = pick(
+                &decision.body,
+                &[
+                    "id",
+                    "project_id",
+                    "round_id",
+                    "item_id",
+                    "target_id",
+                    "disposition",
+                    "winner_id",
+                    "none_fit",
+                    "note",
+                    "created_at",
+                    "supersedes_decision_id",
+                    "withdraws_decision_id",
+                ],
+            );
+            safe["decision_id"] = json!(decision.id());
+            safe["decided_at"] = decision.body["created_at"].clone();
+            for (key, val) in pick(
+                &safe,
+                &["decision_id", "decided_at", "winner_id", "none_fit", "note"],
+            )
+            .as_object()
+            .expect("closed decision")
+            {
+                value[key] = val.clone();
+            }
+            value["decision"] = safe;
+        }
+        value["agent_suggestions"] = json!(suggestions(db, round, &item, &target).await?.1);
+        items.push(value);
+    }
+    result["items"] = json!(items);
+    summary["rows"] = json!(items);
+    for (key, value) in pick(
+        &summary,
+        &[
+            "rows",
+            "total",
+            "counts",
+            "snapshot",
+            "has_more",
+            "next_cursor",
+            "requires_current_observation",
+        ],
+    )
+    .as_object()
+    .expect("projected page")
+    {
+        result[key] = value.clone();
+    }
+    Ok(result)
+}
+
+pub(super) async fn suggestions(
+    db: &mut PgConnection,
+    round: &Record,
+    item: &Record,
+    target: &Record,
+) -> Result<(Vec<Value>, Vec<Value>), Fault> {
+    let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
+        "{} WHERE project_id=$1 AND family='media_suggestion'
+        AND round_id=$2 AND item_id=$3 ORDER BY storage_order DESC LIMIT 100",
+        select()
+    )))
+    .bind(item.project())
+    .bind(round.id())
+    .bind(item.id())
+    .fetch_all(&mut *db)
+    .await?;
+    let mut history = Vec::new();
+    let mut current = Vec::new();
+    for row in rows {
+        let mut suggestion = decode(db, SUGGESTION, row).await?.body;
+        let lineage = target.body["published_from_target_id"].as_str();
+        let selected = suggestion["target_id"] == target.id()
+            || (suggestion["target_phase"] == "draft"
+                && lineage.is_some_and(|id| suggestion["target_id"] == id));
+        let stale = !selected
+            || suggestion["review_basis_signature"] != target.body["review_basis_signature"];
+        let dismissed = matches!(
+            suggestion["disposition"].as_str(),
+            Some("changes_requested" | "needs_look")
+        ) && round.body["dismissed_suggestions"].as_object().is_some_and(
+            |values| {
+                values.values().any(|entry| {
+                    entry["target_id"] == target.id()
+                        || lineage.is_some_and(|id| entry["target_id"] == id)
+                })
+            },
+        );
+        suggestion["display_only"] = json!(true);
+        suggestion["stale"] = json!(stale || dismissed);
+        suggestion["dismissed"] = json!(dismissed);
+        if !suggestion["source"].is_string() {
+            suggestion["source"] = json!("agent");
+        }
+        suggestion["source_label"] = json!("Recorded worker");
+        suggestion["author_display"] = suggestion["source_label"].clone();
+        if !stale && !dismissed {
+            let mut safe = pick(
+                &suggestion,
+                &["id", "disposition", "note", "author_display", "source"],
+            );
+            if safe.get("note").is_none() {
+                safe["note"] = json!("");
+            }
+            current.push(safe);
+        }
+        history.push(suggestion);
+    }
+    Ok((history, current))
+}

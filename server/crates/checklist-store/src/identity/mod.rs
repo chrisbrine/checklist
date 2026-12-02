@@ -2,6 +2,8 @@
 
 mod broker;
 mod challenges;
+#[path = "../media_authoring/access.rs"]
+mod media_authoring_access;
 mod owner;
 mod pairing;
 mod reauth;

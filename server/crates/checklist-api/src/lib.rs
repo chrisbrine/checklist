@@ -37,4 +37,4 @@ pub mod projects;
 pub mod tickets;
 
 pub mod triages;
-
+pub mod media_authoring;

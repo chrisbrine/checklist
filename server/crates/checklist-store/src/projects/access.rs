@@ -381,6 +381,11 @@ impl IdentityService {
                     proof,
                     command_id: queued.command_id.clone(),
                 };
+                if let Some(media) = crate::media_authoring::Method::operation(method) {
+                    return self
+                        .apply_media_operation(db, media, &intent["args"], scope, &subject, actor)
+                        .await;
+                }
                 projects::execute(db, method, Some(&queued.project), &intent["args"], &actor).await
             })
             .await
