@@ -48,6 +48,11 @@ pinned decision `2f621029` ("local mode stays the default").
     guests) and Beszel containers, which bind `/mnt/pool` read-only for disk usage, get a masking mount over the Checklist backup path. The
     8A gate checks that no other container reaches the path and that the backup root holds no plaintext. A backup is verified after
     encryption by decrypting it and checking its digests. Manual recovery works with the stock `age -d` tool.
+16. T3 Code (orchestrator decision under the owner's direction "if not and it just depends on the agents themselves its ok", 2 December
+    2026): agents in T3 Code use Checklist through the shared MCP configuration and the 6A broker, with no change to T3. **Start in T3** is off
+    in this release: T3's stock CLI sends the first prompt before it returns a thread ID, so the server cannot prove the T3-to-provider
+    conversation mapping before that prompt. The server refuses the start with `T3_START_UNAVAILABLE`; the app hides the action. Open in T3
+    stays for links that an agent's verified self-attachment records.
 
 ## Facts this plan uses (measured 1 December 2026)
 
