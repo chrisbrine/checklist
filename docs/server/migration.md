@@ -68,8 +68,10 @@ journal rows, events, payload parts and nested imported envelopes. Strip reusabl
 authority, byte-bearing read results and local file capabilities. The portable
 format contains safe references and data only. An owner download uses the typed
 `portable_export` manifest and exact parts in `checklist-exports/portable/`.
-Full operator recovery images and manifests use a separate encrypted restore-only
-bucket and credential set. The signer and client transfer edge have no access.
+Full operator recovery images and manifests use the private backup filesystem.
+On Nalgrove it defaults to `/mnt/pool/backups/checklist` on the HDD pool. Only
+the recovery worker can read the root. Recovery uses the selected verified dump
+and matching object bytes at its capture point.
 An operator-produced portable projection must pass the same allowlist before
 publication. See [backup and migration](objects.md#backup-and-migration).
 They may contain historical cryptographic verifier state, never plaintext live
@@ -240,4 +242,5 @@ Verify one successful legacy call. With either flag set, uncertain effect, missi
 journal or unavailable proof, keep both sides fenced and fix forward on the canonical
 target. A return to Swift then needs a separately approved and tested reconciliation
 of new records/files/receipts or explicit owner acceptance of exact loss. Keep
-independent backups and rollback material through the owner's retention decision.
+the pre-upgrade backup and rollback material until verification of the upgraded
+installation. Then apply the [backup count and holds](objects.md#backup-and-migration).

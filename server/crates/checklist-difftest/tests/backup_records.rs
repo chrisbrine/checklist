@@ -12,7 +12,14 @@ async fn backup_component_and_swift_cases() {
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/3Hb/scenarios.json")).unwrap();
     let actual = scenarios::run().await;
-    assert_eq!(actual, expected);
+    for field in ["committed", "first_error", "retention", "restore"] {
+        assert_eq!(actual[field], expected[field], "{field}");
+    }
+    // Swift still accepts a local owner answer and uses a daily rule.
+    assert_eq!(
+        actual["consent"]["foreign_answer"],
+        expected["consent"]["foreign_answer"]
+    );
     println!("3Hb {actual}");
 }
 
@@ -34,6 +41,16 @@ async fn retention_crosses_inventory_pages() {
 #[tokio::test]
 async fn retention_counts_only_verified_usable_generations() {
     scenarios::retention_counts_only_verified_usable_generations().await;
+}
+
+#[tokio::test]
+async fn retention_uses_signed_installation_count() {
+    scenarios::retention_uses_signed_installation_count().await;
+}
+
+#[tokio::test]
+async fn retention_protects_the_pre_upgrade_backup() {
+    scenarios::retention_protects_the_pre_upgrade_backup().await;
 }
 
 #[tokio::test]

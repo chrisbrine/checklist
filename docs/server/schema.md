@@ -247,11 +247,12 @@ unavailable-copy retry still follows the source's one-time rule. Record its
 consumption under the same receipt fence and retain consumption across import.
 Keep transient failures and media reader-hold recovery on their own source rules.
 
-Only current-incarnation `backup_retention_confirmations` can authorize automatic
-pruning. A confirmation references the exact response and its verified owner
-proof, or the signed owner Settings command. The retention write/prune fence checks
-the current installation, incarnation, destination, form and rule as applicable.
-Legacy confirmations and unverified labels have no authority there.
+`installation.backup_keep_count` is a non-null integer of at least 1 with a
+default of 2. Update it under the backup fence through the owner's signed
+`backup_retention_set` command. The same fence protects prune admission and
+binds the count to the reviewed digest. Verified publications and decreases
+queue automatic pruning. Keep `backup_retention_confirmations` as history
+from the old rule. Its records never set the installation count.
 
 ### Epic deletion
 

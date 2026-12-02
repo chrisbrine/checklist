@@ -25,7 +25,7 @@ use crate::{
     identity::{AgentAction, AuthError, IdentityService, Mutation, OwnerCommand, VerifiedOwner},
 };
 use checklist_domain::{
-    backup_records::{Method, RestoreArguments, Rule},
+    backup_records::{Method, RestoreArguments, RetentionSettings},
     identity::{Audience, Digest, Permission, identifier_valid},
 };
 use serde::de::DeserializeOwned;
@@ -107,8 +107,6 @@ impl BackupRecords {
             return Err(Error::Unauthorized.into());
         }
         let project = project.ok_or(Error::InvalidInput)?;
-        let subject = self.identity.authenticate(access, Audience::Agent).await?;
-        let principal = &subject.principal;
         Ok(self
             .identity
             .submit_agent(
@@ -120,12 +118,11 @@ impl BackupRecords {
                 args,
                 async move |db| {
                     if method == Method::ApplyAnswer {
-                        return consent::apply(
+                        return consent::refuse_answer(
                             db,
                             project,
                             id(args, "request_id")?,
                             id(args, "response_id")?,
-                            principal,
                         )
                         .await;
                     }
@@ -344,7 +341,7 @@ pub fn validate(method: Method, args: &Value) -> Result<(), Error> {
             }
         }
         Method::RetentionSet => {
-            if !decode::<Rule>(args)?.valid() {
+            if !decode::<RetentionSettings>(args)?.valid() {
                 return Err(Error::InvalidInput);
             }
         }

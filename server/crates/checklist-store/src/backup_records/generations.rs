@@ -4,12 +4,12 @@ use crate::{
     admission::{Terminal, TransactionWork},
     queues::{Job, enqueue_job},
 };
-use checklist_domain::{backup_records::Rule, identity::Digest};
+use checklist_domain::identity::Digest;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection};
 use std::collections::BTreeSet;
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 const INVENTORY_PAGE: i64 = 128;
@@ -50,12 +50,7 @@ struct Decision {
 
 struct Plan {
     selection: Selection,
-    trigger: Option<String>,
-    confirmation: Option<Uuid>,
-    rule: Rule,
-    now: OffsetDateTime,
-    first_day: time::Date,
-    days: BTreeSet<time::Date>,
+    keep_count: i32,
     newest: i32,
     cursor: Option<(OffsetDateTime, String)>,
     digest: Digest,
@@ -67,33 +62,18 @@ struct Plan {
 
 impl Plan {
     async fn new(db: &mut PgConnection, selection: Selection) -> Result<Self, Error> {
-        let confirmation = consent::current(db).await?;
-        let rule = confirmation
-            .as_ref()
-            .map_or(Rule::PROPOSED, consent::Confirmation::rule);
-        let confirmation = confirmation.map(|entry| entry.id);
-        let (now, capture_active): (OffsetDateTime, bool) = sqlx::query_as(
-            "SELECT statement_timestamp(),
-                    EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state IN ('draining','capturing'))",
+        let keep_count = consent::keep_count(db).await?;
+        let capture_active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state IN ('draining','capturing'))",
         ).fetch_one(db).await?;
         Ok(Self {
             selection,
-            trigger: match selection {
-                Selection::Automatic(trigger) => Some(trigger.to_string()),
-                _ => None,
-            },
-            confirmation,
-            rule,
-            now,
-            first_day: now
-                .date()
-                .saturating_sub(Duration::days(i64::from(rule.daily_days) - 1)),
-            days: BTreeSet::new(),
+            keep_count,
             newest: 0,
             cursor: None,
             digest: Digest::canonical(&(
-                "backup-retention-v2",
-                confirmation,
+                "backup-retention-count",
+                keep_count,
                 selection,
                 capture_active,
             ))?,
@@ -148,21 +128,9 @@ impl Plan {
     fn decide(&mut self, row: Generation) -> Result<(Decision, Option<Value>), Error> {
         let mut reasons = Vec::new();
         let complete = row.state == "complete";
-        if row.verified {
-            if self.newest < self.rule.newest_count {
-                self.newest += 1;
-                reasons.push("newest");
-            }
-            if row.created_at > self.now {
-                reasons.push("future_capture_time");
-            }
-            let day = row.created_at.date();
-            if self.rule.daily_days > 0
-                && (self.first_day..=self.now.date()).contains(&day)
-                && self.days.insert(day)
-            {
-                reasons.push("daily");
-            }
+        if row.verified && self.newest < self.keep_count {
+            self.newest += 1;
+            reasons.push("newest");
         }
         if complete {
             if !row.verified {
@@ -188,9 +156,6 @@ impl Plan {
         }
         if self.capture_active || row.direct_capture {
             reasons.push("backup_capture_active");
-        }
-        if self.trigger.as_deref() == Some(&row.id) {
-            reasons.push("completed_backup_trigger");
         }
         if row.locator.is_none() {
             reasons.push("exact_locator_unavailable");
@@ -218,7 +183,7 @@ impl Plan {
         json!({
             "preview_sha256":self.digest,"snapshot_count":self.total,"complete_count":self.complete,
             "incomplete_count":self.total-self.complete,"prune_count":self.prune,
-            "retained_count":self.total-self.prune,"owner_confirmed":self.confirmation.is_some(),
+            "retained_count":self.total-self.prune,"backup_keep_count":self.keep_count,
             "physical_space_freed":null,
         })
     }
@@ -265,7 +230,6 @@ pub async fn prune_preview(db: &mut PgConnection, selection: Selection) -> Resul
 pub enum PruneError {
     Store(Error),
     PreviewChanged,
-    Unconfirmed,
     CaptureActive,
 }
 
@@ -274,7 +238,6 @@ impl PruneError {
         match self {
             Self::Store(error) => error.code(),
             Self::PreviewChanged => "BACKUP_PRUNE_PREVIEW_CHANGED",
-            Self::Unconfirmed => "BACKUP_RETENTION_UNCONFIRMED",
             Self::CaptureActive => "BACKUP_CAPTURE_ACTIVE",
         }
     }
@@ -348,10 +311,7 @@ async fn admit_candidates(
         }
         for row in page {
             let (decision, locator) = plan.decide(row)?;
-            if decision.prune
-                && (plan.confirmation.is_some()
-                    || matches!(plan.selection, Selection::IncompleteOnly))
-            {
+            if decision.prune {
                 let retirement = admit_one(db, decision, locator.ok_or(Error::Conflict)?).await?;
                 emit(db, retirement).await?;
             }
@@ -359,9 +319,6 @@ async fn admit_candidates(
     }
     if plan.digest != reviewed {
         return Err(PruneError::PreviewChanged);
-    }
-    if plan.confirmation.is_none() && !matches!(plan.selection, Selection::IncompleteOnly) {
-        return Err(PruneError::Unconfirmed);
     }
     Ok(())
 }
@@ -603,21 +560,24 @@ pub async fn publish_verified_backup(
         "reason":published.intent["args"]["reason"],
     })));
     work.protected_refcount = 1;
-    if consent::current(db).await?.is_some() {
-        let trigger = operation_id.to_string();
-        enqueue_job(
-            db,
-            &Job {
-                kind: RETENTION_JOB_KIND,
-                dedupe_key: &trigger,
-                project_id: None,
-                machine_id: None,
-                target_id: &trigger,
-                target_generation: None,
-            },
-        )
-        .await?;
-        work.wake_jobs = true;
-    }
+    enqueue_retention(db, operation_id).await?;
+    work.wake_jobs = true;
     Ok(work)
+}
+
+pub(super) async fn enqueue_retention(db: &mut PgConnection, trigger: Uuid) -> Result<(), Error> {
+    let trigger = trigger.to_string();
+    enqueue_job(
+        db,
+        &Job {
+            kind: RETENTION_JOB_KIND,
+            dedupe_key: &trigger,
+            project_id: None,
+            machine_id: None,
+            target_id: &trigger,
+            target_generation: None,
+        },
+    )
+    .await?;
+    Ok(())
 }

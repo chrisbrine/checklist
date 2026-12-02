@@ -543,9 +543,9 @@ thread under its own gate.
 | `backup_pin` | `POST /v1/commands/backup_pin` | Catalog, App |
 | `backup_prune` | `POST /v1/commands/backup_prune` | Catalog, App |
 | `backup_prune_preview` | POST /v1/commands/backup_prune_preview. Admits a scoped preview operation. | Catalog, App |
-| `backup_retention_apply_answer` | POST /v1/commands/backup_retention_apply_answer. Under the retention write fence require the exact latest complete answer to the current form with verified owner proof from this installation and incarnation. An imported or pre-restore answer returns `answer_from_other_installation` in the existing refusal envelope. | Catalog |
-| `backup_retention_get` | `GET /v1/queries/backup_retention_get` | Catalog, App |
-| `backup_retention_set` | `POST /v1/commands/backup_retention_set` | Catalog, App |
+| `backup_retention_apply_answer` | Legacy POST. Returns `BACKUP_RETENTION_ANSWER_REFUSED` with `owner_settings_required` for a locally proved answer or `answer_from_other_installation` for an imported or pre-restore answer. | Catalog |
+| `backup_retention_get` | Owner-only `GET /v1/queries/backup_retention_get`. Includes the installation's `backup_keep_count`. | Catalog, App |
+| `backup_retention_set` | `POST /v1/commands/backup_retention_set`. Signed owner admission over `{"backup_keep_count":2}`, with no project scope. Accepts an integer between 1 and 2,147,483,647. A decrease queues a prune through the existing worker lane. | Catalog, App |
 | `backup_retention_status` | `GET /v1/queries/backup_retention_status` | Catalog |
 | `cleanup_job_cancel` | `POST /v1/commands/cleanup_job_cancel` | Catalog, App |
 | `cleanup_job_get` | `GET /v1/queries/cleanup_job_get` | Catalog |

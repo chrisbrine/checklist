@@ -10,7 +10,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 const PAGE: i64 = 128;
@@ -130,8 +130,8 @@ impl SnapshotWriter for PgDump {
     }
 }
 
-/// The operator selects a private owned scratch directory and independent
-/// recovery credentials. This worker has no signing or client route.
+/// Captures use a private backup root and an operator-owned scratch directory.
+/// This worker has no signing or client route.
 pub struct Captures {
     primary: PgPool,
     incarnation: Uuid,
@@ -159,7 +159,10 @@ impl Captures {
         managed: ExactStorage,
         recovery: ExactStorage,
     ) -> Result<Self, Error> {
-        if managed.bucket() == recovery.bucket() {
+        if managed.is_backup_root()
+            || !recovery.is_backup_root()
+            || managed.bucket() == recovery.bucket()
+        {
             return Err(Error::Forbidden);
         }
         Ok(Self {
@@ -1000,34 +1003,27 @@ struct ManifestLocator {
 
 struct RetirementRun<'a> {
     generation: Uuid,
-    id: Uuid,
     receipt: String,
     intent: &'a serde_json::Value,
 }
 
 impl Captures {
-    /// Reconcile the already-admitted 3Hb intent. The manifest is moved last.
-    /// An uncertain copy consumes its dispatch and keeps the generation
-    /// retiring until exact readback succeeds or an operator repairs it.
+    /// Reconcile the already-admitted intent. Keep the manifest until the
+    /// managed bytes and dump are gone. An uncertain effect stays retiring.
     pub async fn retire(
         &self,
         generation: Uuid,
         intent: &serde_json::Value,
-        private_manifest: &Path,
     ) -> Result<VerifiedRetirement, Error> {
-        tokio::time::timeout(
-            CAPTURE_TIMEOUT,
-            self.retire_inner(generation, intent, private_manifest),
-        )
-        .await
-        .map_err(|_| Error::Unproved)?
+        tokio::time::timeout(CAPTURE_TIMEOUT, self.retire_inner(generation, intent))
+            .await
+            .map_err(|_| Error::Unproved)?
     }
 
     async fn retire_inner(
         &self,
         generation: Uuid,
         intent: &serde_json::Value,
-        private_manifest: &Path,
     ) -> Result<VerifiedRetirement, Error> {
         let binding: RetirementBinding =
             serde_json::from_value(intent.clone()).map_err(|_| Error::Unproved)?;
@@ -1049,12 +1045,11 @@ impl Captures {
         };
         let run = RetirementRun {
             generation,
-            id: binding.intent_id,
             receipt: format!("backup-trash:{}", binding.intent_id),
             intent,
         };
         let mut db = exclusive_effect(&self.primary, generation).await?;
-        let ready=sqlx::query(
+        sqlx::query(
             "INSERT INTO checklist.internal_receipts(id,family,revision,subject_id,state,created_at,details)
              SELECT $1,'backup_trash',1,g.id,'pending',clock_timestamp(),jsonb_build_object('next',0)
              FROM checklist.backup_generations g JOIN checklist.objects m ON m.id=g.manifest_object
@@ -1064,8 +1059,10 @@ impl Captures {
         ).bind(&run.receipt).bind(generation.to_string()).bind(intent).bind(row.object_id)
             .bind(row.object_revision).bind(&row.key).bind(&row.bucket).bind(proof.sha256.as_slice()).bind(row.size)
             .execute(&mut *db).await?.rows_affected();
-        let (completed,mut next):(bool,i64)=sqlx::query_as(
-            "SELECT r.state='complete',(r.details->>'next')::bigint FROM checklist.internal_receipts r
+        let (completed,next,objects):(bool,i64,Option<i64>)=sqlx::query_as(
+            "SELECT r.state='complete',(r.details->>'next')::bigint,
+                    COALESCE((r.details->>'object_count')::bigint,g.object_count)
+             FROM checklist.internal_receipts r
              JOIN checklist.backup_generations g ON g.id=r.subject_id AND g.state='retiring' AND g.retirement=$3
              WHERE r.id=$1 AND r.subject_id=$2 AND r.family='backup_trash'",
         ).bind(&run.receipt).bind(generation.to_string()).bind(intent).fetch_optional(&mut *db).await?.ok_or(Error::Changed)?;
@@ -1075,19 +1072,56 @@ impl Captures {
                 intent: intent.clone(),
             });
         }
-        if ready == 1
-            || !tokio::fs::try_exists(private_manifest)
-                .await
-                .map_err(|_| Error::Unproved)?
-        {
-            self.recovery
-                .download(&source, create_private(private_manifest).await?)
-                .await?;
-        }
-        if read_proof(file_reader(private_manifest).await?).await? != source.proof {
+        let objects = match objects {
+            Some(objects) if next > objects => objects,
+            expected => {
+                self.retire_payload(&mut db, &run, &source, next, expected)
+                    .await?
+            }
+        };
+        if !(0..=MAX_CAPTURE_OBJECTS).contains(&objects) || !(0..=objects + 2).contains(&next) {
             return Err(Error::Unproved);
         }
-        let mut input = file_reader(private_manifest).await?;
+        if next <= objects + 1 {
+            self.retire_part(&mut db, &run, objects + 1, &source, objects)
+                .await?;
+        }
+        self.recovery
+            .finish_retirement(generation, &source.locator)
+            .await?;
+        let changed = sqlx::query(
+            "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1
+             WHERE id=$1 AND (details->>'next')::bigint=$2 AND NOT details ? 'dispatch'",
+        )
+        .bind(&run.receipt)
+        .bind(objects + 2)
+        .execute(&mut *db)
+        .await?
+        .rows_affected();
+        if changed != 1 {
+            return Err(Error::Unproved);
+        }
+        Ok(VerifiedRetirement {
+            generation,
+            intent: intent.clone(),
+        })
+    }
+
+    async fn retire_payload(
+        &self,
+        db: &mut PgConnection,
+        run: &RetirementRun<'_>,
+        manifest: &StoredObject,
+        next: i64,
+        expected_objects: Option<i64>,
+    ) -> Result<i64, Error> {
+        let mut file = self.recovery.open_backup_file(&manifest.locator).await?;
+        if read_proof(&mut file).await? != manifest.proof {
+            return Err(Error::Unproved);
+        }
+        file.rewind().await.map_err(|_| Error::Unproved)?;
+        let mut input = BufReader::new(file);
+        let generation = run.generation;
         let header: ManifestHeader =
             serde_json::from_slice(&read_line(&mut input).await?.ok_or(Error::Unproved)?)
                 .map_err(|_| Error::Unproved)?;
@@ -1095,7 +1129,8 @@ impl Captures {
             || header.format != "checklist-store-snapshot"
             || header.version != 1
             || !(0..=MAX_CAPTURE_OBJECTS).contains(&header.objects)
-            || !(0..=header.objects + 2).contains(&next)
+            || !(0..=header.objects).contains(&next)
+            || expected_objects.is_some_and(|objects| header.objects != objects)
             || !header
                 .database
                 .locator
@@ -1117,38 +1152,16 @@ impl Captures {
             }
             prior = Some(part.id);
             if ordinal >= next {
-                self.retire_part(&mut db, &run, ordinal, &part.backup)
+                self.retire_part(db, run, ordinal, &part.backup, header.objects)
                     .await?;
-                next += 1;
             }
         }
         if read_line(&mut input).await?.is_some() {
             return Err(Error::Unproved);
         }
-        if next == header.objects {
-            self.retire_part(&mut db, &run, next, &header.database)
-                .await?;
-            next += 1;
-        }
-        if next == header.objects + 1 {
-            self.retire_part(&mut db, &run, next, &source).await?;
-        }
-        let changed = sqlx::query(
-            "UPDATE checklist.internal_receipts SET state='complete',revision=revision+1
-             WHERE id=$1 AND (details->>'next')::bigint=$2 AND NOT details ? 'dispatch'",
-        )
-        .bind(&run.receipt)
-        .bind(header.objects + 2)
-        .execute(&mut *db)
-        .await?
-        .rows_affected();
-        if changed != 1 {
-            return Err(Error::Unproved);
-        }
-        Ok(VerifiedRetirement {
-            generation,
-            intent: intent.clone(),
-        })
+        self.retire_part(db, run, header.objects, &header.database, header.objects)
+            .await?;
+        Ok(header.objects)
     }
 
     async fn retire_part(
@@ -1157,11 +1170,8 @@ impl Captures {
         run: &RetirementRun<'_>,
         ordinal: i64,
         source: &StoredObject,
+        objects: i64,
     ) -> Result<(), Error> {
-        let target = self.recovery.locator(&format!(
-            "trash/expire/{}/{}/{ordinal}",
-            run.generation, run.id
-        ))?;
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
         lock(&mut tx).await?;
@@ -1169,12 +1179,12 @@ impl Captures {
             "SELECT r.details->>'dispatch' FROM checklist.internal_receipts r
              JOIN checklist.backup_generations g ON g.id=r.subject_id
              WHERE r.id=$1 AND (r.details->>'next')::bigint=$2 AND g.state='retiring' AND g.retirement=$3
+               AND NOT g.pinned AND g.upgrade_protection IS NULL
                AND NOT EXISTS(SELECT FROM checklist.backup_object_pins p WHERE p.backup_id=g.id AND p.released_at IS NULL)
                AND NOT EXISTS(SELECT FROM checklist.storage_holds h WHERE h.owner_reference_id=g.id
                                                          AND h.kind='restore_backup' AND h.state='active')
              FOR UPDATE OF g,r",
         ).bind(&run.receipt).bind(ordinal).bind(run.intent).fetch_optional(&mut *tx).await?.ok_or(Error::Unproved)?;
-        let dispatch = old.is_none();
         if let Some(key) = old {
             if key != source.locator.key() {
                 return Err(Error::Unproved);
@@ -1185,26 +1195,25 @@ impl Captures {
                 .bind(&run.receipt).bind(source.locator.key()).execute(&mut *tx).await?;
         }
         tx.commit().await?;
-        if dispatch {
-            self.recovery.copy_local(source, &target).await?;
-        } else {
-            self.recovery
-                .verify(&StoredObject {
-                    locator: target,
-                    proof: source.proof,
-                })
-                .await?;
-        }
         if !self.recovery.absent(&source.locator).await? {
-            self.recovery.remove(&source.locator).await?;
+            self.recovery.verify(source).await?;
         }
+        self.recovery.remove(&source.locator).await?;
         if !self.recovery.absent(&source.locator).await? {
             return Err(Error::Unproved);
         }
+        // Keep the validated count with progress so replay can finish after the manifest is gone.
         sqlx::query(
-            "UPDATE checklist.internal_receipts SET revision=revision+1,details=jsonb_build_object('next',$2::bigint)
+            "UPDATE checklist.internal_receipts SET revision=revision+1,
+             details=jsonb_build_object('next',$2::bigint,'object_count',$4::bigint)
              WHERE id=$1 AND details->>'dispatch'=$3",
-        ).bind(&run.receipt).bind(ordinal+1).bind(source.locator.key()).execute(db).await?;
+        )
+        .bind(&run.receipt)
+        .bind(ordinal + 1)
+        .bind(source.locator.key())
+        .bind(objects)
+        .execute(db)
+        .await?;
         Ok(())
     }
 }

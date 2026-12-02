@@ -30,6 +30,8 @@ pub const WORKER_COMMANDS: &[Method] = &[
 pub const OWNER_QUERIES: &[Method] = &[Method::RetentionGet, Method::RetentionStatus];
 pub const WORKER_QUERIES: &[Method] = &[Method::RetentionStatus];
 
+/// RetentionSet binds the exact installation count to the owner's signed
+/// command. The shared envelope must pass the body and signature unchanged.
 pub fn decode_arguments(method: Method, body: &[u8]) -> Result<Value, Error> {
     if body.len() > 16 * 1024 {
         return Err(Error::InvalidInput);

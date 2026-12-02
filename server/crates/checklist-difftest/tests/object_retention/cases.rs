@@ -29,6 +29,7 @@ use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use std::{
     env,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
@@ -41,10 +42,12 @@ struct Gear {
     routes: Routes,
     managed: ExactStorage,
     recovery: ExactStorage,
+    exports: ExactStorage,
     cleanup: Cleanup,
     capture: Captures,
     publisher: PortablePublisher,
     scratch: PathBuf,
+    backup_root: PathBuf,
 }
 
 fn setting(name: &str) -> &'static str {
@@ -104,35 +107,34 @@ impl Gear {
             &[83; 32],
             objects,
         );
-        let cleanup = Cleanup::new(
-            f.pool.clone(),
-            incarnation,
-            bucket(managed),
-            bucket(exports),
-        )
-        .unwrap();
-        let capture = Captures::new(
-            f.pool.clone(),
-            incarnation,
-            bucket(managed),
-            bucket(exports),
-        )
-        .unwrap();
-        let publisher = PortablePublisher::new(f.pool.clone(), bucket(exports));
         let root = PathBuf::from(
             env::var_os("CHECKLIST_TEST_S3_SCRATCH_DIR").expect("disposable owned gate scratch"),
         );
         let scratch = root.join(format!("4b-{}", Uuid::new_v4()));
         tokio::fs::create_dir(&scratch).await.unwrap();
+        let backup_root = scratch.join("backup-root");
+        tokio::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&backup_root)
+            .await
+            .unwrap();
+        let recovery = || ExactStorage::backup_root(Some(&backup_root)).unwrap();
+        let cleanup =
+            Cleanup::new(f.pool.clone(), incarnation, bucket(managed), recovery()).unwrap();
+        let capture =
+            Captures::new(f.pool.clone(), incarnation, bucket(managed), recovery()).unwrap();
+        let publisher = PortablePublisher::new(f.pool.clone(), bucket(exports));
         Self {
             f,
             routes,
             managed: bucket(managed),
-            recovery: bucket(exports),
+            recovery: recovery(),
+            exports: bucket(exports),
             cleanup,
             capture,
             publisher,
             scratch,
+            backup_root,
         }
     }
 
@@ -367,7 +369,7 @@ async fn backup_finish(
         )
         .await
         .unwrap();
-    // Revisit the exact S3 objects and snapshot digest after the worker's
+    // Revisit the exact recovery files and snapshot digest after the worker's
     // staged result was not consumed. The fixture writer cannot create twice.
     let resumed = g
         .capture
@@ -406,6 +408,175 @@ async fn backup_finish(
         panic!("capture publication failed: {:?}", operation_result.state);
     };
     result["manifest_sha256"].as_str().unwrap().to_owned()
+}
+
+pub async fn count_prune() {
+    use backup_records::Selection;
+    use checklist_domain::identity::Digest;
+
+    let g = Gear::new().await;
+    ticket(&g.f.pool, "count-prune", 300).await;
+    g.object("count-prune", b"managed bytes for recovery").await;
+    let service = BackupRecords::new(g.f.store.clone(), g.f.service.clone());
+    let backups = g.backup_root.join("system/backups");
+    let mut ids = Vec::new();
+    for _ in 0..3 {
+        let (operation, lease, run) = backup_start(&g, &service).await;
+        g.capture.begin(operation).await.unwrap();
+        backup_finish(&g, operation, &lease, &run, 1).await;
+        let generation = backups.join(operation.to_string());
+        for kind in ["database", "managed", "manifest"] {
+            let mut entries = tokio::fs::read_dir(generation.join(kind)).await.unwrap();
+            let file = entries.next_entry().await.unwrap().unwrap();
+            let metadata = file.metadata().await.unwrap();
+            assert!(metadata.is_file() && metadata.len() > 0);
+            assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            assert!(entries.next_entry().await.unwrap().is_none());
+        }
+        ids.push(operation);
+    }
+    let [old, middle, newest] = ids.try_into().unwrap();
+    let prune = async |trigger, expected: Uuid| {
+        let selection = Selection::Automatic(trigger);
+        let mut tx = g.f.pool.begin().await.unwrap();
+        let preview = backup_records::prune_preview(&mut tx, selection)
+            .await
+            .unwrap();
+        assert_eq!(preview["prune_count"], 1);
+        let digest = serde_json::from_value(preview["preview_sha256"].clone()).unwrap();
+        let admitted = backup_records::admit_prune(&mut tx, selection, digest)
+            .await
+            .unwrap();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].backup_id, expected.to_string());
+        tx.commit().await.unwrap();
+        let retired = g
+            .capture
+            .retire(expected, &admitted[0].intent)
+            .await
+            .unwrap();
+        let replay = g
+            .capture
+            .retire(expected, &admitted[0].intent)
+            .await
+            .unwrap();
+        let mut tx = g.f.pool.begin().await.unwrap();
+        api::finish_prune(&mut tx, retired).await.unwrap();
+        api::finish_prune(&mut tx, replay).await.unwrap();
+        tx.commit().await.unwrap();
+        assert!(!backups.join(expected.to_string()).exists());
+    };
+    prune(newest, old).await;
+    assert!(backups.join(middle.to_string()).is_dir());
+    assert!(backups.join(newest.to_string()).is_dir());
+    let before = {
+        let mut tx = g.f.pool.begin().await.unwrap();
+        let result = backup_records::prune_preview(&mut tx, Selection::Complete)
+            .await
+            .unwrap();
+        assert_eq!(result["prune_count"], 0);
+        serde_json::from_value::<Digest>(result["preview_sha256"].clone()).unwrap()
+    };
+    let args = json!({"backup_keep_count":1});
+    let proof = sign_command(&g.f, Method::RetentionSet.name(), None, &args).await;
+    let saved = backup_api::submit(
+        &service,
+        &g.f.owner.access_token,
+        None,
+        Method::RetentionSet,
+        &args,
+        proof.mutation(),
+    )
+    .await
+    .unwrap()
+    .outcome;
+    assert!(
+        matches!(saved, ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data)))
+        if data["backup_keep_count"] == 1)
+    );
+    let trigger = proof.headers.challenge_id;
+    let queued: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM checklist.worker_jobs WHERE kind=$1 AND target_id=$2 AND state='ready'",
+    ).bind(backup_records::RETENTION_JOB_KIND).bind(trigger.to_string()).fetch_one(&g.f.pool).await.unwrap();
+    assert_eq!(queued, 1);
+    let mut tx = g.f.pool.begin().await.unwrap();
+    let stale = backup_records::admit_prune(&mut tx, Selection::Complete, before).await;
+    assert_eq!(stale.err().unwrap().code(), "BACKUP_PRUNE_PREVIEW_CHANGED");
+    tx.rollback().await.unwrap();
+    prune(trigger, middle).await;
+    let mut remaining = tokio::fs::read_dir(backups).await.unwrap();
+    assert_eq!(
+        remaining.next_entry().await.unwrap().unwrap().file_name(),
+        newest.to_string().as_str()
+    );
+    assert!(remaining.next_entry().await.unwrap().is_none());
+}
+
+pub async fn incomplete_prune() {
+    let g = Gear::new().await;
+    ticket(&g.f.pool, "incomplete-prune", 300).await;
+    g.object("incomplete-prune", b"managed bytes for incomplete recovery")
+        .await;
+    let service = BackupRecords::new(g.f.store.clone(), g.f.service.clone());
+    let (generation, lease, run) = backup_start(&g, &service).await;
+    g.capture.begin(generation).await.unwrap();
+    backup_finish(&g, generation, &lease, &run, 1).await;
+    let id = generation.to_string();
+    // Keep the sealed manifest and exact locator of an incomplete generation.
+    sqlx::query(
+        "UPDATE checklist.backup_generations SET state='incomplete',object_count=NULL,
+         cleanup_proof_order=NULL,verified_at=NULL,completed_at=NULL WHERE id=$1",
+    )
+    .bind(&id)
+    .execute(&g.f.pool)
+    .await
+    .unwrap();
+
+    let selection = backup_records::Selection::IncompleteOnly;
+    let mut tx = g.f.pool.begin().await.unwrap();
+    let preview = backup_records::prune_preview(&mut tx, selection)
+        .await
+        .unwrap();
+    assert_eq!(preview["prune_count"], 1);
+    let digest = serde_json::from_value(preview["preview_sha256"].clone()).unwrap();
+    let admitted = backup_records::admit_prune(&mut tx, selection, digest)
+        .await
+        .unwrap();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted[0].backup_id, id);
+    tx.commit().await.unwrap();
+    let intent = &admitted[0].intent;
+
+    // An unlisted file blocks directory removal after the manifest is unlinked.
+    let directory = g.backup_root.join("system/backups").join(&id);
+    let manifest = g
+        .backup_root
+        .join(intent["manifest"]["key"].as_str().unwrap());
+    assert!(manifest.is_file());
+    let obstacle = directory.join("unlisted");
+    tokio::fs::write(&obstacle, b"keep").await.unwrap();
+    let error = g.capture.retire(generation, intent).await.err();
+    assert!(matches!(error, Some(Error::Unproved)), "{error:?}");
+    assert!(!manifest.exists());
+    assert!(obstacle.is_file());
+
+    tokio::fs::rename(obstacle, g.scratch.join("unlisted"))
+        .await
+        .unwrap();
+    let retired = g.capture.retire(generation, intent).await.unwrap();
+    let replay = g.capture.retire(generation, intent).await.unwrap();
+    assert!(!directory.exists());
+    let mut tx = g.f.pool.begin().await.unwrap();
+    api::finish_prune(&mut tx, retired).await.unwrap();
+    api::finish_prune(&mut tx, replay).await.unwrap();
+    tx.commit().await.unwrap();
+    let state: String =
+        sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")
+            .bind(id)
+            .fetch_one(&g.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(state, "retired");
 }
 
 pub async fn restart_capture(interruption: &str) {
@@ -1083,7 +1254,7 @@ async fn portable(g: &Gear, backup: &BackupRecords, generation: Uuid, source_man
     id[8] = (id[8] & 0x3f) | 0x80;
     let part_id = Uuid::from_bytes(id);
     let part_locator = g
-        .recovery
+        .exports
         .locator(&format!("portable/{export}/{part_id}"))
         .unwrap();
     let [first_part, _] = projection();
@@ -1095,7 +1266,7 @@ async fn portable(g: &Gear, backup: &BackupRecords, generation: Uuid, source_man
                   'verifying',now(),now())",
     ).bind(part_id).bind(part_locator.bucket()).bind(part_locator.key()).bind(part_bytes)
         .execute(&g.f.pool).await.unwrap();
-    assert!(g.recovery.absent(&part_locator).await.unwrap());
+    assert!(g.exports.absent(&part_locator).await.unwrap());
     assert_export_unpublished(&g.f.pool, export).await;
     let draft = g
         .publisher
@@ -1107,7 +1278,7 @@ async fn portable(g: &Gear, backup: &BackupRecords, generation: Uuid, source_man
         )
         .await
         .unwrap();
-    assert!(!g.recovery.absent(&part_locator).await.unwrap());
+    assert!(!g.exports.absent(&part_locator).await.unwrap());
     assert_export_unpublished(&g.f.pool, export).await;
     g.f.store
         .finish_operation(owner(), scope, &run, &lease, &Runner, async |tx| {
@@ -1337,17 +1508,8 @@ async fn retirement_order(g: &Gear, generation: Uuid, object: Uuid, worker: Uuid
             (project_id,job_id,page_id,page_generation,first_item,item_count,last_backup_proof_order)
          VALUES($1,$2,'proof-audit-page','fixture-generation',0,1,$3)",
     ).bind(PROJECT).bind(&job).bind(generation_order).execute(&g.f.pool).await.unwrap();
-    let manifest = g.scratch.join("prune-source");
-    let pruned = g
-        .capture
-        .retire(generation, &intent, &manifest)
-        .await
-        .unwrap();
-    let replay = g
-        .capture
-        .retire(generation, &intent, &manifest)
-        .await
-        .unwrap();
+    let pruned = g.capture.retire(generation, &intent).await.unwrap();
+    let replay = g.capture.retire(generation, &intent).await.unwrap();
     let mut tx = g.f.pool.begin().await.unwrap();
     api::finish_prune(&mut tx, pruned).await.unwrap();
     api::finish_prune(&mut tx, replay).await.unwrap();

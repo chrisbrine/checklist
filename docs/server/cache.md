@@ -71,12 +71,16 @@ ready and checkpoint cursors. Before publishing a cursor, durably record its
 frontier outside the failed primary's sole failure domain or prove that the
 candidate already durably has that frontier. Force a final commit frontier after
 draining the fenced old primary, or use a prequalified durability guarantee
-covering all commits through the loss. Require durable WAL lineage and replay
-through the proved frontier, including the transaction backing each publication
+covering all commits through the loss and each transaction backing a publication
 watermark. A sampled LSN, highest acknowledged receipt or candidate event head
 alone cannot establish continuity. An unplanned loss without all-commit proof
 uses explicit recovery. Same-incarnation failover stays disabled until this
 protocol is implemented and qualified.
+
+The current recovery point is a verified full PostgreSQL dump and its paired
+object copies. Recovering from it can lose later commits. The backup policy uses
+the configured backup filesystem and has no continuous WAL archive or off-box
+copy. See [backup and migration](objects.md#backup-and-migration).
 
 Explicit operator recovery fences admission while reconciling effects and unknown
 command outcomes. Rotate incarnation, the command admission MAC key and

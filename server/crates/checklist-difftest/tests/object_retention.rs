@@ -61,6 +61,22 @@ async fn restart_after_capture_dispatch_before_upload() {
 }
 
 #[tokio::test]
+async fn count_prune_reclaims_only_admitted_backup_files() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::count_prune().await;
+}
+
+#[tokio::test]
+async fn incomplete_prune_replays_without_catalog_count_or_manifest_file() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        return;
+    }
+    cases::incomplete_prune().await;
+}
+
+#[tokio::test]
 async fn schedule_pages_fit_the_byte_budget() {
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
         return;

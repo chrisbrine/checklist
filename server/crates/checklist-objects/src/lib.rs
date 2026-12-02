@@ -1,6 +1,8 @@
 //! S3-compatible object storage for Checklist.
 
 pub mod backend;
+pub mod backups;
+pub mod cleanup;
 pub mod reads;
 pub mod uploads;
 pub mod versions;
@@ -166,5 +168,3 @@ mod tests {
         }
     }
 }
-pub mod backups;
-pub mod cleanup;

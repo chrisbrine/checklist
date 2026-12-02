@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use std::{net::IpAddr, path::Path};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::Error;
+use super::{Error, root::BackupRoot};
 
 const PART_BYTES: usize = 8 * 1024 * 1024;
 const MAX_PARTS: usize = 10_000;
@@ -44,11 +44,15 @@ pub struct StoredObject {
     pub proof: FileProof,
 }
 
-/// A private, single-bucket client. Construct a separate instance with
-/// independent credentials and endpoint for the recovery failure domain.
+/// A private, single-namespace store for exact, verified objects.
 pub struct ExactStorage {
-    client: Client,
+    backend: StorageBackend,
     bucket: String,
+}
+
+enum StorageBackend {
+    S3(Client),
+    BackupRoot(BackupRoot),
 }
 
 impl ExactStorage {
@@ -72,9 +76,51 @@ impl ExactStorage {
         }
         Locator::new(bucket, "_checklist_probe")?;
         Ok(Self {
-            client: backend::client(&endpoint, region, key, secret, ca)?,
+            backend: StorageBackend::S3(backend::client(&endpoint, region, key, secret, ca)?),
             bucket: bucket.into(),
         })
+    }
+
+    pub fn backup_root(root: Option<&Path>) -> Result<Self, Error> {
+        let root = root.unwrap_or_else(|| Path::new(super::DEFAULT_BACKUP_ROOT));
+        Ok(Self {
+            backend: StorageBackend::BackupRoot(BackupRoot::open(root)?),
+            bucket: "checklist-recovery".into(),
+        })
+    }
+
+    fn s3(&self) -> Result<&Client, Error> {
+        match &self.backend {
+            StorageBackend::S3(client) => Ok(client),
+            StorageBackend::BackupRoot(_) => Err(Error::Forbidden),
+        }
+    }
+
+    pub(super) fn is_backup_root(&self) -> bool {
+        matches!(self.backend, StorageBackend::BackupRoot(_))
+    }
+
+    pub(super) async fn open_backup_file(
+        &self,
+        locator: &Locator,
+    ) -> Result<tokio::fs::File, Error> {
+        self.require(locator)?;
+        match &self.backend {
+            StorageBackend::BackupRoot(root) => root.read(locator).await,
+            StorageBackend::S3(_) => Err(Error::Forbidden),
+        }
+    }
+
+    pub(super) async fn finish_retirement(
+        &self,
+        generation: uuid::Uuid,
+        manifest: &Locator,
+    ) -> Result<(), Error> {
+        self.require(manifest)?;
+        match &self.backend {
+            StorageBackend::BackupRoot(root) => root.finish_retirement(generation, manifest).await,
+            StorageBackend::S3(_) => Err(Error::Forbidden),
+        }
     }
 
     pub fn bucket(&self) -> &str {
@@ -95,8 +141,11 @@ impl ExactStorage {
 
     pub async fn absent(&self, locator: &Locator) -> Result<bool, Error> {
         self.require(locator)?;
+        if let StorageBackend::BackupRoot(root) = &self.backend {
+            return root.absent(locator).await;
+        }
         match self
-            .client
+            .s3()?
             .head_object()
             .bucket(&self.bucket)
             .key(locator.key())
@@ -112,7 +161,7 @@ impl ExactStorage {
     async fn open(&self, object: &StoredObject) -> Result<(ByteStream, String), Error> {
         self.require(&object.locator)?;
         let response = self
-            .client
+            .s3()?
             .get_object()
             .bucket(&self.bucket)
             .key(object.locator.key())
@@ -139,6 +188,10 @@ impl ExactStorage {
 
     /// Use one verified GET and verify the exact byte stream independently.
     pub async fn verify(&self, object: &StoredObject) -> Result<(), Error> {
+        self.require(&object.locator)?;
+        if let StorageBackend::BackupRoot(root) = &self.backend {
+            return root.verify(object).await;
+        }
         let (body, _) = self.open(object).await?;
         let actual = read_proof(body.into_async_read()).await?;
         if actual == object.proof {
@@ -150,7 +203,10 @@ impl ExactStorage {
 
     pub async fn remove(&self, locator: &Locator) -> Result<(), Error> {
         self.require(locator)?;
-        self.client
+        if let StorageBackend::BackupRoot(root) = &self.backend {
+            return root.remove(locator).await;
+        }
+        self.s3()?
             .delete_object()
             .bucket(&self.bucket)
             .key(locator.key())
@@ -160,7 +216,7 @@ impl ExactStorage {
         Ok(())
     }
 
-    /// Copy when the caller holds the exact effect's worker fence. An existing
+    /// Copy within Garage under the exact effect's worker fence. An existing
     /// destination is never replaced.
     pub async fn copy_local(
         &self,
@@ -174,7 +230,7 @@ impl ExactStorage {
         if !self.absent(destination).await? {
             return Err(Error::Changed);
         }
-        self.client
+        self.s3()?
             .copy_object()
             .bucket(&self.bucket)
             .key(destination.key())
@@ -214,6 +270,11 @@ impl ExactStorage {
         target: &Self,
         destination: &Locator,
     ) -> Result<(), Error> {
+        self.require(&source.locator)?;
+        if let StorageBackend::BackupRoot(root) = &self.backend {
+            let file = root.read(&source.locator).await?;
+            return target.upload(destination, file, source.proof).await;
+        }
         let (body, _) = self.open(source).await?;
         target
             .upload(destination, body.into_async_read(), source.proof)
@@ -244,6 +305,11 @@ impl ExactStorage {
         mut reader: impl tokio::io::AsyncRead + Unpin,
         expected: FileProof,
     ) -> Result<(), Error> {
+        self.require(locator)?;
+        if let StorageBackend::BackupRoot(root) = &self.backend {
+            return root.write(locator, reader, expected).await;
+        }
+        let client = self.s3()?;
         if !self.absent(locator).await?
             || expected.bytes.div_ceil(PART_BYTES as u64) > MAX_PARTS as u64
         {
@@ -259,7 +325,7 @@ impl ExactStorage {
             if FileProof::of(&bytes) != expected {
                 return Err(Error::Unproved);
             }
-            self.client
+            client
                 .put_object()
                 .bucket(&self.bucket)
                 .key(locator.key())
@@ -268,8 +334,7 @@ impl ExactStorage {
                 .await
                 .map_err(|_| backend::Error::Store)?;
         } else {
-            let created = self
-                .client
+            let created = client
                 .create_multipart_upload()
                 .bucket(&self.bucket)
                 .key(locator.key())
@@ -278,8 +343,7 @@ impl ExactStorage {
                 .map_err(|_| backend::Error::Store)?;
             let id = created.upload_id().ok_or(Error::Unproved)?;
             if let Err(error) = self.multipart(locator, id, &mut reader, expected).await {
-                let _ = self
-                    .client
+                let _ = client
                     .abort_multipart_upload()
                     .bucket(&self.bucket)
                     .key(locator.key())
@@ -303,6 +367,7 @@ impl ExactStorage {
         reader: &mut (impl tokio::io::AsyncRead + Unpin),
         expected: FileProof,
     ) -> Result<(), Error> {
+        let client = self.s3()?;
         let mut hash = digest::Context::new(&digest::SHA256);
         let mut remaining = expected.bytes;
         let mut parts = Vec::new();
@@ -315,8 +380,7 @@ impl ExactStorage {
                 .map_err(|_| Error::Unproved)?;
             hash.update(&part);
             let ordinal = parts.len() as i32 + 1;
-            let written = self
-                .client
+            let written = client
                 .upload_part()
                 .bucket(&self.bucket)
                 .key(locator.key())
@@ -339,7 +403,7 @@ impl ExactStorage {
         {
             return Err(Error::Unproved);
         }
-        self.client
+        client
             .complete_multipart_upload()
             .bucket(&self.bucket)
             .key(locator.key())
@@ -358,31 +422,47 @@ impl ExactStorage {
     pub async fn download(
         &self,
         object: &StoredObject,
-        mut writer: impl tokio::io::AsyncWrite + Unpin,
+        writer: impl tokio::io::AsyncWrite + Unpin,
     ) -> Result<(), Error> {
-        let (mut body, _) = self.open(object).await?;
-        let mut hash = digest::Context::new(&digest::SHA256);
-        let mut size = 0u64;
-        while let Some(bytes) = body.try_next().await.map_err(|_| backend::Error::Store)? {
-            size = size
-                .checked_add(bytes.len() as u64)
-                .ok_or(Error::Unproved)?;
-            if size > object.proof.bytes {
-                return Err(Error::Unproved);
-            }
-            hash.update(&bytes);
-            writer
-                .write_all(&bytes)
-                .await
-                .map_err(|_| Error::Unproved)?;
+        self.require(&object.locator)?;
+        if let StorageBackend::BackupRoot(root) = &self.backend {
+            return copy_verified(root.read(&object.locator).await?, writer, object.proof).await;
         }
-        writer.flush().await.map_err(|_| Error::Unproved)?;
-        if size == object.proof.bytes && finish(hash.finish()) == object.proof.sha256 {
-            Ok(())
-        } else {
-            Err(Error::Unproved)
-        }
+        let (body, _) = self.open(object).await?;
+        copy_verified(body.into_async_read(), writer, object.proof).await
     }
+}
+
+pub(super) async fn copy_verified(
+    mut reader: impl tokio::io::AsyncRead + Unpin,
+    mut writer: impl tokio::io::AsyncWrite + Unpin,
+    expected: FileProof,
+) -> Result<(), Error> {
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut remaining = expected.bytes;
+    let mut buffer = vec![0; 64 * 1024];
+    while remaining > 0 {
+        let limit = remaining.min(buffer.len() as u64) as usize;
+        let size = reader
+            .read(&mut buffer[..limit])
+            .await
+            .map_err(|_| Error::Unproved)?;
+        if size == 0 {
+            return Err(Error::Unproved);
+        }
+        remaining -= size as u64;
+        hash.update(&buffer[..size]);
+        writer
+            .write_all(&buffer[..size])
+            .await
+            .map_err(|_| Error::Unproved)?;
+    }
+    if reader.read(&mut [0]).await.map_err(|_| Error::Unproved)? != 0
+        || finish(hash.finish()) != expected.sha256
+    {
+        return Err(Error::Unproved);
+    }
+    writer.flush().await.map_err(|_| Error::Unproved)
 }
 
 trait EncodedSource {

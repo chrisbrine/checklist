@@ -113,7 +113,12 @@ does not change observable behavior.
 | Database | Private Compose network and persistent PostgreSQL volume. | Private PostgreSQL service and SSD volume. Only the server and backup operator role can connect. |
 | Objects | The local bundle uses Garage 2.6.0 on a private network. The loopback TLS transfer profile must qualify before serving real objects. | Separate Caddy object origin and enforcing transfer edge with a restricted SigV4 surface. Caddy preserves the signed authority, path, query and headers. PostgreSQL and raw S3 ports remain private. |
 | Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use HTTPS on Caddy 443. Authelia may protect operator views. Client API/S3 routes use Checklist/SigV4 authentication without a browser login redirect. |
-| Operations | Named volumes, independent backup target and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Send verified backups to an independent failure domain. Run the recovery worker with its own process identity and private storage access. Phase 8 qualifies reachability and denied access. |
+| Operations | Named volumes, configurable private backup root and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Give the recovery worker its own identity and mount the backup root at `/mnt/pool/backups/checklist` on the HDD pool, separate from the live SSD volumes. Backrest's nightly `/srv/appdata` snapshot covers configuration. Phase 8 qualifies the mount, reachability and denied access. |
+
+The recovery worker publishes a PostgreSQL dump and its matching object copies.
+The signed installation setting `backup_keep_count` defaults to 2. The server
+uses these snapshots for recovery. There is no continuous WAL archive or
+off-box copy. See [backup and migration](objects.md#backup-and-migration).
 
 Use `GET /health/live` for process liveness. Keep the phase-0b `/healthz` and `/readyz`
 paths as aliases for existing probes. `GET /health/ready` also checks migration level,

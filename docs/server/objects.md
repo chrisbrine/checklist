@@ -1,7 +1,7 @@
 # Managed objects
 
 PostgreSQL owns identity, authorization, versions, references, holds and retention.
-Private Garage 2.6.0 stores bytes. Use abstract exact-version locators. If a backend
+Private Garage 2.6.0 stores live object and portable export bytes. Use abstract exact-version locators. If a backend
 cannot select its own immutable version, the key must be unrepeatable and immutable
 for the entire life of the locator. Verify both contracts before using either.
 No design step relies on S3 object tags or enumerating a bucket to decide ownership.
@@ -11,11 +11,11 @@ was checked 1 December 2026.
 
 ## Buckets and keys
 
-Use separate private managed, portable export, operator recovery and quarantine
-bucket roles. Provision distinct bucket aliases. Use independent failure-domain
-storage and credentials for operator recovery. Only the maintenance identity may
-copy, finalize or remove managed versions. The client signer and edge have no
-operator recovery credentials, network route or bucket permission. Their proxy
+Use separate private managed, portable export and quarantine bucket roles.
+Provision distinct bucket aliases. Operator recovery uses a private filesystem
+root and the logical locator namespace `checklist-recovery`. Only the maintenance
+identity may copy, finalize or remove managed versions. Only the recovery worker
+has access to the backup root. The client signer and edge proxy
 forwards only the exact transfer routes. Retention, ownership, holds and artifact
 types live in PostgreSQL. Garage 2.6.0 provides prefix lifecycle and does not
 provide S3 object tags. Use neither tag APIs nor tag-based lifecycle or policy.
@@ -28,7 +28,7 @@ provide S3 object tags. Use neither tag APIs nor tag-based lifecycle or policy.
 | Protected Trash copy | `trash/held/<UTC-yyyy-mm-dd>/<object-id>/<intent-id>` |
 | Released Trash lifecycle prefix | `trash/expire/<object-id>/<intent-id>` |
 | Portable export in `checklist-exports` | `portable/<export-id>/<part-id>`, including the portable manifest |
-| Operator recovery generation | `system/backups/<generation>/<kind>/<object-id>`, including the sealed recovery manifest, in the restore-only bucket |
+| Operator recovery generation | `<backup-root>/system/backups/<generation>/<kind>/<object-id>`, including the sealed recovery manifest |
 
 Limit encoded key length to 1,024 bytes before reservation. Use deterministic
 UTF-8 segment escaping. Reject traversal, separators inside segments, ambiguous
@@ -200,6 +200,14 @@ publishes a new immutable live version with fresh authority.
 
 ## Backup and migration
 
+Each backup contains a full PostgreSQL dump, exact managed object copies and a
+sealed manifest. Configure a private backup root for the recovery worker. On
+Nalgrove it defaults to `/mnt/pool/backups/checklist` on the HDD pool, with the
+database and live objects on SSD. Use an existing worker-owned directory with
+mode 0700 on a verified mount. Recovery uses a verified snapshot and can lose
+changes made after its capture. Continuous WAL archiving and off-box copies
+are outside this policy.
+
 The client export command publishes an immutable typed `portable_export` for the
 exact backup ID, signed scope, format version and current incarnation. A dedicated
 publisher builds its manifest and exact parts from the authorized portable
@@ -231,16 +239,25 @@ independent hash/readback, DB snapshot digest checks and atomic manifest publica
 Resume or abort by durable barrier/intent state after restart. An explicit abort
 retires the failed capture's protection only after no copy depends on it. Every
 reference writer, check, read-hold admission and final removal uses the same
-object/ticket fence and rechecks admitted intent under it. Backup-generation
-retirement obeys its own holds and dependent pins. Under the backup fence,
+object/ticket fence and rechecks admitted intent under it.
+
+Keep the newest `backup_keep_count` verified backups, ordered by capture time
+descending then backup ID ascending. The setting defaults to 2 and has a minimum
+of 1. Incomplete and unverified captures never occupy a slot. Restore holds,
+owner pins, cleanup proof pins and pre-upgrade protection can retain extra
+backups. A pre-upgrade backup stays protected until the upgrade has been verified
+and its historical protection is explicitly released. Automatic pruning runs
+after verified publication or a decrease in the count. Under the backup fence,
 recheck restore holds, capture barriers and exact proof pins before admitting
-a prune. A cleanup observation watermark carries no hold. Freeze the exact
+a prune. Bind the count into the reviewed preview. A cleanup observation watermark carries no hold. Freeze the exact
 retirement intent and mark the generation `retiring` in the same commit.
 Exclude it from backup reads, restore and proof selection before any byte
-movement. Reconcile the admitted Trash move by exact locator across restart.
+removal. Reconcile the admitted file removals by exact locator across restart.
+Remove the manifest after the managed copies and dump, then remove the empty
+generation directory.
 Once proved complete, clear the live locator and proof rows no longer pinned
 and keep the generation as a `retired` tombstone with its original ordinal.
-An unproved Trash move stays `retiring` for reconciliation. Retirement never
+An unproved removal stays `retiring` for reconciliation. Retirement never
 restores proof eligibility or reuses the ordinal.
 Keep both job and page observations intact. Only a strictly newer verified
 generation can rearm an eligible hold. Update the individual observation

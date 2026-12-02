@@ -397,16 +397,31 @@ pub async fn backup_publication_and_prune_share_the_fence() {
     let f = Fixture::new().await;
     f.store.prepare_event_window().await.unwrap();
     let service = BackupRecords::new(f.store.clone(), f.service.clone());
+    let (old, _) = backup(&f, &service, 50).await;
+    let old_lease = f
+        .store
+        .claim_jobs(
+            &WorkerLane {
+                kind: records::RETENTION_JOB_KIND,
+                machine_id: None,
+                owner: Uuid::new_v4(),
+            },
+            1,
+        )
+        .await
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(old_lease.target_id, old);
     complete(
         submit(
             &f,
             &service,
             Method::RetentionSet,
-            json!({"newest_count":1,"daily_days":0}),
+            json!({"backup_keep_count":1}),
         )
         .await,
     );
-    let (old, _) = backup(&f, &service, 50).await;
     let selection = Selection::Automatic(old.parse().unwrap());
     let reviewed: Digest =
         serde_json::from_value(preview_selection(&f, selection).await["preview_sha256"].clone())
@@ -490,21 +505,6 @@ pub async fn backup_publication_and_prune_share_the_fence() {
     });
     published.unwrap();
 
-    let old_lease = f
-        .store
-        .claim_jobs(
-            &WorkerLane {
-                kind: records::RETENTION_JOB_KIND,
-                machine_id: None,
-                owner: Uuid::new_v4(),
-            },
-            1,
-        )
-        .await
-        .unwrap()
-        .pop()
-        .unwrap();
-    assert_eq!(old_lease.target_id, old);
     let reviewed =
         serde_json::from_value(preview_selection(&f, selection).await["preview_sha256"].clone())
             .unwrap();
@@ -512,8 +512,9 @@ pub async fn backup_publication_and_prune_share_the_fence() {
     let admitted = records::admit_prune(&mut tx, selection, reviewed)
         .await
         .unwrap();
-    assert_eq!(admitted.len(), 1);
+    assert_eq!(admitted.len(), 2);
     assert_eq!(admitted[0].backup_id, published_first.to_string());
+    assert_eq!(admitted[1].backup_id, old);
     tx.commit().await.unwrap();
     f.store.complete_job(&old_lease).await.unwrap();
     let newer: i64 = sqlx::query_scalar(
@@ -544,7 +545,7 @@ pub async fn accepted_restore_protects_source_before_claim() {
             &f,
             &service,
             Method::RetentionSet,
-            json!({"newest_count":1,"daily_days":0}),
+            json!({"backup_keep_count":1}),
         )
         .await,
     );
@@ -744,7 +745,7 @@ pub async fn retention_crosses_inventory_pages() {
             &f,
             &service,
             Method::RetentionSet,
-            json!({"newest_count":1000,"daily_days":366}),
+            json!({"backup_keep_count":1365}),
         )
         .await,
     );
@@ -761,16 +762,12 @@ pub async fn retention_crosses_inventory_pages() {
         "INSERT INTO checklist.backup_generations(id,revision,state,created_at,verified_at,manifest_object,manifest_sha256)
          SELECT 'same-'||lpad(n::text,4,'0'),1,'complete',date_trunc('day',statement_timestamp()),statement_timestamp(),
                 g.manifest_object,g.manifest_sha256
-         FROM checklist.backup_generations g CROSS JOIN generate_series(1,1000) AS n WHERE g.id=$1
-         UNION ALL
-         SELECT 'daily-'||lpad(n::text,4,'0'),1,'complete',date_trunc('day',statement_timestamp())-n*interval '1 day',
-                statement_timestamp(),g.manifest_object,g.manifest_sha256
-         FROM checklist.backup_generations g CROSS JOIN generate_series(1,365) AS n WHERE g.id=$1",
+         FROM checklist.backup_generations g CROSS JOIN generate_series(1,1365) AS n WHERE g.id=$1",
     ).bind(&old).execute(&f.pool).await.unwrap();
     let planned = preview(&f).await;
     assert_eq!(planned["snapshot_count"], 1367);
     assert_eq!(planned["prune_count"], 1);
-    assert!(kept(&planned, "daily-0365", "daily"));
+    assert!(kept(&planned, "same-1365", "newest"));
     assert!(kept(&planned, &pinned, "owner_pinned"));
     let mut tx = f.pool.begin().await.unwrap();
     let mut emitted = 0;
@@ -821,7 +818,7 @@ pub async fn retention_counts_only_verified_usable_generations() {
             &f,
             &service,
             Method::RetentionSet,
-            json!({"newest_count":1,"daily_days":2}),
+            json!({"backup_keep_count":1}),
         )
         .await,
     );
@@ -844,7 +841,6 @@ pub async fn retention_counts_only_verified_usable_generations() {
     .unwrap();
     let planned = preview(&f).await;
     assert!(kept(&planned, &old, "newest"));
-    assert!(kept(&planned, &old, "daily"));
     assert!(kept(
         &planned,
         "missing-verification",
@@ -857,6 +853,136 @@ pub async fn retention_counts_only_verified_usable_generations() {
     ));
     assert!(kept(&planned, &missing_object, "verification_unavailable"));
     assert_eq!(planned["prune_count"], 0);
+}
+
+pub async fn retention_uses_signed_installation_count() {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    let service = BackupRecords::new(f.store.clone(), f.service.clone());
+    let (old, _) = backup(&f, &service, 60).await;
+    let (middle, _) = backup(&f, &service, 50).await;
+    let (newest, _) = backup(&f, &service, 40).await;
+    sqlx::query(
+        "INSERT INTO checklist.backup_generations(id,revision,state,created_at)
+                 VALUES('newer-unverified',1,'incomplete',clock_timestamp())",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let two = preview(&f).await;
+    assert_eq!(two["backup_keep_count"], 2);
+    assert_eq!(two["prune_count"], 1);
+    assert!(kept(&two, &middle, "newest") && kept(&two, &newest, "newest"));
+    assert!(!kept(&two, &old, "newest"));
+    assert!(kept(&two, "newer-unverified", "unrecorded_or_incomplete"));
+    for malformed in [
+        br#"{"backup_keep_count":0}"#.as_slice(),
+        br#"{"backup_keep_count":-1}"#,
+        br#"{"backup_keep_count":1.5}"#,
+        br#"{"backup_keep_count":"1"}"#,
+        br#"{"backup_keep_count":2147483648}"#,
+        br#"{"backup_keep_count":1,"backup_keep_count":2}"#,
+        br#"{"newest_count":1,"daily_days":0}"#,
+    ] {
+        assert!(api::decode_arguments(Method::RetentionSet, malformed).is_err());
+    }
+
+    let args = json!({"backup_keep_count":1});
+    let signed = sign_command(&f, Method::RetentionSet.name(), None, &args).await;
+    let save = || {
+        api::submit(
+            &service,
+            &f.owner.access_token,
+            None,
+            Method::RetentionSet,
+            &args,
+            signed.mutation(),
+        )
+    };
+    assert!(
+        api::submit(
+            &service,
+            &f.owner.access_token,
+            None,
+            Method::RetentionSet,
+            &args,
+            Mutation {
+                signature: None,
+                ..signed.mutation()
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        api::submit(
+            &service,
+            &f.owner.access_token,
+            None,
+            Method::RetentionSet,
+            &json!({"backup_keep_count":3}),
+            signed.mutation(),
+        )
+        .await
+        .is_err()
+    );
+    let receipt = save().await.unwrap().outcome;
+    assert_eq!(save().await.unwrap().outcome, receipt);
+    assert_eq!(complete(receipt)["backup_keep_count"], 1);
+    let one = preview(&f).await;
+    assert_eq!(one["backup_keep_count"], 1);
+    assert_eq!(one["prune_count"], 2);
+    assert!(kept(&one, &newest, "newest"));
+    assert!(!kept(&one, &middle, "newest"));
+}
+
+pub async fn retention_protects_the_pre_upgrade_backup() {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    let service = BackupRecords::new(f.store.clone(), f.service.clone());
+    let (pre_upgrade, _) = backup(&f, &service, 51).await;
+    let (old, _) = backup(&f, &service, 50).await;
+    let (newest, _) = backup(&f, &service, 49).await;
+    complete(
+        submit(
+            &f,
+            &service,
+            Method::RetentionSet,
+            json!({"backup_keep_count":1}),
+        )
+        .await,
+    );
+    let release = json!({"backup_id":pre_upgrade,"pinned":false,"retire_upgrade_protection":true});
+    for protection in ["prepared", "current", "historical"] {
+        sqlx::query("UPDATE checklist.backup_generations SET upgrade_protection=$2 WHERE id=$1")
+            .bind(&pre_upgrade)
+            .bind(protection)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let planned = preview(&f).await;
+        assert!(kept(&planned, &pre_upgrade, "protected_upgrade"));
+        assert!(kept(&planned, &newest, "newest"));
+        let mut tx = f.pool.begin().await.unwrap();
+        let admitted = records::admit_prune(
+            &mut tx,
+            Selection::Complete,
+            serde_json::from_value(planned["preview_sha256"].clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(admitted.len(), 1);
+        assert_eq!(admitted[0].backup_id, old);
+        tx.rollback().await.unwrap();
+        let result = complete(submit(&f, &service, Method::Pin, release.clone()).await);
+        if protection == "historical" {
+            assert!(result["upgrade_protection"].is_null());
+        } else {
+            assert_eq!(result["upgrade_protection"], protection);
+        }
+    }
+    assert_eq!(preview(&f).await["prune_count"], 2);
 }
 
 pub async fn large_restore_preview_preserves_the_owner_projection() {
@@ -936,7 +1062,7 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
         .unwrap();
     assert_eq!(receipt["manifest_sha256"], json!(digest));
     assert!(receipt.get("key").is_none() && receipt.get("path").is_none());
-    // A confirmed rule's due job survives and is separate from the backup receipt.
+    // Automatic prune jobs are durable and independent of backup receipts.
     let jobs: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.worker_jobs
         WHERE kind=$1 AND target_id=ANY($2) AND state='ready'",
@@ -973,7 +1099,7 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
             f,
             service,
             Method::RetentionSet,
-            json!({"newest_count":1,"daily_days":0}),
+            json!({"backup_keep_count":1}),
         )
         .await,
     );
@@ -1389,7 +1515,7 @@ async fn consent(f: &Fixture, service: &BackupRecords) -> Value {
         api::read(service, &f.owner.access_token, None, Method::RetentionGet)
             .await
             .unwrap()["automatic_prune"],
-        false
+        true
     );
 
     let mut tx = f.pool.begin().await.unwrap();
@@ -1437,35 +1563,26 @@ async fn consent(f: &Fixture, service: &BackupRecords) -> Value {
     let response = result["responses"].as_array().unwrap().last().unwrap();
     let response_id = response["id"].as_str().unwrap();
     assert_eq!(response["origin"], "human_ui");
-    let fresh = complete(apply(response_id).await);
-    let live: (String, Uuid, bool) = sqlx::query_as(
-        "SELECT c.live_response_id::text,c.proof_id,c.answered_at=r.created_at
-         FROM checklist.backup_retention_confirmations c JOIN checklist.request_responses r
-           ON (r.project_id,r.request_id,r.id,r.proof_id)=(c.project_id,c.request_id,c.live_response_id,c.proof_id)
-         WHERE c.source='owner_answer'",
-    ).fetch_one(&f.pool).await.unwrap();
-    assert_eq!(
-        live,
-        (response_id.into(), signed.headers.challenge_id, true)
-    );
-    assert_eq!(complete(apply(response_id).await)["already_applied"], true);
-    let mut tx = f.pool.begin().await.unwrap();
-    sqlx::query("DELETE FROM checklist.request_responses WHERE project_id=$1 AND id=$2")
-        .bind(PROJECT)
-        .bind(response_id)
-        .execute(&mut *tx)
+    let ReceiptOutcome::Terminal(Terminal::Failure {
+        code,
+        body: Some(ReceiptBody::Inline(fresh)),
+    }) = apply(response_id).await
+    else {
+        panic!("a Human Request answer changed installation settings");
+    };
+    assert_eq!(code, "BACKUP_RETENTION_ANSWER_REFUSED");
+    assert_eq!(fresh["details"]["reason"], "owner_settings_required");
+    let settings = api::read(service, &f.owner.access_token, None, Method::RetentionGet)
         .await
         .unwrap();
-    let links: (Option<String>, bool) = sqlx::query_as(
-        "SELECT live_response_id::text, answered_at IS NOT NULL
-         FROM checklist.backup_retention_confirmations WHERE source='owner_answer'",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
-    assert_eq!(links, (None, true));
-    tx.rollback().await.unwrap();
-    json!({"foreign_answer":reason["details"]["reason"],"fresh_answer":fresh["status"],"newest_count":fresh["newest_count"]})
+    assert_eq!(settings["backup_keep_count"], 2);
+    let confirmations: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checklist.backup_retention_confirmations")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(confirmations, 0);
+    json!({"foreign_answer":reason["details"]["reason"],"fresh_answer":fresh["details"]["reason"],"backup_keep_count":settings["backup_keep_count"]})
 }
 
 pub async fn run() -> Value {

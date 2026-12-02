@@ -66,48 +66,14 @@ impl RestoreArguments {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-pub struct Rule {
-    pub newest_count: i32,
-    pub daily_days: i32,
+pub struct RetentionSettings {
+    pub backup_keep_count: i32,
 }
 
-impl Rule {
-    pub const PROPOSED: Self = Self {
-        newest_count: 5,
-        daily_days: 7,
-    };
-
+impl RetentionSettings {
     pub fn valid(self) -> bool {
-        (1..=1000).contains(&self.newest_count) && (0..=366).contains(&self.daily_days)
-    }
-
-    pub fn stated(value: &str) -> Option<Self> {
-        fn count(text: &str) -> Option<i32> {
-            if text.starts_with('0') || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            text.parse().ok()
-        }
-        let (newest, rest) = value
-            .trim()
-            .strip_prefix("Newest ")?
-            .split_once(", plus one per day for ")?;
-        let (days, unit) = rest.split_once(' ')?;
-        let ending = unit
-            .strip_prefix("days")
-            .or_else(|| unit.strip_prefix("day"))?;
-        if !ending.is_empty() {
-            let note = ending.strip_prefix(" (")?.strip_suffix(')')?;
-            if note.contains(['(', ')', '\n']) {
-                return None;
-            }
-        }
-        let rule = Self {
-            newest_count: count(newest)?,
-            daily_days: count(days)?,
-        };
-        (rule.valid() && rule.daily_days > 0).then_some(rule)
+        self.backup_keep_count >= 1
     }
 }
