@@ -1,31 +1,34 @@
-use super::{LIMIT, Ticket, bytes, digest, failure, receipts, safe_ticket, ticket};
+use super::{
+    LIMIT, Ticket, bytes, digest, failure, preview_payloads, preview_refs, receipts, safe_ticket,
+    ticket,
+};
 use crate::{Error, events::EventDraft, projects::Fault};
+use checklist_domain::identity::Digest;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
-pub(super) const DEFERRED_PREVIEW_REFERENCES: &str = "PURGE_DEFERRED_PREVIEW_REFERENCES";
-
 #[derive(Serialize, sqlx::FromRow)]
-struct Owned {
+pub(super) struct Owned {
     family: String,
-    id: String,
+    pub(super) id: String,
+    alias: Option<String>,
     source_id: String,
     hash: String,
 }
 
 impl Owned {
-    fn is_exclusive(&self, shared: &HashSet<String>) -> bool {
-        self.family != "cleanup_preview" && !shared.contains(&self.id)
+    pub(super) fn is_exclusive(&self, shared: &HashSet<String>) -> bool {
+        !shared.contains(&self.source_id)
     }
 }
 
-#[derive(Serialize, sqlx::FromRow)]
+#[derive(Serialize, sqlx::FromRow, Eq, Ord, PartialEq, PartialOrd)]
 struct Edge {
     source_id: String,
-    foreign_source: bool,
+    project: Option<String>,
     target: String,
 }
 
@@ -46,6 +49,7 @@ pub(super) struct Plan {
     projections: Vec<Uuid>,
     snapshots: Vec<Uuid>,
     objects: Vec<bytes::CleanupTarget>,
+    shared_count: usize,
 }
 
 pub(super) async fn plan(
@@ -57,18 +61,6 @@ pub(super) async fn plan(
     current_command: Option<(&str, &str)>,
 ) -> Result<Plan, Fault> {
     let task = ticket(db, project, lookup).await?;
-    // The corpus fence also covers cleanup preview writes. Until 3Ha-2 can
-    // resolve all of their references, other tickets' preview bodies stay unread.
-    let other_preview: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.cleanup_previews WHERE project_id<>$1 OR task_id<>$2)",
-    )
-    .bind(project)
-    .bind(&task.id)
-    .fetch_one(&mut *db)
-    .await?;
-    if other_preview {
-        return Err(failure(DEFERRED_PREVIEW_REFERENCES));
-    }
     safe_ticket(db, project, &task, true).await?;
     if !automatic && task.data["trashed"] != true {
         return Err(failure("TRASH_REQUIRED"));
@@ -91,8 +83,11 @@ pub(super) async fn plan(
     if outstanding {
         return Err(failure("CLAIM_CONFLICT"));
     }
-    let (owned, edges, shared) = ownership(db, project, &task.id).await?;
-    let own = Exclusive::from_rows(&owned, &shared);
+    let owned = owned_rows(db, project, &task.id).await?;
+    let ignored = ignored_sources(db, project, &task.id).await?;
+    let graph = references(db, project, &owned, Some(&task.id), &ignored).await?;
+    let shared = &graph.shared;
+    let own = Exclusive::from_rows(&owned, shared);
     let objects = bytes::inventory(
         db,
         project,
@@ -144,10 +139,10 @@ pub(super) async fn plan(
     }
     let shared_count = owned
         .iter()
-        .filter(|item| !item.is_exclusive(&shared))
+        .filter(|item| !item.is_exclusive(shared))
         .count();
     let mut owned_counts = BTreeMap::<&str, usize>::new();
-    for item in owned.iter().filter(|item| item.is_exclusive(&shared)) {
+    for item in owned.iter().filter(|item| item.is_exclusive(shared)) {
         *owned_counts
             .entry(display_family(&item.family))
             .or_default() += 1;
@@ -176,14 +171,15 @@ pub(super) async fn plan(
         &task.data,
         &impact,
         &owned,
-        &edges,
+        &graph.edges,
+        graph.body_hashes.iter().collect::<Vec<_>>(),
         &history,
         &relations,
         &backup_observation,
     ))?;
     let removed = owned
         .into_iter()
-        .filter(|item| item.is_exclusive(&shared))
+        .filter(|item| item.is_exclusive(shared))
         .collect();
     Ok(Plan {
         ticket: task,
@@ -195,12 +191,14 @@ pub(super) async fn plan(
         projections,
         snapshots,
         objects,
+        shared_count,
     })
 }
 
 fn display_family(table: &str) -> &str {
     match table {
         "archive_jobs" => "cleanup_job",
+        "archive_job_pages" => "storage_job",
         "attachments" => "attachment",
         "attempts" => "attempt",
         "directions" => "direction_disposition",
@@ -315,7 +313,8 @@ pub(super) async fn apply(
     ).bind(project).bind(task).bind(plan.ticket.revision).bind(actor).fetch_optional(db).await?
         .ok_or_else(|| failure("PURGE_PREVIEW_STALE"))?;
     let count = json!({
-        "removed_records":plan.removed.len(), "history_events":sequences.len(),
+        "removed_records":plan.removed.len(), "retained_shared_records":plan.shared_count,
+        "history_events":sequences.len(),
         "expired_commands":expired, "managed_bytes_deleted":0
     });
     let audit = EventDraft {
@@ -342,6 +341,12 @@ pub(super) async fn apply(
 }
 
 async fn remove_records(db: &mut PgConnection, p: &str, removed: &[Owned]) -> Result<(), Error> {
+    let previews: Vec<_> = removed
+        .iter()
+        .filter(|entry| entry.family == "cleanup_preview")
+        .map(|entry| entry.id.as_str())
+        .collect();
+    let payloads = preview_payloads::remove_previews(db, p, &previews).await?;
     // Immediate foreign keys are ordered here. The baseline already defers
     // the ticket/attempt/manifest/review cycle to transaction commit.
     for (family, sql) in [
@@ -414,8 +419,8 @@ async fn remove_records(db: &mut PgConnection, p: &str, removed: &[Owned]) -> Re
             "DELETE FROM checklist.workflow_records WHERE project_id=$1 AND id=ANY($2)",
         ),
         (
-            "archive_jobs",
-            "DELETE FROM checklist.storage_job_descriptor_pages WHERE project_id=$1 AND job_id=ANY($2)",
+            "archive_job_pages",
+            "DELETE FROM checklist.storage_job_descriptor_pages WHERE project_id=$1 AND page_id=ANY($2)",
         ),
         (
             "archive_jobs",
@@ -444,12 +449,13 @@ async fn remove_records(db: &mut PgConnection, p: &str, removed: &[Owned]) -> Re
             sqlx::query(sql).bind(p).bind(ids).execute(&mut *db).await?;
         }
     }
-    Ok(())
+    preview_payloads::discard_unowned(db, &payloads).await
 }
 
 pub(super) struct Exclusive {
     pub ids: Vec<String>,
     pub sources: Vec<String>,
+    pub previews: HashSet<String>,
 }
 
 impl Exclusive {
@@ -459,7 +465,16 @@ impl Exclusive {
             .filter(|item| item.is_exclusive(shared))
             .map(|item| (item.id.clone(), item.source_id.clone()))
             .unzip();
-        Self { ids, sources }
+        let previews = owned
+            .iter()
+            .filter(|item| item.family == "cleanup_preview" && item.is_exclusive(shared))
+            .map(|item| item.source_id.clone())
+            .collect();
+        Self {
+            ids,
+            sources,
+            previews,
+        }
     }
 }
 
@@ -468,15 +483,13 @@ pub(super) async fn exclusive(
     project: &str,
     task: &str,
 ) -> Result<Exclusive, Fault> {
-    let (rows, _, shared) = ownership(db, project, task).await?;
-    Ok(Exclusive::from_rows(&rows, &shared))
+    let owned = owned_rows(db, project, task).await?;
+    let ignored = ignored_sources(db, project, task).await?;
+    let graph = references(db, project, &owned, Some(task), &ignored).await?;
+    Ok(Exclusive::from_rows(&owned, &graph.shared))
 }
 
-async fn ownership(
-    db: &mut PgConnection,
-    project: &str,
-    task: &str,
-) -> Result<(Vec<Owned>, Vec<Edge>, HashSet<String>), Fault> {
+async fn owned_rows(db: &mut PgConnection, project: &str, task: &str) -> Result<Vec<Owned>, Fault> {
     let owned = sqlx::query_as::<_, Owned>(include_str!("owned.sql"))
         .bind(project)
         .bind(task)
@@ -486,68 +499,96 @@ async fn ownership(
     if owned.len() as i64 > LIMIT {
         return Err(failure("PURGE_LIMIT"));
     }
-    let mut ids: Vec<_> = owned
-        .iter()
-        .filter(|entry| entry.family != "cleanup_preview")
-        .map(|entry| entry.id.clone())
-        .collect();
-    ids.push(task.to_owned());
-    let edges = sqlx::query_as::<_, Edge>(include_str!("purge_edges.sql"))
-        .bind(&ids)
-        .bind(LIMIT * 8 + 1)
-        .bind(project)
-        .bind(task)
+    Ok(owned)
+}
+
+pub(super) struct References {
+    edges: Vec<Edge>,
+    body_hashes: BTreeMap<(String, String), Digest>,
+    pub(super) shared: HashSet<String>,
+}
+
+pub(super) async fn references(
+    db: &mut PgConnection,
+    project: &str,
+    owned: &[Owned],
+    task: Option<&str>,
+    ignored: &HashSet<String>,
+) -> Result<References, Fault> {
+    let mut by_token = BTreeMap::<&str, Vec<&str>>::new();
+    for row in owned {
+        by_token.entry(&row.id).or_default().push(&row.source_id);
+        if let Some(alias) = &row.alias
+            && alias != &row.id
+        {
+            by_token.entry(alias).or_default().push(&row.source_id);
+        }
+    }
+    let mut targets: HashSet<_> = by_token.keys().copied().collect();
+    targets.extend(task);
+    let keys: Vec<_> = targets.iter().copied().collect();
+    let edge_limit = LIMIT * 8;
+    let mut edges = sqlx::query_as::<_, Edge>(include_str!("purge_edges.sql"))
+        .bind(&keys)
+        .bind(edge_limit + 1)
         .fetch_all(&mut *db)
         .await?;
-    if edges.len() as i64 > LIMIT * 8 {
+    if edges.len() as i64 > edge_limit {
         return Err(failure("PURGE_LIMIT"));
     }
     let unproved: bool = sqlx::query_scalar(
-        "SELECT NOT index_ready OR EXISTS(SELECT FROM checklist.epic_unproven_sources WHERE source_kind='record')
+        "SELECT NOT index_ready OR EXISTS(SELECT FROM checklist.epic_unproven_sources
+            WHERE source_kind='record' AND (reason<>'payload_too_large' OR source_project_id IS NULL))
          FROM checklist.epic_reference_fence WHERE singleton",
     ).fetch_one(&mut *db).await?;
     if unproved {
         return Err(failure("PURGE_LIMIT"));
     }
-    let ignored = ignored_sources(db, project, task).await?;
-    let owned_sources: HashSet<_> = owned
-        .iter()
-        .filter(|item| item.family != "cleanup_preview")
-        .map(|item| item.source_id.as_str())
-        .collect();
-    let mut shared: HashSet<&str> = edges
-        .iter()
-        .filter(|edge| {
-            edge.foreign_source
-                || (!owned_sources.contains(edge.source_id.as_str())
-                    && !ignored.contains(&edge.source_id))
-        })
-        .map(|edge| edge.target.as_str())
-        .collect();
+    let mut body_hashes = BTreeMap::new();
+    let mut record_matches = |project: String, source: String, hash, matches: HashSet<&str>| {
+        if (edges.len() + matches.len()) as i64 > edge_limit {
+            return Err(failure("PURGE_LIMIT"));
+        }
+        edges.extend(matches.into_iter().map(|target| Edge {
+            source_id: source.clone(),
+            project: Some(project.clone()),
+            target: target.into(),
+        }));
+        body_hashes.insert((project, source), hash);
+        Ok(())
+    };
+    preview_refs::large_records(db, &targets, &mut record_matches).await?;
+    preview_refs::matches(db, &targets, |_, _| false, record_matches).await?;
+    edges.sort_unstable();
+
+    let owned_sources: HashSet<_> = owned.iter().map(|item| item.source_id.as_str()).collect();
+    let mut shared = HashSet::new();
     let mut outgoing = BTreeMap::<&str, Vec<&str>>::new();
-    for edge in edges.iter().filter(|edge| !edge.foreign_source) {
-        outgoing
-            .entry(&edge.source_id)
-            .or_default()
-            .push(&edge.target);
+    for edge in &edges {
+        let local = edge.project.as_deref() == Some(project);
+        let matched = by_token
+            .get(edge.target.as_str())
+            .into_iter()
+            .flatten()
+            .copied();
+        if local && owned_sources.contains(edge.source_id.as_str()) {
+            outgoing.entry(&edge.source_id).or_default().extend(matched);
+        } else if !local || !ignored.contains(&edge.source_id) {
+            shared.extend(matched);
+        }
     }
-    let by_id: BTreeMap<_, Vec<_>> = owned.iter().fold(BTreeMap::new(), |mut map, entry| {
-        map.entry(entry.id.as_str())
-            .or_insert_with(Vec::new)
-            .push(entry.source_id.as_str());
-        map
-    });
-    let mut search: Vec<_> = shared.iter().copied().collect();
-    while let Some(id) = search.pop() {
-        for source in by_id.get(id).into_iter().flatten() {
-            for target in outgoing.get(source).into_iter().flatten() {
-                if shared.insert(target) {
-                    search.push(target);
-                }
+    let mut pending: Vec<_> = shared.iter().copied().collect();
+    while let Some(source) = pending.pop() {
+        for &target in outgoing.get(source).into_iter().flatten() {
+            if shared.insert(target) {
+                pending.push(target);
             }
         }
     }
-
     let shared = shared.into_iter().map(str::to_owned).collect();
-    Ok((owned, edges, shared))
+    Ok(References {
+        edges,
+        body_hashes,
+        shared,
+    })
 }

@@ -13,6 +13,22 @@
     "pending_check_kept": true,
     "recent_kept": true
   },
+  "preview_graph": {
+    "counts_match": true,
+    "kept": [
+      "paired-detached",
+      "paired-inline",
+      "paired-inline-note",
+      "paired-linked-note"
+    ],
+    "record_counts": {
+      "cleanup_preview": 1,
+      "note": 1
+    },
+    "removed": 2,
+    "shared": 4,
+    "stale": "PURGE_PREVIEW_STALE"
+  },
   "purge": {
     "external_not_targeted": true,
     "incoming_preserved": true,

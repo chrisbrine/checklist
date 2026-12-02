@@ -21,9 +21,8 @@ use sqlx::PgConnection;
 use tokio::sync::{Mutex, MutexGuard};
 use uuid::Uuid;
 
-// The retention snapshot observes PostgreSQL transaction IDs across fixture databases.
+// Serialize disposable fixtures in this gate.
 static RETENTION_GATE: Mutex<()> = Mutex::const_new(());
-const PREVIEW_DEFERRED: &str = "PURGE_DEFERRED_PREVIEW_REFERENCES";
 
 // Only synthetic background-operation methods use this fixture policy.
 // Real purge and archive admission below use signed owner challenges.
@@ -301,7 +300,72 @@ pub async fn run() -> Value {
     let closed = closed(&f).await;
     let archive = archive(&f, &service).await;
     done_and_routine_retention(&f, &service).await;
-    json!({"purge":purge,"archive":archive,"closed":closed})
+    let preview_graph = paired_preview_graph(&f, &service).await;
+    json!({"purge":purge,"archive":archive,"closed":closed,"preview_graph":preview_graph})
+}
+
+async fn paired_preview_graph(f: &Fixture, service: &Retention) -> Value {
+    ticket(f, "paired-target", 20, "open", true, 0).await;
+    ticket(f, "paired-local", 21, "open", false, 0).await;
+    for id in [
+        "paired-inline-note",
+        "paired-linked-note",
+        "paired-private-note",
+    ] {
+        note(f, id, "paired-target").await;
+    }
+    sqlx::raw_sql(
+        "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness)
+         VALUES ('other-project','paired-foreign','RT-20',1,'epic','open','Foreign source','ready');
+         INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+             settings_revision,plan_fingerprint,created_at,historical,details)
+         SELECT 'project-identity',id,id,'paired-target',1,1,1,'fixture',clock_timestamp(),true,details
+         FROM (VALUES ('paired-inline','{}'::jsonb),('paired-detached','{\"note_id\":\"paired-linked-note\"}'),
+               ('paired-private','{}')) v(id,details);",
+    ).execute(&f.pool).await.unwrap();
+    let preview_args = json!({"task_id":"paired-target","expected_revision":1});
+    let reviewed = success(command(f, service, Method::PurgePreview, preview_args.clone()).await);
+    let deep = format!(
+        "{}\"paired-private-note-longer\"{}",
+        "[".repeat(128),
+        "]".repeat(128)
+    );
+    let unrelated = payload(
+        f,
+        &format!(r#"{{"pad":"{}","deep":{deep}}}"#, "x".repeat(2_100_000)),
+    )
+    .await;
+    let foreign = payload(f, r#"{"nested":[{"paired-detached":true}]}"#).await;
+    sqlx::query(
+        "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+             settings_revision,plan_fingerprint,created_at,historical,details,payload_id)
+         SELECT project,id,id,task,1,1,1,'fixture',clock_timestamp(),true,details,payload
+         FROM (VALUES
+            ('project-identity','paired-local-source','paired-local','{\"preview\":\"paired-inline\",\"note\":\"paired-inline-note\"}'::jsonb,NULL::uuid),
+            ('other-project','paired-foreign-source','paired-foreign','{}',$1),
+            ('other-project','paired-unrelated-source','paired-foreign','{}',$2)
+         ) v(project,id,task,details,payload)",
+    ).bind(foreign).bind(unrelated).execute(&f.pool).await.unwrap();
+
+    let apply_args = |plan: &Value| json!({"task_id":"paired-target","expected_revision":1,"preview_digest":plan["digest"]});
+    let stale = failure(command(f, service, Method::Purge, apply_args(&reviewed)).await);
+    let revised = success(command(f, service, Method::PurgePreview, preview_args).await);
+    let applied = success(command(f, service, Method::Purge, apply_args(&revised)).await);
+    let remaining: Vec<String> = sqlx::query_scalar(
+        "SELECT id::text FROM checklist.cleanup_previews WHERE task_id='paired-target'
+         UNION ALL SELECT id::text FROM checklist.messages WHERE task_id='paired-target'
+         ORDER BY 1",
+    )
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    json!({
+        "stale":stale, "removed":applied["counts"]["removed_records"],
+        "shared":applied["counts"]["retained_shared_records"],
+        "record_counts":revised["impact"]["record_counts"], "kept":remaining,
+        "counts_match":applied["counts"]["removed_records"]==revised["impact"]["removed_record_count"]
+            && applied["counts"]["retained_shared_records"]==revised["impact"]["shared_record_count"],
+    })
 }
 
 async fn purge(f: &Fixture, service: &Retention) -> Value {
@@ -721,9 +785,12 @@ async fn closed(f: &Fixture) -> Value {
         ["aged", "pending-check"]
     );
     for row in due {
-        store::closed_turn(&f.store, PROJECT, &row.id)
+        let outcome = store::closed_turn(&f.store, PROJECT, &row.id)
             .await
             .unwrap();
+        if row.id == "aged" {
+            assert_eq!(outcome["task"]["purged"], true, "{outcome}");
+        }
     }
     json!({"aged_purged":scalar(f,"SELECT purged FROM checklist.tickets WHERE id='aged'").await,
         "recent_kept":scalar(f,"SELECT NOT purged FROM checklist.tickets WHERE id='recent'").await,
@@ -762,6 +829,7 @@ async fn done_and_routine_retention(f: &Fixture, service: &Retention) {
     let held = store::closed_turn(&f.store, PROJECT, "done-evidence")
         .await
         .unwrap();
+    assert_eq!(held["state"], "completed", "Done evidence outcome: {held}");
     let same_route = |args| {
         api::read(
             service,
@@ -785,7 +853,6 @@ async fn done_and_routine_retention(f: &Fixture, service: &Retention) {
         object.to_string()
     );
     let id = held["id"].as_str().unwrap();
-    assert_eq!(held["state"], "completed");
     assert_eq!(
         held["summary"]["retained_reasons"]["backup_required"]["count"],
         1
@@ -931,6 +998,59 @@ async fn confirm_archive(
 }
 
 #[tokio::test]
+async fn archive_preview_and_cleanup_succeed_after_an_unrelated_commit() {
+    let (_serial, f, service) = regression_fixture().await;
+    let object = archive_original(&f, &service).await;
+    let run = async |method: Method, args: Value| {
+        let signed = sign_command(&f, method.name(), Some(PROJECT), &args).await;
+        let receipt = api::submit(
+            &service,
+            &f.owner.access_token,
+            PROJECT,
+            method,
+            &args,
+            signed.mutation(),
+        )
+        .await
+        .unwrap();
+        let (lease, run) = start(&f, PROJECT, queued(receipt)).await;
+        while_unrelated_commits(
+            &f,
+            service.finish_queued(method, caller(), scope(PROJECT), &run, &lease, &Runner),
+        )
+        .await
+        .unwrap();
+        success(
+            f.service
+                .owner_receipt(
+                    &f.owner.access_token,
+                    Some(PROJECT),
+                    signed.mutation().command_id,
+                )
+                .await
+                .unwrap()
+                .outcome,
+        )
+    };
+    let preview = run(Method::ArchivePreview, json!({"task_id":"archive-ticket"})).await;
+    assert_eq!(preview["attachment_ids"], json!(["live-managed-original"]));
+    let applied = run(
+        Method::ArchiveWithCleanup,
+        json!({"task_id":"archive-ticket","expected_revision":1,"cleanup":true,
+               "cleanup_preview_id":preview["cleanup_preview_id"]}),
+    )
+    .await;
+    assert_eq!(applied["task"]["archived"], true);
+    let queued_object: Uuid =
+        sqlx::query_scalar("SELECT object_id FROM checklist.storage_job_items WHERE job_id=$1")
+            .bind(applied["cleanup_job"]["id"].as_str().unwrap())
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(queued_object, object);
+}
+
+#[tokio::test]
 async fn archive_preview_and_admission_use_the_active_attachment() {
     let (_serial, f, service) = regression_fixture().await;
     let object = archive_original(&f, &service).await;
@@ -975,7 +1095,7 @@ async fn archive_preview_and_admission_use_the_active_attachment() {
     assert_eq!(serde_json::to_value(admitted).unwrap(), exact);
     tx.rollback().await.unwrap();
 
-    ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
+    foreign_preview_ticket(&f).await;
     let body = payload(&f, &json!({"object_id":object}).to_string()).await;
     sqlx::query(
         "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
@@ -983,7 +1103,7 @@ async fn archive_preview_and_admission_use_the_active_attachment() {
          VALUES ($1,'source-preview','source-token','preview-source-ticket',1,1,1,'fixture',
                  clock_timestamp(),true,'{}',$2)",
     )
-    .bind(PROJECT)
+    .bind(OTHER_PROJECT)
     .bind(body)
     .execute(&f.pool)
     .await
@@ -1130,7 +1250,15 @@ async fn stale_and_day_old_native_previews_remain_unusable() {
         failure(confirm_archive(&f, &service, 2, &current).await),
         "CLEANUP_PREVIEW_REQUIRED"
     );
-    assert!(scalar(&f, "SELECT count(*)=2 FROM checklist.cleanup_previews").await);
+    let (retired, next) = store::retire_cleanup_previews(&f.store, PROJECT, None)
+        .await
+        .unwrap();
+    assert_eq!(retired, 2);
+    let (retired, end) = store::retire_cleanup_previews(&f.store, PROJECT, next.as_deref())
+        .await
+        .unwrap();
+    assert_eq!((retired, end), (0, None));
+    assert!(scalar(&f, "SELECT count(*)=0 FROM checklist.cleanup_previews").await);
 }
 
 #[tokio::test]
@@ -1171,13 +1299,12 @@ async fn purge_review_covers_cleanup_preview_content_and_shared_references() {
         .await
         .unwrap();
     let before_edit = success(purge_preview(&f, &service).await);
-    assert!(
-        before_edit["impact"]["record_counts"]
-            .get("cleanup_preview")
-            .is_none()
+    assert_eq!(
+        before_edit["impact"]["record_counts"],
+        json!({"cleanup_job":1,"cleanup_preview":1})
     );
-    assert_eq!(before_edit["impact"]["removed_record_count"], 0);
-    assert_eq!(before_edit["impact"]["shared_record_count"], 5);
+    assert_eq!(before_edit["impact"]["removed_record_count"], 2);
+    assert_eq!(before_edit["impact"]["shared_record_count"], 3);
     sqlx::query("UPDATE checklist.cleanup_previews SET details='{\"changed\":true}' WHERE id='late-preview'")
         .execute(&f.pool).await.unwrap();
     assert_eq!(
@@ -1196,8 +1323,8 @@ async fn purge_review_covers_cleanup_preview_content_and_shared_references() {
             "SELECT EXISTS(SELECT FROM checklist.cleanup_previews WHERE id='shared-preview')
         AND EXISTS(SELECT FROM checklist.storage_jobs WHERE id='shared-job')
         AND EXISTS(SELECT FROM checklist.messages WHERE id='preview-dependency')
-        AND EXISTS(SELECT FROM checklist.cleanup_previews WHERE id='late-preview')
-        AND EXISTS(SELECT FROM checklist.storage_jobs WHERE id='late-job')"
+        AND NOT EXISTS(SELECT FROM checklist.cleanup_previews WHERE id='late-preview')
+        AND NOT EXISTS(SELECT FROM checklist.storage_jobs WHERE id='late-job')"
         )
         .await
     );
@@ -1229,7 +1356,12 @@ async fn purge_keeps_cleanup_previews(source_project: &str) {
         .unwrap();
     }
     let signed_preview = success(purge_preview(&f, &service).await);
-    let body = payload(&f, r#"{"previous_preview_id":"detached-token"}"#).await;
+    let body = payload(
+        &f,
+        r#"{"previous_preview_id":"detached-token","note_id":"shared-note"}"#,
+    )
+    .await;
+    note(&f, "shared-note", "regression-purge").await;
     sqlx::query(
         "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
           settings_revision,plan_fingerprint,created_at,expires_at,historical,details,payload_id)
@@ -1252,16 +1384,31 @@ async fn purge_keeps_cleanup_previews(source_project: &str) {
     .await
     .unwrap();
 
-    assert_eq!(failure(purge_preview(&f, &service).await), PREVIEW_DEFERRED);
     assert_eq!(
         failure(confirm_purge(&f, &service, &signed_preview).await),
-        PREVIEW_DEFERRED
+        "PURGE_PREVIEW_STALE"
+    );
+    let current = success(purge_preview(&f, &service).await);
+    assert_eq!(
+        current["impact"]["record_counts"],
+        json!({"cleanup_preview":1,"note":1})
+    );
+    assert_eq!(current["impact"]["shared_record_count"], 3);
+    let applied = success(confirm_purge(&f, &service, &current).await);
+    assert_eq!(
+        applied["counts"]["removed_records"],
+        current["impact"]["removed_record_count"]
+    );
+    assert_eq!(
+        applied["counts"]["retained_shared_records"],
+        current["impact"]["shared_record_count"]
     );
     assert!(
         scalar(
             &f,
-            "SELECT EXISTS(SELECT FROM checklist.messages WHERE id='exclusive-note')
-                AND NOT (SELECT purged FROM checklist.tickets
+            "SELECT NOT EXISTS(SELECT FROM checklist.messages WHERE id='exclusive-note')
+                AND EXISTS(SELECT FROM checklist.messages WHERE id='shared-note')
+                AND (SELECT purged FROM checklist.tickets
                          WHERE project_id='project-identity' AND id='regression-purge')"
         )
         .await
@@ -1272,12 +1419,7 @@ async fn purge_keeps_cleanup_previews(source_project: &str) {
     .fetch_all(&f.pool)
     .await
     .unwrap();
-    let mut expected = vec![
-        "detached-token",
-        "inline-token",
-        "source-token",
-        "unreferenced-token",
-    ];
+    let mut expected = vec!["detached-token", "inline-token", "source-token"];
     if source_project == OTHER_PROJECT {
         expected.insert(1, "duplicate-token");
     }
@@ -1285,16 +1427,16 @@ async fn purge_keeps_cleanup_previews(source_project: &str) {
 }
 
 #[tokio::test]
-async fn purge_defers_for_another_tickets_inline_note_reference() {
-    purge_defers_for_note_reference(false).await;
+async fn purge_preserves_another_tickets_inline_note_reference() {
+    purge_preserves_note_reference(false).await;
 }
 
 #[tokio::test]
-async fn purge_defers_for_another_tickets_detached_note_reference() {
-    purge_defers_for_note_reference(true).await;
+async fn purge_preserves_another_tickets_detached_note_reference() {
+    purge_preserves_note_reference(true).await;
 }
 
-async fn purge_defers_for_note_reference(detached: bool) {
+async fn purge_preserves_note_reference(detached: bool) {
     let (_serial, f, service) = regression_fixture().await;
     ticket(&f, "regression-purge", 1, "open", true, 0).await;
     ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
@@ -1310,18 +1452,62 @@ async fn purge_defers_for_note_reference(detached: bool) {
     };
     insert_other_preview(&f, details, body).await;
 
-    assert_eq!(failure(purge_preview(&f, &service).await), PREVIEW_DEFERRED);
     assert_eq!(
         failure(confirm_purge(&f, &service, &signed_preview).await),
-        PREVIEW_DEFERRED
+        "PURGE_PREVIEW_STALE"
     );
+    let revised = success(purge_preview(&f, &service).await);
+    assert_eq!(revised["impact"]["record_counts"], json!({}));
+    assert_eq!(revised["impact"]["shared_record_count"], 1);
+    let applied = success(confirm_purge(&f, &service, &revised).await);
+    assert_eq!(applied["counts"]["removed_records"], 0);
+    assert_eq!(applied["counts"]["retained_shared_records"], 1);
     assert!(
         scalar(
             &f,
             "SELECT EXISTS(SELECT FROM checklist.messages WHERE id='referenced-note')
                 AND EXISTS(SELECT FROM checklist.cleanup_previews WHERE id='source-preview')
-                AND NOT (SELECT purged FROM checklist.tickets WHERE id='regression-purge')
-                AND NOT EXISTS(SELECT FROM checklist.storage_jobs WHERE kind='ticket_object_delete')"
+                AND (SELECT purged FROM checklist.tickets WHERE id='regression-purge')"
+        )
+        .await
+    );
+}
+
+#[tokio::test]
+async fn a_preview_writer_that_wins_the_corpus_fence_invalidates_confirmation() {
+    let (_serial, f, service) = regression_fixture().await;
+    ticket(&f, "regression-purge", 1, "open", true, 0).await;
+    note(&f, "racing-note", "regression-purge").await;
+    foreign_preview_ticket(&f).await;
+    let reviewed = success(purge_preview(&f, &service).await);
+    let body = payload(&f, r#"{"note_id":"racing-note"}"#).await;
+    let mut writer = f.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+             settings_revision,plan_fingerprint,created_at,historical,details,payload_id)
+         VALUES ($1,'racing-preview','racing-preview','preview-source-ticket',1,1,1,'fixture',
+             clock_timestamp(),true,'{}',$2)",
+    ).bind(OTHER_PROJECT).bind(body).execute(&mut *writer).await.unwrap();
+
+    let (confirmation, ()) = tokio::join!(confirm_purge(&f, &service, &reviewed), async {
+        wait_for_blocked_query(&f, &[pid], &["%epic_reference_fence%FOR UPDATE%"], None).await;
+        writer.commit().await.unwrap();
+    });
+    assert_eq!(failure(confirmation), "PURGE_PREVIEW_STALE");
+    let current = success(purge_preview(&f, &service).await);
+    assert_eq!(current["impact"]["shared_record_count"], 1);
+    assert_eq!(
+        success(confirm_purge(&f, &service, &current).await)["counts"]["removed_records"],
+        0
+    );
+    assert!(
+        scalar(
+            &f,
+            "SELECT EXISTS(SELECT FROM checklist.messages WHERE id='racing-note')"
         )
         .await
     );
@@ -1340,6 +1526,337 @@ async fn insert_other_preview(f: &Fixture, details: Value, payload: Option<Uuid>
     .execute(&f.pool)
     .await
     .unwrap();
+}
+
+async fn foreign_preview_ticket(f: &Fixture) {
+    sqlx::query(
+        "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness)
+         VALUES ($1,'preview-source-ticket','RT-2',1,'epic','open','Foreign source','ready')",
+    ).bind(OTHER_PROJECT).execute(&f.pool).await.unwrap();
+}
+
+#[tokio::test]
+async fn routine_expiry_keeps_previews_named_by_a_foreign_retained_body() {
+    let (_serial, f, _) = regression_fixture().await;
+    ticket(&f, "regression-purge", 1, "open", true, 0).await;
+    foreign_preview_ticket(&f).await;
+    let body = payload(&f, r#"{"previous_preview_id":"shared-token"}"#).await;
+    sqlx::query(
+        "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+            settings_revision,plan_fingerprint,created_at,historical,details,payload_id)
+         SELECT project,id,alias,task,1,1,1,'fixture',clock_timestamp()-age*interval '1 hour',
+            historical,'{}',payload
+         FROM (VALUES
+            ($1,'old-private','old-private','regression-purge',25,false,NULL::uuid),
+            ($1,'old-shared','shared-token','regression-purge',25,false,NULL),
+            ($1,'old-from-job','job-token','regression-purge',25,false,NULL),
+            ($1,'old-history','old-history','regression-purge',25,true,NULL),
+            ($1,'current','current','regression-purge',23,false,NULL),
+            ($2,'foreign-preview','foreign-preview','preview-source-ticket',40,true,$3)
+         ) v(project,id,alias,task,age,historical,payload)",
+    ).bind(PROJECT).bind(OTHER_PROJECT).bind(body).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.storage_jobs(id,project_id,revision,kind,state,details)
+         VALUES ('independent-job',$1,1,'attachment_import','completed',
+                 '{\"previous_preview_id\":\"job-token\"}')",
+    )
+    .bind(OTHER_PROJECT)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let mut barrier = f.pool.begin().await.unwrap();
+    let pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM checklist.epic_reference_fence WHERE singleton FOR SHARE",
+    )
+    .fetch_one(&mut *barrier)
+    .await
+    .unwrap();
+    let (retired, ()) = tokio::join!(
+        store::retire_cleanup_previews(&f.store, PROJECT, None),
+        async {
+            wait_for_blocked_query(&f, &[pid], &["%epic_reference_fence%FOR UPDATE%"], None).await;
+            // Advance the cluster's snapshot without changing any Checklist rows.
+            sqlx::query("SELECT pg_current_xact_id()")
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            barrier.commit().await.unwrap();
+        }
+    );
+    assert_eq!(retired.unwrap(), (1, Some("old-shared".into())));
+    let kept: Vec<String> =
+        sqlx::query_scalar("SELECT id::text FROM checklist.cleanup_previews ORDER BY id")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        kept,
+        [
+            "current",
+            "foreign-preview",
+            "old-from-job",
+            "old-history",
+            "old-shared"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn retained_preview_protects_an_archive_page_job_and_item_dependency() {
+    let (_serial, f, service) = regression_fixture().await;
+    ticket(&f, "regression-purge", 1, "open", true, 0).await;
+    ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
+    note(&f, "descriptor-note", "regression-purge").await;
+    note(&f, "private-note", "regression-purge").await;
+    sqlx::raw_sql(
+        "INSERT INTO checklist.storage_jobs(id,project_id,task_id,revision,kind,state)
+         VALUES ('page-job','project-identity','regression-purge',1,'archive_cleanup','completed');
+         INSERT INTO checklist.storage_job_descriptor_pages(project_id,job_id,page_id,page_generation,first_item,item_count)
+         VALUES ('project-identity','page-job','named-page','fixture-generation',0,1);
+         INSERT INTO checklist.storage_job_items(job_id,section,ordinal,descriptor)
+         VALUES ('page-job','objects',0,'{\"note_id\":\"descriptor-note\"}');",
+    ).execute(&f.pool).await.unwrap();
+    insert_other_preview(&f, json!({"page":"named-page"}), None).await;
+    let preview = success(purge_preview(&f, &service).await);
+    assert_eq!(preview["impact"]["record_counts"], json!({"note":1}));
+    assert_eq!(preview["impact"]["shared_record_count"], 3);
+    let applied = success(confirm_purge(&f, &service, &preview).await);
+    assert_eq!(applied["counts"]["retained_shared_records"], 3);
+    assert!(scalar(&f, "SELECT EXISTS(SELECT FROM checklist.storage_job_descriptor_pages WHERE page_id='named-page')
+             AND EXISTS(SELECT FROM checklist.storage_job_items WHERE job_id='page-job')
+             AND EXISTS(SELECT FROM checklist.messages WHERE id='descriptor-note')
+             AND NOT EXISTS(SELECT FROM checklist.messages WHERE id='private-note')").await);
+}
+
+#[tokio::test]
+async fn retained_preview_protects_an_attachment_through_a_large_detached_manifest() {
+    let (_serial, f, service) = regression_fixture().await;
+    ticket(&f, "regression-purge", 1, "open", true, 0).await;
+    ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
+    ticket(&f, "unrelated-ticket", 4, "open", true, 0).await;
+    foreign_preview_ticket(&f).await;
+    note(&f, "unrelated-note", "unrelated-ticket").await;
+    sqlx::query(
+        "INSERT INTO checklist.attachments(project_id,id,revision,task_id,name,mode,availability,created_at)
+         VALUES ($1,'manifest-attachment',1,'regression-purge','Fixture','reference','available',clock_timestamp()),
+                ($1,'foreign-manifest-attachment',1,'regression-purge','Fixture','reference','available',clock_timestamp())",
+    )
+    .bind(PROJECT)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    let prefix = r#"{"pad":""#;
+    let suffix = r#"","attachment_id":"manifest-\u0061ttachment"}"#;
+    let text = format!(
+        "{prefix}{}{suffix}",
+        "x".repeat(2_100_000 - prefix.len() - suffix.len())
+    );
+    assert_eq!(text.len(), 2_100_000);
+    let relevant = payload(&f, &text).await;
+    let suffix = r#"","attachment_id":"foreign-manifest-attachment","previous_preview_id":"large-manifest-expired-token","note_id":"unrelated-note-longer"}"#;
+    // The two bytes of é straddle the first boundary. Matches are at the end.
+    let first = "x".repeat(256 * 1024 - prefix.len() - 1);
+    let last = "x".repeat(16 * 1024 * 1024 - prefix.len() - first.len() - "é".len() - suffix.len());
+    let text = format!("{prefix}{first}é{last}{suffix}");
+    assert_eq!(text.len(), 16 * 1024 * 1024);
+    let foreign = payload(&f, &text).await;
+    sqlx::query(
+        "INSERT INTO checklist.manifests(project_id,id,revision,task_id,digest,acceptance_revision,created_at,payload_id)
+         VALUES ($1,'large-manifest',1,'regression-purge',sha256('fixture'),1,clock_timestamp(),$3),
+                ($2,'foreign-large-manifest',1,'preview-source-ticket',sha256('foreign'),1,clock_timestamp(),$4)",
+    )
+    .bind(PROJECT)
+    .bind(OTHER_PROJECT)
+    .bind(relevant)
+    .bind(foreign)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+
+    insert_other_preview(&f, json!({"manifest_id":"large-manifest"}), None).await;
+    let reviewed = success(purge_preview(&f, &service).await);
+    assert_eq!(reviewed["impact"]["shared_record_count"], 3);
+    let applied = success(confirm_purge(&f, &service, &reviewed).await);
+    assert_eq!(applied["counts"]["retained_shared_records"], 3);
+    assert_eq!(applied["counts"]["removed_records"], 0);
+    assert!(
+        scalar(
+            &f,
+            "SELECT (SELECT count(*)=2 FROM checklist.attachments WHERE task_id='regression-purge')
+                    AND EXISTS(SELECT FROM checklist.manifests WHERE id='large-manifest')"
+        )
+        .await
+    );
+
+    let unrelated = success(
+        command(
+            &f,
+            &service,
+            Method::PurgePreview,
+            json!({"task_id":"unrelated-ticket","expected_revision":1}),
+        )
+        .await,
+    );
+    assert_eq!(unrelated["impact"]["record_counts"], json!({"note":1}));
+    let applied = success(command(&f, &service, Method::Purge,
+        json!({"task_id":"unrelated-ticket","expected_revision":1,"preview_digest":unrelated["digest"]})).await);
+    assert_eq!(applied["counts"]["removed_records"], 1);
+
+    sqlx::query(
+        "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+            settings_revision,plan_fingerprint,created_at,historical,details)
+         VALUES ($1,'expired-preview','expired-token','preview-source-ticket',1,1,1,'fixture',
+                 clock_timestamp()-interval '25 hours',false,'{}'),
+                ($1,'large-manifest-expired-preview','large-manifest-expired-token','preview-source-ticket',1,1,1,'fixture',
+                 clock_timestamp()-interval '25 hours',false,'{}')",
+    )
+    .bind(PROJECT)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        store::retire_cleanup_previews(&f.store, PROJECT, None)
+            .await
+            .unwrap(),
+        (1, Some("large-manifest-expired-preview".into()))
+    );
+    assert!(scalar(&f, "SELECT EXISTS(SELECT FROM checklist.cleanup_previews WHERE id='large-manifest-expired-preview')").await);
+
+    archive_original(&f, &service).await;
+    let archive = archive_preview(&f, &service).await;
+    assert_eq!(archive["attachment_ids"], json!(["live-managed-original"]));
+    let suffix = r#"","attachment_id":"live-managed-original"}"#;
+    let with_archive_ref = format!(
+        "{prefix}{}{suffix}",
+        "x".repeat(2_100_000 - prefix.len() - suffix.len())
+    );
+    let with_archive_ref = payload(&f, &with_archive_ref).await;
+    sqlx::query("UPDATE checklist.manifests SET payload_id=$1 WHERE id='large-manifest'")
+        .bind(with_archive_ref)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let archive = archive_preview(&f, &service).await;
+    assert_eq!(archive["attachment_ids"], json!([]));
+    assert_eq!(archive["held_bytes"], 8);
+
+    // An in-limit body whose checksum or JSON cannot be proved still refuses.
+    sqlx::query(
+        "UPDATE checklist.payload_parts SET data=set_byte(data,$2,121)
+                 WHERE payload_id=$1 AND ordinal=0",
+    )
+    .bind(foreign)
+    .bind(prefix.len() as i32)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    assert!(matches!(
+        store::retire_cleanup_previews(&f.store, PROJECT, None).await,
+        Err(Error::Conflict)
+    ));
+    sqlx::query(
+        "UPDATE checklist.payload_parts SET data=set_byte(set_byte(data,$2,120),0,91)
+                 WHERE payload_id=$1 AND ordinal=0",
+    )
+    .bind(foreign)
+    .bind(prefix.len() as i32)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE checklist.payloads SET sha256=sha256($2) WHERE id=$1")
+        .bind(foreign)
+        .bind([b"[", &text.as_bytes()[1..]].concat())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        store::retire_cleanup_previews(&f.store, PROJECT, None).await,
+        Err(Error::Conflict)
+    ));
+}
+
+#[tokio::test]
+async fn purge_and_routine_expiry_reclaim_only_unowned_preview_payloads() {
+    let (_serial, f, service) = regression_fixture().await;
+    ticket(&f, "regression-purge", 1, "open", true, 0).await;
+    ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
+    foreign_preview_ticket(&f).await;
+    let exclusive_purge = payload(&f, r#"{"private":"purge"}"#).await;
+    let exclusive_expiry = payload(&f, r#"{"private":"expiry"}"#).await;
+    let co_deleted = payload(&f, r#"{"private":"preview and manifest"}"#).await;
+    let shared = payload(&f, r#"{"shared":"preview"}"#).await;
+    let non_preview = payload(&f, r#"{"shared":"manifest"}"#).await;
+    sqlx::query(
+        "INSERT INTO checklist.cleanup_previews(project_id,id,preview_id,task_id,revision,task_revision,
+            settings_revision,plan_fingerprint,created_at,historical,details,payload_id)
+         SELECT project,id,id,task,1,1,1,'fixture',clock_timestamp()-interval '25 hours',
+            historical,'{}',payload
+         FROM (VALUES
+            ($1,'purge-exclusive','regression-purge',true,$3::uuid),
+            ($1,'purge-shared','regression-purge',true,$5),
+            ($1,'purge-also-manifest','regression-purge',true,$7),
+            ($1,'expiry-exclusive','preview-source-ticket',false,$4),
+            ($1,'expiry-shared','preview-source-ticket',false,$5),
+            ($1,'expiry-manifest','preview-source-ticket',false,$6),
+            ($2,'retained-preview','preview-source-ticket',true,$5)
+         ) v(project,id,task,historical,payload)",
+    ).bind(PROJECT).bind(OTHER_PROJECT).bind(exclusive_purge).bind(exclusive_expiry)
+     .bind(shared).bind(non_preview).bind(co_deleted).execute(&f.pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.manifests(project_id,id,revision,task_id,digest,acceptance_revision,created_at,payload_id)
+         VALUES ($1,'retained-manifest',1,'preview-source-ticket',sha256('fixture'),1,clock_timestamp(),$2),
+                ($3,'co-deleted-manifest',1,'regression-purge',sha256('fixture'),1,clock_timestamp(),$4)",
+    ).bind(OTHER_PROJECT).bind(non_preview).bind(PROJECT).bind(co_deleted).execute(&f.pool).await.unwrap();
+
+    let reviewed = success(purge_preview(&f, &service).await);
+    assert_eq!(
+        reviewed["impact"]["record_counts"],
+        json!({"cleanup_preview":3,"manifest":1})
+    );
+    let applied = success(confirm_purge(&f, &service, &reviewed).await);
+    assert_eq!(applied["counts"]["removed_records"], 4);
+    assert_eq!(
+        store::retire_cleanup_previews(&f.store, PROJECT, None)
+            .await
+            .unwrap(),
+        (3, Some("expiry-shared".into()))
+    );
+
+    let ids = [
+        exclusive_purge,
+        exclusive_expiry,
+        co_deleted,
+        shared,
+        non_preview,
+    ];
+    let surviving: Vec<(Uuid, bool)> = sqlx::query_as(
+        "SELECT p.id,EXISTS(SELECT FROM checklist.payload_parts part
+            WHERE part.payload_id=p.id AND sha256(part.data)=p.sha256)
+         FROM checklist.payloads p WHERE p.id=ANY($1) ORDER BY array_position($1,p.id)",
+    )
+    .bind(&ids[..])
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(surviving, [(shared, true), (non_preview, true)]);
+    let part_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT payload_id FROM checklist.payload_parts WHERE payload_id=ANY($1)
+         ORDER BY array_position($1,payload_id),ordinal",
+    )
+    .bind(&ids[..])
+    .fetch_all(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(part_ids, [shared, non_preview]);
+    assert!(
+        scalar(
+            &f,
+            "SELECT array_agg(id::text ORDER BY id)=ARRAY['retained-preview']
+                         FROM checklist.cleanup_previews"
+        )
+        .await
+    );
 }
 
 #[tokio::test]
@@ -1380,11 +1897,20 @@ async fn retention_migration_keeps_preview_with_retired_event_token() {
          INSERT INTO checklist.tickets (project_id,id,key,revision,epic_id,status_id,title,readiness)
            VALUES ('history-project','history-ticket','HST-1',1,'history-epic','open','Synthetic ticket','ready');
          INSERT INTO checklist.retired_epic_targets (target) VALUES ('retired-event-token');
+         WITH body AS (
+            SELECT convert_to('{\"token\":\"retired-event-token\",\"deep\":' || repeat('[',128)
+                || '0' || repeat(']',128) || '}', 'UTF8') AS data
+         ), metadata AS (
+            INSERT INTO checklist.payloads(id,bytes,sha256,part_count)
+            SELECT '152882ca-9148-4cc7-bf32-009facc9d6a7',octet_length(data),sha256(data),1 FROM body RETURNING id
+         )
+         INSERT INTO checklist.payload_parts(payload_id,ordinal,data) SELECT id,0,data FROM metadata,body;
          INSERT INTO checklist.cleanup_previews
            (project_id,id,preview_id,task_id,revision,task_revision,settings_revision,
-            plan_fingerprint,created_at,historical,details)
+            plan_fingerprint,created_at,historical,details,payload_id)
            VALUES ('history-project','history-preview','history-token','history-ticket',1,1,1,
-                   'fixture',clock_timestamp(),true,'{\"event_id\":\"retired-event-token\"}');",
+                   'fixture',clock_timestamp(),true,'{\"event_id\":\"retired-event-token\"}',
+                   '152882ca-9148-4cc7-bf32-009facc9d6a7');",
     )
     .execute(&mut *connection)
     .await
@@ -1393,8 +1919,10 @@ async fn retention_migration_keeps_preview_with_retired_event_token() {
 
     Store::migrate(&pool).await.unwrap();
     let preserved: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM checklist.cleanup_previews WHERE id='history-preview'
-                   AND historical AND details->>'event_id'='retired-event-token')
+        "SELECT EXISTS (SELECT FROM checklist.cleanup_previews p JOIN checklist.payloads b ON b.id=p.payload_id
+                   JOIN checklist.payload_parts part ON part.payload_id=b.id
+                   WHERE p.id='history-preview' AND historical AND details->>'event_id'='retired-event-token'
+                     AND sha256(part.data)=b.sha256)
             AND EXISTS (SELECT FROM checklist.retired_epic_targets WHERE target='retired-event-token')
             AND EXISTS (SELECT FROM public._sqlx_migrations WHERE version=30810 AND success)",
     )
@@ -1417,27 +1945,69 @@ async fn retention_migration_keeps_preview_with_retired_event_token() {
 }
 
 #[tokio::test]
-async fn unrelated_large_detached_preview_defers_purge() {
-    let mut holds = vec![
+async fn large_detached_preview_only_keeps_its_exact_targets() {
+    let holds = vec![
         json!({
             "previous_preview_id": "unrelated-token-longer",
             "reasons": ["x".repeat(280)]
         });
         6_500
     ];
-    holds.last_mut().unwrap()["reasons"] = json!([{"referenced-token": true}]);
-    let text = json!({"holds": holds}).to_string();
-    let text = text.replace("referenced-token", r"referenced-\u0074oken");
+    // The escape straddles a payload-part boundary.
+    let token_position = 256 * 1024 - 4;
+    let prefix = r#"{"pad":""#;
+    let before_escape = r#"","referenced-"#;
+    let padding = "z".repeat(token_position - prefix.len() - before_escape.len());
+    let text = format!(
+        r#"{prefix}{padding}{before_escape}\u0074oken":{} }}"#,
+        json!({"holds": holds})
+    );
+    assert_eq!(
+        &text.as_bytes()[token_position..token_position + 6],
+        br"\u0074"
+    );
     assert!((2_000_000..4 * 1024 * 1024).contains(&text.len()));
     purge_with_detached_preview(&text).await;
 }
 
 #[tokio::test]
-async fn nested_detached_preview_defers_purge() {
+async fn oversized_detached_preview_validates_surrogate_pairs() {
+    let (_serial, f, service) = regression_fixture().await;
+    ticket(&f, "regression-purge", 1, "open", true, 0).await;
+    ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
+    note(&f, "referenced-note", "regression-purge").await;
+    insert_other_preview(&f, json!({}), None).await;
+
+    let padding = "x".repeat(2_100_000);
+    for (suffix, valid) in [
+        (r"\uD83D\uDE00tail", true),
+        (r"\uD83D", false),
+        (r"\uDE00", false),
+    ] {
+        let text = format!(r#"{{"note_id":"referenced-note","pad":"{padding}{suffix}"}}"#);
+        let body = payload(&f, &text).await;
+        sqlx::query(
+            "UPDATE checklist.cleanup_previews SET payload_id=$1 WHERE id='source-preview'",
+        )
+        .bind(body)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let preview = purge_preview(&f, &service).await;
+        if valid {
+            assert_eq!(success(preview)["impact"]["shared_record_count"], 1);
+        } else {
+            assert_eq!(failure(preview), "PURGE_LIMIT", "{suffix}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn nested_detached_preview_only_keeps_its_exact_targets() {
     let text = format!(
-        r#"[{}0{},{{"referenced-\u0074oken":true}}]"#,
-        "[".repeat(128),
-        "]".repeat(128),
+        r#"{}{{"referenced-\u0074oken":true}}{}"#,
+        "[".repeat(8192),
+        "]".repeat(8192),
     );
     purge_with_detached_preview(&text).await;
 }
@@ -1468,9 +2038,6 @@ async fn purge_with_detached_preview(text: &str) {
     ticket(&f, "unrelated-ticket", 3, "open", true, 0).await;
     note(&f, "unrelated-note", "unrelated-ticket").await;
     let unrelated_args = json!({"task_id":"unrelated-ticket","expected_revision":1});
-    let signed_preview =
-        success(command(&f, &service, Method::PurgePreview, unrelated_args.clone()).await);
-    assert_eq!(signed_preview["impact"]["record_counts"], json!({"note":1}));
     let body = payload(&f, text).await;
     sqlx::query(
         "INSERT INTO checklist.cleanup_previews (project_id,id,preview_id,task_id,revision,task_revision,
@@ -1488,31 +2055,45 @@ async fn purge_with_detached_preview(text: &str) {
     .await
     .unwrap();
 
+    let relevant = success(purge_preview(&f, &service).await);
+    assert_eq!(relevant["impact"]["shared_record_count"], 1);
+    assert_eq!(
+        success(confirm_purge(&f, &service, &relevant).await)["counts"]["removed_records"],
+        0
+    );
     let finish_policy = UnrelatedTransaction(&f.pool);
-    assert_eq!(
-        failure(
-            command_with_finish_policy(
-                &f,
-                &service,
-                Method::PurgePreview,
-                unrelated_args,
-                &finish_policy
-            )
-            .await
-        ),
-        PREVIEW_DEFERRED
+    let unrelated = success(
+        command_with_finish_policy(
+            &f,
+            &service,
+            Method::PurgePreview,
+            unrelated_args,
+            &finish_policy,
+        )
+        .await,
     );
     assert_eq!(
-        failure(command_with_finish_policy(&f, &service, Method::Purge,
-            json!({"task_id":"unrelated-ticket","expected_revision":1,"preview_digest":signed_preview["digest"]}), &finish_policy).await),
-        PREVIEW_DEFERRED
+        unrelated["impact"]["record_counts"],
+        json!({"note":1,"cleanup_preview":1})
     );
+    let applied = success(
+        command_with_finish_policy(
+            &f,
+            &service,
+            Method::Purge,
+            json!({"task_id":"unrelated-ticket","expected_revision":1,"preview_digest":unrelated["digest"]}),
+            &finish_policy,
+        )
+        .await,
+    );
+    assert_eq!(applied["counts"]["removed_records"], 2);
     assert!(
         scalar(
             &f,
-            "SELECT (SELECT count(*)=3 FROM checklist.cleanup_previews)
-                AND EXISTS(SELECT FROM checklist.messages WHERE id='unrelated-note')
-                AND NOT (SELECT purged FROM checklist.tickets WHERE id='unrelated-ticket')"
+            "SELECT (SELECT count(*)=2 FROM checklist.cleanup_previews)
+                AND EXISTS(SELECT FROM checklist.cleanup_previews WHERE id='referenced-preview')
+                AND NOT EXISTS(SELECT FROM checklist.messages WHERE id='unrelated-note')
+                AND (SELECT purged FROM checklist.tickets WHERE id='unrelated-ticket')"
         )
         .await
     );
@@ -1538,7 +2119,7 @@ async fn purge_succeeds_with_no_cleanup_previews() {
 }
 
 #[tokio::test]
-async fn automatic_purge_keeps_stale_and_historical_previews() {
+async fn automatic_purge_retires_unreferenced_stale_and_historical_previews() {
     let (_serial, f, _) = regression_fixture().await;
     ticket(&f, "aged-ticket", 1, "done", false, 5).await;
     let mut tx = f.pool.begin().await.unwrap();
@@ -1580,18 +2161,24 @@ async fn automatic_purge_keeps_stale_and_historical_previews() {
     assert!(
         scalar(
             &f,
-            "SELECT count(*)=2 FROM checklist.cleanup_previews WHERE task_id='aged-ticket'"
+            "SELECT count(*)=0 FROM checklist.cleanup_previews WHERE task_id='aged-ticket'"
         )
         .await
     );
 }
 
 #[tokio::test]
-async fn automatic_purge_reports_other_preview_deferral() {
+async fn automatic_purge_keeps_only_referenced_owned_records() {
     let (_serial, f, service) = regression_fixture().await;
     ticket(&f, "aged-ticket", 1, "done", false, 5).await;
     ticket(&f, "preview-source-ticket", 2, "open", false, 0).await;
-    insert_other_preview(&f, json!({}), None).await;
+    note(&f, "retained-note", "aged-ticket").await;
+    note(&f, "removed-note", "aged-ticket").await;
+    sqlx::query("UPDATE checklist.messages SET created_at=clock_timestamp()-interval '5 days'")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    insert_other_preview(&f, json!({"note_id":"retained-note"}), None).await;
     let mut tx = f.pool.begin().await.unwrap();
     store::save_closed_policy(
         &mut tx,
@@ -1609,15 +2196,14 @@ async fn automatic_purge_reports_other_preview_deferral() {
     let outcome = store::closed_turn(&f.store, PROJECT, "aged-ticket")
         .await
         .unwrap();
-    assert_eq!(
-        outcome,
-        json!({"state":"deferred","reason":PREVIEW_DEFERRED})
-    );
+    assert_eq!(outcome["counts"]["removed_records"], 1);
+    assert_eq!(outcome["counts"]["retained_shared_records"], 1);
     assert!(
         scalar(
             &f,
-            "SELECT NOT (SELECT purged FROM checklist.tickets WHERE id='aged-ticket')
-                AND NOT EXISTS(SELECT FROM checklist.storage_jobs WHERE kind='ticket_object_delete')"
+            "SELECT (SELECT purged FROM checklist.tickets WHERE id='aged-ticket')
+                AND EXISTS(SELECT FROM checklist.messages WHERE id='retained-note')
+                AND NOT EXISTS(SELECT FROM checklist.messages WHERE id='removed-note')"
         )
         .await
     );
@@ -1630,8 +2216,8 @@ async fn automatic_purge_reports_other_preview_deferral() {
     )
     .await
     .unwrap();
-    assert_eq!(list["maintenance"]["planning"]["state"], "deferred");
-    assert_eq!(list["maintenance"]["planning"]["admitted_count"], 0);
+    assert_eq!(list["maintenance"]["planning"]["state"], "admitted");
+    assert_eq!(list["maintenance"]["planning"]["admitted_count"], 1);
     let receipt = api::read(
         &service,
         &f.owner.access_token,
@@ -1641,8 +2227,7 @@ async fn automatic_purge_reports_other_preview_deferral() {
     )
     .await
     .unwrap();
-    assert_eq!(receipt["items"][0]["action"], "defer");
-    assert_eq!(receipt["items"][0]["reason"], PREVIEW_DEFERRED);
+    assert_eq!(receipt["items"][0]["action"], "purge");
 }
 
 #[tokio::test]
@@ -1726,6 +2311,62 @@ async fn wait_for_blocked_query(
     })
     .await
     .expect("expected PostgreSQL blocker was not observed")
+}
+
+async fn while_unrelated_commits<T>(f: &Fixture, work: impl Future<Output = T>) -> T {
+    use std::cell::Cell;
+
+    let mut first = f.pool.begin().await.unwrap();
+    let first_pid: i32 = sqlx::query_scalar(
+        "SELECT pg_backend_pid() FROM checklist.epic_reference_fence WHERE singleton FOR SHARE",
+    )
+    .fetch_one(&mut *first)
+    .await
+    .unwrap();
+    let mut second = f.pool.begin().await.unwrap();
+    let first_interleave = Cell::new(false);
+    let wait = async {
+        let corpus_lock = ["%epic_reference_fence%FOR UPDATE%"];
+        let worker = wait_for_blocked_query(f, &[first_pid], &corpus_lock, None).await;
+        // Queue a second barrier behind the worker to catch the old retry as well.
+        let (second_pid, ()) = tokio::join!(
+            async {
+                sqlx::query_scalar::<_, i32>(
+                    "SELECT pg_backend_pid() FROM checklist.epic_reference_fence
+                     WHERE singleton FOR UPDATE /* second retention test barrier */",
+                )
+                .fetch_one(&mut *second)
+                .await
+                .unwrap()
+            },
+            async {
+                let barrier = ["%second retention test barrier%"];
+                wait_for_blocked_query(f, &[worker], &barrier, None).await;
+                commit_unrelated(f).await;
+                first_interleave.set(true);
+                first.commit().await.unwrap();
+            }
+        );
+        wait_for_blocked_query(f, &[second_pid], &corpus_lock, Some(second_pid)).await;
+        commit_unrelated(f).await;
+        second.commit().await.unwrap();
+    };
+    tokio::pin!(work);
+    tokio::select! {
+        result = &mut work => {
+            assert!(first_interleave.get(), "work finished before the unrelated commit");
+            result
+        }
+        () = wait => work.await,
+    }
+}
+
+async fn commit_unrelated(f: &Fixture) {
+    // Commit an assigned transaction ID without changing any Checklist rows.
+    sqlx::query("SELECT pg_current_xact_id()")
+        .execute(&f.pool)
+        .await
+        .unwrap();
 }
 
 async fn project_command(f: &Fixture, method: &'static str, args: &Value) -> ReceiptOutcome {
@@ -1998,6 +2639,25 @@ async fn closed_purge_keeps_a_new_live_link_to_an_old_object() {
 }
 
 #[tokio::test]
+async fn done_evidence_succeeds_after_an_unrelated_commit() {
+    let (_serial, f, _) = regression_fixture().await;
+    ticket(&f, "done-evidence", 1, "done", false, 0).await;
+    let mut tx = f.pool.begin().await.unwrap();
+    store::save_closed_policy(&mut tx, PROJECT, ClosedPolicy::default())
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let result =
+        while_unrelated_commits(&f, store::closed_turn(&f.store, PROJECT, "done-evidence"))
+            .await
+            .unwrap();
+    assert_eq!(result["cause"], "done_evidence", "{result}");
+    assert_eq!(result["state"], "completed");
+    assert!(result["id"].is_string());
+}
+
+#[tokio::test]
 async fn done_evidence_and_reopen_share_lock_order() {
     let (_serial, f, _) = regression_fixture().await;
     sqlx::query(
@@ -2020,8 +2680,7 @@ async fn done_evidence_and_reopen_share_lock_order() {
     .await
     .unwrap();
     let work_lock = ["%project_work_fences WHERE project_id=% FOR UPDATE%"];
-    // Owner proof insertion takes the corpus lock before command admission.
-    let writer_locks = [work_lock[0], "%INSERT INTO checklist.owner_proofs%"];
+    let writer_locks = ["%project_removal_fences%FOR SHARE%"];
     let (cleanup, reopened) = tokio::join!(
         store::closed_turn(&f.store, PROJECT, "done-lock-order"),
         async {

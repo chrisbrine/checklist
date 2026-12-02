@@ -5,6 +5,8 @@ mod archive;
 mod bytes;
 mod lifecycle;
 mod passes;
+mod preview_payloads;
+mod preview_refs;
 mod purge;
 mod receipts;
 mod service;
@@ -21,18 +23,13 @@ use sqlx::PgConnection;
 pub use archive::{cancel_for_unarchive, recheck_archive_item};
 pub use bytes::{CleanupTarget, recheck_ticket_item, requeue_backup_waiters};
 pub use lifecycle::{
-    DueTicket, closed_policy, closed_turn, due_tickets, save_closed_policy, ticket_status_changed,
+    DueTicket, closed_policy, closed_turn, due_tickets, retire_cleanup_previews,
+    save_closed_policy, ticket_status_changed,
 };
 pub use receipts::advance_removal;
 pub use service::{Retention, RetentionError};
 
 const LIMIT: i64 = 20_000;
-
-async fn read_token(db: &mut PgConnection) -> Result<String, Error> {
-    Ok(sqlx::query_scalar("SELECT pg_current_snapshot()::text")
-        .fetch_one(db)
-        .await?)
-}
 
 async fn lock_corpus(db: &mut PgConnection) -> Result<bool, Error> {
     Ok(sqlx::query_scalar(
@@ -48,28 +45,6 @@ async fn lock_plan_inputs(db: &mut PgConnection, project: &str) -> Result<bool, 
     let ready = lock_corpus(db).await?;
     lock_work(db, project).await?;
     Ok(ready)
-}
-
-/// Check the snapshot only after locking both plan inputs.
-async fn validate_snapshot(
-    db: &mut PgConnection,
-    project: &str,
-    before: &str,
-) -> Result<bool, Error> {
-    if !lock_plan_inputs(db, project).await? {
-        return Ok(false);
-    }
-    Ok(sqlx::query_scalar(
-        "WITH current AS (SELECT pg_current_snapshot() AS snapshot)
-         SELECT pg_snapshot_xmax(snapshot) <= pg_snapshot_xmax($1::text::pg_snapshot)
-           AND NOT EXISTS (SELECT FROM pg_snapshot_xip($1::text::pg_snapshot) AS pending(xid)
-               WHERE pg_visible_in_snapshot(xid,snapshot)
-                   AND xid IS DISTINCT FROM pg_current_xact_id_if_assigned())
-         FROM current",
-    )
-    .bind(before)
-    .fetch_one(db)
-    .await?)
 }
 
 async fn lock_removal(db: &mut PgConnection, project: &str) -> Result<(), Error> {

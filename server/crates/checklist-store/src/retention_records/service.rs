@@ -1,7 +1,4 @@
-use super::{
-    archive, failure, lock_plan_inputs, lock_work, passes, purge, read_token, revision,
-    validate_snapshot,
-};
+use super::{archive, failure, lock_plan_inputs, lock_work, passes, purge, revision};
 use crate::{
     Error, Store,
     admission::{
@@ -55,16 +52,6 @@ impl RetentionError {
             Self::Store(error) => error.code(),
         }
     }
-}
-
-enum Plan {
-    Purge,
-    Archive(archive::Plan),
-}
-
-struct Prepared {
-    snapshot: String,
-    plan: Result<Plan, Fault>,
 }
 
 impl Retention {
@@ -284,58 +271,29 @@ impl Retention {
             actor: caller.principal().into(),
             proof,
         };
-        for attempt in 0..=1 {
-            let prepared = self.prepare(&work, caller).await?;
-            let mut invalidated = false;
-            let result = self
-                .store
-                .finish_operation(caller, scope, run, lease, policy, async |db| {
-                    let valid = if matches!(&prepared.plan, Ok(Plan::Purge)) {
-                        // This purge plan is built under these locks. Unrelated
-                        // transactions cannot invalidate an observation it never made.
-                        lock_plan_inputs(db, project).await?
+        self.store
+            .finish_operation(caller, scope, run, lease, policy, async |db| {
+                // Publication already holds the removal fences for this operation.
+                // Build and apply the current plan under the corpus and work fences.
+                if !lock_plan_inputs(db, project).await? {
+                    let code = if method.owner_only() {
+                        "PURGE_PREVIEW_STALE"
                     } else {
-                        validate_snapshot(db, project, &prepared.snapshot).await?
+                        "CLEANUP_CONCURRENT_WRITE"
                     };
-                    if !valid {
-                        invalidated = true;
-                        if attempt == 0 {
-                            return Err(Error::Conflict);
-                        }
-                        let code = if method.owner_only() {
-                            "PURGE_PREVIEW_STALE"
-                        } else {
-                            "CLEANUP_CONCURRENT_WRITE"
-                        };
-                        return terminal(Err(failure(code)));
-                    }
-                    self.commit_prepared(db, &work, prepared.plan).await
-                })
-                .await;
-            if !invalidated || attempt == 1 {
-                return result;
-            }
-        }
-        unreachable!("the second preparation always returns")
+                    return terminal(Err(failure(code)));
+                }
+                self.apply_queued(db, &work, caller).await
+            })
+            .await
     }
 
-    async fn prepare(&self, work: &Work<'_>, caller: Caller<'_>) -> Result<Prepared, Error> {
-        // A started run is already scoped. The read has no mutations or
-        // externally visible result. Current credentials, proof, scope,
-        // lease and publication epochs are all checked again at commit.
-        let (mut db, _) = self.store.begin(Lane::Snapshot).await?;
-        let snapshot = read_token(&mut db).await?;
-        let plan = self.observe(&mut db, work, caller).await;
-        db.commit().await?;
-        Ok(Prepared { snapshot, plan })
-    }
-
-    async fn observe(
+    async fn apply_queued(
         &self,
         db: &mut PgConnection,
         work: &Work<'_>,
         caller: Caller<'_>,
-    ) -> Result<Plan, Fault> {
+    ) -> Result<TransactionWork<Terminal>, Error> {
         let owner = matches!(
             caller,
             Caller::Issuer {
@@ -344,36 +302,8 @@ impl Retention {
             }
         );
         if owner != work.proof.is_some() || (work.ingress.method.owner_only() && !owner) {
-            return Err(Error::Unauthorized.into());
+            return Err(Error::Unauthorized);
         }
-        work.authorize(db).await?;
-        let Ingress {
-            project, method, ..
-        } = work.ingress;
-        if method.owner_only() {
-            // Purge planning runs after the corpus and project
-            // work fences are held, in the transaction that can remove rows.
-            Ok(Plan::Purge)
-        } else {
-            let lookup = work.ingress.args["task_id"]
-                .as_str()
-                .ok_or(Error::InvalidInput)?;
-            Ok(Plan::Archive(
-                archive::plan(db, project, lookup, self.store.identity().incarnation).await?,
-            ))
-        }
-    }
-
-    async fn commit_prepared(
-        &self,
-        db: &mut PgConnection,
-        work: &Work<'_>,
-        plan: Result<Plan, Fault>,
-    ) -> Result<TransactionWork<Terminal>, Error> {
-        let plan = match plan {
-            Ok(plan) => plan,
-            Err(error) => return terminal(Err(error)),
-        };
         if let Err(error) = work.authorize(db).await {
             return terminal(Err(error));
         }
@@ -383,9 +313,10 @@ impl Retention {
             args,
             ..
         } = work.ingress;
-        match (method, plan) {
-            (Method::PurgePreview | Method::Purge, Plan::Purge) => {
-                let lookup = args["task_id"].as_str().ok_or(Error::InvalidInput)?;
+        let lookup = args["task_id"].as_str().ok_or(Error::InvalidInput)?;
+        let incarnation = self.store.identity().incarnation;
+        match method {
+            Method::PurgePreview | Method::Purge => {
                 let plan = match async {
                     let current = super::ticket(db, project, lookup).await?;
                     revision(args, current.revision)?;
@@ -393,7 +324,7 @@ impl Retention {
                         db,
                         project,
                         lookup,
-                        self.store.identity().incarnation,
+                        incarnation,
                         false,
                         Some((&work.actor, work.ingress.command_id)),
                     )
@@ -427,15 +358,19 @@ impl Retention {
                     Err(error) => terminal(Err(error)),
                 }
             }
-            (Method::ArchivePreview, Plan::Archive(plan)) => {
-                match archive::preview(db, project, &plan).await {
-                    Ok(result) => Ok(TransactionWork::new(Terminal::Success(
-                        receipt_body(db, result).await?,
-                    ))),
-                    Err(error) => terminal(Err(error)),
+            Method::ArchivePreview | Method::ArchiveWithCleanup => {
+                let plan = match archive::plan(db, project, lookup, incarnation).await {
+                    Ok(plan) => plan,
+                    Err(error) => return terminal(Err(error)),
+                };
+                if method == Method::ArchivePreview {
+                    return match archive::preview(db, project, &plan).await {
+                        Ok(result) => Ok(TransactionWork::new(Terminal::Success(
+                            receipt_body(db, result).await?,
+                        ))),
+                        Err(error) => terminal(Err(error)),
+                    };
                 }
-            }
-            (Method::ArchiveWithCleanup, Plan::Archive(plan)) => {
                 if let Err(error) = revision(args, plan.ticket.revision) {
                     return terminal(Err(error));
                 }

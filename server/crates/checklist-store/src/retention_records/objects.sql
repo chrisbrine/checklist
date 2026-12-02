@@ -41,21 +41,23 @@ WITH candidates AS (
        AND o.state='available' AND (NOT $3 OR link.original)
        AND ($8::uuid IS NULL OR o.id=$8)
 )
-SELECT o.id AS object_id,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256,
+SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex') AS sha256,
        o.kind,o.attachment_id,o.attachment_revision,
        CASE
          WHEN o.hold OR o.protected_attachment THEN 'held'
          WHEN o.foreign_reference OR ($3 AND o.link_count<>1) THEN 'shared_reference'
          WHEN EXISTS (SELECT FROM checklist.epic_incoming_refs e
            WHERE e.source_kind='record' AND e.target IN (o.id::text,o.object_key)
-             AND NOT (e.source_id=ANY($7))
+             AND NOT (e.source_project_id IS NOT DISTINCT FROM $1 AND e.source_id=ANY($7))
              AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
              AND NOT EXISTS (SELECT FROM checklist.object_references own
                WHERE own.object_id=o.id AND own.project_id=$1 AND own.ticket_id=$2
                  AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4))
                  AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own))))
            THEN 'shared_reference'
-         WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources) THEN 'reference_unproved'
+         WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources
+           WHERE source_kind<>'record' OR reason<>'payload_too_large' OR source_project_id IS NULL)
+           THEN 'reference_unproved'
          WHEN EXISTS (SELECT FROM checklist.storage_holds h
              WHERE h.object_id=o.id AND h.state='active'
                AND (h.expires_at IS NULL OR h.expires_at>statement_timestamp())) THEN 'active_hold'
@@ -69,20 +71,5 @@ SELECT o.id AS object_id,o.revision::bigint,o.size::bigint,encode(o.sha256,'hex'
          WHEN NOT $3 AND NOT EXISTS (SELECT FROM checklist.backup_objects b
              JOIN checklist.cleanup_backup_generations g ON g.id=b.backup_id
              WHERE b.object_id=o.id AND (b.size,b.sha256)=(o.size,o.sha256)) THEN 'backup_required'
-         ELSE (
-             -- Prove the exact byte targets separately from logical preview retention.
-             SELECT CASE
-                 WHEN $3 AND bool_or(checklist.retention_references(p.details,ARRAY[o.attachment_id])
-                    OR checklist.retention_references(body.doc,ARRAY[o.attachment_id])) THEN 'held'
-                 WHEN bool_or(checklist.retention_references(p.details,ARRAY[o.id::text,o.object_key])
-                    OR checklist.retention_references(body.doc,ARRAY[o.id::text,o.object_key])) THEN 'shared_reference'
-                 WHEN bool_or(p.payload_id IS NOT NULL AND body.doc IS NULL) THEN 'reference_unproved'
-             END
-             FROM checklist.cleanup_previews p
-             CROSS JOIN LATERAL (
-                 SELECT checklist.retention_receipt_payload(p.payload_id) AS doc OFFSET 0
-             ) body
-             WHERE p.project_id=$1 AND (p.payload_id IS NOT NULL OR p.details<>'{}'::jsonb)
-         )
        END AS reason
   FROM candidates o ORDER BY o.id LIMIT $5

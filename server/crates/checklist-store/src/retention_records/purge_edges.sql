@@ -1,23 +1,39 @@
--- Retained previews protect the same ticket's records and any applied job.
-WITH previews AS MATERIALIZED (
-    SELECT checklist.epic_reference_source_id('cleanup_previews','record',to_jsonb(p))::text AS source_id,
-           p.applied_job_id,p.details,p.payload_id,checklist.retention_receipt_payload(p.payload_id) AS body
-    FROM checklist.cleanup_previews p WHERE p.project_id=$3 AND p.task_id=$4
-), edges(source_id,foreign_source,target) AS (
-    SELECT e.source_id::text,e.source_project_id IS DISTINCT FROM $3,e.target::text
-    FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target=ANY($1)
+WITH retained_jobs AS NOT MATERIALIZED (
+    SELECT id,project_id,to_jsonb(j) AS doc
+    FROM checklist.storage_jobs j
+    WHERE kind NOT IN ('ticket_object_delete','ticket_cleanup_pass')
+), documents AS (
+    SELECT id,project_id,doc FROM retained_jobs
+    UNION ALL
+    SELECT j.id,j.project_id,i.descriptor::jsonb
+    FROM retained_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id
+), edges AS (
+    SELECT e.source_id::text, e.source_project_id::text AS project, e.target::text
+      FROM checklist.epic_incoming_refs e WHERE e.source_kind='record' AND e.target=ANY($1)
     UNION
-    SELECT p.source_id,false,t.id
-    FROM previews p CROSS JOIN unnest($1::text[]) t(id)
-    WHERE t.id<>$4 AND (p.applied_job_id=t.id OR checklist.retention_references(p.details,ARRAY[t.id])
-        OR COALESCE(checklist.retention_references(p.body,ARRAY[t.id]),p.payload_id IS NOT NULL))
+    -- Job headers and their normalized items are outside the structural index.
+    SELECT checklist.epic_reference_source_id('storage_jobs','record',jsonb_build_object('id',j.id))::text,
+           j.project_id::text,t.target
+      FROM documents j
+      CROSS JOIN LATERAL (
+          SELECT CASE jsonb_typeof(value) WHEN 'object' THEN key ELSE value #>> '{}' END AS target
+            FROM jsonb_path_query(j.doc, 'strict $.**') AS tree(value)
+            LEFT JOIN LATERAL jsonb_object_keys(
+                CASE jsonb_typeof(value) WHEN 'object' THEN value ELSE '{}'::jsonb END
+            ) key ON true
+           WHERE jsonb_typeof(value) IN ('object','string')
+      ) t
+      WHERE t.target COLLATE "C"=ANY($1)
     UNION
-    SELECT p.source_id,p.project_id IS DISTINCT FROM $3,p.applied_job_id
-    FROM (
-        SELECT checklist.epic_reference_source_id('cleanup_previews','record',to_jsonb(p))::text AS source_id,
-               p.project_id,p.applied_job_id
-        FROM checklist.cleanup_previews p
-        WHERE p.applied_job_id=ANY($1) AND (p.project_id,p.task_id)<>($3,$4)
-    ) p
+    -- Keep an archive descriptor page and the job that owns it together.
+    SELECT checklist.epic_reference_source_id('storage_jobs','record',jsonb_build_object('id',p.job_id))::text,
+           p.project_id::text,p.page_id::text
+    FROM checklist.storage_job_descriptor_pages p
+    WHERE p.page_id=ANY($1)
+    UNION
+    SELECT checklist.epic_reference_source_id('storage_job_descriptor_pages','record',jsonb_build_object('id',p.page_id))::text,
+           p.project_id::text,p.job_id::text
+    FROM checklist.storage_job_descriptor_pages p
+    WHERE p.job_id=ANY($1)
 )
-SELECT source_id,foreign_source,target FROM edges ORDER BY source_id,foreign_source,target LIMIT $2
+SELECT source_id,project,target FROM edges LIMIT $2

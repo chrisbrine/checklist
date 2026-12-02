@@ -1,6 +1,6 @@
 use super::{
-    bytes, lock_removal, lock_work, passes, purge, read_token, safe_ticket, ticket,
-    validate_snapshot,
+    bytes, lock_corpus, lock_plan_inputs, lock_removal, lock_work, passes, purge, safe_ticket,
+    ticket,
 };
 use crate::{
     Error, Store,
@@ -10,7 +10,8 @@ use crate::{
 };
 use checklist_domain::retention_records::ClosedPolicy;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{PgConnection, Postgres, Transaction};
+use std::collections::HashSet;
 
 pub async fn closed_policy(db: &mut PgConnection, project: &str) -> Result<ClosedPolicy, Error> {
     let (closed_days, closed_purge_enabled, done_evidence_enabled) = sqlx::query_as(
@@ -105,124 +106,141 @@ pub async fn due_tickets(
     Ok(found)
 }
 
-enum ClosedPlan {
-    Purge,
-    Done {
-        task: super::Ticket,
-        settings_revision: i64,
-        objects: Vec<bytes::CleanupTarget>,
-    },
+/// Retire a page of unapplied native previews whose ticket revision changed or
+/// whose one-day lifetime elapsed. A retained source can keep an expired row.
+/// The caller advances with the returned last inspected ID, including on a
+/// page where all candidates were shared.
+pub async fn retire_cleanup_previews(
+    store: &Store,
+    project: &str,
+    after: Option<&str>,
+) -> Result<(usize, Option<String>), Error> {
+    let (mut write, _) = store.begin(Lane::Write).await?;
+    // The corpus fence covers both preview writes and ticket revision changes.
+    let ready = lock_corpus(&mut write).await?;
+    let candidates = sqlx::query_as::<_, purge::Owned>(
+        "SELECT 'cleanup_preview'::text AS family,p.id::text,p.preview_id::text AS alias,
+                checklist.epic_reference_source_id('cleanup_previews','record',jsonb_build_object('id',p.id))::text AS source_id,
+                ''::text AS hash
+         FROM checklist.cleanup_previews p
+         LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(p.project_id,p.task_id)
+         WHERE p.project_id=$1 AND p.id>($2::text COLLATE \"C\")
+           AND NOT p.historical AND p.applied_job_id IS NULL
+           AND (t.id IS NULL OR t.revision<>p.task_revision OR p.created_at<statement_timestamp()-interval '24 hours')
+         ORDER BY p.id LIMIT 32",
+    )
+    .bind(project)
+    .bind(after.unwrap_or_default())
+    .fetch_all(&mut *write)
+    .await?;
+    let Some(last) = candidates.last() else {
+        write.commit().await?;
+        return Ok((0, None));
+    };
+    if !ready {
+        return Err(Error::Conflict);
+    }
+    lock_work(&mut write, project).await?;
+    let graph = purge::references(&mut write, project, &candidates, None, &HashSet::new())
+        .await
+        .map_err(store_error)?;
+
+    let ids: Vec<_> = candidates
+        .iter()
+        .filter(|row| row.is_exclusive(&graph.shared))
+        .map(|row| row.id.as_str())
+        .collect();
+    if !ids.is_empty() {
+        let payloads = super::preview_payloads::remove_previews(&mut write, project, &ids).await?;
+        super::preview_payloads::discard_unowned(&mut write, &payloads).await?;
+        mark_semantic(&mut write).await?;
+    }
+    write.commit().await?;
+    Ok((ids.len(), Some(last.id.clone())))
+}
+
+struct DonePlan {
+    task: super::Ticket,
+    settings_revision: i64,
+    objects: Vec<bytes::CleanupTarget>,
 }
 
 /// Run one exact due ticket. Stale/no-longer-eligible and permanently held
 /// tickets return a bounded outcome. No external effect occurs in this turn.
 pub async fn closed_turn(store: &Store, project: &str, task: &str) -> Result<Value, Error> {
-    for attempt in 0..=1 {
-        let (mut read, _) = store.begin(Lane::Snapshot).await?;
-        let snapshot = read_token(&mut read).await?;
-        let plan = observe(&mut read, project, task).await;
-        read.commit().await?;
-        let plan = match plan {
-            Ok(Some(plan)) => plan,
-            Ok(None) => return Ok(json!({"state":"skipped"})),
-            Err(Fault::Rule(code, _)) => return record_refusal(store, project, task, code).await,
+    let (mut db, _) = store.begin(Lane::Write).await?;
+    // Upload publication holds the shared project removal fence.
+    lock_removal(&mut db, project).await?;
+    let ready = lock_plan_inputs(&mut db, project).await?;
+    let Some(due) = due_ticket(&mut db, project, task).await? else {
+        db.commit().await?;
+        return Ok(json!({"state":"skipped"}));
+    };
+    if !ready {
+        return record_refusal(db, project, task, "fenced_by_concurrent_write").await;
+    }
+    let (action, result, events, wake) = if due.done_evidence {
+        let DonePlan {
+            task: current,
+            settings_revision,
+            objects,
+        } = match plan_done_evidence(&mut db, project, task).await {
+            Ok(plan) => plan,
+            Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
             Err(Fault::Store(error)) => return Err(error),
         };
-        let (mut db, _) = store.begin(Lane::Write).await?;
-        if matches!(plan, ClosedPlan::Purge) {
-            // Upload publication holds the shared project removal fence.
-            lock_removal(&mut db, project).await?;
-        }
-        if !validate_snapshot(&mut db, project, &snapshot).await? {
-            db.rollback().await?;
-            if attempt == 0 {
-                continue;
-            }
-            return record_refusal(store, project, task, "fenced_by_concurrent_write").await;
-        }
-        let (action, result, events, wake) = match plan {
-            ClosedPlan::Purge => {
-                match purge::plan(
-                    &mut db,
-                    project,
-                    task,
-                    store.identity().incarnation,
-                    true,
-                    None,
-                )
-                .await
-                {
-                    Ok(plan) => {
-                        match purge::apply(&mut db, project, &plan, "system:ticket_cleanup", None)
-                            .await
-                        {
-                            Ok((data, event, wake)) => ("purge", data, vec![event], wake),
-                            Err(Fault::Store(error)) => return Err(error),
-                            Err(Fault::Rule(code, _)) => {
-                                return Ok(json!({"state":"retained","reason":code}));
-                            }
-                        }
-                    }
-                    Err(Fault::Rule(code @ purge::DEFERRED_PREVIEW_REFERENCES, _)) => (
-                        "defer",
-                        json!({"state":"deferred","reason":code}),
-                        Vec::new(),
-                        false,
-                    ),
-                    Err(Fault::Rule(code, _)) => {
-                        db.rollback().await?;
-                        return record_refusal(store, project, task, code).await;
-                    }
-                    Err(Fault::Store(error)) => return Err(error),
-                }
-            }
-            ClosedPlan::Done {
-                task,
-                settings_revision,
-                objects,
-            } => {
-                let details = json!({"task_revision":task.revision,"settings_revision":settings_revision,"cleanup_policy_version":2});
-                let receipt = match bytes::enqueue(
-                    &mut db,
-                    project,
-                    &task.id,
-                    "done_evidence",
-                    details,
-                    &objects,
-                )
-                .await
-                {
-                    Ok(data) => data,
-                    Err(Fault::Store(error)) => return Err(error),
-                    Err(Fault::Rule(code, _)) => {
-                        return Ok(json!({"state":"retained","reason":code}));
-                    }
-                };
-                let wake = receipt["state"] == "queued";
-                ("done_evidence", receipt, Vec::new(), wake)
-            }
+        let details = json!({"task_revision":current.revision,"settings_revision":settings_revision,"cleanup_policy_version":2});
+        let receipt = match bytes::enqueue(
+            &mut db,
+            project,
+            &current.id,
+            "done_evidence",
+            details,
+            &objects,
+        )
+        .await
+        {
+            Ok(data) => data,
+            Err(Fault::Store(error)) => return Err(error),
+            Err(Fault::Rule(code, _)) => return Ok(json!({"state":"retained","reason":code})),
         };
-        passes::record(&mut db, project, task, action, &result)
-            .await
-            .map_err(store_error)?;
-        mark_semantic(&mut db).await?;
-        finish_transaction(db, events, wake).await?;
-        return Ok(result);
-    }
-    unreachable!("the second preparation always returns")
+        let wake = receipt["state"] == "queued";
+        ("done_evidence", receipt, Vec::new(), wake)
+    } else {
+        let plan = match purge::plan(
+            &mut db,
+            project,
+            task,
+            store.identity().incarnation,
+            true,
+            None,
+        )
+        .await
+        {
+            Ok(plan) => plan,
+            Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
+            Err(Fault::Store(error)) => return Err(error),
+        };
+        match purge::apply(&mut db, project, &plan, "system:ticket_cleanup", None).await {
+            Ok((data, event, wake)) => ("purge", data, vec![event], wake),
+            Err(Fault::Store(error)) => return Err(error),
+            Err(Fault::Rule(code, _)) => return Ok(json!({"state":"retained","reason":code})),
+        }
+    };
+    passes::record(&mut db, project, task, action, &result)
+        .await
+        .map_err(store_error)?;
+    mark_semantic(&mut db).await?;
+    finish_transaction(db, events, wake).await?;
+    Ok(result)
 }
 
 async fn record_refusal(
-    store: &Store,
+    mut tx: Transaction<'_, Postgres>,
     project: &str,
     task: &str,
     reason: &str,
 ) -> Result<Value, Error> {
-    let mut tx = store.begin(Lane::Write).await?.0;
-    sqlx::query("SELECT singleton FROM checklist.epic_reference_fence WHERE singleton FOR SHARE")
-        .fetch_one(&mut *tx)
-        .await?;
-    lock_work(&mut tx, project).await?;
     let outcome = json!({"state":"retained","reason":reason});
     passes::record(&mut tx, project, task, "keep", &outcome)
         .await
@@ -238,24 +256,25 @@ fn store_error(fault: Fault) -> Error {
     }
 }
 
-async fn observe(
+async fn due_ticket(
     db: &mut PgConnection,
     project: &str,
     task: &str,
-) -> Result<Option<ClosedPlan>, Fault> {
-    let due = sqlx::query_as::<_, DueTicket>(include_str!("due.sql"))
+) -> Result<Option<DueTicket>, sqlx::Error> {
+    sqlx::query_as::<_, DueTicket>(include_str!("due.sql"))
         .bind(project)
         .bind(Option::<&str>::None)
         .bind(Some(task))
         .bind(1_i64)
-        .fetch_optional(&mut *db)
-        .await?;
-    let Some(due) = due else {
-        return Ok(None);
-    };
-    if !due.done_evidence {
-        return Ok(Some(ClosedPlan::Purge));
-    }
+        .fetch_optional(db)
+        .await
+}
+
+async fn plan_done_evidence(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<DonePlan, Fault> {
     let task = ticket(db, project, task).await?;
     safe_ticket(db, project, &task, true).await?;
     let settings_revision: i64 =
@@ -273,9 +292,9 @@ async fn observe(
         None,
     )
     .await?;
-    Ok(Some(ClosedPlan::Done {
+    Ok(DonePlan {
         task,
         settings_revision,
         objects,
-    }))
+    })
 }

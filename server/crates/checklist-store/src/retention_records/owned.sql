@@ -26,6 +26,11 @@ linked(family, tbl, doc) AS (
     SELECT 'deliveries','deliveries',to_jsonb(d) FROM checklist.deliveries d
      JOIN checklist.messages m ON (m.project_id,m.id)=(d.project_id,d.message_id)
      WHERE m.project_id=$1 AND m.task_id=$2
+    UNION ALL
+    SELECT 'archive_job_pages','storage_job_descriptor_pages',to_jsonb(p)||jsonb_build_object('id',p.page_id)
+    FROM checklist.storage_job_descriptor_pages p
+    JOIN direct j ON j.family='archive_jobs' AND j.doc->>'id'=p.job_id
+    WHERE p.project_id=$1
 ),
 owners(id) AS (
     SELECT $2::text
@@ -46,6 +51,7 @@ selected AS (
     UNION ALL SELECT 'import','import_records',to_jsonb(r)
       FROM checklist.import_records r JOIN workflow p ON r.import_receipt_id=p.id WHERE r.project_id=$1
 )
-SELECT family, doc->>'id' AS id, checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id,
+SELECT family, doc->>'id' AS id, CASE WHEN tbl='cleanup_previews' THEN doc->>'preview_id' END AS alias,
+    checklist.epic_reference_source_id(tbl,'record',doc)::text AS source_id,
     encode(sha256(convert_to(doc::text,'UTF8')),'hex') AS hash
 FROM selected ORDER BY family,id LIMIT $3

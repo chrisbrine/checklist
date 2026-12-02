@@ -20,6 +20,7 @@ final class RetentionCases: XCTestCase {
             case "purge": actual = try fixture.purge()
             case "archive": actual = try fixture.archive()
             case "closed": actual = try fixture.closed()
+            case "preview_graph": actual = try fixture.previewGraph()
             default: throw CoreError("INVALID_FIXTURE", name)
             }
             XCTAssertEqual(try jsonString(actual), try jsonString(try XCTUnwrap(expected[name])), name)
@@ -147,6 +148,75 @@ private final class RetentionReference {
                 "old_receipt_retired": retired == "COMMAND_RESULT_EXPIRED",
                 "publication_barriers": try epochs.map { try $0.changed(in: db) }
             ]
+        }
+    }
+
+    func previewGraph() throws -> JSON {
+        let source = try task("Purge preview graph"), other = try task("Local preview source")
+        let targetID = try XCTUnwrap(source["id"] as? String)
+        let otherID = try XCTUnwrap(other["id"] as? String)
+        let foreignWorkspace = workspace.deletingLastPathComponent().appendingPathComponent("foreign-workspace")
+        try FileManager.default.createDirectory(at: foreignWorkspace, withIntermediateDirectories: false)
+        func foreign(_ method: String, _ args: JSON) throws -> JSON {
+            var params = args
+            params["command_id"] = uuid()
+            let result = try router.handle(method: method, params: params, caller: owner)
+            return try XCTUnwrap(result["data"] as? JSON, "\(method) \(result)")
+        }
+        let foreignProject = try foreign("project_create", ["name": "Foreign preview source",
+            "key_prefix": "PRV", "root_path": foreignWorkspace.path])
+        let foreignID = try XCTUnwrap(foreignProject["id"] as? String)
+        let foreignEpic = try foreign("epic_create", ["project_id": foreignID, "name": "Synthetic evidence"])
+        let foreignTicket = try foreign("task_create", ["project_id": foreignID,
+            "epic_id": try XCTUnwrap(foreignEpic["id"]), "title": "Foreign preview source"])
+        let foreignTicketID = try XCTUnwrap(foreignTicket["id"] as? String)
+
+        func savePreview(_ db: Database, _ id: String, _ ownerProject: String, _ ticket: String, _ extra: JSON) throws {
+            let row: JSON = ["id": id, "project_id": ownerProject, "task_id": ticket,
+                             "task_revision": 1, "revision": 1, "cleanup_preview_id": uuid()]
+            try router.save(db, row.merging(extra) { _, new in new }, type: "cleanup_preview")
+        }
+        try write { db in
+            for id in ["paired-inline-note", "paired-linked-note", "paired-private-note"] {
+                try router.save(db, ["id": id, "project_id": project, "task_id": targetID,
+                                     "revision": 1, "body": "Synthetic note"], type: "message")
+            }
+            try savePreview(db, "paired-inline", project, targetID, [:])
+            try savePreview(db, "paired-detached", project, targetID, ["note_id": "paired-linked-note"])
+            try savePreview(db, "paired-private", project, targetID, [:])
+        }
+        _ = try command("task_archive", fields(source).merging(["action": "trash"]) { _, new in new })
+        let trashed = try command("task_get", ["task_id": targetID])
+        let reviewed = try command("task_purge_preview", fields(trashed))
+        try write { db in
+            try savePreview(db, "paired-local-source", project, otherID,
+                            ["preview": "paired-inline", "note": "paired-inline-note"])
+            try savePreview(db, "paired-foreign-source", foreignID, foreignTicketID,
+                            ["nested": [["paired-detached": true]]])
+            let deep = (0..<128).reduce("paired-private-note-longer" as Any) { value, _ in [value] }
+            try savePreview(db, "paired-unrelated-source", foreignID, foreignTicketID,
+                            ["deep": deep, "pad": String(repeating: "x", count: 2_100_000)])
+        }
+        func apply(_ plan: JSON) throws -> JSON {
+            try command("task_purge", fields(trashed).merging(["preview_digest": plan["digest"]!]) { _, new in new })
+        }
+        let stale = try refusal { try apply(reviewed) }
+        let revised = try command("task_purge_preview", fields(trashed))
+        let applied = try apply(revised)
+        let impact = try XCTUnwrap(revised["impact"] as? JSON)
+        let counts = try XCTUnwrap(applied["counts"] as? JSON)
+        var families = try XCTUnwrap(impact["record_counts"] as? JSON)
+        families["note"] = families.removeValue(forKey: "message")
+        return try router.dbQueue.read { db in
+            let kept = try ["cleanup_preview", "message"].flatMap { type in
+                try router.records(db, type: type, project: project)
+                    .filter { $0["task_id"] as? String == targetID }
+                    .compactMap { $0["id"] as? String }
+            }.sorted()
+            return ["stale": stale, "record_counts": families, "kept": kept,
+                    "removed": counts["removed_records"]!, "shared": counts["retained_shared_records"]!,
+                    "counts_match": counts["removed_records"] as? Int == impact["removed_record_count"] as? Int
+                        && counts["retained_shared_records"] as? Int == impact["shared_record_count"] as? Int]
         }
     }
 

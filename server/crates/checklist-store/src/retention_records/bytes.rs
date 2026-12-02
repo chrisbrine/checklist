@@ -1,11 +1,12 @@
 //! Exact object targets. Admission must also prove the independent backup
 //! bytes and verified Trash copy through the object lifecycle.
 
-use super::{LIMIT, lock_corpus, lock_work, purge, safe_ticket, ticket};
+use super::{LIMIT, lock_corpus, lock_work, preview_refs, purge, safe_ticket, ticket};
 use crate::{Error, Store, base::Lane, projects::Fault};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use std::collections::HashSet;
 use uuid::Uuid;
 
 #[derive(Debug, Clone, Deserialize, Serialize, sqlx::FromRow)]
@@ -25,6 +26,13 @@ pub(super) enum ByteScope<'a> {
     Ticket(Option<&'a purge::Exclusive>),
 }
 
+#[derive(sqlx::FromRow)]
+struct InventoryRow {
+    #[sqlx(flatten)]
+    target: CleanupTarget,
+    object_key: String,
+}
+
 /// Preserve any version whose attachment/byte ownership is ambiguous. A
 /// retired original remains a logical version in the objects index.
 pub(super) async fn inventory(
@@ -40,7 +48,7 @@ pub(super) async fn inventory(
         ByteScope::Ticket(None) => (false, &[], &[]),
         ByteScope::Ticket(Some(own)) => (false, &own.ids, &own.sources),
     };
-    let rows = sqlx::query_as::<_, CleanupTarget>(include_str!("objects.sql"))
+    let mut rows = sqlx::query_as::<_, InventoryRow>(include_str!("objects.sql"))
         .bind(project)
         .bind(task)
         .bind(archive)
@@ -54,7 +62,67 @@ pub(super) async fn inventory(
     if rows.len() as i64 > LIMIT {
         return Err(Fault::code("CLEANUP_INVENTORY_LIMIT"));
     }
-    Ok(rows)
+    let object_ids: Vec<_> = rows
+        .iter()
+        .map(|row| row.target.object_id.to_string())
+        .collect();
+    let mut targets = HashSet::new();
+    for (row, object_id) in rows.iter().zip(&object_ids) {
+        if row.target.reason.is_none() {
+            targets.extend([object_id.as_str(), row.object_key.as_str()]);
+            if archive {
+                targets.extend(row.target.attachment_id.as_deref());
+            }
+        }
+    }
+    let mut held = HashSet::new();
+    let unproved =
+        match preview_refs::large_records(db, &targets, |source_project, source, _, matches| {
+            if source_project != project || !sources.contains(&source) {
+                held.extend(matches.into_iter().map(str::to_owned));
+            }
+            Ok(())
+        })
+        .await
+        {
+            Ok(()) => false,
+            Err(Fault::Rule("PURGE_LIMIT", _)) => true,
+            Err(error) => return Err(error),
+        };
+    preview_refs::matches(
+        db,
+        &targets,
+        |source_project, source_id| {
+            source_project == project
+                && matches!(scope, ByteScope::Ticket(Some(own)) if own.previews.contains(source_id))
+        },
+        |_, _, _, matches| {
+            held.extend(matches.into_iter().map(str::to_owned));
+            Ok(())
+        },
+    )
+    .await?;
+    for (row, object_id) in rows.iter_mut().zip(object_ids) {
+        if row.target.reason.is_none() {
+            let reason = if unproved {
+                Some("reference_unproved")
+            } else if archive
+                && row
+                    .target
+                    .attachment_id
+                    .as_ref()
+                    .is_some_and(|id| held.contains(id))
+            {
+                Some("held")
+            } else if held.contains(&object_id) || held.contains(&row.object_key) {
+                Some("shared_reference")
+            } else {
+                None
+            };
+            row.target.reason = reason.map(str::to_owned);
+        }
+    }
+    Ok(rows.into_iter().map(|row| row.target).collect())
 }
 
 /// Archive/Done holds may be added after planning. Recheck eligibility under
