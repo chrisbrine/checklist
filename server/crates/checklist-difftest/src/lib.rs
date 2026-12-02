@@ -1,5 +1,7 @@
 //! Support for comparing the Rust and Swift services.
 
+pub mod invocation;
+
 pub mod comparison {
     /// Compares operation sequences without treating reordered operations as equal.
     pub fn matches<T: PartialEq>(expected: &[T], actual: &[T]) -> bool {

@@ -1,7 +1,8 @@
 # Differential tests
 
-Run a selected script through the current reachable Swift MCP shim (baseline), the Rust
-stdio shim and the new server's Streamable HTTP MCP endpoint. Use the signed Swift GUI baseline and the signed Rust owner route for trusted actions.
+Use the in-process Swift reference for domain parity and the signed Rust owner route for
+trusted Rust actions. For MCP transport checks, run the selected script through the reachable
+Swift MCP shim, the Rust stdio shim and the new server's Streamable HTTP MCP endpoint.
 Use the HTTP/app transport for scoped projections and SSE. A deliberately distinct change
 in the plan gets an explicit comparator entry and its own target assertion. Do not
 silence changed domain behavior with a general exclusion.
@@ -17,68 +18,75 @@ later provider-specific qualification. The Rust runner uses normal owner admissi
 explicitly configured fixture signing key. Its trust root and observation hooks are
 absent in production and inaccessible to worker fixtures.
 
-Use an owned, empty baseline [disposable slot](../test-instances.md). From a fixed existing
-test-signed stage use `script/test_instances.py create --slot N --stage <stage> --ticket
+For Swift MCP transport checks, use an owned, empty [disposable slot](../test-instances.md).
+From a fixed existing test-signed stage use `script/test_instances.py create --slot N --stage <stage> --ticket
 <tracking-key> --session-id <owning-native-session>` (default empty seed), then
 `script/test_instances.py start --slot N --headless`. Verify the slot marker, distinct
 origin/storage/build identity and authorized workspace before invoking the slot's shim.
 Create fixture projects through the slot-specific CLI with `project_create` from the
 authorized workspace. Never fall back to installed/live Checklist. Use real distinct
 enrolled worker and independent reviewer sessions when their domain authority is
-part of the case. Use headless Swift for worker-only traces. An owner step requires
-the paired path below. Rust fixtures use
-an isolated PostgreSQL schema or database and S3 prefixes/bucket on a disposable stack.
+part of the case. Trusted owner domain steps use the in-process reference below.
+Rust fixtures use an isolated PostgreSQL schema or database and S3 prefixes/bucket on a disposable stack.
 Use equivalent verified bindings and scoped grants. No tests change these outside the
 fixture. Record preexisting processes and paths. After capture, use
 `script/test_instances.py destroy --slot N` and stop owned Rust fixture processes.
 Keep redacted evidence outside the slot. Report incomplete cleanup.
 
 Store scripts under `server/crates/checklist-difftest/fixtures/<package>/`, with one
-fixture per named case. From `server/`, the runner interface is `cargo run --locked -p checklist-difftest
--- compare --suite <package> --swift-slot N --rust-url <fixture-origin> --evidence
-<owned-output>`. The runner accepts `--case` for a named affected case and refuses a
-missing baseline, live origin or mismatched target. Cap individual calls and bound
+fixture per named case. The current runner registers only `2D / owner-switch`.
+Its script lives at `server/crates/checklist-difftest/tests/harness/owner-switch.json`.
+Set `CHECKLIST_TEST_DATABASE_URL` to an owned, disposable PostgreSQL 19 database named
+`differential` on loopback. For example, if it listens on port 55446, run this from `server/`.
+
+```sh
+SQLX_OFFLINE=true CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:55446/differential \
+  cargo run --locked -p checklist-difftest -- compare --suite 2D --case owner-switch \
+  --rust-url http://127.0.0.1:0 --evidence -
+```
+
+The runner binds and owns the `--rust-url` listener. Port `0` selects an unused loopback
+port. Use `--evidence -` to print the trace. A missing baseline, an occupied listener
+or a mismatched target fails the run. Cap individual calls and bound
 startup/poll operations. The runner records both build fingerprints, protocol versions,
 fixture digest, capabilities, stderr status and failure seed. Record first differing
 step plus its safe field paths. Agents in the recorded fixture remain distinct identities.
 
-### Trusted Swift GUI baseline
+### In-process Swift reference
 
-2D establishes this path on a synthetic test-signed stage. Verify slot number,
-stage fingerprint, test workspace marker, expected synthetic DB root and bundle
-signature. Start the owned slot with `script/test_instances.py start --slot N --gui`.
-Require the `Checklist Test N` bundle/window and synthetic data strip. Use the native
-Swift trusted owner channel through the test app's real UI. For example set **Agents may change this project's rules and settings** in the synthetic project's Settings and save. Later cases answer
-real forms, approve exact evidence and exercise media/restore UI on the disposable
-slot with approved synthetic inputs. Headless shim/IPC supplies no owner authority.
+The `ChecklistDifferentialReferenceTests` XCTest calls ChecklistCore directly with
+the existing `test-owner` identity and a registered synthetic worker. Every run
+creates its own empty SQLite store and workspace. The runner supplies the same
+script that drives Rust and reads an allowlisted JSON trace of values, revisions,
+domain errors, canonical command results and ordered events. It moves the
+disposable reference directory to the Trash after XCTest exits.
 
-Use UI automation only to exercise the real controls. The optional stage-only
-observation hook is read-only. It can report sanitized method, fixture step, command
-UUID, exact target revisions, result/error and resulting event ID at the GUI transport
-boundary. Compile it only into the synthetic test stage, bound it to the verified
-slot and require the runner's owned evidence channel. It may not submit, modify or
-sign a command. Correlate the exact before/after scoped read, UI action, reply and
-canonical event/response IDs. Compare role and origin, command outcome and result
-against the paired Rust run. Never record signatures, capability values, private
-paths or raw provider material. Fail the case if attribution or either required
-baseline route is unavailable. After evidence capture close the slot app, destroy
-the owned slot and restore the user's Checklist window if it was present.
+Sync Swift package inputs into the fixed `.local/swift-ws/wSRV/src/` workspace
+with `rsync -rlc --delete`. The runner builds at priority `nice -n 15` using
+`swift build --scratch-path ../.build --target ChecklistDifferentialReferenceTests
+--disable-automatic-resolution`, then runs that XCTest bundle. This path requires
+no app, signed Swift stage or Accessibility permission.
 
-The 2D harness gate runs one actual worker project settings read and one actual
-owner-only settings save/reload through that GUI. It verifies the exact command
-and observation receipt, a worker denial for the same mutation, and a paired
-Rust signed result from 3A0. Do not defer this proof to the suites that require it.
+The 2D gate compares a worker settings read and denial, both trusted owner saves
+of `agent_rule_changes` and independent worker readbacks. Each backend checks for
+new project events after the worker denial and requires zero. Each owner save must
+match the command journal and produce exactly two new scoped events. Rust uses
+the signed 3A0 HTTP route and disposable PostgreSQL 19. Missing either side fails
+the gate. The signing gates are 3A0 and 5A on the Rust side and 5C and 5E for the
+new app.
 
 ## Normalization and comparisons
 
 - Bind generated IDs at first definition to a typed symbolic name. Assert uniqueness
-  and consistent use in later replies, receipts and event refs. Map subject IDs,
+  and consistent use in later replies, receipts and event refs. Replace a raw ID with
+  a fixture reference only at a declared path and only when it matches the ID bound
+  at creation. A raw reply object containing `$ref` is a difference. Map subject IDs,
   session IDs, generation identities, link and operation IDs across runs. Never
   normalize caller-provided keys, gate names, reasons, policy outcomes, ordinals or
   revisions. Never rewrite arbitrary strings that happen to look like IDs.
 - Use a controlled wall clock on Rust and supplied event timestamps where accepted.
   Map server-generated times to logical step roles. Verify ordering, monotonicity,
-  causality and TTL with tolerances in the Swift slot; use a bounded test clock in
+  causality and TTL with tolerances in the Swift reference; use a bounded test clock in
   Rust for exact deadlines. Keep declared durations and known fixture times. Hash
   fixture content, file bytes and manifest data under each backend's canonical form.
   A match in timestamp display style cannot substitute for correct age.
@@ -125,7 +133,7 @@ immutable candidate with the applicable integrated and installed gates.
 
 | Suite | Required differential proofs |
 |---|---|
-| 2D | Worker read and signed owner save/read/denial with exact command/result/event correlation. |
+| 2D | Worker read and denial, in-process Swift owner saves, and Rust signed owner saves with exact command/result/event correlation and worker readback. |
 | 3A projects/tickets | Scope, policy, Ready/queue, taxonomy remap, bulk undo and Active facets. Compare real Mac global Overview and project projections, internal substring and locale matches, eligible/inaccessible note text, Triage-purpose/header-only hits, distinct counts, Previous and relevant/foreign edit resets. Use four eligible Overview requests whose insertion order differs from timestamp and ID. Compare the first three and full count, each allowed search field, all excluded states, and source-ordered status/tag/Epic/Triage facets across projects. Include never-used Epic success, previously used, unexplained revision, unsupported own event kind, foreign/projectless reference and concurrent incoming reference. A long unrelated note below the payload bound cannot block proof. An oversized logical payload does block proof. |
 | 3B Triages | Helper/plan versus orchestrator claim, actual review return, one Triage across verified host rebind, start/finish/takeover, archive and atomic transition. Barrier at optimistic discovery, then move a member with the same eligible caller before transition. Reconcile the membership set; no partial effects. |
 | 3C claims | Reopen or status remap racing claim/complete, canonical alias and cross-project shared ancestor, >512-byte canonical path, weighted siblings at capacity, required vs ordering-only, owner assignment, accepted child/parent, recovery and closure evidence. Load an ended attempt with an unavailable historical root and verify exact history with no live conflict. Refuse recovery of the ended attempt and of a fenced unfinished attempt lacking fresh verified physical binding. Compare same-ticket and wrong review targets. |

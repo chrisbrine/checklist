@@ -50,6 +50,7 @@ let package = Package(
         .target(name: "ChecklistTestSupport", dependencies: ["ChecklistCore", "ChecklistProviders", .product(name: "GRDB", package: "GRDB.swift")], path: "Tests/ChecklistTestSupport"),
         .testTarget(name: "ChecklistCoreTests", dependencies: ["ChecklistTestSupport", "ChecklistCore", "ChecklistBridges", "ChecklistProviders", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "ChecklistAppTests", dependencies: ["ChecklistLegacyKeychain", "ChecklistKeychainTestFixture", "ChecklistAXTestSupport", "ChecklistTestSupport", "ChecklistApp", "ChecklistCore", "ChecklistIPC", "ChecklistProviders"]),
+        .testTarget(name: "ChecklistDifferentialReferenceTests", dependencies: ["ChecklistCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "ChecklistCLITests", dependencies: ["ChecklistCLI", .product(name: "MCP", package: "swift-sdk")]),
         .testTarget(name: "ChecklistIPCTests", dependencies: ["ChecklistTestSupport", "ChecklistIPC", "ChecklistCore", .product(name: "GRDB", package: "GRDB.swift")]),
         .testTarget(name: "ChecklistBridgesTests", dependencies: ["ChecklistBridges", "ChecklistIPC", "ChecklistProviders"]),
