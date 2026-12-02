@@ -120,7 +120,7 @@ test_flags=()
 for gate; do
     case $gate in
         s3_backend|object_lifecycle) has_s3=true ;;
-        identity|media_authoring|owner_slice|projects|store_admission|triages) ;;
+        authority|identity|media_authoring|owner_slice|projects|store_admission|triages) ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac
     test_flags+=(--test "$gate")

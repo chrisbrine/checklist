@@ -16,3 +16,4 @@ pub mod tickets;
 
 pub mod triages;
 pub mod media_authoring;
+pub mod authority;

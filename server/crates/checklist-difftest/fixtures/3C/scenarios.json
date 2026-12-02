@@ -1,0 +1,59 @@
+{
+  "claim": {
+    "one_winner": true,
+    "status": "active",
+    "owner": "POLICY_DENIED",
+    "planned_preference": "active"
+  },
+  "reservation": {
+    "exact_alias": "SCOPE_CONFLICT",
+    "ancestor": "SCOPE_CONFLICT",
+    "descendant": "SCOPE_CONFLICT",
+    "cross_project": "SCOPE_CONFLICT",
+    "component_boundary": true,
+    "long_path": true
+  },
+  "children": {
+    "same_parent": true,
+    "parent_kept": true,
+    "overlap": "SCOPE_CONFLICT",
+    "sibling_full": "LANE_FULL",
+    "parent_release": "CHILD_WRITERS_ACTIVE",
+    "child_release": "released",
+    "handoff_source": "handed_off",
+    "handoff_units": 2,
+    "handoff_parent_kept": true
+  },
+  "transfer": {
+    "new_holder": true,
+    "old_token": "STALE_CLAIM",
+    "holder_notice": true,
+    "offer_retains": true,
+    "handoff_target": true,
+    "handoff_source": "handed_off",
+    "handoff_refusal": "LANE_FULL",
+    "retained_units": 3,
+    "handoff_units": 3,
+    "handoff_holder_kept": true
+  },
+  "recovery": {
+    "stale_generation": "STALE_CLAIM",
+    "no_stop": "RECOVERY_REQUIRED",
+    "status": "blocked",
+    "ended": "STALE_CLAIM"
+  },
+  "closure": {
+    "unproven": "NATIVE_CLOSURE_UNPROVEN",
+    "ended": true,
+    "released": true,
+    "queued": true,
+    "pickup": "active"
+  },
+  "review": {
+    "required": "DEPENDENCY_UNSATISFIED",
+    "ordering_only": "active",
+    "wrong_target": "REVIEW_TARGET_MISMATCH",
+    "contributor": "REVIEW_INDEPENDENCE",
+    "review": "review"
+  }
+}

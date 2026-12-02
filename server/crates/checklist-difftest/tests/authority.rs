@@ -1,0 +1,64 @@
+//! PostgreSQL component gate for the authority fragment.
+#![allow(dead_code)]
+#[path = "identity/fixtures.rs"]
+mod identity_fixture;
+#[path = "authority/scenarios.rs"]
+mod scenarios;
+
+const EXPECTED: &str = include_str!("../fixtures/3C/scenarios.json");
+
+fn check(name: &str, actual: serde_json::Value) {
+    let expected: serde_json::Value = serde_json::from_str(EXPECTED).unwrap();
+    assert_eq!(actual, expected[name], "{name}");
+    println!("3C {name} {actual}");
+}
+
+#[tokio::test]
+async fn claim_and_owner_assignment() {
+    check("claim", scenarios::claim_and_owner().await);
+}
+
+#[tokio::test]
+async fn reservation_correctness_and_lock_time() {
+    check("reservation", scenarios::reservation().await);
+}
+
+#[tokio::test]
+async fn delegation_and_sibling_capacity() {
+    check("children", scenarios::children().await);
+}
+
+#[tokio::test]
+async fn takeover_and_handoff() {
+    check("transfer", scenarios::transfer().await);
+}
+
+#[tokio::test]
+async fn exact_generation_and_recovery() {
+    check("recovery", scenarios::recovery().await);
+}
+
+#[tokio::test]
+async fn verified_closure_returns_pickup() {
+    check("closure", scenarios::closure().await);
+}
+
+#[tokio::test]
+async fn review_target_and_prerequisites() {
+    check("review", scenarios::target_and_prerequisites().await);
+}
+
+#[tokio::test]
+async fn frozen_batch_overlap() {
+    scenarios::frozen().await;
+}
+
+#[tokio::test]
+async fn exact_replay_and_fenced_history() {
+    scenarios::replay_and_fenced().await;
+}
+
+#[tokio::test]
+async fn remap_rechecks_before_claim_and_signed_owner_can_claim() {
+    scenarios::remap_and_owner().await;
+}
