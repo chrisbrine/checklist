@@ -34,6 +34,7 @@ struct WatchDetailView: View {
             if let row { Text(row.status).font(.headline) }
             T3TicketActions(ticket: T3Ticket(id: id, ticket: detail.primary), client: model.client,
                             connected: model.status == .current, refresh: model.refresh).id(id)
+            CodexHandoffView(id: id, model: model).id(id)
             Picker("Ticket details", selection: Binding(get: { entry.panel }, set: model.setPanel)) {
                 ForEach(TicketPanel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
