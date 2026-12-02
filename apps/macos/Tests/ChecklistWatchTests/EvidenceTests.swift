@@ -102,6 +102,7 @@ private final class EvidenceScenario: @unchecked Sendable {
     enum Mode { case normal, fallback, wrongTicket, expired, changedBytes, missing, refused }
     let original = Data("synthetic original".utf8)
     let preview = Data("synthetic small preview".utf8)
+    let grantID = UUID().uuidString.lowercased()
     let transfers = Record<String>()
     let releases = Record<String>()
     let validCommands = Record<Bool>()
@@ -159,12 +160,12 @@ private final class EvidenceScenario: @unchecked Sendable {
                 if mode != .fallback { fields["representation"] = representation }
                 if mode == .wrongTicket { fields["task_id"] = "unrelated" }
                 fields["transfer"] = ["url": service.origin.description + "/checklist-managed/projects/p/file?shape=" + representation,
-                                      "headers": [:], "expires_at": expiry]
+                                      "headers": ["x-checklist-grant": grantID], "expires_at": expiry]
                 reply.json(["command_id": id, "command_outcome": "succeeded", "data": fields],
                            headers: ["Cache-Control": "no-store"])
             }
         case ("GET", "/checklist-managed/projects/p/file"):
-            guard request.headers["authorization"] == nil else { return false }
+            guard request.headers["authorization"] == nil, request.headers["x-checklist-grant"] == grantID else { return false }
             let selected = WatchFixture.args(request)["shape"] ?? ""
             transfers.add(selected)
             let data = selected == "preview" ? preview : original

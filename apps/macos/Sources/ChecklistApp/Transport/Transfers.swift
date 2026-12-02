@@ -54,11 +54,20 @@ public struct TransferGrant: Sendable {
         request.httpMethod = method
         request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        let grantHeader = "x-checklist-grant"
         for (name, value) in headers {
-            switch name.lowercased() {
-            case "content-length", "range", "content-type", "x-amz-checksum-sha256", "x-amz-content-sha256":
+            guard !name.isEmpty, name.utf8.allSatisfy({ byte in
+                switch byte {
+                case 48...57, 65...90, 97...122: true
+                default: "!#$%&'*+-.^_`|~".utf8.contains(byte)
+                }
+            }) else { throw ClientError.invalidRequest }
+            let field = name.lowercased()
+            switch field {
+            case "content-length", "range", "content-type", "x-amz-checksum-sha256", "x-amz-content-sha256", grantHeader:
                 guard request.value(forHTTPHeaderField: name) == nil, !value.isEmpty,
-                      !value.utf8.contains(where: { $0 < 32 || $0 == 127 }) else {
+                      !value.utf8.contains(where: { $0 < 32 || $0 == 127 }),
+                      field != grantHeader || value.isWireUUID else {
                     throw ClientError.invalidRequest
                 }
                 request.setValue(value, forHTTPHeaderField: name)
@@ -66,6 +75,7 @@ public struct TransferGrant: Sendable {
                 throw ClientError.invalidRequest
             }
         }
+        guard request.value(forHTTPHeaderField: grantHeader) != nil else { throw ClientError.invalidRequest }
         if let range {
             guard method == "GET", let objectBytes, range.lowerBound >= 0, range.lowerBound < range.upperBound,
                   range.upperBound <= objectBytes, range.count == bytes, bytes <= 8 * 1024 * 1024,
@@ -75,7 +85,8 @@ public struct TransferGrant: Sendable {
             throw ClientError.invalidRequest
         }
         if method == "PUT" {
-            guard request.value(forHTTPHeaderField: "Content-Length") == String(bytes) else {
+            guard request.value(forHTTPHeaderField: "Content-Length") == String(bytes),
+                  request.value(forHTTPHeaderField: "x-amz-checksum-sha256") != nil else {
                 throw ClientError.invalidRequest
             }
         }

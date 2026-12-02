@@ -18,6 +18,7 @@ private final class MediaFixture: @unchecked Sendable {
     static let managedReference = "06a90bfc-9d15-4c99-8624-58ee5dea6eb1"
     static let original = Data("synthetic managed original".utf8)
     static let attached = Data("synthetic attachment".utf8)
+    let grantID = UUID().uuidString.lowercased()
     enum Flag: Sendable {
         case requireContext, showAttention, dropPublication, dropBeforeCommit, acceptedPublication, mixedOriginals, dropDecision
         case dropContextBeforeCommit, dropContextReply
@@ -174,7 +175,8 @@ private final class MediaFixture: @unchecked Sendable {
             guard let hold = request.fields["read_hold_id"] as? String else { return false }
             OwnerFixture.accept(request, using: service, reply, data: ["read_hold_id": hold])
         case "/checklist-managed/projects/p/original", "/checklist-managed/projects/p/attachment":
-            guard request.method == "GET", request.headers["authorization"] == nil else { return false }
+            guard request.method == "GET", request.headers["authorization"] == nil,
+                  request.headers["x-checklist-grant"] == grantID else { return false }
             let bytes = request.path.hasSuffix("/original") ? Self.original : Self.attached
             reply.send(200, bytes: bytes, headers: ["Cache-Control": "no-store"])
         case "/v1/commands/media_context_approve":
@@ -254,7 +256,8 @@ private final class MediaFixture: @unchecked Sendable {
     }
 
     private func transfer(_ service: ScriptedService, file: String) -> [String: Any] {
-        ["url": service.origin.description + "/checklist-managed/projects/p/" + file + "?shape=fixture", "headers": [:],
+        ["url": service.origin.description + "/checklist-managed/projects/p/" + file + "?shape=fixture",
+         "headers": ["x-checklist-grant": grantID],
          "expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(180))]
     }
 
