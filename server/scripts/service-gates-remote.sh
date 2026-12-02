@@ -122,7 +122,7 @@ test_flags=()
 for gate; do
     case $gate in
         s3_backend|object_lifecycle|media_intake) has_s3=true; has_db=true ;;
-        authority|identity|media_authoring|owner_slice|projects|review|store_admission|triages) has_db=true ;;
+        authority|communication|identity|media_authoring|owner_slice|projects|review|store_admission|triages) has_db=true ;;
         client_protocol) has_client=true ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac

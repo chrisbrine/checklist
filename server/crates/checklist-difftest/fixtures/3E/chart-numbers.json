@@ -1,0 +1,14 @@
+{
+  "wire": "{\"task_id\":\"$TICKET\",\"body\":\"Frame count: $NUMBER\",\"content\":{\"schema_version\":1,\"blocks\":[{\"block_id\":\"frame-count\",\"type\":\"chart\",\"fallback\":\"Frame count: $NUMBER\",\"chart_kind\":\"line\",\"x_label\":\"Frame\",\"y_label\":\"Count\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":$NUMBER}]}]}]}}",
+  "numbers": {
+    "unsigned_overflow": "18446744073709551616",
+    "signed_underflow": "-9223372036854775809",
+    "long_fraction": "0.12345678901234567890123456789012345678",
+    "decimal_exponent": "1.2345678901234567890123456789e-10",
+    "binary_exponent": "1.2345678901234567E-6",
+    "whole_zero_dropped": "-2472762344732000000000000000000000000000e-129",
+    "whole_zero_retained": "100000000000000000e-129",
+    "fraction_zero_dropped": "340282366920938463463374607431768211455.0e-128",
+    "fraction_zero_retained": "34028236692093846346337460743176821145.0e-128"
+  }
+}

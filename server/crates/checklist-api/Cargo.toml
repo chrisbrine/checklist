@@ -9,5 +9,5 @@ serde.workspace = true
 axum.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-store = { path = "../checklist-store" }
-serde_json.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
 uuid = { workspace = true, features = ["serde"] }

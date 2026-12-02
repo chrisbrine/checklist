@@ -19,3 +19,4 @@ pub mod media_authoring;
 pub mod authority;
 pub mod review;
 pub mod media_intake;
+pub mod communication;

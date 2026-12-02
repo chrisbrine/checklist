@@ -1,0 +1,139 @@
+{
+  "routing": {
+    "default": [
+      "holder",
+      "orchestrator"
+    ],
+    "holder_only": [
+      "holder"
+    ],
+    "orchestrator_only": [
+      "orchestrator"
+    ],
+    "explicit": [
+      "other"
+    ],
+    "exact_shape_refused": true,
+    "stale_omitted": true,
+    "stale_narrow_refused": true,
+    "protected_narrow_refused": true,
+    "protected": [
+      "holder",
+      "orchestrator"
+    ],
+    "pickup_state": "saved_for_pickup",
+    "pickup_copies": 0
+  },
+  "receipts": {
+    "queued": "queued",
+    "wrong_recipient_refused": true,
+    "unknown_still_queued": true,
+    "accepted_still_queued": true,
+    "owner_reply_explicit_refused": true,
+    "owner_reply_consumed": true,
+    "old_participant_refused": true,
+    "acknowledged": "acknowledged"
+  },
+  "request": {
+    "state_after_partial": "pending",
+    "partial_complete": false,
+    "partial_origin": "human_ui",
+    "partial_recipients": [
+      "holder",
+      "orchestrator",
+      "other"
+    ],
+    "final_state": "answered",
+    "final_complete": true,
+    "worker_answer_refused": true,
+    "covered_refused": true,
+    "superseded_allowed": true
+  },
+  "inbox": {
+    "selected_count": 130,
+    "selected_first": 1,
+    "selected_last": 130,
+    "selected_malformed": 2,
+    "all_count": 260,
+    "project_order": [
+      "first",
+      "second"
+    ],
+    "all_malformed": 3,
+    "native_recovery_empty": true,
+    "second_recipient_malformed": 1,
+    "unrelated_project_malformed": 1
+  },
+  "designation": {
+    "applied": "designated_from_answer",
+    "home_separate": true,
+    "revoked_answer_refused": true
+  },
+  "note_inputs": {
+    "content_preserved": true,
+    "content_schema_version": 1,
+    "content_digest": "669ed6e45f48d460e3f9b57a64e3ae772294a198e22dda4bf37dd538130a240b",
+    "triage_keeps_ticket": true,
+    "epic_keeps_ticket": true,
+    "ticket_route": [
+      "holder",
+      "orchestrator"
+    ],
+    "foreign_group_refused": true,
+    "two_groups_refused": true,
+    "fallback_mismatch": "CONTENT_FALLBACK_MISMATCH",
+    "routing_labels": true,
+    "mixed_content_digest": "b3c3c7ca53b260e9166fb7b871995307950f30fed4a4c1c2ef5b776706183c3b",
+    "invalid_html": "INVALID_CONTENT",
+    "valid_media": true,
+    "cross_ticket_media": "CONTENT_REFERENCE_UNAVAILABLE"
+  },
+  "receipt_privacy": {
+    "private_absent": true,
+    "recipient_exact": true,
+    "state": "queued",
+    "route_receipt": {
+      "route": "codex_app_queue",
+      "result": "provider_accepted",
+      "source": "vscode",
+      "queued_item_id": "synthetic-queue-item",
+      "open_exit_status": 0
+    }
+  },
+  "chart_numbers": {
+    "binary_exponent": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: 1.2345678901234567E-6\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":1.2345678901234567e-06}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "1a0bd6d91445508c5eccdc51431a921305a007e1c9932e198996c9afbd4be333"
+    },
+    "decimal_exponent": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: 1.2345678901234567890123456789e-10\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":0.00000000012345678901234567890123456789}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "d1920a40d79ab3d7dca912c28a64714f925357d803377266758811cf11631bff"
+    },
+    "fraction_zero_dropped": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: 340282366920938463463374607431768211455.0e-128\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":0.00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000340282366920938463463374607431768211455}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "c2106bd67cb3aade472f630f343f88c06d190ff2d71ea7bdd1c493274793ca1f"
+    },
+    "fraction_zero_retained": {
+      "refused": true
+    },
+    "long_fraction": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: 0.12345678901234567890123456789012345678\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":0.12345678901234567890123456789012345678}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "b3aba9037bceff47040cfd6af6a5d31760dea4b283005fce825eeffa214930d3"
+    },
+    "signed_underflow": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: -9223372036854775809\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":-9223372036854775809}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "52ac2adf1b5b28528660e0332f7a3121f69ac9f999a48ac1e46f8758a698a554"
+    },
+    "unsigned_overflow": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: 18446744073709551616\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":18446744073709551616}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "5ab04098547984c413d3b008e0c88a0d7bceb63519a11662fe51f766a15bb605"
+    },
+    "whole_zero_dropped": {
+      "content": "{\"blocks\":[{\"block_id\":\"frame-count\",\"chart_kind\":\"line\",\"fallback\":\"Frame count: -2472762344732000000000000000000000000000e-129\",\"series\":[{\"label\":\"Measured\",\"points\":[{\"x\":1,\"y\":-0.000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002472762344732}]}],\"type\":\"chart\",\"x_label\":\"Frame\",\"y_label\":\"Count\"}],\"schema_version\":1}",
+      "content_digest": "3ab5807f2bb02605360483d6d8771f4b6f8886344452705be264b6fd2171d585"
+    },
+    "whole_zero_retained": {
+      "refused": true
+    }
+  }
+}
