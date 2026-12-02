@@ -1,20 +1,37 @@
 # syntax=docker/dockerfile:1
-FROM rust:1.96.0-alpine AS build
-ARG TARGETARCH
-RUN apk add --no-cache build-base binutils cmake linux-headers perl
+FROM rust:1.96.0-alpine AS chef
+RUN apk add --no-cache build-base binutils cmake linux-headers lld perl
 WORKDIR /workspace
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY rust-toolchain.toml ./
+RUN cargo install --locked --version 0.1.78 cargo-chef
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
-COPY .sqlx/ .sqlx/
-RUN --mount=type=cache,target=/usr/local/cargo/registry \
-    --mount=type=cache,id=checklist-target-${TARGETARCH},target=/workspace/target \
-    set -eu; \
+RUN cargo chef prepare --recipe-path /recipe.json
+
+FROM chef AS dependencies
+ARG TARGETARCH
+ENV SQLX_OFFLINE=true RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-fuse-ld=lld"
+COPY --from=planner /recipe.json /recipe.json
+RUN set -eu; \
     case "$TARGETARCH" in \
         amd64) target=x86_64-unknown-linux-musl ;; \
         arm64) target=aarch64-unknown-linux-musl ;; \
         *) exit 2 ;; \
     esac; \
-    SQLX_OFFLINE=true RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --jobs 6 \
+    printf '%s\n' "$target" > /rust-target; \
+    cargo chef cook --locked --release --jobs 6 --target "$target" \
+        --bin checklist-server --bin checklist --recipe-path /recipe.json
+
+FROM dependencies AS build
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY .sqlx/ .sqlx/
+RUN --mount=type=cache,id=checklist-release-${TARGETARCH},from=dependencies,source=/workspace/target,target=/workspace/target,sharing=locked \
+    set -eu; \
+    target="$(cat /rust-target)"; \
+    cargo build --locked --release --jobs 6 \
         --target "$target" --bin checklist-server --bin checklist; \
     mkdir /artifacts; \
     for binary in checklist-server checklist; do \

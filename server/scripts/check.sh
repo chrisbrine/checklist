@@ -2,6 +2,6 @@
 set -eu
 
 cd "$(dirname "$0")/.."
+printf '%s\n' 'cargo fmt --check'
 cargo fmt --check
-cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+exec ./scripts/affected.sh --run "$@"

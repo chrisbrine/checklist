@@ -1,18 +1,80 @@
 # Local server development
 
 Install Rust through rustup. The workspace pins Rust 1.96.0 with rustfmt and
-Clippy. A C toolchain, CMake and Perl are needed for the native dependencies.
-Run Cargo from `server/` so rustup uses the pin and Cargo reuses `server/target/`.
+Clippy. Install Python 3.8 or later for the affected-crate script and a C
+toolchain, CMake and Perl for the native dependencies. Run Cargo from `server/`
+so rustup uses the pin and Cargo reuses `server/target/`.
 
 ```sh
 cd server
-cargo build --locked -p checklist-server
-cargo test --locked -p checklist-server
+./scripts/affected.sh                         # print the Clippy and test plan
+./scripts/affected.sh --mode build --run      # build affected packages and compile edited gates
+./scripts/check.sh                            # format check, then affected Clippy and tests
+./scripts/check.sh --base origin/main         # compare with a different Git commit
+./scripts/check.sh --all                      # full workspace check
 cargo test --locked -p checklist-difftest --test server_base
 ```
 
-Build and test the affected crates and their dependents. The server executable
-is `target/debug/checklist-server`.
+The default base is `HEAD`. The selector reads staged and working-tree changes
+relative to that commit, plus untracked files that Git includes. It uses Cargo
+metadata to follow workspace dependencies in reverse. Changes to `Cargo.toml`,
+`Cargo.lock`, `rust-toolchain.toml`, or `.cargo/config.toml` at the workspace
+root select the whole workspace. Documentation-only changes run the format
+check. Use `--mode test --run` to run just the affected tests.
+
+The selector groups a differential test file and the inputs under its named
+test directory, including Markdown fixtures, into one `--test` target.
+Shared differential code and fixtures select every differential gate for
+testing. Build mode compiles edited gates with `cargo test --no-run` and builds
+the affected production packages or an edited harness library. Production
+source edits select their dependent gates in check and test modes. Add the
+owning crate names or source paths in
+`scripts/affected.py` when adding a gate from [the work breakdown](work-breakdown.md).
+Until a gate has a mapping, a change to a workspace dependency of the differential
+harness selects it. The PostgreSQL cases in `store_admission` need
+`CHECKLIST_STORE_TEST_DATABASE_URL` set to a disposable PostgreSQL 19
+instance. The fixture expects `postgresql://postgres@127.0.0.1:<port>/checklist_2b?sslmode=disable`.
+
+Local builds use Cargo's default dev profile, which includes incremental
+compilation, and the system linker on macOS. The Linux container builder uses
+lld. Cargo's stable resolver can produce different transitive feature sets for
+different package selections. See the
+[Cargo resolver reference](https://doc.rust-lang.org/stable/cargo/reference/resolver.html).
+The server executable is `target/debug/checklist-server`.
+
+## Build timings
+
+Measured 1 December 2026 on an arm64 MacBook Pro with Rust 1.96.0. The final
+runs used a fixed snapshot of `dd84ba0`, which has the same committed server
+tree as the original baseline `3499487`, and the existing `server/target/`.
+Each edit added a one-line comment after priming the matching build and test
+commands. The test column sums the affected Cargo test commands after the
+build. The PostgreSQL fixture was absent. The earlier build timings included
+the differential harness library for the no-edit, store and server rows.
+The final no-edit row builds `checklist-server` alone.
+
+| Mac case | Build before 2E | Final build | Tests before 2E | Final tests |
+| --- | ---: | ---: | ---: | ---: |
+| Warm, no source edit | 0.29 s | 0.29 s | — | — |
+| `checklist-domain` | 0.19 s | 0.29 s | 0.88 s | 1.16 s |
+| `checklist-store` | 2.38 s | 2.55 s | 13.93 s | 12.42 s |
+| `checklist-server` | 1.10 s | 0.99 s | 7.88 s | 8.05 s |
+
+The full `./scripts/check.sh --all` took 30.71 s with the final settings.
+The earlier baseline full check took 22.10 s. The final full check compiled
+additional registry artifacts for the workspace-wide selection. The warm edit
+runs compiled only workspace crates. Warm client-to-server build switches
+reused their cached artifacts with both the original and expanded reqwest
+features. The expanded features added seven packages to the client build
+graph without a measured warm speedup, so the workspace kept the original
+features.
+
+The Nalgrove amd64 release export after a one-line server edit took 16.68 s
+before 2E and 12.88 s in the original 2E Docker benchmark. The
+`cargo chef cook` layer was cached and Cargo
+compiled `checklist-server` alone. With a fresh BuildKit target mount and the
+same dependency layer, a one-line edit took 29.25 s and compiled five workspace
+crates. The layer supplied all registry dependencies in both 2E runs.
 
 ## Start the local HTTPS bundle
 
@@ -158,10 +220,13 @@ CHECKLIST_BUILD_SERVER_BASE_TEST=1 ./scripts/build-linux.sh x86_64
 
 The first command builds for both x86_64 and aarch64. The second builds one
 architecture. The script includes the checked-in PostgreSQL query metadata
-for the offline build. The Alpine builder uses musl and checks each ELF
-binary for a dynamic interpreter and shared libraries. The stripped binaries
-export to `target/linux/<arch>/`. The optional third command also exports the
-static `server_base` test binary. Use an isolated native Linux container, the
+for the offline build. The Alpine builder uses musl and lld and checks each ELF
+binary for a dynamic interpreter and shared libraries. Cargo Chef cooks release
+dependencies in a layer keyed by the Cargo recipe and pinned toolchain. The
+next layer copies the Rust source and SQLx metadata. An architecture-specific
+BuildKit cache keeps the workspace artifacts warm between edits. The stripped
+binaries export to `target/linux/<arch>/`. The optional third command also
+exports the static `server_base` test binary. Use an isolated native Linux container, the
 artifact directory mounted read-only and a writable fixture directory. Set
 `CHECKLIST_SERVER_BASE_BINARY` to the exported server and
 `CHECKLIST_SERVER_BASE_WORK` to the fixture directory for the process tests.
