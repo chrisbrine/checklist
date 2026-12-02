@@ -1,0 +1,177 @@
+# Checklist server architecture
+
+The [server plan](plan.md) sets the boundaries. A server installation is single-owner. One
+installation may contain many projects. PostgreSQL owns domain state. The private S3 store
+holds immutable bytes. The Mac app and agent machines connect to the configured HTTPS origin.
+A local deployment uses these same protocols. A connection failure never creates a local
+store or routes the action to a different server.
+
+## Workspace and crate boundaries
+
+| Crate | Owns | Internal dependencies |
+|---|---|---|
+| checklist-domain | Command and wire types, validators, state transitions, authorization facts and error codes. Pure decisions over supplied facts. | None |
+| checklist-store | SQL repositories, transactions, migrations, durable commands, outbox and event cursors. Maps typed rows to domain facts. | domain |
+| checklist-objects | S3 adapter, upload and read leases, object inventory, verification, retention and snapshot byte operations. | domain, store |
+| checklist-api | HTTPS resources, authorization and admission, SSE, MCP schemas and transport. Calls the same commands for each ingress. | domain, store, objects |
+| checklist-server | Binary, process configuration, TLS, worker supervision, health and metrics. | api, store, objects, domain |
+| checklist-client | HTTP, SSE and MCP client adapters, retry and scoped cache metadata. | domain |
+| checklist-cli | CLI, stdio shim, machine host, local provider adapters and offline move subcommand. | client, domain |
+| checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | client, domain |
+
+Workspace metadata and the toolchain pin live under `server/`. Shared domain DTOs have
+separate modules from persistence and HTTP. Swift needs no Rust library or direct database
+driver. The Swift build stays at repository root until cutover.
+
+## Request and worker flow
+
+1. The edge authenticates a distinct owner, agent or machine issuer. Resolve project grant,
+   binding and current generations before body-dependent work. Convert the request to a typed
+   command. Recheck authority with the command's transaction and before each external effect.
+2. A read selects a bounded projection. A write locks its invariant targets, validates revisions
+   and commits the mutation, outcome, history and any pending deliveries together. No S3,
+   provider, DNS or backup I/O occurs inside a domain write transaction. A lost reply resolves
+   through the original command ID.
+3. A durable operation runs expensive or external work in bounded steps. Use leased
+   PostgreSQL queues for accepted operations, object verification/cleanup, backup and delivery.
+   A maintenance lane claims DB-defined due work for retention and advisory work health.
+   Work health starts no agent turn. Worker restarts reclaim expired leases. Each worker uses
+   its attempt fence on completion and has a bounded retry policy. See [locking](schema.md).
+4. Committed events and delivery receipts feed invalidation and the client event stream.
+   `NOTIFY` wakes a read of durable state. A late or missed notification loses no history.
+   Provider results are durable, separately attributed observations. An accepted push is
+   distinct from an acknowledgment by the intended agent session.
+
+The first deployment runs one server instance against a pinned authoritative primary.
+There is no automatic failover. A database switch fences admissions until continuity or
+explicit recovery is verified. Rolling replacement quiesces admission and drains leases.
+A multi-instance topology needs the same race, revocation and recovery tests before use.
+See [database recovery](cache.md#database-switch-and-recovery).
+
+## Domain compatibility
+
+Keep status category, ticket readiness, assignment, claim authority, Triage membership and
+the primary Epic independent. Only actual Done satisfies a required prerequisite. It gates
+claim, pickup and completion, and leaves Ready and Queue available. Each Triage has one
+actual conversation or is a plan. Handling moves memberships by the existing rules, without
+changing the ticket's Epic. Passing siblings complete independently unless an effective
+project policy explicitly holds them. Review binds exact targets, gates, contributors and
+fresh verdicts. Eligibility never follows from a display name or a timeout. Owner actions,
+agent actions and service observations retain different provenance. The Swift
+[domain](../domain.md), [work authority](../work-authority.md), [Triage](../triage-orchestrators.md)
+and [MCP](../mcp-contract.md) contracts are the compatibility baseline where the server plan
+does not change observable behavior.
+
+## Clients and native work
+
+- The Swift app keeps native views, accessible interaction, view state, drafts, file picking
+  and preview, Keychain and Secure Enclave enrollment, and intentional local native actions.
+  It sends network requests through a transport adapter with current view cancellation and
+  reloads an affected projection after SSE. Define draft scope as server ID, incarnation,
+  project and entity. Preserve drafts on disconnect and require confirmation before rebinding
+  a draft to another installation. App notifications reflect server receipts and local settings.
+- The Rust CLI exposes the command API and operation status. The stdio MCP shim detects
+  supported native session context, enrolls or reconnects and forwards typed calls over HTTPS.
+  Protocol stdout is reserved for MCP. Diagnostics go to stderr. CLI and shim credentials
+  do not include a server filesystem or PostgreSQL grant.
+- The machine host initiates outbound HTTPS only. It has a separately enrolled machine
+  credential and limited provider/workspace bindings. It submits native evidence, leases only
+  its own delivery jobs and reports native results. Project root identities are relative to a
+  registered machine and workspace. Resolve symlink/case/overlap and capture source bytes on
+  that machine using a local grant. The server never trusts a remote pathname as local input.
+- Package 6A qualifies real CLI enrollment, claim and submit against the 3I assembled
+  registry, including the 3D submit provider.
+- The Mac host owns separate Codex desktop queue and Claude peer-relay adapters.
+  Qualify each in 6C with exact recipient generations, provider acceptance, native
+  reply and explicit acknowledgment. The existing Codex queue exception is only for
+  the enrolled desktop `source=vscode` route and a note no older than 1 hour, created
+  after this route became active. Check the signed running app host executable. A
+  pending queue item prevents a second. Opening an unloaded thread remains bounded
+  to once per 300 s and follows a dispatch pass. Preserve the subagent, `codex exec`,
+  active rollout use, thread/last-argument and unreadable process refusals. Keep
+  the bounded observation period, the unknown result if later execution consumes
+  the item, and the note timestamp even when the queue item outlives its note gate.
+  Work health sends no Codex queue item. Verified closure requires both exact
+  process and registry evidence. Both adapters keep MCP pickup as the fallback.
+- Package 6D owns provider-native machine scope checks and exact source capture.
+  It captures dirty and untracked inputs, declared links and immutable digest
+  manifests from the authorized workspace. Upload versions and bind that exact
+  manifest into submit and review evidence over the 3I assembled routes. The server
+  never opens a machine path.
+- Package 6E owns Codex composer handoff, native thread create/attach and adapter
+  outcomes. The signed app prepares the composer. Owner Send is a separate receipt.
+  An authorized agent's own `codex_app.create_thread` host tool may create a thread.
+  Record only the actual host-returned identity. Attachment grants no claim. Unavailable,
+  refused or failed routes keep the composer fallback. No server-side hidden
+  model runtime, schedule or chat launch is added. See [packages](work-breakdown.md).
+
+## Deployments
+
+| Surface | Local | Nalgrove |
+|---|---|---|
+| Server | `deploy/local/` Compose. HTTPS on loopback (trusted local CA or operator-supplied certificate). | `deploy/nalgrove/` Fleet source. Caddy serves the HTTPS origin. Private backend network. |
+| Database | Private Compose network and persistent PostgreSQL volume. | Private PostgreSQL service and SSD volume. Only the server and backup operator role can connect. |
+| Objects | The local bundle uses Garage 2.6.0 on a private network. The loopback TLS transfer profile must qualify before serving real objects. | Separate Caddy object origin and enforcing transfer edge with a restricted SigV4 surface. Caddy preserves the signed authority, path, query and headers. PostgreSQL and raw S3 ports remain private. |
+| Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use HTTPS on Caddy 443. Authelia may protect operator views. Client API/S3 routes use Checklist/SigV4 authentication without a browser login redirect. |
+| Operations | Named volumes, independent backup target and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Send verified backups to an independent failure domain. Run the recovery worker with its own process identity and private storage access. Phase 8 qualifies reachability and denied access. |
+
+Use `GET /health/live` for process liveness. Keep the phase-0b `/healthz` and `/readyz`
+paths as aliases for existing probes. `GET /health/ready` also checks migration level,
+write mode, DB and object readiness with short deadlines. It returns 503 during startup or
+quiescence. Publish metrics on an internal listener. Clients never receive infrastructure
+addresses, signing material or private host diagnostics. See [decisions](decisions.md).
+
+### Network route and log boundary
+
+Pin Nalgrove client origins to `checklist.nalgrove.home.arpa:443` for the API and
+`checklist-objects.nalgrove.home.arpa:443` for transfers. Provision DNS/TLS and
+qualify the actual names before use. Direct IPv4/IPv6 backend, raw database, Garage,
+transfer edge, readiness, metrics and admin socket routes are private. No public
+default site forwards to Checklist. Local TLS uses configured loopback origins and
+the same method allowlist.
+
+| Caddy host | Exact forwards with no Authelia redirect |
+|---|---|
+| Checklist API | Generate only **Client** method/path pairs from the [deployment route set](api.md#deployment-route-set), including the exact resource, auth and manifest entries. Reject an unlisted command, query, template or method. |
+| Checklist API, MCP | `POST /mcp`. `GET /mcp` and `DELETE /mcp` only for the enabled negotiated legacy transport with valid session headers. |
+| Checklist objects | `PUT /checklist-managed/staging/<upload-id>/<name>`; `GET /checklist-managed/projects/<encoded-exact-key>`; owner export `GET /checklist-exports/portable/<export-id>/<part-id>`. Each requires its signed method, host, exact locator and current grant at the proxy and edge. |
+
+Keep `GET /health/ready`, `GET /readyz`, `GET /metrics`, every operator/admin
+and all nontransfer S3 routes on the internal listener or network. Apply Authelia
+only to separately authorized operator views. The host broker accepts the two
+Codex hook calls over its peer-checked Unix socket. It uses a dedicated, authenticated
+HTTPS listener on the private host ingress for their server hops. Authorize each
+hook request with the verified broker's hook-audience binding and exact enrolled
+session/scope. Bind the listener to the operator-approved private network and deny
+these paths on the client origin. Without qualified private ingress the hook is
+unavailable. Ordinary MCP session pickup retains its existing client API route.
+Operator recovery uses its own restricted channel and storage, with no route or
+credentials for it at the client API/signer, Caddy or transfer edge. The API can
+schedule authorized capture or restore work and read safe receipts. Only the
+isolated recovery worker holds the restricted storage credentials.
+
+Match exact hosts and templates,
+and reject any alternate encoded route alias. Do not forward caller-supplied
+application identity, forwarded client address, proxy-client certificate or
+Authelia identity headers. Overwrite required proxy metadata from the trusted hop
+and forward only the app credentials and protocol headers required by the matched
+route. Forward command admission proof on execution routes. Preserve the signed
+S3 authority, path, query and required headers only
+on the internal transfer path. The Caddy transfer guard and serving edge enforce
+bounded downstream writes against current authority and the absolute deadline.
+They share a single durable transfer admission and its buffer charge. Admit up
+to 32 transfers across the deployment and 2 per issuer, with at most 2 MiB of
+pending output across both hops. Reserve capacity before upstream I/O.
+Only the [qualified profile](objects.md#serving-path) can serve transfers.
+
+Caddy, the app, transfer edge and Garage allowlist bounded route labels, status,
+duration, byte count and a generated correlation ID. Use fixed operation labels
+on S3. Disable raw access logs where those fields cannot be allowlisted. Omit
+raw URI, path, filenames, query, internal addresses, request bodies, credentials,
+command admission proof, forwarded-identity headers, signed URL and scope/filter values. Errors,
+metrics and upstream traces obey the same rule. Phase 8 probes all allowed and
+denied host/method combinations, including operator and private hook paths
+refused at the client origin and working on their own ingress. Probe identity-header stripping, legacy MCP and
+synthetic markers in every log hop. [Caddy log filtering](https://caddyserver.com/docs/caddyfile/directives/log)
+and [proxy headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers)
+checked 1 December 2026.
