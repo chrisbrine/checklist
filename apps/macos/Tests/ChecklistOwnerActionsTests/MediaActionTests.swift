@@ -18,10 +18,17 @@ private final class MediaFixture: @unchecked Sendable {
     static let managedReference = "06a90bfc-9d15-4c99-8624-58ee5dea6eb1"
     static let original = Data("synthetic managed original".utf8)
     static let attached = Data("synthetic attachment".utf8)
+    // The server media_intake/selected.rs and media_decisions/owner_context.rs vectors.
+    static let retained = Data("Retained same-digest attachment bytes".utf8)
+    static let inline = "Crème\0\r\n🧪"
+    static let inlineDigest = "0647586f7414e40a8e5ac6ec1586714b028f610e294af2ccb89865f3922622ce"
+    // The server canonical basis for candidate-1 with this exact slot, an empty material
+    // metadata map, a*64/b*64 definition/context signatures, and the rubric "synthetic rubric".
+    static let inlineBasis = "762dd5b44e33abfc9743bb89456c3beded671e98690168b6fa533c8da46c7220"
     let grantID = UUID().uuidString.lowercased()
     enum Flag: Sendable {
         case requireContext, showAttention, dropPublication, dropBeforeCommit, acceptedPublication, mixedOriginals, dropDecision
-        case dropContextBeforeCommit, dropContextReply
+        case dropContextBeforeCommit, dropContextReply, retainedAttachment, inlineText
     }
     let flags: Set<Flag>
     let changes = Record<String>()
@@ -44,7 +51,10 @@ private final class MediaFixture: @unchecked Sendable {
     }
     var context: String { "context-\(migrated ? "new" : "old")-\(contextApproved ? "approved" : "base")" }
     var draftTarget: String { migrated ? "draft-selected-v2" : "draft-selected" }
-    var basis: String { Data((migrated ? "basis-selected-v2" : "basis-selected").utf8).ownerDigest }
+    var basis: String {
+        if flags.contains(.inlineText) { return Self.inlineBasis }
+        return Data((migrated ? "basis-selected-v2" : "basis-selected").utf8).ownerDigest
+    }
     var hasChangedTarget: Bool { changes.values.contains("different-published-target") }
     var changedSet: Bool { changes.values.contains("different-ready-set") }
 
@@ -67,7 +77,7 @@ private final class MediaFixture: @unchecked Sendable {
         var target: [String: Any] = [
             "id": published ? (hasChangedTarget ? "other-published-target" : "published-target") : draftTarget,
             "title": "Synthetic item", "review_basis_signature": basis, "candidate_ids": ["candidate-1"],
-            "attachment_reference_ids": [Self.attachmentReference],
+            "attachment_reference_ids": [Self.attachmentReference], "revision": 1,
         ]
         if published {
             target["manifest_id"] = "publication-manifest"
@@ -84,6 +94,28 @@ private final class MediaFixture: @unchecked Sendable {
             "inspection_targets": [["attachment_id": "proof", "attachment_revision": 5, "object_version": 3,
                                     "project_id": "p", "task_id": "t", "sha256": Self.attached.ownerDigest]],
         ]
+        if flags.contains(.retainedAttachment) {
+            item["inspection_targets"] = nil
+            item["originals"] = [["reference_id": Self.attachmentReference, "attachment_id": "proof",
+                "object_version": 1, "name": "Retained.txt", "size": Self.retained.count,
+                "sha256": Self.retained.ownerDigest, "availability": "available"]]
+        }
+        if flags.contains(.inlineText) {
+            let changed = changes.values.contains("changed-inline")
+            let text = changed ? "Cre\u{0300}me\0\r\n🧪" : Self.inline
+            let digest = changed ? Data(text.utf8).ownerDigest : Self.inlineDigest
+            target["attachment_reference_ids"] = [] as [String]
+            item["target"] = target
+            item["inspection_targets"] = nil
+            item["originals"] = [] as [[String: Any]]
+            item["candidates"] = [["id": "candidate-1", "slots": [["slot_id": "text",
+                "text": text, "sha256": digest, "encoding": "utf-8-exact-v1"]]]]
+            if !changes.values.contains("missing-inline") {
+                item["inline_evidence"] = [["kind": "inline", "candidate_id": "candidate-1",
+                    "slot_id": "text", "target_id": target["id"]!, "target_revision": 1,
+                    "size": text.utf8.count, "sha256": digest]]
+            }
+        }
         if flags.contains(.mixedOriginals) {
             item["candidates"] = [["id": "candidate-1", "slots": [["object_id": Self.managedReference,
                 "object_version": 7, "sha256": Self.original.ownerDigest, "size": Self.original.count]]]]
@@ -159,18 +191,26 @@ private final class MediaFixture: @unchecked Sendable {
             else { OwnerFixture.respond(reply, data: data) }
         case "/v1/queries/attachment_read":
             var metadata = attachment()
-            metadata["object_version"] = changes.values.last == "raw-originals" ? 4 : nil
+            if flags.contains(.retainedAttachment) {
+                metadata["size"] = Self.retained.count
+                metadata["sha256"] = Self.retained.ownerDigest
+                metadata["revision"] = 2
+                metadata["object_version"] = 2
+            } else { metadata["object_version"] = changes.values.last == "raw-originals" ? 4 : nil }
             OwnerFixture.respond(reply, data: metadata)
         case "/v1/commands/attachment_read":
             var lease = attachment()
+            let bytes = flags.contains(.retainedAttachment) ? Self.retained : Self.attached
+            let file: String
+            if flags.contains(.retainedAttachment) {
+                let version = request.fields["object_version"] as? Int ?? 2
+                guard [1, 2].contains(version) else { return false }
+                lease["object_version"] = version
+                lease["revision"] = 2
+                file = "attachment-v\(version)"
+            } else { file = "attachment" }
             if changes.values.last == "same-bytes-replacement" { lease["object_version"] = 4 }
-            lease["offset"] = 0
-            lease["length"] = Self.attached.count
-            lease["eof"] = true
-            lease["representation"] = "original"
-            lease["read_hold_id"] = UUID().uuidString.lowercased()
-            lease["transfer"] = transfer(service, file: "attachment")
-            OwnerFixture.accept(request, using: service, reply, data: lease)
+            OwnerFixture.accept(request, using: service, reply, data: readLease(lease, bytes: bytes, service: service, file: file))
         case "/v1/commands/attachment_read_release":
             guard let hold = request.fields["read_hold_id"] as? String else { return false }
             OwnerFixture.accept(request, using: service, reply, data: ["read_hold_id": hold])
@@ -179,6 +219,10 @@ private final class MediaFixture: @unchecked Sendable {
                   request.headers["x-checklist-grant"] == grantID else { return false }
             let bytes = request.path.hasSuffix("/original") ? Self.original : Self.attached
             reply.send(200, bytes: bytes, headers: ["Cache-Control": "no-store"])
+        case "/checklist-managed/projects/p/attachment-v1", "/checklist-managed/projects/p/attachment-v2":
+            guard request.method == "GET", request.headers["authorization"] == nil,
+                  request.headers["x-checklist-grant"] == grantID else { return false }
+            reply.send(200, bytes: Self.retained, headers: ["Cache-Control": "no-store"])
         case "/v1/commands/media_context_approve":
             guard service.verifiesCommand(request, projectIDInBody: true) else {
                 OwnerFixture.refuseOwnerProof(reply)
@@ -268,6 +312,17 @@ private final class MediaFixture: @unchecked Sendable {
          "expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(180))]
     }
 
+    func readLease(_ attachment: [String: Any], bytes: Data, service: ScriptedService, file: String) -> [String: Any] {
+        attachment.merging([
+            "size": bytes.count, "sha256": bytes.ownerDigest, "offset": 0, "length": bytes.count,
+            "next_offset": bytes.count, "chunk_sha256": bytes.ownerDigest, "eof": true, "mode": "managed",
+            "unlinked": false, "representation": "original", "object_id": UUID().uuidString.lowercased(),
+            "read_hold_id": UUID().uuidString.lowercased(),
+            "read_hold_expires_at": ISO8601DateFormatter().string(from: Date().addingTimeInterval(300)),
+            "transfer": transfer(service, file: file),
+        ]) { _, leased in leased }
+    }
+
     private var decisionData: [String: Any] { ["target_id": "published-target", "origin": "human_ui"] }
 
     private func attachment() -> [String: Any] {
@@ -278,13 +333,139 @@ private final class MediaFixture: @unchecked Sendable {
 }
 
 final class MediaActionTests: XCTestCase, @unchecked Sendable {
+    func testRetainedV1IsReadAfterSameDigestV2BecomesCurrent() async throws {
+        let model = MediaFixture([.retainedAttachment])
+        let fixture = try OwnerFixture(route: model.route)
+        try await fixture.withSession { _ in
+            let client = fixture.client
+            let entry = try InboxEntry(wire(mediaEntry()))
+            let review = try await MediaReview.read(client, entry: entry)
+            let retained = try XCTUnwrap(review.evidence.first)
+            fixture.device.permit(2)
+            let file = try await retained.readOriginal(using: client)
+            defer { file.discard() }
+            XCTAssertEqual(file.version, 1)
+            XCTAssertEqual(try Data(contentsOf: file.url), MediaFixture.retained)
+            XCTAssertTrue(file.released)
+            let leases = fixture.requests("/v1/commands/attachment_read")
+            XCTAssertEqual(leases.map { $0.fields["object_version"] as? Int }, [1])
+            XCTAssertEqual(leases.map { $0.fields["representation"] as? String }, ["original"])
+            XCTAssertEqual(fixture.requests("/v1/commands/attachment_read_release").count, 1)
+            XCTAssertEqual(fixture.requests("/checklist-managed/projects/p/attachment-v1").count, 1)
+            XCTAssertTrue(fixture.requests("/checklist-managed/projects/p/attachment-v2").isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/queries/attachment_read").isEmpty)
+        }
+    }
+
+    func testInlineTextInspectionBindsSignedPublicationAndDecision() async throws {
+        let model = MediaFixture([.inlineText])
+        let fixture = try OwnerFixture(route: model.route)
+        try await fixture.withSession { scope in
+            let client = fixture.client
+            let entry = try InboxEntry(wire(mediaEntry()))
+            let draft = try await MediaReview.read(client, entry: entry)
+            let inspected = try XCTUnwrap(draft.inspection)
+            XCTAssertEqual(inspected.evidence.map(\.sha256), [MediaFixture.inlineDigest])
+            let text = try XCTUnwrap(inspected.evidence.first?.inlineText)
+            XCTAssertEqual(Data(text.utf8), Data(MediaFixture.inline.utf8))
+            XCTAssertEqual(text.utf8.count, 13)
+            let plan = try await MediaPublication.read(client, project: "p", round: "round")
+            fixture.device.permit()
+            let sent = try await plan.action(review: draft, client: client, inspected: inspected)
+                .send(using: client, scope: scope)
+            guard case .committed = sent else { return XCTFail("Expected signed publication receipt") }
+            let opened = try await plan.published(from: sent, client: client, entry: entry)
+            let published = try XCTUnwrap(opened)
+            XCTAssertThrowsError(try published.decision("accepted", note: "", winner: nil,
+                                                       inspected: inspected, client: client))
+            let publishedInspection = try XCTUnwrap(published.inspection)
+            XCTAssertEqual(publishedInspection.evidence.map(\.sha256), [MediaFixture.inlineDigest])
+            fixture.device.permit()
+            let decision = try await published.decision("accepted", note: "", winner: nil,
+                                                        inspected: publishedInspection, client: client)
+                .send(using: client, scope: scope)
+            guard case .committed = decision else { return XCTFail("Expected decision receipt") }
+
+            let publications = fixture.requests("/v1/commands/media_round_publish")
+            let decisions = fixture.requests("/v1/commands/media_decide")
+            XCTAssertEqual(publications.count, 1)
+            XCTAssertEqual(decisions.count, 1)
+            let publication = try XCTUnwrap(publications.first)
+            let signed = try XCTUnwrap(decisions.first)
+            // Both fixture routes verify and consume their challenge before returning a commit.
+            XCTAssertNotEqual(publication.headers["checklist-challenge-id"], signed.headers["checklist-challenge-id"])
+            let selections = try XCTUnwrap(publication.fields["items"] as? [[String: Any]])
+            XCTAssertEqual(selections.last?["review_basis_signature"] as? String, MediaFixture.inlineBasis)
+            let items = try XCTUnwrap(signed.fields["items"] as? [[String: Any]])
+            XCTAssertEqual(items.first?["review_basis_signature"] as? String, MediaFixture.inlineBasis)
+            XCTAssertEqual(items.first?["target_id"] as? String, published.targetID)
+            XCTAssertEqual(signed.fields["winner_id"] as? String, "candidate-1")
+            XCTAssertTrue(fixture.requests("/v1/commands/attachment_read").isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/commands/media_original_read").isEmpty)
+        }
+    }
+
+    func testMissingInlineEvidenceRefusesPublication() async throws {
+        let model = MediaFixture([.inlineText])
+        model.changes.add("missing-inline")
+        let fixture = try OwnerFixture(route: model.route)
+        try await fixture.withSession { _ in
+            let client = fixture.client
+            let entry = try InboxEntry(wire(mediaEntry()))
+            do {
+                _ = try await MediaReview.read(client, entry: entry)
+                XCTFail("Text alone satisfied the required server evidence")
+            } catch {
+                XCTAssertEqual(error as? MediaInspectionIssue, .inlineEvidenceMissing)
+            }
+            XCTAssertTrue(fixture.requests("/v1/command-admissions").isEmpty)
+        }
+    }
+
+    func testChangedInlineBytesDuringPresenceRefuseSigning() async throws {
+        for published in [false, true] {
+            let model = MediaFixture([.inlineText])
+            if published { model.publicationIDs.add("fixture-publication") }
+            let fixture = try OwnerFixture(onPresence: { model.changes.add("changed-inline") }, route: model.route)
+            try await fixture.withSession { scope in
+                let client = fixture.client
+                let entry = try InboxEntry(wire(published ? mediaEntry(state: "open", target: "published-target") : mediaEntry()))
+                let review = try await MediaReview.read(client, entry: entry)
+                let inspected = try XCTUnwrap(review.inspection)
+                let action: OwnerAction
+                if published {
+                    action = try review.decision("accepted", note: "", winner: nil, inspected: inspected, client: client)
+                } else {
+                    let plan = try await MediaPublication.read(client, project: "p", round: "round")
+                    action = try plan.action(review: review, client: client, inspected: inspected)
+                }
+                let signaturesBefore = fixture.device.signaturesProduced
+                fixture.device.permit()
+                do {
+                    _ = try await action.send(using: client, scope: scope)
+                    XCTFail("Byte-distinct inline text replaced the reviewed evidence")
+                } catch {
+                    XCTAssertEqual(error as? WatchIssue, .changed)
+                }
+                let current = try await MediaReview.read(client, entry: entry)
+                XCTAssertEqual(current.basis, review.basis)
+                XCTAssertEqual(current.evidence.first?.inlineText, review.evidence.first?.inlineText)
+                XCTAssertNotEqual(current.inspection, inspected)
+                XCTAssertEqual(fixture.requests("/v1/auth/owner/challenges").count, 1)
+                XCTAssertEqual(fixture.device.signaturesProduced - signaturesBefore, 0, action.intent.method)
+                XCTAssertTrue(fixture.vault.readAllJournals().isEmpty)
+                XCTAssertTrue(fixture.requests("/v1/commands/\(action.intent.method)").isEmpty)
+            }
+        }
+    }
+
     func testMediaReadsTwoByteDistinctLegacyAttachments() async throws {
         let media = MediaFixture([])
         let ids = ["health-é", "health-e\u{301}"]
         let versions = [3, 7]
         let references = [MediaFixture.attachmentReference, MediaFixture.managedReference]
         let content = [MediaFixture.attached, MediaFixture.original]
-        let fixture = try OwnerFixture { request, reply, _ in
+        let fixture = try OwnerFixture { request, reply, service in
             switch request.path {
             case "/v1/queries/media_round_header":
                 OwnerFixture.respond(reply, data: media.round())
@@ -303,16 +484,19 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
                     "sha256": content[i].ownerDigest,
                 ] }
                 OwnerFixture.respond(reply, data: item)
-            case "/v1/queries/attachment_read":
-                let query = URLComponents(string: "https://localhost/?" + (request.query ?? ""))?.queryItems
-                guard let id = query?.first(where: { $0.name == "attachment_id" })?.value,
-                      let i = ids.firstIndex(where: { $0.opaqueID == id.opaqueID }) else { return false }
-                OwnerFixture.respond(reply, data: [
-                    "id": ids[i], "project_id": "p", "task_id": "t", "size": content[i].count,
-                    "sha256": content[i].ownerDigest, "mode": "managed", "availability": "available",
-                    "revision": i + 1, "object_version": versions[i], "name": "file-\(i)",
-                ])
-            default: return false
+            case "/v1/commands/attachment_read":
+                guard let id = request.fields["attachment_id"] as? String,
+                      let i = ids.firstIndex(where: { $0.opaqueID == id.opaqueID }),
+                      request.fields["object_version"] as? Int == versions[i] else { return false }
+                let attachment: [String: Any] = ["id": ids[i], "project_id": "p", "task_id": "t",
+                    "revision": i + 1, "object_version": versions[i], "name": "file-\(i)"]
+                let lease = media.readLease(attachment, bytes: content[i], service: service, file: "distinct-\(i)")
+                OwnerFixture.accept(request, using: service, reply, data: lease)
+            case "/checklist-managed/projects/p/distinct-0", "/checklist-managed/projects/p/distinct-1":
+                guard request.method == "GET", request.headers["x-checklist-grant"] == media.grantID,
+                      let i = request.path.last?.wholeNumberValue else { return false }
+                reply.send(200, bytes: content[i], headers: ["Cache-Control": "no-store"])
+            default: return media.route(request, reply, service)
             }
             return true
         }
@@ -321,7 +505,15 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
             let result = try await MediaReview.read(fixture.client, entry: entry)
             XCTAssertEqual(result.evidence.map(\.objectVersion), versions.map { Int64($0) })
             XCTAssertEqual(result.evidence.map(\.sha256), content.map(\.ownerDigest))
-            XCTAssertEqual(fixture.requests("/v1/queries/attachment_read").count, 2)
+            fixture.device.permit(4)
+            for (target, bytes) in zip(result.evidence, content) {
+                let file = try await target.readOriginal(using: fixture.client)
+                defer { file.discard() }
+                XCTAssertEqual(try Data(contentsOf: file.url), bytes)
+                XCTAssertTrue(file.released)
+            }
+            XCTAssertEqual(fixture.requests("/v1/commands/attachment_read").count, 2)
+            XCTAssertTrue(fixture.requests("/v1/queries/attachment_read").isEmpty)
         }
     }
 

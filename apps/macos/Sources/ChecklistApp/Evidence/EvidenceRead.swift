@@ -61,6 +61,16 @@ struct EvidenceFile: Sendable {
     func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
+struct RetainedAttachment: Hashable, Sendable {
+    let project: OpaqueID
+    let attachment: OpaqueID
+    let task: OpaqueID?
+    let name: String
+    let version: Int64
+    let bytes: Int64
+    let sha256: String
+}
+
 struct EvidenceReader: Sendable {
     private static let originalLimit: Int64 = 64 * 1024 * 1024
     private static let previewLimit: Int64 = 8 * 1024 * 1024
@@ -69,23 +79,63 @@ struct EvidenceReader: Sendable {
     func read(_ target: EvidenceTarget, as representation: EvidenceRepresentation) async throws -> EvidenceFile {
         let scope = try await client.currentScope()
         let initial = try await metadata(target, representation: representation)
-        let lease = try await command("attachment_read", target: target, fields: [
+        return try await readLease(project: target.ticket.project, name: target.name, representation: representation,
+                                   scope: scope, form: "\(target.attachment):\(representation.rawValue)", fields: [
             "attachment_id": .string(target.attachment), "representation": .string(representation.rawValue),
-        ], form: "\(target.attachment):\(representation.rawValue)") {
+        ], verify: {
             guard try await client.currentScope() == scope,
-                  try await metadata(target, representation: representation) == initial else { throw WatchIssue.changed }
+                  try await metadata(target, representation: representation) == initial,
+                  try await client.currentScope() == scope else { throw WatchIssue.changed }
+        }) { lease in
+            try grant(lease, target: target, observed: initial, representation: representation, scope: scope)
         }
+    }
+
+    func readRetained(_ target: RetainedAttachment) async throws -> EvidenceFile {
+        let scope = try await client.currentScope()
+        let project = target.project.rawValue
+        let attachment = target.attachment.rawValue
+        return try await readLease(project: project, name: target.name, representation: .original, scope: scope,
+                                   form: "\(attachment):original:\(target.version)", fields: [
+            "attachment_id": .string(attachment), "representation": .string("original"),
+            "object_version": .integer(target.version),
+        ], verify: {
+            guard try await client.currentScope() == scope else { throw WatchIssue.changed }
+        }) { lease in
+            // The server flattens current attachment fields and overlays the exact leased object fields.
+            guard lease["id"].string.opaqueID == target.attachment, lease["project_id"].string.opaqueID == target.project,
+                  let task = lease["task_id"].string, !task.isEmpty,
+                  target.task.map({ $0 == task.opaqueID }) != false else { throw WatchIssue.denied }
+            guard lease["mode"].string == "managed", lease["unlinked"].bool == false,
+                  lease["object_id"].string.flatMap(UUID.init(uuidString:)) != nil,
+                  lease["representation"].string == "original", lease["object_version"].integer == target.version,
+                  lease["sha256"].string == target.sha256, lease["size"].integer == target.bytes,
+                  lease["offset"].integer == 0, lease["length"].integer == target.bytes,
+                  lease["next_offset"].integer == target.bytes, lease["eof"].bool == true,
+                  lease["chunk_sha256"].string == target.sha256 else { throw WatchIssue.changed }
+            let grant = try Self.transferGrant(lease["transfer"], project: project, scope: scope, bytes: target.bytes,
+                                               digest: target.sha256, representation: .original)
+            guard let expiry = lease["read_hold_expires_at"].string.flatMap(Self.date),
+                  grant.expiresAt <= expiry else { throw WatchIssue.changed }
+            return grant
+        }
+    }
+
+    private func readLease(project: String, name: String, representation: EvidenceRepresentation, scope: InstallationScope,
+                           form: String, fields: [String: WatchValue], verify: @Sendable () async throws -> Void,
+                           grant: (WatchValue) throws -> TransferGrant) async throws -> EvidenceFile {
+        let lease = try await sendWatchCommand(client, method: "attachment_read", project: project,
+                                               form: form, fields: fields, verify: verify)
         guard let hold = lease["read_hold_id"].string, UUID(uuidString: hold) != nil else {
             throw ClientError.invalidResponse
         }
         let result: Result<(url: URL, version: Int64, digest: String), any Error>
         do {
-            let grant = try grant(lease, target: target, observed: initial, representation: representation, scope: scope)
-            let version = lease["object_version"].integer ?? 0
-            let url = try await verifiedFile(grant, name: target.name, type: lease["content_type"].string)
+            let grant = try grant(lease)
+            let version = try lease.requiredRevision("object_version")
+            let url = try await verifiedFile(grant, name: name, type: lease["content_type"].string)
             do {
-                guard try await metadata(target, representation: representation) == initial,
-                      try await client.currentScope() == scope else { throw WatchIssue.changed }
+                try await verify()
                 result = .success((url, version, grant.sha256))
             } catch {
                 try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
@@ -96,8 +146,8 @@ struct EvidenceReader: Sendable {
         }
         // Dismissal cancels the download, and the exact acquired hold still gets a release attempt.
         let release = Task.detached {
-            (try? await command("attachment_read_release", target: target, fields: ["read_hold_id": .string(hold)],
-                                form: hold) {
+            (try? await sendWatchCommand(client, method: "attachment_read_release", project: project, form: hold,
+                                         fields: ["read_hold_id": .string(hold)]) {
                 guard try await client.currentScope() == scope else { throw WatchIssue.denied }
             })?["read_hold_id"].string.opaqueID == hold.opaqueID
         }
@@ -183,12 +233,6 @@ struct EvidenceReader: Sendable {
             try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
             throw error
         }
-    }
-
-    private func command(_ method: String, target: EvidenceTarget, fields: [String: WatchValue], form: String,
-                         verify: @Sendable () async throws -> Void) async throws -> WatchValue {
-        try await sendWatchCommand(client, method: method, project: target.ticket.project, form: form,
-                                   fields: fields, verify: verify)
     }
 
     private static func stagingURL(name: String, type: String?) throws -> URL {

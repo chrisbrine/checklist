@@ -448,12 +448,19 @@ extension ChecklistClient {
             at: origin, service: service, purpose: "owner_command", method: intent.method,
             issuer: scope.issuer, generation: scope.issuerGeneration, project: project, command: id, digest: digest
         )
-        let signature = try await signOwner(proof.data, reason: "Authorize this Checklist action.")
-        try await verifyTarget()
-        try checkStamp(stamp)
-        guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+        let signature: String
+        let accessToken: String
+        do {
+            let signer = try await authorizeOwnerSigning(reason: "Authorize this Checklist action.")
+            try checkStamp(stamp)
+            try await verifyTarget()
+            try checkStamp(stamp)
+            guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+            accessToken = try token()
+            signature = try encodedSignature(for: proof.data, using: signer)
+        }
         let path = intent.route ?? ["v1", "commands", intent.method]
-        var request = try http.request("POST", path, token: token())
+        var request = try http.request("POST", path, token: accessToken)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
         request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
@@ -470,7 +477,7 @@ extension ChecklistClient {
             request.httpBody = fields.wire
         }
 
-        // Signing and target checks can suspend. Reserve the form and persist the
+        // Presence and target checks can suspend. Reserve the form and persist the
         // exact admission only when the execution request is ready to send.
         var pending = try journal(scope)
         let existing = pending.commands.first { $0.intent.target == intent.target }

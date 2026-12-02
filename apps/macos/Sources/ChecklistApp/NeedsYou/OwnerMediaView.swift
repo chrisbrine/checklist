@@ -63,18 +63,18 @@ struct OwnerMediaView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(review.target.text("title") ?? entry.title).font(.title2)
             facts(review.round, fields: ["title", "state", "revision", "context_id", "observed_context_token"])
-            facts(review.target, fields: ["id", "review_basis_signature", "published_from_target_id"])
+            facts(review.target, fields: ["id", "revision", "review_basis_signature", "published_from_target_id"])
             if review.item["decision"] != .null {
                 Text("Previous decision").font(.headline)
                 facts(review.item["decision"], fields: ["disposition", "note", "created_at", "target_id"])
             }
             if review.evidence.isEmpty {
-                Text("Originals for this target are unavailable in this view.").foregroundStyle(.secondary)
+                Text("Evidence for this target is unavailable.").foregroundStyle(.secondary)
             }
             if review.hasUnversionedOriginal {
                 Text(ownerIssue(MediaInspectionIssue.heldVersionMissing)).foregroundStyle(.secondary)
             }
-            OwnerInspectionView(targets: review.evidence.filter { $0.objectVersion != nil }, client: client, inspected: $inspected)
+            OwnerInspectionView(targets: review.evidence.filter(\.canInspect), client: client, inspected: $inspected)
                 .id(review.evidence)
             if review.state == "draft" {
                 draftActions(review)

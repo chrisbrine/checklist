@@ -207,18 +207,22 @@ public actor ChecklistClient {
         accessExpiry = .now + .seconds(credentials.seconds)
     }
 
-    func sign(_ data: Data, account: String, reason: String) async throws -> String {
+    private func sign(_ data: Data, account: String, reason: String) async throws -> String {
         let stamp = authorityStamp
-        let signature = try await device.sign(data, in: account, reason: reason)
-        try ensureOpen()
-        guard stamp == authorityStamp else { throw ClientError.stale }
+        let signer = try await device.authorizeSigning(in: account, reason: reason)
+        try checkStamp(stamp)
+        return try encodedSignature(for: data, using: signer)
+    }
+
+    func encodedSignature(for data: Data, using signer: DeviceSigner) throws -> String {
+        let signature = try signer(data)
         guard signature.count == 64 else { throw ClientError.invalidProof }
         return signature.base64URL
     }
 
-    func signOwner(_ data: Data, reason: String) async throws -> String {
+    func authorizeOwnerSigning(reason: String) async throws -> DeviceSigner {
         guard let service else { throw ClientError.pairingRequired }
-        return try await sign(data, account: keyAccount(service), reason: reason)
+        return try await device.authorizeSigning(in: keyAccount(service), reason: reason)
     }
 
     func post(_ path: [String], fields: [String: String]? = nil, token: String? = nil) async throws -> HTTPReply {

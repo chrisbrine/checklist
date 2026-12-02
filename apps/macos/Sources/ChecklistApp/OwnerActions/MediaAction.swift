@@ -186,6 +186,8 @@ struct MediaPublication: Codable, Equatable, Sendable {
             guard items.count <= 200 else { throw ClientError.invalidRequest }
             fields["items"] = .array(items.map(\.wire))
         }
+        // The signed selections (or the staged selection) bind the server's review bases,
+        // which include the exact candidate slots. Recheck the inspected evidence as well.
         let exactPreview = try summary()
         return try OwnerAction("media_round_publish", project: project, subject: round, fields: fields) {
             // Verify both sides of the shown confirmation after presence as well.
@@ -308,7 +310,7 @@ struct MediaReview: Sendable {
     var candidates: [String] { target["candidate_ids"].array.compactMap(\.string) }
     var hasContextAttention: Bool { !round["attention"].array.isEmpty }
     var needsProjectContext: Bool { round["project_context_approval_required"].bool == true }
-    var hasUnversionedOriginal: Bool { evidence.contains { $0.objectVersion == nil } }
+    var hasUnversionedOriginal: Bool { evidence.contains { !$0.canInspect } }
     var inspection: MediaInspection? {
         guard !evidence.isEmpty, !hasUnversionedOriginal else { return nil }
         return MediaInspection(targetID: targetID, basis: basis, evidence: evidence)
@@ -324,34 +326,12 @@ struct MediaReview: Sendable {
         guard round["id"].string.opaqueID == roundID.opaqueID, round["project_id"].string.opaqueID == project.opaqueID,
               item["id"].string.opaqueID == entry.id.id.opaqueID, item["project_id"].string.opaqueID == project.opaqueID,
               item["round_id"].string.opaqueID == roundID.opaqueID else { throw WatchIssue.changed }
-        var attachments: [OpaqueID: WatchValue] = [:]
-        let mappings = item["inspection_targets"].array
-        for original in try item.requireArray("originals") {
-            guard original["availability"].string == "available" else { throw WatchIssue.missing }
-            guard original["object_version"].integer != nil,
-                  let id = original["attachment_id"].string, attachments[id.opaqueID] == nil else { continue }
-            let metadata = try await client.ownerQuery("attachment_read", project: project, fields: ["attachment_id": id])
-            let mapping = mappings.first { $0["attachment_id"].string.opaqueID == id.opaqueID }
-            guard metadata["id"].string.opaqueID == id.opaqueID, metadata["project_id"].string.opaqueID == project.opaqueID,
-                  metadata["size"].integer == original["size"].integer,
-                  metadata["sha256"].string == original["sha256"].string,
-                  metadata["mode"].string == "managed", metadata["availability"].string == "available",
-                  metadata["unlinked"].bool != true,
-                  mapping?["attachment_revision"].integer.map({ $0 == metadata["revision"].integer }) != false,
-                  mapping?["sha256"].string.map({ $0 == metadata["sha256"].string }) != false,
-                  mapping?["task_id"].string.opaqueID.map({ $0 == metadata["task_id"].string.opaqueID }) != false
-            else { throw WatchIssue.changed }
-            var fields = metadata.fields
-            fields["attachment_id"] = .string(id)
-            fields["attachment_revision"] = metadata["revision"]
-            attachments[id.opaqueID] = .object(fields)
-        }
         return try Self(entry: entry, project: project, roundID: roundID, round: round, item: item,
-                        attachments: attachments, checkListedTarget: checkListedTarget)
+                        checkListedTarget: checkListedTarget)
     }
 
     private init(entry: InboxEntry, project: String, roundID: String, round: WatchValue, item: WatchValue,
-                 attachments: [OpaqueID: WatchValue], checkListedTarget: Bool) throws {
+                 checkListedTarget: Bool) throws {
         let target = item["target"]
         let manifest = round["manifest"]
         let attention = try round.requireArray("attention")
@@ -396,7 +376,8 @@ struct MediaReview: Sendable {
         guard Set(references) == Set(attachmentReferences + objectReferences) else { throw WatchIssue.changed }
         let targetScope = MediaOriginal.Target(project: project.opaqueID, round: roundID.opaqueID,
                                                item: entry.id.id.opaqueID, target: targetID.opaqueID)
-        evidence = try originals.map { row in
+        let attachmentMappings = item["inspection_targets"].array
+        let fileEvidence: [MediaOriginal] = try originals.map { row in
             let ref = try row.requiredText("reference_id")
             guard row["availability"].string == "available" else { throw WatchIssue.missing }
             let name = try row.requiredText("name")
@@ -406,15 +387,10 @@ struct MediaReview: Sendable {
             if let id = row["attachment_id"].string {
                 guard row["object_version"] != .null else { return .unversionedAttachment(ref.opaqueID, name, digest) }
                 let version = try row.requiredRevision("object_version")
-                guard let metadata = attachments[id.opaqueID], let task = metadata["task_id"].string ?? item["task_id"].string,
-                      metadata["size"].integer == bytes,
-                      metadata["object_version"].integer.map({ $0 == version }) != false else { throw WatchIssue.changed }
-                var fields = metadata.fields
-                fields["object_version"] = .integer(version)
-                guard let attachment = EvidenceTarget(.object(fields), ticket: WatchID(project, task), reference: true),
-                      attachment.attachment.opaqueID == id.opaqueID, attachment.sha256 == digest,
-                      (attachment.revision ?? 0) > 0 else { throw WatchIssue.changed }
-                return .attachment(ref.opaqueID, attachment, bytes)
+                guard !id.isEmpty else { throw ClientError.invalidResponse }
+                let task = attachmentMappings.first { $0["attachment_id"].string.opaqueID == id.opaqueID }?["task_id"]
+                return .attachment(ref.opaqueID, RetainedAttachment(project: targetScope.project, attachment: id.opaqueID,
+                    task: task?.string.opaqueID, name: name, version: version, bytes: bytes, sha256: digest))
             }
             guard row["object_id"].string.opaqueID == ref.opaqueID else { throw WatchIssue.changed }
             let version = try row.requiredRevision("object_version")
@@ -423,6 +399,7 @@ struct MediaReview: Sendable {
             }) else { throw WatchIssue.changed }
             return .managed(ref.opaqueID, targetScope, name, version, digest, bytes)
         }
+        evidence = fileEvidence + (try MediaInlineOriginal.read(item, targetID: targetScope.target).map(MediaOriginal.inline))
         fence = .object([
             "round_id": .string(roundID), "expected_revision": .integer(roundRevision),
             "observed_context_token": .string(contextToken), "manifest_id": self.manifest.map(WatchValue.string) ?? .null,
@@ -453,6 +430,7 @@ struct MediaReview: Sendable {
             fields["winner_id"] = .string(candidate)
         }
         if disposition == "changes_requested", candidates.count > 1 { fields["none_fit"] = .boolean(true) }
+        // The signed target and review basis bind the candidate slots the owner inspected.
         return try OwnerAction("media_decide", project: entry.id.project, subject: entry.id.id, fields: fields) {
             let current = try await Self.read(client, entry: entry, checkListedTarget: false)
             guard current.fence == fence, current.inspection == inspected,
@@ -501,7 +479,51 @@ struct MediaReview: Sendable {
 }
 
 enum MediaInspectionIssue: Error {
-    case heldVersionMissing
+    case heldVersionMissing, inlineEvidenceMissing
+}
+
+struct MediaInlineOriginal: Hashable, Sendable {
+    private struct Slot: Hashable {
+        let candidate: OpaqueID
+        let id: OpaqueID
+    }
+
+    private let slot: Slot
+    let target: OpaqueID
+    let revision: Int64
+    let bytes: Data
+    let sha256: String
+
+    var name: String { "\(slot.id.rawValue) · \(slot.candidate.rawValue)" }
+
+    static func read(_ item: WatchValue, targetID: OpaqueID) throws -> [Self] {
+        let target = item["target"]
+        let candidates = Set(target["candidate_ids"].array.compactMap { $0.string.opaqueID })
+        var slots: [Slot: Data] = [:]
+        for candidate in item["candidates"].array {
+            for row in candidate["slots"].array {
+                guard let text = row["text"].string else { continue }
+                let id = try candidate.requiredText("id").opaqueID
+                let slot = Slot(candidate: id, id: try row.requiredText("slot_id").opaqueID)
+                guard candidates.contains(id), slots.updateValue(Data(text.utf8), forKey: slot) == nil else {
+                    throw WatchIssue.changed
+                }
+            }
+        }
+        let rows = item["inline_evidence"] == .null ? [] : try item.requireArray("inline_evidence")
+        if rows.isEmpty && slots.isEmpty { return [] }
+        if rows.count < slots.count { throw MediaInspectionIssue.inlineEvidenceMissing }
+        let revision = try target.requiredRevision()
+        return try rows.map { row in
+            let slot = Slot(candidate: try row.requiredText("candidate_id").opaqueID,
+                            id: try row.requiredText("slot_id").opaqueID)
+            guard row["kind"].string == "inline", row["target_id"].string.opaqueID == targetID,
+                  row["target_revision"].integer == revision, let bytes = slots.removeValue(forKey: slot),
+                  row["size"].integer == Int64(bytes.count),
+                  let digest = row["sha256"].string, digest == bytes.ownerDigest else { throw WatchIssue.changed }
+            return Self(slot: slot, target: targetID, revision: revision, bytes: bytes, sha256: digest)
+        }
+    }
 }
 
 enum MediaOriginal: OwnerInspectionTarget {
@@ -512,30 +534,43 @@ enum MediaOriginal: OwnerInspectionTarget {
         let target: OpaqueID
     }
 
-    case attachment(OpaqueID, EvidenceTarget, Int64)
+    case attachment(OpaqueID, RetainedAttachment)
     case unversionedAttachment(OpaqueID, String, String)
     case managed(OpaqueID, Target, String, Int64, String, Int64)
+    case inline(MediaInlineOriginal)
+
+    var canInspect: Bool {
+        if case .unversionedAttachment = self { return false }
+        return true
+    }
 
     var name: String {
         switch self {
-        case .attachment(_, let target, _): target.name
+        case .attachment(_, let target): target.name
         case .unversionedAttachment(_, let name, _), .managed(_, _, let name, _, _, _): name
+        case .inline(let original): original.name
         }
     }
 
     var objectVersion: Int64? {
         switch self {
-        case .attachment(_, let target, _): target.objectVersion
-        case .unversionedAttachment: nil
+        case .attachment(_, let target): target.version
+        case .unversionedAttachment, .inline: nil
         case .managed(_, _, _, let version, _, _): version
         }
     }
 
     var sha256: String? {
         switch self {
-        case .attachment(_, let target, _): target.sha256
+        case .attachment(_, let target): target.sha256
         case .unversionedAttachment(_, _, let digest), .managed(_, _, _, _, let digest, _): digest
+        case .inline(let original): original.sha256
         }
+    }
+
+    var inlineText: String? {
+        guard case .inline(let original) = self else { return nil }
+        return String(decoding: original.bytes, as: UTF8.self)
     }
 
     func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
@@ -543,11 +578,10 @@ enum MediaOriginal: OwnerInspectionTarget {
         switch self {
         case .unversionedAttachment:
             throw MediaInspectionIssue.heldVersionMissing
-        case .attachment(_, let target, let bytes):
-            guard target.objectVersion != nil else { throw MediaInspectionIssue.heldVersionMissing }
-            let metadata = try await reader.metadata(target, representation: .original)
-            guard metadata["size"].integer == bytes else { throw WatchIssue.changed }
-            return try await reader.read(target, as: .original)
+        case .inline:
+            throw WatchIssue.unsupported
+        case .attachment(_, let target):
+            return try await reader.readRetained(target)
         case .managed(let ref, let target, let name, let version, let digest, let bytes):
             let scope = try await client.currentScope()
             let lease = try await client.ownerMediaRead(.originalLease, project: target.project.rawValue, fields: [

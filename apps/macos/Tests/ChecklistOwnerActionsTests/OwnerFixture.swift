@@ -107,9 +107,9 @@ private struct PresenceDevice: DeviceSigning {
 
     func publicKey(in account: String) throws -> Data { try device.publicKey(in: account) }
 
-    func sign(_ message: Data, in account: String, reason: String) async throws -> Data {
+    func authorizeSigning(in account: String, reason: String) async throws -> sending DeviceSigner {
         if reason == "Authorize this Checklist action." { onPresence() }
-        return try await device.sign(message, in: account, reason: reason)
+        return try await device.authorizeSigning(in: account, reason: reason)
     }
 }
 

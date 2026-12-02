@@ -48,23 +48,31 @@ final class SoftwareDevice: DeviceSigning, @unchecked Sendable {
     private let key = P256.Signing.PrivateKey()
     private var permits = 0
     private var attempts = 0
+    private var signatures = 0
     private var tamper = false
 
     var fingerprint: String { key.publicKey.x963Representation.sha256 }
     var signAttempts: Int { lock.withLock { attempts } }
+    var signaturesProduced: Int { lock.withLock { signatures } }
 
     func permit(_ count: Int = 1) { lock.withLock { permits += count } }
     func corruptSignature() { lock.withLock { tamper = true } }
     func restoreSignature() { lock.withLock { tamper = false } }
     func publicKey(in account: String) throws -> Data { key.publicKey.x963Representation }
 
-    func sign(_ message: Data, in account: String, reason: String) async throws -> Data {
+    func authorizeSigning(in account: String, reason: String) async throws -> sending DeviceSigner {
         try lock.withLock {
-            attempts += 1
             guard permits > 0 else { throw ClientError.presenceRequired }
             permits -= 1
-            if tamper { return Data(repeating: 0, count: 64) }
-            return try key.signature(for: message).rawRepresentation
+        }
+        return { message in
+            try self.lock.withLock {
+                self.attempts += 1
+                if self.tamper { return Data(repeating: 0, count: 64) }
+                let signature = try self.key.signature(for: message).rawRepresentation
+                self.signatures += 1
+                return signature
+            }
         }
     }
 }
