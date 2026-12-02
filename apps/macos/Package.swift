@@ -23,7 +23,8 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistOwnerActionsTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport"]
+            dependencies: ["ChecklistApp", "ChecklistTransport"],
+            resources: [.copy("Fixtures/mixed-draft-publication.json")]
         ),
         .testTarget(
             name: "ChecklistAgentsTests",

@@ -153,8 +153,9 @@ private final class MediaFixture: @unchecked Sendable {
                     "review_basis_signature": signature, "publication_ready": ready]
         }
         let compact = round().filter { ["id", "project_id", "state", "title", "revision", "observed_context_token"].contains($0.key) }
+        let readyCount = rows.count { $0["publication_ready"] as? Bool == true }
         return ["round": compact, "items": rows, "has_more": false, "next_cursor": NSNull(),
-                "selection": ["item_count": rows.count, "digest": fixtureDigest, "window": "fixture-window"]]
+                "selection": ["item_count": readyCount, "digest": fixtureDigest, "window": "fixture-window"]]
     }
 
     func route(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
@@ -890,6 +891,88 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testMixedDraftTerminalSelectionSignsOnlyReadyItem() async throws {
+        // Nalgrove service-gates run 0758481b-d2b7-4464-8e46-3fdefd334a5d.
+        // media_intake::mixed_draft_terminal_selection_publishes_only_ready_items.
+        let url = try XCTUnwrap(Bundle.module.url(forResource: "mixed-draft-publication", withExtension: "json"))
+        let bytes = try Data(contentsOf: url)
+        XCTAssertEqual(bytes.ownerDigest, "8acb2b41e232931a8d9a85d8f8bcfd23b7961a4471fb32f9a8ce4f6b343d1d79")
+        let pages = try JSONDecoder().decode([WatchValue].self, from: bytes)
+        XCTAssertEqual(pages.count, 2)
+        let first = try XCTUnwrap(pages.first)
+        let last = try XCTUnwrap(pages.last)
+        let cursor = try XCTUnwrap(first["next_cursor"].string)
+        XCTAssertEqual(first["items"].array.count, 1)
+        XCTAssertEqual(last["items"].array.count, 1)
+        let rows = first["items"].array + last["items"].array
+        let readyRows = rows.filter { $0["publication_ready"].bool == true }
+        XCTAssertEqual(readyRows.map { $0["title"].string }, ["A"])
+        XCTAssertEqual(rows.filter { $0["publication_ready"].bool == false }.map { $0["title"].string }, ["An unrelated Draft"])
+        let ready = try MediaSelection(XCTUnwrap(readyRows.first))
+        XCTAssertEqual(last["selection"]["item_count"].integer, 1)
+
+        let header = first["round"]
+        let project = try header.requiredText("project_id")
+        let round = try header.requiredText("id")
+        let revision = try header.requiredRevision()
+        let context = try header.requiredText("observed_context_token")
+        let reviewHeader = header.fields.merging([
+            "attention": .array([]), "type_revision": try wire(["schema": ["layout": ["review_in_draft": true]]]),
+        ]) { _, value in value }
+        let inline = "Ready inline A"
+        let item = try wire([
+            "id": ready.id, "round_id": round, "project_id": project, "revision": ready.revision,
+            "publication_ready": true, "originals": [],
+            "target": ["id": ready.target, "revision": 1, "review_basis_signature": ready.basis, "candidate_ids": ["a-candidate"]],
+            "candidates": [["id": "a-candidate", "slots": [["slot_id": "text", "text": inline]]]],
+            "inline_evidence": [["kind": "inline", "candidate_id": "a-candidate", "slot_id": "text",
+                                 "target_id": ready.target, "target_revision": 1, "size": inline.utf8.count,
+                                 "sha256": Data(inline.utf8).ownerDigest]],
+        ])
+        let fixture = try OwnerFixture { request, reply, service in
+            switch request.path {
+            case "/v1/queries/media_round_header": Self.respondMedia(reply, reviewHeader)
+            case "/v1/queries/media_item_get": Self.respondMedia(reply, item.fields)
+            case "/v1/commands/media_publication_preview":
+                guard request.fields["project_id"] as? String == project, request.fields["round_id"] as? String == round,
+                      request.fields["limit"] as? Int == 50, request.headers["checklist-command-admission"] == nil
+                else { return false }
+                switch request.fields["cursor"] as? String {
+                case nil: Self.respondMedia(reply, first.fields)
+                case cursor: Self.respondMedia(reply, last.fields)
+                default: return false
+                }
+            case "/v1/commands/media_round_publish":
+                guard service.verifiesCommand(request, projectIDInBody: true),
+                      request.fields["round_id"] as? String == round,
+                      request.fields["expected_revision"] as? Int64 == revision,
+                      request.fields["observed_context_token"] as? String == context,
+                      request.fields["selection"] == nil,
+                      let items = request.fields["items"] as? [[String: Any]],
+                      let signed = try? items.map(wire), signed == [ready.wire],
+                      let id = request.headers["checklist-command-id"] else { return false }
+                reply.json(OwnerFixture.receipt(id, data: ["state": "open"]))
+            default: return false
+            }
+            return true
+        }
+        try await fixture.withSession { scope in
+            let client = fixture.client
+            let plan = try await MediaPublication.read(client, project: project, round: round)
+            XCTAssertEqual(plan.items, [ready])
+            var row = mediaEntry(ready.id, target: ready.target)
+            row["project_id"] = project
+            row["round_id"] = round
+            let review = try await MediaReview.read(client, entry: InboxEntry(wire(row)))
+            let inspected = try XCTUnwrap(review.inspection)
+            let action = try plan.action(review: review, client: client, inspected: inspected)
+            fixture.device.permit()
+            let result = try await action.send(using: client, scope: scope)
+            XCTAssertEqual(result, .committed(result.id, .object(["state": .string("open")])))
+            XCTAssertEqual(fixture.requests("/v1/commands/media_round_publish").count, 1)
+        }
+    }
+
     func testLargeReadySetStagesOnlyTheConfirmedTuplesThroughPreview() async throws {
         let model = MediaFixture([])
         let compact: [String: WatchValue] = ["id": .string("round"), "project_id": .string("p"), "state": .string("draft"),
@@ -934,7 +1017,7 @@ final class MediaActionTests: XCTestCase, @unchecked Sendable {
                 let more = end < rows.count
                 Self.respondMedia(reply, ["round": .object(compact), "items": .array(rows[start..<end].map(WatchValue.object)),
                     "has_more": .boolean(more), "next_cursor": more ? .string(String(end)) : .null,
-                    "selection": more ? .null : .object(["item_count": .integer(Int64(rows.count)),
+                    "selection": more ? .null : .object(["item_count": .integer(Int64(expected.count)),
                         "digest": .string(fixtureDigest), "window": .string("window")])])
             }
             return true

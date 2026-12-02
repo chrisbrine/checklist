@@ -87,7 +87,6 @@ struct MediaPublication: Codable, Equatable, Sendable {
     ) async throws -> Summary {
         var cursor: String?
         var lastItem: String?
-        var rowCount = 0
         var ready = SelectionDigest()
         var observedRevision: Int64?
         var observedToken: String?
@@ -113,7 +112,6 @@ struct MediaPublication: Codable, Equatable, Sendable {
                 guard lastItem.map({ $0.utf8.lexicographicallyPrecedes(id.utf8) }) != false,
                       let isReady = row["publication_ready"].bool else { throw ClientError.invalidResponse }
                 lastItem = id
-                rowCount += 1
                 if isReady {
                     let selection = try MediaSelection(row)
                     try ready.append(selection)
@@ -123,7 +121,7 @@ struct MediaPublication: Codable, Equatable, Sendable {
             if page["has_more"].bool == false {
                 let commitment = page["selection"]
                 guard ready.count > 0, page["next_cursor"] == .null,
-                      commitment["item_count"].integer == Int64(rowCount),
+                      commitment["item_count"].integer == Int64(ready.count),
                       EvidenceTarget.isDigest(commitment["digest"].string),
                       commitment["window"].string?.isEmpty == false else {
                     throw ClientError.invalidResponse
