@@ -1,0 +1,282 @@
+import CryptoKit
+import Foundation
+import Network
+import Security
+@testable import ChecklistTransport
+
+private struct FixtureFailure: Error { let step: String }
+
+final class LoopbackHTTPS: @unchecked Sendable {
+    let certificate: Data
+    private let listener: NWListener
+    private let proxy: NWListener
+    private let queue = DispatchQueue(label: "ChecklistTransportTests.HTTPS")
+    private var connections: [UUID: NWConnection] = [:]
+    private var handler: @Sendable (Request, Reply) -> Void = { _, reply in reply.json(404, [:]) }
+    private var received: [Request] = []
+    private let listenerReady = DispatchSemaphore(value: 0)
+    private let proxyReady = DispatchSemaphore(value: 0)
+
+    struct Request: Sendable {
+        let method: String
+        let path: String
+        let query: String?
+        let headers: [String: String]
+        let body: Data
+
+        var fields: [String: Any] {
+            (try? JSONSerialization.jsonObject(with: body)) as? [String: Any] ?? [:]
+        }
+    }
+
+    struct Reply: Sendable {
+        let connection: NWConnection
+
+        func json(_ fields: [String: Any], headers: [String: String] = [:]) {
+            json(200, fields, headers: headers)
+        }
+
+        func json(_ status: Int, _ fields: [String: Any], headers: [String: String] = [:]) {
+            send(status, bytes: (try? JSONSerialization.data(withJSONObject: fields)) ?? Data(),
+                 headers: headers.merging(["Content-Type": "application/json"]) { old, _ in old })
+        }
+
+        func send(_ status: Int, bytes: Data = Data(), headers: [String: String] = [:]) {
+            start(status, headers: headers.merging([
+                "Content-Length": String(bytes.count), "Connection": "close",
+            ]) { old, _ in old })
+            write(bytes)
+            end()
+        }
+
+        func start(_ status: Int, headers: [String: String]) {
+            let reason: String
+            switch status {
+            case 200: reason = "OK"
+            case 206: reason = "Partial Content"
+            case 304: reason = "Not Modified"
+            case 307: reason = "Temporary Redirect"
+            case 401: reason = "Unauthorized"
+            case 403: reason = "Forbidden"
+            case 404: reason = "Not Found"
+            case 409: reason = "Conflict"
+            default: reason = "Test"
+            }
+            write(Data(("HTTP/1.1 \(status) \(reason)\r\n" +
+                headers.map { "\($0.key): \($0.value)\r\n" }.joined() + "\r\n").utf8))
+        }
+
+        func stream() {
+            start(200, headers: [
+                "Content-Type": "text/event-stream", "Cache-Control": "no-store, no-transform",
+                "Content-Encoding": "identity", "X-Accel-Buffering": "no", "Connection": "close",
+            ])
+        }
+
+        func write(_ text: String) { write(Data(text.utf8)) }
+
+        func write(_ bytes: Data) {
+            connection.send(content: bytes, completion: .contentProcessed { _ in })
+        }
+
+        func end() {
+            // Close TLS after queued records have reached the client.
+            connection.send(content: nil, contentContext: .finalMessage, isComplete: true,
+                            completion: .contentProcessed { _ in connection.cancel() })
+        }
+
+        func drop() { connection.cancel() }
+    }
+
+    init() throws {
+        let (identity, certificate) = try Self.makeIdentity()
+        self.certificate = certificate
+        let tls = NWProtocolTLS.Options()
+        sec_protocol_options_set_local_identity(tls.securityProtocolOptions, identity)
+        let local = NWEndpoint.hostPort(host: "127.0.0.1", port: .any)
+        let parameters = NWParameters(tls: tls, tcp: NWProtocolTCP.Options())
+        parameters.requiredLocalEndpoint = local
+        listener = try NWListener(using: parameters)
+        let proxyParameters = NWParameters.tcp
+        proxyParameters.requiredLocalEndpoint = local
+        proxy = try NWListener(using: proxyParameters)
+
+        listener.stateUpdateHandler = { [listenerReady] state in
+            if case .ready = state { listenerReady.signal() }
+        }
+        proxy.stateUpdateHandler = { [proxyReady] state in
+            if case .ready = state { proxyReady.signal() }
+        }
+        listener.newConnectionHandler = { [weak self] connection in self?.accept(connection, isProxy: false) }
+        proxy.newConnectionHandler = { [weak self] connection in self?.accept(connection, isProxy: true) }
+        listener.start(queue: queue)
+        proxy.start(queue: queue)
+        guard listenerReady.wait(timeout: .now() + 5) == .success,
+              proxyReady.wait(timeout: .now() + 5) == .success else {
+            close()
+            throw FixtureFailure(step: "listeners failed to bind")
+        }
+    }
+
+    var directOrigin: ServerOrigin { try! ServerOrigin("https://localhost:\(listener.port!.rawValue)") }
+    var wrongName: ServerOrigin { try! ServerOrigin("https://127.0.0.1:\(listener.port!.rawValue)") }
+    var requests: [Request] { queue.sync { received } }
+
+    func route(_ handler: @escaping @Sendable (Request, Reply) -> Void) {
+        queue.sync { self.handler = handler }
+    }
+
+    func client(
+        origin: ServerOrigin? = nil, useLocalProxy: Bool = false, roots: [Data]? = nil,
+        storage: any PrivateStorage, device: any DeviceSigning
+    ) -> ChecklistClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        if useLocalProxy {
+            let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: proxy.port!)
+            configuration.proxyConfigurations = [ProxyConfiguration(httpCONNECTProxy: endpoint)]
+        }
+        return ChecklistClient(
+            http: HTTPS(origin: origin ?? directOrigin, configuration: configuration, testRoots: roots ?? [certificate]),
+            storage: storage, device: device
+        )
+    }
+
+    func close() {
+        listener.cancel()
+        proxy.cancel()
+        queue.sync {
+            for connection in connections.values { connection.cancel() }
+            connections.removeAll()
+        }
+    }
+
+    private func accept(_ connection: NWConnection, isProxy: Bool) {
+        let id = UUID()
+        connections[id] = connection
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .cancelled, .failed: self?.connections[id] = nil
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+        read(connection, buffer: Data(), isProxy: isProxy)
+    }
+
+    private func read(_ connection: NWConnection, buffer: Data, isProxy: Bool) {
+        connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { [weak self] part, _, done, error in
+            guard let self else { return }
+            var data = buffer
+            if let part { data.append(part) }
+            guard error == nil, data.count <= 256 * 1024 else { connection.cancel(); return }
+            if let boundary = data.range(of: Data("\r\n\r\n".utf8)),
+               let header = String(data: data[..<boundary.lowerBound], encoding: .utf8) {
+                let lines = header.components(separatedBy: "\r\n")
+                let first = lines[0].split(separator: " ")
+                guard first.count == 3 else { connection.cancel(); return }
+                if isProxy {
+                    guard first[0] == "CONNECT", first[1] == "checklist.nalgrove.home.arpa:443" else {
+                        Reply(connection: connection).send(403)
+                        return
+                    }
+                    tunnel(connection, initial: Data(data[boundary.upperBound...]))
+                    return
+                }
+                var fields: [String: String] = [:]
+                for line in lines.dropFirst() {
+                    if let separator = line.firstIndex(of: ":") {
+                        fields[line[..<separator].lowercased()] = line[line.index(after: separator)...]
+                            .trimmingCharacters(in: .whitespaces)
+                    }
+                }
+                let length = Int(fields["content-length"] ?? "") ?? 0
+                if data.count - boundary.upperBound >= length {
+                    let target = first[1].split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+                    let request = Request(
+                        method: String(first[0]), path: String(target[0]),
+                        query: target.count == 2 ? String(target[1]) : nil, headers: fields,
+                        body: Data(data[boundary.upperBound..<(boundary.upperBound + length)])
+                    )
+                    received.append(request)
+                    handler(request, Reply(connection: connection))
+                    return
+                }
+            }
+            if done { connection.cancel() }
+            else { read(connection, buffer: data, isProxy: isProxy) }
+        }
+    }
+
+    private func tunnel(_ downstream: NWConnection, initial: Data) {
+        let upstream = NWConnection(host: "127.0.0.1", port: listener.port!, using: .tcp)
+        let id = UUID()
+        connections[id] = upstream
+        upstream.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .ready:
+                upstream.stateUpdateHandler = { [weak self] state in
+                    switch state {
+                    case .cancelled, .failed: self?.connections[id] = nil
+                    default: break
+                    }
+                }
+                Reply(connection: downstream).write("HTTP/1.1 200 Connection Established\r\n\r\n")
+                if !initial.isEmpty { Reply(connection: upstream).write(initial) }
+                Self.pipe(downstream, to: upstream)
+                Self.pipe(upstream, to: downstream)
+            case .failed, .cancelled: downstream.cancel(); self?.connections[id] = nil
+            default: break
+            }
+        }
+        upstream.start(queue: queue)
+    }
+
+    private static func pipe(_ source: NWConnection, to destination: NWConnection) {
+        source.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, done, error in
+            if let data, !data.isEmpty { Reply(connection: destination).write(data) }
+            if done || error != nil {
+                Reply(connection: destination).end()
+                source.cancel()
+            } else {
+                pipe(source, to: destination)
+            }
+        }
+    }
+
+    private static func makeIdentity() throws -> (sec_identity_t, Data) {
+        let command = Process()
+        command.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+        command.arguments = [
+            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
+            "-nodes", "-keyout", "/dev/stdout", "-out", "/dev/stdout", "-days", "2",
+            "-subj", "/CN=Checklist loopback fixture",
+            "-addext", "subjectAltName=DNS:localhost,DNS:checklist.nalgrove.home.arpa",
+            "-addext", "basicConstraints=critical,CA:TRUE",
+            "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
+            "-addext", "extendedKeyUsage=serverAuth",
+        ]
+        let pipe = Pipe()
+        command.standardOutput = pipe
+        command.standardError = FileHandle.nullDevice
+        try command.run()
+        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        command.waitUntilExit()
+        let blocks = output.components(separatedBy: "-----BEGIN CERTIFICATE-----")
+        guard command.terminationStatus == 0, blocks.count == 2,
+              let certificateBlock = blocks[1].components(separatedBy: "-----END CERTIFICATE-----").first,
+              let der = Data(base64Encoded: certificateBlock, options: .ignoreUnknownCharacters),
+              let certificate = SecCertificateCreateWithData(nil, der as CFData)
+        else { throw FixtureFailure(step: "certificate decode") }
+        let signing = try P256.Signing.PrivateKey(pemRepresentation: blocks[0].trimmingCharacters(in: .whitespacesAndNewlines))
+        let attributes: [CFString: Any] = [
+            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+            kSecAttrKeySizeInBits: 256,
+        ]
+        guard let key = SecKeyCreateWithData(signing.x963Representation as CFData, attributes as CFDictionary, nil)
+        else { throw FixtureFailure(step: "private key import") }
+        guard let identity = SecIdentityCreate(nil, certificate, key),
+              let tls = sec_identity_create(identity) else { throw FixtureFailure(step: "TLS identity") }
+        return (tls, der)
+    }
+}

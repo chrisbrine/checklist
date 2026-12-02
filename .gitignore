@@ -25,6 +25,7 @@ docs/design/*.png
 *.sqlite-wal
 # Swift Package Manager, Xcode and local build/install products
 .build/
+apps/macos/.build/
 build/
 .swiftpm/
 DerivedData/
