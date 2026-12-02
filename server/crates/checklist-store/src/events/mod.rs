@@ -14,7 +14,10 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 const PAGE_ROWS: usize = 200;
+const WRITE_PAGE_ROWS: usize = 200;
 const PAGE_BYTES: usize = 256 * 1024;
+
+pub(crate) const EPIC_DELETED: &str = "epic_deleted";
 
 pub struct EventDraft {
     pub id: Uuid,
@@ -135,7 +138,9 @@ impl Store {
         policy: &impl Authorize,
         mut visible: impl FnMut(&Change) -> bool,
     ) -> Result<Page, Error> {
-        let (mut tx, installation) = self.begin(Lane::Read).await?;
+        // Keep window validation and event rows in the same snapshot. A
+        // concurrent deletion can otherwise commit between the two reads.
+        let (mut tx, installation) = self.begin(Lane::Snapshot).await?;
         check_caller(&mut tx, installation.authority_epoch, caller, scope).await?;
         policy
             .authorize(&mut tx, caller, scope, Access::Events)
@@ -258,6 +263,48 @@ fn bind_scope(caller: Caller<'_>, scope: Scope<'_>) -> [u8; 32] {
     binding
 }
 
+macro_rules! write_events {
+    ($bounds:literal) => {
+        concat!(
+            $bounds,
+            r#", numbered AS (
+            SELECT draft, bounds.start + ordinal AS seq, bounds.occurred_at
+            FROM bounds CROSS JOIN jsonb_array_elements($1::jsonb)
+                WITH ORDINALITY AS input(draft, ordinal)
+        ), reserved AS (
+            INSERT INTO checklist.event_ids (id,seq,occurred_at)
+            SELECT draft->>'id',seq,occurred_at FROM numbered
+            RETURNING id, seq, occurred_at
+        ), inserted AS (
+            INSERT INTO checklist.events
+                (id,seq,occurred_at,project_id,entity_id,actor,kind,entity_kind,entity_revision,
+                 visibility,visibility_key,owner_proof_id,payload)
+            SELECT reserved.id, reserved.seq, reserved.occurred_at,
+                   draft->>'project_id', draft->>'entity_id', draft->>'actor',
+                   draft->>'kind', draft->>'entity_kind', (draft->>'entity_revision')::bigint,
+                   draft->>'visibility', draft->>'visibility_key',
+                   (draft->>'owner_proof_id')::uuid, draft->'payload'
+            FROM numbered JOIN reserved USING (seq)
+            RETURNING tableoid <> 'checklist.events_default'::regclass AS placed
+        ), checked AS (
+            SELECT count(*) = $3 AND COALESCE(bool_and(placed), false) AS placed FROM inserted
+        )
+        SELECT checked.placed, bounds.start, bounds.occurred_at FROM checked CROSS JOIN bounds"#
+        )
+    };
+}
+
+const ALLOCATE_EVENTS: &str = write_events!(
+    "WITH bounds AS (
+        UPDATE checklist.installation
+        SET event_head = event_head + $2,
+            event_window_epoch = event_window_epoch + CASE WHEN $4 THEN 1 ELSE 0 END
+        RETURNING event_head - $2 AS start, clock_timestamp() AS occurred_at
+    )"
+);
+const CONTINUE_EVENTS: &str =
+    write_events!("WITH bounds AS (SELECT $2::bigint AS start, $4::timestamptz AS occurred_at)");
+
 /// All work that can access domain rows has finished. This is the only
 /// allocator for live events. Commit order and event order are identical.
 pub(crate) async fn finish_transaction(
@@ -265,20 +312,23 @@ pub(crate) async fn finish_transaction(
     events: Vec<EventDraft>,
     wake_jobs: bool,
 ) -> Result<(), Error> {
-    if events.len() > PAGE_ROWS {
-        return Err(Error::InvalidInput);
-    }
-    if !events.is_empty() {
+    let wake_changes = !events.is_empty();
+    if wake_changes {
         prelock_event_references(&mut tx, &events).await?;
-        let count = events.len() as i64;
-        // Build the input before taking the clock. Keep the payload as JSON,
-        // including a JSON null, through the insert.
-        let batch = Value::Array(
-            events
-                .into_iter()
+        let count = i64::try_from(events.len()).map_err(|_| Error::InvalidInput)?;
+        // Epic deletion drops retained event rows, leaving the floor in place.
+        // Only its successful audit draft reaches this final transaction step.
+        let reset_window = events.iter().any(|event| event.kind == EPIC_DELETED);
+        let mut events = events.into_iter();
+        let mut start = 0_i64;
+        let mut time = None::<OffsetDateTime>;
+        while events.len() != 0 {
+            let page: Vec<_> = events
+                .by_ref()
+                .take(WRITE_PAGE_ROWS)
                 .map(|event| {
-                    let mut row = json!({
-                        "id": event.id.to_string(),
+                    json!({
+                        "id": event.id,
                         "project_id": event.project_id,
                         "entity_id": event.entity_id,
                         "actor": event.actor,
@@ -287,59 +337,51 @@ pub(crate) async fn finish_transaction(
                         "entity_revision": event.entity_revision,
                         "visibility": event.visibility,
                         "visibility_key": event.visibility_key,
-                        "owner_proof_id": event.owner_proof_id.map(|id| id.to_string()),
-                    });
-                    row["payload"] = event.payload;
-                    row
+                        "owner_proof_id": event.owner_proof_id,
+                        "payload": event.payload,
+                    })
                 })
-                .collect(),
-        );
-        // Pass the reserved keys through RETURNING so both inserts and the
-        // partition check run in the same statement as clock allocation.
-        let batch = sqlx::query!(
-            r#"WITH allocation AS (
-                   UPDATE checklist.installation SET event_head = event_head + $2
-                   RETURNING event_head, clock_timestamp() AS occurred_at
-               ), numbered AS (
-                   SELECT draft, event_head - $2 + ordinal AS seq, occurred_at
-                   FROM allocation
-                   CROSS JOIN jsonb_array_elements($1::jsonb) WITH ORDINALITY AS input(draft, ordinal)
-               ), reserved AS (
-                   INSERT INTO checklist.event_ids (id,seq,occurred_at)
-                   SELECT draft->>'id',seq,occurred_at FROM numbered
-                   RETURNING id, seq, occurred_at
-               ), inserted AS (
-                   INSERT INTO checklist.events
-                       (id,seq,occurred_at,project_id,entity_id,actor,kind,entity_kind,entity_revision,
-                        visibility,visibility_key,owner_proof_id,payload)
-                   SELECT reserved.id, reserved.seq, reserved.occurred_at,
-                          draft->>'project_id', draft->>'entity_id', draft->>'actor',
-                          draft->>'kind', draft->>'entity_kind', (draft->>'entity_revision')::bigint,
-                          draft->>'visibility', draft->>'visibility_key',
-                          (draft->>'owner_proof_id')::uuid, draft->'payload'
-                   FROM numbered JOIN reserved USING (seq)
-                   RETURNING tableoid <> 'checklist.events_default'::regclass AS placed
-               ), checked AS (
-                   SELECT COUNT(*) = $2 AND COALESCE(bool_and(placed), false) AS placed
-                   FROM inserted
-               )
-               SELECT placed AS "placed!",
-                      CASE WHEN placed THEN pg_notify('checklist_changes', '') END AS changes_wake,
-                      CASE WHEN placed AND $3 THEN pg_notify('checklist_jobs', '') END AS jobs_wake
-               FROM checked"#,
-            batch,
-            count,
-            wake_jobs
-        )
-        .fetch_one(&mut *tx)
-        .await?;
-        if !batch.placed {
-            return Err(Error::Fenced);
+                .collect();
+            let length = page.len() as i64;
+            let page = Value::Array(page);
+            let (placed, offset, occurred_at): (bool, i64, OffsetDateTime) =
+                if let Some(time) = time {
+                    sqlx::query_as(CONTINUE_EVENTS)
+                        .bind(page)
+                        .bind(start)
+                        .bind(length)
+                        .bind(time)
+                        .fetch_one(&mut *tx)
+                        .await?
+                } else {
+                    // Reserve the whole contiguous range and write the first page
+                    // in one statement. The clock lock and time cover every page.
+                    sqlx::query_as(ALLOCATE_EVENTS)
+                        .bind(page)
+                        .bind(count)
+                        .bind(length)
+                        .bind(reset_window)
+                        .fetch_one(&mut *tx)
+                        .await?
+                };
+            if !placed {
+                return Err(Error::Fenced);
+            }
+            start = offset + length;
+            time = Some(occurred_at);
         }
-    } else if wake_jobs {
-        sqlx::query!("SELECT pg_notify('checklist_jobs', '')")
-            .execute(&mut *tx)
-            .await?;
+    }
+    if wake_changes || wake_jobs {
+        sqlx::query(
+            "SELECT pg_notify(channel, '')
+             FROM (VALUES ('checklist_changes', $1::boolean), ('checklist_jobs', $2::boolean))
+                  AS wakes(channel, needed)
+             WHERE needed",
+        )
+        .bind(wake_changes)
+        .bind(wake_jobs)
+        .execute(&mut *tx)
+        .await?;
     }
     tx.commit().await?;
     Ok(())

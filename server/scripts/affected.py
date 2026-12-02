@@ -20,10 +20,12 @@ GATE_PACKAGES = {
     "store_admission": {"checklist-store"},
     "identity": {"checklist-api", "checklist-store"},
     "owner_slice": {"checklist-api", "checklist-store"},
+    "projects": {"checklist-api", "checklist-store"},
     "s3_backend": {"checklist-objects"},
 }
 GATE_PATHS = {
     "owner_slice": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "projects": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "s3_backend": ("edge",),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
@@ -31,6 +33,7 @@ SERVICE_GATES = {
     "store_admission": (DATABASE_URL,),
     "identity": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
+    "projects": (DATABASE_URL,),
     "s3_backend": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
 }
 

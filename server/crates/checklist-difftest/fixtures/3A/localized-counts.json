@@ -1,0 +1,165 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "first",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Path CAFÉ and 30%_ literal",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "first": "/id"
+    }
+  },
+  {
+    "id": "second",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Cafe without an accent",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "second": "/id"
+    }
+  },
+  {
+    "id": "third",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "CAFÉ duplicate display",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "third": "/id"
+    }
+  },
+  {
+    "id": "set-manual-order",
+    "method": "fixture_order",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_ids": [
+        {
+          "$ref": "first"
+        },
+        {
+          "$ref": "second"
+        },
+        {
+          "$ref": "third"
+        }
+      ]
+    }
+  },
+  {
+    "id": "accent-equivalence",
+    "method": "task_list",
+    "parameters": {
+      "text": "fé",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      2,
+      [
+        "AT-1",
+        "AT-3"
+      ]
+    ]
+  },
+  {
+    "id": "literal-metacharacters",
+    "method": "task_list",
+    "parameters": {
+      "text": "%_",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      1,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "localized-owner",
+    "method": "task_list",
+    "parameters": {
+      "text": "fÉ",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/scoped_count",
+      "/tickets_page/matched_count",
+      "/tickets_page/tasks/*/key"
+    ],
+    "expect": [
+      3,
+      2,
+      [
+        "AT-1",
+        "AT-3"
+      ]
+    ]
+  }
+]

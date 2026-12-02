@@ -1,0 +1,625 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "foreign",
+    "method": "project_create",
+    "parameters": {
+      "name": "Other Orchard",
+      "key_prefix": "OT"
+    },
+    "bind": {
+      "foreign": "/id"
+    }
+  },
+  {
+    "id": "foreign-epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Foreign-Epic",
+      "project_id": {
+        "$ref": "foreign"
+      }
+    },
+    "bind": {
+      "foreign-epic": "/id"
+    }
+  },
+  {
+    "id": "first",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Microcosm",
+      "brief": "Tune the Refraction",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "first": "/id"
+    }
+  },
+  {
+    "id": "second",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Distinct marker",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "second": "/id"
+    }
+  },
+  {
+    "id": "secret",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "foreign-epic"
+      },
+      "title": "Foreign unique leaf",
+      "project_id": {
+        "$ref": "foreign"
+      }
+    },
+    "bind": {
+      "secret": "/id"
+    }
+  },
+  {
+    "id": "set-manual-order",
+    "method": "fixture_order",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_ids": [
+        {
+          "$ref": "first"
+        },
+        {
+          "$ref": "second"
+        }
+      ]
+    }
+  },
+  {
+    "id": "visible-note",
+    "method": "fixture_record",
+    "parameters": {
+      "family": "message",
+      "task_id": {
+        "$ref": "first"
+      },
+      "body": "Beacon Striation listed",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "foreign-note",
+    "method": "fixture_record",
+    "parameters": {
+      "family": "message",
+      "task_id": {
+        "$ref": "secret"
+      },
+      "body": "Hidden lanthanum",
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "title",
+    "method": "task_list",
+    "parameters": {
+      "text": "crocos",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      1,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "brief",
+    "method": "task_list",
+    "parameters": {
+      "text": "fract",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      1,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "key",
+    "method": "task_list",
+    "parameters": {
+      "text": "t-1",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      1,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "worker-omits-note",
+    "method": "task_list",
+    "parameters": {
+      "text": "striat",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      0,
+      []
+    ]
+  },
+  {
+    "id": "owner-note",
+    "method": "task_list",
+    "parameters": {
+      "text": "striat",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/matched_count",
+      "/tickets_page/tasks/*/key"
+    ],
+    "expect": [
+      1,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "project-name",
+    "method": "task_list",
+    "parameters": {
+      "text": "tlas Atel",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/matched_count",
+      "/tickets_page/tasks/*/key"
+    ],
+    "expect": [
+      2,
+      [
+        "AT-1",
+        "AT-2"
+      ]
+    ]
+  },
+  {
+    "id": "foreign-note-excluded",
+    "method": "task_list",
+    "parameters": {
+      "text": "lanthan",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/matched_count",
+      "/tickets_page/tasks/*/key"
+    ],
+    "expect": [
+      0,
+      []
+    ]
+  },
+  {
+    "id": "req-z",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview z",
+      "request_id": "request-z",
+      "created_at": "2026-01-04T00:00:00Z",
+      "task_id": {
+        "$ref": "first"
+      },
+      "state": "pending",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "req-a",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview a",
+      "request_id": "request-a",
+      "created_at": "2026-01-03T00:00:00Z",
+      "task_id": {
+        "$ref": "secret"
+      },
+      "state": "pending",
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "req-m",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview m",
+      "request_id": "request-m",
+      "created_at": "2026-01-02T00:00:00Z",
+      "task_id": {
+        "$ref": "second"
+      },
+      "state": "",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "req-b",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview b",
+      "request_id": "request-b",
+      "created_at": "2026-01-01T00:00:00Z",
+      "task_id": {
+        "$ref": "secret"
+      },
+      "state": "pending",
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "closed-answered",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview closed answered",
+      "request_id": "closed-answered",
+      "created_at": "2026-01-01T00:00:00Z",
+      "state": "answered",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "closed-canceled",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview closed canceled",
+      "request_id": "closed-canceled",
+      "created_at": "2026-01-01T00:00:00Z",
+      "state": "canceled",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "closed-cancelled",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview closed cancelled",
+      "request_id": "closed-cancelled",
+      "created_at": "2026-01-01T00:00:00Z",
+      "state": "cancelled",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "closed-superseded",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview closed superseded",
+      "request_id": "closed-superseded",
+      "created_at": "2026-01-01T00:00:00Z",
+      "state": "superseded",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "closed-resolved",
+    "method": "fixture_request",
+    "parameters": {
+      "title": "Open Overview closed resolved",
+      "request_id": "closed-resolved",
+      "created_at": "2026-01-01T00:00:00Z",
+      "state": "resolved",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "global-overview",
+    "method": "task_list",
+    "parameters": {
+      "text": "Overview",
+      "view": {
+        "surface": "overview",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      }
+    },
+    "observe": [
+      "/tickets_page/overview_request_count",
+      "/tickets_page/overview_requests/*/title",
+      "/tickets_page/overview_requests/*/task_key"
+    ],
+    "expect": [
+      4,
+      [
+        "Open Overview z",
+        "Open Overview a",
+        "Open Overview m"
+      ],
+      [
+        "AT-1",
+        "OT-1",
+        "AT-2"
+      ]
+    ]
+  },
+  {
+    "id": "request-ticket-key",
+    "method": "task_list",
+    "parameters": {
+      "text": "T-1",
+      "view": {
+        "surface": "overview",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      }
+    },
+    "observe": [
+      "/tickets_page/overview_request_count"
+    ],
+    "expect": [
+      3
+    ]
+  },
+  {
+    "id": "request-project-name",
+    "method": "task_list",
+    "parameters": {
+      "text": "ther orch",
+      "view": {
+        "surface": "overview",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      }
+    },
+    "observe": [
+      "/tickets_page/overview_request_count"
+    ],
+    "expect": [
+      2
+    ]
+  },
+  {
+    "id": "page-one",
+    "method": "task_list",
+    "parameters": {
+      "text": "",
+      "limit": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      2,
+      [
+        "AT-1"
+      ]
+    ],
+    "bind": {
+      "next": "/next_cursor"
+    }
+  },
+  {
+    "id": "foreign-edit",
+    "method": "task_edit",
+    "parameters": {
+      "task_id": {
+        "$ref": "secret"
+      },
+      "expected_revision": 1,
+      "patch": {
+        "title": "Changed someplace else"
+      },
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "next-survives-foreign",
+    "method": "task_list",
+    "parameters": {
+      "text": "",
+      "limit": 1,
+      "cursor": {
+        "$ref": "next"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      2,
+      [
+        "AT-2"
+      ]
+    ],
+    "bind": {
+      "previous": "/previous_cursor"
+    }
+  },
+  {
+    "id": "previous",
+    "method": "task_list",
+    "parameters": {
+      "text": "",
+      "limit": 1,
+      "cursor": {
+        "$ref": "previous"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/total",
+      "/tasks/*/key"
+    ],
+    "expect": [
+      2,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "relevant-edit",
+    "method": "task_edit",
+    "parameters": {
+      "task_id": {
+        "$ref": "second"
+      },
+      "expected_revision": 1,
+      "patch": {
+        "title": "Refined marker"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "previous-resets",
+    "method": "task_list",
+    "parameters": {
+      "text": "",
+      "limit": 1,
+      "cursor": {
+        "$ref": "previous"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "CURSOR_RESET"
+  }
+]

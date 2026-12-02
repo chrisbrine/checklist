@@ -1,0 +1,108 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Worker fixture",
+      "key_prefix": "WF"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "foreign",
+    "method": "project_create",
+    "parameters": {
+      "name": "Foreign fixture",
+      "key_prefix": "FO"
+    },
+    "bind": {
+      "other": "/id"
+    }
+  },
+  {
+    "id": "enroll",
+    "method": "fixture_worker",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "scope",
+    "method": "project_list",
+    "parameters": {},
+    "caller": "worker",
+    "observe": [
+      "/projects/*/id"
+    ],
+    "expect": [
+      [
+        {
+          "$ref": "project"
+        }
+      ]
+    ]
+  },
+  {
+    "id": "deny-create",
+    "method": "project_create",
+    "parameters": {
+      "name": "Denied worker project",
+      "key_prefix": "NO"
+    },
+    "caller": "worker",
+    "code": "FORBIDDEN",
+    "details": {}
+  },
+  {
+    "id": "scoped-read",
+    "method": "task_list",
+    "parameters": {
+      "project_id": {
+        "$ref": "other"
+      }
+    },
+    "caller": "worker",
+    "code": "FORBIDDEN",
+    "details": {}
+  },
+  {
+    "id": "allowed",
+    "method": "status_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "name": "Worker status",
+      "category": "parked"
+    },
+    "caller": "worker",
+    "observe": [
+      "/name",
+      "/category"
+    ],
+    "expect": [
+      "Worker status",
+      "parked"
+    ]
+  },
+  {
+    "id": "scope-retained",
+    "method": "project_list",
+    "parameters": {},
+    "caller": "worker",
+    "observe": [
+      "/projects/*/id"
+    ],
+    "expect": [
+      [
+        {
+          "$ref": "project"
+        }
+      ]
+    ]
+  }
+]

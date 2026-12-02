@@ -1,0 +1,620 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Read fixture",
+      "key_prefix": "RD"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "foreign",
+    "method": "project_create",
+    "parameters": {
+      "name": "Foreign fixture",
+      "key_prefix": "FO"
+    },
+    "bind": {
+      "other": "/id"
+    }
+  },
+  {
+    "id": "invalid-field",
+    "method": "task_list",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "fields": [
+        "no_such_field"
+      ]
+    },
+    "code": "INVALID_INPUT",
+    "details": {
+      "valid_fields": [
+        "acceptance",
+        "acceptance_revision",
+        "active_attempt_id",
+        "active_attention",
+        "active_verification_request_id",
+        "archived",
+        "assignee",
+        "assignment_reason",
+        "blocked_reason",
+        "body",
+        "brief",
+        "canonical_task_id",
+        "completed_at",
+        "created_at",
+        "created_by",
+        "current_manifest_id",
+        "disposition",
+        "duplicate_of_task_id",
+        "effective_readiness",
+        "epic_id",
+        "id",
+        "key",
+        "kind",
+        "needs_epic",
+        "order",
+        "origin",
+        "pickup_eligible",
+        "planned_assignee",
+        "prerequisite_blockers",
+        "prerequisite_ids",
+        "prerequisites",
+        "prerequisites_satisfied",
+        "priority",
+        "project_id",
+        "queue_eligible",
+        "readiness",
+        "required_prerequisite_ids",
+        "revision",
+        "starter_fields",
+        "status",
+        "status_category",
+        "status_id",
+        "status_name",
+        "status_reason",
+        "tag_ids",
+        "tags",
+        "title",
+        "trashed",
+        "updated_at",
+        "work_health"
+      ]
+    }
+  },
+  {
+    "id": "seed-epics",
+    "method": "fixture_epics",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "count": 201
+    },
+    "bind": {
+      "first-epic": "/ids/0",
+      "second-epic": "/ids/1"
+    }
+  },
+  {
+    "id": "epic-continuation",
+    "method": "fixture_epic_count",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "compare": [
+      "/names"
+    ]
+  },
+  {
+    "id": "epic-ambiguity",
+    "method": "epic_list",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "key": "rd-collide"
+    },
+    "code": "AMBIGUOUS_GROUP",
+    "details": {
+      "matches": [
+        {
+          "id": {
+            "$ref": "first-epic"
+          },
+          "key": "RD-COLLIDE",
+          "title": "Fixture group 1"
+        },
+        {
+          "id": {
+            "$ref": "second-epic"
+          },
+          "key": "rd-collide",
+          "title": "Fixture group 2"
+        }
+      ]
+    }
+  },
+  {
+    "id": "foreign-epic",
+    "method": "epic_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "other"
+      },
+      "name": "Other Epic"
+    },
+    "bind": {
+      "foreign-epic": "/id"
+    },
+    "observe": [
+      "/kind"
+    ],
+    "expect": [
+      "epic"
+    ]
+  },
+  {
+    "id": "task",
+    "method": "task_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "epic_id": {
+        "$ref": "first-epic"
+      },
+      "kind": "bug",
+      "title": "Read side"
+    },
+    "bind": {
+      "task": "/id"
+    }
+  },
+  {
+    "id": "target",
+    "method": "task_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "epic_id": {
+        "$ref": "first-epic"
+      },
+      "title": "Target"
+    },
+    "bind": {
+      "target": "/id"
+    }
+  },
+  {
+    "id": "other-task",
+    "method": "task_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "other"
+      },
+      "epic_id": {
+        "$ref": "foreign-epic"
+      },
+      "title": "Foreign ticket"
+    },
+    "bind": {
+      "foreign-task": "/id"
+    }
+  },
+  {
+    "id": "policy-fixture",
+    "method": "fixture_policy",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "policy": {
+        "routing_preset": "codex_led",
+        "allowed_providers": [
+          "codex",
+          "claude"
+        ],
+        "task_kind_overrides": [
+          {
+            "kind": "bug",
+            "roles": {
+              "implementer": {
+                "providers": [
+                  "claude"
+                ]
+              }
+            },
+            "required_gates": [
+              "human_approval"
+            ],
+            "allow_human_decision_evidence": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "id": "current-policy",
+    "method": "policy_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/policy/roles/implementer/providers",
+      "/policy/roles/coordinator/providers",
+      "/policy/required_gates",
+      "/policy/release_set_holds"
+    ],
+    "expect": [
+      [
+        "codex"
+      ],
+      [
+        "codex"
+      ],
+      [
+        "review"
+      ],
+      false
+    ]
+  },
+  {
+    "id": "task-policy",
+    "method": "policy_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      }
+    },
+    "observe": [
+      "/policy/roles/implementer/providers",
+      "/policy/required_gates",
+      "/policy/allow_human_decision_evidence"
+    ],
+    "expect": [
+      [
+        "claude"
+      ],
+      [
+        "human_approval"
+      ],
+      true
+    ]
+  },
+  {
+    "id": "foreign-policy-task",
+    "method": "policy_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "foreign-task"
+      }
+    },
+    "code": "NOT_FOUND",
+    "details": {}
+  },
+  {
+    "id": "edge-id-conflict",
+    "method": "relation_import",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1,
+      "relations": [
+        {
+          "relation": "related_to",
+          "source_task_id": {
+            "$ref": "task"
+          },
+          "target_task_id": {
+            "$ref": "target"
+          },
+          "id": {
+            "$ref": "task"
+          }
+        }
+      ]
+    },
+    "code": "IDENTITY_CONFLICT",
+    "details": {}
+  },
+  {
+    "id": "alias-id-conflict",
+    "method": "relation_import",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1,
+      "aliases": [
+        {
+          "id": {
+            "$ref": "foreign-task"
+          },
+          "task_id": {
+            "$ref": "task"
+          },
+          "namespace": "fixture",
+          "alias": "old-1"
+        }
+      ]
+    },
+    "code": "IDENTITY_CONFLICT",
+    "details": {}
+  },
+  {
+    "id": "timestamp-replay",
+    "method": "fixture_import_replay",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "import": {
+        "project_id": {
+          "$ref": "project"
+        },
+        "expected_revision": 1,
+        "relations": [
+          {
+            "relation": "related_to",
+            "source_task_id": {
+              "$ref": "task"
+            },
+            "target_task_id": {
+              "$ref": "target"
+            },
+            "id": "2b881738-ca69-4acf-8393-90fd2bf9787f"
+          }
+        ],
+        "aliases": [
+          {
+            "id": "56a6f93e-25ed-4cd9-a179-a983ec15370d",
+            "task_id": {
+              "$ref": "target"
+            },
+            "namespace": "fixture",
+            "alias": "old-2"
+          }
+        ]
+      }
+    },
+    "observe": [
+      "/edge_timestamp",
+      "/alias_timestamp"
+    ],
+    "expect": [
+      true,
+      true
+    ]
+  },
+  {
+    "id": "project-relations",
+    "method": "relation_list",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/relations/0/source_task_id",
+      "/relations/0/target_task_id",
+      "/aliases/0/task_id",
+      "/eligibility"
+    ],
+    "expect": [
+      {
+        "$ref": "task"
+      },
+      {
+        "$ref": "target"
+      },
+      {
+        "$ref": "target"
+      },
+      null
+    ]
+  },
+  {
+    "id": "remove-relation",
+    "method": "task_link",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 1,
+      "action": "remove",
+      "relation_id": "2b881738-ca69-4acf-8393-90fd2bf9787f"
+    },
+    "observe": [
+      "/relation/revision",
+      "/relation/state",
+      "/task/revision"
+    ],
+    "expect": [
+      1,
+      "removed",
+      2
+    ]
+  },
+  {
+    "id": "retained-removed-revision",
+    "method": "fixture_relation_revision",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "relation_id": "2b881738-ca69-4acf-8393-90fd2bf9787f"
+    },
+    "observe": [
+      "/state",
+      "/revision"
+    ],
+    "expect": [
+      "removed",
+      2
+    ]
+  },
+  {
+    "id": "removed-absent-from-catalog",
+    "method": "relation_list",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/relations"
+    ],
+    "expect": [
+      []
+    ]
+  },
+  {
+    "id": "ineligible-override",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 2,
+      "patch": {
+        "planned_assignee": {
+          "kind": "agent",
+          "provider": "codex"
+        },
+        "assignment_reason": "Explanation"
+      }
+    },
+    "code": "POLICY_DENIED",
+    "details": {
+      "eligible_providers": [
+        "claude"
+      ]
+    }
+  },
+  {
+    "id": "agent-reason-required",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 2,
+      "patch": {
+        "planned_assignee": {
+          "kind": "agent",
+          "provider": "claude"
+        }
+      }
+    },
+    "code": "INVALID_INPUT",
+    "details": {}
+  },
+  {
+    "id": "assign-eligible-agent",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 2,
+      "patch": {
+        "planned_assignee": {
+          "kind": "agent",
+          "provider": "claude"
+        },
+        "assignment_reason": "Explanation"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/assignment_reason",
+      "/assignment_provenance/policy_revision",
+      "/assignment_provenance/origin"
+    ],
+    "expect": [
+      3,
+      "Explanation",
+      1,
+      "human_ui"
+    ]
+  },
+  {
+    "id": "same-agent-requires-override-reason",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 3,
+      "patch": {
+        "planned_assignee": {
+          "kind": "agent",
+          "provider": "claude"
+        }
+      }
+    },
+    "code": "INVALID_INPUT",
+    "details": {}
+  },
+  {
+    "id": "release-assignment-keeps-history",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 3,
+      "patch": {
+        "planned_assignee": "unassigned",
+        "assignment_reason": "Return to pool"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/assignment_reason",
+      "/assignment_provenance/policy_revision"
+    ],
+    "expect": [
+      4,
+      "Return to pool",
+      1
+    ]
+  }
+]

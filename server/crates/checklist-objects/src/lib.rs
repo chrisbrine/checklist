@@ -1,6 +1,9 @@
 //! S3-compatible object storage for Checklist.
 
 pub mod backend;
+pub mod reads;
+pub mod uploads;
+pub mod versions;
 pub mod transfer_edge;
 
 pub mod s3 {

@@ -1,0 +1,62 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "foreign",
+    "method": "project_create",
+    "parameters": {
+      "name": "Other Orchard",
+      "key_prefix": "OT"
+    },
+    "bind": {
+      "foreign": "/id"
+    }
+  },
+  {
+    "id": "oversized-target",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Oversized-Target",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "oversized-target": "/id"
+    }
+  },
+  {
+    "id": "oversized-payload",
+    "method": "fixture_record",
+    "parameters": {
+      "family": "message",
+      "body_size": 2000001,
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "oversized-refuses",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "oversized-target"
+      },
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_HISTORY_UNPROVEN"
+  }
+]

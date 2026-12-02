@@ -1,0 +1,325 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Scale fixture",
+      "key_prefix": "SF"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "name": "Epic"
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "taxonomy",
+    "method": "taxonomy_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "source": "/statuses/0/id",
+      "blocked": "/statuses/3/id"
+    }
+  },
+  {
+    "id": "replacement",
+    "method": "status_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "name": "Replacement",
+      "category": "queued"
+    },
+    "bind": {
+      "replacement": "/id"
+    }
+  },
+  {
+    "id": "tickets",
+    "method": "fixture_scale",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "count": 1500,
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "status_id": {
+        "$ref": "source"
+      },
+      "selection": 200,
+      "selection_revision": 3
+    },
+    "bind": {
+      "ids": "/ids",
+      "tasks": "/tasks",
+      "undo": "/undo",
+      "revisions": "/revisions"
+    }
+  },
+  {
+    "id": "before-bulk",
+    "method": "fixture_clock",
+    "parameters": {},
+    "bind": {
+      "before-bulk": "/head"
+    }
+  },
+  {
+    "id": "bulk-200",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "tasks": {
+        "$ref": "tasks"
+      },
+      "preview": false,
+      "changes": {
+        "kind": "status",
+        "action": "block",
+        "reason": "Fixture blocking reason"
+      }
+    },
+    "observe": [
+      "/kind",
+      "/affected_count",
+      "/rows/0/after_revision",
+      "/rows/199/after/status_id"
+    ],
+    "expect": [
+      "task_bulk_edit",
+      200,
+      2,
+      {
+        "$ref": "blocked"
+      }
+    ],
+    "bind": {
+      "bulk-command": "/command_id",
+      "member": "/rows/199/task_id"
+    }
+  },
+  {
+    "id": "bulk-history",
+    "method": "fixture_history",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "after": {
+        "$ref": "before-bulk"
+      },
+      "ids": {
+        "$ref": "ids"
+      },
+      "source_status_id": {
+        "$ref": "source"
+      },
+      "target_status_id": {
+        "$ref": "blocked"
+      },
+      "command_id": {
+        "$ref": "bulk-command"
+      }
+    },
+    "compare": [
+      "/rows"
+    ]
+  },
+  {
+    "id": "current-reason",
+    "method": "task_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "member"
+      }
+    },
+    "observe": [
+      "/status_reason/text",
+      "/status_reason/actor_display"
+    ],
+    "expect": [
+      "Fixture blocking reason",
+      "You"
+    ]
+  },
+  {
+    "id": "before-undo",
+    "method": "fixture_clock",
+    "parameters": {},
+    "bind": {
+      "before-undo": "/head"
+    }
+  },
+  {
+    "id": "undo-200",
+    "method": "task_bulk_undo",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "tasks": {
+        "$ref": "undo"
+      },
+      "preview": false,
+      "original_command_id": {
+        "$ref": "bulk-command"
+      }
+    },
+    "observe": [
+      "/kind",
+      "/affected_count",
+      "/rows/0/after_revision",
+      "/rows/199/after/status_id"
+    ],
+    "expect": [
+      "task_bulk_undo",
+      200,
+      3,
+      {
+        "$ref": "source"
+      }
+    ],
+    "bind": {
+      "undo-command": "/command_id"
+    }
+  },
+  {
+    "id": "undo-history",
+    "method": "fixture_history",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "after": {
+        "$ref": "before-undo"
+      },
+      "ids": {
+        "$ref": "ids"
+      },
+      "source_status_id": {
+        "$ref": "blocked"
+      },
+      "target_status_id": {
+        "$ref": "source"
+      },
+      "command_id": {
+        "$ref": "undo-command"
+      },
+      "original_command_id": {
+        "$ref": "bulk-command"
+      }
+    },
+    "compare": [
+      "/rows"
+    ]
+  },
+  {
+    "id": "before-remap",
+    "method": "fixture_clock",
+    "parameters": {},
+    "bind": {
+      "before-remap": "/head"
+    }
+  },
+  {
+    "id": "remap-1500",
+    "method": "status_retire",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "status_id": {
+        "$ref": "source"
+      },
+      "expected_revision": 1,
+      "remap_target_status_id": {
+        "$ref": "replacement"
+      },
+      "expected_task_revisions": {
+        "$ref": "revisions"
+      }
+    },
+    "observe": [
+      "/retired",
+      "/revision"
+    ],
+    "expect": [
+      true,
+      2
+    ]
+  },
+  {
+    "id": "remap-history",
+    "method": "fixture_history",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "after": {
+        "$ref": "before-remap"
+      },
+      "ids": {
+        "$ref": "ids"
+      },
+      "status_id": {
+        "$ref": "source"
+      },
+      "source_status_id": {
+        "$ref": "source"
+      },
+      "target_status_id": {
+        "$ref": "replacement"
+      }
+    },
+    "compare": [
+      "/rows"
+    ]
+  },
+  {
+    "id": "last-edited-member",
+    "method": "task_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "member"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/status_id",
+      "/status_reason"
+    ],
+    "expect": [
+      4,
+      {
+        "$ref": "replacement"
+      },
+      null
+    ]
+  }
+]

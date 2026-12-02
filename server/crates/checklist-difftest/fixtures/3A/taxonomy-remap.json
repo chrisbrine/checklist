@@ -1,0 +1,164 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "taxonomy",
+    "method": "taxonomy_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/statuses/*/category"
+    ],
+    "expect": [
+      [
+        "queued",
+        "active",
+        "review",
+        "blocked",
+        "parked",
+        "done",
+        "canceled"
+      ]
+    ],
+    "bind": {
+      "queued": "/statuses/0/id"
+    }
+  },
+  {
+    "id": "make-queued",
+    "method": "status_create",
+    "parameters": {
+      "name": "Open",
+      "category": "queued",
+      "sort_order": -10,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "replacement": "/id"
+    }
+  },
+  {
+    "id": "move-me",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Move-Me",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "move-me": "/id"
+    }
+  },
+  {
+    "id": "remap-conflict",
+    "method": "status_retire",
+    "parameters": {
+      "status_id": {
+        "$ref": "queued"
+      },
+      "expected_revision": 1,
+      "remap_target_status_id": {
+        "$ref": "replacement"
+      },
+      "expected_task_revisions": {},
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "REVISION_CONFLICT"
+  },
+  {
+    "id": "remap",
+    "method": "status_retire",
+    "parameters": {
+      "status_id": {
+        "$ref": "queued"
+      },
+      "expected_revision": 1,
+      "remap_target_status_id": {
+        "$ref": "replacement"
+      },
+      "expected_task_revisions": {
+        "$key:move-me": 1
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/retired",
+      "/revision"
+    ],
+    "expect": [
+      true,
+      2
+    ]
+  },
+  {
+    "id": "remapped-ticket",
+    "method": "task_get",
+    "parameters": {
+      "task_id": {
+        "$ref": "move-me"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/status_name",
+      "/status_category"
+    ],
+    "expect": [
+      2,
+      "Open",
+      "queued"
+    ]
+  },
+  {
+    "id": "protected-status",
+    "method": "status_retire",
+    "parameters": {
+      "status_id": {
+        "$ref": "replacement"
+      },
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "STATUS_REQUIRED"
+  }
+]

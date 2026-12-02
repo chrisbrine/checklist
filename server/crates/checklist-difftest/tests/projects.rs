@@ -1,0 +1,148 @@
+//! Package 3A's PostgreSQL and two-sided differential gate.
+#![allow(dead_code)]
+#[path = "identity/fixtures.rs"]
+mod identity_fixture;
+#[cfg(target_os = "macos")]
+#[path = "projects/reference.rs"]
+mod reference;
+#[path = "projects/scenarios.rs"]
+mod scenarios;
+
+const CASES: &[(&str, &str)] = &[
+    ("epic-proof", include_str!("../fixtures/3A/epic-proof.json")),
+    (
+        "epic-concurrent-reference",
+        include_str!("../fixtures/3A/epic-concurrent-reference.json"),
+    ),
+    (
+        "search-overview",
+        include_str!("../fixtures/3A/search-overview.json"),
+    ),
+    (
+        "localized-counts",
+        include_str!("../fixtures/3A/localized-counts.json"),
+    ),
+    (
+        "queue-ready",
+        include_str!("../fixtures/3A/queue-ready.json"),
+    ),
+    (
+        "taxonomy-remap",
+        include_str!("../fixtures/3A/taxonomy-remap.json"),
+    ),
+    ("bulk-undo", include_str!("../fixtures/3A/bulk-undo.json")),
+    (
+        "active-facets",
+        include_str!("../fixtures/3A/active-facets.json"),
+    ),
+    (
+        "epic-oversized",
+        include_str!("../fixtures/3A/epic-oversized.json"),
+    ),
+    (
+        "scale-history",
+        include_str!("../fixtures/3A/scale-history.json"),
+    ),
+    ("guards", include_str!("../fixtures/3A/guards.json")),
+    (
+        "reads-and-import",
+        include_str!("../fixtures/3A/reads-and-import.json"),
+    ),
+    (
+        "worker-authority",
+        include_str!("../fixtures/3A/worker-authority.json"),
+    ),
+];
+
+macro_rules! postgres_case {
+    ($test:ident,$n:literal) => {
+        #[tokio::test]
+        async fn $test() {
+            assert!(
+                std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
+                "use a disposable PostgreSQL 19 database"
+            );
+            let (name, script) = CASES[$n];
+            let start = std::time::Instant::now();
+            scenarios::run(name, script).await;
+            println!("3A PostgreSQL {name}: {:?} passed", start.elapsed());
+        }
+    };
+}
+
+postgres_case!(epic_proof, 0);
+postgres_case!(epic_concurrent_reference, 1);
+postgres_case!(search_overview, 2);
+postgres_case!(localized_counts, 3);
+postgres_case!(queue_ready, 4);
+postgres_case!(taxonomy_remap, 5);
+postgres_case!(bulk_undo, 6);
+postgres_case!(active_facets, 7);
+postgres_case!(epic_oversized, 8);
+postgres_case!(scale_history, 9);
+postgres_case!(guards, 10);
+postgres_case!(reads_and_import, 11);
+postgres_case!(worker_authority, 12);
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+#[ignore = "requires the fixed incremental Swift reference lane and disposable PostgreSQL 19"]
+async fn paired_3a() {
+    assert!(
+        std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
+        "use a disposable PostgreSQL 19 database"
+    );
+    let selected = std::env::var("CHECKLIST_3A_CASE").ok();
+    let cases: Vec<_> = CASES
+        .iter()
+        .copied()
+        .filter(|(name, _)| {
+            selected
+                .as_deref()
+                .is_none_or(|cases| cases.split(',').any(|case| case == *name))
+        })
+        .collect();
+    assert!(!cases.is_empty(), "unknown 3A case");
+    let reference = reference::run(&cases);
+    for (name, script) in cases {
+        let start = std::time::Instant::now();
+        let rust = scenarios::run(name, script).await;
+        let swift = reference[name].as_object().expect("Swift reference case");
+        for (id, expected) in swift {
+            assert_eq!(rust[id], *expected, "3A {name}, step {id}");
+        }
+        assert_eq!(rust.as_object().unwrap().len(), swift.len(), "3A {name}");
+        println!(
+            "3A paired {name}: Rust {:?}; selected observations matched",
+            start.elapsed()
+        );
+    }
+}
+
+#[tokio::test]
+async fn authority_and_conditionals() {
+    assert!(std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some());
+    scenarios::authority_and_conditionals().await;
+}
+
+#[tokio::test]
+#[ignore = "scale measurement on disposable PostgreSQL"]
+async fn measure_project_writes() {
+    scenarios::measure_project_writes().await;
+}
+
+#[tokio::test]
+async fn epic_delete_resets_event_cursor() {
+    assert!(std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some());
+    scenarios::epic_delete_resets_event_cursor().await;
+}
+
+#[tokio::test]
+async fn event_page_boundaries() {
+    scenarios::event_page_boundaries().await;
+}
+
+#[tokio::test]
+async fn remap_boundaries() {
+    scenarios::remap_boundaries().await;
+}

@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "body": "0123456789abcdef",
+  "offset": 12,
+  "length": 8,
+  "expected": {
+    "content": "cdef",
+    "size": 16,
+    "offset": 12,
+    "length": 4,
+    "eof": true,
+    "sha256": "9f9f5111f7b27a781f1f1ddde5ebc2dd2b796bfc7365c9c28b548e564176929f",
+    "chunk_sha256": "9727bc3a31f5a09994a8408791a22db4b12502452e6e5d00a59a0ef8342b41cf"
+  },
+  "cleaned_code": "ORIGINAL_CLEANED"
+}

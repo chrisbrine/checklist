@@ -1,0 +1,341 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "foreign",
+    "method": "project_create",
+    "parameters": {
+      "name": "Other Orchard",
+      "key_prefix": "OT"
+    },
+    "bind": {
+      "foreign": "/id"
+    }
+  },
+  {
+    "id": "empty",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Empty",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/key"
+    ],
+    "expect": [
+      1,
+      "AT-E1"
+    ],
+    "bind": {
+      "empty": "/id"
+    }
+  },
+  {
+    "id": "rename",
+    "method": "epic_edit",
+    "parameters": {
+      "epic_id": {
+        "$ref": "empty"
+      },
+      "expected_revision": 1,
+      "name": "Refined",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "large-unrelated",
+    "method": "fixture_record",
+    "parameters": {
+      "family": "message",
+      "body_size": 300000,
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "empty-deleted",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "empty"
+      },
+      "expected_revision": 2,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/deleted",
+      "/expected_revision"
+    ],
+    "expect": [
+      true,
+      2
+    ]
+  },
+  {
+    "id": "held",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Held",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "held": "/id"
+    }
+  },
+  {
+    "id": "member",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "held"
+      },
+      "title": "Member",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "member": "/id"
+    }
+  },
+  {
+    "id": "held-current",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "held"
+      },
+      "expected_revision": 2,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_HAS_TICKETS"
+  },
+  {
+    "id": "destination",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Destination",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "destination": "/id"
+    }
+  },
+  {
+    "id": "move",
+    "method": "group_membership",
+    "parameters": {
+      "group_id": {
+        "$ref": "destination"
+      },
+      "expected_revision": 1,
+      "expected_task_revision": 1,
+      "task_id": {
+        "$ref": "member"
+      },
+      "from_epic_id": {
+        "$ref": "held"
+      },
+      "from_epic_revision": 2,
+      "action": "move",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "held-before",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "held"
+      },
+      "expected_revision": 3,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_HELD_TICKETS"
+  },
+  {
+    "id": "unexplained",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Unexplained",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "unexplained": "/id"
+    }
+  },
+  {
+    "id": "revision-gap",
+    "method": "fixture_epic_revision",
+    "parameters": {
+      "epic_id": {
+        "$ref": "unexplained"
+      },
+      "revision": 2,
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "gap-refuses",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "unexplained"
+      },
+      "expected_revision": 2,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_HISTORY_UNPROVEN"
+  },
+  {
+    "id": "unsupported",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Unsupported",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "unsupported": "/id"
+    }
+  },
+  {
+    "id": "foreign-kind",
+    "method": "fixture_event",
+    "parameters": {
+      "entity_id": {
+        "$ref": "unsupported"
+      },
+      "kind": "unsupported_history",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "unsupported-refuses",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "unsupported"
+      },
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_HISTORY_UNPROVEN"
+  },
+  {
+    "id": "foreign-target",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Foreign-Target",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "foreign-target": "/id"
+    }
+  },
+  {
+    "id": "foreign-record",
+    "method": "fixture_record",
+    "parameters": {
+      "family": "note_ref",
+      "target": {
+        "$ref": "foreign-target"
+      },
+      "nested_key": true,
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "foreign-refuses",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "foreign-target"
+      },
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_REFERENCED"
+  },
+  {
+    "id": "projectless-target",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Projectless-Target",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "projectless-target": "/id"
+    }
+  },
+  {
+    "id": "projectless-record",
+    "method": "fixture_record",
+    "parameters": {
+      "family": "note_ref",
+      "target": {
+        "$ref": "projectless-target"
+      }
+    }
+  },
+  {
+    "id": "projectless-refuses",
+    "method": "epic_delete",
+    "parameters": {
+      "epic_id": {
+        "$ref": "projectless-target"
+      },
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "EPIC_REFERENCED"
+  }
+]

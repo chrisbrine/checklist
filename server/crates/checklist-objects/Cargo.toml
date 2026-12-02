@@ -18,9 +18,9 @@ rustls = { version = "0.23.46", default-features = false, features = ["ring", "s
 serde.workspace = true
 serde_json.workspace = true
 sqlx = { workspace = true, features = ["json", "time", "uuid"] }
-time.workspace = true
+time = { workspace = true, features = ["formatting"] }
 tokio.workspace = true
-uuid.workspace = true
+uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 rcgen.workspace = true

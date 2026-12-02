@@ -1,0 +1,46 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "writer-before-delete",
+    "method": "fixture_concurrent",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/deletion",
+      "/still_exists"
+    ],
+    "expect": [
+      "EPIC_REFERENCED",
+      true
+    ]
+  }
+]

@@ -1,0 +1,344 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "foreign",
+    "method": "project_create",
+    "parameters": {
+      "name": "Other Orchard",
+      "key_prefix": "OT"
+    },
+    "bind": {
+      "foreign": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "foreign-epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Foreign-Epic",
+      "project_id": {
+        "$ref": "foreign"
+      }
+    },
+    "bind": {
+      "foreign-epic": "/id"
+    }
+  },
+  {
+    "id": "epic-later",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic-Later",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic-later": "/id"
+    }
+  },
+  {
+    "id": "tag-a",
+    "method": "tag_create",
+    "parameters": {
+      "name": "Z tag",
+      "sort_order": 50,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "tag-a": "/id"
+    }
+  },
+  {
+    "id": "tag-b",
+    "method": "tag_create",
+    "parameters": {
+      "name": "A tag",
+      "sort_order": -50,
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "status-a",
+    "method": "status_create",
+    "parameters": {
+      "name": "Z parked",
+      "category": "parked",
+      "sort_order": 50,
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "status-b",
+    "method": "status_create",
+    "parameters": {
+      "name": "A parked",
+      "category": "parked",
+      "sort_order": -50,
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "first",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Working ticket",
+      "tag_ids": [
+        {
+          "$ref": "tag-a"
+        }
+      ],
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "first": "/id"
+    }
+  },
+  {
+    "id": "second",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Waiting ticket",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "second": "/id"
+    }
+  },
+  {
+    "id": "seed-active",
+    "method": "fixture_activate",
+    "parameters": {
+      "task_id": {
+        "$ref": "first"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "triage-a",
+    "method": "fixture_triage",
+    "parameters": {
+      "name": "Z group",
+      "purpose": "Feature purpose magnet",
+      "task_ids": [
+        {
+          "$ref": "first"
+        },
+        {
+          "$ref": "second"
+        }
+      ],
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "triage-a": "/id"
+    }
+  },
+  {
+    "id": "other-task",
+    "method": "task_create",
+    "parameters": {
+      "title": "Other working item",
+      "epic_id": {
+        "$ref": "foreign-epic"
+      },
+      "project_id": {
+        "$ref": "foreign"
+      }
+    },
+    "bind": {
+      "other-task": "/id"
+    }
+  },
+  {
+    "id": "triage-b",
+    "method": "fixture_triage",
+    "parameters": {
+      "name": "A group",
+      "purpose": "Other",
+      "task_ids": [
+        {
+          "$ref": "other-task"
+        }
+      ],
+      "project_id": {
+        "$ref": "foreign"
+      }
+    }
+  },
+  {
+    "id": "status-only",
+    "method": "task_list",
+    "parameters": {
+      "text": "",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "active",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/scoped_count",
+      "/tickets_page/matched_count",
+      "/tickets_page/tasks/*/key",
+      "/tickets_page/triages/*/matching_count"
+    ],
+    "expect": [
+      2,
+      1,
+      [
+        "AT-1"
+      ],
+      [
+        1
+      ]
+    ]
+  },
+  {
+    "id": "purpose",
+    "method": "task_list",
+    "parameters": {
+      "text": "magnet",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/matched_count",
+      "/tickets_page/triages/*/matching_count"
+    ],
+    "expect": [
+      2,
+      [
+        2
+      ]
+    ]
+  },
+  {
+    "id": "header-only",
+    "method": "task_list",
+    "parameters": {
+      "text": "magnet",
+      "view": {
+        "surface": "tickets",
+        "status_filter": "review",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/tickets_page/scoped_count",
+      "/tickets_page/matched_count",
+      "/tickets_page/tasks/*/key",
+      "/tickets_page/triages/*/name"
+    ],
+    "expect": [
+      2,
+      0,
+      [],
+      [
+        "Z group"
+      ]
+    ]
+  },
+  {
+    "id": "facet-order",
+    "method": "task_list",
+    "parameters": {
+      "text": "",
+      "view": {
+        "surface": "overview",
+        "status_filter": "all",
+        "tag_filter": "all",
+        "group_by": "none",
+        "order_by": "manual"
+      }
+    },
+    "observe": [
+      "/tickets_page/tags/*/name",
+      "/tickets_page/epics/*/name",
+      "/tickets_page/filter_triages/*/name",
+      "/tickets_page/statuses/14/name",
+      "/tickets_page/statuses/15/name"
+    ],
+    "expect": [
+      [
+        "Z tag",
+        "A tag"
+      ],
+      [
+        "Epic",
+        "Foreign-Epic",
+        "Epic-Later"
+      ],
+      [
+        "Z group",
+        "A group"
+      ],
+      "Z parked",
+      "A parked"
+    ]
+  }
+]

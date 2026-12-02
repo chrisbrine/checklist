@@ -1,0 +1,788 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Guard fixture",
+      "key_prefix": "GF"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "another",
+    "method": "project_create",
+    "parameters": {
+      "name": "Other fixture",
+      "key_prefix": "OT"
+    },
+    "bind": {
+      "other": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "name": "Epic"
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "task",
+    "method": "task_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Guarded ticket"
+    },
+    "bind": {
+      "task": "/id",
+      "key": "/key"
+    }
+  },
+  {
+    "id": "attempt",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "attempt",
+      "state": "active"
+    }
+  },
+  {
+    "id": "attempt-project",
+    "method": "project_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1
+    },
+    "code": "CLAIM_CONFLICT",
+    "details": {
+      "active_attempt_task_keys": [
+        {
+          "$ref": "key"
+        }
+      ],
+      "active_check_task_keys": [],
+      "pending_request_task_keys": []
+    }
+  },
+  {
+    "id": "attempt-edit",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 1,
+      "patch": {
+        "planned_assignee": "human"
+      }
+    },
+    "code": "CLAIM_CONFLICT"
+  },
+  {
+    "id": "attempt-bulk",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "task"
+          },
+          "expected_revision": 1
+        }
+      ],
+      "preview": false,
+      "changes": {
+        "kind": "assignee",
+        "planned_assignee": "human"
+      }
+    },
+    "code": "BULK_CONFLICT",
+    "details": {
+      "affected_count": 0,
+      "rows": [
+        {
+          "task_id": {
+            "$ref": "task"
+          },
+          "key": {
+            "$ref": "key"
+          },
+          "current_revision": 1,
+          "eligible": false,
+          "code": "CLAIM_CONFLICT",
+          "reason": "This ticket has active work or review. Release it first."
+        }
+      ]
+    }
+  },
+  {
+    "id": "release",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "attempt",
+      "state": "released"
+    }
+  },
+  {
+    "id": "verify",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "verification",
+      "state": "active"
+    }
+  },
+  {
+    "id": "verification-project",
+    "method": "project_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1
+    },
+    "code": "CLAIM_CONFLICT",
+    "details": {
+      "active_attempt_task_keys": [],
+      "active_check_task_keys": [
+        {
+          "$ref": "key"
+        }
+      ],
+      "pending_request_task_keys": []
+    }
+  },
+  {
+    "id": "verification-ticket",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "archive",
+      "expected_revision": 1,
+      "undo": false
+    },
+    "code": "CLAIM_CONFLICT"
+  },
+  {
+    "id": "finish-verification",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "verification",
+      "state": "released"
+    }
+  },
+  {
+    "id": "request",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "request",
+      "state": "pending"
+    }
+  },
+  {
+    "id": "request-project",
+    "method": "project_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1
+    },
+    "code": "CLAIM_CONFLICT",
+    "details": {
+      "active_attempt_task_keys": [],
+      "active_check_task_keys": [],
+      "pending_request_task_keys": [
+        {
+          "$ref": "key"
+        }
+      ]
+    }
+  },
+  {
+    "id": "answer",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "request",
+      "state": "answered"
+    }
+  },
+  {
+    "id": "live-review",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "review",
+      "state": "human_pending"
+    }
+  },
+  {
+    "id": "review-transition",
+    "method": "task_transition",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 1,
+      "action": "block"
+    },
+    "code": "CLAIM_CONFLICT"
+  },
+  {
+    "id": "review-ticket",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "archive",
+      "expected_revision": 1,
+      "undo": false
+    },
+    "code": "CLAIM_CONFLICT"
+  },
+  {
+    "id": "review-assignment",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 1,
+      "patch": {
+        "planned_assignee": "human"
+      }
+    },
+    "code": "CLAIM_CONFLICT"
+  },
+  {
+    "id": "finish-review",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "review",
+      "state": "pending"
+    }
+  },
+  {
+    "id": "live-source",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "source",
+      "state": "interrupted"
+    }
+  },
+  {
+    "id": "source-transition",
+    "method": "task_transition",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 1,
+      "action": "block"
+    },
+    "code": "SOURCE_EXECUTION_ACTIVE"
+  },
+  {
+    "id": "finish-source",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "source",
+      "state": "failed"
+    }
+  },
+  {
+    "id": "assign-human",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 1,
+      "patch": {
+        "planned_assignee": "human",
+        "assignment_reason": "Owner check"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/assignment_reason"
+    ],
+    "expect": [
+      2,
+      "Owner check"
+    ]
+  },
+  {
+    "id": "retain-reason",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 2,
+      "patch": {
+        "planned_assignee": {
+          "kind": "human"
+        }
+      }
+    },
+    "observe": [
+      "/revision",
+      "/assignment_reason"
+    ],
+    "expect": [
+      3,
+      "Owner check"
+    ]
+  },
+  {
+    "id": "reason-required",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 3,
+      "patch": {
+        "planned_assignee": "unassigned"
+      }
+    },
+    "code": "INVALID_INPUT"
+  },
+  {
+    "id": "nonblank-required",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 3,
+      "patch": {
+        "planned_assignee": "unassigned",
+        "assignment_reason": "  "
+      }
+    },
+    "code": "INVALID_INPUT"
+  },
+  {
+    "id": "release-assignment",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "expected_revision": 3,
+      "patch": {
+        "planned_assignee": "unassigned",
+        "assignment_reason": "Free for pickup"
+      }
+    },
+    "observe": [
+      "/revision",
+      "/assignment_reason"
+    ],
+    "expect": [
+      4,
+      "Free for pickup"
+    ]
+  },
+  {
+    "id": "second-task",
+    "method": "task_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Assignment Undo"
+    },
+    "bind": {
+      "second": "/id"
+    }
+  },
+  {
+    "id": "assign-bulk",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "second"
+          },
+          "expected_revision": 1
+        }
+      ],
+      "preview": false,
+      "changes": {
+        "kind": "assignee",
+        "planned_assignee": "human"
+      }
+    },
+    "bind": {
+      "assignment-command": "/command_id"
+    },
+    "observe": [
+      "/rows/0/after/planned_assignee",
+      "/rows/0/after/assignment_reason"
+    ],
+    "expect": [
+      "human",
+      null
+    ]
+  },
+  {
+    "id": "undo-assignment",
+    "method": "task_bulk_undo",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "second"
+          },
+          "expected_revision": 2
+        }
+      ],
+      "preview": false,
+      "original_command_id": {
+        "$ref": "assignment-command"
+      }
+    },
+    "observe": [
+      "/rows/0/after/planned_assignee",
+      "/rows/0/after/assignment_reason"
+    ],
+    "expect": [
+      "unassigned",
+      null
+    ]
+  },
+  {
+    "id": "first-archive",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "archive",
+      "expected_revision": 4,
+      "undo": false
+    },
+    "observe": [
+      "/archived",
+      "/cleaned_original_count"
+    ],
+    "expect": [
+      true,
+      0
+    ]
+  },
+  {
+    "id": "intact-undo",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "unarchive",
+      "expected_revision": 5,
+      "undo": true
+    },
+    "observe": [
+      "/archived",
+      "/cleaned_original_count"
+    ],
+    "expect": [
+      false,
+      0
+    ]
+  },
+  {
+    "id": "second-archive",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "archive",
+      "expected_revision": 6,
+      "undo": false
+    },
+    "observe": [
+      "/archived"
+    ],
+    "expect": [
+      true
+    ]
+  },
+  {
+    "id": "cleaned-files",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "attachment",
+      "state": "original_cleaned"
+    }
+  },
+  {
+    "id": "cleaned-undo",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "unarchive",
+      "expected_revision": 7,
+      "undo": true
+    },
+    "code": "UNDO_UNAVAILABLE"
+  },
+  {
+    "id": "plain-unarchive",
+    "method": "task_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "action": "unarchive",
+      "expected_revision": 7
+    },
+    "observe": [
+      "/archived",
+      "/cleaned_original_count"
+    ],
+    "expect": [
+      false,
+      1
+    ]
+  },
+  {
+    "id": "triage",
+    "method": "fixture_triage",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "name": "Triage only",
+      "purpose": "Archive control",
+      "task_ids": []
+    },
+    "bind": {
+      "triage": "/id"
+    }
+  },
+  {
+    "id": "orchestrate",
+    "method": "fixture_guard",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "task"
+      },
+      "kind": "triage",
+      "state": "active",
+      "triage_id": {
+        "$ref": "triage"
+      }
+    }
+  },
+  {
+    "id": "archive-with-finished-request-and-triage",
+    "method": "project_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1
+    },
+    "observe": [
+      "/archived",
+      "/revision"
+    ],
+    "expect": [
+      true,
+      2
+    ]
+  },
+  {
+    "id": "restore-project",
+    "method": "project_archive",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 2,
+      "archived": false
+    },
+    "observe": [
+      "/archived",
+      "/revision"
+    ],
+    "expect": [
+      false,
+      3
+    ]
+  },
+  {
+    "id": "other-project-unchanged",
+    "method": "fixture_project",
+    "parameters": {
+      "project_id": {
+        "$ref": "other"
+      }
+    },
+    "observe": [
+      "/id",
+      "/revision",
+      "/archived"
+    ],
+    "expect": [
+      {
+        "$ref": "other"
+      },
+      1,
+      false
+    ]
+  }
+]

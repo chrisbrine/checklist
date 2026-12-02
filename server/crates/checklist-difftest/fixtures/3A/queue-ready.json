@@ -1,0 +1,498 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "prerequisite",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Prerequisite",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "prerequisite": "/id"
+    }
+  },
+  {
+    "id": "dependent",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Dependent",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "dependent": "/id"
+    }
+  },
+  {
+    "id": "link-required",
+    "method": "task_link",
+    "parameters": {
+      "task_id": {
+        "$ref": "dependent"
+      },
+      "target_task_id": {
+        "$ref": "prerequisite"
+      },
+      "relation": "depends_on",
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/task/readiness",
+      "/task/queue_eligible",
+      "/task/pickup_eligible",
+      "/task/prerequisites_satisfied"
+    ],
+    "expect": [
+      "draft",
+      true,
+      false,
+      false
+    ]
+  },
+  {
+    "id": "ready",
+    "method": "task_edit",
+    "parameters": {
+      "task_id": {
+        "$ref": "dependent"
+      },
+      "expected_revision": 2,
+      "patch": {
+        "readiness": "ready",
+        "brief": "A concrete outcome"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "queue",
+    "method": "task_transition",
+    "parameters": {
+      "task_id": {
+        "$ref": "dependent"
+      },
+      "expected_revision": 3,
+      "action": "queue",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/readiness",
+      "/effective_readiness",
+      "/status_category",
+      "/queue_eligible",
+      "/pickup_eligible",
+      "/required_prerequisite_ids/*"
+    ],
+    "expect": [
+      "ready",
+      "blocked",
+      "queued",
+      true,
+      false,
+      [
+        {
+          "$ref": "prerequisite"
+        }
+      ]
+    ]
+  },
+  {
+    "id": "no-cycle",
+    "method": "task_link",
+    "parameters": {
+      "task_id": {
+        "$ref": "prerequisite"
+      },
+      "target_task_id": {
+        "$ref": "dependent"
+      },
+      "relation": "depends_on",
+      "expected_revision": 1,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "RELATION_CYCLE"
+  },
+  {
+    "id": "ordering-link",
+    "method": "task_link",
+    "parameters": {
+      "task_id": {
+        "$ref": "prerequisite"
+      },
+      "target_task_id": {
+        "$ref": "dependent"
+      },
+      "relation": "related_to",
+      "expected_revision": 1,
+      "required": false,
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "independent-read",
+    "method": "task_get",
+    "parameters": {
+      "task_id": {
+        "$ref": "dependent"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/readiness",
+      "/pickup_eligible",
+      "/prerequisite_blockers/*/key"
+    ],
+    "expect": [
+      "ready",
+      false,
+      [
+        "AT-1"
+      ]
+    ]
+  },
+  {
+    "id": "capture-starter",
+    "method": "task_create",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Capture starter",
+      "kind": "bug",
+      "starter_fields": {
+        "reproduction": "Open a panel",
+        "expected": "Panel appears"
+      }
+    },
+    "bind": {
+      "starter": "/id"
+    },
+    "observe": [
+      "/kind",
+      "/starter_fields/expected"
+    ],
+    "expect": [
+      "bug",
+      "Panel appears"
+    ]
+  },
+  {
+    "id": "change-starter-kind",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "starter"
+      },
+      "expected_revision": 1,
+      "patch": {
+        "kind": "work"
+      }
+    },
+    "observe": [
+      "/kind",
+      "/starter_fields"
+    ],
+    "expect": [
+      "work",
+      null
+    ]
+  },
+  {
+    "id": "ordering-dependency",
+    "method": "task_link",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "prerequisite"
+      },
+      "target_task_id": {
+        "$ref": "starter"
+      },
+      "relation": "depends_on",
+      "required": false,
+      "expected_revision": 2
+    },
+    "observe": [
+      "/task/prerequisites_satisfied",
+      "/task/prerequisites/*/required"
+    ],
+    "expect": [
+      true,
+      [
+        false
+      ]
+    ]
+  },
+  {
+    "id": "ordering-ready",
+    "method": "task_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "prerequisite"
+      },
+      "expected_revision": 3,
+      "patch": {
+        "brief": "Ship the prerequisite outcome",
+        "readiness": "ready"
+      }
+    },
+    "observe": [
+      "/queue_eligible",
+      "/pickup_eligible",
+      "/effective_readiness"
+    ],
+    "expect": [
+      true,
+      true,
+      "ready"
+    ]
+  },
+  {
+    "id": "import-unresolved",
+    "method": "relation_import",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 1,
+      "relations": [
+        {
+          "id": "94fbbea5-2a23-4e3a-8282-c8d835ebdd35",
+          "source_task_id": {
+            "$ref": "dependent"
+          },
+          "target_task_id": "disposable-missing-target",
+          "relation": "depends_on",
+          "required": true
+        }
+      ]
+    },
+    "observe": [
+      "/unresolved/*/state",
+      "/unresolved/*/target_legacy_ref"
+    ],
+    "expect": [
+      [
+        "unresolved"
+      ],
+      [
+        "disposable-missing-target"
+      ]
+    ]
+  },
+  {
+    "id": "unresolved-is-visible",
+    "method": "relation_list",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "dependent"
+      }
+    },
+    "observe": [
+      "/eligibility/prerequisite_blockers/*/resolved",
+      "/eligibility/pickup_eligible"
+    ],
+    "expect": [
+      [
+        true,
+        false
+      ],
+      false
+    ]
+  },
+  {
+    "id": "update-project-defaults",
+    "method": "project_edit",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "expected_revision": 2,
+      "default_view": {
+        "group_by": "epic",
+        "order_by": "priority"
+      },
+      "capture_defaults": {
+        "enabled_kinds": [
+          "work",
+          "bug"
+        ],
+        "default_kind": "bug",
+        "starter_overrides": [
+          {
+            "kind": "bug",
+            "brief_hint": "Record expected behavior"
+          }
+        ]
+      }
+    },
+    "observe": [
+      "/revision",
+      "/default_view",
+      "/capture_defaults/default_kind"
+    ],
+    "expect": [
+      3,
+      {
+        "group_by": "epic",
+        "order_by": "priority"
+      },
+      "bug"
+    ]
+  },
+  {
+    "id": "key-exact",
+    "method": "task_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "key": "AT-1"
+    },
+    "observe": [
+      "/key"
+    ],
+    "expect": [
+      "AT-1"
+    ]
+  },
+  {
+    "id": "key-wrong-case",
+    "method": "task_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "key": "at-1"
+    },
+    "code": "NOT_FOUND"
+  },
+  {
+    "id": "mark-duplicate",
+    "method": "task_link",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "starter"
+      },
+      "target_task_id": {
+        "$ref": "dependent"
+      },
+      "relation": "duplicate_of",
+      "expected_revision": 2
+    },
+    "observe": [
+      "/task/canonical_task_id",
+      "/task/queue_eligible"
+    ],
+    "expect": [
+      {
+        "$ref": "dependent"
+      },
+      false
+    ]
+  },
+  {
+    "id": "refuse-superseded-queue",
+    "method": "task_transition",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "starter"
+      },
+      "action": "queue",
+      "expected_revision": 3
+    },
+    "code": "TASK_SUPERSEDED"
+  },
+  {
+    "id": "explicit-duplicate-reopen",
+    "method": "task_transition",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "starter"
+      },
+      "action": "reopen",
+      "reason": "Reconsider the copied outcome",
+      "expected_revision": 3
+    },
+    "observe": [
+      "/canonical_task_id",
+      "/revision",
+      "/queue_eligible"
+    ],
+    "expect": [
+      {
+        "$ref": "starter"
+      },
+      4,
+      true
+    ]
+  }
+]

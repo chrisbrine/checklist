@@ -839,3 +839,7 @@ async fn check_agent_project(
     }
     Ok(())
 }
+
+#[path = "../projects/access.rs"]
+mod projects_access;
+

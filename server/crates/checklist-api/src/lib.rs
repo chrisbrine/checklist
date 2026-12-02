@@ -32,3 +32,8 @@ mod tests {
         assert!(!Health::Unavailable { reason: "database" }.is_ok());
     }
 }
+
+pub mod projects;
+pub mod tickets;
+
+

@@ -1,0 +1,379 @@
+[
+  {
+    "id": "project",
+    "method": "project_create",
+    "parameters": {
+      "name": "Atlas Atelier",
+      "key_prefix": "AT"
+    },
+    "bind": {
+      "project": "/id"
+    }
+  },
+  {
+    "id": "epic",
+    "method": "epic_create",
+    "parameters": {
+      "name": "Epic",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "epic": "/id"
+    }
+  },
+  {
+    "id": "first",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "First",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "first": "/id"
+    }
+  },
+  {
+    "id": "second",
+    "method": "task_create",
+    "parameters": {
+      "epic_id": {
+        "$ref": "epic"
+      },
+      "title": "Second",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "second": "/id"
+    }
+  },
+  {
+    "id": "create-tag",
+    "method": "tag_create",
+    "parameters": {
+      "name": "Batch marker",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "marker": "/id"
+    }
+  },
+  {
+    "id": "create-other-tag",
+    "method": "tag_create",
+    "parameters": {
+      "name": "Follow-up marker",
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "other": "/id"
+    }
+  },
+  {
+    "id": "bulk-preview",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "first"
+          },
+          "expected_revision": 1
+        },
+        {
+          "task_id": {
+            "$ref": "second"
+          },
+          "expected_revision": 9
+        }
+      ],
+      "changes": {
+        "kind": "tags",
+        "add": [
+          {
+            "$ref": "marker"
+          }
+        ]
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/preview",
+      "/affected_count",
+      "/rows/*/eligible"
+    ],
+    "expect": [
+      true,
+      1,
+      [
+        true,
+        false
+      ]
+    ]
+  },
+  {
+    "id": "bulk-atomic-conflict",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "first"
+          },
+          "expected_revision": 1
+        },
+        {
+          "task_id": {
+            "$ref": "second"
+          },
+          "expected_revision": 9
+        }
+      ],
+      "changes": {
+        "kind": "tags",
+        "add": [
+          {
+            "$ref": "marker"
+          }
+        ]
+      },
+      "preview": false,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "code": "BULK_CONFLICT"
+  },
+  {
+    "id": "bulk-apply",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "first"
+          },
+          "expected_revision": 1
+        },
+        {
+          "task_id": {
+            "$ref": "second"
+          },
+          "expected_revision": 1
+        }
+      ],
+      "changes": {
+        "kind": "tags",
+        "add": [
+          {
+            "$ref": "marker"
+          }
+        ]
+      },
+      "preview": false,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/affected_count",
+      "/rows/*/after_revision"
+    ],
+    "expect": [
+      2,
+      [
+        2,
+        2
+      ]
+    ],
+    "bind": {
+      "original": "/command_id"
+    }
+  },
+  {
+    "id": "newer",
+    "method": "task_edit",
+    "parameters": {
+      "task_id": {
+        "$ref": "second"
+      },
+      "expected_revision": 2,
+      "patch": {
+        "title": "Newer title",
+        "tag_ids": [
+          {
+            "$ref": "marker"
+          },
+          {
+            "$ref": "other"
+          }
+        ]
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "bulk-undo",
+    "method": "task_bulk_undo",
+    "parameters": {
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "first"
+          },
+          "expected_revision": 2
+        },
+        {
+          "task_id": {
+            "$ref": "second"
+          },
+          "expected_revision": 3
+        }
+      ],
+      "original_command_id": {
+        "$ref": "original"
+      },
+      "preview": false,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/affected_count",
+      "/rows/*/after_revision"
+    ],
+    "expect": [
+      2,
+      [
+        3,
+        4
+      ]
+    ]
+  },
+  {
+    "id": "after-undo",
+    "method": "task_get",
+    "parameters": {
+      "task_id": {
+        "$ref": "second"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/title",
+      "/tags/*/name"
+    ],
+    "expect": [
+      "Newer title",
+      [
+        "Follow-up marker"
+      ]
+    ]
+  },
+  {
+    "id": "bulk-park",
+    "method": "task_bulk_edit",
+    "parameters": {
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "first"
+          },
+          "expected_revision": 3
+        }
+      ],
+      "changes": {
+        "kind": "status",
+        "action": "defer",
+        "reason": "Wait for confirmation"
+      },
+      "preview": false,
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "bind": {
+      "park": "/command_id"
+    }
+  },
+  {
+    "id": "park-reason",
+    "method": "task_get",
+    "parameters": {
+      "project_id": {
+        "$ref": "project"
+      },
+      "task_id": {
+        "$ref": "first"
+      }
+    },
+    "observe": [
+      "/status_reason/text"
+    ],
+    "expect": [
+      "Wait for confirmation"
+    ]
+  },
+  {
+    "id": "new-status",
+    "method": "task_transition",
+    "parameters": {
+      "task_id": {
+        "$ref": "first"
+      },
+      "expected_revision": 4,
+      "action": "block",
+      "project_id": {
+        "$ref": "project"
+      }
+    }
+  },
+  {
+    "id": "undo-status-conflict",
+    "method": "task_bulk_undo",
+    "parameters": {
+      "tasks": [
+        {
+          "task_id": {
+            "$ref": "first"
+          },
+          "expected_revision": 5
+        }
+      ],
+      "original_command_id": {
+        "$ref": "park"
+      },
+      "project_id": {
+        "$ref": "project"
+      }
+    },
+    "observe": [
+      "/affected_count",
+      "/rows/*/code"
+    ],
+    "expect": [
+      0,
+      [
+        "UNDO_CONFLICT"
+      ]
+    ]
+  }
+]
