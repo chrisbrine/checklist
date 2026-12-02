@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation SET admission_mode = 'fenced'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1201f877497720c11317e5fd65ace4c22849ace7bc53befbded8acfc3bb44d84"
+}

@@ -1,0 +1,63 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH due AS (\n                 SELECT id FROM checklist.worker_jobs\n                 WHERE kind = $1 AND machine_id IS NOT DISTINCT FROM $2\n                   AND (state = 'ready' AND available_at <= statement_timestamp()\n                     OR state = 'leased' AND lease_until <= statement_timestamp())\n                 ORDER BY CASE WHEN state = 'leased' THEN lease_until ELSE available_at END, id\n                 LIMIT $3 FOR UPDATE SKIP LOCKED\n               )\n               UPDATE checklist.worker_jobs j\n               SET state = CASE WHEN attempt_count >= $5 THEN 'suspended' ELSE 'leased' END,\n                   last_error_code = CASE WHEN attempt_count >= $5 THEN 'WORKER_ATTEMPTS_EXHAUSTED'\n                                          ELSE last_error_code END,\n                   lease_owner = CASE WHEN attempt_count >= $5 THEN NULL ELSE $4::uuid END,\n                   lease_until = CASE WHEN attempt_count >= $5 THEN NULL\n                                      ELSE clock_timestamp() + interval '30 seconds' END,\n                   lease_epoch = lease_epoch + 1, attempt_count = LEAST(attempt_count + 1, $5)\n               FROM due WHERE j.id = due.id\n               RETURNING j.id AS \"id!\", lease_epoch AS \"lease_epoch!\", lease_until AS \"lease_until?\",\n                         target_id::text AS \"target_id!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "lease_epoch!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "lease_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "lease_until?",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "lease_until"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "target_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "b5ff6fefd6c80e4d6e543c1dc36e500061e77a47ba68acfda160704bcfd3430f"
+}

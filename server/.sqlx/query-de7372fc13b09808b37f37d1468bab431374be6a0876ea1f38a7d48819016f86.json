@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.promotion_boundary SET semantic_write_seen = true\n         WHERE promoted_at IS NOT NULL AND NOT semantic_write_seen",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "de7372fc13b09808b37f37d1468bab431374be6a0876ea1f38a7d48819016f86"
+}

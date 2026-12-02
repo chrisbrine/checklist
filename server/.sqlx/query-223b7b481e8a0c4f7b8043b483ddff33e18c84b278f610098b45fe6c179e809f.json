@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (details->>'removes_content')::boolean AS \"removes_content?\"\n           FROM checklist.internal_receipts\n           WHERE id = $1 AND subject_id = $2 AND family = 'operation_authority'\n             AND project_id IS NOT DISTINCT FROM $3 AND details->'identity' = $4\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "removes_content?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "223b7b481e8a0c4f7b8043b483ddff33e18c84b278f610098b45fe6c179e809f"
+}

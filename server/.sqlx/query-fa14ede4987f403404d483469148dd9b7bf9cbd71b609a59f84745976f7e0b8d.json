@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.operations\n            (id,principal,command_id,project_id,method,revision,grant_generation,incarnation,\n             intent_digest,state,removal_scope,captured_removal_epoch,intent,intent_payload_id,created_at)\n         VALUES ($1,$2,$3,$4,$5,1,$6,$7,$8,'queued',$9,$10,$11,$12,clock_timestamp())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        "Uuid",
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        },
+        "Text",
+        "Int8",
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        },
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa14ede4987f403404d483469148dd9b7bf9cbd71b609a59f84745976f7e0b8d"
+}

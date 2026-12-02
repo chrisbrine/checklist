@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.store_removal_fence DEFAULT VALUES ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "46048824a5d850372b7fcbd3ddfd1007e532521ea1ed96d69dbce2caa6d28ffa"
+}

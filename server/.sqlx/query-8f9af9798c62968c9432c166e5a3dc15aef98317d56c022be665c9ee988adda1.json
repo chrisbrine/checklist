@@ -1,0 +1,114 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT seq, id::text AS \"event_id!\", project_id::text AS \"project_id?\",\n                      entity_id::text AS \"entity_id?\", kind, entity_kind,\n                      entity_revision::bigint AS \"entity_revision?\", visibility,\n                      visibility_key::text AS \"visibility_key?\", occurred_at\n               FROM checklist.events\n               WHERE seq > $1 AND seq <= $2 AND ($3::text IS NULL OR project_id = $3)\n               ORDER BY seq LIMIT $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.events",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "event_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "entity_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.events",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "entity_kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.events",
+            "name": "entity_kind"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "entity_revision?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "visibility",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.events",
+            "name": "visibility"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "visibility_key?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "occurred_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.events",
+            "name": "occurred_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      false,
+      true,
+      null,
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "8f9af9798c62968c9432c166e5a3dc15aef98317d56c022be665c9ee988adda1"
+}

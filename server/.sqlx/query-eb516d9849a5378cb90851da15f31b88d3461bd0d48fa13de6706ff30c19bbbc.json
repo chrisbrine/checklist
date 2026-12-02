@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH terminal AS (SELECT clock_timestamp() AS now)\n         UPDATE checklist.operations SET state = 'failed', revision = revision + 1,\n             recoverable = NOT first_terminal, outcome_unknown = true,\n             interruption_code = 'OPERATION_INTERRUPTED',\n             terminal_at = terminal.now, interruption_replay_until = terminal.now + interval '30 days'\n         FROM terminal WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb516d9849a5378cb90851da15f31b88d3461bd0d48fa13de6706ff30c19bbbc"
+}

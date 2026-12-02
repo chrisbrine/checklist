@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.operations SET state = 'succeeded', revision = revision + 1,\n             recoverable = false, outcome_unknown = false, interruption_code = NULL,\n             interruption_replay_until = NULL, terminal_at = clock_timestamp()\n         WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "94616e11fc057c0b486721d772980d4b0591003e46fad01653913fbffae79d61"
+}

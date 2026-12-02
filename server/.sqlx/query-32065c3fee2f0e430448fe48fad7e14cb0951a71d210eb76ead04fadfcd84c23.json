@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n                   SELECT FROM checklist.promotion_boundary\n                   WHERE source_snapshot_id = $1 AND source_fence_id = $2\n                     AND target_incarnation = $3 AND promoted_at IS NULL\n               ) AS \"matched!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "matched!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "32065c3fee2f0e430448fe48fad7e14cb0951a71d210eb76ead04fadfcd84c23"
+}

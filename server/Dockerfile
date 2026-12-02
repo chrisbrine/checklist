@@ -5,6 +5,7 @@ RUN apk add --no-cache build-base binutils cmake linux-headers perl
 WORKDIR /workspace
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
+COPY .sqlx/ .sqlx/
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,id=checklist-target-${TARGETARCH},target=/workspace/target \
     set -eu; \
@@ -13,7 +14,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
         arm64) target=aarch64-unknown-linux-musl ;; \
         *) exit 2 ;; \
     esac; \
-    RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --jobs 6 \
+    SQLX_OFFLINE=true RUSTFLAGS="-C target-feature=+crt-static" cargo build --locked --release --jobs 6 \
         --target "$target" --bin checklist-server --bin checklist; \
     mkdir /artifacts; \
     for binary in checklist-server checklist; do \

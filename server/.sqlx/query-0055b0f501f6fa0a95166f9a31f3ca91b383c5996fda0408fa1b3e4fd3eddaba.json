@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation SET admission_mode = 'read_only'\n             WHERE admission_mode = 'importing'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "0055b0f501f6fa0a95166f9a31f3ca91b383c5996fda0408fa1b3e4fd3eddaba"
+}

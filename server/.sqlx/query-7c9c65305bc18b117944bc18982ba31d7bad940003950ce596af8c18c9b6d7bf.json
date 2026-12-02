@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation SET event_floor = $1,\n                 event_window_epoch = event_window_epoch + CASE WHEN $2 THEN 1 ELSE 0 END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c9c65305bc18b117944bc18982ba31d7bad940003950ce596af8c18c9b6d7bf"
+}

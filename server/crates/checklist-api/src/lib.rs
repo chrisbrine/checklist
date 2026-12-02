@@ -1,5 +1,7 @@
 //! HTTP response types shared by Checklist routes.
 
+pub mod base;
+
 pub mod health {
     use serde::Serialize;
 

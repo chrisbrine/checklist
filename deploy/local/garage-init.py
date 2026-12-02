@@ -17,6 +17,8 @@ def valid_bucket_name(name):
         re.fullmatch(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]", name)
         and ".." not in name
         and not re.fullmatch(r"[0-9]+(?:\.[0-9]+){3}", name)
+        and not any(label.startswith("xn--") for label in name.split("."))
+        and not name.endswith("-s3alias")
     )
 
 

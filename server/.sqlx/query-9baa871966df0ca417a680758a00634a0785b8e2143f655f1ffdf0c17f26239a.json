@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.promotion_boundary SET external_effect_admitted = true\n         WHERE promoted_at IS NOT NULL AND NOT external_effect_admitted",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9baa871966df0ca417a680758a00634a0785b8e2143f655f1ffdf0c17f26239a"
+}

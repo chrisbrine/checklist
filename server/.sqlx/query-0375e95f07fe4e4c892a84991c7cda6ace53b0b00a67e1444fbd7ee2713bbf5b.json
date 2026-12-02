@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.promotion_boundary\n             SET promoted_at = COALESCE(promoted_at, clock_timestamp())\n             WHERE source_snapshot_id = $1 AND source_fence_id = $2 AND target_incarnation = $3\n               AND EXISTS (SELECT FROM checklist.installation\n                           WHERE admission_mode IN ('read_only','writable'))\n               AND NOT EXISTS (SELECT FROM checklist.events_default)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0375e95f07fe4e4c892a84991c7cda6ace53b0b00a67e1444fbd7ee2713bbf5b"
+}

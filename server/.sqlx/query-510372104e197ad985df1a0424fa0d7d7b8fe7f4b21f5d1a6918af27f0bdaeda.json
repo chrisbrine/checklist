@@ -1,0 +1,148 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, revision::bigint AS \"revision!\", incarnation, state, recoverable,\n                  outcome_unknown, error_command_id::text AS \"error_command_id?\",\n                  interruption_code,\n                  COALESCE(interruption_replay_until <= clock_timestamp(), false) AS \"interruption_expired!\",\n                  intent::jsonb AS \"intent?\", intent_payload_id,\n                  grant_generation::bigint AS \"grant_generation?\", captured_removal_epoch\n           FROM checklist.operations WHERE principal = $1 AND command_id = $2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "incarnation",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "recoverable",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "recoverable"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "outcome_unknown",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "outcome_unknown"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "error_command_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "interruption_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "interruption_code"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "interruption_expired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "intent?",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "intent_payload_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "intent_payload_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "grant_generation?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "captured_removal_epoch",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "captured_removal_epoch"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      null,
+      true,
+      null,
+      null,
+      true,
+      null,
+      true
+    ]
+  },
+  "hash": "510372104e197ad985df1a0424fa0d7d7b8fe7f4b21f5d1a6918af27f0bdaeda"
+}

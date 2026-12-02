@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH locked AS MATERIALIZED (\n               SELECT kind, dedupe_key, project_id, machine_id, target_id,\n                      expected_target_generation, attempt_count, lease_until\n               FROM checklist.worker_jobs\n               WHERE id = $1 AND state = 'leased' AND lease_owner = $2 AND lease_epoch = $3\n               FOR UPDATE\n           )\n           SELECT kind AS \"kind!\", dedupe_key::text AS \"dedupe_key!\", project_id::text AS \"project_id?\", machine_id::text AS \"machine_id?\",\n                  target_id::text AS \"target_id!\", expected_target_generation::bigint AS \"expected_target_generation?\",\n                  attempt_count AS \"attempt_count!\"\n           FROM locked WHERE lease_until > clock_timestamp()",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "dedupe_key!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "machine_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "target_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "expected_target_generation?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "attempt_count!",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "attempt_count"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "dd223df0b00537b15278102d0337fa4d8febc1fbd74961b73750f7dd64833d69"
+}

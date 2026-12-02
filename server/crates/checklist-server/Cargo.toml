@@ -5,10 +5,20 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+async-trait = "=0.1.92"
 axum.workspace = true
+axum-server.workspace = true
 checklist-api = { path = "../checklist-api" }
-checklist-objects = { path = "../checklist-objects" }
 checklist-store = { path = "../checklist-store" }
+figment = { version = "=0.10.19", features = ["env", "toml"] }
+futures-util.workspace = true
+object_store.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+rustls = { version = "=0.23.46", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["macros", "migrate"] }
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true

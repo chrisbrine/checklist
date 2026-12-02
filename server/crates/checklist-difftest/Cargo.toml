@@ -3,3 +3,17 @@ name = "checklist-difftest"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+
+[dev-dependencies]
+axum.workspace = true
+axum-server.workspace = true
+checklist-api = { path = "../checklist-api" }
+checklist-client = { path = "../checklist-client" }
+checklist-server = { path = "../checklist-server" }
+futures-util.workspace = true
+rcgen.workspace = true
+reqwest.workspace = true
+tokio.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tikv-jemallocator.workspace = true

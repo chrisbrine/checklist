@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.worker_jobs SET state = 'complete', lease_owner = NULL, lease_until = NULL\n         WHERE id = $1 AND state = 'leased' AND lease_owner = $2 AND lease_epoch = $3\n           AND lease_until > clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c0d40929e5a5d6eefa3a73e22df12fc58f5b0d98bfe2b1f1d9df1b8d37e6b30"
+}

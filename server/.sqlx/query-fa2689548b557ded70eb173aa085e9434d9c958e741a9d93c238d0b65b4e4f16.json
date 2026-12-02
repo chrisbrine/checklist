@@ -1,0 +1,55 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.worker_jobs\n           (id,kind,dedupe_key,project_id,machine_id,target_id,state,available_at,expected_target_generation)\n         VALUES ($1,$2,$3,$4,$5,$6,'ready',clock_timestamp(),$7)\n         ON CONFLICT (kind,dedupe_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa2689548b557ded70eb173aa085e9434d9c958e741a9d93c238d0b65b4e4f16"
+}

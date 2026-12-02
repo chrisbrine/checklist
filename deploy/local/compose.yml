@@ -58,6 +58,7 @@ services:
   server:
     build:
       context: ../../server
+    user: "${CHECKLIST_LOCAL_UID:-65532}:${CHECKLIST_LOCAL_GID:-65532}"
     depends_on:
       postgres:
         condition: service_healthy
@@ -66,17 +67,31 @@ services:
       garage-init:
         condition: service_completed_successfully
     environment:
-      CHECKLIST_LISTEN_ADDR: 0.0.0.0:8080
-      CHECKLIST_DATABASE_URL: postgresql://checklist:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/checklist
-      CHECKLIST_S3_ENDPOINT: http://garage:3900
-      CHECKLIST_S3_REGION: us-east-1
-      CHECKLIST_S3_BUCKET: ${CHECKLIST_S3_BUCKET:?Set CHECKLIST_S3_BUCKET in .env}
-      CHECKLIST_S3_ACCESS_KEY: ${CHECKLIST_S3_ACCESS_KEY:?Set CHECKLIST_S3_ACCESS_KEY in .env}
-      CHECKLIST_S3_SECRET_KEY: ${CHECKLIST_S3_SECRET_KEY:?Set CHECKLIST_S3_SECRET_KEY in .env}
+      CHECKLIST_SERVER_PROFILE: tls
+      CHECKLIST_SERVER_LISTEN_ADDR: 0.0.0.0:8080
+      CHECKLIST_SERVER_AUTHORITY: localhost:${CHECKLIST_PORT:-8080}
+      CHECKLIST_SERVER_OPERATOR_LISTEN_ADDR: 127.0.0.1:8081
+      CHECKLIST_SERVER_TLS_CERTIFICATE_FILE: /run/checklist/server.pem
+      CHECKLIST_SERVER_TLS_KEY_FILE: /run/checklist/server-key.pem
+      CHECKLIST_SERVER_DATABASE_URL_FILE: /run/checklist/postgres-url
+      CHECKLIST_SERVER_S3_ENDPOINT: http://garage:3900
+      CHECKLIST_SERVER_S3_REGION: us-east-1
+      CHECKLIST_SERVER_S3_BUCKET: ${CHECKLIST_S3_BUCKET:?Set CHECKLIST_S3_BUCKET in .env}
+      CHECKLIST_SERVER_S3_ACCESS_KEY_FILE: /run/checklist/s3-access
+      CHECKLIST_SERVER_S3_SECRET_KEY_FILE: /run/checklist/s3-secret
+      CHECKLIST_SERVER_PRIVATE_COMPOSE_DEPENDENCIES: "true"
+      CHECKLIST_SERVER_MIGRATE_ON_START: ${CHECKLIST_MIGRATE_ON_START:-false}
+    volumes:
+      - type: bind
+        source: ./data/server
+        target: /run/checklist
+        read_only: true
+        bind:
+          create_host_path: false
     ports:
       - "127.0.0.1:${CHECKLIST_PORT:-8080}:8080"
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/readyz"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/readyz"]
       interval: 5s
       timeout: 4s
       start_period: 5s

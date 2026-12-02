@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_get_expr(c.relpartbound, c.oid) AS \"bounds?\",\n                  EXISTS (\n                      SELECT FROM pg_catalog.pg_inherits i\n                      WHERE i.inhrelid = c.oid AND i.inhparent = 'checklist.events'::regclass\n                  ) AS \"attached!\"\n           FROM pg_catalog.pg_class c WHERE c.oid = to_regclass($1)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "bounds?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "attached!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "8e7c21803658347eb18a8934b9d578337bb9cc32cf4e97af24dba249b7a810c0"
+}

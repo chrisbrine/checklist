@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.delivery_effect_attempts\n                 (project_id,delivery_id,ordinal,intent_id,job_id,lease_epoch,\n                  recipient_generation,admitted_at,outcome)\n             SELECT $1::text,$2::text,COALESCE(MAX(ordinal)+1,0),$3,$4,$5,$6,clock_timestamp(),'unknown'\n             FROM checklist.delivery_effect_attempts WHERE project_id = $1 AND delivery_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0b9c01a284423187748f10953fdc366a89b455130275049ee96b8c092e48b0f4"
+}

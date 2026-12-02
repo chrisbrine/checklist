@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT event_floor AS \"floor!\", event_head AS \"head!\", event_window_epoch AS \"epoch!\",\n                  statement_timestamp() AS \"now!\"\n           FROM checklist.installation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "floor!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "event_floor"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "head!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "event_head"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "epoch!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "event_window_epoch"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "now!",
+        "type_info": "Timestamptz",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "298bec0d4536e7c78be32b5387f23799d0b1332993c3f3fccd1bbc674c343d5b"
+}

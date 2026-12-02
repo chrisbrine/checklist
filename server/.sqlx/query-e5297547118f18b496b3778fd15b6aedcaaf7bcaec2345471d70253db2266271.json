@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.principal::text AS \"principal!\", o.command_id::text AS \"command_id!\",\n                  o.method, o.removal_scope,\n                  COALESCE((r.details->>'removes_content')::boolean,false) AS \"removes_content!\"\n           FROM checklist.operations o\n           LEFT JOIN checklist.internal_receipts r ON r.id = 'operation-authority:' || o.id::text\n             AND r.family = 'operation_authority' AND r.subject_id = o.id::text\n           WHERE o.id = $1 AND o.project_id IS NOT DISTINCT FROM $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "principal!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "command_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "method",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "method"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "removal_scope",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.operations",
+            "name": "removal_scope"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "removes_content!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "e5297547118f18b496b3778fd15b6aedcaaf7bcaec2345471d70253db2266271"
+}

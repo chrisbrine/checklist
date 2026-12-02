@@ -1,0 +1,27 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH terminal AS (SELECT clock_timestamp() AS now)\n         UPDATE checklist.commands\n         SET state = $3, outcome_code = $4, result = $5, payload_id = $6,\n             terminal_at = terminal.now, replay_until = terminal.now + interval '30 days',\n             semantic_committed = ($3 = 'succeeded'), protected_refcount = $7\n         FROM terminal\n         WHERE principal = $1 AND command_id = $2 AND state = 'accepted'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        },
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fdf0e6e492fab4c84a58aef125fa343ee9e2c32b976ea2f0ed9647cfa37df5cc"
+}

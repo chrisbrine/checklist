@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT applied_event_head FROM checklist.backup_generations\n             WHERE id = $1 AND state = 'complete' AND verified_at IS NOT NULL FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "applied_event_head",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "checklist.backup_generations",
+            "name": "applied_event_head"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "19a582ca4c027fa893b7e6f0b1b621e1552f30d30c947d3266e39ffcf29799c4"
+}

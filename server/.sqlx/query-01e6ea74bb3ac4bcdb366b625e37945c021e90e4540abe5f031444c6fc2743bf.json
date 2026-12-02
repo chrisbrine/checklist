@@ -1,0 +1,51 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT d.recipient_session_id::text AS \"session!\",\n                  (s.ended_at IS NOT NULL OR s.authorization_generation <> d.recipient_generation) AS \"invalidated!\",\n                  d.recipient_generation::bigint AS \"generation!\", d.external_outcome\n           FROM checklist.deliveries d\n           JOIN checklist.sessions s ON s.id = d.recipient_session_id\n           WHERE d.project_id = $1 AND d.id = $2 AND s.machine_id = $3\n           FOR SHARE OF s FOR UPDATE OF d",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "invalidated!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "external_outcome",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.deliveries",
+            "name": "external_outcome"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "01e6ea74bb3ac4bcdb366b625e37945c021e90e4540abe5f031444c6fc2743bf"
+}

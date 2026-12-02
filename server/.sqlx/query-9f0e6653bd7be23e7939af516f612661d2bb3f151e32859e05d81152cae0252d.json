@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation SET admission_mode = 'writable'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9f0e6653bd7be23e7939af516f612661d2bb3f151e32859e05d81152cae0252d"
+}

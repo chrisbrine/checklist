@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.operations SET recoverable = false, revision = revision + 1\n         WHERE recoverable",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "c332dae97a05333deb66ca8e3e7415d0dcf0fa3785a9fc38ac3209ddaad3c156"
+}

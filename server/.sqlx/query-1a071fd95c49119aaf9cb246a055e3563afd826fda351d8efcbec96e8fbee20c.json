@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.delivery_effect_attempts SET outcome = $7, provider_effect_id = $8\n             WHERE project_id = $1 AND delivery_id = $2 AND job_id = $3 AND lease_epoch = $4\n               AND intent_id = $5 AND recipient_generation = $6 AND outcome = 'unknown'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1a071fd95c49119aaf9cb246a055e3563afd826fda351d8efcbec96e8fbee20c"
+}

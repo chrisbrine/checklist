@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.internal_receipts SET state = $2, revision = revision + 1\n         WHERE id = $1 AND family = 'operation_authority' AND state IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cb29bbe8ad696419b60e6f33fa7d263c37637acfc42c811aa1bacd06b60a5b07"
+}

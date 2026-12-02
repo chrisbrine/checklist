@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.commands SET state = 'expired', result = NULL, payload_id = NULL\n         WHERE principal = $1 AND command_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0f7f3adf33752b7b84d2c019f65777f8c102c33280c01f2952e2a75e2cc89057"
+}

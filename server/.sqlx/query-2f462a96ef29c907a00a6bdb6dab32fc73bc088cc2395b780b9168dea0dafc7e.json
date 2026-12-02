@@ -1,0 +1,58 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.commands\n            (principal,command_id,project_id,method,digest,legacy_digest,incarnation,\n             admitted_at,terminal_at,replay_until,state,result,payload_id,outcome_code,receipt_kind)\n         VALUES ($1,$2,$3,$4,$5,$6,$7,clock_timestamp(),clock_timestamp(),\n                 clock_timestamp() + interval '30 days','failed',$8,$9,$10,'operation_error')\n         ON CONFLICT (principal,command_id) DO UPDATE\n         SET terminal_at = EXCLUDED.terminal_at, replay_until = EXCLUDED.replay_until,\n             result = EXCLUDED.result, payload_id = EXCLUDED.payload_id, outcome_code = EXCLUDED.outcome_code\n         WHERE commands.receipt_kind = 'operation_error' AND commands.state = 'failed'\n           AND (commands.replay_until > clock_timestamp() OR commands.protected_refcount > 0)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        },
+        "Text",
+        "Uuid",
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        },
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2f462a96ef29c907a00a6bdb6dab32fc73bc088cc2395b780b9168dea0dafc7e"
+}

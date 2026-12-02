@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (EXISTS (\n                   SELECT FROM checklist.promotion_boundary\n                   WHERE source_snapshot_id = $1 AND source_fence_id = $2 AND target_incarnation = $3\n                     AND NOT semantic_write_seen AND NOT external_effect_admitted\n               ) AND NOT EXISTS (\n                   SELECT FROM checklist.delivery_effect_attempts WHERE outcome = 'unknown'\n               )) AS \"safe!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "safe!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3992ac6ba7bba3439e661f39c0c4541ad83f7ed0fb08297e48d65fc060e2cc8b"
+}

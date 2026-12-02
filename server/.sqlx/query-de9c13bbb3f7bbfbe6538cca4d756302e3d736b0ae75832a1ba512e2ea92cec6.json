@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.worker_jobs\n             SET state = 'suspended', lease_owner = NULL, lease_until = NULL,\n                 last_error_code = 'STORE_RECOVERED'\n             WHERE state IN ('ready','leased')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "de9c13bbb3f7bbfbe6538cca4d756302e3d736b0ae75832a1ba512e2ea92cec6"
+}

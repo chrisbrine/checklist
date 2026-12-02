@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.commands\n                    (principal,command_id,project_id,method,digest,incarnation,admitted_at,state)\n                 VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp(),'accepted')\n                 ON CONFLICT (principal,command_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        },
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9768120798bc3c6e9a4d438092753f7e57d55672d7ae60342f842ee073c76c42"
+}

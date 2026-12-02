@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT challenge_id FROM checklist.owner_proofs WHERE challenge_id = ANY($1::uuid[])\n             ORDER BY challenge_id FOR KEY SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "challenge_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.owner_proofs",
+            "name": "challenge_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d5ee4f98d7fc5aeeb1be812a3e32f092d85e2cd552194c7d52ff3a6f88384373"
+}

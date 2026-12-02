@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.deliveries SET external_outcome = 'unknown'\n             WHERE project_id = $1 AND id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2728aad1b71149807f4a00259970ac5f53d3f153f4a1b315af1874fbc82e270e"
+}

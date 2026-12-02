@@ -1,105 +1,150 @@
 # Local server development
 
-Install Rust through rustup. The workspace pins Rust 1.100.1 with rustfmt and
+Install Rust through rustup. The workspace pins Rust 1.96.0 with rustfmt and
 Clippy. A C toolchain, CMake and Perl are needed for the native dependencies.
 Run Cargo from `server/` so rustup uses the pin and Cargo reuses `server/target/`.
 
 ```sh
 cd server
-cargo build --locked --workspace
-./scripts/check.sh
+cargo build --locked -p checklist-server
+cargo test --locked -p checklist-server
+cargo test --locked -p checklist-difftest --test server_base
 ```
 
-The check script runs formatting, Clippy with warnings treated as errors, and
-workspace tests. The two binaries are `target/debug/checklist-server` and
-`target/debug/checklist`.
+Build and test the affected crates and their dependents. The server executable
+is `target/debug/checklist-server`.
 
-## Start the local bundle
+## Start the local HTTPS bundle
 
-Use Docker Compose 2.23.1 or later. From the repository root, copy the
-environment template and fill in its placeholders before starting Docker Compose.
-Use a URL-safe PostgreSQL password containing only letters, digits, hyphens or
-underscores. Compose inserts it into the connection URL. Use the Garage formats
-in the table below. Set `CHECKLIST_PORT` in the environment or in `.env` to
-change the default host port of 8080.
+Use Docker Compose 2.23.1 or later. From the repository root, create a private
+environment file for a new bundle.
 
 ```sh
 cd deploy/local
-(umask 077; cp .env.example .env)
-# Fill in the placeholders in .env.
-docker compose up -d --build --wait
-docker compose ps
-curl --fail http://127.0.0.1:8080/healthz
-docker compose exec server wget -q -O - http://127.0.0.1:8081/readyz
-docker compose down
+(umask 077; cp -n .env.example .env)
 ```
 
-Compose publishes Checklist on IPv4 loopback. PostgreSQL and the Garage 2.6.0
-S3 API stay on the Compose network. Garage RPC, the admin API and the web admin
-UI listen only on loopback inside Garage's network namespace.
+Fill in `.env` with the following values. Keep it mode 0600. Use plain
+assignments with shell-safe values so the setup commands can load the file.
 
-| `.env` variable | Value |
+| Compose variable | Value |
 | --- | --- |
-| `CHECKLIST_S3_BUCKET` | 3–63 lowercase ASCII letters, digits, hyphens or dots. Start and end with a letter or digit. Avoid adjacent dots, IPv4-shaped names, labels starting with `xn--`, and names ending in `-s3alias`. |
-| `CHECKLIST_S3_ACCESS_KEY` | `GK` followed by 24 lowercase hex characters. Use the output of `openssl rand -hex 12` for the hex portion. |
-| `CHECKLIST_S3_SECRET_KEY` | A random secret. Use `openssl rand -hex 32`. |
-| `GARAGE_RPC_SECRET` | A separate 64-character hex secret. Use `openssl rand -hex 32`. |
-| `GARAGE_ADMIN_TOKEN` | A separate random token. Use `openssl rand -hex 32`. |
+| `POSTGRES_PASSWORD` | A random URL-safe password using letters, digits, hyphens or underscores. |
+| `CHECKLIST_S3_BUCKET` | 3–63 lowercase ASCII letters, digits, hyphens or dots. Start and end labels with a letter or digit. Avoid empty labels, IPv4-shaped names, labels starting with `xn--` and names ending in `-s3alias`. |
+| `CHECKLIST_S3_ACCESS_KEY` | `GK` followed by 24 lowercase hex characters. |
+| `CHECKLIST_S3_SECRET_KEY` | A random 64-character hex secret. |
+| `GARAGE_RPC_SECRET` | A separate random 64-character hex secret. |
+| `GARAGE_ADMIN_TOKEN` | A separate random 64-character hex token. |
+| `CHECKLIST_LOCAL_UID`, `CHECKLIST_LOCAL_GID` | The owner of the files under `data/server`. Use the outputs of `id -u` and `id -g` as a non-root user. |
+| `CHECKLIST_PORT` | Optional host HTTPS port. Defaults to 8080. Use an unprivileged port. |
 
-Run `chmod 600 .env` on an existing environment file. The `garage-init`
-service checks the bucket name, applies the single-node layout, then provisions
-the bucket and key. Provisioning has a 45-second limit. The service grants
-read, write and owner access to that bucket. The Checklist server waits for
-Garage and PostgreSQL health checks and successful initializer exit. Inspect
-`docker compose logs garage-init` if initialization fails.
-
-PostgreSQL and Garage data stay under `deploy/local/data/` after shutdown.
-Reuse the same Garage secrets, bucket and S3 key with that data. The initializer
-refuses a retained key with a different secret or permissions outside the
-configured bucket. Existing SeaweedFS data requires a separate S3 copy for use
-with Garage.
-
-`GET /health/live` and `GET /healthz` return HTTP 200 on the client listener.
-On the loopback operator listener, `GET /health/ready` and `GET /readyz` run
-`SELECT 1` in PostgreSQL and send a signed list request to the configured S3
-bucket. One readiness probe runs at a time. Its dependency checks run in
-parallel with a 3-second limit. Failure returns HTTP 503 with a bounded reason.
-`GET /metrics` on that listener exposes the probe counters in Prometheus format.
-The existing Compose health check can use `/readyz` on port 8080 from inside
-its server container. Requests forwarded from outside the container cannot use
-that alias.
-
-After building from source, run the CLI against the bundle from the repository
-root.
+Create the mounted credential files and a 30-day local test certificate. The
+certificate covers `localhost` on any port. Rerun the OpenSSL command when the
+certificate expires.
 
 ```sh
-server/target/debug/checklist --version
-server/target/debug/checklist server health --url http://127.0.0.1:8080
+(
+  umask 077
+  . ./.env
+  mkdir -p data/server
+  printf 'postgresql://checklist:%s@postgres:5432/checklist\n' "$POSTGRES_PASSWORD" > data/server/postgres-url
+  printf '%s\n' "$CHECKLIST_S3_ACCESS_KEY" > data/server/s3-access
+  printf '%s\n' "$CHECKLIST_S3_SECRET_KEY" > data/server/s3-secret
+  chmod 600 data/server/postgres-url data/server/s3-access data/server/s3-secret
+)
+(umask 077; openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes \
+  -days 30 -subj '/CN=localhost' -addext 'subjectAltName=DNS:localhost' \
+  -addext 'basicConstraints=critical,CA:FALSE' -addext 'extendedKeyUsage=serverAuth' \
+  -keyout data/server/server-key.pem -out data/server/server.pem)
 ```
 
-The CLI probes `/healthz` and exits nonzero on failure.
+Start the bundle, then check liveness from the host. Substitute `CHECKLIST_PORT`
+for 8080 if you changed it.
 
-## Run the server directly
+```sh
+docker compose up -d --build
+curl --fail --cacert data/server/server.pem https://localhost:8080/healthz
+docker compose exec -T server wget -q -O - http://127.0.0.1:8081/readyz
+docker compose stop
+```
 
-Start PostgreSQL and an S3-compatible server with an existing bucket. Set the
-following environment variables, then run
-`cargo run --locked --bin checklist-server` from `server/`.
-Use nonempty, printable ASCII for the S3 region, access key and secret key.
+Readiness checks the migration ledger and writable installation admission.
+Set `CHECKLIST_MIGRATE_ON_START=true` to apply migrations on a disposable
+development database. A fresh database returns 503 until an installation has
+been initialized in writable mode through the store bootstrap path. `docker
+compose up -d --build --wait` can check an already initialized bundle.
 
-| Variable | Value |
-| --- | --- |
-| `CHECKLIST_LISTEN_ADDR` | Loopback IP address and port. Defaults to `127.0.0.1:8080`. |
-| `CHECKLIST_SERVER_OPERATOR_LISTEN_ADDR` | Loopback IP address and port for readiness and metrics. Defaults to `127.0.0.1:8081`. |
-| `CHECKLIST_DATABASE_URL` | Required PostgreSQL connection URL. Percent-encode reserved characters in credentials. |
-| `CHECKLIST_S3_ENDPOINT` | Required S3 endpoint URL. Use HTTPS outside the local setup. |
-| `CHECKLIST_S3_REGION` | Required S3 signing region, such as `us-east-1`. |
-| `CHECKLIST_S3_BUCKET` | Required bucket name with the syntax above. |
-| `CHECKLIST_S3_ACCESS_KEY` | Required S3 access key. |
-| `CHECKLIST_S3_SECRET_KEY` | Required S3 secret key. |
-| `RUST_LOG` | Optional tracing filter. Defaults to `info`. |
+Compose publishes HTTPS on host IPv4 loopback and probes readiness on port
+8081 inside the server container. PostgreSQL and the Garage 2.6.0 S3 API stay
+on the Compose network. Garage RPC and admin listeners stay in Garage's
+network namespace. The initializer has 45 seconds to validate the bucket,
+provision a single-node layout and grant the configured key access. Keep the
+same Garage credentials and bucket when reusing its data. Stopping the bundle
+retains PostgreSQL and Garage data in `data/`.
 
-The server writes structured JSON logs and gives outstanding requests up to
-5 seconds to drain on SIGTERM or Ctrl-C.
+## Start the server from source
+
+Settings come from compiled defaults, the TOML file selected by
+`CHECKLIST_SERVER_CONFIG`, then `CHECKLIST_SERVER_` environment overrides.
+Use uppercase versions of the TOML keys for overrides. File paths are relative
+to the working directory unless absolute. Secret files and the TLS key must
+be regular files with no group or world permissions on Unix. Use a
+single-line value for each dependency credential.
+
+```toml
+profile = "tls"
+listen_addr = "127.0.0.1:8080"
+operator_listen_addr = "127.0.0.1:8081"
+authority = "localhost:8080"
+tls_certificate_file = "server-chain.pem"
+tls_key_file = "server-key.pem"
+database_url_file = "postgres-url"
+s3_endpoint = "http://127.0.0.1:3900"
+s3_access_key_file = "s3-access"
+s3_secret_key_file = "s3-secret"
+s3_bucket = "checklist-managed"
+s3_region = "us-east-1"
+```
+
+```sh
+CHECKLIST_SERVER_CONFIG=server.toml cargo run --locked --bin checklist-server
+curl --fail --cacert local-ca.pem https://localhost:8080/healthz
+curl --fail http://127.0.0.1:8081/readyz
+```
+
+Use a certificate for the configured HTTPS name and the authority that clients
+send. To roll the certificate on Unix, update the chain and key files and send
+SIGHUP to the server. A failed reload keeps the previous certificate. The
+replacement leaf must cover the configured DNS name or IP address. New
+connections have 3 seconds for the TLS handshake and 3 seconds for HTTP
+headers. HTTP/1 connections have a 15-second socket idle deadline. Each server
+allows 96 client and 8 operator connections. SIGTERM and Ctrl-C allow 5 seconds
+to drain.
+
+`local_http` explicitly enables a loopback development listener. The
+`private_proxy` profile offers a loopback HTTP backend to a proxy and requires
+the configured client authority. The proxy must preserve that authority and
+strip forwarded identity. The client listener serves liveness through
+`/health/live` and `/healthz`. The loopback operator listener serves
+`/health/ready`, `/readyz`, and `/metrics`.
+
+The PostgreSQL URL file requires a TCP host, database, user and password.
+Percent-encode reserved characters in credentials. Configure remote
+PostgreSQL trust with `database_ca_file`. The server uses VerifyFull.
+S3 uses HTTPS outside the private dependency network. Set `s3_ca_file` to
+pin trust to an endpoint-specific CA bundle. Plaintext dependencies are
+allowed on numeric loopback and for the exact Compose names `postgres` and
+`garage` when `private_compose_dependencies = true`. The server requires
+private IP addresses for both Compose names and pins the checked addresses.
+
+Readiness needs the current migration ledger, a writable PostgreSQL primary,
+writable installation admission and a successful signed S3 list request.
+Readiness returns 503 when checks fail, during startup migrations and during
+shutdown drain. Dependency probes run in parallel for up to 3 seconds, and
+the S3 readiness response is limited to 16 KiB. Set `migrate_on_start = true`
+only for an operator-approved forward migration. The store still requires
+its installation identity and admission mode to be initialized through the
+store bootstrap path.
 
 ## Build static Linux binaries
 
@@ -111,11 +156,12 @@ Run from `server/` with Docker Buildx and a running daemon.
 CHECKLIST_BUILD_SERVER_BASE_TEST=1 ./scripts/build-linux.sh x86_64
 ```
 
-The first command builds for both x86_64 and aarch64. The second builds for one
-architecture. Buildx needs a builder that can execute the requested platform,
-natively or with emulation. The Alpine builder uses musl and checks each
-binary's ELF headers for a dynamic interpreter and shared libraries. The
-stripped binaries export to `target/linux/<arch>/`. Compose uses the same
-build stage for its server image. The optional third command also exports the
-static `server_base` test binary. Run it in an isolated native Linux container
-with loopback only and the artifact directory mounted read-only.
+The first command builds for both x86_64 and aarch64. The second builds one
+architecture. The script includes the checked-in PostgreSQL query metadata
+for the offline build. The Alpine builder uses musl and checks each ELF
+binary for a dynamic interpreter and shared libraries. The stripped binaries
+export to `target/linux/<arch>/`. The optional third command also exports the
+static `server_base` test binary. Use an isolated native Linux container, the
+artifact directory mounted read-only and a writable fixture directory. Set
+`CHECKLIST_SERVER_BASE_BINARY` to the exported server and
+`CHECKLIST_SERVER_BASE_WORK` to the fixture directory for the process tests.

@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM checklist.worker_jobs WHERE kind = $1 AND dedupe_key = $2\n           AND project_id IS NOT DISTINCT FROM $3 AND machine_id IS NOT DISTINCT FROM $4\n           AND target_id = $5 AND expected_target_generation IS NOT DISTINCT FROM $6",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "849755cdfff848b875acd781da5d692247142edfa3606dd4d4cfc6eadb99b06a"
+}

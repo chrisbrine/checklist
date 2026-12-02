@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.internal_receipts AS r\n             (id,project_id,family,revision,subject_id,created_at,details)\n         VALUES ($1,$2,'operation_authority',1,$3,clock_timestamp(),$4)\n         ON CONFLICT (id) DO UPDATE SET revision = r.revision + 1, details = EXCLUDED.details, state = NULL\n         WHERE r.family = EXCLUDED.family AND r.subject_id = EXCLUDED.subject_id\n           AND r.project_id IS NOT DISTINCT FROM EXCLUDED.project_id\n           AND r.details->'removes_content' = EXCLUDED.details->'removes_content'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "17793b256658129af6019e7dc53f7959bcd7b700dff24412a10f9789b7ad749f"
+}

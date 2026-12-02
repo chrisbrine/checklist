@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.operations o SET state = 'succeeded', revision = o.revision + 1,\n             outcome_unknown = false, recoverable = false, interruption_code = NULL,\n             interruption_replay_until = NULL, terminal_at = COALESCE(o.terminal_at, clock_timestamp())\n         FROM checklist.operation_semantic_commits proof\n         WHERE o.id = proof.operation_id AND ($1::uuid IS NULL OR o.id = $1)\n           AND (o.state IN ('queued','running') OR (o.state = 'failed' AND (o.recoverable OR o.method = 'backup_create')))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5628529aeaadd650da355e01049c25747cb92a04a02a6a0b6f3cd2f7cb048789"
+}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation SET admission_mode = $2\n             WHERE admission_mode = $1 AND NOT EXISTS (SELECT FROM checklist.events_default)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8027919ec690dddb6c9cf024764b4bcf2e1934b16405f6cfe4b44a4d7931d38b"
+}

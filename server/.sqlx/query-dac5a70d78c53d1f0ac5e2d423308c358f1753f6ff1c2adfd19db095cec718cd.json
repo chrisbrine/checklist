@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.worker_jobs SET state = $4, last_error_code = $5,\n                 lease_owner = NULL, lease_until = NULL,\n                 available_at = COALESCE(clock_timestamp() + $6 * interval '1 second', available_at)\n             WHERE id = $1 AND state = 'leased' AND lease_owner = $2 AND lease_epoch = $3\n               AND lease_until > clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dac5a70d78c53d1f0ac5e2d423308c358f1753f6ff1c2adfd19db095cec718cd"
+}

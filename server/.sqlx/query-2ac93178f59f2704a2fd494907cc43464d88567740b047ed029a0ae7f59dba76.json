@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT server_id, incarnation, authority_epoch::bigint AS \"authority_epoch!\",\n                  admission_mode, pg_is_in_recovery() AS \"replica!\",\n                  (current_setting('transaction_read_only') = 'on') AS \"read_only!\",\n                  EXISTS (SELECT FROM checklist.promotion_boundary WHERE promoted_at IS NULL)\n                    AS \"unpromoted!\",\n                  EXISTS (SELECT FROM checklist.events_default) AS \"events_misplaced!\"\n           FROM checklist.installation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "server_id"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "incarnation",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "authority_epoch!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "admission_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "admission_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "replica!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "read_only!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "unpromoted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "events_misplaced!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "2ac93178f59f2704a2fd494907cc43464d88567740b047ed029a0ae7f59dba76"
+}

@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.operations SET state = 'queued', revision = revision + 1,\n               grant_generation = $2, captured_removal_epoch = $3, terminal_at = NULL,\n               started_at = NULL, recoverable = false, interruption_code = NULL,\n               interruption_replay_until = NULL\n           WHERE id = $1 AND removal_scope = $4 RETURNING revision::bigint AS \"revision!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4c43a0a0b48de3d2dfd0e9d4ed5dfc934705e50754f096a48427c1c776a31e7c"
+}

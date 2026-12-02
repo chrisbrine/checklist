@@ -18,6 +18,13 @@ pinned decision `2f621029` ("local mode stays the default").
    read-only mirror, pushed by the Nalgrove `fleet-git-mirror` timer every 5 minutes.
 8. All implementation and review runs on Codex Sol 6.2 with an effort per task. This work uses
    this plan document, not Checklist tickets.
+9. Owner direction, 1 December 2026 (later the same day): the app gets the Agents section, is
+   pre-set up for the server, and is reduced to what the owner needs: mostly watching tickets,
+   plus what the owner must verify (Needs You answers, approvals and owner reviews) and notes.
+   Agents make all other changes through MCP. Phase 0c defines this (`docs/server/ui.md`).
+10. Owner direction, 1 December 2026: the server is built modularly. Each build and test run
+    compiles and tests only the crates a change affects, so builds and tests stay fast. Package
+    2E supplies the tools; every brief follows the rule.
 
 ## Facts this plan uses (measured 1 December 2026)
 
@@ -105,8 +112,10 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 |---|---|---|---|---|
 | 0a | Contracts: architecture, API, event stream, MCP over HTTP, authentication, PostgreSQL schema, data mapping from every SQLite record type, objects, cache, move format, differential tests, work breakdown | xhigh | Two new Sol reviewers find no blocking issue | done 1 Dec after 3 fix rounds (reviews `review-0a-*.md`); 3 move-transform and 2 should-fix items carried to packages 7Aa/7Ab/2B/4B (`work-breakdown.md`) |
 | 0b | Rust workspace and local Compose bundle (PostgreSQL + Garage) | medium | `cargo build`, `cargo test`, `cargo clippy` pass; Compose bundle starts and passes its health checks | done 1 Dec after 2 fix rounds (reviews `review-0b*.md`); server image 31 MB, 9.6 MiB idle; open should-fix for phase 2: reject Garage-incompatible bucket aliases before provisioning |
+| 0c | Minimal client UI, Agents section and client pre-setup (`ui.md`, client packages) | high | Independent Sol review passes | queued 1 Dec |
+| 2E | Modular build and test tools: affected-crate selection, fast dev profile and linker, one test binary per area, cached Docker dependency layer, measured times | high | Measured: a one-crate change rebuilds and tests only that crate and its dependents; times recorded | queued 1 Dec (after 2A and 2B) |
 | 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | done 1 Dec: Garage 2.6.0 chosen (peak 117 MiB, 10,000-key delete 1.3 s); the local bundle moves from SeaweedFS to Garage in phase 2 |
-| 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | |
+| 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | 2A (HTTPS base, limits) and 2B (store, admission, events, queues) done 1 Dec; 2C, 2D, 2E next |
 | 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | |
 | 4 | Object service | high | Clear list equals the removed objects | |
 | 5 | Clients: Rust CLI and MCP shim, machine host; Swift app HTTPS client, server URL and pairing, owner device key | high / xhigh | App works against a remote server with no local files | |

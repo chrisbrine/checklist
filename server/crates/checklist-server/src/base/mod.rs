@@ -1,0 +1,174 @@
+mod dependencies;
+pub mod framing;
+mod health;
+mod listener;
+pub mod parts;
+mod routing;
+mod settings;
+mod tls;
+
+use axum::{Router, http::uri::Authority};
+use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
+use checklist_store::Store;
+use framing::{FrameBudget, FrameKind};
+use health::Probes;
+use listener::{LimitedListener, Peer};
+use settings::Settings;
+use std::{error::Error, time::Duration};
+use tokio::{net::TcpListener, signal, time::timeout};
+use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
+
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(3);
+const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
+const CLIENT_CONNECTIONS: usize = 96;
+const OPERATOR_CONNECTIONS: usize = 8;
+
+pub async fn run() -> Result<(), Box<dyn Error>> {
+    run_with_client_routes(Router::new()).await
+}
+
+/// Compose the server infrastructure with ordinary public application routes.
+pub async fn run_with_client_routes(application: Router) -> Result<(), Box<dyn Error>> {
+    run_with_routes(application, Router::new()).await
+}
+
+/// Explicit document routes receive the larger ingress limit. Both routers
+/// share the request, decode and queued output budget.
+pub async fn run_with_routes(application: Router, documents: Router) -> Result<(), Box<dyn Error>> {
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+                .with_filter(filter_fn(|metadata| {
+                    metadata.target().starts_with("checklist_server::")
+                })),
+        )
+        .init();
+    std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
+
+    let config = Settings::load()?;
+    let tls = tls::configure(&config).await?;
+    let (postgres, objects) = tokio::try_join!(
+        dependencies::database(&config),
+        dependencies::objects(&config)
+    )?;
+    let probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
+    let client = TcpListener::bind(config.listen_addr)
+        .await
+        .map_err(|_| "could not bind client listener")?;
+    let operator = TcpListener::bind(config.operator_listen_addr)
+        .await
+        .map_err(|_| "could not bind operator listener")?;
+    let operator_authority = operator.local_addr()?.to_string().parse()?;
+    let client_authority = match config.authority {
+        Some(authority) => authority.0,
+        None => client.local_addr()?.to_string().parse::<Authority>()?,
+    };
+
+    let budget = FrameBudget::default();
+    let client_routes = routing::health_ingress(probes.client_routes())
+        .merge(routing::application_ingress(
+            application,
+            budget.clone(),
+            FrameKind::Ordinary,
+        ))
+        .merge(routing::application_ingress(
+            documents,
+            budget,
+            FrameKind::Document,
+        ));
+    let client_routes = routing::authority_ingress(client_routes, client_authority);
+    let operator_routes = routing::authority_ingress(
+        routing::health_ingress(probes.operator_routes()),
+        operator_authority,
+    );
+
+    let shutdown = shutdown_signal()?;
+    let control = Control::new();
+    let client = bounded_server(client, CLIENT_CONNECTIONS, &control);
+    let operator = bounded_server(operator, OPERATOR_CONNECTIONS, &control);
+    let client = async move {
+        let routes = client_routes.into_make_service();
+        match tls {
+            Some(tls) => {
+                client
+                    .acceptor(RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT))
+                    .serve(routes)
+                    .await
+            }
+            None => client.serve(routes).await,
+        }
+    };
+    let serve = async move {
+        tokio::try_join!(client, operator.serve(operator_routes.into_make_service()))
+    };
+    tokio::pin!(serve);
+
+    if config.migrate_on_start {
+        let probes = probes.clone();
+        tokio::spawn(async move {
+            if matches!(
+                timeout(Duration::from_secs(60), Store::migrate(&postgres)).await,
+                Ok(Ok(()))
+            ) {
+                probes.finish_starting();
+            } else {
+                tracing::error!("startup migration did not complete");
+            }
+        });
+    }
+    tracing::info!("server listening");
+    tokio::select! {
+        result = &mut serve => { result?; }
+        () = shutdown => {
+            probes.start_quiescing();
+            control.graceful_shutdown(Some(DRAIN_TIMEOUT));
+            if let Ok(result) = timeout(DRAIN_TIMEOUT, &mut serve).await {
+                result?;
+            }
+        }
+    }
+    tracing::info!("server stopped");
+    Ok(())
+}
+
+fn bounded_server(socket: TcpListener, connections: usize, control: &Control) -> Server<Peer> {
+    let mut server = Server::from_listener(LimitedListener::new(socket, connections))
+        .handle(Handle::with_control(control.clone()))
+        .http1_only()
+        .first_request_timeout(HEADER_TIMEOUT);
+    server
+        .http_builder()
+        .http1()
+        .header_read_timeout(HEADER_TIMEOUT)
+        .max_headers(64)
+        .max_buf_size(32 * 1024)
+        // Keep the charged body Bytes in Hyper's write queue until consumed by
+        // the transport. Flattening copies the body and drops its permits early.
+        .writev(true);
+    server
+}
+
+fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
+    #[cfg(unix)]
+    let mut terminate = signal::unix::signal(signal::unix::SignalKind::terminate())?;
+
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = terminate.recv() => tracing::info!(signal = "SIGTERM", "shutting down"),
+            result = signal::ctrl_c() => log_interrupt(result),
+        }
+        #[cfg(not(unix))]
+        log_interrupt(signal::ctrl_c().await);
+    })
+}
+
+fn log_interrupt(result: std::io::Result<()>) {
+    match result {
+        Ok(()) => tracing::info!(signal = "SIGINT", "shutting down"),
+        Err(_) => tracing::error!("could not listen for SIGINT"),
+    }
+}

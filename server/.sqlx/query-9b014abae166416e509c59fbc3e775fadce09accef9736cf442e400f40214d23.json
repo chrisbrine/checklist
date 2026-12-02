@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT FROM checklist.internal_receipts\n               WHERE id = $1 AND family = 'operation_authority' AND state = $2\n           ) AS \"started_here!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "started_here!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9b014abae166416e509c59fbc3e775fadce09accef9736cf442e400f40214d23"
+}

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.worker_jobs SET lease_until = clock_timestamp() + interval '30 seconds'\n               WHERE id = $1 AND state = 'leased' AND lease_owner = $2 AND lease_epoch = $3\n                 AND lease_until > clock_timestamp() RETURNING lease_until AS \"until!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "until!",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.worker_jobs",
+            "name": "lease_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "67405482e66c0285d53fcf871724f9378a763f7819d6f5dfcea4eb55a2d356dd"
+}

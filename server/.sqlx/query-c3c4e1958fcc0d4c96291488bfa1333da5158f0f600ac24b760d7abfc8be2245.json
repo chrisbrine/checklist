@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.promotion_boundary\n                (source_snapshot_id, source_fence_id, target_incarnation)\n             SELECT $1, $2, $3 FROM checklist.installation WHERE admission_mode = 'importing'\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        },
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c3c4e1958fcc0d4c96291488bfa1333da5158f0f600ac24b760d7abfc8be2245"
+}

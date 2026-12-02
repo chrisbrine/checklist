@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation\n             SET incarnation = $1, authority_epoch = authority_epoch + 1,\n                 event_window_epoch = event_window_epoch + 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2a3ed6a4e54949548d5e7ba657520df57698dbce8a18d9889f27017520f8a2a3"
+}

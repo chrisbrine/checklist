@@ -1,0 +1,132 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.principal::text AS \"principal!\", c.command_id::text AS \"command_id!\",\n                  c.project_id::text AS \"project_id?\", c.method, c.digest::bytea AS \"digest?\",\n                  c.legacy_digest, c.incarnation, c.state,\n                  (c.state = 'expired' OR COALESCE(c.replay_until <= clock_timestamp()\n                      AND c.protected_refcount = 0, false)) AS \"expired!\",\n                  c.result::jsonb AS \"result?\", c.payload_id, c.outcome_code\n           FROM checklist.legacy_principal_bindings b\n           JOIN checklist.promotion_boundary p ON p.source_snapshot_id = b.source_snapshot_id\n           JOIN checklist.commands c ON c.principal = b.legacy_principal\n           WHERE b.verified_principal = $1 AND lower(c.command_id COLLATE \"C\") = $2\n             AND c.project_id IS NOT DISTINCT FROM $3 AND c.receipt_kind = 'command'\n             AND c.legacy_digest IS NOT NULL\n           LIMIT 2 FOR UPDATE OF c",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "principal!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "command_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "project_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "method",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.commands",
+            "name": "method"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "digest?",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "legacy_digest",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.commands",
+            "name": "legacy_digest"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "incarnation",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.commands",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.commands",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "expired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "result?",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "payload_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.commands",
+            "name": "payload_id"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "outcome_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.commands",
+            "name": "outcome_code"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      true,
+      null,
+      true,
+      true,
+      false,
+      null,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "1c5771e746098646a94d6625f134c144bc28c1f17ced953b5d701d9f3481e965"
+}

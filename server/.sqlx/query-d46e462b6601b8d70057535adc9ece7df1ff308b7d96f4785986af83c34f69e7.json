@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT admission_mode FROM checklist.installation",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "admission_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.installation",
+            "name": "admission_mode"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d46e462b6601b8d70057535adc9ece7df1ff308b7d96f4785986af83c34f69e7"
+}
