@@ -70,13 +70,13 @@ component checks can run earlier against their own fixtures.
 |---|---|---|---|
 | 4A / high | Versioned uploads/reads, holds and exact transfer. `checklist-objects/src/{versions,uploads,reads}/`, `checklist-api/src/object_routes/`. | 2B, 2C, 3A, 5A | `checklist-difftest/tests/object_lifecycle.rs`. Verify bytes, exact key, range, expiry and per-send authority checks, replay and publisher race. |
 | 4B / high | Exact schedules, cleanup, backup capture/proof, typed portable export and Trash. `checklist-objects/src/{cleanup,backups}/`, `checklist-api/src/object_retention/`. | 3Hb, 4A | `checklist-difftest/tests/object_retention.rs`. Compare reviewed and actual sets, check holds, pre-admitted removal vs snapshot, restart before reconciliation, long-stalled Trash and portable/recovery isolation. |
-| 5B / high | CLI/stdio MCP and host transport. `checklist-client/src/{commands,events,mcp}/`, `checklist-cli/src/{commands,shim,host}/`, CLI dispatch root. | 5A, 4A | `checklist-difftest/tests/client_protocol.rs`. Component route fragments for bootstrap/network loss and operation recovery. Check mint before first send and preserve the exact pair across retries. Full assembled dual MCP parity at 3I. |
-| 5C / xhigh | Swift HTTPS, Keychain, signed pairing, SSE/ETag and transfers. `Sources/ChecklistApp/Remote/` and dedicated client transport/settings call sites. | 3I | Signed test app capture/answer/approve over the network, stale proof refusal and reconnect. Own `Tests/ChecklistRemoteClientTests/`. |
+| 5B / high | CLI, stdio MCP, machine host and client pre-setup templates. `checklist-client/src/{commands,events,mcp}/`, `checklist-cli/src/{commands,shim,host}/`, CLI dispatch root, `deploy/clients/macos/` templates. | 5A, 4A | `checklist-difftest/tests/client_protocol.rs`. Check explicit origin, trust refusal, broker isolation, bootstrap, network loss, mint before first send, and same-pair recovery. Full assembled dual MCP parity at 3I. Real desktop/container discovery waits for the native/deployed gates. |
+| 5C / xhigh | Separate Swift package, signed remote transport, Keychain, Connection, updates and staging. See [macOS app packages](#macos-app-packages). | 3I, 5B | Signed test app pairs and reconnects over HTTPS with an isolated identity. Check TLS, proof refusal, trusted write receipt recovery, ETags and SSE reset. |
 | 6A / xhigh | Isolated Claude/Codex CLI providers, host attestation and identity source. `checklist-cli/src/providers/{claude_cli,codex_cli}/`, `checklist-api/src/host_attestation/`. | 3I, 5B, 3C, 3D | `checklist-difftest/tests/native_cli.rs`. Real disposable container enroll/claim/submit for both pins through the assembled registry. Sibling/session-registry tampering and shared-host tests. Limits stay diagnostic-only. |
-| 6B / high | Agents section and actual T3 Code identity mapping. `Sources/ChecklistApp/Agents/`, `checklist-cli/src/providers/t3/`. | 6A, 5C | `checklist-difftest/tests/native_t3.rs`. Two pinned real backing threads, forged browser identity, shared host and binding isolation. Verify truthful diagnostics when unsupported. |
+| 6B / high | Grouped owner Agents API and Swift view, plus actual T3 Code identity mapping. See [macOS app packages](#macos-app-packages). | 6A, 5C, 5D, 5E | Owner-only projection, Recent expiry without writes and real SSE invalidation including unlinked machines. `checklist-difftest/tests/native_t3.rs` keeps two pinned real backing threads, forged browser identity, shared host, binding isolation and truthful diagnostics when unsupported. |
 | 6C / xhigh | Mac Codex desktop queue, Claude peer relay, replies and independent closure observations. `checklist-cli/src/providers/{codex_desktop,claude_desktop}/` and `checklist-api/src/desktop_observations/`. | 3I, 5B, 6A | `checklist-difftest/tests/native_desktop.rs`. Real scoped Codex queue and Claude relay traces from queued/pickup to exact reply/ack. Test each existing Codex freshness/queue/process/host gate and ineligible route. Test confirmed closure using both independent proofs, and unknown cases. |
 | 6D / xhigh | Machine capture, workspace/symlink provenance and exact submit/review binding. `checklist-cli/src/source_capture/`, `checklist-api/src/source_capture/` and a review facade fragment. | 3I, 3D, 4A, 5B, 6A | `checklist-difftest/tests/native_capture.rs`. Actual dirty/untracked and link capture, scope refusal, verified upload bytes, and exact target digest consumed by assembled submit/review routes. |
-| 6E / high | Codex native thread start/self-attach and app composer fallback. `checklist-cli/src/providers/codex_handoff/`, `Sources/ChecklistApp/NativeHandoff/`, `checklist-api/src/native_handoff/`. | 5C, 6C | `checklist-difftest/tests/native_handoff.rs`. Record the host-returned thread ID and successful self-attach. Test refusal/unavailable/failure, real composer preparation and separate owner Send; no implied claim. |
+| 6E / high | Codex native thread start/self-attach and scoped ticket composer fallback. `checklist-cli/src/providers/codex_handoff/`, `checklist-api/src/native_handoff/` and the [macOS app package's handoff paths](#macos-app-packages). | 5D, 6C | `checklist-difftest/tests/native_handoff.rs`. Record the host-returned thread ID and self-attach. Test refused/unavailable/failed outcomes and real fallback preparation. Owner Send is a separate receipt. Neither route implies a claim. |
 | 7Aa / xhigh | Read-only SQLite exporter and descriptors. `checklist-cli/src/move_tool/export/`, `checklist-difftest/fixtures/7Aa/`. No migration. | 3I | `checklist-difftest/tests/move_export.rs`. Every registered family, allocated event tail and safe descriptor/path fixture. |
 | 7Ab / xhigh | Resumable destination DB/object import and verified identity linkage. `checklist-store/src/importer/`, `checklist-cli/src/move_tool/import/`, `checklist-store/migrations/070200_import.sql`. | 7Aa, 4B, 5A | `checklist-difftest/tests/move_import.rs`. Resume exact capture, conflicting digests/receipts, quarantined authority/effects and failed promotion. |
 | 7Ac / xhigh | Independent verifier and exact owned-copy rehearsal hand-in. `checklist-difftest/src/move_verify/`, `checklist-difftest/fixtures/7Ac/` and rehearsal evidence. No migration. | 7Ab | `checklist-difftest/tests/move_verify.rs`, then measured owned-copy rehearsal with durable freeze/reset/rollback fault injection and exact file/DB digests. Reviewer reads both sides independently. |
@@ -84,13 +84,78 @@ component checks can run earlier against their own fixtures.
 | 9A / xhigh | Independent security review. Own only approved review evidence. | 8A | Zero blockers against the exact immutable 9B candidate. Verify auth, leaks, effect recovery, transfer, backup and cutover boundaries. |
 | 9B / high | Candidate builds, compatibility, memory and release receipts. Own designated release scripts and evidence. | 8A | Lockfile build, clippy, affected tests, static Linux/signed universal Mac checks and all applicable promotion gates on the immutable 9A candidate. If candidate changes, apply affected-case review and require agreement on the new candidate hash. |
 | 10A / high | Authorized live move and cutoff proof. Own cutover evidence. | 9A and 9B pass same candidate, owner window | Verified freeze, promotion, first signed answer and eligible reconnect. Source stays fenced through restart. |
-| 10B / high | Move the Swift package and related scripts to `apps/macos/`. | 10A | Signed app and remote lifecycle smoke with source bundle/store preserved. |
+| 10B / high | Retire the root app from production build entry points after the verified switch to `apps/macos/`. Own the client retirement and rollback receipts. | 10A | Remote lifecycle smoke using the exact signed candidate. Preserve the replaced bundle, fenced source store and legacy differential harness. |
 
 Advertise desktop and capture capabilities independently after their exact installed
 traces qualify. Keep the documented native fallbacks when a real supported host is
 unavailable. No phase-3 mock advances a provider or owner-channel gate. Packages 9A
 and 9B can gather evidence concurrently. Both must approve the same candidate before
 promotion.
+
+## macOS app packages
+
+Use the [client design and screen inventory](ui.md). All Swift implementation
+and new Swift tests for the remote app live under `apps/macos/` from 5C.
+The repository root keeps the legacy app and service for the working
+installation through phase 10 and their 2D/3I differential harness. Build and
+stage the new package in its own fixed workspace with a persistent `.local/build`
+lane. Reconcile the package layout in `plan.md` and `architecture.md` in the
+next authorized contract edit. Fake transports cover cancellation, resource
+limits and UI states. In phases 5–8 a separately signed development identity
+and a disposable assembled server cover writes, auth and remote behavior.
+
+| ID / effort | Implementation and owning paths | Merge dependencies | Gate and owned test entrypoint |
+|---|---|---|---|
+| 5C / xhigh | Package and app shell, connection, staging and HTTPS transport. `apps/macos/Package.swift`, `Sources/ChecklistApp/{App,Connection,Transport}/`, `scripts/` and bundle metadata under `apps/macos/`. Own Keychain, journal, signing, exact transfers, SSE, ETags and projection cache. | 3I, 5B | `apps/macos/Tests/ChecklistTransportTests/` and signed stage smoke. Default, manual HTTPS, wrong CA/name/origin, wrong or expired pairing proof, real Secure Enclave and Keychain, single-flight refresh, stale/unknown command recovery, transfer revocation, lost/replayed events and scoped snapshot reset. Pair from a clean local profile with no legacy socket or store access. |
+| 5D / high | Ticket watching UI. `apps/macos/Sources/ChecklistApp/{Tickets,Epics,Evidence,ProjectInfo}/`. Own main navigation tabs, history, notes display and inspection. | 5C | `apps/macos/Tests/ChecklistWatchTests/`. Exercise cross-project and project paging, filters and search, status-only Active, retained Triage/batch history, stable Epic, Back/focus and exact attachment evidence including stale/refused paths. Test keyboard and large text at both specified sizes. |
+| 5E / xhigh | Needs You, signed notes and other owner decisions. `apps/macos/Sources/ChecklistApp/{NeedsYou,OwnerActions}/`. Own additive owner inbox projection fragments under `checklist-api/src/owner_inbox/` and `checklist-store/src/owner_inbox/` and the app-facing contract update where needed. Keep the existing workspace projection for other callers. | 5C, 5D, 3I | `apps/macos/Tests/ChecklistOwnerActionsTests/` and new server projection cases in `checklist-difftest/tests/owner_inbox.rs`. Verify signed note receipt, edited-form draft retention, exact-media and ticket review, partial answer, reported `not_checked`, approved key/target scope, `agent_rule_changes` field refusal, stale-target refusal, requester delivery and owner provenance. Apply the Draft media gate below. |
+| 6B / high | `apps/macos/Sources/ChecklistApp/Agents/`, `checklist-api/src/agents/` and `checklist-store/src/agents/` owner projection fragments, `checklist-cli/src/providers/t3/`. Own exact Agents route, response and event contract with the registry owner. | 6A, 5C, 5D, 5E | `apps/macos/Tests/ChecklistAgentsTests/` and `checklist-difftest/tests/{owner_agents,native_t3}.rs`. Group computers/sessions/ticket attempts with bounded paging. Verify isolation/role refusal, no paths or secrets, no N+1, exact scoped drill-down, live claim and health changes, reset/revoke, and unknown state when liveness evidence is missing. Apply the Recent and unlinked-machine gates below. Preserve all native T3 gates above. |
+| 6E / high | Client part in `apps/macos/Sources/ChecklistApp/NativeHandoff/`; native/API ownership is in the rollout table. | 5D, 6C | `apps/macos/Tests/ChecklistNativeHandoffTests/` plus the real native handoff test above. Open a prepared composer only for the scoped fallback. Verify pending owner Send and no implied new conversation or claim. |
+
+Swift source paths in 5C are relative to `apps/macos/`. 5C owns shared app
+composition and adds integration points for the feature packages. 5E and 6B
+hand in separate registrar fragments. The 3I registry owner wires the
+follow-on entries and tests the exported Client allowlist. 6B's grouped route
+does not change agent tool discovery. Each affected API contract, fixture and
+release route listing ships with its owning package.
+
+5E Draft media gate. In an `owner_only` project with `review_in_draft`, show
+a ready Draft in Needs You and omit unready items. Keep the count consistent.
+Verify the worker publish refusal and the successful owner path. Confirm the
+displayed ready publication set and separate signed publication and decision
+receipts. Refuse if the inspected Draft changes before publication or the
+published decision target changes before decision. Drop the publication reply,
+then recover the original receipt and resume on the published target without
+republishing. Verify scope-bound context approval when required. Refuse agent
+writes carrying owner provenance.
+
+6B Recent and unlinked-machine gates. Use a controlled clock and make no writes
+across a Recent expiry. Check that the open view drops aged history, updates
+counts, resets its old continuation and receives a fresh conditional response.
+Check that a quiet Current session remains current. Commit a change for a
+machine with no project link and verify owner All Projects invalidation on live
+delivery and replay. Project-filtered views and other issuers must receive no
+unlinked machine details or counts. Check revocation of the owner stream.
+
+5B owns installer-ready Mac provider entries and the host template. The 8A
+client gate uses a pinned qualification image, separate `/shared` mount,
+dedicated qualification broker and disposable Claude Code and Codex profiles.
+Qualify protected one-use code input, both generated entries and an authorized
+synthetic claim and submit. Qualify Mac pre-setup against the deployed route
+with disposable profiles. Activating the working Fleet shared entry belongs to
+the approved phase 10 rollout with separate Fleet authorization. Verify rollback
+restores the prior entry or its absence and provider discovery after restart.
+
+9A and 9B client gates cover the exact immutable production-signed bundle.
+9B runs it with its production ID and entitlements on an isolated supported
+Mac or test account with no access to the working installation. Qualify pairing,
+signing, Keychain access and wrong-origin refusal. Record the workload and
+physical-footprint gates on that bundle. Record and compare the 9A reviewed and
+9B staged signed bundle digests. At 10A compare the installed digest with both
+before the first production write. Use the matching bundle with the approved
+Mac provider entries and separately enrolled host. 10B retires old production
+entry points after the first answer and native reconnect. Keep the rollback
+bundle and previous profile entries until the installed checks pass.
 
 ## Carried contract items (orchestrator, 1 December 2026)
 
@@ -106,3 +171,4 @@ that owns them. That package's review fails while any of them stays open. Source
 | R5: the settled graph transform drops the kept-attachment audit pages | 7Aa, 7Ab | Export and import keep the kept-attachment audit pages; 7Ac verifies counts and hashes |
 | B2 follow-on (should-fix): one canonical fresh UUID spelling at proof verification and lookup | 2B | Normalize at every proof write and lookup; test mixed-case and braced input |
 | R8 follow-on (should-fix): order for retiring released pin rows and proof rows | 4B | State and test the retirement order |
+| 0c recheck R1 (blocking for 5E): the first owner decision on a ready media Draft can publish under a migrated basis the owner did not confirm (`.local/server/reports/review-0c-2.md`) | 5E | Resolve pending context through an exact signed reconciliation before the preview refresh, or preview the migrated result and require the confirmed post-migration bases in the publication transaction, for every item in the set. Tests: owner-only project with a ready Draft and retained context attention; changed unconfirmed bases leave publication untouched; the confirmed path reaches a decision; replay after a lost publication reply reuses the committed targets without a second publication |
