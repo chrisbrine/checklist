@@ -25,6 +25,7 @@ final class ConnectionModel {
     @ObservationIgnored private var client: ChecklistClient?
     @ObservationIgnored weak var watcher: WatchModel?
     @ObservationIgnored weak var inbox: OwnerInboxModel?
+    @ObservationIgnored weak var agents: AgentsModel?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
@@ -169,6 +170,7 @@ final class ConnectionModel {
     private func clearConnection() {
         watcher?.detach()
         inbox?.clear(resetScope: true)
+        agents?.hide()
         identity = nil
         fingerprint = nil
         approval = ""
@@ -184,6 +186,7 @@ final class ConnectionModel {
 
     private func startWatching(_ client: ChecklistClient) {
         inbox?.clear(resetScope: true)
+        agents?.hide()
         watchTask = Task { [weak self] in
             do {
                 try await client.watch { [weak self] bootstrap, changes, generation in
@@ -222,6 +225,7 @@ final class ConnectionModel {
         guard self.client === client else { throw CancellationError() }
         try await watcher?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
         if refreshInbox { try await inbox?.read(using: client, generation: generation) }
+        try await agents?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
     }
 
     private func loadDesignation(_ client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
@@ -260,9 +264,11 @@ final class ConnectionModel {
             status = "Waiting for the previous update to finish before reconnecting. Displayed information may be out of date."
         case .revoked:
             orchestrator = nil
+            agents?.hide()
             status = "This device’s access was revoked."
         case .authenticationRequired:
             orchestrator = nil
+            agents?.hide()
             status = "Unlock this Mac to reconnect."
         }
     }
@@ -273,6 +279,7 @@ final class ConnectionModel {
         case ClientError.trust: status = "The certificate or server name could not be verified by macOS."
         case ClientError.identityChanged:
             watcher?.detach()
+            agents?.hide()
             streamStatus = nil
             identity = nil
             orchestrator = nil

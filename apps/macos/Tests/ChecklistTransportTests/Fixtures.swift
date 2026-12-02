@@ -55,6 +55,7 @@ final class SoftwareDevice: DeviceSigning, @unchecked Sendable {
 
     func permit(_ count: Int = 1) { lock.withLock { permits += count } }
     func corruptSignature() { lock.withLock { tamper = true } }
+    func restoreSignature() { lock.withLock { tamper = false } }
     func publicKey(in account: String) throws -> Data { key.publicKey.x963Representation }
 
     func sign(_ message: Data, in account: String, reason: String) async throws -> Data {

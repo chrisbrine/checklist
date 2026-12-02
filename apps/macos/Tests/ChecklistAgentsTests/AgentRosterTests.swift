@@ -1,0 +1,433 @@
+import Foundation
+import XCTest
+@testable import ChecklistApp
+@testable import ChecklistTransport
+
+final class AgentRosterTests: XCTestCase, @unchecked Sendable {
+    func testRosterPagesExactComputersAndRetainedSessionsWithProjectCoverage() async throws {
+        let fixture = try OwnerFixture { request, reply, _ in
+            guard request.path == "/v1/agents" else { return false }
+            switch (agentArgs(request)["project_id"], agentArgs(request)["machine_id"], agentArgs(request)["cursor"],
+                    agentArgs(request)["include_ended"]) {
+            case ("p", nil, _, _):
+                agentPage(reply, [["machine_id": "one", "label": "Linked"]])
+            case (nil, nil, "computers-2", _):
+                agentPage(reply, [["machine_id": "unknown"]])
+            case (nil, nil, nil, _):
+                agentPage(reply, [["machine_id": "one", "label": "Linked", "last_verified_contact_at": "then"],
+                                  ["machine_id": "unlinked", "label": "Unlinked"]], next: "computers-2")
+            case (nil, "unknown", _, "true"):
+                agentPage(reply, [agentSession("retained", machine: nil, state: "ended", lastObserved: nil)])
+            case (nil, "unlinked", _, _):
+                agentPage(reply, [])
+            case ("p", "one", "sessions-2", _):
+                agentPage(reply, [agentSession("next", machine: "one")])
+            case ("p", "one", nil, _):
+                agentPage(reply, [agentSession("quiet", machine: "one", lastObserved: nil)], next: "sessions-2")
+            default:
+                reply.json(400, ["error": ["code": "INVALID_INPUT"]])
+            }
+            return true
+        }
+        try await fixture.withSession { _ in
+            let reads = AgentReads(client: fixture.client)
+            let first = try await reads.computers(project: nil, cursor: nil, generation: nil)
+            XCTAssertEqual(first.rows.map(\.id), ["one", "unlinked"])
+            XCTAssertEqual(first.rows.first?.lastVerifiedContact, "then")
+            let second = try await reads.computers(project: nil, cursor: first.next, generation: nil)
+            XCTAssertEqual(second.rows.map(\.label), ["Computer unknown"])
+            let unlinked = try await reads.sessions(machine: "unlinked", project: nil, includeEnded: false,
+                                                   cursor: nil, generation: nil)
+            XCTAssertTrue(unlinked.rows.isEmpty)
+            let retained = try await reads.sessions(machine: "unknown", project: nil, includeEnded: true,
+                                                   cursor: nil, generation: nil)
+            XCTAssertEqual(retained.rows.first?.state, "ended")
+            let filtered = try await reads.computers(project: "p", cursor: nil, generation: "1")
+            XCTAssertEqual(filtered.rows.map(\.id), ["one"])
+            let sessions = try await reads.sessions(machine: "one", project: "p", includeEnded: false,
+                                                   cursor: nil, generation: "1")
+            XCTAssertEqual(sessions.rows.first?.state, "current")
+            XCTAssertNil(sessions.rows.first?.lastObserved)
+            let next = try await reads.sessions(machine: "one", project: "p", includeEnded: false,
+                                               cursor: sessions.next, generation: "1")
+            XCTAssertEqual(next.rows.map(\.id), ["next"])
+            XCTAssertTrue(fixture.requests("/v1/agents").allSatisfy { agentArgs($0)["limit"] == "25" })
+        }
+    }
+
+    func testReceivedKeepsExactCopiesOriginAndSameKeyAcrossProjects() async throws {
+        let kinds = ["owner_direction", "answer", "verdict", "takeover", "handoff", "health", "note"]
+        let states = ["saved_for_pickup", "queued", "relayed", "held", "refused", "failed", "uncertain",
+                      "fenced", "acknowledged", "received", nil]
+        let phases = ["Saved for pickup", "Queued", "Relayed", "Held", "Refused", "Failed", "Uncertain",
+                      "Fenced", "Received", "Unavailable", "Unavailable"]
+        let fixture = try OwnerFixture { request, reply, _ in
+            guard request.path == "/v1/agents/selected/received" else { return false }
+            var rows = states.enumerated().map { index, state in
+                agentMessage(id: "repeat", delivery: "d-\(index)", kind: kinds[index % kinds.count], state: state)
+            }
+            rows.append(agentMessage(id: "wrong", delivery: "foreign", recipient: "other"))
+            rows.append(agentMessage(id: "general", delivery: nil))
+            rows.append(agentMessage(project: "p", ticket: nil, id: "plain", delivery: "plain", truncated: true))
+            rows.append(agentMessage(project: "q", ticket: "t2", id: "q", delivery: "q"))
+            agentPage(reply, rows)
+            return true
+        }
+        try await fixture.withSession { _ in
+            let page = try await AgentReads(client: fixture.client).received(session: "selected", project: nil, cursor: nil,
+                                                                            generation: nil)
+            let groups = AgentMessageGroup.group(page.rows)
+            XCTAssertEqual(groups.map(\.title), ["EX-1", "No ticket", "EX-1"])
+            XCTAssertEqual(groups.map(\.id.ticket), [WatchID("p", "t"), nil, WatchID("q", "t2")])
+            XCTAssertEqual(groups[0].messages.map(\.evidence.title), phases)
+            XCTAssertEqual(Set(groups[0].messages.map(\.kind)), Set(kinds))
+            XCTAssertEqual(Set(groups[0].messages.map(\.origin)), ["human_ui"])
+            XCTAssertEqual(Set(groups[0].messages.map(\.id)).count, states.count)
+            XCTAssertEqual(groups[1].messages.first?.id.message, "plain")
+            XCTAssertTrue(groups[1].messages.first?.truncated == true)
+        }
+    }
+
+    func testReceivedGroupsByteDistinctTicketsAndProjects() throws {
+        let composed = "health-é"
+        let decomposed = "health-e\u{301}"
+        let rows = try [
+            agentMessage(project: composed, ticket: composed),
+            agentMessage(project: composed, ticket: decomposed, delivery: "two"),
+            agentMessage(project: decomposed, ticket: composed),
+        ].map { row in
+            try XCTUnwrap(AgentMessage(wire(row), session: "selected", project: nil))
+        }
+        let groups = AgentMessageGroup.group(rows)
+        XCTAssertEqual(groups.count, 3)
+        XCTAssertEqual(Set(groups.compactMap(\.id.ticket)).count, 3)
+        XCTAssertEqual(Set(rows.map(\.id)).count, 3)
+        let foreign = try wire(agentMessage(recipient: decomposed))
+        XCTAssertNil(try AgentMessage(foreign, session: composed, project: nil))
+    }
+
+    func testFlatReceivedWireRequiresRecipientAndRecordedAcknowledgment() throws {
+        var row: [String: Any] = [
+            "project_id": "p", "task_id": "t", "task_key": "EX-1", "status_category": "done",
+            "message_id": "message", "sender": ["id": "issuer", "session_id": "writer", "display_name": "Writer"],
+            "origin": "human_ui", "kind": "note", "created_at": "sent", "body_preview": "literal", "body_truncated": true,
+            "delivery_id": "delivery", "recipient_generation": "1", "state": "addressed", "external_outcome": "relayed",
+            "delivery_created_at": "recorded", "delivery_updated_at": "updated", "received": true,
+        ]
+        XCTAssertNil(try AgentMessage(wire(row), session: "selected", project: "p"))
+        row["recipient_session_id"] = "selected"
+        let unacknowledged = try XCTUnwrap(AgentMessage(wire(row), session: "selected", project: "p"))
+        XCTAssertEqual(unacknowledged.evidence.title, "Addressed")
+        row["acknowledged_at"] = "ack time"
+        let acknowledged = try XCTUnwrap(AgentMessage(wire(row), session: "selected", project: "p"))
+        XCTAssertEqual(acknowledged.sender, "Writer")
+        XCTAssertEqual(acknowledged.preview, "literal")
+        XCTAssertTrue(acknowledged.truncated)
+        XCTAssertEqual(acknowledged.ticketStatus, "done")
+        XCTAssertEqual(acknowledged.evidence.state, "addressed")
+        XCTAssertEqual(acknowledged.evidence.display, "Received · Addressed · Relayed · recorded · updated · ack time")
+
+        row["received"] = false
+        row["delivery_id"] = nil
+        row["routing_id"] = "route"
+        let retained = try XCTUnwrap(AgentMessage(wire(row), session: "selected", project: "p"))
+        XCTAssertNil(retained.id.delivery)
+        XCTAssertEqual(retained.id.routing, "route".opaqueID)
+        XCTAssertEqual(retained.evidence.title, "Addressed")
+    }
+
+    @MainActor func testLaterPageSelectionSurvivesSessionEventRefreshAndRosterCursorReset() async throws {
+        let revision = Record<String>()
+        revision.add("initial")
+        let fixture = try OwnerFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/agents" where agentArgs(request)["machine_id"] == nil:
+                agentPage(reply, [["machine_id": "one", "label": "Linked"]])
+            case "/v1/agents" where agentArgs(request)["cursor"] == "expired" && revision.values.last == "reset":
+                revision.add("replaced")
+                reply.json(409, ["error": ["code": "CURSOR_RESET"]])
+            case "/v1/agents" where agentArgs(request)["cursor"] != nil:
+                agentPage(reply, [agentSession("selected", machine: "one", lastObserved: revision.values.last)])
+            case "/v1/agents":
+                agentPage(reply, [agentSession("first", machine: "one")],
+                          next: revision.values.last == "replaced" ? "fresh" : "expired")
+            case "/v1/agents/selected/received":
+                agentPage(reply, [agentMessage()])
+            default: return false
+            }
+            return true
+        }
+        defer { fixture.server.close() }
+        let client = fixture.client
+        _ = try await client.probe()
+        fixture.device.permit()
+        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
+                              confirmedServerID: fixture.service.serverID)
+        let stream = try await fixture.startStream(client)
+        defer { stream.cancel() }
+        do {
+            let model = AgentsModel()
+            model.show(client, coverage: .init(project: "p", generation: "1"))
+            try await waitForAgents { model.computers.page != nil }
+            model.setMachine("one")
+            try await waitForAgents { model.sessions.page != nil }
+            model.pageSessions(.next)
+            try await waitForAgents { model.sessions.page?.rows.first?.id == "selected" }
+            model.setSession(try XCTUnwrap(model.sessions.page?.rows.first))
+            try await waitForAgents { model.received.page != nil }
+
+            revision.add("event")
+            let event = try JSONDecoder().decode(ResourceInvalidation.self, from: JSONEncoder().encode([
+                "event_id": "session-change", "entity_kind": "session", "entity_id": "selected",
+                "project_id": "p", "kind": "updated",
+            ]))
+            try await model.reconcile(nil, changes: [event], generation: .init(limit: .seconds(5)), client: client)
+            XCTAssertEqual(model.session?.lastObserved, "event")
+            XCTAssertNotNil(model.received.page)
+
+            revision.add("manual")
+            let requestsBeforeRefresh = fixture.requests("/v1/agents").count
+            model.refresh()
+            try await waitForAgents { fixture.requests("/v1/agents").count > requestsBeforeRefresh && !model.loading }
+            XCTAssertEqual(model.session?.lastObserved, "manual")
+            XCTAssertNotNil(model.received.page)
+
+            revision.add("reset")
+            model.pageSessions(.next)
+            try await waitForAgents { model.sessions.page?.next == "fresh" && !model.loading }
+            XCTAssertEqual(model.session?.lastObserved, "replaced")
+            XCTAssertNotNil(model.received.page)
+        }
+        stream.cancel()
+        _ = await stream.result
+        await client.close()
+    }
+
+    @MainActor func testSelectedMessageReadsLiteralFullTextAndDiscardsOldSelection() async throws {
+        let text = String(repeating: "**literal** café\n", count: 18_000)
+        let delayed = Record<LoopbackHTTPS.Reply>()
+        let fixture = try OwnerFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/agents" where agentArgs(request)["machine_id"] != nil:
+                agentPage(reply, [agentSession("selected", machine: "one"), agentSession("other", machine: "one")])
+            case "/v1/agents":
+                agentPage(reply, [["machine_id": "one", "label": "Linked"]])
+            case "/v1/agents/selected/received" where agentArgs(request)["message_id"] == "plain":
+                reply.send(200, bytes: Data(text.utf8), headers: [
+                    "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
+                ])
+            case "/v1/agents/selected/received" where agentArgs(request)["message_id"] == "delayed":
+                delayed.add(reply)
+            case "/v1/agents/selected/received":
+                agentPage(reply, [agentMessage(ticket: nil, id: "plain", truncated: true), agentMessage(id: "delayed")])
+            case "/v1/agents/other/received":
+                agentPage(reply, [agentMessage(ticket: nil, id: "plain", recipient: "other")])
+            default: return false
+            }
+            return true
+        }
+        defer { fixture.server.close() }
+        let client = fixture.client
+        _ = try await client.probe()
+        fixture.device.permit()
+        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
+                              confirmedServerID: fixture.service.serverID)
+        let model = AgentsModel()
+        let scope = AgentCoverage(project: nil, generation: nil, visibleGrants: ["p".opaqueID: "1"])
+        model.show(client, coverage: scope)
+        try await waitForAgents { model.computers.page != nil }
+        model.setMachine("one")
+        try await waitForAgents { model.sessions.page != nil }
+        let sessions = try XCTUnwrap(model.sessions.page?.rows)
+        model.setSession(sessions[0])
+        try await waitForAgents { model.received.page?.rows.count == 2 }
+        let rows = try XCTUnwrap(model.received.page?.rows)
+        let fullText = try await model.messageText(rows[0].id, session: "selected", coverage: scope)
+        XCTAssertTrue(fullText == text)
+        let request = try XCTUnwrap(fixture.requests("/v1/agents/selected/received").last)
+        XCTAssertEqual(request.headers["accept"], "text/plain")
+        XCTAssertEqual(agentArgs(request), ["project_id": "p", "message_id": "plain"])
+
+        let old = Task { try await model.messageText(rows[1].id, session: "selected", coverage: scope) }
+        defer { old.cancel() }
+        try await waitForAgents { delayed.values.count == 1 }
+        model.setSession(sessions[1])
+        try XCTUnwrap(delayed.values.first).send(200, bytes: Data("Old body".utf8), headers: [
+            "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
+        ])
+        do {
+            _ = try await old.value
+            XCTFail("The earlier session's body was returned")
+        } catch is CancellationError { }
+        await client.close()
+    }
+
+    @MainActor func testSingleMockStreamReconcilesReceiptTicketResetAndScopeRevocation() async throws {
+        let streams = Record<LoopbackHTTPS.Reply>()
+        let states = Record<String>()
+        states.add("active")
+        let delivery = Record<String>()
+        delivery.add("queued")
+        let unavailable = Record<Bool>()
+        let fixture = try OwnerFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/events":
+                reply.stream()
+                if request.headers["last-event-id"] == nil { reply.write(ActivityFrame.ready("ready")) }
+                streams.add(reply)
+            case "/v1/orchestrator":
+                OwnerFixture.respond(reply, data: ["designation": NSNull()])
+            case "/v1/projects":
+                OwnerFixture.respond(reply, data: ["projects": [["id": "p", "name": "P", "grant_generation": "1"]]])
+            case "/v1/tickets":
+                OwnerFixture.respond(reply, data: ["schema_version": 1, "tickets_page": [
+                    "tasks": [], "triages": [], "ordinary_ids": [], "matched_count": 0, "scoped_count": 0,
+                    "has_more": false, "statuses": [], "tags": [], "epics": [], "filter_triages": [],
+                ]])
+            case "/v1/workspace":
+                OwnerFixture.respond(reply, data: ["owner_inbox": [
+                    "version": 1, "status": "open", "actionable_count": 0, "rows": [], "has_more": false,
+                ]])
+            case "/v1/agents":
+                if agentArgs(request)["machine_id"] == nil {
+                    agentPage(reply, [["machine_id": "one", "label": "Linked"]])
+                } else if agentArgs(request)["cursor"] == "sessions-2" {
+                    agentPage(reply, [agentSession("selected", machine: "one")])
+                } else {
+                    agentPage(reply, [agentSession("first", machine: "one")], next: "sessions-2")
+                }
+            case "/v1/agents/selected/received":
+                if delivery.values.last == "relayed", unavailable.values.isEmpty {
+                    unavailable.add(true)
+                    reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE"]])
+                    return true
+                }
+                agentPage(reply, [agentMessage(ticketStatus: states.values.last ?? "active",
+                                               state: delivery.values.last ?? "queued")])
+            default: return false
+            }
+            return true
+        }
+        defer { fixture.server.close() }
+        let client = fixture.client
+        _ = try await client.probe()
+        fixture.device.permit()
+        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
+                              confirmedServerID: fixture.service.serverID)
+        let model = AgentsModel()
+        let watcher = WatchModel()
+        let inbox = OwnerInboxModel()
+        let connection = ConnectionModel(group: "", client: client)
+        connection.watcher = watcher
+        connection.inbox = inbox
+        connection.agents = model
+        let phase = Record<StreamStatus>()
+        let streamTask = Task {
+            try await client.watch { bootstrap, changes, generation in
+                try await connection.apply(bootstrap, changes: changes, generation: generation, from: client)
+            } status: { _ = phase.add($0) }
+        }
+        defer { streamTask.cancel() }
+        try await waitForAgents { phase.values.last == .current && inbox.count == 0 && watcher.tickets.value != nil }
+        model.show(client, coverage: .init(project: "p", generation: "1"))
+        try await waitForAgents { model.computers.page != nil }
+        model.setMachine("one")
+        try await waitForAgents { model.sessions.page != nil }
+        model.pageSessions(.next)
+        try await waitForAgents { model.sessions.page?.rows.first?.id == "selected" }
+        model.setSession(try XCTUnwrap(model.sessions.page?.rows.first))
+        try await waitForAgents { model.received.page != nil }
+        let original = try XCTUnwrap(model.received.page?.rows.first)
+        let live = try XCTUnwrap(streams.values.first)
+
+        delivery.add("acknowledged")
+        live.write(ActivityFrame.change("ack", cursor: "c2", project: "p", entityKind: "delivery", revision: 1))
+        try await waitForAgents { model.received.page?.rows.first?.evidence.title == "Received" }
+        XCTAssertEqual(model.sessions.cursor, "sessions-2")
+        XCTAssertEqual(model.session?.id, "selected")
+
+        for (offset, status) in ["done", "canceled", "active"].enumerated() {
+            states.add(status)
+            live.write(ActivityFrame.change("ticket-\(offset)", cursor: "t\(offset)", project: "p", entityKind: "task",
+                                            revision: 1))
+            try await waitForAgents { model.received.page?.rows.first?.ticketStatus == status }
+            let group = try XCTUnwrap(AgentMessageGroup.group(model.received.page?.rows ?? []).first)
+            XCTAssertEqual(group.id, original.group)
+            XCTAssertEqual(group.history, status != "active")
+            XCTAssertEqual(group.writable, status == "active")
+        }
+        XCTAssertEqual(fixture.requests("/v1/events").count, 1)
+        XCTAssertTrue(fixture.requests("/v1/commands/message_send").isEmpty)
+
+        delivery.add("relayed")
+        live.write(ActivityFrame.change("relay", cursor: "c3", project: "p", entityKind: "delivery", revision: 1))
+        try await waitForAgents { streams.values.count == 2 && model.computers.page != nil }
+        XCTAssertEqual(unavailable.values, [true])
+        XCTAssertEqual(fixture.requests("/v1/events").last?.headers["last-event-id"], "t2")
+        let replay = try XCTUnwrap(streams.values.last)
+        replay.write(ActivityFrame.change("relay", cursor: "c3", project: "p", entityKind: "delivery", revision: 1))
+        replay.write(ActivityFrame.ready("c3"))
+        try await waitForAgents { model.received.page?.rows.first?.evidence.title == "Relayed" }
+
+        replay.write(ActivityFrame.reset)
+        replay.end()
+        try await waitForAgents { streams.values.count == 3 && model.computers.page != nil }
+        XCTAssertNil(model.received.page)
+        XCTAssertNil(model.session)
+
+        model.setMachine("one")
+        try await waitForAgents { model.sessions.page != nil }
+        model.pageSessions(.next)
+        try await waitForAgents { model.sessions.page?.rows.first?.id == "selected" }
+        model.setSession(try XCTUnwrap(model.sessions.page?.rows.first))
+        try await waitForAgents { model.received.page != nil }
+        streams.values.last?.write(ActivityFrame.change("revoked", cursor: "r2", project: "p", entityKind: "grant",
+                                                        revision: 1, kind: "grant_revoked"))
+        try await waitForAgents { model.issue == "Project access was revoked." }
+        XCTAssertNil(model.received.page)
+        XCTAssertNil(model.sessions.page)
+        XCTAssertNil(model.computers.page)
+        streamTask.cancel()
+        _ = await streamTask.result
+        await client.close()
+    }
+}
+
+func agentArgs(_ request: LoopbackHTTPS.Request) -> [String: String] {
+    let items = URLComponents(string: "https://localhost/?" + (request.query ?? ""))?.queryItems ?? []
+    return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { first, _ in first })
+}
+
+func agentPage(_ reply: LoopbackHTTPS.Reply, _ rows: [[String: Any]], next: String? = nil,
+               generation: String? = nil) {
+    let target = generation.map { ["recipient_generation": $0] }
+    OwnerFixture.respond(reply, data: ["items": rows, "has_more": next != nil, "next_cursor": next as Any? ?? NSNull(),
+                                       "send_target": target as Any? ?? NSNull()])
+}
+
+func agentSession(_ id: String, machine: String?, state: String = "current", lastObserved: String? = "then") -> [String: Any] {
+    ["session_id": id, "machine_id": machine as Any? ?? NSNull(), "label": id, "provider": "codex",
+     "state": state, "observation_state": "unknown", "last_observed_at": lastObserved as Any? ?? NSNull()]
+}
+
+func agentMessage(
+    project: String = "p", ticket: String? = "t", ticketStatus: String = "active", id: String = "m",
+    delivery: String? = "d", recipient: String = "selected", kind: String = "note", state: String? = "queued",
+    truncated: Bool = false
+) -> [String: Any] {
+    ["project_id": project, "task_id": ticket as Any? ?? NSNull(), "task_key": "EX-1",
+     "ticket_status_category": ticketStatus, "message_id": id, "sender": "Fixture sender", "origin": "human_ui",
+     "kind": kind, "created_at": "then", "truncated": truncated, "text_preview": "**literal**",
+     "receipt": ["recipient_session_id": recipient, "delivery_id": delivery as Any? ?? NSNull(),
+                 "recipient_generation": state == "fenced" ? "1" : "2", "state": state as Any? ?? NSNull(),
+                 "acknowledged_at": state == "acknowledged" ? "ack time" as Any : NSNull()]]
+}
+
+@MainActor
+func waitForAgents(_ condition: () -> Bool) async throws {
+    let deadline = ContinuousClock.now + .seconds(8)
+    while !condition() {
+        guard ContinuousClock.now < deadline else { throw ClientError.offline }
+        try await Task.sleep(for: .milliseconds(20))
+    }
+}

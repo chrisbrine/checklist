@@ -27,10 +27,10 @@ struct OwnerNoteView: View {
             if let destination {
                 VStack(alignment: .leading, spacing: 10) {
                     if !prior.isEmpty {
-                        Picker("Note", selection: $correction) {
-                            Text("New note").tag("")
-                            ForEach(prior.compactMap { $0["id"].string }, id: \.self) { id in
-                                let description = prior.first { $0["id"].string == id }?.text("body") ?? id
+                        Picker("Note", selection: Binding(get: { correction.opaqueID }, set: { correction = $0.rawValue })) {
+                            Text("New note").tag("".opaqueID)
+                            ForEach(prior.compactMap { $0["id"].string.opaqueID }, id: \.self) { id in
+                                let description = prior.first { $0["id"].string.opaqueID == id }?.text("body") ?? id.rawValue
                                 Text("Correct \(String(description.prefix(60)))").tag(id)
                             }
                         }
@@ -39,13 +39,13 @@ struct OwnerNoteView: View {
                         Toggle("Owner direction requiring action", isOn: $direction)
                             .onChange(of: direction) { _, _ in route = "all" }
                         if !direction {
-                            Picker("Send to", selection: $route) {
-                                Text("Current handlers").tag("all")
+                            Picker("Send to", selection: Binding(get: { route.opaqueID }, set: { route = $0.rawValue })) {
+                                Text("Current handlers").tag("all".opaqueID)
                                 if subject.field == "task_id" {
-                                    Text("Holder").tag("holder")
-                                    Text("Triage orchestrator").tag("orchestrator")
-                                    ForEach(destination.recipients) { recipient in
-                                        Text(recipient.name).tag("session:" + recipient.id)
+                                    Text("Holder").tag("holder".opaqueID)
+                                    Text("Triage orchestrator").tag("orchestrator".opaqueID)
+                                    ForEach(destination.recipients, id: \.identity) { recipient in
+                                        Text(recipient.name).tag(("session:" + recipient.id).opaqueID)
                                     }
                                 }
                             }
@@ -127,7 +127,7 @@ struct OwnerNoteView: View {
     private func recipientDescription(_ destination: OwnerNoteDestination) -> String {
         let recipients = destination.recipients.filter { recipient in
             if direction || !correction.isEmpty || route == "all" { return true }
-            if route.hasPrefix("session:") { return "session:" + recipient.id == route }
+            if route.hasPrefix("session:") { return ("session:" + recipient.id).opaqueID == route.opaqueID }
             if route == "holder" { return ["holder", "handler", "registered_child"].contains(recipient.role) }
             return recipient.role == "triage_orchestrator"
         }
@@ -154,7 +154,7 @@ struct OwnerNoteView: View {
                                                      arguments: [.init(name: "task_id", value: id.id),
                                                                  .init(name: "limit", value: "40")])
             prior = history["messages"].array.filter {
-                $0["project_id"].string == id.project && $0["task_id"].string == id.id &&
+                $0["project_id"].string.opaqueID == id.project.opaqueID && $0["task_id"].string.opaqueID == id.id.opaqueID &&
                     $0["origin"].string == "human_ui" && $0["kind"].string == "note" &&
                     $0["note_revision_state"].string != "retracted"
             }
@@ -167,7 +167,7 @@ struct OwnerNoteView: View {
         defer { busy = false }
         do {
             issue = nil
-            let exact = destination.recipients.first { "session:" + $0.id == route }
+            let exact = destination.recipients.first { ("session:" + $0.id).opaqueID == route.opaqueID }
             let newNote = correction.isEmpty
             let narrowed = newNote && !direction && ["holder", "orchestrator"].contains(route) ? route : nil
             let action = try destination.action(body: bodyText, audience: narrowed,

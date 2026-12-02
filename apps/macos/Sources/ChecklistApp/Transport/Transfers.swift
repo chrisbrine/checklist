@@ -180,7 +180,7 @@ extension ChecklistClient {
         _ grant: TransferGrant, work: @escaping @Sendable (HTTPS, ServerOrigin) async throws -> T
     ) async throws -> T {
         try await verifyCurrentAuthority()
-        guard live, transfers.count < 2, !deniedProjects.contains(grant.projectID) else { throw ClientError.stale }
+        guard live, transfers.count < 2, !deniedProjects.contains(grant.projectID.opaqueID) else { throw ClientError.stale }
         guard grant.scope == binding?.scope else { throw ClientError.invalidOrigin }
         let advertised = service?.transferOrigin
         let transferOrigin: ServerOrigin
@@ -213,10 +213,10 @@ extension ChecklistClient {
                 try await transfer.value
             } onCancel: { transfer.cancel() }
             try checkStamp(stamp)
-            guard transfers[id] != nil, !deniedProjects.contains(grant.projectID) else { throw ClientError.revoked }
+            guard transfers[id] != nil, !deniedProjects.contains(grant.projectID.opaqueID) else { throw ClientError.revoked }
             return result
         } catch {
-            if deniedProjects.contains(grant.projectID) { throw ClientError.revoked }
+            if deniedProjects.contains(grant.projectID.opaqueID) { throw ClientError.revoked }
             if error is CancellationError { throw ClientError.transferInterrupted }
             if (error as? ClientError) == .offline { throw ClientError.transferInterrupted }
             throw error
@@ -224,7 +224,7 @@ extension ChecklistClient {
     }
 
     func cancelTransfers(project: String? = nil) {
-        for (id, transfer) in transfers where project == nil || transfer.project == project {
+        for (id, transfer) in transfers where project == nil || transfer.project.opaqueID == project.opaqueID {
             transfer.cancel()
             transfers[id] = nil
         }

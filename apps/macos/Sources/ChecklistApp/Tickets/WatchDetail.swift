@@ -93,7 +93,7 @@ struct WatchDetail: Sendable {
             detail.next = members.next
         case .project:
             detail.primary = try await scoped(base + ["settings"])
-            guard detail.primary["id"].string == id.id else { throw ClientError.invalidResponse }
+            guard detail.primary["id"].string.opaqueID == id.id.opaqueID else { throw ClientError.invalidResponse }
             await detail.add("Effective rules") { try await scoped(base + ["policy"]) }
             await detail.add("Taxonomy") { try await scoped(base + ["taxonomy"]) }
         case .evidence(let target):

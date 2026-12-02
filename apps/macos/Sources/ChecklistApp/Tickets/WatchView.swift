@@ -1,3 +1,4 @@
+import ChecklistTransport
 import SwiftUI
 
 struct WatchView: View {
@@ -96,7 +97,20 @@ struct WatchView: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                 }
-                if model.tab == .tickets { ticketControls }
+                if model.tab == .tickets {
+                    ticketControls
+                    if let session = model.query.actualAssignee {
+                        HStack {
+                            Text("Actual assignee · \(session)").lineLimit(1).truncationMode(.middle)
+                            Button("Clear assignee filter", systemImage: "xmark.circle") {
+                                var next = model.query
+                                next.actualAssignee = nil
+                                model.setQuery(next)
+                            }
+                        }
+                        .font(.subheadline)
+                    }
+                }
             }
             .padding(14)
             Divider()
@@ -159,19 +173,25 @@ struct WatchView: View {
         }
     }
 
-    private func filter<T: Equatable>(_ title: String, value: T, at path: WritableKeyPath<WatchQuery, T>) -> some View {
-        Button {
+    private func filter<T>(_ title: String, value: T, at path: WritableKeyPath<WatchQuery, T>,
+                           identity: (T) -> OpaqueID?) -> some View {
+        let isSelected = identity(model.query[keyPath: path]) == identity(value)
+        return Button {
             var next = model.query
             next[keyPath: path] = value
             model.setQuery(next)
         } label: {
-            if model.query[keyPath: path] == value { Label(title, systemImage: "checkmark") }
+            if isSelected { Label(title, systemImage: "checkmark") }
             else { Text(title) }
         }
     }
 
+    private func filter(_ title: String, value: String, at path: WritableKeyPath<WatchQuery, String>) -> some View {
+        filter(title, value: value, at: path, identity: { $0.opaqueID })
+    }
+
     private func optionalFilter(_ title: String, id: String?, at path: WritableKeyPath<WatchQuery, String?>) -> some View {
-        filter(title, value: id, at: path)
+        filter(title, value: id, at: path, identity: { $0.opaqueID })
     }
 
     private var closedToggle: some View {
@@ -248,7 +268,7 @@ struct WatchView: View {
         let triage = page.triages.first { page.members(in: $0).contains(where: { $0.id == row.id }) }
         return rowButton(.ticket(row.id), title: [row.value.text("key"), row.title].compactMap { $0 }.joined(separator: " · "),
                          subtitle: [row.status, model.selectedProject == nil ?
-                            model.projects.value?.first { $0.id.project == row.id.project }?.title : nil, triage?.title]
+                            model.projects.value?.first { $0.id.project.opaqueID == row.id.project.opaqueID }?.title : nil, triage?.title]
                             .compactMap { $0 }.joined(separator: " · "))
     }
 

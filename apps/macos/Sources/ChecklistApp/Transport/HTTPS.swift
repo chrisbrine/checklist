@@ -7,6 +7,7 @@ public enum ClientError: Error, Equatable, Sendable {
     case stale, revoked, reset, transferInterrupted, integrity, journalFull
     case keychain(Int32)
     case refused(status: Int, code: String?)
+    case ownerProofRefused(String?)
     case outcomeUnknown(String)
 
     static func network(_ error: Error) -> Error {
@@ -127,10 +128,11 @@ struct HTTPReply: Sendable {
             .contains { $0.trimmingCharacters(in: .whitespaces) == "no-store" } ?? false
     }
 
+    var refusalCode: String? { try? JSONDecoder().decode(Refusal.self, from: body).error.code }
+
     func validate() throws {
         guard (200...299).contains(response.statusCode) else {
-            let code = try? JSONDecoder().decode(Refusal.self, from: body).error.code
-            throw ClientError.refused(status: response.statusCode, code: code)
+            throw ClientError.refused(status: response.statusCode, code: refusalCode)
         }
     }
 

@@ -11,7 +11,7 @@ struct OwnerApproval: Sendable {
 
     init(entry: InboxEntry, record: WatchValue) throws {
         let project = entry.id.project.map(WatchValue.string) ?? .null
-        guard record["id"].string == entry.id.id, record["project_id"] == project,
+        guard record["id"].string.opaqueID == entry.id.id.opaqueID, record["project_id"] == project,
               case .object = record["target"], EvidenceTarget.isDigest(record["target"]["fingerprint"].string)
         else { throw WatchIssue.changed }
         self.entry = entry
@@ -48,7 +48,7 @@ struct OwnerApproval: Sendable {
             let workspaces = try machine.requireArray("workspaces")
             guard !ordered.isEmpty, ordered.count == providers.count, Set(ordered).count == ordered.count,
                   workspaces.isEmpty || entry.id.project == nil ||
-                    workspaces.contains(where: { $0["project_id"].string == entry.id.project })
+                    workspaces.contains(where: { $0["project_id"].string.opaqueID == entry.id.project.opaqueID })
             else { throw ClientError.invalidResponse }
             let normalized = try workspaces.map { workspace -> WatchValue in
                 guard Set(workspace.fields.keys) == ["id", "project_id", "root_ref", "root_fingerprint",

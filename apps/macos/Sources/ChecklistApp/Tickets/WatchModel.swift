@@ -32,7 +32,7 @@ final class WatchModel {
     @ObservationIgnored private var selection = UUID()
     @ObservationIgnored private var listCursor: String?
     @ObservationIgnored private var epicCursors: [String] = []
-    @ObservationIgnored private var deniedProjects: Set<String> = []
+    @ObservationIgnored private var deniedProjects: Set<OpaqueID> = []
 
     var detailPreviousAvailable: Bool { navigation.current?.cursors.isEmpty == false }
     var project: WatchRow? { projects.value?.first { $0.id == selectedProject } }
@@ -41,7 +41,7 @@ final class WatchModel {
     func reconcile(_ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
                    generation: ReconciliationGeneration, client: ChecklistClient) async throws {
         let replacing = self.client !== client
-        let revoked = Set(changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }.compactMap(\.projectID))
+        let revoked = Set(changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }.compactMap { $0.projectID.opaqueID })
         try generation.publish {
             if replacing { detach(); self.client = client; deniedProjects = [] }
             if bootstrap != nil {
@@ -55,11 +55,11 @@ final class WatchModel {
             available = true
         }
 
-        let affected = Set(changes.compactMap(\.projectID))
+        let affected = Set(changes.compactMap { $0.projectID.opaqueID })
         let global = bootstrap != nil || changes.contains { $0.projectID == nil }
-        let listingAffected = !revoked.isEmpty || (selectedProject.map { affected.contains($0.project) } ?? !affected.isEmpty)
+        let listingAffected = !revoked.isEmpty || (selectedProject.map { affected.contains($0.project.opaqueID) } ?? !affected.isEmpty)
         let detailAffected = navigation.current.map {
-            affected.contains($0.destination.id.project) || (!revoked.isEmpty && detail.isLoading)
+            affected.contains($0.destination.id.project.opaqueID) || (!revoked.isEmpty && detail.isLoading)
         } ?? false
         let projectsAffected = global || !revoked.isEmpty || changes.contains {
             ["project", "grant"].contains($0.entityKind ?? "")
@@ -100,14 +100,15 @@ final class WatchModel {
         clearPages()
     }
 
-    func selectProject(_ id: WatchID?) {
-        guard selectedProject != id || tab != .tickets else { return }
+    func selectProject(_ id: WatchID?, actualAssignee: String? = nil) {
+        guard selectedProject != id || tab != .tickets || actualAssignee != nil else { return }
         selectedProject = id
-        query = WatchQuery(project: id?.project)
         tab = .tickets
         expandedTriages = []
         navigation.close(restoreFocus: false)
-        reloadList()
+        let next = WatchQuery(project: id?.project, actualAssignee: actualAssignee)
+        if next == query { reloadList() }
+        else { setQuery(next) }
     }
 
     func selectTab(_ value: WatchTab) {
@@ -143,7 +144,7 @@ final class WatchModel {
     }
 
     func open(_ destination: WatchDestination, from source: WatchFocus? = nil) {
-        guard !deniedProjects.contains(destination.id.project) else { return }
+        guard !deniedProjects.contains(destination.id.project.opaqueID) else { return }
         navigation.open(destination, source: source ?? .row(destination))
         reloadDetail()
     }
@@ -211,13 +212,13 @@ final class WatchModel {
         selection = UUID()
         action?.cancel()
         if let rows = projects.value {
-            projects = .loaded(rows.filter { !deniedProjects.contains($0.id.project) })
+            projects = .loaded(rows.filter { !deniedProjects.contains($0.id.project.opaqueID) })
         }
-        if navigation.entries.contains(where: { deniedProjects.contains($0.destination.id.project) }) {
+        if navigation.entries.contains(where: { deniedProjects.contains($0.destination.id.project.opaqueID) }) {
             navigation.close(restoreFocus: false)
             detail = .failed(.denied)
         }
-        if let selectedProject, deniedProjects.contains(selectedProject.project) {
+        if let selectedProject, deniedProjects.contains(selectedProject.project.opaqueID) {
             self.selectedProject = nil
             tab = .tickets
             query = WatchQuery()
@@ -248,14 +249,14 @@ final class WatchModel {
         let query = self.query
         let entry = navigation.current
         let denied = deniedProjects
-        let listingAllowed = query.project.map { !denied.contains($0) } ?? true
+        let listingAllowed = query.project.opaqueID.map { !denied.contains($0) } ?? true
         let tab = self.tab
         let listCursor = self.listCursor
         let detailCursor = entry?.cursors.last
         let epicCursor = epicCursors.last
         let roster = projects.value ?? []
         func projectGeneration(_ scope: String?) -> String? {
-            roster.first { $0.id.project == scope }?.value["grant_generation"].display
+            roster.first { $0.id.project.opaqueID == scope.opaqueID }?.value["grant_generation"].display
         }
         let scopeGeneration = projectGeneration(query.project)
         let detailGeneration = projectGeneration(entry?.destination.id.project)
@@ -265,7 +266,7 @@ final class WatchModel {
             guard case .array = result["projects"] else { throw ClientError.invalidResponse }
             return result["projects"].array.compactMap {
                 WatchRow($0, project: $0["id"].string)
-            }.filter { !denied.contains($0.id.project) }
+            }.filter { !denied.contains($0.id.project.opaqueID) }
         }
         async let newTickets = capture(readListing && listingAllowed && tab == .tickets) {
             try await fetchTickets(client, query: query, cursor: listCursor, generation: scopeGeneration, denied: denied)
@@ -332,7 +333,7 @@ extension WatchLoad {
 }
 
 private func fetchTickets(_ client: ChecklistClient, query: WatchQuery, cursor: String?, generation: String?,
-                          denied: Set<String>) async throws -> (page: WatchTicketPage, reset: Bool) {
+                          denied: Set<OpaqueID>) async throws -> (page: WatchTicketPage, reset: Bool) {
     func read(_ cursor: String?) async throws -> WatchTicketPage {
         let response = try await client.read(query.request(cursor: cursor, generation: generation))
         return try WatchTicketPage(response.decode(WatchValue.self), project: query.project, excluding: denied)

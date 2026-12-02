@@ -3,15 +3,19 @@ import CryptoKit
 import Foundation
 
 struct AnswerFileUpload: Sendable {
-    struct Pending: Codable, Equatable, Identifiable, Sendable {
+    struct Pending: Codable, Equatable, Sendable {
         let id: String
         let questionID: String
         let file: AnswerFile
 
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.id.opaqueID == rhs.id.opaqueID && lhs.questionID.opaqueID == rhs.questionID.opaqueID && lhs.file == rhs.file
+        }
+
         func recover(using client: ChecklistClient, request: OwnerRequest) async throws -> AnswerFile? {
             let current = try await OwnerRequest.read(client, entry: request.entry)
             guard current.fence == request.fence,
-                  current.fileQuestions.contains(where: { $0.id == questionID }) else { throw WatchIssue.changed }
+                  current.fileQuestions.contains(where: { $0.id.opaqueID == questionID.opaqueID }) else { throw WatchIssue.changed }
             let result = try await OwnerResult.recover(id, project: request.entry.id.project,
                                                        using: client, scope: client.currentScope())
             guard case .committed(_, let object) = result else { return nil }
@@ -95,7 +99,7 @@ struct AnswerFileUpload: Sendable {
 
 private extension AnswerFile {
     func validated(by object: WatchValue) throws -> Self {
-        guard object["state"].string == "published", object["object_id"].string == objectID,
+        guard object["state"].string == "published", object["object_id"].string.opaqueID == objectID.opaqueID,
               object["object_version"].integer == objectVersion, object["sha256"].string == sha256 else {
             throw WatchIssue.changed
         }

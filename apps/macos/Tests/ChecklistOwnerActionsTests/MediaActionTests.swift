@@ -180,21 +180,27 @@ private final class MediaFixture: @unchecked Sendable {
             let bytes = request.path.hasSuffix("/original") ? Self.original : Self.attached
             reply.send(200, bytes: bytes, headers: ["Cache-Control": "no-store"])
         case "/v1/commands/media_context_approve":
+            guard service.verifiesCommand(request, projectIDInBody: true) else {
+                OwnerFixture.refuseOwnerProof(reply)
+                return true
+            }
             let fields = request.fields
             let valid = contextPending && fields["context_id"] as? String == "ctx-1" &&
                 fields["context_sha256"] as? String == fixtureDigest &&
                 fields["expected_project_revision"] as? Int == 21 &&
-                fields["observed_context_token"] as? String == context &&
-                service.verifiesCommand(request, projectIDInBody: true)
+                fields["observed_context_token"] as? String == context
             if valid { changes.add("context-approved") }
-            reply.json(OwnerFixture.receipt(request.headers["checklist-command-id"] ?? "", data: ["id": "ctx-1"],
-                                            code: valid ? nil : "INVALID_OWNER_PROOF"))
+            reply.json(valid ? 200 : 412, OwnerFixture.receipt(request.headers["checklist-command-id"] ?? "",
+                                                              data: ["id": "ctx-1"], code: valid ? nil : "TARGET_CHANGED"))
         case "/v1/commands/media_context_reconcile":
+            guard service.verifiesCommand(request, projectIDInBody: true) else {
+                OwnerFixture.refuseOwnerProof(reply)
+                return true
+            }
             let fields = request.fields
             let valid = attention && fields["attention_ids"] as? [String] == ["attention-1"] &&
                 fields["expected_revision"] as? Int == revision &&
-                fields["action"] as? String == "migrate" && fields["observed_context_token"] as? String == context &&
-                service.verifiesCommand(request, projectIDInBody: true)
+                fields["action"] as? String == "migrate" && fields["observed_context_token"] as? String == context
             let id = request.headers["checklist-command-id"] ?? ""
             let attempt = contextAttempts.add(id)
             if valid, flags.contains(.dropContextBeforeCommit), attempt == 1 { reply.drop(); return true }
@@ -203,7 +209,8 @@ private final class MediaFixture: @unchecked Sendable {
                 contextReceipts.add(id)
                 if flags.contains(.dropContextReply) { reply.drop(); return true }
             }
-            reply.json(OwnerFixture.receipt(id, data: ["id": "ctx-2"], code: valid ? nil : "INVALID_OWNER_PROOF"))
+            reply.json(valid ? 200 : 412, OwnerFixture.receipt(id, data: ["id": "ctx-2"],
+                                                              code: valid ? nil : "TARGET_CHANGED"))
         case "/v1/commands/media_round_publish":
             let id = request.headers["checklist-command-id"] ?? ""
             let selections = request.fields["items"] as? [[String: Any]] ?? []
@@ -271,6 +278,53 @@ private final class MediaFixture: @unchecked Sendable {
 }
 
 final class MediaActionTests: XCTestCase, @unchecked Sendable {
+    func testMediaReadsTwoByteDistinctLegacyAttachments() async throws {
+        let media = MediaFixture([])
+        let ids = ["health-é", "health-e\u{301}"]
+        let versions = [3, 7]
+        let references = [MediaFixture.attachmentReference, MediaFixture.managedReference]
+        let content = [MediaFixture.attached, MediaFixture.original]
+        let fixture = try OwnerFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/queries/media_round_header":
+                OwnerFixture.respond(reply, data: media.round())
+            case "/v1/queries/media_item_get":
+                var item = media.item()
+                var target = item["target"] as? [String: Any] ?? [:]
+                target["attachment_reference_ids"] = references
+                item["target"] = target
+                item["originals"] = ids.indices.map { i in [
+                    "reference_id": references[i], "attachment_id": ids[i], "name": "file-\(i)",
+                    "size": content[i].count, "sha256": content[i].ownerDigest,
+                    "object_version": versions[i], "availability": "available",
+                ] }
+                item["inspection_targets"] = ids.indices.map { i in [
+                    "attachment_id": ids[i], "attachment_revision": i + 1, "task_id": "t",
+                    "sha256": content[i].ownerDigest,
+                ] }
+                OwnerFixture.respond(reply, data: item)
+            case "/v1/queries/attachment_read":
+                let query = URLComponents(string: "https://localhost/?" + (request.query ?? ""))?.queryItems
+                guard let id = query?.first(where: { $0.name == "attachment_id" })?.value,
+                      let i = ids.firstIndex(where: { $0.opaqueID == id.opaqueID }) else { return false }
+                OwnerFixture.respond(reply, data: [
+                    "id": ids[i], "project_id": "p", "task_id": "t", "size": content[i].count,
+                    "sha256": content[i].ownerDigest, "mode": "managed", "availability": "available",
+                    "revision": i + 1, "object_version": versions[i], "name": "file-\(i)",
+                ])
+            default: return false
+            }
+            return true
+        }
+        try await fixture.withSession { _ in
+            let entry = try XCTUnwrap(InboxEntry(wire(mediaEntry())))
+            let result = try await MediaReview.read(fixture.client, entry: entry)
+            XCTAssertEqual(result.evidence.map(\.objectVersion), versions.map { Int64($0) })
+            XCTAssertEqual(result.evidence.map(\.sha256), content.map(\.ownerDigest))
+            XCTAssertEqual(fixture.requests("/v1/queries/attachment_read").count, 2)
+        }
+    }
+
     func testMixedAndDirectOriginalsRequireVerifiedBytesAndExactLeaseVersion() async throws {
         // media_authoring/reads.rs returns hold-backed and direct rows in `originals`.
         // media_intake/selected.rs qualifies the direct no-store lease and object version.

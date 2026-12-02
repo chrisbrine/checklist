@@ -15,11 +15,16 @@ enum NoteSubject: Hashable, Sendable {
 }
 
 struct OwnerNoteDestination: Sendable {
-    struct Recipient: Identifiable, Equatable, Sendable {
+    struct Recipient: Equatable, Sendable {
         let id: String
         let generation: String
         let name: String
         let role: String
+        var identity: OpaqueID { id.opaqueID }
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.identity == rhs.identity && lhs.generation == rhs.generation && lhs.name == rhs.name && lhs.role == rhs.role
+        }
 
         init(_ value: WatchValue) throws {
             id = try value.requiredText("session_id")
@@ -48,10 +53,10 @@ struct OwnerNoteDestination: Sendable {
                                                 arguments: [.init(name: "triage_id", value: id.id)])
         }
         let destination = result["owner_note_destination"]
-        guard destination["project_id"].string == id.project, destination[subject.field].string == id.id,
+        guard destination["project_id"].string.opaqueID == id.project.opaqueID, destination[subject.field].string.opaqueID == id.id.opaqueID,
               destination["writable"].bool == true else { throw WatchIssue.changed }
         let recipients = try destination.requireArray("recipients").map(Recipient.init)
-        guard Set(recipients.map(\.id)).count == recipients.count else { throw ClientError.invalidResponse }
+        guard Set(recipients.map(\.identity)).count == recipients.count else { throw ClientError.invalidResponse }
         return try Self(subject: subject, token: destination.requiredText("token"), recipients: recipients)
     }
 
@@ -87,7 +92,7 @@ struct OwnerNoteDestination: Sendable {
         }
         return try OwnerAction("message_send", project: id.project, subject: subject.field + ":" + id.id, fields: fields) {
             let current = try await Self.read(client, subject: subject)
-            guard current.token == token, current.recipients == recipients else { throw WatchIssue.changed }
+            guard current.token.opaqueID == token.opaqueID, current.recipients == recipients else { throw WatchIssue.changed }
         }
     }
 
@@ -99,7 +104,7 @@ struct OwnerNoteDestination: Sendable {
                                fields: ["task_id": .string(subject.id.id), "body": .string(body),
                                         "selections": .array(selections)]) {
             let current = try await Self.read(client, subject: subject)
-            guard current.token == token, current.recipients == recipients else { throw WatchIssue.changed }
+            guard current.token.opaqueID == token.opaqueID, current.recipients == recipients else { throw WatchIssue.changed }
         }
     }
 }
@@ -159,7 +164,7 @@ struct OwnerNoteMentions {
             let candidates = try row.requireArray("candidates")
             let choices = try candidates.enumerated().map { index, choice in
                 let target = choice["target"]
-                guard choice["project_id"].string == subject.id.project else { throw WatchIssue.changed }
+                guard choice["project_id"].string.opaqueID == subject.id.project.opaqueID else { throw WatchIssue.changed }
                 let id: String
                 switch target["kind"].string {
                 case "ticket" where Set(target.fields.keys) == ["kind", "task_id"]:
@@ -190,7 +195,7 @@ struct OwnerNoteMentions {
 }
 
 struct OwnerDelivery: Identifiable, Sendable {
-    let id: String
+    let id: OpaqueID
     let name: String
     let state: String
 
@@ -199,7 +204,7 @@ struct OwnerDelivery: Identifiable, Sendable {
         let omissions = data["continuation_deliveries"] == .null ? data["delivery_omissions"].array : []
         return (actual.array + omissions).enumerated().compactMap { index, row in
             guard let session = row["recipient_session_id"].string, let state = row["state"].string else { return nil }
-            return Self(id: row["id"].string ?? session + ":" + String(index),
+            return Self(id: (row["id"].string ?? session + ":" + String(index)).opaqueID,
                         name: row.text("recipient_display", "label") ?? session, state: state)
         }
     }

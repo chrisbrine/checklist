@@ -22,7 +22,7 @@ enum WatchFocus: Hashable {
 }
 
 struct WatchNavigation {
-    struct Entry: Equatable {
+    struct Entry {
         let destination: WatchDestination
         let source: WatchFocus
         var panel: TicketPanel = .summary

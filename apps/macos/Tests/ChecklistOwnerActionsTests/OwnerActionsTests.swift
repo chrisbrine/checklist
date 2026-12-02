@@ -30,7 +30,7 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
         try await fixture.withSession { scope in
             let client = fixture.client
             let evidence = try await OwnerRequest.read(client, entry: reviewEntry())
-            let draft = RequestDraft(text: ["notes": "Synthetic draft"], selections: ["check": ["passed"]])
+            let draft = RequestDraft(text: ["notes".opaqueID: "Synthetic draft"], selections: ["check".opaqueID: ["passed".opaqueID]])
             let bytes = try JSONEncoder().encode(draft)
             try await client.saveDraft(bytes, target: evidence.draftScope)
 
@@ -139,7 +139,7 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
         }
         try await fixture.withSession { scope in
             let request = try await OwnerRequest.read(fixture.client, entry: reviewEntry())
-            var draft = RequestDraft(text: ["notes": "Observed synthetic evidence"])
+            var draft = RequestDraft(text: ["notes".opaqueID: "Observed synthetic evidence"])
             let partial = try request.action(.partial, draft: draft, inspected: [], client: fixture.client)
             fixture.device.permit()
             let partialReceipt = try await partial.send(using: fixture.client, scope: scope)
@@ -149,7 +149,7 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             let deliveries = OwnerDelivery.rows(result)
             XCTAssertEqual(deliveries.map(\.name), ["requester", "implementer"])
             XCTAssertEqual(deliveries.map(\.title), ["Queued", "Acknowledged"])
-            draft.selections["check"] = ["not_checked"]
+            draft.selections["check".opaqueID] = ["not_checked".opaqueID]
             XCTAssertThrowsError(try request.action(.answer, draft: draft, inspected: [], client: fixture.client))
             draft.explanation = "Original could not be checked."
             fixture.device.permit()
@@ -159,9 +159,9 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             XCTAssertNotEqual(partialID, checkedID)
             XCTAssertEqual(incomplete["complete"].bool, false)
             XCTAssertEqual(incomplete["state"].string, "pending")
-            draft.selections["check"] = ["passed"]
+            draft.selections["check".opaqueID] = ["passed".opaqueID]
             XCTAssertThrowsError(try request.action(.answer, draft: draft, inspected: [], client: fixture.client))
-            draft.files["support"] = [.init(objectID: "managed-file", objectVersion: 1, sha256: fixtureDigest, name: "Synthetic file")]
+            draft.files["support".opaqueID] = [.init(objectID: "managed-file", objectVersion: 1, sha256: fixtureDigest, name: "Synthetic file")]
             fixture.device.permit()
             let pass = try await request.action(.answer, draft: draft, inspected: Set(request.evidence), client: fixture.client)
                 .send(using: fixture.client, scope: scope)
@@ -187,6 +187,46 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    func testRequestAttachmentRequiresExactEvidenceID() async throws {
+        let exact = Record<Bool>()
+        let id = "health-é"
+        let fixture = try OwnerFixture { request, reply, _ in
+            guard request.path == "/v1/projects/p/requests/request-1" else { return false }
+            var row = requestRow(withReview: false)
+            row["target_attachment_id"] = id
+            row["target_sha256"] = fixtureDigest
+            row["inspection_targets"] = [["attachment_id": exact.values.last == true ? id : "health-e\u{301}",
+                "project_id": "p", "task_id": "t", "sha256": fixtureDigest, "attachment_revision": 1, "object_version": 1]]
+            OwnerFixture.respond(reply, data: row)
+            return true
+        }
+        try await fixture.withSession { _ in
+            let entry = try InboxEntry(wire(fixtureEntry("request", "request-1")))
+            do {
+                _ = try await OwnerRequest.read(fixture.client, entry: entry)
+                XCTFail("Canonically equivalent evidence was accepted")
+            } catch WatchIssue.changed {}
+            exact.add(true)
+            let same = try await OwnerRequest.read(fixture.client, entry: entry)
+            XCTAssertEqual(same.evidence.first?.attachment.opaqueID, id.opaqueID)
+        }
+    }
+
+    func testRequestDraftRestoresLegacyObjectsAndKeepsByteDistinctChoices() throws {
+        let legacy = Data(#"{"text":{"é":"Earlier"},"selections":{"choice":["one"]},"files":{},"pendingFiles":[],"explanation":""}"#.utf8)
+        var draft = try JSONDecoder().decode(RequestDraft.self, from: legacy)
+        XCTAssertEqual(draft.text["é".opaqueID], "Earlier")
+        XCTAssertNil(draft.text["e\u{301}".opaqueID])
+        XCTAssertEqual(draft.selections["choice".opaqueID], ["one".opaqueID])
+        draft.text["e\u{301}".opaqueID] = "New"
+        let question = try RequestQuestion(wire(["id": "choice", "type": "choice", "prompt": "Pick both",
+            "multiple": true, "options": [["id": "é"], ["id": "e\u{301}"]]]))
+        draft.selections["choice".opaqueID] = question.options.map(\.id.opaqueID)
+        let restored = try JSONDecoder().decode(RequestDraft.self, from: JSONEncoder().encode(draft))
+        XCTAssertEqual(restored, draft)
+        XCTAssertEqual(try question.answer(restored)?["option_ids"].array, [.string("e\u{301}"), .string("é")])
+    }
+
     func testChangedReviewAfterPresenceDoesNotSendAndOldDraftIsRetained() async throws {
         let verify = Record<Int>()
         let fixture = try OwnerFixture { request, reply, _ in
@@ -203,8 +243,9 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
         try await fixture.withSession { scope in
             let entry = try reviewEntry()
             let old = try await OwnerRequest.read(fixture.client, entry: entry)
-            var draft = RequestDraft(text: ["notes": "Retained"], selections: ["check": ["passed"], "choice": ["one"]])
-            draft.files["support"] = [.init(objectID: "old-file", objectVersion: 1, sha256: fixtureDigest, name: "Earlier")]
+            var draft = RequestDraft(text: ["notes".opaqueID: "Retained"],
+                                     selections: ["check".opaqueID: ["passed".opaqueID], "choice".opaqueID: ["one".opaqueID]])
+            draft.files["support".opaqueID] = [.init(objectID: "old-file", objectVersion: 1, sha256: fixtureDigest, name: "Earlier")]
             try await fixture.client.saveDraft(JSONEncoder().encode(draft), target: old.draftScope)
             fixture.device.permit()
             do {
@@ -220,7 +261,7 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
                                            review: wire(reviewContext(target: "new")))
             let reconciled = draft.reconciled(from: old, to: revised)
             XCTAssertNotEqual(old.draftScope, revised.draftScope)
-            XCTAssertEqual(reconciled.text, ["notes": "Retained"])
+            XCTAssertEqual(reconciled.text, ["notes".opaqueID: "Retained"])
             XCTAssertTrue(reconciled.selections.isEmpty)
             XCTAssertTrue(reconciled.files.isEmpty)
             let bytes = try await fixture.client.draft(for: old.draftScope)

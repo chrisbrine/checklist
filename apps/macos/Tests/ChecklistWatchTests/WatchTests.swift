@@ -6,6 +6,24 @@ import XCTest
 
 @MainActor
 final class WatchTests: XCTestCase {
+    func testTicketProjectionUsesByteDistinctProjectAndMemberIDs() throws {
+        let composed = "health-é"
+        let decomposed = "health-e\u{301}"
+        let triage = ["id": "triage", "project_id": composed, "page_member_ids": [composed]] as [String: Any]
+        let tasks = [WatchFixture.record(composed, composed, "active"),
+                     WatchFixture.record(decomposed, composed, "active"),
+                     WatchFixture.record(composed, decomposed, "active")]
+        let envelope = WatchFixture.page(tasks: tasks, triages: [triage], ordinary: [decomposed])
+        let value = try JSONDecoder().decode(WatchValue.self, from: JSONSerialization.data(withJSONObject: envelope))["data"]
+        let scoped = try WatchTicketPage(value, project: composed, excluding: [])
+        let listedTriage = try XCTUnwrap(scoped.triages.first)
+        XCTAssertEqual(scoped.tasks.count, 2)
+        XCTAssertEqual(scoped.members(in: listedTriage).map { Data($0.id.id.utf8) }, [Data(composed.utf8)])
+        XCTAssertEqual(scoped.ordinary.map { Data($0.id.id.utf8) }, [Data(decomposed.utf8)])
+        let visible = try WatchTicketPage(value, project: nil, excluding: [composed.opaqueID])
+        XCTAssertEqual(visible.tasks.map { Data($0.id.project.utf8) }, [Data(decomposed.utf8)])
+    }
+
     func testCrossProjectPagingAndScopedFilterReset() async throws {
         let wire = Record<[String: String]>()
         let fixture = try WatchFixture { request, reply, _ in
@@ -83,6 +101,43 @@ final class WatchTests: XCTestCase {
         model.setQuery(query)
         try await waitForWatch { wire.values.last?["surface"] == "archived" && model.tickets.value != nil }
         XCTAssertEqual(wire.values.first?["surface"], "overview")
+    }
+
+    func testCurrentWorkUsesTicketsActualAssigneeInProjectAndAllTickets() async throws {
+        let fixture = try WatchFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/projects": WatchFixture.projects(reply)
+            case "/v1/tickets", "/v1/projects/p/tickets":
+                let project = request.path == "/v1/tickets" ? "q" : "p"
+                let view = WatchFixture.view(WatchFixture.args(request))
+                let id = view["actual_assignee"] == "exact-session-2" ? "claimed" : "unfiltered"
+                reply.json(WatchFixture.page(tasks: [WatchFixture.record(id, project, "review")]))
+            default: return false
+            }
+            return true
+        }
+        defer { fixture.server.close() }
+        let model = WatchModel()
+        let watch = try await fixture.start(model)
+        defer { watch.cancel() }
+        let project = WatchID("p", "p")
+        model.selectProject(project)
+        try await waitForWatch { model.tickets.value?.tasks.first?.id == WatchID("p", "unfiltered") }
+        model.selectTab(.epics)
+        model.selectProject(project, actualAssignee: "exact-session-2")
+        try await waitForWatch { model.tickets.value?.tasks.first?.id == WatchID("p", "claimed") }
+        XCTAssertEqual(model.tab, .tickets)
+        XCTAssertEqual(model.query.status, "all")
+
+        model.selectProject(nil, actualAssignee: "exact-session-2")
+        try await waitForWatch { model.tickets.value?.tasks.first?.id == WatchID("q", "claimed") }
+        XCTAssertNil(model.selectedProject)
+
+        var query = model.query
+        query.actualAssignee = nil
+        model.setQuery(query)
+        try await waitForWatch { model.tickets.value?.tasks.first?.id == WatchID("q", "unfiltered") }
+        await fixture.client.close()
     }
 
     func testRetainedTriageBatchEpicHistoryAndFocus() async throws {

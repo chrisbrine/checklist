@@ -82,6 +82,22 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try CanonicalJSON.encode(parts.wire), Data(#"{"answer":"synthetic","project_id":"p"}"#.utf8))
     }
 
+    func testOwnerIntentRejectsByteDistinctBodyProjectAndRoute() throws {
+        let target = DraftScope(projectID: "p-é", form: "request")
+        let route = ["v1", "tasks", "t-é", "answer"]
+        let matching = #"{"project_id":"p-é","task_id":"t-é"}"#
+        for (args, selectedRoute, accepted) in [
+            (matching, route, true),
+            (#"{"project_id":"p-e\u0301","task_id":"t-é"}"#, route, false),
+            (matching, ["v1", "tasks", "t-e\u{301}", "answer"], false),
+        ] {
+            let intent = OwnerIntent(method: "human_request_answer", target: target, arguments: Data(args.utf8),
+                                     route: selectedRoute, pathArgumentNames: ["task_id"])
+            if accepted { XCTAssertNoThrow(try intent.parts()) }
+            else { XCTAssertThrowsError(try intent.parts()) { XCTAssertEqual($0 as? ClientError, .invalidRequest) } }
+        }
+    }
+
     func testPairFromCleanProfileAtDefaultAndExplicitOrigins() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }
@@ -368,6 +384,101 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         try await pair(client, device: device, service: replacement)
         _ = try await client.read(a)
         XCTAssertEqual(observed.values.last, false)
+        await client.close()
+    }
+
+    func testPlainTextRequiresCompleteUncachedUTF8WithinServerLimit() async throws {
+        let server = try LoopbackHTTPS()
+        defer { server.close() }
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        let path = "/v1/agents/session/received"
+        let text = "\u{feff}**literal** café\n"
+        service.install(on: server) { request, reply in
+            guard request.path == path else { return false }
+            var headers = ["Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
+                           "ETag": "\"1-\(String(repeating: "a", count: 64))\""]
+            var status = 200
+            var bytes = Data(text.utf8)
+            switch request.query {
+            case "mode=cache": headers["Cache-Control"] = "private, no-cache"
+            case "mode=no-charset": headers["Content-Type"] = "text/plain"
+            case "mode=wrong-charset": headers["Content-Type"] = "text/plain; charset=iso-8859-1"
+            case "mode=wrong-mime": headers["Content-Type"] = "text/html; charset=utf-8"
+            case "mode=invalid-utf8": bytes = Data([0xc3, 0x28])
+            case "mode=partial": status = 206
+            case "mode=oversize": bytes = Data(repeating: 0x61, count: 8 * 1024 * 1024 + 1)
+            default: break
+            }
+            reply.send(status, bytes: bytes, headers: headers)
+            return true
+        }
+        let client = server.client(storage: MemoryVault(), device: device)
+        try await pair(client, device: device, service: service)
+        func query(_ mode: String) -> ProjectionQuery {
+            .init(["v1", "agents", "session", "received"], arguments: [.init(name: "mode", value: mode)],
+                  projectID: "p", scopeGeneration: "1")
+        }
+        for _ in 0..<2 {
+            let body = try await client.readPlainText(query("valid"))
+            XCTAssertTrue(body.utf8.elementsEqual(text.utf8))
+        }
+        for mode in ["cache", "no-charset", "wrong-charset", "wrong-mime", "invalid-utf8", "partial"] {
+            await assertError(.invalidResponse) { try await client.readPlainText(query(mode)) }
+        }
+        await assertError(.responseTooLarge) { try await client.readPlainText(query("oversize")) }
+        let requests = server.requests.filter { $0.path == path }
+        XCTAssertEqual(requests.count, 9)
+        XCTAssertTrue(requests.allSatisfy {
+            $0.headers["accept"] == "text/plain" && $0.headers["if-none-match"] == nil &&
+                $0.headers["authorization"]?.hasPrefix("Bearer ") == true
+        })
+        await client.close()
+    }
+
+    func testPlainTextCancellationAndScopedRevocationFenceReads() async throws {
+        let server = try LoopbackHTTPS()
+        defer { server.close() }
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        let streams = Record<LoopbackHTTPS.Reply>()
+        let bodies = Record<LoopbackHTTPS.Reply>()
+        service.install(on: server) { request, reply in
+            switch request.path {
+            case "/v1/events":
+                reply.stream()
+                reply.write(ActivityFrame.ready("ready"))
+                streams.add(reply)
+            case "/v1/agents/session/received": bodies.add(reply)
+            default: return false
+            }
+            return true
+        }
+        let client = server.client(storage: MemoryVault(), device: device)
+        try await pair(client, device: device, service: service)
+        let watch = try await live(client)
+        defer { watch.cancel() }
+        let query = ProjectionQuery(["v1", "agents", "session", "received"], projectID: "p", scopeGeneration: "1")
+        let canceled = Task { try await client.readPlainText(query) }
+        defer { canceled.cancel() }
+        try await waitFor { bodies.values.count == 1 }
+        canceled.cancel()
+        do {
+            _ = try await canceled.value
+            XCTFail("A canceled read returned a result")
+        } catch is CancellationError { }
+
+        let revoked = Task { try await client.readPlainText(query) }
+        defer { revoked.cancel() }
+        try await waitFor { bodies.values.count == 2 }
+        try XCTUnwrap(streams.values.first).write(ActivityFrame.change("revoked", cursor: "revoked", project: "p",
+                                                                      kind: "grant_revoked"))
+        do {
+            _ = try await revoked.value
+            XCTFail("A revoked read returned a result")
+        } catch is CancellationError { }
+        await assertError(.revoked) { try await client.readPlainText(query) }
+        XCTAssertEqual(bodies.values.count, 2)
         await client.close()
     }
 

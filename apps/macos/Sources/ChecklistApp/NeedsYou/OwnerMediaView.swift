@@ -130,9 +130,9 @@ struct OwnerMediaView: View {
             if let preview {
                 Text("Ready items in \(review.round.text("title") ?? review.roundID)").font(.headline)
                 LazyVStack(alignment: .leading) {
-                    ForEach(preview.items) { item in
+                    ForEach(preview.items, id: \.id.opaqueID) { item in
                         VStack(alignment: .leading) {
-                            Text(item.id == entry.id.id ? "\(item.title) · decision item" : item.title)
+                            Text(item.id.opaqueID == entry.id.id.opaqueID ? "\(item.title) · decision item" : item.title)
                             Text("Revision \(item.revision) · \(item.target) · \(item.basis)")
                                 .font(.caption.monospaced()).textSelection(.enabled)
                         }
@@ -142,7 +142,7 @@ struct OwnerMediaView: View {
                     .disabled(inspection(review) == nil)
             }
         } else if case .pending(let id) = publication, let confirmation = publicationConfirmation,
-                  confirmation.item == entry.id.id {
+                  confirmation.item.opaqueID == entry.id.id.opaqueID {
             Button("Retry original publication") { Task { await publish(review: review, retry: id) } }
                 .disabled(inspection(review) == nil)
         }
@@ -174,9 +174,9 @@ struct OwnerMediaView: View {
                 }
             }
             if disposition == "accepted", review.candidates.count > 1 {
-                Picker("Approved candidate", selection: $winner) {
-                    Text("Choose…").tag("")
-                    ForEach(review.candidates, id: \.self) { Text($0).tag($0) }
+                Picker("Approved candidate", selection: Binding(get: { winner.opaqueID }, set: { winner = $0.rawValue })) {
+                    Text("Choose…").tag("".opaqueID)
+                    ForEach(review.candidates, id: \.opaqueID) { Text($0).tag($0.opaqueID) }
                 }
             }
             TextField("Decision note", text: $note, axis: .vertical).textFieldStyle(.roundedBorder)
@@ -259,7 +259,7 @@ struct OwnerMediaView: View {
                 let confirmation = try JSONDecoder().decode(MediaPublicationConfirmation.self, from: content)
                 publicationConfirmation = confirmation
                 if case .pending = result {
-                    if confirmation.item == entry.id.id,
+                    if confirmation.item.opaqueID == entry.id.id.opaqueID,
                        let current = try? await MediaReview.read(client, entry: entry, checkListedTarget: false),
                        current.state == "draft" {
                         setReview(current)
@@ -275,10 +275,11 @@ struct OwnerMediaView: View {
                     // An explicit refresh can start a decision for a new published basis.
                     // It cannot resume an unresolved decision or substitute an unrelated publication.
                     guard case .committed(_, let data) = result, current.state == "open",
-                          data["manifest"]["id"].string == current.manifest,
+                          data["manifest"]["id"].string.opaqueID == current.manifest.opaqueID,
                           data["manifest"]["digest"].string == current.manifestDigest,
-                          confirmation.item == entry.id.id,
-                          current.target["published_from_target_id"].string == confirmation.selected.id else { throw WatchIssue.changed }
+                          confirmation.item.opaqueID == entry.id.id.opaqueID,
+                          current.target["published_from_target_id"].string.opaqueID == confirmation.selected.id.opaqueID
+                    else { throw WatchIssue.changed }
                     setReview(current)
                     inspected = []
                     issue = "The published basis changed. Inspect the current originals before signing."
@@ -324,7 +325,7 @@ struct OwnerMediaView: View {
             let reason = kind == .reconcile ? reconciliationReason : nil
             let result: OwnerResult
             if let retry {
-                guard contextApproval?.id == retry else { throw WatchIssue.changed }
+                guard contextApproval?.id.opaqueID == retry.opaqueID else { throw WatchIssue.changed }
                 let saved = try contextConfirmation ?? .init(kind, review: review, reason: reason)
                 result = try await saved.retry(retry, review: review, using: client)
             } else {
@@ -350,7 +351,8 @@ struct OwnerMediaView: View {
             let confirmed: MediaPublicationConfirmation
             let plan: MediaPublication
             if let retry {
-                guard publication?.id == retry, let saved = publicationConfirmation, saved.item == entry.id.id
+                guard publication?.id.opaqueID == retry.opaqueID, let saved = publicationConfirmation,
+                      saved.item.opaqueID == entry.id.id.opaqueID
                 else { throw WatchIssue.changed }
                 let current = try await MediaPublication.read(client, project: entry.requiredProject(), round: review.roundID)
                 plan = try saved.retryPlan(from: current)
@@ -384,7 +386,7 @@ struct OwnerMediaView: View {
             let target = MediaFeature.decision.scope(for: entry)
             let confirmed: MediaDecisionConfirmation
             if let retry {
-                guard decision?.id == retry, let saved = decisionConfirmation else { throw WatchIssue.changed }
+                guard decision?.id.opaqueID == retry.opaqueID, let saved = decisionConfirmation else { throw WatchIssue.changed }
                 confirmed = saved
             } else {
                 guard decision == nil, try await client.featureCommand(for: target) == nil else { throw WatchIssue.changed }

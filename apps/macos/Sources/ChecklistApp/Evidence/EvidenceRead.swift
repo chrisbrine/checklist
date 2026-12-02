@@ -5,7 +5,8 @@ enum EvidenceRepresentation: String, CaseIterable, Sendable { case preview, orig
 
 struct EvidenceTarget: Hashable, Sendable {
     let ticket: WatchID
-    let attachment: String
+    private let attachmentID: OpaqueID
+    var attachment: String { attachmentID.rawValue }
     let revision: Int64?
     let objectVersion: Int64?
     let sha256: String?
@@ -17,13 +18,13 @@ struct EvidenceTarget: Hashable, Sendable {
 
     init?(_ value: WatchValue, ticket: WatchID, reference: Bool = false) {
         guard let attachment = value.text("attachment_id", "artifact_id") ?? (reference ? nil : value["id"].string),
-              value["project_id"].string.map({ $0 == ticket.project }) != false,
-              value["task_id"].string.map({ $0 == ticket.id }) != false else { return nil }
+              value["project_id"].string.map({ $0.opaqueID == ticket.project.opaqueID }) != false,
+              value["task_id"].string.map({ $0.opaqueID == ticket.id.opaqueID }) != false else { return nil }
         let digest = value.text("sha256", "artifact_sha256", "digest")
         let revision = (reference ? value["attachment_revision"] : value["revision"]).integer
         guard reference ? Self.isDigest(digest) : revision != nil else { return nil }
         self.ticket = ticket
-        self.attachment = attachment
+        attachmentID = attachment.opaqueID
         self.revision = revision
         objectVersion = value["object_version"].integer
         sha256 = digest
@@ -98,7 +99,7 @@ struct EvidenceReader: Sendable {
             (try? await command("attachment_read_release", target: target, fields: ["read_hold_id": .string(hold)],
                                 form: hold) {
                 guard try await client.currentScope() == scope else { throw WatchIssue.denied }
-            })?["read_hold_id"].string == hold
+            })?["read_hold_id"].string.opaqueID == hold.opaqueID
         }
         let released = await release.value
         let file = try result.get()
@@ -113,8 +114,8 @@ struct EvidenceReader: Sendable {
             .init(name: "project_id", value: target.ticket.project),
             .init(name: "attachment_id", value: target.attachment),
         ], projectID: target.ticket.project, reusable: false)).decode(WatchValue.self)
-        guard metadata["id"].string == target.attachment, metadata["project_id"].string == target.ticket.project,
-              metadata["task_id"].string == target.ticket.id else { throw WatchIssue.denied }
+        guard metadata["id"].string.opaqueID == target.attachment.opaqueID, metadata["project_id"].string.opaqueID == target.ticket.project.opaqueID,
+              metadata["task_id"].string.opaqueID == target.ticket.id.opaqueID else { throw WatchIssue.denied }
         guard let revision = metadata["revision"].integer, revision > 0,
               target.revision.map({ $0 == revision }) != false,
               target.sha256.map({ $0 == metadata["sha256"].string }) != false,
@@ -130,8 +131,8 @@ struct EvidenceReader: Sendable {
 
     func grant(_ lease: WatchValue, target: EvidenceTarget, observed: WatchValue,
                representation: EvidenceRepresentation, scope: InstallationScope) throws -> TransferGrant {
-        guard lease["id"].string == target.attachment, lease["project_id"].string == target.ticket.project,
-              lease["task_id"].string == target.ticket.id else { throw WatchIssue.denied }
+        guard lease["id"].string.opaqueID == target.attachment.opaqueID, lease["project_id"].string.opaqueID == target.ticket.project.opaqueID,
+              lease["task_id"].string.opaqueID == target.ticket.id.opaqueID else { throw WatchIssue.denied }
         guard lease["revision"].integer == observed["revision"].integer,
               let version = lease["object_version"].integer, version > 0,
               let digest = lease["sha256"].string, EvidenceTarget.isDigest(digest),

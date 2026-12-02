@@ -22,6 +22,16 @@ struct InboxEntry: Identifiable, Equatable, Sendable {
         let project: String?
         let kind: Kind
         let id: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.project.opaqueID == rhs.project.opaqueID && lhs.kind == rhs.kind && lhs.id.opaqueID == rhs.id.opaqueID
+        }
+
+        func hash(into hasher: inout Hasher) {
+            hasher.combine(project.opaqueID)
+            hasher.combine(kind)
+            hasher.combine(id.opaqueID)
+        }
     }
 
     let id: ID

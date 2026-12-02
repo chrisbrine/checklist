@@ -72,30 +72,32 @@ struct OwnerRequestView: View {
             OwnerInspectionView(targets: request.evidence, client: client, inspected: $inspected)
                 .id(request.draftScope)
             if !request.allowed.isEmpty {
-                ForEach(request.questions) { question in
+                ForEach(request.questions, id: \.id.opaqueID) { question in
+                    let id = question.id.opaqueID
                     VStack(alignment: .leading, spacing: 5) {
                         Text(question.prompt).bold()
                         if question.type != "text" {
                             if question.multiple {
-                                ForEach(question.options) { option in
+                                ForEach(question.options, id: \.id.opaqueID) { option in
+                                    let optionID = option.id.opaqueID
                                     Toggle(option.title, isOn: Binding(
-                                        get: { (draft.selections[question.id] ?? []).contains(option.id) },
+                                        get: { (draft.selections[id] ?? []).contains(optionID) },
                                         set: { enabled in
-                                            var values = draft.selections[question.id] ?? []
-                                            values.removeAll { $0 == option.id }
-                                            if enabled { values.append(option.id) }
-                                            draft.selections[question.id] = values
+                                            var values = draft.selections[id] ?? []
+                                            values.removeAll { $0 == optionID }
+                                            if enabled { values.append(optionID) }
+                                            draft.selections[id] = values
                                         }
                                     ))
                                     .toggleStyle(.checkbox)
                                 }
                             } else {
                                 Picker(question.prompt, selection: Binding(
-                                    get: { draft.selections[question.id]?.first ?? "" },
-                                    set: { draft.selections[question.id] = $0.isEmpty ? [] : [$0] }
+                                    get: { draft.selections[id]?.first },
+                                    set: { draft.selections[id] = $0.map { [$0] } ?? [] }
                                 )) {
-                                    Text("Choose…").tag("")
-                                    ForEach(question.options) { Text($0.title).tag($0.id) }
+                                    Text("Choose…").tag(nil as OpaqueID?)
+                                    ForEach(question.options, id: \.id.opaqueID) { Text($0.title).tag(Optional($0.id.opaqueID)) }
                                 }
                                 .labelsHidden()
                                 .accessibilityLabel(question.prompt)
@@ -103,30 +105,31 @@ struct OwnerRequestView: View {
                         }
                         if question.type == "text" || question.custom {
                             TextField(question.type == "text" ? question.prompt : "Custom answer",
-                                      text: Binding(get: { draft.text[question.id] ?? "" },
-                                                    set: { draft.text[question.id] = $0 }), axis: .vertical)
+                                      text: Binding(get: { draft.text[id] ?? "" },
+                                                    set: { draft.text[id] = $0 }), axis: .vertical)
                                 .textFieldStyle(.roundedBorder)
                         }
                     }
                 }
-                ForEach(request.fileQuestions) { question in
+                ForEach(request.fileQuestions, id: \.id.opaqueID) { question in
+                    let id = question.id.opaqueID
                     VStack(alignment: .leading) {
                         Text(question.prompt).bold()
                         if question.kind == "directory" {
                             Text("This request requires a directory. Managed uploads accept files.")
                                 .foregroundStyle(.secondary)
                         } else {
-                            ForEach(draft.files[question.id] ?? [], id: \.objectID) { file in
+                            ForEach(draft.files[id] ?? [], id: \.objectID.opaqueID) { file in
                                 HStack {
                                     Text(file.name)
-                                    Button("Remove") { draft.files[question.id]?.removeAll { $0 == file } }
+                                    Button("Remove") { draft.files[id]?.removeAll { $0 == file } }
                                 }
                             }
                             Button("Choose and upload file…") { fileQuestion = question; showImporter = true }
                                 .disabled(busy || changed != nil ||
-                                          draft.pendingFiles.contains(where: { $0.questionID == question.id }) ||
-                                          (draft.files[question.id]?.count ?? 0) >= (question.multiple ? 100 : 1))
-                            ForEach(draft.pendingFiles.filter { $0.questionID == question.id }) { pending in
+                                          draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
+                                          (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
+                            ForEach(draft.pendingFiles.filter { $0.questionID.opaqueID == id }, id: \.id.opaqueID) { pending in
                                 Button("Check upload for \(pending.file.name)") {
                                     Task { await recoverFile(pending, for: request) }
                                 }
@@ -137,7 +140,7 @@ struct OwnerRequestView: View {
                 }
                 TextField("Explanation or evidence notes", text: $draft.explanation, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
-                if draft.selections.values.joined().contains("not_checked") {
+                if draft.selections.values.joined().contains("not_checked".opaqueID) {
                     Text("Give a reason. The required check stays open.").foregroundStyle(.secondary)
                 }
                 ViewThatFits(in: .horizontal) {
@@ -276,15 +279,15 @@ struct OwnerRequestView: View {
                 return
             }
             add(uploaded, to: pending.questionID)
-            draft.pendingFiles.removeAll { $0.id == pending.id }
+            draft.pendingFiles.removeAll { $0.id.opaqueID == pending.id.opaqueID }
             try await save(draft, for: request)
         } catch { issue = ownerIssue(error) }
     }
 
     private func add(_ file: AnswerFile, to questionID: String) {
-        var files = draft.files[questionID] ?? []
+        var files = draft.files[questionID.opaqueID] ?? []
         if !files.contains(file) { files.append(file) }
-        draft.files[questionID] = files
+        draft.files[questionID.opaqueID] = files
     }
 }
 

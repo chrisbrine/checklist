@@ -4,13 +4,13 @@ import JavaScriptCore
 
 // JSONDecoder accepts duplicate members. Signed inputs must reject them before any typed decoding.
 // Use ECMAScript's number renderer for JCS and sort object member names by UTF-16 code units.
-enum CanonicalJSON {
+package enum CanonicalJSON {
     static func validate(_ json: Data) throws {
         var parser = Parser(bytes: Array(json), canonical: false)
         _ = try parser.document()
     }
 
-    static func encode(_ json: Data) throws -> Data {
+    package static func encode(_ json: Data) throws -> Data {
         var parser = Parser(bytes: Array(json), canonical: true)
         return Data(try parser.document())
     }

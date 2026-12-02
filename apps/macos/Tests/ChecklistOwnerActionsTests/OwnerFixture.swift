@@ -76,11 +76,20 @@ final class OwnerFixture: @unchecked Sendable {
         reply.json(["data": data], headers: ["Cache-Control": "no-store"])
     }
 
+    static func refuseOwnerProof(_ reply: LoopbackHTTPS.Reply) {
+        reply.json(403, ["error": ["code": "OWNER_PROOF_REFUSED", "details": [:]]],
+                   headers: ["Cache-Control": "no-store"])
+    }
+
     static func accept(_ request: LoopbackHTTPS.Request, using service: ScriptedService,
                        _ reply: LoopbackHTTPS.Reply, data: [String: Any], allowed: Bool = true) {
         let id = request.headers["checklist-command-id"] ?? ""
-        guard service.verifiesCommand(request, projectIDInBody: true), allowed else {
-            reply.json(403, receipt(id, data: [:], code: "INVALID_OWNER_PROOF"))
+        guard service.verifiesCommand(request, projectIDInBody: true) else {
+            refuseOwnerProof(reply)
+            return
+        }
+        guard allowed else {
+            reply.json(412, receipt(id, data: [:], code: "TARGET_CHANGED"))
             return
         }
         reply.json(receipt(id, data: data))

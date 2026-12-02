@@ -2,7 +2,7 @@ import ChecklistTransport
 import Foundation
 
 @MainActor enum MediaDecisionHistory {
-    struct Reference: Codable, Equatable, Sendable {
+    struct Reference: Codable, Sendable {
         let project: String
         let item: String
         let round: String

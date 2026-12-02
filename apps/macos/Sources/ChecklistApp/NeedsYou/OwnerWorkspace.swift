@@ -61,12 +61,12 @@ struct OwnerWorkspace: View {
                 NSApp?.dockTile.badgeLabel = count.flatMap { $0 > 0 ? String($0) : nil }
             }
             .onChange(of: visibleProjects) { _, projects in
-                if let note, projects?.contains(note.id.project) == false { self.note = nil }
+                if let note, projects?.contains(note.id.project.opaqueID) == false { self.note = nil }
             }
             .onDisappear { NSApp?.dockTile.badgeLabel = nil }
     }
 
-    private var visibleProjects: Set<String>? { watcher.projects.value.map { Set($0.map(\.id.project)) } }
+    private var visibleProjects: Set<OpaqueID>? { watcher.projects.value.map { Set($0.map(\.id.project.opaqueID)) } }
 
     private var activeNote: NoteSubject? {
         switch watcher.navigation.current?.destination {
@@ -89,7 +89,7 @@ final class OwnerInboxModel {
     private(set) var issue: String?
     private(set) var loading = true
     private(set) var refreshID = UUID()
-    private(set) var revokedProjects: Set<String> = []
+    private(set) var revokedProjects: Set<OpaqueID> = []
     private var isOpen = false
     @ObservationIgnored private var readID = UUID()
 
@@ -105,7 +105,7 @@ final class OwnerInboxModel {
     }
 
     func allows(_ entry: InboxEntry) -> Bool {
-        entry.id.project.map { !revokedProjects.contains($0) } ?? true
+        entry.id.project.opaqueID.map { !revokedProjects.contains($0) } ?? true
     }
 
     func beginReconciliation(bootstrap: Bool, changes: [ResourceInvalidation],
@@ -122,7 +122,7 @@ final class OwnerInboxModel {
             }
             revokedProjects.formUnion(changes.filter {
                 $0.kind == "grant_revoked" || $0.kind == "scope_revoked"
-            }.compactMap(\.projectID))
+            }.compactMap { $0.projectID.opaqueID })
             entries = entries.filter(allows)
             mediaHistory = mediaHistory.filter(allows)
         }
@@ -182,7 +182,7 @@ final class OwnerInboxModel {
                 }
             }
             try Task.checkCancellation()
-            guard readID == id else { return }
+            guard readID == id else { throw ClientError.stale }
             let combined = cursor == nil ? page.entries : entries + page.entries
             guard (cursor == nil || count == page.actionableCount), combined.allSatisfy(allows),
                   Set(combined.map(\.id)).count == combined.count,
@@ -198,18 +198,26 @@ final class OwnerInboxModel {
             }
         } catch is CancellationError {
             if Task.isCancelled { throw CancellationError() }
-            return
+            if generation != nil { throw ClientError.stale }
         } catch {
-            guard readID == id else { return }
+            guard readID == id else {
+                // A newer foreground read may still fail. Replay the event until it can be applied.
+                if generation != nil { throw ClientError.stale }
+                return
+            }
+            let failure = WatchIssue(error)
+            let retry = generation != nil && failure == .stale
             try? publish(in: generation) {
-                entries = []
-                mediaHistory = []
+                if !retry {
+                    entries = []
+                    mediaHistory = []
+                }
                 count = nil
                 next = nil
-                issue = WatchIssue(error).title
+                issue = failure.title
                 loading = false
             }
-            if generation != nil, (error as? ClientError) == .offline { throw error }
+            if retry { throw error }
         }
     }
 
@@ -222,7 +230,7 @@ final class OwnerInboxModel {
 struct OwnerInboxView: View {
     let model: OwnerInboxModel
     let client: ChecklistClient
-    let visibleProjects: Set<String>?
+    let visibleProjects: Set<OpaqueID>?
     let openTicket: (WatchID) -> Void
     let openProject: (String) -> Void
     @State private var selected: InboxEntry?
@@ -306,7 +314,7 @@ struct OwnerInboxView: View {
     private func allows(_ entry: InboxEntry) -> Bool {
         guard model.allows(entry) else { return false }
         if entry.id.kind == .media, entry.status == .answered {
-            return entry.id.project.map { visibleProjects?.contains($0) == true } == true
+            return entry.id.project.opaqueID.map { visibleProjects?.contains($0) == true } == true
         }
         return true
     }
@@ -338,6 +346,7 @@ struct OwnerInboxView: View {
 func ownerIssue(_ error: any Error) -> String {
     switch error {
     case ClientError.presenceRequired: "Owner authentication was not completed."
+    case ClientError.ownerProofRefused(let reason): reason ?? "Owner proof refused"
     case ClientError.outcomeUnknown(let id): "Result pending · \(id)"
     case ClientError.invalidRequest: "Complete the selected action and check its requirements."
     case MediaInspectionIssue.heldVersionMissing: "Not checked. The server did not supply the held attachment version."

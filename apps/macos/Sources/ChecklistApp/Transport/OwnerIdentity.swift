@@ -26,6 +26,21 @@ public struct ServiceIdentity: Decodable, Hashable, Sendable {
             throw ClientError.invalidResponse
         }
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.serverID.opaqueID == rhs.serverID.opaqueID && lhs.incarnation.opaqueID == rhs.incarnation.opaqueID &&
+            lhs.authorityEpoch == rhs.authorityEpoch && lhs.version == rhs.version &&
+            lhs.capabilities == rhs.capabilities && lhs.transferOrigin == rhs.transferOrigin
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(serverID.opaqueID)
+        hasher.combine(incarnation.opaqueID)
+        hasher.combine(authorityEpoch)
+        hasher.combine(version)
+        hasher.combine(capabilities)
+        hasher.combine(transferOrigin)
+    }
 }
 
 struct OwnerCredentials: Decodable, Sendable {
@@ -42,7 +57,7 @@ struct OwnerCredentials: Decodable, Sendable {
     }
 
     func validate(issuer: String, generation: String) throws {
-        guard audience == "owner", self.issuer == issuer, self.generation == generation,
+        guard audience == "owner", self.issuer.opaqueID == issuer.opaqueID, self.generation == generation,
               (1...600).contains(seconds), access.isOwnerToken("access"), refresh.isOwnerToken("refresh") else {
             throw ClientError.invalidProof
         }
@@ -62,8 +77,24 @@ public struct InstallationScope: Hashable, Codable, Sendable {
     public let issuer: String
     public let issuerGeneration: String
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.origin == rhs.origin && lhs.serverID.opaqueID == rhs.serverID.opaqueID &&
+            lhs.incarnation.opaqueID == rhs.incarnation.opaqueID && lhs.authorityEpoch == rhs.authorityEpoch &&
+            lhs.issuer.opaqueID == rhs.issuer.opaqueID && lhs.issuerGeneration == rhs.issuerGeneration
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(origin)
+        hasher.combine(serverID.opaqueID)
+        hasher.combine(incarnation.opaqueID)
+        hasher.combine(authorityEpoch)
+        hasher.combine(issuer.opaqueID)
+        hasher.combine(issuerGeneration)
+    }
+
     func matches(_ service: ServiceIdentity) -> Bool {
-        serverID == service.serverID && incarnation == service.incarnation && authorityEpoch == service.authorityEpoch
+        serverID.opaqueID == service.serverID.opaqueID && incarnation.opaqueID == service.incarnation.opaqueID &&
+            authorityEpoch == service.authorityEpoch
     }
 }
 
@@ -144,14 +175,15 @@ struct SigningChallenge: Decodable, Sendable {
             formatter.formatOptions.insert(.withFractionalSeconds)
             return formatter.date(from: expires_at)
         }()
-        guard v == 1, self.origin == origin.description, server_id == service.serverID,
-              incarnation == service.incarnation, self.purpose == purpose, self.method == method,
-              issuer_id.isOpaqueHeader, issuer.map({ issuer_id == $0 }) != false,
+        guard v == 1, self.origin == origin.description, server_id.opaqueID == service.serverID.opaqueID,
+              incarnation.opaqueID == service.incarnation.opaqueID, self.purpose == purpose, self.method == method,
+              issuer_id.isOpaqueHeader, issuer.map({ issuer_id.opaqueID == $0.opaqueID }) != false,
               issuer_generation.isGeneration, generation.map({ issuer_generation == $0 }) != false,
               challenge_id.isWireUUID, Data(base64URL: challenge_nonce, count: 32) != nil,
               let expiry, expires_at.hasSuffix("Z"), expiry > Date(),
               expiry.timeIntervalSinceNow <= 125,
-              approval_id == approval, project_id == project, command_id == (command ?? Self.unbound),
+              approval_id.opaqueID == approval.opaqueID, project_id.opaqueID == project.opaqueID,
+              command_id.opaqueID == (command ?? Self.unbound).opaqueID,
               payload_sha256.isDigest, digest.map({ payload_sha256 == $0 }) != false else {
             throw ClientError.invalidProof
         }

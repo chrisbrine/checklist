@@ -25,5 +25,9 @@ let package = Package(
             name: "ChecklistOwnerActionsTests",
             dependencies: ["ChecklistApp", "ChecklistTransport"]
         ),
+        .testTarget(
+            name: "ChecklistAgentsTests",
+            dependencies: ["ChecklistApp", "ChecklistTransport"]
+        ),
     ]
 )

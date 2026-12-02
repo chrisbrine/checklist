@@ -32,6 +32,8 @@ struct WatchDetailView: View {
         return VStack(alignment: .leading, spacing: 18) {
             heading([detail.primary.text("key"), row?.title].compactMap { $0 }.joined(separator: " · "))
             if let row { Text(row.status).font(.headline) }
+            T3TicketActions(ticket: T3Ticket(id: id, ticket: detail.primary), client: model.client,
+                            connected: model.status == .current, refresh: model.refresh).id(id)
             Picker("Ticket details", selection: Binding(get: { entry.panel }, set: model.setPanel)) {
                 ForEach(TicketPanel.allCases, id: \.self) { Text($0.rawValue).tag($0) }
             }
@@ -84,7 +86,7 @@ struct WatchDetailView: View {
         if !relations.isEmpty {
             section("Links") {
                 ForEach(Array(relations.enumerated()), id: \.offset) { _, relation in
-                    let other = relation["source_task_id"].string == id.id ? relation["target_task_id"] : relation["source_task_id"]
+                    let other = relation["source_task_id"].string.opaqueID == id.id.opaqueID ? relation["target_task_id"] : relation["source_task_id"]
                     if let task = other.string {
                         let destination = WatchDestination.ticket(WatchID(id.project, task))
                         link(destination, relation.text("target_key", "source_key") ?? task, source: .row(destination))
@@ -189,7 +191,7 @@ struct WatchDetailView: View {
         let result = detail.sections["History"] ?? .null
         let events = result["events"].array
         let messages = result["messages"].array
-        let linked = Set(events.compactMap { $0["data"]["message_id"].string ?? $0["payload"]["message_id"].string })
+        let linked = Set(events.compactMap { ($0["data"]["message_id"].string ?? $0["payload"]["message_id"].string).opaqueID })
         issue("History")
         if events.isEmpty && messages.isEmpty && detail.issues["History"] == nil {
             Text("No history or notes").foregroundStyle(.secondary)
@@ -201,11 +203,11 @@ struct WatchDetailView: View {
                 facts(event, fields: ["at", "occurred_at", "created_at", "actor_display", "actor", "origin", "revision"])
                 facts(event["data"], fields: ["reason", "status", "state", "verdict", "manifest_id", "correction_of", "retraction_of"])
                 if let id = event["data"]["message_id"].string ?? event["payload"]["message_id"].string,
-                   let message = messages.first(where: { $0["id"].string == id }) { note(message) }
+                   let message = messages.first(where: { $0["id"].string.opaqueID == id.opaqueID }) { note(message) }
             }
         }
         ForEach(Array(messages.enumerated()), id: \.offset) { _, message in
-            if !linked.contains(message["id"].string ?? "") { note(message) }
+            if !linked.contains((message["id"].string ?? "").opaqueID) { note(message) }
         }
     }
 

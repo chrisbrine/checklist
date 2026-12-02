@@ -14,6 +14,22 @@ public struct ResourceInvalidation: Hashable, Decodable, Sendable {
     public let revision: Int64?
     public let occurredAt: String?
 
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id.opaqueID == rhs.id.opaqueID && lhs.projectID.opaqueID == rhs.projectID.opaqueID &&
+            lhs.entityID.opaqueID == rhs.entityID.opaqueID && lhs.entityKind == rhs.entityKind &&
+            lhs.kind == rhs.kind && lhs.revision == rhs.revision && lhs.occurredAt == rhs.occurredAt
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(id.opaqueID)
+        hasher.combine(projectID.opaqueID)
+        hasher.combine(entityID.opaqueID)
+        hasher.combine(entityKind)
+        hasher.combine(kind)
+        hasher.combine(revision)
+        hasher.combine(occurredAt)
+    }
+
     private enum CodingKeys: String, CodingKey {
         case id = "event_id", projectID = "project_id", entityID = "entity_id", entityKind = "entity_kind"
         case kind, revision, occurredAt = "occurred_at"
@@ -100,7 +116,7 @@ private struct FrameParser {
 private struct Coverage: Sendable {
     var cursor: String
     var fromBootstrap = true
-    var applied: [String] = []
+    var applied: [OpaqueID] = []
 }
 
 public struct ReconciliationGeneration: Sendable {
@@ -196,7 +212,7 @@ private actor EventBatch {
     private var watchdog: Task<Void, Never>?
     private var frontier: String?
     private var events: [ResourceInvalidation] = []
-    private var reconciling: Set<String> = []
+    private var reconciling: Set<OpaqueID> = []
     private var flush: Task<Void, Never>?
     private let reconcile: @Sendable ([ResourceInvalidation]) async throws -> Void
     private let cancelReader: @Sendable () -> Void
@@ -243,8 +259,8 @@ private actor EventBatch {
             try CanonicalJSON.validate(frame.data)
             let change = try JSONDecoder().decode(ResourceInvalidation.self, from: frame.data)
             guard change.id.isOpaqueHeader else { throw ClientError.invalidResponse }
-            if coverage.applied.contains(change.id) || reconciling.contains(change.id) ||
-                events.contains(where: { $0.id == change.id }) { return }
+            if coverage.applied.contains(change.id.opaqueID) || reconciling.contains(change.id.opaqueID) ||
+                events.contains(where: { $0.id.opaqueID == change.id.opaqueID }) { return }
             events.append(change)
         }
         frontier = cursor
@@ -278,14 +294,14 @@ private actor EventBatch {
         let changes = events
         frontier = nil
         events = []
-        reconciling = Set(changes.map(\.id))
+        reconciling = Set(changes.map { $0.id.opaqueID })
         defer { reconciling.removeAll() }
         if !changes.isEmpty { try await reconcile(changes) }
         try Task.checkCancellation()
         guard !stopped, failure == nil else { return }
         coverage.cursor = cursor
         coverage.fromBootstrap = false
-        coverage.applied.append(contentsOf: changes.map(\.id))
+        coverage.applied.append(contentsOf: changes.map { $0.id.opaqueID })
         coverage.applied = Array(coverage.applied.suffix(512))
     }
 
@@ -349,7 +365,7 @@ extension ChecklistClient {
                     reconciliationLimit: reconciliationLimit, apply: apply, status: status
                 )
                 coverage = result.0
-                if previous.cursor != result.0.cursor {
+                if previous.cursor.opaqueID != result.0.cursor.opaqueID {
                     backoff = 1
                     consecutiveResets = 0
                 }
@@ -432,7 +448,8 @@ extension ChecklistClient {
         let projection = try await read(.init(["v1", "workspace", "bootstrap"], reusable: false))
         let fields = try JSONDecoder().decode(BootstrapFields.self, from: projection.body)
         guard let cursor = fields.event_cursor ?? fields.data.event_cursor, cursor.isOpaqueHeader,
-              fields.event_cursor == nil || fields.data.event_cursor == nil || fields.event_cursor == fields.data.event_cursor
+              fields.event_cursor == nil || fields.data.event_cursor == nil ||
+                fields.event_cursor.opaqueID == fields.data.event_cursor.opaqueID
         else { throw ClientError.invalidResponse }
         return WorkspaceBootstrap(projection: projection, cursor: cursor)
     }
@@ -519,8 +536,8 @@ extension ChecklistClient {
     ) async throws {
         try checkStamp(stamp)
         try generation.check()
-        let scopes = Set(changes.lazy.filter { $0.entityID == nil || $0.entityKind == nil }.map(\.projectID))
-        for project in scopes { invalidateProjections(project: project) }
+        let scopes = Set(changes.lazy.filter { $0.entityID == nil || $0.entityKind == nil }.map { $0.projectID.opaqueID })
+        for project in scopes { invalidateProjections(project: project?.rawValue) }
         for change in changes where change.kind == "grant_revoked" || change.kind == "scope_revoked" {
             if let project = change.projectID { deny(project) }
         }

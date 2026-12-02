@@ -21,7 +21,7 @@ public actor ChecklistClient {
     var watching = false
     var reconciliation: OutstandingReconciliation?
     var cache = ProjectionCache()
-    var deniedProjects: Set<String> = []
+    var deniedProjects: Set<OpaqueID> = []
     var authorityStamp = UUID()
     var reads: [ProjectionKey: ActiveRead] = [:]
 
@@ -98,7 +98,7 @@ public actor ChecklistClient {
     }
 
     public func pair(approvalID: String, code: String, confirmedServerID: String) async throws {
-        guard let service, binding == nil, !authenticating, service.serverID == confirmedServerID,
+        guard let service, binding == nil, !authenticating, service.serverID.opaqueID == confirmedServerID.opaqueID,
               approvalID.isWireUUID, Data(base64URL: code, count: 32) != nil else { throw ClientError.invalidProof }
         authenticating = true
         defer { authenticating = false }
@@ -269,14 +269,14 @@ public actor ChecklistClient {
     }
 
     func deny(_ project: String) {
-        deniedProjects.insert(project)
+        deniedProjects.insert(project.opaqueID)
         invalidateProjections(project: project)
         cancelTransfers(project: project)
     }
 
     func invalidateProjections(project: String?) {
         cache.purge(project: project)
-        for (key, read) in reads where key.query.projectID == project || key.query.projectID == nil {
+        for (key, read) in reads where key.query.projectID.opaqueID == project.opaqueID || key.query.projectID == nil {
             read.task.cancel()
             reads[key] = nil
         }
@@ -300,10 +300,11 @@ public actor ChecklistClient {
     }
 
     private func sameInstallation(_ lhs: ServiceIdentity, _ rhs: ServiceIdentity) -> Bool {
-        lhs.serverID == rhs.serverID && lhs.incarnation == rhs.incarnation && lhs.authorityEpoch == rhs.authorityEpoch
+        lhs.serverID.opaqueID == rhs.serverID.opaqueID && lhs.incarnation.opaqueID == rhs.incarnation.opaqueID &&
+            lhs.authorityEpoch == rhs.authorityEpoch
     }
 
     // These records exist only for active transfers and are removed as each call exits.
     var transfers: [UUID: ActiveTransfer] = [:]
-    var commandFlights: Set<String> = []
+    var commandFlights: Set<OpaqueID> = []
 }

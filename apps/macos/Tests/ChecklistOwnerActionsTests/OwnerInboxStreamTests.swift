@@ -5,6 +5,108 @@ import XCTest
 
 @MainActor
 final class OwnerInboxStreamTests: XCTestCase {
+    func testWorkspace503ReplaysOrdinaryRequestThroughSharedCallback() async throws {
+        try await assertWorkspaceFailureReplays(overlap: false)
+    }
+
+    func testForegroundWorkspaceFailureReplaysSupersededReconciliation() async throws {
+        try await assertWorkspaceFailureReplays(overlap: true)
+    }
+
+    private func assertWorkspaceFailureReplays(overlap: Bool) async throws {
+        let streams = Record<LoopbackHTTPS.Reply>()
+        let changes = Record<Bool>()
+        let failures = Record<Int>()
+        let heldReads = Record<LoopbackHTTPS.Reply>()
+        let fixture = try OwnerFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/events":
+                reply.stream()
+                if request.headers["last-event-id"] == nil { reply.write(ActivityFrame.ready("initial")) }
+                streams.add(reply)
+            case "/v1/orchestrator":
+                OwnerFixture.respond(reply, data: ["designation": NSNull()])
+            case "/v1/projects":
+                OwnerFixture.respond(reply, data: ["projects": [["id": "p", "name": "P", "grant_generation": "1"]]])
+            case "/v1/tickets":
+                OwnerFixture.respond(reply, data: ["schema_version": 1, "tickets_page": [
+                    "tasks": [], "triages": [], "ordinary_ids": [], "matched_count": 0, "scoped_count": 0,
+                    "has_more": false, "statuses": [], "tags": [], "epics": [], "filter_triages": [],
+                ]])
+            case "/v1/workspace":
+                if changes.values.last == true {
+                    if overlap && heldReads.values.count < 2 {
+                        heldReads.add(reply)
+                    } else if !overlap && failures.values.isEmpty {
+                        failures.add(503)
+                        Self.replyUnavailable(reply)
+                    } else {
+                        Self.replyInbox(reply, rows: [fixtureEntry("request", "replayed-request")])
+                    }
+                } else {
+                    Self.replyInbox(reply, rows: [])
+                }
+            default: return false
+            }
+            return true
+        }
+        defer { fixture.server.close() }
+        let client = fixture.client
+        _ = try await client.probe()
+        fixture.device.permit()
+        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
+                              confirmedServerID: fixture.service.serverID)
+        let watcher = WatchModel()
+        let inbox = OwnerInboxModel()
+        let connection = ConnectionModel(group: "", client: client)
+        connection.watcher = watcher
+        connection.inbox = inbox
+        inbox.setOpen(true)
+        let watch = Task {
+            try await client.watch { bootstrap, changes, generation in
+                try await connection.apply(bootstrap, changes: changes, generation: generation, from: client)
+            } status: { phase in
+                await watcher.connectionStatus(phase)
+            }
+        }
+        defer { watch.cancel() }
+        try await waitUntil { watcher.status == .current && inbox.count == 0 && streams.values.count == 1 }
+        let event = ActivityFrame.change("created", cursor: "request-frontier", project: "p",
+                                         entityID: "replayed-request", entityKind: "request",
+                                         kind: "human_request_created")
+        changes.add(true)
+        try XCTUnwrap(streams.values.first).write(event)
+        if overlap {
+            try await waitUntil { heldReads.values.count == 1 }
+            inbox.invalidate()
+            let foreground = Task { try await inbox.read(using: client) }
+            defer { foreground.cancel() }
+            try await waitUntil { heldReads.values.count == 2 }
+            let reads = fixture.requests("/v1/workspace")
+            XCTAssertEqual(reads.count, 3)
+            XCTAssertEqual(reads.dropLast().last?.query, reads.last?.query)
+            Self.replyUnavailable(try XCTUnwrap(heldReads.values.last))
+            try await foreground.value
+            XCTAssertNotNil(inbox.issue)
+            XCTAssertTrue(inbox.entries.isEmpty)
+        } else {
+            try await waitUntil { failures.values == [503] }
+        }
+        do { try await waitUntil { streams.values.count == 2 } }
+        catch { return XCTFail("The failed workspace read did not reopen the stream for replay") }
+        XCTAssertEqual(fixture.requests("/v1/events").last?.headers["last-event-id"], "initial")
+        let replay = try XCTUnwrap(streams.values.last)
+        replay.write(event)
+        replay.write(ActivityFrame.ready("request-frontier"))
+        try await waitUntil { watcher.status == .current && inbox.entries.map(\.id.id) == ["replayed-request"] }
+        XCTAssertEqual(inbox.count, 1)
+        await client.close()
+    }
+
+    private nonisolated static func replyUnavailable(_ reply: LoopbackHTTPS.Reply) {
+        reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE", "details": [:]]])
+    }
+
     func testOffProjectRequestAndSlowRevocationOnTheExistingStream() async throws {
         let events = Record<LoopbackHTTPS.Reply>()
         let replacement = Record<LoopbackHTTPS.Reply>()

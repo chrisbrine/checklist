@@ -8,12 +8,14 @@ struct ChecklistApp: App {
     )
     @State private var watcher = WatchModel()
     @State private var inbox = OwnerInboxModel()
+    @State private var agents = AgentsModel()
 
     var body: some Scene {
         Window("Checklist", id: "checklist") {
             Group {
                 if watcher.available {
                     OwnerWorkspace(watcher: watcher, inbox: inbox, connectionLabel: connection.status)
+                        .modifier(AgentsSection(watcher: watcher, agents: agents))
                 } else {
                     ConnectionView(connection: connection)
                 }
@@ -22,6 +24,7 @@ struct ChecklistApp: App {
             .task {
                 connection.watcher = watcher
                 connection.inbox = inbox
+                connection.agents = agents
                 await connection.resume()
             }
             .onChange(of: connection.streamStatus) { _, phase in watcher.connectionStatus(phase) }

@@ -10,6 +10,19 @@ enum WatchValue: Codable, Equatable, Sendable {
     case boolean(Bool)
     case null
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.object(let a), .object(let b)): a == b
+        case (.array(let a), .array(let b)): a == b
+        case (.string(let a), .string(let b)): a.opaqueID == b.opaqueID
+        case (.integer(let a), .integer(let b)): a == b
+        case (.number(let a), .number(let b)): a == b
+        case (.boolean(let a), .boolean(let b)): a == b
+        case (.null, .null): true
+        default: false
+        }
+    }
+
     init(from decoder: any Decoder) throws {
         let value = try decoder.singleValueContainer()
         if value.decodeNil() { self = .null }
@@ -62,6 +75,15 @@ struct WatchID: Hashable, Sendable {
         self.project = project
         self.id = id
     }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.project.opaqueID == rhs.project.opaqueID && lhs.id.opaqueID == rhs.id.opaqueID
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(project.opaqueID)
+        hasher.combine(id.opaqueID)
+    }
 }
 
 struct WatchRow: Identifiable, Equatable, Sendable {
@@ -71,7 +93,7 @@ struct WatchRow: Identifiable, Equatable, Sendable {
     init?(_ value: WatchValue, project: String? = nil) {
         guard let id = value["id"].string, !id.isEmpty,
               let scope = value["project_id"].string ?? project, !scope.isEmpty,
-              project == nil || project == scope else { return nil }
+              project == nil || project.opaqueID == scope.opaqueID else { return nil }
         self.id = WatchID(scope, id)
         self.value = value
     }
@@ -105,6 +127,7 @@ enum WatchIssue: Error, Equatable {
         case ClientError.refused(412, _), ClientError.integrity: self = .changed
         case ClientError.responseTooLarge, ClientError.refused(413, _), ClientError.refused(415, _): self = .unsupported
         case ClientError.stale, ClientError.offline, ClientError.reset,
+             ClientError.refused(408, _), ClientError.refused(429, _), ClientError.refused(500...599, _),
              ClientError.refused(_, "CURSOR_RESET"): self = .stale
         default: self = .failed
         }
@@ -130,8 +153,16 @@ struct WatchQuery: Equatable, Sendable {
     var tag = "all"
     var epic: String?
     var triage: String?
+    var actualAssignee: String?
     var archived = false
     var locale = Locale.current.identifier(.bcp47)
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.project.opaqueID == rhs.project.opaqueID && lhs.text == rhs.text && lhs.status.opaqueID == rhs.status.opaqueID &&
+            lhs.tag.opaqueID == rhs.tag.opaqueID && lhs.epic.opaqueID == rhs.epic.opaqueID &&
+            lhs.triage.opaqueID == rhs.triage.opaqueID && lhs.actualAssignee.opaqueID == rhs.actualAssignee.opaqueID &&
+            lhs.archived == rhs.archived && lhs.locale == rhs.locale
+    }
 
     func request(cursor: String? = nil, generation: String? = nil) throws -> ProjectionQuery {
         var view = [
@@ -140,6 +171,7 @@ struct WatchQuery: Equatable, Sendable {
         ]
         view["epic_id"] = epic
         view["triage_id"] = triage
+        view["actual_assignee"] = actualAssignee
         let filter = try JSONSerialization.data(withJSONObject: ["view": view], options: [.sortedKeys])
             .base64EncodedString().replacingOccurrences(of: "+", with: "-")
             .replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
@@ -167,21 +199,21 @@ struct WatchTicketPage: Sendable {
     let previous: String?
     let facets: [String: [WatchRow]]
 
-    init(_ result: WatchValue, project: String?, excluding denied: Set<String>) throws {
+    init(_ result: WatchValue, project: String?, excluding denied: Set<OpaqueID>) throws {
         let page = result["tickets_page"]
         guard result["schema_version"].integer == 1, case .array = page["tasks"],
               let matched = page["matched_count"].integer, let scoped = page["scoped_count"].integer,
               matched >= 0, scoped >= matched else { throw ClientError.invalidResponse }
         func rows(_ key: String) -> [WatchRow] {
-            page[key].array.compactMap { WatchRow($0, project: project) }.filter { !denied.contains($0.id.project) }
+            page[key].array.compactMap { WatchRow($0, project: project) }.filter { !denied.contains($0.id.project.opaqueID) }
         }
         tasks = rows("tasks")
         triages = rows("triages")
-        let ids = Set(page["ordinary_ids"].array.compactMap(\.string))
+        let ids = Set(page["ordinary_ids"].array.compactMap { $0.string.opaqueID })
         let grouped = Set(triages.flatMap { row in
             row.value["page_member_ids"].array.compactMap(\.string).map { WatchID(row.id.project, $0) }
         })
-        ordinary = tasks.filter { ids.contains($0.id.id) && !grouped.contains($0.id) }
+        ordinary = tasks.filter { ids.contains($0.id.id.opaqueID) && !grouped.contains($0.id) }
         facets = Dictionary(uniqueKeysWithValues: ["statuses", "tags", "epics", "filter_triages"].map { ($0, rows($0)) })
         self.matched = matched
         self.scoped = scoped
@@ -190,8 +222,8 @@ struct WatchTicketPage: Sendable {
     }
 
     func members(in triage: WatchRow) -> [WatchRow] {
-        let ids = Set(triage.value["page_member_ids"].array.compactMap(\.string))
-        return tasks.filter { $0.id.project == triage.id.project && ids.contains($0.id.id) }
+        let ids = Set(triage.value["page_member_ids"].array.compactMap { $0.string.opaqueID })
+        return tasks.filter { $0.id.project.opaqueID == triage.id.project.opaqueID && ids.contains($0.id.id.opaqueID) }
     }
 }
 

@@ -2,12 +2,17 @@ import ChecklistTransport
 import CryptoKit
 import Foundation
 
-struct MediaSelection: Codable, Equatable, Sendable, Identifiable {
+struct MediaSelection: Codable, Equatable, Sendable {
     let id: String
     let revision: Int64
     let target: String
     let basis: String
     let title: String
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.id.opaqueID == rhs.id.opaqueID && lhs.revision == rhs.revision &&
+            lhs.target.opaqueID == rhs.target.opaqueID && lhs.basis == rhs.basis && lhs.title == rhs.title
+    }
 
     init(_ row: WatchValue) throws {
         id = try row.requiredText("item_id")
@@ -31,6 +36,11 @@ struct MediaPublication: Codable, Equatable, Sendable {
         let contextToken: String
         let count: Int
         let digest: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.round.opaqueID == rhs.round.opaqueID && lhs.revision == rhs.revision &&
+                lhs.contextToken.opaqueID == rhs.contextToken.opaqueID && lhs.count == rhs.count && lhs.digest == rhs.digest
+        }
     }
 
     private struct SelectionDigest {
@@ -60,6 +70,12 @@ struct MediaPublication: Codable, Equatable, Sendable {
     let items: [MediaSelection]
     var stagedSelection: String? = nil
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.round.opaqueID == rhs.round.opaqueID && lhs.revision == rhs.revision &&
+            lhs.contextToken.opaqueID == rhs.contextToken.opaqueID && lhs.items == rhs.items &&
+            lhs.stagedSelection.opaqueID == rhs.stagedSelection.opaqueID
+    }
+
     static func read(_ client: ChecklistClient, project: String, round: String) async throws -> Self {
         var confirmed: [MediaSelection] = []
         let summary = try await scan(client, project: project, round: round) { confirmed.append($0) }
@@ -83,10 +99,10 @@ struct MediaPublication: Codable, Equatable, Sendable {
             let header = page["round"]
             let revision = try header.requiredRevision()
             let token = try header.requiredText("observed_context_token")
-            guard header["id"].string == round, header["project_id"].string == project,
+            guard header["id"].string.opaqueID == round.opaqueID, header["project_id"].string.opaqueID == project.opaqueID,
                   header["state"].string == "draft",
                   observedRevision == nil || observedRevision == revision,
-                  observedToken == nil || observedToken == token else { throw WatchIssue.changed }
+                  observedToken == nil || observedToken.opaqueID == token.opaqueID else { throw WatchIssue.changed }
             observedRevision = revision
             observedToken = token
             let rows = try page.requireArray("items")
@@ -115,7 +131,7 @@ struct MediaPublication: Codable, Equatable, Sendable {
                 return ready.summary(round: round, revision: revision, contextToken: token)
             }
             let next = try page.requiredText("next_cursor")
-            guard page["has_more"].bool == true, next != cursor, !rows.isEmpty, page["selection"] == .null else {
+            guard page["has_more"].bool == true, next.opaqueID != cursor.opaqueID, !rows.isEmpty, page["selection"] == .null else {
                 throw ClientError.invalidResponse
             }
             cursor = next
@@ -137,9 +153,9 @@ struct MediaPublication: Codable, Equatable, Sendable {
             fields["selection_cursor"] = cursor.map(WatchValue.string)
             let data = try await client.ownerMediaRead(.publicationPreview, project: project, fields: fields)
             let header = data["round"]
-            guard header["id"].string == round, header["project_id"].string == project,
+            guard header["id"].string.opaqueID == round.opaqueID, header["project_id"].string.opaqueID == project.opaqueID,
                   header["state"].string == "draft", header["revision"].integer == revision,
-                  header["observed_context_token"].string == contextToken else { throw WatchIssue.changed }
+                  header["observed_context_token"].string.opaqueID == contextToken.opaqueID else { throw WatchIssue.changed }
             cursor = try data["selection"].requiredText("staged")
         }
         var staged = self
@@ -151,9 +167,10 @@ struct MediaPublication: Codable, Equatable, Sendable {
         guard !review.hasUnversionedOriginal else { throw MediaInspectionIssue.heldVersionMissing }
         guard inspected == review.inspection, inspected != nil, review.state == "draft",
               !review.hasContextAttention, !review.needsProjectContext,
-              round == review.roundID, revision == review.roundRevision, contextToken == review.contextToken,
-              let selected = items.first(where: { $0.id == review.entry.id.id }),
-              selected.target == review.targetID, selected.revision == review.itemRevision,
+              round.opaqueID == review.roundID.opaqueID, revision == review.roundRevision,
+              contextToken.opaqueID == review.contextToken.opaqueID,
+              let selected = items.first(where: { $0.id.opaqueID == review.entry.id.id.opaqueID }),
+              selected.target.opaqueID == review.targetID.opaqueID, selected.revision == review.itemRevision,
               selected.basis == review.basis else { throw WatchIssue.changed }
     }
 
@@ -193,6 +210,10 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
         let item: String
         let id: String
         let basis: String
+
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.item.opaqueID == rhs.item.opaqueID && lhs.id.opaqueID == rhs.id.opaqueID && lhs.basis == rhs.basis
+        }
     }
 
     let summary: MediaPublication.Summary
@@ -200,8 +221,12 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
     let stagedSelection: String?
     var item: String { selected.item }
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.summary == rhs.summary && lhs.selected == rhs.selected && lhs.stagedSelection.opaqueID == rhs.stagedSelection.opaqueID
+    }
+
     init(item: String, plan: MediaPublication) throws {
-        guard let selected = plan.items.first(where: { $0.id == item }) else { throw WatchIssue.changed }
+        guard let selected = plan.items.first(where: { $0.id.opaqueID == item.opaqueID }) else { throw WatchIssue.changed }
         self.selected = Target(item: item, id: selected.target, basis: selected.basis)
         summary = try plan.summary()
         stagedSelection = plan.stagedSelection
@@ -238,15 +263,16 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
     ) async throws -> MediaReview? {
         guard case .committed(_, let data) = result else { return nil }
         let manifest = data["manifest"]
-        guard data["id"].string == summary.round, data["project_id"].string == entry.id.project,
+        guard data["id"].string.opaqueID == summary.round.opaqueID,
+              data["project_id"].string.opaqueID == entry.id.project.opaqueID,
               data["state"].string == "open", manifest["item_count"].integer == Int64(summary.count),
-              item == entry.id.id else { throw WatchIssue.changed }
+              item.opaqueID == entry.id.id.opaqueID else { throw WatchIssue.changed }
         let published = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
         guard published.state == "open", published.roundRevision == data["revision"].integer,
-              published.contextToken == data["observed_context_token"].string,
-              published.manifest == manifest["id"].string, published.manifestDigest == manifest["digest"].string,
-              published.target["manifest_id"].string == published.manifest,
-              published.target["published_from_target_id"].string == selected.id,
+              published.contextToken.opaqueID == data["observed_context_token"].string.opaqueID,
+              published.manifest.opaqueID == manifest["id"].string.opaqueID, published.manifestDigest == manifest["digest"].string,
+              published.target["manifest_id"].string.opaqueID == published.manifest.opaqueID,
+              published.target["published_from_target_id"].string.opaqueID == selected.id.opaqueID,
               published.basis == selected.basis else { throw WatchIssue.changed }
         return published
     }
@@ -256,6 +282,10 @@ struct MediaInspection: Equatable, Sendable {
     let targetID: String
     let basis: String
     let evidence: [MediaOriginal]
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.targetID.opaqueID == rhs.targetID.opaqueID && lhs.basis == rhs.basis && lhs.evidence == rhs.evidence
+    }
 }
 
 struct MediaReview: Sendable {
@@ -291,36 +321,37 @@ struct MediaReview: Sendable {
         async let selected = client.ownerQuery("media_item_get", project: project,
                                               fields: ["round_id": roundID, "item_id": entry.id.id])
         let (round, item) = try await (header, selected)
-        guard round["id"].string == roundID, round["project_id"].string == project,
-              item["id"].string == entry.id.id, item["project_id"].string == project,
-              item["round_id"].string == roundID else { throw WatchIssue.changed }
-        var attachments: [String: WatchValue] = [:]
+        guard round["id"].string.opaqueID == roundID.opaqueID, round["project_id"].string.opaqueID == project.opaqueID,
+              item["id"].string.opaqueID == entry.id.id.opaqueID, item["project_id"].string.opaqueID == project.opaqueID,
+              item["round_id"].string.opaqueID == roundID.opaqueID else { throw WatchIssue.changed }
+        var attachments: [OpaqueID: WatchValue] = [:]
         let mappings = item["inspection_targets"].array
         for original in try item.requireArray("originals") {
             guard original["availability"].string == "available" else { throw WatchIssue.missing }
             guard original["object_version"].integer != nil,
-                  let id = original["attachment_id"].string, attachments[id] == nil else { continue }
+                  let id = original["attachment_id"].string, attachments[id.opaqueID] == nil else { continue }
             let metadata = try await client.ownerQuery("attachment_read", project: project, fields: ["attachment_id": id])
-            let mapping = mappings.first { $0["attachment_id"].string == id }
-            guard metadata["id"].string == id, metadata["project_id"].string == project,
+            let mapping = mappings.first { $0["attachment_id"].string.opaqueID == id.opaqueID }
+            guard metadata["id"].string.opaqueID == id.opaqueID, metadata["project_id"].string.opaqueID == project.opaqueID,
                   metadata["size"].integer == original["size"].integer,
                   metadata["sha256"].string == original["sha256"].string,
                   metadata["mode"].string == "managed", metadata["availability"].string == "available",
                   metadata["unlinked"].bool != true,
                   mapping?["attachment_revision"].integer.map({ $0 == metadata["revision"].integer }) != false,
                   mapping?["sha256"].string.map({ $0 == metadata["sha256"].string }) != false,
-                  mapping?["task_id"].string.map({ $0 == metadata["task_id"].string }) != false else { throw WatchIssue.changed }
+                  mapping?["task_id"].string.opaqueID.map({ $0 == metadata["task_id"].string.opaqueID }) != false
+            else { throw WatchIssue.changed }
             var fields = metadata.fields
             fields["attachment_id"] = .string(id)
             fields["attachment_revision"] = metadata["revision"]
-            attachments[id] = .object(fields)
+            attachments[id.opaqueID] = .object(fields)
         }
         return try Self(entry: entry, project: project, roundID: roundID, round: round, item: item,
                         attachments: attachments, checkListedTarget: checkListedTarget)
     }
 
     private init(entry: InboxEntry, project: String, roundID: String, round: WatchValue, item: WatchValue,
-                 attachments: [String: WatchValue], checkListedTarget: Bool) throws {
+                 attachments: [OpaqueID: WatchValue], checkListedTarget: Bool) throws {
         let target = item["target"]
         let manifest = round["manifest"]
         let attention = try round.requireArray("attention")
@@ -336,7 +367,7 @@ struct MediaReview: Sendable {
         targetID = try target.requiredText("id")
         basis = try target.requiredText("review_basis_signature")
         guard EvidenceTarget.isDigest(basis) else { throw ClientError.invalidResponse }
-        if checkListedTarget, entry.record["target_id"].string != targetID ||
+        if checkListedTarget, entry.record["target_id"].string.opaqueID != targetID.opaqueID ||
             entry.record["round_state"].string != state { throw WatchIssue.changed }
         switch state {
         case "draft":
@@ -349,21 +380,22 @@ struct MediaReview: Sendable {
             self.manifest = try manifest.requiredText("id")
             manifestDigest = try manifest.requiredText("digest")
             guard item["published"].bool == true, EvidenceTarget.isDigest(manifestDigest),
-                  target["manifest_id"].string == self.manifest else {
+                  target["manifest_id"].string.opaqueID == self.manifest.opaqueID else {
                 throw WatchIssue.changed
             }
         default: throw WatchIssue.changed
         }
         let originals = try item.requireArray("originals")
-        let references = try originals.map { try $0.requiredText("reference_id") }
+        let references = try originals.map { try $0.requiredText("reference_id").opaqueID }
         guard Set(references).count == references.count else { throw ClientError.invalidResponse }
-        let attachmentReferences = target["attachment_reference_ids"].array.compactMap(\.string)
+        let attachmentReferences = target["attachment_reference_ids"].array.compactMap { $0.string.opaqueID }
         let objectSlots = item["candidates"].array.flatMap { candidate in
             candidate["slots"].array.filter { $0["object_id"].string != nil }
         }
-        let objectReferences = objectSlots.compactMap { $0["object_id"].string }
+        let objectReferences = objectSlots.compactMap { $0["object_id"].string.opaqueID }
         guard Set(references) == Set(attachmentReferences + objectReferences) else { throw WatchIssue.changed }
-        let targetScope = MediaOriginal.Target(project: project, round: roundID, item: entry.id.id, target: targetID)
+        let targetScope = MediaOriginal.Target(project: project.opaqueID, round: roundID.opaqueID,
+                                               item: entry.id.id.opaqueID, target: targetID.opaqueID)
         evidence = try originals.map { row in
             let ref = try row.requiredText("reference_id")
             guard row["availability"].string == "available" else { throw WatchIssue.missing }
@@ -372,24 +404,24 @@ struct MediaReview: Sendable {
             guard UUID(uuidString: ref) != nil, EvidenceTarget.isDigest(digest),
                   let bytes = row["size"].integer, bytes >= 0 else { throw ClientError.invalidResponse }
             if let id = row["attachment_id"].string {
-                guard row["object_version"] != .null else { return .unversionedAttachment(ref, name, digest) }
+                guard row["object_version"] != .null else { return .unversionedAttachment(ref.opaqueID, name, digest) }
                 let version = try row.requiredRevision("object_version")
-                guard let metadata = attachments[id], let task = metadata["task_id"].string ?? item["task_id"].string,
+                guard let metadata = attachments[id.opaqueID], let task = metadata["task_id"].string ?? item["task_id"].string,
                       metadata["size"].integer == bytes,
                       metadata["object_version"].integer.map({ $0 == version }) != false else { throw WatchIssue.changed }
                 var fields = metadata.fields
                 fields["object_version"] = .integer(version)
                 guard let attachment = EvidenceTarget(.object(fields), ticket: WatchID(project, task), reference: true),
-                      attachment.attachment == id, attachment.sha256 == digest,
+                      attachment.attachment.opaqueID == id.opaqueID, attachment.sha256 == digest,
                       (attachment.revision ?? 0) > 0 else { throw WatchIssue.changed }
-                return .attachment(ref, attachment, bytes)
+                return .attachment(ref.opaqueID, attachment, bytes)
             }
-            guard row["object_id"].string == ref else { throw WatchIssue.changed }
+            guard row["object_id"].string.opaqueID == ref.opaqueID else { throw WatchIssue.changed }
             let version = try row.requiredRevision("object_version")
-            guard objectSlots.filter({ $0["object_id"].string == ref }).allSatisfy({
+            guard objectSlots.filter({ $0["object_id"].string.opaqueID == ref.opaqueID }).allSatisfy({
                 $0["object_version"].integer == version && $0["sha256"].string == digest && $0["size"].integer == bytes
             }) else { throw WatchIssue.changed }
-            return .managed(ref, targetScope, name, version, digest, bytes)
+            return .managed(ref.opaqueID, targetScope, name, version, digest, bytes)
         }
         fence = .object([
             "round_id": .string(roundID), "expected_revision": .integer(roundRevision),
@@ -417,7 +449,7 @@ struct MediaReview: Sendable {
         if !body.isEmpty { fields["note"] = .string(body) }
         if disposition == "accepted" {
             guard let candidate = winner ?? (candidates.count == 1 ? candidates.first : nil),
-                  candidates.contains(candidate) else { throw ClientError.invalidRequest }
+                  candidates.contains(where: { $0.opaqueID == candidate.opaqueID }) else { throw ClientError.invalidRequest }
             fields["winner_id"] = .string(candidate)
         }
         if disposition == "changes_requested", candidates.count > 1 { fields["none_fit"] = .boolean(true) }
@@ -432,7 +464,7 @@ struct MediaReview: Sendable {
     func approveContext(client: ChecklistClient) throws -> OwnerAction {
         let approval = round["project_context_approval"]
         guard needsProjectContext,
-              approval["project_id"].string == entry.id.project else { throw WatchIssue.changed }
+              approval["project_id"].string.opaqueID == entry.id.project.opaqueID else { throw WatchIssue.changed }
         let digest = try approval.requiredText("sha256")
         guard EvidenceTarget.isDigest(digest) else { throw ClientError.invalidResponse }
         let fields: [String: WatchValue] = [
@@ -453,7 +485,7 @@ struct MediaReview: Sendable {
         let ids = try attention.map { try $0.requiredText("id") }
         let reason = reason.trimmingCharacters(in: .whitespacesAndNewlines)
         guard state == "draft", !ids.isEmpty,
-              Set(ids).count == ids.count, !reason.isEmpty, reason.utf8.count <= 4_000 else {
+              Set(ids.map(\.opaqueID)).count == ids.count, !reason.isEmpty, reason.utf8.count <= 4_000 else {
             throw ClientError.invalidRequest
         }
         return try OwnerAction("media_context_reconcile", project: entry.id.project, subject: roundID, fields: [
@@ -474,15 +506,15 @@ enum MediaInspectionIssue: Error {
 
 enum MediaOriginal: OwnerInspectionTarget {
     struct Target: Hashable, Sendable {
-        let project: String
-        let round: String
-        let item: String
-        let target: String
+        let project: OpaqueID
+        let round: OpaqueID
+        let item: OpaqueID
+        let target: OpaqueID
     }
 
-    case attachment(String, EvidenceTarget, Int64)
-    case unversionedAttachment(String, String, String)
-    case managed(String, Target, String, Int64, String, Int64)
+    case attachment(OpaqueID, EvidenceTarget, Int64)
+    case unversionedAttachment(OpaqueID, String, String)
+    case managed(OpaqueID, Target, String, Int64, String, Int64)
 
     var name: String {
         switch self {
@@ -518,17 +550,18 @@ enum MediaOriginal: OwnerInspectionTarget {
             return try await reader.read(target, as: .original)
         case .managed(let ref, let target, let name, let version, let digest, let bytes):
             let scope = try await client.currentScope()
-            let lease = try await client.ownerMediaRead(.originalLease, project: target.project, fields: [
-                "round_id": .string(target.round), "item_id": .string(target.item), "target_id": .string(target.target),
-                "reference_id": .string(ref), "representation": .string("lease"), "seconds": .integer(180),
+            let lease = try await client.ownerMediaRead(.originalLease, project: target.project.rawValue, fields: [
+                "round_id": .string(target.round.rawValue), "item_id": .string(target.item.rawValue),
+                "target_id": .string(target.target.rawValue),
+                "reference_id": .string(ref.rawValue), "representation": .string("lease"), "seconds": .integer(180),
             ])
             let file = lease["attachment"]
             guard lease["lease_id"].string.flatMap(UUID.init(uuidString:)) != nil,
                   lease["expires_at"].string == lease["transfer"]["expires_at"].string,
-                  lease["reference_id"].string == ref, file["id"].string == ref,
+                  lease["reference_id"].string.opaqueID == ref, file["id"].string.opaqueID == ref,
                   file["object_version"].integer == version, file["sha256"].string == digest,
                   file["size"].integer == bytes else { throw WatchIssue.changed }
-            let grant = try EvidenceReader.transferGrant(lease["transfer"], project: target.project, scope: scope,
+            let grant = try EvidenceReader.transferGrant(lease["transfer"], project: target.project.rawValue, scope: scope,
                                                          bytes: bytes, digest: digest, representation: .original)
             let url = try await reader.verifiedFile(grant, name: name, type: nil)
             return EvidenceFile(url: url, representation: .original, version: version, sha256: digest, released: false)
@@ -540,6 +573,10 @@ struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
     let disposition: String
     let note: String
     let winner: String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.disposition == rhs.disposition && lhs.note == rhs.note && lhs.winner.opaqueID == rhs.winner.opaqueID
+    }
 
     func action(review: MediaReview, inspected: MediaInspection?, client: ChecklistClient) throws -> OwnerAction {
         try review.decision(disposition, note: note, winner: winner, inspected: inspected, client: client)
@@ -567,7 +604,7 @@ struct MediaDecisionConfirmation: Codable, Equatable, Sendable {
         guard case .committed = result else { throw ClientError.stale }
         let publication = MediaFeature.publication.scope(for: entry)
         if let link = try await client.featureCommand(for: publication), let content = link.content,
-           try JSONDecoder().decode(MediaPublicationConfirmation.self, from: content).item == entry.id.id {
+           try JSONDecoder().decode(MediaPublicationConfirmation.self, from: content).item.opaqueID == entry.id.id.opaqueID {
             try await client.retireFeature(publication, commandID: link.id)
         }
         try await client.retireFeature(MediaFeature.decision.scope(for: entry), commandID: result.id)

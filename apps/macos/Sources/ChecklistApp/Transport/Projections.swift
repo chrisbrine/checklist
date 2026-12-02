@@ -34,6 +34,17 @@ struct QueryIdentity: Hashable {
     let url: URL
     let projectID: String?
     let generation: String?
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.url.absoluteString.opaqueID == rhs.url.absoluteString.opaqueID &&
+            lhs.projectID.opaqueID == rhs.projectID.opaqueID && lhs.generation.opaqueID == rhs.generation.opaqueID
+    }
+
+    func hash(into hasher: inout Hasher) {
+        hasher.combine(url.absoluteString.opaqueID)
+        hasher.combine(projectID.opaqueID)
+        hasher.combine(generation.opaqueID)
+    }
 }
 
 struct ProjectionKey: Hashable {
@@ -74,7 +85,7 @@ struct ProjectionCache {
 
     mutating func purge(project: String?) {
         // Installation-wide lists may also contain the affected project.
-        for key in usage where key.query.projectID == project || key.query.projectID == nil { remove(key) }
+        for key in usage where key.query.projectID.opaqueID == project.opaqueID || key.query.projectID == nil { remove(key) }
     }
 
     mutating func remove(_ key: ProjectionKey) {
@@ -99,52 +110,79 @@ extension String {
 
 extension ChecklistClient {
     public func read(_ query: ProjectionQuery) async throws -> Projection {
-        try ensureOpen()
-        if let project = query.projectID, deniedProjects.contains(project) { throw ClientError.revoked }
-        guard let scope = binding?.scope else { throw ClientError.pairingRequired }
-        var request = try http.request("GET", query.path, query: query.arguments, token: token())
-        let key = ProjectionKey(
-            installation: scope,
-            query: QueryIdentity(url: request.url!, projectID: query.projectID, generation: query.scopeGeneration)
-        )
+        var (request, key) = try projectionRequest(query)
         let canReuse = query.reusable && (query.projectID == nil || query.scopeGeneration != nil) &&
             !query.arguments.contains { $0.name == "cursor" }
         let cached = canReuse ? cache.value(for: key) : nil
         if let etag = cached?.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
 
+        return try await exchangeProjection(request, key: key, limit: 256 * 1024) { reply in
+            if reply.response.statusCode == 304 {
+                guard let cached, !reply.noStore, let etag = reply.response.value(forHTTPHeaderField: "ETag"),
+                      etag == cached.etag else {
+                    cache.remove(key)
+                    throw ClientError.invalidResponse
+                }
+                return cached
+            }
+            try reply.validate()
+            guard reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
+            try CanonicalJSON.validate(reply.body)
+            let serverTag = reply.response.value(forHTTPHeaderField: "ETag")
+            let tag = reply.noStore ? nil : serverTag.flatMap { $0.isStrongChecklistETag ? $0 : nil }
+            let result = Projection(body: reply.body, etag: tag)
+            if canReuse && tag != nil { cache.insert(result, for: key) }
+            else { cache.remove(key) }
+            return result
+        }
+    }
+
+    public func readPlainText(_ query: ProjectionQuery) async throws -> String {
+        var (request, key) = try projectionRequest(query)
+        request.setValue("text/plain", forHTTPHeaderField: "Accept")
+        return try await exchangeProjection(request, key: key, limit: 8 * 1024 * 1024) { reply in
+            try reply.validate()
+            guard reply.response.statusCode == 200, reply.noStore,
+                  reply.response.mimeType == "text/plain", reply.response.textEncodingName?.lowercased() == "utf-8"
+            else { throw ClientError.invalidResponse }
+            let text = String(decoding: reply.body, as: UTF8.self)
+            // Reject decoder repairs and preserve every stored byte, including a leading U+FEFF.
+            guard text.utf8.elementsEqual(reply.body) else { throw ClientError.invalidResponse }
+            return text
+        }
+    }
+
+    private func projectionRequest(_ query: ProjectionQuery) throws -> (URLRequest, ProjectionKey) {
+        try ensureOpen()
+        if let project = query.projectID, deniedProjects.contains(project.opaqueID) { throw ClientError.revoked }
+        guard let scope = binding?.scope else { throw ClientError.pairingRequired }
+        let request = try http.request("GET", query.path, query: query.arguments, token: token())
+        let key = ProjectionKey(
+            installation: scope,
+            query: QueryIdentity(url: request.url!, projectID: query.projectID, generation: query.scopeGeneration)
+        )
+        return (request, key)
+    }
+
+    private func exchangeProjection<Result>(
+        _ request: URLRequest, key: ProjectionKey, limit: Int, process: (HTTPReply) throws -> Result
+    ) async throws -> Result {
         // Only the latest request for an exact projection can publish.
         let requestID = UUID()
         let stamp = authorityStamp
         guard reads[key] != nil || reads.count < 64 else { throw ClientError.stale }
         reads[key]?.task.cancel()
-        let outgoing = request
-        let task = Task { [http] in try await http.exchange(outgoing) }
+        let task = Task { [http] in try await http.exchange(request, limit: limit) }
         reads[key] = ActiveRead(id: requestID, task: task)
         defer { if reads[key]?.id == requestID { reads[key] = nil } }
         let reply = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: { task.cancel() }
         try checkStamp(stamp)
+        let project = key.query.projectID
         guard reads[key]?.id == requestID,
-              query.projectID.map({ !deniedProjects.contains($0) }) != false else { throw ClientError.stale }
-
-        if reply.response.statusCode == 304 {
-            guard let cached, !reply.noStore, let etag = reply.response.value(forHTTPHeaderField: "ETag"),
-                  etag == cached.etag else {
-                cache.remove(key)
-                throw ClientError.invalidResponse
-            }
-            return cached
-        }
-        noteRefusal(reply.response.statusCode, project: query.projectID)
-        try reply.validate()
-        guard reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
-        try CanonicalJSON.validate(reply.body)
-        let serverTag = reply.response.value(forHTTPHeaderField: "ETag")
-        let tag = reply.noStore ? nil : serverTag.flatMap { $0.isStrongChecklistETag ? $0 : nil }
-        let result = Projection(body: reply.body, etag: tag)
-        if canReuse && tag != nil { cache.insert(result, for: key) }
-        else { cache.remove(key) }
-        return result
+              project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+        noteRefusal(reply.response.statusCode, project: project)
+        return try process(reply)
     }
 }

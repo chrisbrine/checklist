@@ -56,6 +56,14 @@ enum OwnerResult: Equatable, Sendable {
     case pending(String)
     case committed(String, WatchValue)
 
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        switch (lhs, rhs) {
+        case (.pending(let a), .pending(let b)): a.opaqueID == b.opaqueID
+        case (.committed(let a, let left), .committed(let b, let right)): a.opaqueID == b.opaqueID && left == right
+        default: false
+        }
+    }
+
     var id: String {
         switch self {
         case .pending(let id), .committed(let id, _): id
@@ -68,7 +76,7 @@ enum OwnerResult: Equatable, Sendable {
 
     init(id: String, body: Data) throws {
         let response = try JSONDecoder().decode(WatchValue.self, from: body)
-        guard response["command_id"].string == id else { throw ClientError.invalidResponse }
+        guard response["command_id"].string.opaqueID == id.opaqueID else { throw ClientError.invalidResponse }
         switch response["command_outcome"].string {
         case "succeeded", "committed":
             guard case .object = response["data"] else { throw ClientError.invalidResponse }
@@ -115,7 +123,9 @@ enum OwnerResult: Equatable, Sendable {
             guard let receipt = try await client.recoverCommand(id) else { return .pending(id) }
             return try Self(receipt)
         } catch ClientError.invalidRequest {
-            guard try await !client.pendingCommandIDs().contains(id) else { throw ClientError.invalidRequest }
+            guard try await !client.pendingCommandIDs().contains(where: { $0.opaqueID == id.opaqueID }) else {
+                throw ClientError.invalidRequest
+            }
         }
         let projection = try await client.read(
             .init(["v1", "commands", id], projectID: project, reusable: false)
