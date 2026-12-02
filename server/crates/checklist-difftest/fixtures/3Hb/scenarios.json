@@ -1,0 +1,10 @@
+{
+  "committed": {"operation_id_preserved": true, "state": "succeeded", "expired_body_preserved": true},
+  "first_error": {"code": "BACKUP_IO", "state": "failed", "recoverable": false, "finished_at_preserved": true},
+  "retention": {"newest_kept": true, "owner_pin_kept": true, "restore_hold_kept": true},
+  "consent": {"foreign_answer": "answer_from_other_installation", "fresh_answer": "rule_confirmed_from_answer", "newest_count": 3},
+  "restore": {"preview_state": "complete", "digest_bound": true, "changed_digest": "RESTORE_PREVIEW_CHANGED",
+              "status": "complete", "isolated_incarnation": true, "existing_store_preserved": true, "dispatch": "quarantined",
+              "project_count": 1, "projects": [{"id": {"$ref": "source-project"}, "name": "Synthetic backup", "archived": false}],
+              "unavailable": [{"authority": {"$ref": "source-project-icon"}, "reason": "outside_store_root"}]}
+}

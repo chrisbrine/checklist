@@ -32,6 +32,7 @@ GATE_PACKAGES = {
     "communication": {"checklist-api", "checklist-domain", "checklist-store"},
     "activity": {"checklist-api", "checklist-domain", "checklist-store"},
     "retention_records": {"checklist-api", "checklist-domain", "checklist-store"},
+    "backup_records": {"checklist-api", "checklist-domain", "checklist-store"},
 }
 GATE_PATHS = {
     "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
@@ -46,6 +47,7 @@ GATE_PATHS = {
     "communication": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "activity": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "backup_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
 SERVICE_GATES = {
@@ -64,6 +66,7 @@ SERVICE_GATES = {
     "communication": (DATABASE_URL,),
     "activity": (DATABASE_URL,),
     "retention_records": (DATABASE_URL,),
+    "backup_records": (DATABASE_URL,),
 }
 
 

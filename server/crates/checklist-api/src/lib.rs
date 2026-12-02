@@ -44,3 +44,4 @@ pub mod media_intake;
 pub mod communication;
 pub mod activity;
 pub mod retention_records;
+pub mod backup_records;

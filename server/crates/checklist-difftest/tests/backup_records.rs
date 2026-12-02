@@ -1,0 +1,47 @@
+//! 3Hb drives real signed admission, receipts and retention in disposable PostgreSQL.
+
+#[allow(dead_code, reason = "Shared identity fixture serves multiple gates.")]
+#[path = "identity/fixtures.rs"]
+mod identity_fixture;
+
+#[path = "backup_records/scenarios.rs"]
+mod scenarios;
+
+#[tokio::test]
+async fn backup_component_and_swift_cases() {
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/3Hb/scenarios.json")).unwrap();
+    let actual = scenarios::run().await;
+    assert_eq!(actual, expected);
+    println!("3Hb {actual}");
+}
+
+#[tokio::test]
+async fn accepted_restore_protects_source_before_claim() {
+    scenarios::accepted_restore_protects_source_before_claim().await;
+}
+
+#[tokio::test]
+async fn interrupted_restore_replay_is_receipt_only() {
+    scenarios::interrupted_restore_replay_is_receipt_only().await;
+}
+
+#[tokio::test]
+async fn retention_crosses_inventory_pages() {
+    scenarios::retention_crosses_inventory_pages().await;
+}
+
+#[tokio::test]
+async fn retention_counts_only_verified_usable_generations() {
+    scenarios::retention_counts_only_verified_usable_generations().await;
+}
+
+#[tokio::test]
+async fn backup_publication_and_prune_share_the_fence() {
+    scenarios::backup_publication_and_prune_share_the_fence().await;
+}
+
+#[tokio::test]
+async fn large_restore_preview_preserves_the_owner_projection() {
+    scenarios::large_restore_preview_preserves_the_owner_projection().await;
+}
