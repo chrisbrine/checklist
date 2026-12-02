@@ -720,9 +720,14 @@ dependencies = [
  "checklist-client",
  "clap",
  "libc",
+ "libsqlite3-sys",
+ "ring",
  "serde",
+ "serde_jcs",
  "serde_json",
+ "time",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -1814,6 +1819,7 @@ version = "0.40.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
+ "cc",
  "pkg-config",
  "vcpkg",
 ]

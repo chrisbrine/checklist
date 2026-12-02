@@ -1,5 +1,6 @@
 mod commands;
 mod host;
+#[path = "move_tool/export/mod.rs"] mod move_tool;
 mod shim;
 
 use checklist_client::commands::DEFAULT_ORIGIN;
@@ -19,6 +20,7 @@ struct Cli {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
+    if let Some(code) = move_tool::dispatch() { return code; }
     let cli = Cli::parse();
     if !matches!(cli.command, Command::Server { .. })
         && checklist_client::commands::validate_origin(&cli.server).is_err()

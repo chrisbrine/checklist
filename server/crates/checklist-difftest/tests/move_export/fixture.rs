@@ -1,0 +1,266 @@
+use ring::digest::{Context, SHA256, digest};
+use serde_json::Value;
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    path::{Path, PathBuf},
+    process::{Command, Output},
+    sync::OnceLock,
+};
+
+pub const FAMILIES: &str = include_str!("../../fixtures/7Aa/families.txt");
+
+pub struct Fixture {
+    pub root: PathBuf,
+    case: String,
+    fence: String,
+    source_digest: String,
+}
+
+impl Fixture {
+    pub fn new(case: &str) -> Self {
+        let binary = binary();
+        let parent = binary.parent().unwrap().join("move-export-fixtures");
+        fs::create_dir_all(&parent).unwrap();
+        let root = parent.join(format!("{case}-{}", uuid::Uuid::new_v4()));
+        let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/7Aa/make_capture.py");
+        let output = Command::new("python3")
+            .arg(generator)
+            .arg(&root)
+            .arg(case)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{case}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let source_digest = file_sha(&root.join("capture/database.sqlite"));
+        Self {
+            root,
+            case: case.into(),
+            fence: String::from_utf8(output.stdout).unwrap().trim().into(),
+            source_digest,
+        }
+    }
+
+    fn run(&self, output: &str, digest: &str) -> Output {
+        let mut command = Command::new(binary());
+        self.export_args(&mut command, output, digest)
+            .output()
+            .unwrap()
+    }
+
+    fn export_args<'a>(
+        &self,
+        command: &'a mut Command,
+        output: &str,
+        digest: &str,
+    ) -> &'a mut Command {
+        command
+            .args(["move", "export", "--capture"])
+            .arg(self.root.join("capture"))
+            .arg("--fence")
+            .arg(self.root.join("fence.json"))
+            .args(["--fence-sha256", digest, "--output"])
+            .arg(self.root.join(output))
+            .args(["--exporter-build", "7Aa-fixture-build"])
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub fn peak_rss(&self) -> (u64, Value) {
+        // A fresh monitor launches only the exporter, so RUSAGE_CHILDREN
+        // measures that process and excludes fixture generation and parsing.
+        let mut command = Command::new("python3");
+        command
+            .args(["-c", "import resource, subprocess, sys\nresult = subprocess.run(sys.argv[1:])\nif result.returncode:\n    sys.exit(1)\npeak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss\nprint(peak if sys.platform == 'darwin' else peak * 1024)"])
+            .arg(binary());
+        let result = self
+            .export_args(&mut command, "output", &self.fence)
+            .output()
+            .unwrap();
+        let timing = String::from_utf8(result.stderr).unwrap();
+        assert!(result.status.success(), "{}: {timing}", self.case);
+        let peak = String::from_utf8(result.stdout)
+            .unwrap()
+            .trim()
+            .parse::<u64>()
+            .unwrap();
+        let manifest = serde_json::from_reader(BufReader::new(
+            fs::File::open(self.root.join("output/manifest.json")).unwrap(),
+        ))
+        .unwrap();
+        eprintln!("{}: peak exporter RSS {peak} bytes", self.case);
+        self.verify_source_unchanged();
+        (peak, manifest)
+    }
+
+    pub fn succeeds(&self, output: &str) -> Value {
+        let result = self.run(output, &self.fence);
+        assert!(
+            result.status.success(),
+            "{}: {}",
+            self.case,
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice(&fs::read(self.root.join(output).join("manifest.json")).unwrap())
+            .unwrap()
+    }
+
+    pub fn refuses(&self, output: &str, clue: &str) {
+        self.refuse_with_digest(output, &self.fence, clue);
+    }
+
+    pub fn refuse_with_digest(&self, output: &str, digest: &str, clue: &str) {
+        let result = self.run(output, digest);
+        assert!(!result.status.success(), "accepted {}", self.case);
+        let error = String::from_utf8(result.stderr).unwrap();
+        assert!(
+            error.contains(clue),
+            "{}: expected {clue:?} in {error:?}",
+            self.case
+        );
+        assert!(!self.root.join(output).join("manifest.json").exists());
+        self.verify_source_unchanged();
+    }
+
+    pub fn rows(&self, output: &str, name: &str) -> Vec<Value> {
+        let path = self
+            .root
+            .join(output)
+            .join("records")
+            .join(format!("{name}.ndjson"));
+        fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("{path:?}: {e}"))
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect()
+    }
+
+    pub fn verify_source_unchanged(&self) {
+        let path = self.root.join("capture/database.sqlite");
+        assert_eq!(self.source_digest, file_sha(&path));
+        assert!(!self.root.join("capture/database.sqlite-shm").exists());
+        assert!(!self.root.join("capture/database.sqlite-journal").exists());
+    }
+
+    pub fn verify_seal(&self, output: &str, manifest: &Value) {
+        let seal = serde_json::json!({
+            "source_fingerprint":manifest["source_fingerprint"],
+            "source_incarnation":manifest["source_incarnation"],
+            "source_fence_id":manifest["source_fence_id"],
+            "files":manifest["files"], "families":manifest["families"],
+            "managed_inventory":manifest["managed_inventory"],
+        });
+        assert_eq!(
+            manifest["source_snapshot_id"],
+            sha(&serde_json::to_vec(&seal).unwrap())
+        );
+        for f in manifest["files"].as_array().unwrap() {
+            let bytes = fs::read(self.root.join(output).join(f["path"].as_str().unwrap())).unwrap();
+            assert_eq!(f["sha256"], sha(&bytes));
+            assert_eq!(f["bytes"], bytes.len().to_string());
+            if f["path"].as_str().unwrap().starts_with("records/") {
+                assert_eq!(
+                    f["record_count"],
+                    bytes.iter().filter(|b| **b == b'\n').count()
+                );
+            }
+        }
+    }
+
+    pub fn assert_no_capabilities(&self, manifest: &Value) {
+        for f in manifest["files"].as_array().unwrap() {
+            let bytes =
+                fs::read(self.root.join("output").join(f["path"].as_str().unwrap())).unwrap();
+            assert!(!String::from_utf8_lossy(&bytes).contains("SYNTHETIC-CAPABILITY-FIXTURE"));
+        }
+    }
+}
+
+fn file_sha(path: &Path) -> String {
+    let mut reader = BufReader::new(fs::File::open(path).unwrap());
+    let mut hash = Context::new(&SHA256);
+    loop {
+        let chunk = reader.fill_buf().unwrap();
+        if chunk.is_empty() {
+            break;
+        }
+        hash.update(chunk);
+        let count = chunk.len();
+        reader.consume(count);
+    }
+    hash.finish()
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+pub fn sha(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn binary() -> PathBuf {
+    static SIBLING: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+
+    let path = if let Some(path) = std::env::var_os("CHECKLIST_MOVE_EXPORT_BIN") {
+        let path = PathBuf::from(path);
+        assert!(
+            path.is_file(),
+            "CHECKLIST_MOVE_EXPORT_BIN is not a file: {path:?}"
+        );
+        path
+    } else {
+        match SIBLING.get_or_init(build_sibling_if_missing) {
+            Ok(path) => path.clone(),
+            Err(error) => panic!("{error}"),
+        }
+    };
+    path.canonicalize().unwrap()
+}
+
+fn build_sibling_if_missing() -> Result<PathBuf, String> {
+    let profile_dir = Path::new(env!("CARGO_BIN_EXE_checklist-difftest"))
+        .parent()
+        .unwrap();
+    let binary = profile_dir.join(format!("checklist{}", std::env::consts::EXE_SUFFIX));
+    if !binary.is_file() {
+        let target_dir = profile_dir.parent().unwrap();
+        let mut cargo = Command::new(env!("CARGO"));
+        cargo
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .args([
+                "build",
+                "--locked",
+                "-p",
+                "checklist-cli",
+                "--bin",
+                "checklist",
+            ])
+            .arg("--target-dir")
+            .arg(target_dir);
+        let profile = profile_dir.file_name().unwrap();
+        if profile != "debug" {
+            cargo.arg("--profile").arg(profile);
+        }
+        let output = cargo
+            .output()
+            .map_err(|error| format!("Could not run Cargo to build {binary:?}: {error}"))?;
+        if !output.status.success() {
+            return Err(format!(
+                "Cargo failed to build {binary:?} ({}):\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        if !binary.is_file() {
+            return Err(format!("Cargo finished without producing {binary:?}"));
+        }
+    }
+    Ok(binary)
+}
