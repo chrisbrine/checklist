@@ -75,7 +75,7 @@ struct EvidenceView: View {
     }
 }
 
-private struct EvidenceQuickLook: NSViewRepresentable {
+struct EvidenceQuickLook: NSViewRepresentable {
     let url: URL
 
     func makeNSView(context: Context) -> QLPreviewView {

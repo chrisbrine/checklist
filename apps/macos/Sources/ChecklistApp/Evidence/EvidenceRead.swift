@@ -81,12 +81,8 @@ struct EvidenceReader: Sendable {
         do {
             let grant = try grant(lease, target: target, observed: initial, representation: representation, scope: scope)
             let version = lease["object_version"].integer ?? 0
-            let url = try Self.stagingURL(name: target.name, type: lease["content_type"].string)
+            let url = try await verifiedFile(grant, name: target.name, type: lease["content_type"].string)
             do {
-                let file = try FileHandle(forWritingTo: url)
-                defer { try? file.close() }
-                try await client.download(grant, toStagingFile: file)
-                try Task.checkCancellation()
                 guard try await metadata(target, representation: representation) == initial,
                       try await client.currentScope() == scope else { throw WatchIssue.changed }
                 result = .success((url, version, grant.sha256))
@@ -155,18 +151,37 @@ struct EvidenceReader: Sendable {
             guard lease["representation"].string == "preview" ||
                     (preview == digest && digest != observed["sha256"].string) else { throw WatchIssue.unsupported }
         }
-        guard bytes <= (representation == .preview ? Self.previewLimit : Self.originalLimit) else {
+        return try Self.transferGrant(lease["transfer"], project: target.ticket.project, scope: scope, bytes: bytes,
+                                      digest: digest, representation: representation)
+    }
+
+    static func transferGrant(_ transfer: WatchValue, project: String, scope: InstallationScope, bytes: Int64,
+                              digest: String, representation: EvidenceRepresentation) throws -> TransferGrant {
+        guard bytes >= 0, bytes <= (representation == .preview ? Self.previewLimit : Self.originalLimit) else {
             throw WatchIssue.unsupported
         }
-        let transfer = lease["transfer"]
         guard let url = transfer["url"].string.flatMap(URL.init(string:)),
               let expiry = transfer["expires_at"].string.flatMap(Self.date) else { throw ClientError.invalidResponse }
         guard expiry > Date() else { throw WatchIssue.expired }
         let headers = transfer["headers"].fields
         let strings = headers.compactMapValues(\.string)
         guard headers.count == strings.count else { throw ClientError.invalidResponse }
-        return TransferGrant(url: url, scope: scope, projectID: target.ticket.project, bytes: bytes,
+        return TransferGrant(url: url, scope: scope, projectID: project, bytes: bytes,
                              sha256: digest, expiresAt: expiry, headers: strings)
+    }
+
+    func verifiedFile(_ grant: TransferGrant, name: String, type: String?) async throws -> URL {
+        let url = try Self.stagingURL(name: name, type: type)
+        do {
+            let file = try FileHandle(forWritingTo: url)
+            defer { try? file.close() }
+            try await client.download(grant, toStagingFile: file)
+            try Task.checkCancellation()
+            return url
+        } catch {
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+            throw error
+        }
     }
 
     private func command(_ method: String, target: EvidenceTarget, fields: [String: WatchValue], form: String,

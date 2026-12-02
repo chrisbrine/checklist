@@ -1,0 +1,157 @@
+import Foundation
+import XCTest
+@testable import ChecklistApp
+@testable import ChecklistTransport
+
+final class OwnerFixture: @unchecked Sendable {
+    typealias Route = @Sendable (LoopbackHTTPS.Request, LoopbackHTTPS.Reply, ScriptedService) -> Bool
+    let server: LoopbackHTTPS
+    let device: SoftwareDevice
+    let service: ScriptedService
+    let client: ChecklistClient
+    let vault = MemoryVault()
+    private let signing: any DeviceSigning
+
+    init(onPresence: @escaping @Sendable () -> Void = {}, route: @escaping Route) throws {
+        let server = try LoopbackHTTPS()
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        self.server = server
+        self.device = device
+        self.service = service
+        let signing = PresenceDevice(device: device, onPresence: onPresence)
+        self.signing = signing
+        client = server.client(storage: vault, device: signing)
+        service.install(on: server) { request, reply in
+            if request.method == "POST", request.path == "/v1/command-admissions" {
+                reply.json(["command_id": UUID().uuidString.lowercased(),
+                            "command_admission": ScriptedService.randomSecret()], headers: ["Cache-Control": "no-store"])
+                return true
+            }
+            return route(request, reply, service)
+        }
+    }
+
+    func reopen() async throws -> ChecklistClient {
+        let replacement = server.client(storage: vault, device: signing)
+        _ = try await replacement.probe()
+        device.permit()
+        try await replacement.refresh()
+        return replacement
+    }
+
+    func withSession(_ test: (InstallationScope) async throws -> Void) async throws {
+        defer { server.close() }
+        _ = try await client.probe()
+        device.permit()
+        try await client.pair(approvalID: service.approval, code: service.code, confirmedServerID: service.serverID)
+        let stream = try await startStream(client)
+        do {
+            try await test(client.currentScope())
+        } catch {
+            stream.cancel()
+            _ = await stream.result
+            await client.close()
+            throw error
+        }
+        stream.cancel()
+        _ = await stream.result
+        await client.close()
+    }
+
+    func startStream(_ client: ChecklistClient) async throws -> Task<Void, any Error> {
+        let phases = Record<StreamStatus>()
+        let stream = Task { try await client.watch(apply: { _, _, _ in }, status: { _ = phases.add($0) }) }
+        let deadline = ContinuousClock.now + .seconds(6)
+        while !phases.values.contains(.current) && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        guard phases.values.contains(.current) else { stream.cancel(); throw ClientError.offline }
+        return stream
+    }
+
+    func requests(_ path: String) -> [LoopbackHTTPS.Request] { server.requests.filter { $0.path == path } }
+
+    static func respond(_ reply: LoopbackHTTPS.Reply, data: [String: Any]) {
+        reply.json(["data": data], headers: ["Cache-Control": "no-store"])
+    }
+
+    static func accept(_ request: LoopbackHTTPS.Request, using service: ScriptedService,
+                       _ reply: LoopbackHTTPS.Reply, data: [String: Any], allowed: Bool = true) {
+        let id = request.headers["checklist-command-id"] ?? ""
+        guard service.verifiesCommand(request, projectIDInBody: true), allowed else {
+            reply.json(403, receipt(id, data: [:], code: "INVALID_OWNER_PROOF"))
+            return
+        }
+        reply.json(receipt(id, data: data))
+    }
+
+    static func receipt(_ id: String, data: [String: Any], code: String? = nil) -> [String: Any] {
+        if let code { return ["command_id": id, "command_outcome": "rejected", "error": ["code": code]] }
+        return ["command_id": id, "command_outcome": "committed", "data": data]
+    }
+}
+
+private struct PresenceDevice: DeviceSigning {
+    let device: SoftwareDevice
+    let onPresence: @Sendable () -> Void
+
+    func publicKey(in account: String) throws -> Data { try device.publicKey(in: account) }
+
+    func sign(_ message: Data, in account: String, reason: String) async throws -> Data {
+        if reason == "Authorize this Checklist action." { onPresence() }
+        return try await device.sign(message, in: account, reason: reason)
+    }
+}
+
+func wire(_ fields: [String: Any]) throws -> WatchValue {
+    try JSONDecoder().decode(WatchValue.self, from: JSONSerialization.data(withJSONObject: fields))
+}
+
+let fixtureDigest = String(repeating: "a", count: 64)
+
+func fixtureEntry(_ kind: String, _ id: String, status: String = "open") -> [String: Any] {
+    ["kind": kind, "id": id, "project_id": "p", "project_name": "Fixture project", "title": "Owner action",
+     "status": status, "task_id": "t", "task_key": "PX-1", "requester_display": "Fixture requester"]
+}
+
+func requestRow(revision: Int = 11, form: Int = 7, target: String = "manifest", withReview: Bool = true) -> [String: Any] {
+    var row: [String: Any] = [
+        "id": "request-1", "project_id": "p", "task_id": "t", "title": "Verify exact submission",
+        "revision": revision, "form_revision": form, "form_identity": "form-\(form)", "state": "pending",
+        "requester_session_id": "requester", "requester_authorization_generation": "2",
+        "owner_actions": ["answer", "partial", "clarification", "cannot_do", "snooze", "cancel"],
+        "questions": [
+            ["id": "notes", "type": "text", "prompt": "What did you see?", "required": true],
+            ["id": "check", "type": "check", "prompt": "Did it pass?", "required": true],
+            ["id": "choice", "type": "choice", "prompt": "Which item?", "required": false,
+             "options": [["id": "one", "label": "First"], ["id": "two", "label": "Second"]]],
+        ],
+        "file_requests": [["id": "support", "kind": "file", "prompt": "Add a supporting file", "required": false]],
+    ]
+    if withReview {
+        row["review_request_id"] = "review-1"
+        row["target_manifest_id"] = target
+        row["target_attachment_id"] = "proof"
+        row["target_sha256"] = fixtureDigest
+    }
+    return row
+}
+
+func reviewContext(target: String = "manifest", attachmentVersion: Int = 3) -> [String: Any] {
+    [
+        "task": ["id": "t", "project_id": "p", "revision": 13],
+        "review_request": ["id": "review-1", "revision": 2, "target_manifest_id": target],
+        "target_manifest": ["id": target, "sha256": fixtureDigest],
+        "direction_cursor": "observed-direction",
+        "inspection_targets": [["project_id": "p", "task_id": "t", "attachment_id": "proof",
+                                "sha256": fixtureDigest, "attachment_revision": 5,
+                                "object_version": attachmentVersion, "name": "Synthetic evidence"]],
+    ]
+}
+
+func reviewEntry() throws -> InboxEntry {
+    var row = fixtureEntry("review", "review-1")
+    row["request_id"] = "request-1"
+    return try InboxEntry(wire(row))
+}

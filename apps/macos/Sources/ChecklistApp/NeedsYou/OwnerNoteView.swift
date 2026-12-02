@@ -1,0 +1,219 @@
+import ChecklistTransport
+import SwiftUI
+
+struct OwnerNoteView: View {
+    let subject: NoteSubject
+    let client: ChecklistClient
+    let didSend: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var destination: OwnerNoteDestination?
+    @State private var prior: [WatchValue] = []
+    @State private var bodyText = ""
+    @State private var route = "all"
+    @State private var direction = false
+    @State private var correction = ""
+    @State private var retraction = false
+    @State private var confirming = false
+    @State private var busy = false
+    @State private var issue: String?
+    @State private var result: OwnerResult?
+    @State private var mentions: OwnerNoteMentions?
+    @State private var mentionChoices: [Int64: Int] = [:]
+    @State private var pendingMentionID: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(subject.field == "task_id" ? "Add note" : "Add Triage note").font(.title2)
+            if let destination {
+                VStack(alignment: .leading, spacing: 10) {
+                    if !prior.isEmpty {
+                        Picker("Note", selection: $correction) {
+                            Text("New note").tag("")
+                            ForEach(prior.compactMap { $0["id"].string }, id: \.self) { id in
+                                let description = prior.first { $0["id"].string == id }?.text("body") ?? id
+                                Text("Correct \(String(description.prefix(60)))").tag(id)
+                            }
+                        }
+                    }
+                    if correction.isEmpty {
+                        Toggle("Owner direction requiring action", isOn: $direction)
+                            .onChange(of: direction) { _, _ in route = "all" }
+                        if !direction {
+                            Picker("Send to", selection: $route) {
+                                Text("Current handlers").tag("all")
+                                if subject.field == "task_id" {
+                                    Text("Holder").tag("holder")
+                                    Text("Triage orchestrator").tag("orchestrator")
+                                    ForEach(destination.recipients) { recipient in
+                                        Text(recipient.name).tag("session:" + recipient.id)
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Toggle("Retract this note", isOn: $retraction)
+                    }
+                    TextField(retraction && !correction.isEmpty ? "Retraction reason" : "Note",
+                              text: $bodyText, axis: .vertical)
+                        .textFieldStyle(.roundedBorder)
+                        .lineLimit(4...8)
+                    if shouldPrepareMentions { mentionControls }
+                    Text(recipientDescription(destination)).foregroundStyle(.secondary)
+                }
+                .disabled(busy || result != nil || pendingMentionID != nil)
+            } else if issue == nil { ProgressView("Resolving recipients…") }
+            if let pendingMentionID {
+                OwnerReceiptView(result: .pending(pendingMentionID), title: "Mention preparation") {
+                    Task { await resolveMentions(pending: pendingMentionID) }
+                }
+            }
+            if let issue { Text(issue).foregroundStyle(.secondary) }
+            if let result {
+                OwnerReceiptView(result: result, title: "Note") { Task { await recover(result.id) } }
+            }
+            HStack {
+                Button("Refresh recipients") { Task { await refresh() } }
+                    .disabled(busy || result != nil || pendingMentionID != nil)
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Review and send") { confirming = true }
+                    .disabled(busy || result != nil || destination == nil ||
+                              pendingMentionID != nil || (shouldPrepareMentions && mentions?.resolved != true) ||
+                              bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+        .padding()
+        .frame(minWidth: 440, idealWidth: 530)
+        .task { await refresh() }
+        .onChange(of: Data(bodyText.utf8).ownerDigest) { _, _ in clearMentions() }
+        .onChange(of: shouldPrepareMentions) { _, _ in clearMentions() }
+        .confirmationDialog("Send this note?", isPresented: $confirming) {
+            Button("Sign and send") { Task { await submit() } }
+        } message: {
+            if let destination { Text(recipientDescription(destination)) }
+        }
+    }
+
+    private var shouldPrepareMentions: Bool {
+        subject.field == "task_id" && correction.isEmpty && !direction && route == "all" && bodyText.contains("@")
+    }
+
+    @ViewBuilder private var mentionControls: some View {
+        if let mentions {
+            ForEach(mentions.matches) { token in
+                if token.choices.isEmpty {
+                    Text("No match for \(token.title). Correct or escape the mention.")
+                } else {
+                    Picker(token.title, selection: Binding(
+                        get: { mentionChoices[token.id] ?? -1 }, set: { mentionChoices[token.id] = $0 }
+                    )) {
+                        Text("Choose exact target…").tag(-1)
+                        ForEach(token.choices) { Text($0.title).tag($0.id) }
+                    }
+                }
+            }
+        }
+        if mentions?.resolved != true {
+            Button("Resolve mentions") { Task { await resolveMentions() } }
+                .disabled(!((mentions?.matches ?? []).allSatisfy { $0.selection(mentionChoices[$0.id]) != nil }))
+        }
+    }
+
+    private func clearMentions() {
+        mentions = nil
+        mentionChoices = [:]
+    }
+
+    private func recipientDescription(_ destination: OwnerNoteDestination) -> String {
+        let recipients = destination.recipients.filter { recipient in
+            if direction || !correction.isEmpty || route == "all" { return true }
+            if route.hasPrefix("session:") { return "session:" + recipient.id == route }
+            if route == "holder" { return ["holder", "handler", "registered_child"].contains(recipient.role) }
+            return recipient.role == "triage_orchestrator"
+        }
+        var names = recipients.map { "\($0.name) · \(label($0.role))" }
+        if shouldPrepareMentions, let mentions { names += mentions.resolvedNames.map { "Mention · " + $0 } }
+        return names.isEmpty ? "Saved for pickup when a handler is available." : names.joined(separator: "\n")
+    }
+
+    @MainActor private func refresh() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            issue = nil
+            destination = try await .read(client, subject: subject)
+            clearMentions()
+            direction = false
+            route = "all"
+            correction = ""
+            retraction = false
+            guard subject.field == "task_id" else { return }
+            let id = subject.id
+            let history = try await client.ownerRead(["v1", "projects", id.project, "history"], project: id.project,
+                                                     arguments: [.init(name: "task_id", value: id.id),
+                                                                 .init(name: "limit", value: "40")])
+            prior = history["messages"].array.filter {
+                $0["project_id"].string == id.project && $0["task_id"].string == id.id &&
+                    $0["origin"].string == "human_ui" && $0["kind"].string == "note" &&
+                    $0["note_revision_state"].string != "retracted"
+            }
+        } catch { issue = ownerIssue(error) }
+    }
+
+    @MainActor private func submit() async {
+        guard !busy, let destination else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            issue = nil
+            let exact = destination.recipients.first { "session:" + $0.id == route }
+            let newNote = correction.isEmpty
+            let narrowed = newNote && !direction && ["holder", "orchestrator"].contains(route) ? route : nil
+            let action = try destination.action(body: bodyText, audience: narrowed,
+                                                exact: newNote && !direction ? exact : nil,
+                                                direction: newNote && direction, correction: newNote ? nil : correction,
+                                                retraction: !newNote && retraction,
+                                                mentions: shouldPrepareMentions ? mentions : nil, client: client)
+            result = try await action.send(using: client, scope: client.currentScope())
+            if case .committed = result { didSend() }
+        } catch { issue = ownerIssue(error) }
+    }
+
+    @MainActor private func resolveMentions(pending: String? = nil) async {
+        guard !busy, let destination else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            issue = nil
+            let scope = try await client.currentScope()
+            let result: OwnerResult
+            if let pending {
+                result = try await OwnerResult.recover(pending, project: subject.id.project, using: client, scope: scope)
+            } else {
+                let selections = mentions?.matches.compactMap { $0.selection(mentionChoices[$0.id]) } ?? []
+                let action = try destination.prepareMentions(body: bodyText, selections: selections, client: client)
+                result = try await action.send(using: client, scope: scope)
+            }
+            switch result {
+            case .pending(let id):
+                pendingMentionID = id
+            case .committed(_, let data):
+                pendingMentionID = nil
+                mentionChoices = [:]
+                mentions = try OwnerNoteMentions(data, subject: subject, body: bodyText)
+            }
+        } catch { issue = ownerIssue(error) }
+    }
+
+    @MainActor private func recover(_ id: String) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            issue = nil
+            result = try await OwnerResult.recover(id, project: subject.id.project, using: client, scope: client.currentScope())
+            if case .committed = result { didSend() }
+        } catch { issue = ownerIssue(error) }
+    }
+}

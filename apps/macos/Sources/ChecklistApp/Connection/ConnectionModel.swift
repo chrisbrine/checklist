@@ -24,6 +24,7 @@ final class ConnectionModel {
     @ObservationIgnored private let preferences: UserDefaults
     @ObservationIgnored private var client: ChecklistClient?
     @ObservationIgnored weak var watcher: WatchModel?
+    @ObservationIgnored weak var inbox: OwnerInboxModel?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
@@ -43,9 +44,10 @@ final class ConnectionModel {
         let designation: Orchestrator?
     }
 
-    init(group: String, preferences: UserDefaults = .standard) {
+    init(group: String, preferences: UserDefaults = .standard, client: ChecklistClient? = nil) {
         self.group = group
         self.preferences = preferences
+        self.client = client
         originText = group.isEmpty ? ServerOrigin.prefilled : preferences.string(forKey: "serverOrigin") ?? ServerOrigin.prefilled
         if group.isEmpty { status = "Window smoke. Pairing is disabled in this bundle." }
     }
@@ -166,6 +168,7 @@ final class ConnectionModel {
 
     private func clearConnection() {
         watcher?.detach()
+        inbox?.clear(resetScope: true)
         identity = nil
         fingerprint = nil
         approval = ""
@@ -180,6 +183,7 @@ final class ConnectionModel {
     }
 
     private func startWatching(_ client: ChecklistClient) {
+        inbox?.clear(resetScope: true)
         watchTask = Task { [weak self] in
             do {
                 try await client.watch { [weak self] bootstrap, changes, generation in
@@ -204,17 +208,20 @@ final class ConnectionModel {
         watchTask = nil
     }
 
-    private func apply(
+    func apply(
         _ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
         generation: ReconciliationGeneration, from client: ChecklistClient
     ) async throws {
         guard self.client === client else { throw CancellationError() }
+        let refreshInbox = try inbox?.beginReconciliation(bootstrap: bootstrap != nil, changes: changes,
+                                                           generation: generation) == true
         if bootstrap != nil || changes.contains(where: { $0.projectID == nil || $0.entityKind == "orchestrator" }) {
             try await loadDesignation(client, generation: generation)
         }
         try Task.checkCancellation()
         guard self.client === client else { throw CancellationError() }
         try await watcher?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
+        if refreshInbox { try await inbox?.read(using: client, generation: generation) }
     }
 
     private func loadDesignation(_ client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
@@ -229,14 +236,14 @@ final class ConnectionModel {
         }
     }
 
-    private func reconcilePending(_ client: ChecklistClient) async {
-        for id in (try? await client.pendingCommandIDs()) ?? [] {
+    func reconcilePending(_ client: ChecklistClient) async {
+        for id in (try? await client.pendingCommandIDs(awaitingReceiptOnly: true)) ?? [] {
             do { _ = try await client.recoverCommand(id) }
             catch ClientError.refused(410, _) { continue }
             catch { break }
         }
         if self.client === client {
-            pendingCount = (try? await client.pendingCommandIDs().count) ?? 0
+            pendingCount = (try? await client.pendingCommandIDs(awaitingReceiptOnly: true).count) ?? 0
         }
     }
 
