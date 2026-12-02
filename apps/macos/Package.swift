@@ -14,6 +14,10 @@ let package = Package(
             exclude: ["Transport"]
         ),
         .testTarget(
+            name: "ChecklistWatchTests",
+            dependencies: ["ChecklistApp", "ChecklistTransport"]
+        ),
+        .testTarget(
             name: "ChecklistTransportTests",
             dependencies: ["ChecklistTransport"]
         ),

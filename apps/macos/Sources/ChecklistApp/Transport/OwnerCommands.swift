@@ -17,10 +17,12 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
     public let route: [String]?
     public let pathArgumentNames: [String]
     public let idInBody: Bool
+    // Older journal entries omit this field and keep their original signing basis.
+    private let projectIDInBody: Bool?
 
     public init(
         method: String, target: DraftScope, arguments: Data, route: [String]? = nil,
-        pathArgumentNames: [String] = [], idInBody: Bool = false
+        pathArgumentNames: [String] = [], idInBody: Bool = false, projectIDInBody: Bool = false
     ) {
         self.method = method
         self.target = target
@@ -28,6 +30,7 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
         self.route = route
         self.pathArgumentNames = pathArgumentNames
         self.idInBody = idInBody
+        self.projectIDInBody = projectIDInBody ? true : nil
     }
 
     func parts() throws -> (normalized: Data, wire: Data) {
@@ -36,23 +39,33 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
         }), (1...512).contains(target.form.utf8.count), arguments.count <= 128 * 1024,
         route.map({ $0.first == "v1" }) != false,
         route != nil || pathArgumentNames.isEmpty else { throw ClientError.invalidRequest }
-        let normalized = try CanonicalJSON.encode(arguments)
-        guard var object = try JSONSerialization.jsonObject(with: normalized) as? [String: Any],
+        let canonical = try CanonicalJSON.encode(arguments)
+        guard var object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any],
               object["command_id"] == nil,
               object["origin"] == nil, object["actor"] == nil, object["human_origin"] == nil,
               object["device_id"] == nil, object["role"] == nil else { throw ClientError.invalidRequest }
-        if let bodyProject = object["project_id"] {
+        if projectIDInBody == true {
+            guard let project = object["project_id"] as? String, let scope = target.projectID,
+                  project.utf8.elementsEqual(scope.utf8), !pathArgumentNames.contains("project_id") else {
+                throw ClientError.invalidRequest
+            }
+        } else if let bodyProject = object["project_id"] {
             guard let project = bodyProject as? String, project == target.projectID else {
                 throw ClientError.invalidRequest
             }
         }
         // The normalized digest covers path fields. The typed HTTP route consumes them.
+        var wireObject = object
         for name in pathArgumentNames {
-            guard let value = object.removeValue(forKey: name) as? String, route?.contains(value) == true else {
+            guard let value = wireObject.removeValue(forKey: name) as? String, route?.contains(value) == true else {
                 throw ClientError.invalidRequest
             }
         }
-        let wire = pathArgumentNames.isEmpty ? normalized : try JSONSerialization.data(withJSONObject: object)
+        let wire = pathArgumentNames.isEmpty ? canonical : try JSONSerialization.data(withJSONObject: wireObject)
+        guard projectIDInBody == true else { return (canonical, wire) }
+        // The server uses the body selector as the logical command's top-level scope.
+        object.removeValue(forKey: "project_id")
+        let normalized = try JSONSerialization.data(withJSONObject: object)
         return (normalized, wire)
     }
 }

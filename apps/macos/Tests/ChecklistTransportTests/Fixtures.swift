@@ -170,14 +170,21 @@ final class ScriptedService: @unchecked Sendable {
         }
     }
 
-    func verifiesCommand(_ request: LoopbackHTTPS.Request) -> Bool {
+    func verifiesCommand(_ request: LoopbackHTTPS.Request, projectIDInBody: Bool = false) -> Bool {
         lock.withLock {
             guard let key, let challenge = commandChallenge, request.headers["checklist-device-id"] == issuer,
                   request.headers["authorization"] == "Bearer \(access)",
                   request.headers["checklist-command-id"] == challenge["command_id"] as? String,
                   let digest = challenge["payload_sha256"] as? String else { return false }
+            var args = request.fields
+            if projectIDInBody {
+                guard let project = args.removeValue(forKey: "project_id") as? String,
+                      let scope = challenge["project_id"] as? String, project.utf8.elementsEqual(scope.utf8) else {
+                    return false
+                }
+            }
             let logical: [String: Any] = ["method": challenge["method"]!, "project_id": challenge["project_id"]!,
-                                         "args": request.fields]
+                                         "args": args]
             guard let body = try? JSONSerialization.data(withJSONObject: logical, options: [.sortedKeys, .withoutEscapingSlashes]),
                   body.sha256 == digest else { return false }
             commandChallenge = nil

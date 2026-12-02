@@ -23,6 +23,7 @@ final class ConnectionModel {
     @ObservationIgnored private let group: String
     @ObservationIgnored private let preferences: UserDefaults
     @ObservationIgnored private var client: ChecklistClient?
+    @ObservationIgnored weak var watcher: WatchModel?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
 
@@ -164,6 +165,7 @@ final class ConnectionModel {
     }
 
     private func clearConnection() {
+        watcher?.detach()
         identity = nil
         fingerprint = nil
         approval = ""
@@ -212,6 +214,7 @@ final class ConnectionModel {
         }
         try Task.checkCancellation()
         guard self.client === client else { throw CancellationError() }
+        try await watcher?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
     }
 
     private func loadDesignation(_ client: ChecklistClient, generation: ReconciliationGeneration? = nil) async throws {
@@ -262,6 +265,7 @@ final class ConnectionModel {
         case ClientError.invalidOrigin: status = "Enter an HTTPS origin without a path, login, query or fragment."
         case ClientError.trust: status = "The certificate or server name could not be verified by macOS."
         case ClientError.identityChanged:
+            watcher?.detach()
             streamStatus = nil
             identity = nil
             orchestrator = nil

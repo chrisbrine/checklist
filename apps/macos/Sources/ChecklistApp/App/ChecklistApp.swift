@@ -6,14 +6,25 @@ struct ChecklistApp: App {
     @State private var connection = ConnectionModel(
         group: Bundle.main.object(forInfoDictionaryKey: "ChecklistKeychainAccessGroup") as? String ?? ""
     )
+    @State private var watcher = WatchModel()
 
     var body: some Scene {
-        Window("Connection", id: "checklist") {
-            ConnectionView(connection: connection)
-                .frame(minWidth: 600, minHeight: 440)
-                .task { await connection.resume() }
+        Window("Checklist", id: "checklist") {
+            Group {
+                if watcher.available {
+                    WatchView(model: watcher, connectionLabel: connection.status)
+                } else {
+                    ConnectionView(connection: connection)
+                }
+            }
+            .frame(minWidth: 600, minHeight: 440)
+            .task {
+                connection.watcher = watcher
+                await connection.resume()
+            }
+            .onChange(of: connection.streamStatus) { _, phase in watcher.connectionStatus(phase) }
         }
-        .defaultSize(width: 820, height: 620)
+        .defaultSize(width: 1100, height: 740)
 
         Settings {
             ConnectionView(connection: connection)

@@ -17,6 +17,70 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(try ServerOrigin("HTTPS://LOCALHOST:443/").description, "https://localhost")
     }
 
+    func testScopedOwnerCommandMatchesServerDigest() async throws {
+        // Rust parity/projects.rs uses project-identity and the owner_restores_agent_rule_changes
+        // step from fixtures/3A0/rule-switch.json. Its digest is JCS and SHA-256 over the scoped command.
+        let project = "project-identity"
+        let digest = "51c5a8c5e2ee72fadfe879b44cb7d7fbf22c2b63a87d58df28c364fa904d0b3c"
+        let server = try LoopbackHTTPS()
+        defer { server.close() }
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
+        service.install(on: server) { request, reply in
+            switch (request.method, request.path) {
+            case ("POST", "/v1/command-admissions"):
+                reply.json(["command_id": UUID().uuidString.lowercased(),
+                            "command_admission": ScriptedService.randomSecret()], headers: ["Cache-Control": "no-store"])
+            case ("POST", "/v1/commands/project_settings_save"):
+                guard service.verifiesCommand(request, projectIDInBody: true),
+                      let id = request.headers["checklist-command-id"] else {
+                    reply.json(403, ["error": ["code": "FORBIDDEN"]])
+                    return true
+                }
+                reply.json(["command_id": id, "command_outcome": "succeeded", "data": ["id": project]])
+            default: return false
+            }
+            return true
+        }
+        let client = server.client(storage: MemoryVault(), device: device)
+        try await pair(client, device: device, service: service)
+        let watch = try await live(client)
+        defer { watch.cancel() }
+        let args = Data(#"{"project_id":"project-identity","policy":{"agent_rule_changes":"allowed"},"expected_revision":8}"#.utf8)
+        let intent = OwnerIntent(method: "project_settings_save", target: .init(projectID: project, form: "settings"),
+                                 arguments: args, projectIDInBody: true)
+        device.permit()
+        let receipt = try await client.sendOwnerCommand(intent, verifyTarget: {})
+        XCTAssertEqual(receipt.outcome, "succeeded")
+        let challenge = try XCTUnwrap(server.requests.last { $0.path == "/v1/auth/owner/challenges" })
+        XCTAssertEqual(challenge.fields["payload_sha256"] as? String, digest)
+        XCTAssertEqual(challenge.fields["project_id"] as? String, project)
+        let request = try XCTUnwrap(server.requests.last { $0.path == "/v1/commands/project_settings_save" })
+        XCTAssertEqual(request.fields["project_id"] as? String, project)
+        await client.close()
+    }
+
+    func testScopedOwnerCommandRequiresMatchingBodyProject() throws {
+        for (project, args) in [("p", "{}"), ("p", #"{"project_id":null}"#), ("p", #"{"project_id":"q"}"#),
+                                ("é", #"{"project_id":"e\u0301"}"#), (nil, #"{"project_id":"p"}"#)] {
+            let intent = OwnerIntent(method: "attachment_read", target: .init(projectID: project, form: "lease"),
+                                     arguments: Data(args.utf8), projectIDInBody: true)
+            XCTAssertThrowsError(try intent.parts()) { XCTAssertEqual($0 as? ClientError, .invalidRequest) }
+        }
+    }
+
+    func testStoredOwnerIntentKeepsLegacyProjectAndPathArguments() throws {
+        let stored = Data(#"""
+        {"method":"human_request_answer","target":{"projectID":"p","form":"request-1"},
+         "arguments":"eyJwcm9qZWN0X2lkIjoicCIsInRhc2tfaWQiOiJ0YXNrIiwiYW5zd2VyIjoic3ludGhldGljIn0=",
+         "route":["v1","tasks","task","answer"],"pathArgumentNames":["task_id"],"idInBody":false}
+        """#.utf8)
+        let intent = try JSONDecoder().decode(OwnerIntent.self, from: stored)
+        let parts = try intent.parts()
+        XCTAssertEqual(parts.normalized, Data(#"{"answer":"synthetic","project_id":"p","task_id":"task"}"#.utf8))
+        XCTAssertEqual(try CanonicalJSON.encode(parts.wire), Data(#"{"answer":"synthetic","project_id":"p"}"#.utf8))
+    }
+
     func testPairFromCleanProfileAtDefaultAndExplicitOrigins() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }
@@ -615,14 +679,25 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         let client = server.client(storage: vault, device: device)
         try await pair(client, device: device, service: service)
         let statuses = Record<StreamStatus>()
-        await assertError(.pairingRequired) {
+        let callbacks = Record<String>()
+        let thrown: (any Error)?
+        do {
             try await client.watch(silenceLimit: .seconds(2), reconciliationLimit: reconciliationLimit) { _, changes, _ in
-                if !changes.isEmpty { try await reconcile() }
+                guard !changes.isEmpty else { return }
+                for change in changes { callbacks.add(change.id) }
+                try await reconcile()
             } status: { _ = statuses.add($0) }
+            thrown = nil
+        } catch {
+            thrown = error
         }
-        XCTAssertEqual(opened.values, ["cursor=boot", "cursor=boot"])
-        XCTAssertTrue(statuses.values.contains(.stale))
-        XCTAssertEqual(statuses.values.last, .authenticationRequired)
+        let phases = statuses.values
+        let diagnostic = "Watch error: \(String(reflecting: thrown)). Last phase: \(String(describing: phases.last))."
+        XCTAssertEqual(thrown as? ClientError, .pairingRequired, diagnostic)
+        XCTAssertEqual(callbacks.values, ["unapplied"], diagnostic)
+        XCTAssertEqual(opened.values, ["cursor=boot", "cursor=boot"], diagnostic)
+        XCTAssertTrue(phases.contains(.stale), diagnostic)
+        XCTAssertEqual(phases.last, .authenticationRequired, diagnostic)
         await client.close()
     }
 
