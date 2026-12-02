@@ -40,7 +40,14 @@ registration is enabled.
    machine grants, explicit waivers, human work commands, and destructive operations.
    A server-issued challenge expires in 120 seconds. Combining ordinary changes through
    an existing atomic bulk command requires one signature over the exact whole selection.
-   Draft save and local interaction require no server signature.
+   The same `owner_command` proof signs an exact-recipient owner note and
+   **Start in T3**. For a note it binds the recipient generation and optional
+   ticket. For a start it binds the ticket revision, exact machine and T3
+   project, and the displayed binding's digest. That digest commits to the
+   approved environment, verified workspace identity, provider and instance,
+   and model. Compare it at admission and under the launch fence before
+   dispatch. See [Start in T3](api.md#t3-code-host-adapter). A host result
+   records host provenance. Drafts and navigation use no owner signature.
 
 Pairing claims key possession. A bare public key proves no Apple hardware attestation.
 Production trusts independently confirmed device fingerprints and the signed app's key creation controls.
@@ -105,8 +112,10 @@ owner answer under the existing rules and record their own agent origin.
   `POST /v1/auth/machines/enrollments` approves the independently verified fingerprint,
   exact attestation purpose, machine identity, provider allowlist and workspace grants.
   Issue a one-use 256-bit code, valid 10 min, for that approval.
-- The trusted host calls `POST /v1/auth/machines/pair/challenge` with approval ID,
-  code and the proposed SEC1 public key. Match the key fingerprint to the exact
+- Enter the code through authenticated, private no-echo broker input over a
+  peer-checked admin channel. Keep it in broker memory through pairing, then
+  discard it. The host calls `POST /v1/auth/machines/pair/challenge` with approval
+  ID, code and the proposed SEC1 public key. Match the key fingerprint to the exact
   approved fingerprint, and verify unused code, purpose, grant scope and authority
   epoch. Return the approval ID, challenge ID, 32-byte nonce, expiry, binding digest,
   canonical origin, server ID, incarnation, approved machine issuer ID and target
@@ -143,17 +152,19 @@ owner answer under the existing rules and record their own agent origin.
   any provider path or registry writable by an agent is corroboration only. Qualify
   the observed provider source and writer boundary for each pinned build. Sibling
   conversations in one workload must still prove per-conversation isolation.
-- T3 Code uses the pinned host's authenticated server-side mapping from actual T3
-  thread to backing provider connection, process, workspace and native session.
-  Only the trusted adapter/host service can write the authoritative mapping. The
-  backing provider must also prove its conversation with the same isolation as
-  a CLI session. A shared host can qualify only when two threads cannot mint or
-  replay each other's credentials. A browser ID, configuration value or writable
-  workspace registry gives diagnostic access only. A separately verified provider
-  shim may proceed under its own binding. Phase 6 records the installed version,
-  concrete authority source and its writer ACL for each adapter.
-  [T3 Code provider documentation](https://github.com/pingdotgg/t3code/blob/main/docs/user/providers-claude.md)
-  checked 1 December 2026.
+- For T3, the enrolled machine host runs `t3 thread start --json` or
+  `t3 thread show --json --messages 0` inside the pinned `t3code` container.
+  Match the host response to the approved environment, project/workspace and
+  Codex or Claude provider. That response establishes the native thread ID.
+  It does not identify the calling MCP process on its own. The broker must
+  also verify the actual backing provider conversation and bind its shim
+  channel to that same thread through trusted host-owned evidence. An agent,
+  a browser link or a shared mount supplies no identity proof. If this binding
+  or per-thread isolation is unavailable, use an independently verified
+  provider session where supported, with MCP pickup and no T3 authority.
+  Use the existing enrollment challenge and native conversation binding.
+  Keep the CLI's host administration context outside agent access.
+  See [the adapter and version checks](api.md#t3-code-host-adapter).
 - The machine requests a one-use challenge from `POST /v1/auth/agents/challenge`.
   Its trusted broker presents the signed, single-use 60 s attestation to
   `POST /v1/auth/agents/enroll`. Bind provider identity, native conversation/subagent,

@@ -25,6 +25,13 @@ pinned decision `2f621029` ("local mode stays the default").
 10. Owner direction, 1 December 2026: the server is built modularly. Each build and test run
     compiles and tests only the crates a change affects, so builds and tests stay fast. Package
     2E supplies the tools; every brief follows the rule.
+11. Owner direction, 1 December 2026: the Agents section shows what each agent receives, grouped
+    by ticket; a ticket's thread closes when the ticket is Done; the owner can send a message to
+    an agent there, and other agents can send through MCP. Phase 0d amends the contracts.
+12. Owner direction, 1 December 2026: all of this stays easy and minimal in how it is done. The
+    client works with T3 Code without changes to T3 Code, through T3's own CLI (`t3 thread
+    start|send|show|list --json`, `t3 app`) and the shared agent MCP configuration; where T3 offers
+    no route, agents use Checklist through MCP. Phase 0e defines this.
 
 ## Facts this plan uses (measured 1 December 2026)
 
@@ -114,6 +121,8 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 | 0b | Rust workspace and local Compose bundle (PostgreSQL + Garage) | medium | `cargo build`, `cargo test`, `cargo clippy` pass; Compose bundle starts and passes its health checks | done 1 Dec after 2 fix rounds (reviews `review-0b*.md`); server image 31 MB, 9.6 MiB idle; open should-fix for phase 2: reject Garage-incompatible bucket aliases before provisioning |
 | 0c | Minimal client UI, Agents section and client pre-setup (`ui.md`, client packages) | high | Independent Sol review passes | done 1 Dec after 1 fix round (`ui.md`); one Draft-publication item carried to package 5E |
 | 2E | Modular build and test tools: affected-crate selection, fast dev profile and linker, one test binary per area, cached Docker dependency layer, measured times | high | Measured: a one-crate change rebuilds and tests only that crate and its dependents; times recorded | queued 1 Dec (after 2A and 2B) |
+| 0d | Agents section: received messages per agent, close on Done, owner and agent send | high | Independent Sol review passes | done 1 Dec (reviewed with 0e) |
+| 0e | Minimal pass on the Agents and client contracts; T3 Code integration through its CLI | high | Independent Sol review passes | done 1 Dec after 1 fix round; T3 start/open through its CLI, notes by MCP pickup until T3 can report pending items; simplification decisions in `work-breakdown.md` |
 | 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | done 1 Dec: Garage 2.6.0 chosen (peak 117 MiB, 10,000-key delete 1.3 s); the local bundle moves from SeaweedFS to Garage in phase 2 |
 | 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | 2A (HTTPS base, limits) and 2B (store, admission, events, queues) done 1 Dec; 2C, 2D, 2E next |
 | 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | |

@@ -34,7 +34,7 @@ used when a typed request needs a body, a lease or admission to durable work.
 | `GET /v1/projects/{project_id}/objects/clear-schedule`, `POST /v1/projects/{project_id}/objects/clear-schedule/{schedule_id}/apply` | Client | Read an immutable schedule by ordinal. Apply the reviewed identity with a signed owner command. See [objects](objects.md#ticket-closure-and-trash). |
 | `POST /v1/projects/{project_id}/uploads`, `POST /v1/projects/{project_id}/uploads/{upload_id}/commit` | Client | Authorize and finalize exact staged bytes. A commit can return an operation. Leased downloads come from the resource's read command. |
 | `GET /v1/backups/{backup_id}`, `POST /v1/backups/{backup_id}/export` | Client | Scoped receipt or signed owner's portable manifest and exact-version handles. Recovery artifacts are restore-channel only. |
-| `POST /v1/host/observations`, `POST /v1/host/deliveries/lease`, `POST /v1/host/deliveries/{delivery_id}/result` | Client | Machine-only native evidence, bounded lease and exact fenced transport result. |
+| `POST /v1/host/observations`, `POST /v1/host/deliveries/lease`, `POST /v1/host/deliveries/{delivery_id}/result` | Client | Machine-only native evidence, bounded lease and exact fenced result. The [T3 adapter](#t3-code-host-adapter) reuses these routes. |
 | `GET /v1/events`, `POST /mcp` | Client | Application SSE and MCP Streamable HTTP, respectively. |
 | `GET /mcp`, `DELETE /mcp` | Client, legacy MCP only | Enabled and negotiated compatibility profile with valid session headers and current enrolled authority. |
 
@@ -307,6 +307,63 @@ in one coherent scope snapshot. Fail explicitly if a
 negotiated transport cannot carry the complete reply. A separate paged endpoint needs
 its own version and cannot silently replace the existing tool.
 
+### Agents roster
+
+`GET /v1/agents` requires a current owner-device grant. Page enrolled computers
+in the installation. With `machine_id`, page that computer's sessions. Use
+the reserved selector `machine_id=unknown` for visible retained sessions
+without a verified machine link. Include that group on the computer page
+when it has eligible sessions. Sessions default to their recorded current
+state. `include_ended=true` on the session page also includes eligible
+retained sessions. A missing heartbeat does not end a session. Both levels
+accept the same optional `project_id`, `cursor` and `limit`. Apply coverage
+before paging. A project query includes only its own eligible machine and
+session links. All Projects can include an enrolled machine without links.
+
+Return stable IDs, display labels and last verified contact or observation
+time. Include provider and observation state for sessions. Keep paths,
+credentials, process arguments and raw host data private. Use the standard
+page envelope with stable keyset order, 25 rows by default, at most 50 and
+at most 256 KiB per page. Bind continuations and ETags to the current owner
+coverage, parent selector, query and relevant content. To see a session's
+current claims, reuse the Tickets view's `actual_assignee` filter. Use the
+ticket's context and health reads for attempts and progress.
+
+### Agents received
+
+`GET /v1/agents/{session_id}/received` requires a current owner-device grant
+and visible session/project coverage. Refuse worker and machine tokens. Return
+one bounded page of message and receipt rows for that exact session. Accept
+optional `project_id`, `cursor` and `limit`. Use the roster page limits.
+Order by project and optional ticket ID, then newest message first with a
+stable receipt ID tie-breaker. Return the project, optional ticket ID and key,
+current ticket status category, message ID, sender, recorded origin, time,
+kind and an 8 KiB UTF-8 text preview with a truncation flag. Derive open or
+History from current ticket status. No ticket is a separate group per
+project. A reopen keeps the same IDs. Normal visibility and retention apply.
+
+Join by exact project, message and recipient evidence before paging.
+Include recipient generation and delivery ID if recorded, or the stable
+reference to a historical routing entry. Preserve each copy, including
+fenced deliveries. Return the recorded state, safe transport outcome and
+available timestamps. Mere ticket involvement supplies no recipient evidence.
+General saved-for-pickup messages stay in ticket history until a record
+names this exact session. Only its explicit recorded acknowledgment supports
+Received. Owner reads change no delivery state.
+
+To read a selected full message pass `project_id` and `message_id` on the
+same route, without page parameters. Recheck the same exact recipient
+evidence and return the stored plain-text body as `text/plain; charset=utf-8`
+with `no-store`. Use the existing bounded large-read limits. Keep raw host
+data, proofs and credentials out of both representations.
+
+Bind the page cursor and ETag to the exact session, query, eligible project
+coverage, current grant generation and relevant content, including ticket
+status. Historical generations require current authority and existing history
+visibility. When the list query selects one project, return the current
+`send_target.recipient_generation` when eligible, or `send_target: null`.
+This is a display hint and write precondition. The signed command rechecks it.
+
 ### Application event stream
 
 Use server-sent events because the app and machine readers consume committed changes in
@@ -316,7 +373,7 @@ position and send a scoped `ready` event. Return `text/event-stream`, disable co
 and proxy buffering, and send a comment heartbeat every 15 s. Each `change` contains
 project, entity kind/ID, revision, change kind and logical time where safe. No note text,
 tokens or backend sequence. An event ID is a sealed cursor. Each visible change also
-carries its stable opaque event UUID for deduplication across resealed cursors.
+carries its stable opaque event UUID. The app can safely repeat an invalidation.
 If a deployment enables same-incarnation switches, cover every outgoing cursor
 frontier and event window with the
 [durable publication proof](cache.md#database-switch-and-recovery). Check
@@ -327,12 +384,20 @@ with ETags. Recheck scope at bounded send steps and at heartbeat. Close revoked 
 On a broken or obsolete window, send `reset` if headers already went out, then close.
 Clients stop reconnecting on auth refusal until credentials are refreshed. The server
 limits one backlog page to 200 rows, 256 KiB and 5 s of write time; slow peers reconnect
-using their last applied event ID. An owner change can carry an optional bounded complete
-ticket status projection for visible rows. Apply it only for newer ticket revisions
-and matching scope. Partial coverage cannot establish a Triage header or mutation
-eligibility. Advance applied list/detail coverage only after its projections reconcile.
+using their last applied event ID. Ticket changes invalidate list and detail
+reads. Use the refreshed projection for Triage headers and write preconditions.
+Advance applied coverage only after the affected visible reads reconcile.
 Where a caller lacks visibility, use internal cursor
 advancement and bounded checkpoint frames with sealed tokens. See [cache](cache.md).
+
+For Agents, reuse scoped message, delivery, session, claim, ticket and status
+changes on this stream. A committed change to exact recipient evidence or a
+receipt, including pickup, relay result, fence or acknowledgment, must
+invalidate the affected project's Received pages on live delivery and replay.
+Carry only the ordinary authorized invalidation metadata. Invalidate even
+when the project revision is unchanged. Revalidate the roster on entry,
+foreground return or manual refresh for machines without project links.
+Apply normal scope and revocation rules to all reads and events.
 
 ## MCP transport
 
@@ -388,8 +453,31 @@ lookup or contact. Workers use `message_send` with
 current handlers. Any future authorized target-issuing route must be a typed POST with
 scope, current generation and the exact 300 s lifetime.
 
+The owner composer sends `POST /v1/commands/message_send` with `project_id`,
+`body`, `kind=note`, the exact two-field `recipient` above,
+`expected_recipient_generation` (decimal string) and optional `task_id`.
+The existing `owner_command` purpose binds these fields and the command
+admission. Only that verified proof supplies owner provenance.
+
+In the same write transaction check recipient eligibility in the project
+and the expected generation. If a ticket is present, require it to be
+writable, in the project and outside Done and canceled. Use the ticket
+fence for close/reopen. A refusal writes no message or dispatch. Reuse the
+existing message and delivery receipt. Recover an uncertain reply through
+the original admission pair. Legacy signed ticket notes keep their existing
+arguments and rules.
+
+Workers use the existing MCP `message_send` with an exact scoped session
+and optional ticket, or omit the recipient for the ticket's holder and
+Triage orchestrator. Only ordinary ticket notes can narrow `audience`.
+Keep all required recipients for protected messages. Record agent provenance
+from the enrolled caller. A note grants no authority or assignment and
+creates no new conversation. An eligible native relay can wake an existing
+thread under its own gate.
+
 | Swift method/tool | HTTP route or disposition | Source |
 |---|---|---|
+| Agents groups and received | `GET /v1/agents`; `GET /v1/agents/{session_id}/received`. Owner-device-only, 6B registrar. | App |
 | `connection_allow` | `POST /v1/commands/connection_allow` | App |
 | `connection_revoke` | `POST /v1/commands/connection_revoke` | App |
 | `delivery_host_status` | `GET /v1/queries/delivery_host_status` | Host |
@@ -422,7 +510,7 @@ scope, current generation and the exact 300 s lifetime.
 | `message_ack` | `POST /v1/commands/message_ack` | Catalog |
 | `message_delivery_list` | `GET /v1/projects/{project_id}/messages/{message_id}/deliveries` | Catalog, App |
 | `message_mentions_prepare` | `POST /v1/commands/message_mentions_prepare` | Catalog, App |
-| `message_send` | `POST /v1/commands/message_send` | Catalog, App |
+| `message_send` | `POST /v1/commands/message_send`. Worker MCP keeps its existing arguments. The Agents composer uses the signed owner form above. | Catalog, App |
 | `operation_get` | `GET /v1/operations/{operation_id}` | Catalog, App |
 | `operation_wait` | `GET /v1/operations/{operation_id}/wait` | Catalog |
 | `orchestrator_designation_apply_answer` | `POST /v1/commands/orchestrator_designation_apply_answer` | Catalog |
@@ -481,6 +569,78 @@ scope, current generation and the exact 300 s lifetime.
 | `ticket_cleanup_preview` | Drop. Retired lifecycle command. Use ticket_cleanup_receipts for pass history and the clear schedule resource. |  |
 | `ticket_cleanup_receipts` | `GET /v1/queries/ticket_cleanup_receipts` | Catalog, App |
 
+### T3 Code host adapter
+
+6B uses the approved machine broker and T3's CLI in the running `t3code`
+container. Reuse native bindings, worker jobs and receipts. Host commands use
+an argument vector and stdin for message text. Targets come from the verified
+project and native bindings. An agent never gets the CLI's administration
+context or container control socket. See [host identity](auth.md#machines-and-sessions).
+
+On Nalgrove, installed `t3 v0.1.14-nightly.20261201.5580` has these CLI
+arguments and fields. Use non-waiting start and send.
+
+| Host call | Result fields used |
+|---|---|
+| `t3 thread start --json --provider <instance> --model <model> <project> -` | `threadId`, `projectId`, nullable `runId`. |
+| `t3 thread show --json --messages 0 <thread>` | `thread`, `messages`, `error`. Use `thread.threadId`, `thread.projectId`, `thread.providerInstanceId`, `thread.status`, nullable `thread.activeRunId` and optional `thread.link` only as scoped evidence. |
+| `t3 thread send --json <thread> -` | `threadId`, `messageId`, `runId`, `status`, `delivery`. Count only a matching, qualified `started` or `queued` result as a relay handoff. |
+
+**Start in T3** uses the owner-only `POST /v1/commands/t3_thread_start`
+with signed `project_id`, `task_id`, `expected_revision`, `machine_id`,
+`t3_project_id` and `binding_digest`. The preview supplies the approved
+target and its digest from the same verified binding. Compute the digest
+as lowercase hex SHA-256 over a JCS object with `machine_id`,
+`t3_project_id`, `environment_id`, `workspace_identity` (the verified
+canonical workspace identity), `provider` (Codex or Claude),
+`provider_instance_id` and `model` (the exact model ID).
+Use the same owner proof and operation recovery as other external commands.
+
+At admission, verify the open ticket at the signed revision and compare
+the signed digest with the current approved binding. Carry the same digest
+in the existing machine lease route's typed `t3_thread_start` job. Under the
+launch fence, before invoking T3 or passing the scoped prompt, recheck the
+open ticket at the signed revision and compare the current binding with
+that digest again. Refuse a missing, changed or ambiguous binding. Refuse
+when the host cannot keep the verified target fixed through dispatch. Run
+in the verified environment and workspace and pass the checked provider
+instance and model explicitly. Use the host observations route for the
+result and bind it to the operation, lease and current machine generation.
+Record only the host-returned ID with a matching project. The start and
+self-attachment are separate facts. Neither assigns, claims or changes Triage
+membership. After a lost dispatch reply, keep the original operation unknown
+until reconciled. Replay never starts a second thread for that intent.
+
+**Open in T3** uses the configured T3 HTTPS origin and the pinned web
+client's `/threads/{environmentId}/{threadId}` route, only with host-verified
+IDs. Validate any link against the same approved origin and exact IDs before
+returning it as a display hint on the linked ticket or session. Never put
+credentials or pairing codes in a link. T3 authorizes its own navigation.
+
+**Relay** uses the existing machine delivery lease and result. At dispatch,
+require an ordinary relay-eligible note at most one hour old, created
+after the route became active. Include its original time. Check the current
+recipient, native binding, lease and grants before calling `t3 thread send`.
+Serialize admission by T3 environment and thread across recipient generations.
+Require evidence that there is no pending item for the thread and none of
+Checklist's prior dispatches is unresolved. Keep one pending item at most.
+Use T3's queue mode with no interrupt or separate wake. A host handoff is
+Relayed. Only the exact recipient's Checklist acknowledgment is Received.
+Keep MCP pickup for expired, ineligible, refused or uncertain native routes
+and work health. Send follows dispatch; there is no timed wake or poll.
+
+The pinned `show` output does not expose the complete pending queue.
+A status or an active run field alone cannot prove an empty queue.
+Keep relay on MCP pickup unless a supported host observation and admission
+can qualify the one-pending-item rule, including an item from outside
+Checklist. Do not inspect T3's database or enable a partially proved relay.
+
+Check `t3 --version` and validate the pinned JSON shape and target on use.
+An unavailable or unsupported capability reports its reason and uses
+MCP-only. Invalid output after a possible external effect is unknown.
+Never redispatch an unknown effect from a fresh receipt. Independent
+provider enrollment can still work when T3-specific identity is unavailable.
+
 ### Claims, review and work
 
 | Swift method/tool | HTTP route or disposition | Source |
@@ -496,6 +656,7 @@ scope, current generation and the exact 300 s lifetime.
 | `batch_review_record` | `POST /v1/commands/batch_review_record` | Catalog |
 | `batch_submit` | `POST /v1/commands/batch_submit` | Catalog |
 | `codex_thread_start` | `POST /v1/commands/codex_thread_start` | Catalog |
+| T3 thread start | `POST /v1/commands/t3_thread_start`. Signed owner ticket action. | App |
 | `direction_waive` | `POST /v1/commands/direction_waive` | Catalog |
 | `finding_severity_set` | `POST /v1/commands/finding_severity_set` | Catalog |
 | `finding_waive` | `POST /v1/commands/finding_waive` | Catalog, App |

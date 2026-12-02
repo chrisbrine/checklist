@@ -1,6 +1,6 @@
 # Checklist macOS client
 
-Phase 0c design, 1 December 2026. The owner watches the work, writes notes and
+Phases 0c–0e, 1 December 2026. The owner watches the work, writes notes and
 responds to decisions assigned to them. Agents manage work through MCP. The
 server owns records, policy, identity and authority. See the [server plan](plan.md)
 and [product boundaries](../../AGENTS.md).
@@ -265,100 +265,91 @@ with a pending decision as its own state. See the inventory and the
 
 ### Agents
 
-Agents is a watch view of actual enrolled computers and observed worker
-sessions. Show a stable machine label, last verified contact and observation
-quality. Expand a computer to see its sessions, then a session to see scoped
-ticket attempts and claims with implementation/review phase and health. Show
-the exact ticket status separately. A session can have no attached ticket, and
-a computer can have no current sessions. Show current/recent history on request.
-Group an unmapped retained observation under **Computer unknown**. Labels,
-process sightings and timeouts confer no authority.
+Group actual enrolled sessions by computer. Show its label and last verified
+contact. Use **Computer unknown** for retained sessions without a verified
+machine link. Open a computer to page its sessions. Show the provider,
+observation state and last observed time. **Include ended sessions** uses the
+recorded state. A quiet session stays current until its recorded state changes.
+All Projects can show an enrolled computer with no session. A project filter
+shows only its eligible links. Labels and observations grant no authority.
+Missing evidence leaves closure unknown.
 
-```text
-Agents                            [All projects | Project] [Current | Recent]
-Server · Connected · Receiving updates                [Connection]
-▾ Mac · last verified contact
-  ▾ Codex session · observed / stale / unknown
-      EX-18 · implementation claim · last progress · known wait     ›
-▸ Nalgrove container · last verified contact
-▸ Computer unknown
-```
+Use the [Agents roster](api.md#agents-roster). For current work, open the
+existing Tickets list filtered to the selected session's actual assignee ID.
+The ticket detail shows its status, claim phase, current and prior attempts,
+and health. Keep attempt and accepted-child progress separate from liveness
+and known waits. Reuse the existing ticket reads for that detail.
 
-| Source | Use |
-|---|---|
-| `GET /v1/service` (`service_info`), `GET /v1/orchestrator`, and connection state | Server identity, version, reported mode/availability, qualified capabilities and the authorized designation read. SSE freshness is its own state. |
-| `GET /health/live` | Optional no-auth liveness probe when diagnosing a connection. Private readiness and metrics stay operator-only. A liveness response proves the process answered. |
-| Proposed `GET /v1/agents` | Owner-device-only grouped machine/session/claim projection. 6B adds this exact Client pair to the manifest and wires it through the registry owner. There is no current grouped computer route. |
-| `GET /v1/projects/{project_id}/sessions`, `GET /v1/projects/{project_id}/tickets/{task_id}/context` and `/health` under that ticket | Scoped session lookup and selected ticket drill-down. Health shows current-attempt and accepted-child progress, liveness and known waits separately. Avoid one request per list row. |
-| `GET /v1/events` | Invalidate affected computer, session, claim, health and service projections. 6B adds an owner-installation-scoped machine change for a computer with no project link. Grant changes retire the affected display. |
+#### Received and Send note
 
-For the new read, accept an optional project filter, a closed current/recent
-selector, and a level of computers, sessions or ticket attempts. Default to
-Current. Current uses enrollment and recorded session/claim state. A quiet
-current session remains current until its recorded state changes. Recent adds
-retained observations newer than the server's read time minus 7 days (168 hours),
-up to that read time. History-only rows age out at the cutoff. Page computers,
-then sessions for one computer, then ticket attempts for one session. Each child
-page binds its parent and scope.
-Use stable order with an ID tie-breaker, 25 rows by default, at most 50, and
-the API's byte limit. All projects can show an eligible computer with no current
-session. A project filter shows only its eligible links and excludes unrelated
-machine and session metadata from both rows and counts.
-Return authorized stable IDs, display labels, observation time and state,
-claim phase and safe health summaries. Return counts and continuation only
-for the eligible slice. Include the current issuer/scope generation in cursor
-and ETag fencing as specified in the API.
+Select a session to see messages grouped by project and ticket. Put messages
+without a ticket in **No ticket** under their project. Show sender, recorded
+origin, time, kind, text and delivery evidence. Open a preview for the full
+plain text. Use only evidence naming this exact recipient. Include protected
+owner directions, answers, verdicts, takeover and handoff notices, health
+notices and ordinary messages when their routing names the session. Preserve
+separate receipts for repeat or fenced deliveries.
 
-For each Recent query, take the read time, rows, counts and next time-driven
-expiry from one server snapshot. Find the next expiry across the eligible
-projection, including changes to counts and groups beyond the returned page.
-Seal the read time, cutoff, next expiry and relevant content fence in the cursor.
-Continuation uses the sealed cutoff. Return `CURSOR_RESET` after relevant content
-or scope changes, at the sealed expiry, or at the normal cursor lifetime,
-whichever comes first. Recent's ETag and conditional-read validity cover
-time-driven changes as well as record revisions. An expired projection cannot
-get a 304 even when the store has seen no writes.
+Show **Saved for pickup**, **Queued** and **Relayed** as recorded. Show held,
+refused, fenced, failed or uncertain outcomes as recorded. **Received** means
+this recipient explicitly acknowledged the delivery. Use **Unavailable**
+when evidence is missing. Reading the view changes no receipt.
 
-Return server time and the next expiry, when one exists. While Recent is open,
-schedule one refresh at the earliest expiry in the visible queries, using the
-server-relative interval. At expiry, discard affected pages and continuations
-and reload from page one. Revalidate on foreground return or reconnect if the
-deadline passed. On failure show the stale state until the read succeeds. Cancel
-the refresh when leaving Recent. This refresh does not depend on an SSE event.
+When the ticket goes to Done or canceled, collapse its group into read-only
+**History**. Reopen the same group when the ticket reopens. Keep its messages
+and receipt updates. Ticket-free groups stay independent of ticket status.
+Use the [Received read](api.md#agents-received) and the existing app event
+stream. Ticket status changes refresh the group even without a new message.
 
-Include the owner machine stream coverage in bootstrap and resume. Authorize an
-unlinked machine change against the owner installation and generation. Send the
-permitted owner stream only a safe computer ID, revision and change kind with
-no project ID. Revalidate the All Projects Agents view, or mark it dirty when
-hidden. Project-filtered streams and other issuers receive no unlinked machine
-details or count changes. Apply the same authorization during replay and revoke.
+**Send note** chooses a currently eligible project for the selected session.
+The note can stand alone or link an open ticket. Sending from an open group
+prefills that ticket. Reuse the signed note composer and show the exact
+recipient's result. Keep the draft on refusal. Bind it to the selected
+session and generation, project and optional ticket. Require explicit
+reselection after a destination change. A closed ticket stops its pending
+send. Recover a lost response with its original admission. Workers use the
+same communication records through MCP `message_send`.
 
-Never include credentials, local registered paths, process arguments, hook
-payloads or raw provider logs. Never treat a missing heartbeat as confirmed
-conversation closure. The owner can
-open a ticket or existing Needs You decision, or open Connection. Claim,
-takeover, recover, send, launch and host administration controls have no
-Agents-screen affordance.
+### T3 Code on a ticket
+
+Show **Start in T3** in ticket detail when one qualified, enrolled machine and
+T3 project binding is available. Show the machine, T3 project, environment,
+verified workspace, provider and instance, and model before the owner signs.
+Sign the ticket revision and binding digest from that same preview using the
+[start contract](api.md#t3-code-host-adapter). If the binding changes, show the
+refusal and require a new preview and owner confirmation.
+The Checklist machine host runs T3's CLI in the `t3code` container. A successful
+host result links the returned thread to the ticket. The thread attaches with
+its own verified session. Starting, linking and opening leave assignment,
+claims and Triage membership as they were.
+
+Show **Open in T3** for a verified link. On Nalgrove use the approved T3 HTTPS
+origin and its `/threads/{environmentId}/{threadId}` route with the environment
+and thread verified by the host. The shipped web client redirects that path
+to its conversation route. T3's own access checks still apply. Qualify this
+navigation against the paired environment in 6B. If only the approved site
+is available, label the action **Open T3 site**. The Mac `t3 app [<path>]` command
+opens a local project in an already running desktop app. It takes a project
+directory and cannot target the Nalgrove thread by ID.
+
+Display the specific unavailable, refused, failed or unknown reason from the
+[adapter](api.md#t3-code-host-adapter). In MCP-only mode agents use the shim in
+their own verified provider conversations. A note saved for pickup keeps its
+receipt when native relay is unavailable. T3 never requires a change to the
+Checklist ticket or decision workflow.
 
 ### Connection
 
-One first-run panel and one Settings pane, with the same server and pairing
-controls. Show server check, TLS failure, pairing needed, connected,
-resynchronizing, credential revoked and offline as distinct conditions.
+Use the same Connection view on first run and from Settings. Enter the server
+origin and show the current connection or pairing step. Show trust failure,
+pairing required, resynchronizing, revoked and offline when they apply. Read
+server identity, version and capability from `GET /v1/service`. Show the
+installation designation here using `GET /v1/orchestrator`.
 
-```text
-Connection
-Server URL   [https://checklist.nalgrove.home.arpa] [Check]
-Installation identity · device status · last update
-Public device-key fingerprint   [Copy]
-Approved pairing code           [            ]     [Pair]
-[Reauthenticate] as needed      [Use another server…]
-```
-
-Show the exact server and public key when inspecting an explicit device or
-machine approval. Use the trusted approval path. Drain or reconcile pending
-commands before switching where possible. Keep any unsent drafts bound to the
-former installation and require an explicit rebind before reusing their text.
+Show the origin and full public key fingerprint when pairing or approving a
+device or machine. Use the signed approval in [auth](auth.md). Reconcile
+pending commands before switching where possible. Keep unsent drafts under
+their original installation until an explicit rebind.
 
 ## Current app inventory
 
@@ -390,14 +381,14 @@ or operator routes do not gain agent authority. See the
 | Work Sessions table, health, attempt/checkpoint history, provider readiness and conversation access | **Merge** read views into Agents, ticket work and Connection. Open an already linked conversation only on explicit selection when its verified destination is available. |
 | Recover/revoke stopped work, save checkpoint, start/claim/release/submit, accept new rules, prepare continuation | **Agents** via `work_recover` or `work_takeover` subject to their distinct evidence rules, `work_checkpoint`, `work_claim`, `work_release`, `work_submit`, `policy_acknowledge`. **Drop** new general human implementation controls. Resolve actual in-flight owner work explicitly at cutover and retain its history. |
 | Legacy session access allow/revoke and non-provider manual access sheets | **Drop** legacy access controls. Security approvals and revocations use only the current signed issuer/grant paths with exact authority in Connection or Needs You. |
-| Use in Codex/Claude, copy instructions, choose provider, prepare reviewer | **Agents** via `codex_thread_start` or the supported native host route for authorized starts, `review_prepare` and `review_request`; no generic owner launcher in daily navigation. **Keep** 6E's narrow Codex composer fallback on a ticket after a refused, unavailable or failed native start. Owner Send remains separate. |
+| Native start, copy instructions, choose provider, prepare reviewer | **Agents** use the authorized host and review routes. On a ticket, **Start in T3** uses the scoped 6B host action; 6E's Codex composer fallback is separate and still needs owner Send. |
 | Review requirements editing, enqueue/retry review, start reviewer or finish accepted ticket | **Agents** via `project_settings_save` or `task_edit` for requirements; `review_request`, `work_claim`, `review_record`, `task_complete` for execution. |
 | Review targets and outcomes, findings and explicit waivers, reports, measured/test/playtest evidence | **Merge** evidence, prior targets, findings and verdicts into ticket evidence and assigned owner review. Agent waiver uses `finding_waive` only where permitted. Keep a signed owner waiver with exact finding and reason only when explicitly needed for owner decision. |
 | Needs You Requests/Your tickets, dock count, answer/check/file forms, snooze, cancel, historical replies | **Keep** the request and decision flow, including snoozed work and prior responses. **Merge** owner review, approvals and assigned verification into the same inbox. **Drop** the general owner implementation list and its count. |
 | Project Settings Identity/Work/Storage, icon picker, rules/pinned decisions, routing/work health, templates/defaults, archive settings, status/tag admin | **Merge** effective values into read-only Project info. **Agents** via `project_edit`, `project_icon_import`, `project_icon_clear`, `project_settings_save`, `policy_propose`/`policy_apply`, `status_create`/`status_edit`/`status_retire`, `tag_create`/`tag_edit`/`tag_retire`, and `archive_storage_settings`. **Keep** the signed `agent_rule_changes` switch. Workspace rebinds still require verified enrollment. |
 | Project Activity, external file evidence and cleanup receipts | **Merge** scoped history, evidence and relevant receipts into ticket/Triage detail. Remove the independent Activity destination. |
 | General Settings, local store Finder, desktop alert preferences, diagnostics export | **Merge** Connection, text size/sidebar and the actionable dock badge. **Drop** local store controls, desktop alert routing and diagnostics export from the app. Needs You works without desktop notifications. Authorized agents can use `diagnostics_summary`. |
-| Installation-wide orchestrator settings | **Merge** the designation read into Agents/Connection. Use `orchestrator_designation_apply_answer` through MCP for eligible application of the exact verified owner response. Keep designation/revocation as explicit signed owner security decisions, separate from project Triages. |
+| Installation-wide orchestrator settings | **Merge** the designation read into Connection. Use `orchestrator_designation_apply_answer` through MCP for eligible application of the exact verified owner response. Keep designation/revocation as explicit signed owner security decisions, separate from project Triages. |
 | Backup alerts, retention editor, pin/prune, backup/export/restore preview, settle missing catalog, cleanup settings and jobs | **Drop** local operations panels. **Merge** genuine owner consent or missing-file requests into Needs You. **Agents** use `backup_create`, `backup_retention_get`, `backup_retention_apply_answer`, `backup_pin`, `backup_prune_preview`, `backup_prune`, `storage_missing_settle`, `cleanup_job_list`, `cleanup_job_cancel` and `cleanup_job_retry` where granted. Portable export, owner-direct retention and recovery retain their typed or operator channels. |
 | Media workspace, type create/adopt/rename/retire, round draft/intake/import/publication, item/round linking, list settings | **Agents** use `media_type_create`, `media_type_adopt`, `media_type_adopt_starter`, `media_type_revise`, `media_type_retire`, `media_round_create`, `media_intake_preview`, `media_intake_revise`, `media_intake_capture`, `media_intake_confirm`, `media_round_publish`, `media_item_link_task` and `media_round_link_task` under existing workspace, policy and exact-target checks. **Drop** standalone workspace/operator menus and the app-only `media_item_create` authoring control. |
 | Media comparisons, direction grid, quick review, context review, suggestions, bulk decisions, decision withdrawal | **Merge** exact-target comparison, owner disposition, the eligible first Draft decision with publication and required context approval into Needs You. **Drop** standalone grid, suggestion adoption/dismissal, bulk panels and withdrawal controls. Retain their history and signed route contracts. Owner verdicts require the trusted owner channel. |
@@ -417,45 +408,29 @@ or general enrollment through a provider display record.
 
 ## Live updates, recovery and memory
 
-- Use one application SSE stream per active installation and owner scope.
-  Bootstrap via `GET /v1/workspace/bootstrap`. The server returns the view
-  snapshot and scoped event position together. Subscribe to `GET /v1/events`
-  from that position. Resume using the last applied opaque `Last-Event-ID`.
-  Never compare token strings to derive order. Deduplicate replay with the
-  stable event UUID. Maintain a bounded set of the last 2,048 seen UUIDs per
-  stream generation. Repeated invalidation is safe after eviction.
-- Coalesce relevant changes for up to 200 ms. Mark affected offscreen
-  projections dirty and revalidate visible ones. Reconcile all affected visible
-  coverage before advancing the applied event ID, including a checkpoint after
-  the prior contiguous changes. An optional complete status change can apply
-  only at a newer revision and within its declared coverage. Partial status
-  payloads never supply a Triage header or a write precondition.
-- Use an ephemeral `URLSession` with the shared HTTP cache disabled. Use
-  scoped `If-None-Match` on eligible conditional reads and reuse an
-  unchanged projection on 304 for the same identity, generation and query. Keep
-  an 8 MiB, 64-entry in-memory LRU for reusable projections. Include origin,
-  server ID, incarnation, issuer, authorized scope/generation and exact query
-  in the key. Charge decoded allocations and metadata. Bound any visible page
-  buffers separately. Honor `no-store`: cursor-bearing active pages stay only
-  in transient view state; capabilities, claim tokens, challenges, credentials
-  and file grants never enter the reusable cache. Evict on scope change,
-  disconnect from the selected server, reset across incarnations or revoke.
-- On disconnect, mark the rendered snapshot stale and pause writes. Keep local
-  drafts; resume from the cursor using backoff from 1 to 30 s with jitter while
-  the app is active. The server sends a heartbeat every 15 s; after 45 s with
-  no frames, reconnect. On `reset`/`CURSOR_RESET` discard affected pages and
-  restart from a fresh snapshot and its watermark. On auth refusal, wait for
-  successful refresh or reauthentication. Revocation hides newly unauthorized
-  rows and releases their previews. Cancel in-flight reads when selection or
-  identity changes. Reject old-generation responses after a reset or switch.
-- Keep bounded local draft and pending-command journals per server ID,
-  incarnation, owner issuer, project, entity and form/target. Secure stored
-  draft content and protect any pending proof separately from view state.
-  Reconcile against live revisions before considering a saved draft sendable.
-  Rebind only by explicit confirmation. Journal the original admission pair
-  before network send. Use the same pair for recovery and check its exact
-  command or operation receipt. Never mint a replacement for an uncertain
-  result. Offline composition requires no signature; sends are deliberate.
+- Use one application SSE stream. Bootstrap the snapshot and scoped cursor
+  together. On a relevant change revalidate visible reads and mark hidden
+  views dirty. Coalesce changes for up to 200 ms and advance the applied
+  cursor only after reconciliation. Repeated invalidation is safe. Reconnect
+  using the last applied opaque `Last-Event-ID`. After 45 s without a frame,
+  reconnect with jittered backoff from 1 to 30 s while active.
+- Use an ephemeral `URLSession` with shared HTTP caching disabled. Retain at
+  most 8 MiB of reusable in-memory projection data for current views. A 304
+  applies only to the same origin, installation, incarnation, issuer, scope,
+  generation and query. Keep cursor pages in transient view state and bound
+  their memory separately. Follow `no-store` and keep proofs and live
+  capabilities out of projection memory.
+- On disconnect mark the view stale and pause writes. On reset discard
+  affected pages and reload from bootstrap. Stop on auth refusal until
+  refreshed or reauthenticated. Hide revoked rows and release their previews.
+  Cancel reads on selection or identity change and discard obsolete responses.
+- Keep bounded local drafts and pending command records. Bind them to
+  installation, incarnation, owner issuer, project and exact form or target.
+  Protect drafts and keep proofs separate from view state. Check current
+  revisions before send. Persist the original command ID and admission proof
+  before sending and recover by that pair. Keep uncertainty on the original
+  intent.
+
 - App process physical-footprint targets are below 100 MiB steady and 180 MiB
   peak during the watcher and one bounded preview. Release evidence samples
   once per second, after a 2-minute warmup for 10 minutes, with 10,000 tickets,
@@ -468,66 +443,35 @@ or general enrollment through a provider display record.
 
 ### Mac app and owner pairing
 
-On first run, fill in `https://checklist.nalgrove.home.arpa`. Use macOS normal
-TLS hostname and certificate verification against the Nalgrove CA already
-installed in the Mac trust store. Fleet documents split DNS at home and away.
-Allow one manually entered HTTPS origin for a different installation. Reject
-credentials, paths, queries and fragments in the origin field. Never silently
-redirect a pairing, bearer or signed request to another origin. A failed trust
-or name check returns a connection error before sending credentials.
-
-Show the origin and confirm server ID with the operator through an independent
-channel. Generate the `P-256` non-exportable Secure Enclave key with device-only
-Keychain access and user presence. Show the full SHA-256 fingerprint of the
-public key. The authorized operator approves that fingerprint and purpose via
-the owner-only `checklist admin pair-owner` route. Existing owner devices can
-approve later devices with the typed signed enrollment endpoint. The app uses
-the exact approval, 10-minute one-use code and
-`POST /v1/auth/owner/pair/challenge` then
-`POST /v1/auth/owner/pair/finish`. Compare server identity and exact challenge
-binding before signing. Keep the refresh credential only in the signed app's
-Keychain access group. When owner refresh requires user presence, prompt at
-reauthentication. A separately approved device transport key is required for
-unattended refresh and is outside the first client release. A URL default
-confers no enrollment.
-
-For a trusted write, render the exact action and target, mint through
-`POST /v1/command-admissions`, fetch `POST /v1/auth/owner/challenges`, then
-sign the canonical command using the presence-bound key. The challenge expires
-after 120 seconds. Send with the current typed preconditions. Use the original
-receipt path after a lost reply and require fresh proof when the contract
-requires it. Use single-flight token refresh and no silent fallback across
-servers or issuer generations. See [auth](auth.md#owner-devices) and
-[command identity](api.md#command-identity-and-recovery).
+Pre-fill `https://checklist.nalgrove.home.arpa` and allow one explicit HTTPS
+origin override. Use system TLS verification with the installed Nalgrove CA.
+Accept only an origin. Pairing and authenticated requests must stay on it.
+The URL selects an endpoint. Pairing and proof follow [auth](auth.md#owner-devices)
+and [command recovery](api.md#command-identity-and-recovery). Keep the
+refresh credential in Keychain. Require user presence for owner signing and
+owner refresh in the first release.
 
 ### Mac CLI, Claude Desktop, Codex and machine host
 
-Package 5B owns the proposed `--server` origin override below. One origin is
-used for CLI commands, the shim and the host in the Nalgrove deployment
-profile. An arbitrary caller override cannot reuse the enrollment of another
-origin. Ship the public endpoint as configuration. Ship no credentials with it.
+The CLI, shim and host use the same public deployment origin. `--server`
+sets an explicit HTTPS origin; selecting it never reuses another origin's
+enrollment. At approved cutover manage just the selected provider configs'
+`checklist` entry. Preserve unrelated entries and retain the previous entry
+or absence for rollback. Stop on an unexpected conflict.
 
-At the authorized cutover, add or replace just the installer-managed
-`checklist` entry in the selected provider configs. Preserve unrelated entries
-and decline an unexpected conflicting entry for explicit resolution. Use the
-absolute bundle path so GUI-launched processes need no shell PATH. Save the
-previous entries to support rollback. The examples are templates, pending
-checks with the pinned providers.
-
-Claude Desktop uses user `~/Library/Application Support/Claude/claude_desktop_config.json`:
+Claude Desktop entry in `~/Library/Application Support/Claude/claude_desktop_config.json`
+under `mcpServers`:
 
 ```json
 {
-  "mcpServers": {
-    "checklist": {
-      "command": "/Applications/Checklist.app/Contents/MacOS/checklist",
-      "args": ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
-    }
+  "checklist": {
+    "command": "/Applications/Checklist.app/Contents/MacOS/checklist",
+    "args": ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
   }
 }
 ```
 
-Codex uses its active user config, normally `~/.codex/config.toml`:
+Codex entry in the active config, normally `~/.codex/config.toml`:
 
 ```toml
 [mcp_servers.checklist]
@@ -535,75 +479,43 @@ command = "/Applications/Checklist.app/Contents/MacOS/checklist"
 args = ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
 ```
 
-Sources checked 1 December 2026. [MCP SDK Claude Desktop configuration](https://py.sdk.modelcontextprotocol.io/get-started/real-host/).
-[Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#configure-with-configtoml).
+Install one separately enrolled signed machine host as a LaunchAgent in the
+authorized Mac user session. Use outbound HTTPS and the
+[broker pairing and identity checks](auth.md#machines-and-sessions). The
+shim discovers the provider conversation, speaks local stdio and forwards
+typed MCP calls to `/mcp`. Keep diagnostics on stderr. The host leases only
+its own work.
 
-Install the separately enrolled machine host in the authorized Mac user
-session using a dedicated LaunchAgent and the signed binary. Use outbound
-HTTPS and the Nalgrove system trust roots. Start with exact fingerprint,
-provider and workspace approval at `POST /v1/auth/machines/enrollments`. Pair
-through `/v1/auth/machines/pair/challenge` and `/v1/auth/machines/pair`. Keep
-credentials in the trusted broker. Bind its peer-checked Unix channel to the
-exact provider conversation using the process and filesystem isolation in
-[auth](auth.md#machines-and-sessions). Machine approval, owner device pairing
-and agent enrollment are distinct. No native grant comes from the config. If isolation
-or attestation fails, the shim reports the limited state and grants no work
-authority. Stdio is local MCP JSON-RPC; the shim forwards typed calls via
-Streamable HTTP to `/mcp`. Diagnostics go to stderr. The host leases only its
-own delivery work; route-specific wake/relay rules still require 6C
-qualification. No automatic provider model starts follow from setup.
+Sources checked 1 December 2026. [Claude Desktop MCP configuration](https://py.sdk.modelcontextprotocol.io/get-started/real-host/).
+[Codex MCP configuration](https://learn.chatgpt.com/docs/extend/mcp?surface=cli#configure-with-configtoml).
 
 ### Nalgrove agent containers
 
-Phase 8 adds the pinned, verified Linux `checklist` binary to the Fleet
-agent image at `/usr/local/bin/checklist`. Install the public Nalgrove CA
-certificate, or mount the approved trust bundle and select it through the
-transport. Verify hostname and TLS against Caddy on 443. No direct database or
-object-store access. Keep private keys and rotating credentials in the
-isolated machine broker. Agents receive only the authorized native session
-channel after provider and workspace checks. Shared mount access grants
-nothing.
-
-For phase 8 use a disposable `checklist-qualification` stack with a separately
-tagged, pinned candidate image. Copy the entry below into that stack's own
-`shared/mcp.json` and mount its own `shared/` at `/shared:ro`. Use a dedicated
-qualification broker, machine enrollment and separate disposable Claude Code
-and Codex profiles. Keep the working mount, broker and profiles out of the
-qualification stack. Fleet's entrypoint reads `/shared/mcp.json` at startup and
-registers Claude Code entries and generates Codex TOML. Qualify both generated
-entries against the pinned versions. See Fleet's `entrypoint.sh` and
-`agent.compose.yml`.
-
-Approve the qualification broker's independently verified machine fingerprint
-and exact scope. An authorized operator enters the one-use code in an
-authenticated broker-admin session via private, no-echo input. Pass it directly
-to the broker over a peer-checked local channel accessible only to authorized
-administration. Keep it in broker memory for the bound HTTPS challenge and finish,
-then discard it. Keep it out of launch configs, mounts, environment variables,
-process arguments and logs. Pairing requires that protected input path.
+In phase 8 put the pinned Linux CLI at `/usr/local/bin/checklist` in the
+disposable Fleet qualification image. Use its own read-only `/shared` mount,
+broker, machine enrollment and Claude Code and Codex profiles. Add this entry
+under `mcpServers` in its `shared/mcp.json`:
 
 ```json
 {
-  "mcpServers": {
-    "checklist": {
-      "type": "stdio",
-      "command": "/usr/local/bin/checklist",
-      "args": ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
-    }
+  "checklist": {
+    "type": "stdio",
+    "command": "/usr/local/bin/checklist",
+    "args": ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
   }
 }
 ```
 
-Deploy the exact Client routes through Caddy; auth is provided by Checklist
-without an Authelia redirect. Private hooks keep the separate authenticated
-ingress. Phase 8 tests the TLS chain from both Mac and disposable containers,
-allowed and denied scope, real stdio tool discovery, and an authorized
-synthetic claim and submit. Missing broker or scope fails closed. During the
-approved phase 10 rollout, back up the existing `checklist` entry or record its
-absence before activating the qualified entry in Fleet's working
-`stacks/ai-agents/shared/mcp.json`. On rollback restore that entry or its prior
-absence, preserve unrelated entries, and restart the affected containers in the
-approved window so the entrypoint regenerates both provider profiles. Verify the
-previous provider discovery state. See the
-[deployment boundary](architecture.md#network-route-and-log-boundary) and the
-[app package gates](work-breakdown.md#macos-app-packages).
+The existing Fleet entrypoint installs Claude Code entries and generates Codex
+TOML from the shared file. Give T3's two backing providers those same entries.
+Use the approved trust bundle and the normal broker identity checks. Put no
+key or pairing code in the image, entry, environment or arguments.
+
+Phase 8 qualifies both backing providers inside T3 and in ordinary agent
+containers using the same shim. Check Caddy TLS and route scope, actual
+discovery, authorized claim and submit, and refusal without a verified
+binding. Use the [broker enrollment](auth.md#machines-and-sessions) and
+[deployment boundary](architecture.md#network-route-and-log-boundary).
+Production activation is part of approved phase 10. Restore the former
+entry or its absence on rollback and verify discovery after the affected
+containers restart.
