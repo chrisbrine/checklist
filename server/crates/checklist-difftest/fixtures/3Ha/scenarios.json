@@ -1,0 +1,31 @@
+{
+  "archive": {
+    "canceled": true,
+    "external_excluded": true,
+    "original_preserved": true,
+    "selected_bytes": 8,
+    "stale": "CLEANUP_PREVIEW_REQUIRED"
+  },
+  "closed": {
+    "aged_purged": true,
+    "note_resets_age": true,
+    "open_kept": true,
+    "pending_check_kept": true,
+    "recent_kept": true
+  },
+  "purge": {
+    "external_not_targeted": true,
+    "incoming_preserved": true,
+    "minimal_tombstone": true,
+    "old_receipt_retired": true,
+    "pending": "OWNER_REQUEST_PENDING",
+    "private_records_removed": true,
+    "publication_barriers": [
+      true,
+      true,
+      false
+    ],
+    "shared_preserved": true,
+    "stale": "PURGE_PREVIEW_STALE"
+  }
+}

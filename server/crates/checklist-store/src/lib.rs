@@ -21,3 +21,4 @@ pub mod review;
 pub mod media_intake;
 pub mod communication;
 pub mod activity;
+pub mod retention_records;
