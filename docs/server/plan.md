@@ -32,7 +32,7 @@ pinned decision `2f621029` ("local mode stays the default").
     client works with T3 Code without changes to T3 Code, through T3's own CLI (`t3 thread
     start|send|show|list --json`, `t3 app`) and the shared agent MCP configuration; where T3 offers
     no route, agents use Checklist through MCP. Phase 0e defines this.
-13. Owner decisions, 3 December 2026: (a) Checklist may stay offline for as long as the cutover needs; no
+13. Owner decisions, 2 December 2026: (a) Checklist may stay offline for as long as the cutover needs; no
     other app uses it. (b) The orchestrator decides which agents connect (all of the owner's agents: Nalgrove
     agent containers, T3 Code, Mac Claude Desktop and Codex), after tests with synthetic data. (c) Backups
     follow the NAS setup and stay small: a setting `backup_keep_count` (default 2) keeps that many verified
@@ -40,6 +40,8 @@ pinned decision `2f621029` ("local mode stays the default").
     backups (PostgreSQL dump plus object copy) to the HDD pool (`/mnt/pool/backups/checklist`, separate
     drives from the SSD that holds the live data); Backrest's nightly `/srv/appdata` snapshot covers the
     configuration; no continuous WAL archive and no off-box copy. Package 3Hb-2 applies this.
+14. Owner approval, 2 December 2026: package 8A may add the Checklist stack (PostgreSQL, Garage, the private
+    Caddy route and the backup mount on the HDD pool) to the Fleet repository and deploy it on Nalgrove.
 
 ## Facts this plan uses (measured 1 December 2026)
 
