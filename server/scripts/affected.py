@@ -27,6 +27,7 @@ GATE_PACKAGES = {
     "s3_backend": {"checklist-objects"},
     "object_lifecycle": {"checklist-api", "checklist-objects", "checklist-store"},
     "triages": {"checklist-api", "checklist-store"},
+    "review": {"checklist-api", "checklist-domain", "checklist-store"},
 }
 GATE_PATHS = {
     "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
@@ -36,6 +37,7 @@ GATE_PATHS = {
     "s3_backend": ("edge",),
     "object_lifecycle": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "triages": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "review": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
 SERVICE_GATES = {
@@ -49,6 +51,7 @@ SERVICE_GATES = {
     "s3_backend": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "object_lifecycle": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "triages": (DATABASE_URL,),
+    "review": (DATABASE_URL,),
 }
 
 

@@ -1,0 +1,239 @@
+{
+  "batches": {
+    "claims_match_frozen": true,
+    "failed_old_authority": "STALE_CLAIM",
+    "failed_outcome": "failed",
+    "failed_status": "queued",
+    "frozen_members_unchanged": true,
+    "incomplete_set": "REVISION_CONFLICT",
+    "incomplete_unchanged": true,
+    "invalid_member": "INVALID_INPUT",
+    "invalid_member_rollback": true,
+    "late_member_unclaimed": true,
+    "late_status": "review",
+    "passing_accepted": true,
+    "passing_completed": true,
+    "passing_old_authority": "STALE_CLAIM",
+    "passing_status": "done"
+  },
+  "gates": {
+    "first_claim_ended": "STALE_CLAIM",
+    "first_completed": false,
+    "first_status": "review",
+    "first_waiting_for": "DEPENDENCY_UNSATISFIED",
+    "last_status": "done",
+    "required_gates": [
+      "review",
+      "human_approval"
+    ]
+  },
+  "independence": {
+    "accepted_child": "REVIEW_INDEPENDENCE",
+    "current_holder": "REVIEW_INDEPENDENCE",
+    "independent_status": "review",
+    "prior_holder": "REVIEW_INDEPENDENCE"
+  },
+  "reentry": {
+    "finding_state": "resolved",
+    "fresh_request": true,
+    "fresh_target": true,
+    "no_previous_reviewer_claim": true,
+    "old_reviewer_authority": "STALE_CLAIM",
+    "replacement_is_different": true,
+    "status": "done",
+    "unresolved_refusal": "FINDINGS_UNRESOLVED"
+  },
+  "return_triage": {
+    "evidence_missing": {
+      "membership": "implementation",
+      "notice": {
+        "count": 1,
+        "recipients": [
+          "holder",
+          "orchestrator"
+        ],
+        "saved_id_matches": true
+      },
+      "replay_equal": true,
+      "status": "active"
+    },
+    "finished": {
+      "membership": "none",
+      "notice": {
+        "count": 1,
+        "recipients": [
+          "holder"
+        ],
+        "saved_id_matches": true
+      },
+      "replay_equal": true,
+      "status": "active"
+    },
+    "implementation_blocked": {
+      "membership": "implementation",
+      "notice": {
+        "count": 1,
+        "recipients": [
+          "holder",
+          "orchestrator"
+        ],
+        "saved_id_matches": true
+      },
+      "replay_equal": true,
+      "status": "active"
+    },
+    "not_run": {
+      "membership": "implementation",
+      "notice": {
+        "count": 1,
+        "recipients": [
+          "holder",
+          "orchestrator"
+        ],
+        "saved_id_matches": true
+      },
+      "replay_equal": true,
+      "status": "active"
+    },
+    "pass": {
+      "membership": "none",
+      "notice": {
+        "count": 0,
+        "recipients": [],
+        "saved_id_matches": false
+      },
+      "replay_equal": true,
+      "status": "done"
+    },
+    "reject": {
+      "membership": "implementation",
+      "notice": {
+        "count": 1,
+        "recipients": [
+          "orchestrator"
+        ],
+        "saved_id_matches": true
+      },
+      "replay_equal": true,
+      "status": "queued"
+    },
+    "reviewer_blocked": {
+      "membership": "review",
+      "notice": {
+        "count": 0,
+        "recipients": [],
+        "saved_id_matches": false
+      },
+      "replay_equal": true,
+      "status": "review"
+    }
+  },
+  "submission": {
+    "decision_digest_valid": true,
+    "decision_text": "Synthetic exact decision",
+    "evidence_kind": "decision",
+    "implementation_state": "submitted",
+    "missing_evidence": "INVALID_INPUT",
+    "old_authority": "STALE_CLAIM",
+    "request_state": "queued",
+    "request_target_matches": true,
+    "status": "review",
+    "target_matches_ticket": true,
+    "wrong_ticket_target": "REVIEW_TARGET_MISMATCH"
+  },
+  "verdicts": {
+    "evidence_missing": {
+      "attempt_state": "finished",
+      "completed": false,
+      "has_active_attempt": true,
+      "has_target": false,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "returned",
+      "return_state": "active",
+      "returned_to_implementer": true,
+      "status": "active"
+    },
+    "implementation_blocked": {
+      "attempt_state": "finished",
+      "completed": false,
+      "has_active_attempt": true,
+      "has_target": false,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "returned",
+      "return_state": "active",
+      "returned_to_implementer": true,
+      "status": "active"
+    },
+    "not_run": {
+      "attempt_state": "finished",
+      "completed": false,
+      "has_active_attempt": true,
+      "has_target": false,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "returned",
+      "return_state": "active",
+      "returned_to_implementer": true,
+      "status": "active"
+    },
+    "pass": {
+      "attempt_state": "finished",
+      "completed": true,
+      "has_active_attempt": false,
+      "has_target": true,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "pass",
+      "return_state": null,
+      "returned_to_implementer": false,
+      "status": "done"
+    },
+    "reject": {
+      "attempt_state": "finished",
+      "completed": false,
+      "has_active_attempt": false,
+      "has_target": false,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "reject",
+      "return_state": null,
+      "returned_to_implementer": false,
+      "status": "queued"
+    },
+    "reviewer_blocked": {
+      "another_reviewer_can_claim": true,
+      "attempt_state": "finished",
+      "completed": false,
+      "has_active_attempt": false,
+      "has_target": true,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "queued",
+      "return_state": null,
+      "returned_to_implementer": false,
+      "status": "review"
+    },
+    "unavailable_holder": {
+      "another_implementer_can_claim": true,
+      "attempt_state": "finished",
+      "completed": false,
+      "has_active_attempt": false,
+      "has_target": false,
+      "no_disclosed_token": true,
+      "old_authority": "STALE_CLAIM",
+      "replay_equal": true,
+      "request_state": "returned",
+      "return_state": "queued",
+      "returned_to_implementer": false,
+      "status": "queued"
+    }
+  }
+}
