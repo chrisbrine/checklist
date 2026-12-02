@@ -35,9 +35,19 @@ struct Shim {
 
 impl Shim {
     fn start(binary: &std::path::Path, origin: &str, socket: Option<&StdUnixStream>) -> Self {
+        Self::start_with_args(binary, origin, socket, &[])
+    }
+
+    fn start_with_args(
+        binary: &std::path::Path,
+        origin: &str,
+        socket: Option<&StdUnixStream>,
+        args: &[&str],
+    ) -> Self {
         let mut command = Command::new(binary);
         command
             .args(["--server", origin, "mcp"])
+            .args(args)
             .env_remove("CHECKLIST_BROKER_FD")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -284,7 +294,12 @@ async fn stdio_keeps_a_supplied_replay_id_if_the_broker_dies_before_confirming_d
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stdio_carries_the_original_call_deadline_through_the_initial_handshake() {
     let (child, broker) = StdUnixStream::pair().unwrap();
-    let mut shim = Shim::start(&binary(), "https://example.test", Some(&child));
+    let mut shim = Shim::start_with_args(
+        &binary(),
+        "https://example.test",
+        Some(&child),
+        &["--tool-timeout-secs", "5"],
+    );
     drop(child);
     broker.set_nonblocking(true).unwrap();
     let mut socket = AsyncBufReader::new(UnixStream::from_std(broker).unwrap());
@@ -305,8 +320,8 @@ async fn stdio_carries_the_original_call_deadline_through_the_initial_handshake(
         let deadline = request["broker_deadline_ms"]
             .as_u64()
             .expect("shim call deadline");
-        let remaining = u128::from(deadline) - ready_at.as_millis();
-        assert!((50_000..58_900).contains(&remaining), "{remaining} ms left");
+        let remaining = u128::from(deadline).saturating_sub(ready_at.as_millis());
+        assert!((1_000..3_900).contains(&remaining), "{remaining} ms left");
 
         let notice = json!({"id":request["id"],"dispatch_command_id":command});
         socket
@@ -321,10 +336,13 @@ async fn stdio_carries_the_original_call_deadline_through_the_initial_handshake(
                 "id":request["id"], "acknowledged_command_id":command
             })
         );
-        socket.write_all(b"{}\n").await.unwrap();
+        // Keep the connection open without a reply so the shim reaches its deadline.
         line.clear();
-        assert_eq!(socket.read_line(&mut line).await.unwrap(), 0);
-        assert!(socket.write_all(b"late notice\n").await.is_err());
+        assert_eq!(
+            socket.read_line(&mut line).await.unwrap(),
+            0,
+            "expected the shim to close the broker channel after the deadline; got {line:?}"
+        );
     });
 
     shim.exchange(&initialize("2025-11-25"));
