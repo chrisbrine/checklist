@@ -42,6 +42,12 @@ pinned decision `2f621029` ("local mode stays the default").
     configuration; no continuous WAL archive and no off-box copy. Package 3Hb-2 applies this.
 14. Owner approval, 2 December 2026: package 8A may add the Checklist stack (PostgreSQL, Garage, the private
     Caddy route and the backup mount on the HDD pool) to the Fleet repository and deploy it on Nalgrove.
+15. Backup confidentiality (owner asked for the best design, 2 December 2026): every Checklist backup is encrypted at rest in the
+    `age` format with an X25519 key that only the recovery worker can read (stack secret, mode 0600; Backrest's encrypted `/srv/appdata`
+    run keeps a recoverable copy). This matches the NAS convention (restic and kopia repositories are encrypted). The Homepage (family and
+    guests) and Beszel containers, which bind `/mnt/pool` read-only for disk usage, get a masking mount over the Checklist backup path. The
+    8A gate checks that no other container reaches the path and that the backup root holds no plaintext. A backup is verified after
+    encryption by decrypting it and checking its digests. Manual recovery works with the stock `age -d` tool.
 
 ## Facts this plan uses (measured 1 December 2026)
 
