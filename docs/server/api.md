@@ -368,10 +368,12 @@ This is a display hint and write precondition. The signed command rechecks it.
 
 Use server-sent events because the app and machine readers consume committed changes in
 one direction, and send commands separately. `GET /v1/events` accepts a scoped initial
-cursor from bootstrap or `Last-Event-ID` on reconnect. Without either, establish the current
-position and send a scoped `ready` event. Return `text/event-stream`, disable compression
-and proxy buffering, and send a comment heartbeat every 15 s. Each `change` contains
-project, entity kind/ID, revision, change kind and logical time where safe. No note text,
+cursor from bootstrap or `Last-Event-ID` on reconnect. Send one scoped `ready` event with the
+frontier cursor as its event ID when caught up, even when replay is empty or spans several pages.
+Without a cursor, establish the current position and send `ready` immediately. Return
+`text/event-stream`, disable compression and proxy buffering, and send a comment heartbeat
+every 15 s. Each `change` contains project, entity kind/ID, revision, change kind and
+logical time where safe. No note text,
 tokens or backend sequence. An event ID is a sealed cursor. Each visible change also
 carries its stable opaque event UUID. The app can safely repeat an invalidation.
 If a deployment enables same-incarnation switches, cover every outgoing cursor

@@ -4,9 +4,12 @@ use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
+const CONTROL_FRAME_BYTES: usize = 100;
+
 pub enum Start<'a> {
     Now,
     Resume(&'a str),
+    Live(&'a str),
 }
 
 pub struct EventPage {
@@ -81,7 +84,7 @@ impl Store {
         let window = Window::read(&mut tx).await?;
         let authority = coverage.binding(self.identity());
         let cursor = Cursor::new(key, window.now, "stream", &authority, &json!(window.epoch))?;
-        let resume = match start {
+        let (resume, replaying) = match start {
             Start::Now => {
                 let token = cursor.seal(window.head)?;
                 tx.commit().await?;
@@ -91,7 +94,8 @@ impl Store {
                     caught_up: true,
                 });
             }
-            Start::Resume(token) => token,
+            Start::Resume(token) => (token, true),
+            Start::Live(token) => (token, false),
         };
         let after = cursor.open(resume)?;
         if !(window.floor..=window.head).contains(&after) {
@@ -149,6 +153,8 @@ impl Store {
         let mut token = None;
         let mut body = String::new();
         let mut truncated = false;
+        // Reserve room for a checkpoint and, during replay, a frontier marker.
+        let reserved_bytes = CONTROL_FRAME_BYTES * (1 + usize::from(replaying));
         while let Some(row) = rows.try_next().await? {
             scanned += 1;
             if row.visible {
@@ -159,11 +165,10 @@ impl Store {
                 });
                 let sealed = cursor.seal(row.seq)?;
                 let wire = frame("change", &sealed, &data.to_string());
-                // Reserve space for a final scoped checkpoint.
-                if wire.len() + 100 > PAGE_BYTES {
+                if wire.len() + reserved_bytes > PAGE_BYTES {
                     return Err(Error::CursorReset);
                 }
-                if body.len() + wire.len() + 100 > PAGE_BYTES {
+                if body.len() + wire.len() + reserved_bytes > PAGE_BYTES {
                     truncated = true;
                     break;
                 }
@@ -186,12 +191,23 @@ impl Store {
             body.push_str(&wire);
             token = Some(sealed);
         }
-        // Keep the same boundary token until a frame actually advances it.
+        let caught_up = position == window.head;
+        if replaying && caught_up {
+            let sealed = match token {
+                Some(sealed) => sealed,
+                None => cursor.seal(position)?,
+            };
+            let wire = frame("ready", &sealed, "{}");
+            body.reserve_exact(wire.len());
+            body.push_str(&wire);
+            token = Some(sealed);
+        }
+        // Keep the same boundary token when there is no frame.
         let token = token.unwrap_or_else(|| resume.to_owned());
         Ok(EventPage {
             body,
             cursor: token,
-            caught_up: position == window.head,
+            caught_up,
         })
     }
 }

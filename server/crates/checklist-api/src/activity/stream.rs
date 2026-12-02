@@ -54,6 +54,7 @@ impl Events {
             Ok(start) => start,
             Err(error) => return refused(error),
         };
+        let replaying = matches!(start, Start::Resume(_));
         // Subscribe before taking the first snapshot. The timer covers lost
         // wakes, and only a single coalesced pending wake is retained.
         let mut wakes = self.wakes.clone();
@@ -69,6 +70,7 @@ impl Events {
             wake: Some(wakes),
             page: Some(page),
             cursor: String::new(),
+            replaying,
             caught_up: false,
             closed: false,
             yielded_at: None,
@@ -119,6 +121,7 @@ struct Stream<A> {
     wake: Option<watch::Receiver<()>>,
     page: Option<EventPage>,
     cursor: String,
+    replaying: bool,
     caught_up: bool,
     closed: bool,
     yielded_at: Option<Instant>,
@@ -154,9 +157,14 @@ impl<A: AuthorizeActivity> Stream<A> {
             let page = match self.page.take() {
                 Some(page) => Ok(page),
                 None => {
+                    let start = if self.replaying {
+                        Start::Resume(&self.cursor)
+                    } else {
+                        Start::Live(&self.cursor)
+                    };
                     self.events
                         .store
-                        .activity_events(&self.auth, &self.events.key, Start::Resume(&self.cursor))
+                        .activity_events(&self.auth, &self.events.key, start)
                         .await
                 }
             };
@@ -176,6 +184,7 @@ impl<A: AuthorizeActivity> Stream<A> {
             };
             self.cursor = cursor;
             self.caught_up = caught_up;
+            self.replaying &= !caught_up;
             if !body.is_empty() {
                 self.yielded_at = Some(Instant::now());
                 self.heartbeat_at = Instant::now() + HEARTBEAT;

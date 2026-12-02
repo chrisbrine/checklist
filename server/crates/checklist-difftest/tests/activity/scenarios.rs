@@ -2,7 +2,7 @@ use crate::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding, pair, sign_command,
 };
 use axum::{
-    body::to_bytes,
+    body::{BodyDataStream, to_bytes},
     http::{HeaderMap, HeaderValue, StatusCode},
     response::Response,
 };
@@ -508,14 +508,14 @@ pub async fn boundaries() -> Value {
     let idle = case
         .db
         .store
-        .activity_events(&authorizer, &case.key, Start::Resume(&last.cursor))
+        .activity_events(&authorizer, &case.key, Start::Live(&last.cursor))
         .await
         .unwrap();
     append(&case.db.pool, [Draft::ticket("later", FEB)]).await;
     let later = case
         .db
         .store
-        .activity_events(&authorizer, &case.key, Start::Resume(&idle.cursor))
+        .activity_events(&authorizer, &case.key, Start::Live(&idle.cursor))
         .await
         .unwrap();
     assert_eq!(changes(&later.body)[0]["kind"], "later");
@@ -1522,6 +1522,157 @@ async fn answer(case: &Case, agent: &Credentials, facts: &Facts, args: &Value) -
         ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(value))) => value,
         other => panic!("unexpected work-health receipt: {other:?}"),
     }
+}
+
+async fn next_event_page(body: &mut BodyDataStream) -> String {
+    let bytes = timeout(WallDuration::from_secs(2), body.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    String::from_utf8(bytes.to_vec()).unwrap()
+}
+
+fn event_names(wire: &str) -> Vec<&str> {
+    wire.lines()
+        .filter_map(|line| line.strip_prefix("event: "))
+        .collect()
+}
+
+pub async fn empty_replay_sends_ready_for_both_cursor_forms() {
+    let case = Case::new().await;
+    let auth = case.owner();
+    let (wakes, receiver) = watch::channel(());
+    let events = Events::new(case.db.store.clone(), case.key.clone(), receiver);
+    for reconnect in [false, true] {
+        let (cursor, ()) = case
+            .db
+            .store
+            .activity_bootstrap(&auth, &case.key, async |_, _| Ok(()))
+            .await
+            .unwrap();
+        let mut headers = HeaderMap::new();
+        if reconnect {
+            headers.insert("last-event-id", HeaderValue::from_str(&cursor).unwrap());
+        }
+        let response = events
+            .response(auth.clone(), &headers, (!reconnect).then_some(&cursor))
+            .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let mut body = response.into_body().into_data_stream();
+        let ready = next_event_page(&mut body).await;
+        assert_eq!(event_names(&ready), ["ready"]);
+        let ids = frame_ids(&ready);
+        assert_eq!(ids.len(), 1);
+        let at_frontier = case
+            .db
+            .store
+            .activity_events(&auth, &case.key, Start::Live(ids[0]))
+            .await
+            .unwrap();
+        assert!(at_frontier.caught_up && at_frontier.body.is_empty());
+
+        append(&case.db.pool, [Draft::ticket("live", FEB)]).await;
+        wakes.send_replace(());
+        let live = next_event_page(&mut body).await;
+        assert_eq!(event_names(&live), ["change"]);
+        assert_eq!(changes(&live)[0]["kind"], "live");
+    }
+}
+
+pub async fn paged_replay_sends_ready_at_the_frontier() {
+    let case = Case::new().await;
+    let agent = case.agent().await;
+    let auth = Authority::new(&case.db, &agent);
+    let (cursor, ()) = case
+        .db
+        .store
+        .activity_bootstrap(&auth, &case.key, async |_, _| Ok(()))
+        .await
+        .unwrap();
+    append(
+        &case.db.pool,
+        (0..200).map(|_| Draft::ticket("first-page", FEB)).chain([
+            Draft::ticket("last-visible", FEB),
+            Draft {
+                project: OTHER_PROJECT,
+                ..Draft::ticket("withheld", FEB)
+            },
+        ]),
+    )
+    .await;
+    let (_wakes, receiver) = watch::channel(());
+    let events = Events::new(case.db.store.clone(), case.key.clone(), receiver);
+    let response = events
+        .response(auth.clone(), &HeaderMap::new(), Some(&cursor))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let first = next_event_page(&mut body).await;
+    assert_eq!(event_names(&first), vec!["change"; 200]);
+    let last = next_event_page(&mut body).await;
+    assert_eq!(event_names(&last), ["change", "checkpoint", "ready"]);
+    assert_eq!(changes(&last)[0]["kind"], "last-visible");
+    let ids = frame_ids(&last);
+    assert_eq!(ids.len(), 3);
+    assert_ne!(ids[0], ids[2]);
+    assert_eq!(ids[1], ids[2]);
+    let ready_cursor = ids[2];
+    let at_frontier = case
+        .db
+        .store
+        .activity_events(&auth, &case.key, Start::Live(ready_cursor))
+        .await
+        .unwrap();
+    assert!(at_frontier.caught_up && at_frontier.body.is_empty());
+    assert_eq!(
+        code(
+            case.db
+                .store
+                .activity_events(&case.owner(), &case.key, Start::Resume(ready_cursor))
+                .await
+        ),
+        "CURSOR_RESET"
+    );
+}
+
+pub async fn reset_before_the_frontier_closes_without_ready() {
+    let case = Case::new().await;
+    let auth = case.owner();
+    let (cursor, ()) = case
+        .db
+        .store
+        .activity_bootstrap(&auth, &case.key, async |_, _| Ok(()))
+        .await
+        .unwrap();
+    append(
+        &case.db.pool,
+        (0..201).map(|_| Draft::ticket("replay", FEB)),
+    )
+    .await;
+    let (_wakes, receiver) = watch::channel(());
+    let events = Events::new(case.db.store.clone(), case.key.clone(), receiver);
+    let response = events
+        .response(auth, &HeaderMap::new(), Some(&cursor))
+        .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let mut body = response.into_body().into_data_stream();
+    let first = next_event_page(&mut body).await;
+    assert_eq!(event_names(&first), vec!["change"; 200]);
+
+    sqlx::query("UPDATE checklist.installation SET event_window_epoch=event_window_epoch+1")
+        .execute(&case.db.pool)
+        .await
+        .unwrap();
+    let reset = next_event_page(&mut body).await;
+    assert_eq!(event_names(&reset), ["reset"]);
+    assert!(frame_ids(&reset).is_empty());
+    assert!(
+        timeout(WallDuration::from_secs(2), body.next())
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 pub async fn listener_gap_uses_durable_catch_up() {

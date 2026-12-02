@@ -83,6 +83,21 @@ async fn health_closes_once() {
 }
 
 #[tokio::test]
+async fn empty_replay_sends_ready_for_both_cursor_forms() {
+    scenarios::empty_replay_sends_ready_for_both_cursor_forms().await;
+}
+
+#[tokio::test]
+async fn paged_replay_sends_ready_at_the_frontier() {
+    scenarios::paged_replay_sends_ready_at_the_frontier().await;
+}
+
+#[tokio::test]
+async fn reset_before_the_frontier_closes_without_ready() {
+    scenarios::reset_before_the_frontier_closes_without_ready().await;
+}
+
+#[tokio::test]
 async fn listener_gap_uses_durable_catch_up() {
     scenarios::listener_gap_uses_durable_catch_up().await;
 }
