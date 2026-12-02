@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.issuer_bindings SET generation=generation+1, revoked_at=clock_timestamp()\n             WHERE kind='owner_device' AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "37040c0e83207f8ec2d6baffb66ba5b4c8130f0db8f697f36cd1c24c9efd50bd"
+}

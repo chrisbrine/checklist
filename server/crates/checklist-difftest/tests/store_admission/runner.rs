@@ -1,17 +1,24 @@
-use std::{env, path::Path, process::Command};
+use std::{
+    env,
+    io::{self, Write},
+    path::Path,
+    process::Command,
+};
 
 pub fn verify() {
-    if env::var_os("CHECKLIST_STORE_TEST_DATABASE_URL").is_none() {
-        eprintln!(
-            "store admission database gate skipped (CHECKLIST_STORE_TEST_DATABASE_URL unset)"
+    let Some(url) = env::var_os("CHECKLIST_TEST_DATABASE_URL") else {
+        let _ = writeln!(
+            io::stderr(),
+            "store_admission skipped: CHECKLIST_TEST_DATABASE_URL unset"
         );
         return;
-    }
+    };
     // This brief does not own the difftest manifest. Run the store's real
     // PostgreSQL suite using the store's dependency graph.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let status = Command::new(env!("CARGO"))
         .current_dir(workspace)
+        .env("CHECKLIST_STORE_TEST_DATABASE_URL", url)
         .args([
             "test",
             "--locked",

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(r.details->'policy', p.details->'policy', '{}'::jsonb) AS \"policy!\"\n           FROM checklist.projects p\n           LEFT JOIN checklist.project_revisions r\n             ON r.project_id = p.id AND r.family = 'policy_revision' AND r.version = p.policy_revision\n           WHERE p.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "policy!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2339e25ae2b7d22f3ff22a636614bf5316a2eab36f8ac41b479035edc30c88e1"
+}

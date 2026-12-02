@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.issuer_bindings SET generation=$2, public_key=$3 WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c08ea891fca29d7fd6babfab9eebd2e523ef390fcc909b7aaa1e29e571b8a5a8"
+}

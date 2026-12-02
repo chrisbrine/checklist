@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.issuer_bindings(id,principal,kind,generation,public_key,created_at)\n         VALUES ($1,$2,$3,1,$4,clock_timestamp()) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0240c63b5bd0be34e9edd2305a142442b7dcf2ba6dfd56d104b2158081fdd834"
+}

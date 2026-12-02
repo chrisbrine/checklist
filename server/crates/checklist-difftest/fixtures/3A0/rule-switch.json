@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "baseline": "Swift ProjectSettings.swift passes these exact policy objects to Policy.swift. PolicySnapshots.swift retains the original policy and each normalized replacement. Defaults use ProviderPluginRegistry.bundled in Codex, Claude order.",
+  "policy_history": [
+    {
+      "version": 3,
+      "policy": {"routing_preset": "codex_led", "release_set_holds": true, "agent_rule_changes": "allowed"}
+    },
+    {
+      "version": 4,
+      "policy": {
+        "routing_preset": "shared",
+        "allowed_providers": ["codex", "claude"],
+        "roles": {
+          "coordinator": {"providers": ["codex", "claude"], "preferred_provider": "codex", "preferred_models": []},
+          "implementer": {"providers": ["codex", "claude"], "preferred_provider": "codex", "preferred_models": []},
+          "reviewer": {"providers": ["codex", "claude"], "preferred_provider": "codex", "preferred_models": []}
+        },
+        "required_gates": ["review"],
+        "review_batch_policy": "complete_passing_independently",
+        "task_kind_overrides": [],
+        "allow_human_decision_evidence": false,
+        "agent_rule_changes": "owner_only",
+        "release_set_holds": false,
+        "review_requirements": {}
+      }
+    },
+    {
+      "version": 5,
+      "policy": {
+        "routing_preset": "shared",
+        "allowed_providers": ["codex", "claude"],
+        "roles": {
+          "coordinator": {"providers": ["codex", "claude"], "preferred_provider": "codex", "preferred_models": []},
+          "implementer": {"providers": ["codex", "claude"], "preferred_provider": "codex", "preferred_models": []},
+          "reviewer": {"providers": ["codex", "claude"], "preferred_provider": "codex", "preferred_models": []}
+        },
+        "required_gates": ["review"],
+        "review_batch_policy": "complete_passing_independently",
+        "task_kind_overrides": [],
+        "allow_human_decision_evidence": false,
+        "agent_rule_changes": "allowed",
+        "release_set_holds": false,
+        "review_requirements": {}
+      }
+    }
+  ],
+  "steps": [
+    {
+      "id": "worker_reads_initial_settings",
+      "caller": "worker",
+      "method": "project_settings_get",
+      "expect": {"revision": 7, "settings_revision": 4, "policy_revision": 3, "policy": {"agent_rule_changes": "allowed"}}
+    },
+    {
+      "id": "owner_disables_agent_rule_changes",
+      "caller": "owner",
+      "method": "project_settings_save",
+      "parameters": {"expected_revision": 7, "policy": {"agent_rule_changes": "owner_only"}},
+      "expect": {"revision": 8, "settings_revision": 5, "policy_revision": 4, "policy": {"agent_rule_changes": "owner_only"}}
+    },
+    {
+      "id": "worker_reads_owner_only_settings",
+      "caller": "worker",
+      "method": "project_settings_get",
+      "expect": {"revision": 8, "settings_revision": 5, "policy_revision": 4, "policy": {"agent_rule_changes": "owner_only"}}
+    },
+    {
+      "id": "owner_restores_agent_rule_changes",
+      "caller": "owner",
+      "method": "project_settings_save",
+      "parameters": {"expected_revision": 8, "policy": {"agent_rule_changes": "allowed"}},
+      "expect": {"revision": 9, "settings_revision": 6, "policy_revision": 5, "policy": {"agent_rule_changes": "allowed"}}
+    },
+    {
+      "id": "worker_reloads_restored_settings",
+      "caller": "worker",
+      "method": "project_settings_get",
+      "expect": {"revision": 9, "settings_revision": 6, "policy_revision": 5, "policy": {"agent_rule_changes": "allowed"}}
+    }
+  ]
+}

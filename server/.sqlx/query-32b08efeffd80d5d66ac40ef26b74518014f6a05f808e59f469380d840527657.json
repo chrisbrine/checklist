@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.owner_proofs\n             (challenge_id,device_id,device_generation,principal,command_id,action,project_id,\n              incarnation,payload_digest,key_fingerprint,signature,signed_envelope,admitted_at)\n             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,clock_timestamp())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        "Uuid",
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        "Uuid",
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        },
+        "Bytea",
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "32b08efeffd80d5d66ac40ef26b74518014f6a05f808e59f469380d840527657"
+}

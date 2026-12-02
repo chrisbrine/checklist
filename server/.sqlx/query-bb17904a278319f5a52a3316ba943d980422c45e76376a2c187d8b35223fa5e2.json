@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.project_id::text AS \"project_id!\", w.revision::bigint AS \"workspace_revision!\",\n                  g.generation::bigint AS \"machine_grant_generation!\", w.permission,\n                  m.providers::jsonb AS \"providers!\",\n                  (SELECT COALESCE(jsonb_agg(c.capability ORDER BY c.capability), '[]'::jsonb)\n                     FROM jsonb_array_elements_text(a.capabilities) AS c(capability)\n                     WHERE g.capabilities ? c.capability) AS \"capabilities!\"\n           FROM checklist.identity_machines m\n           JOIN checklist.workspace_grants w ON w.machine_id=m.issuer_id\n           JOIN checklist.identity_workspace_capabilities a ON a.workspace_id=w.id\n           JOIN checklist.project_grants g ON g.project_id=w.project_id AND g.issuer_id=m.issuer_id\n           WHERE m.issuer_id=$1 AND w.id=$2 AND w.root_ref=$3 AND w.root_fingerprint=$4\n             AND w.binding_scope=$5 AND w.revoked_at IS NULL AND g.revoked_at IS NULL\n             AND (g.workspace_id IS NULL OR g.workspace_id=w.id)\n           FOR SHARE OF m,w,a,g",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "workspace_revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "machine_grant_generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "permission",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.workspace_grants",
+            "name": "permission"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "providers!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "capabilities!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "bb17904a278319f5a52a3316ba943d980422c45e76376a2c187d8b35223fa5e2"
+}

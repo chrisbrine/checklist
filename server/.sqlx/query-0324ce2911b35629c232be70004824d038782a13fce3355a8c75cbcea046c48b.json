@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT device_id::text AS \"device!\" FROM checklist.owner_proofs\n               WHERE principal=$1 AND command_id=$2 AND incarnation=$3\n               ORDER BY admitted_at LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "device!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0324ce2911b35629c232be70004824d038782a13fce3355a8c75cbcea046c48b"
+}

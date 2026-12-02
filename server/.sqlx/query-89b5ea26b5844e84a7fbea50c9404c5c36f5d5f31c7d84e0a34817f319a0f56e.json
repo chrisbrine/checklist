@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.issuer_keys(issuer_id,generation,purpose,public_key,fingerprint)\n         VALUES ($1,$2,$3,$4,$5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        "Text",
+        "Bytea",
+        {
+          "Custom": {
+            "name": "checklist.sha256_digest",
+            "kind": {
+              "Domain": "Bytea"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "89b5ea26b5844e84a7fbea50c9404c5c36f5d5f31c7d84e0a34817f319a0f56e"
+}

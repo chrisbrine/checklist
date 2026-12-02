@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM checklist.identity_token_families\n                 WHERE id=$1 AND issuer_id=$2 AND incarnation=$3 AND authority_epoch=$4 AND revoked_at IS NULL\n                 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_token_families",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "62a142454caef68272d889f3ff57f1b91a78e45acbadcc93aaa032b2a652b112"
+}

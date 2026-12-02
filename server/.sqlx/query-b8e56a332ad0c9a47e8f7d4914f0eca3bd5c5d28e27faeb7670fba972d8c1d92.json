@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.project_grants SET generation=generation+1,revoked_at=clock_timestamp()\n                 WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b8e56a332ad0c9a47e8f7d4914f0eca3bd5c5d28e27faeb7670fba972d8c1d92"
+}

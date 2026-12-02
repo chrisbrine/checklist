@@ -10,6 +10,12 @@ axum-server.workspace = true
 checklist-api = { path = "../checklist-api" }
 checklist-client = { path = "../checklist-client" }
 checklist-server = { path = "../checklist-server" }
+checklist-domain = { path = "../checklist-domain" }
+checklist-store = { path = "../checklist-store" }
+ring.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+uuid.workspace = true
 futures-util.workspace = true
 rcgen.workspace = true
 reqwest.workspace = true

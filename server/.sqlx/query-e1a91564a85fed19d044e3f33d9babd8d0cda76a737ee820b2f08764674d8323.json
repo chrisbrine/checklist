@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (state='failed' AND recoverable AND incarnation=$3) AS \"recoverable!\"\n                   FROM checklist.operations WHERE principal=$1 AND command_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "recoverable!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e1a91564a85fed19d044e3f33d9babd8d0cda76a737ee820b2f08764674d8323"
+}

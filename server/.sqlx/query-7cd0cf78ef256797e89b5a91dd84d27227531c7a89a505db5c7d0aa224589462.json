@@ -1,0 +1,57 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.revision::bigint AS \"revision!\", p.settings_revision::bigint AS \"settings_revision!\",\n                  p.policy_revision::bigint AS \"policy_revision!\", p.agent_rule_changes,\n                  jsonb_build_array(i.server_id, i.incarnation, i.authority_epoch,\n                                    g.issuer_id, b.generation, g.generation) AS \"binding!\"\n           FROM checklist.projects p\n           JOIN checklist.project_grants g ON g.project_id = p.id AND g.issuer_id = $2\n           JOIN checklist.issuer_bindings b ON b.id = g.issuer_id\n           CROSS JOIN checklist.installation i\n           WHERE p.id = $1 AND g.revoked_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "settings_revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "policy_revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "agent_rule_changes",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.projects",
+            "name": "agent_rule_changes"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "binding!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "7cd0cf78ef256797e89b5a91dd84d27227531c7a89a505db5c7d0aa224589462"
+}

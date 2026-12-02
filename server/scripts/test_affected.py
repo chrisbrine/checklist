@@ -29,6 +29,8 @@ PACKAGES = [
         ("server_base", "tests/server_base.rs"),
         ("store_admission", "tests/store_admission/main.rs"),
         ("s3_backend", "tests/s3_backend.rs"),
+        ("identity", "tests/identity.rs"),
+        ("owner_slice", "tests/owner_slice.rs"),
         ("extra", "tests/extra.rs"),
     ]),
 ]
@@ -43,15 +45,23 @@ class AffectedTests(unittest.TestCase):
     def test_workspace_inputs_report_the_reason(self):
         for path in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"):
             with self.subTest(path=path):
-                reason, commands = plan(ROOT, {path}, "test")
+                reason, commands, gates = plan(ROOT, {path}, "test")
                 self.assertIn(path, reason)
                 self.assertEqual(commands, [["cargo", "test", "--locked", "--workspace"]])
+                self.assertEqual(gates, {"identity", "owner_slice", "s3_backend", "store_admission"})
 
     def test_docs_only_skips_cargo_metadata(self):
         with patch("affected.workspace_packages") as metadata:
-            _, commands = plan(ROOT, {"docs/server.md", "crates/checklist-store/README.md"}, "check")
+            _, commands, gates = plan(ROOT, {"docs/server.md", "crates/checklist-store/README.md"}, "check")
             self.assertEqual(commands, [])
+            self.assertEqual(gates, set())
             metadata.assert_not_called()
+
+    def test_selected_service_gates_exclude_other_test_targets(self):
+        with patch("affected.workspace_packages", return_value=PACKAGES):
+            _, _, gates = plan(ROOT, {f"{DIFF_ROOT}/tests/{name}.rs"
+                                      for name in ("extra", "identity")}, "test")
+        self.assertEqual(gates, {"identity"})
 
     def test_reverse_dependents_and_gate_ownership(self):
         commands = self.planned("crates/checklist-domain/src/lib.rs")
@@ -59,7 +69,8 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--locked", "-p", "checklist-domain", "-p", "checklist-server",
              "-p", "checklist-store"],
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "extra",
-             "--test", "server_base", "--test", "store_admission"],
+             "--test", "identity", "--test", "owner_slice", "--test", "server_base",
+             "--test", "store_admission"],
         ])
 
     def test_test_edits_are_linted_and_run_as_named_targets(self):
@@ -79,7 +90,14 @@ class AffectedTests(unittest.TestCase):
             with self.subTest(path=path):
                 [command] = self.planned(f"{DIFF_ROOT}/{path}")
                 self.assertEqual(command[command.index("--test") + 1::2],
-                                 ["extra", "s3_backend", "server_base", "store_admission"])
+                                 ["extra", "identity", "owner_slice", "s3_backend",
+                                  "server_base", "store_admission"])
+
+    def test_identity_fixture_selects_both_consuming_gates(self):
+        self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/identity/fixtures.rs"), [
+            ["cargo", "test", "--locked", "-p", "checklist-difftest",
+             "--test", "identity", "--test", "owner_slice"],
+        ])
 
     def test_edge_uses_its_named_gate(self):
         self.assertEqual(self.planned("edge/caddy_guard/main.go"), [

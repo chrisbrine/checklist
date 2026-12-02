@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.project_revisions (project_id, id, family, revision, version, created_at, details)\n         VALUES ($1, $2, 'policy_revision', 1, $3, clock_timestamp(), $4)\n         ON CONFLICT (project_id, family, version) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7f19d6bc2158341a630b212e43f5134dffb2688c2f9bbfa5307b73b9cacf5b7"
+}

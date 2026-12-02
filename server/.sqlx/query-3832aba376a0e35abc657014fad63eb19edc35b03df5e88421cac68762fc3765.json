@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.auth_challenges SET used_at=clock_timestamp()\n         WHERE id=$1 AND used_at IS NULL AND expires_at > clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3832aba376a0e35abc657014fad63eb19edc35b03df5e88421cac68762fc3765"
+}

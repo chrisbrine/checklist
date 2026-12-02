@@ -18,9 +18,21 @@ DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", "crates/checklist-difftest
 GATE_PACKAGES = {
     "server_base": {"checklist-api", "checklist-client", "checklist-server"},
     "store_admission": {"checklist-store"},
+    "identity": {"checklist-api", "checklist-store"},
+    "owner_slice": {"checklist-api", "checklist-store"},
     "s3_backend": {"checklist-objects"},
 }
-GATE_PATHS = {"s3_backend": ("edge",)}
+GATE_PATHS = {
+    "owner_slice": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "s3_backend": ("edge",),
+}
+DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
+SERVICE_GATES = {
+    "store_admission": (DATABASE_URL,),
+    "identity": (DATABASE_URL,),
+    "owner_slice": (DATABASE_URL,),
+    "s3_backend": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
+}
 
 
 def git_changed_paths(root, base):
@@ -87,6 +99,8 @@ def affected_sets(root, paths, packages, build_only):
     changed = set()
     gates = set()
     for path in paths:
+        gates.update(name for name, prefixes in GATE_PATHS.items() if name in targets
+                     and any(within(path, prefix) for prefix in prefixes))
         if diff_tests and (within(path, diff_tests) or any(
             path == Path(t["src_path"]).relative_to(root).as_posix() for t in targets.values()
         )):
@@ -104,8 +118,6 @@ def affected_sets(root, paths, packages, build_only):
             changed.add("checklist-store")
         if diff_root and within(path, (diff_root.relative_to(root) / "fixtures").as_posix()):
             gates.update(targets)
-        gates.update(name for name, prefixes in GATE_PATHS.items() if name in targets
-                     and any(within(path, prefix) for prefix in prefixes))
 
     affected = reverse_dependents(changed, dependencies)
     if not build_only:
@@ -129,7 +141,7 @@ def plan(root, paths, mode, all_requested=False):
         reason = "--all requested" if all_requested else f"changed {', '.join(exemptions)}"
         commands = [cargo_command(op, ["--workspace", "--all-targets"]
                                   if op == "clippy" else ["--workspace"]) for op in operations]
-        return f"Whole workspace ({reason}).", commands
+        return f"Whole workspace ({reason}).", commands, set(SERVICE_GATES)
 
     source_paths = {
         path for path in paths
@@ -138,12 +150,12 @@ def plan(root, paths, mode, all_requested=False):
             and PurePosixPath(path).suffix.lower() not in {".md", ".rst", ".adoc"})
     }
     if not source_paths:
-        return "No affected Rust packages or differential gates.", []
+        return "No affected Rust packages or differential gates.", [], set()
     packages, difftest_lib, gates = affected_sets(
         root, source_paths, workspace_packages(root), build_only=mode == "build"
     )
     if not packages and not difftest_lib and not gates:
-        return "No affected Rust packages or differential gates.", []
+        return "No affected Rust packages or differential gates.", [], set()
     if mode == "build" and difftest_lib and not gates:
         packages.add(DIFFTEST)
     package_flags = [arg for name in sorted(packages) for arg in ("-p", name)]
@@ -158,7 +170,7 @@ def plan(root, paths, mode, all_requested=False):
         elif op != "build" and (difftest_lib or gates):
             lib_flags = ["--lib"] if difftest_lib else []
             commands.append(cargo_command(op, ["-p", DIFFTEST, *lib_flags, *gate_flags]))
-    return "Affected Cargo commands:", commands
+    return "Affected Cargo commands:", commands, gates & SERVICE_GATES.keys()
 
 
 def main():
@@ -168,13 +180,35 @@ def main():
     parser.add_argument("--mode", choices=("check", "build", "test"), default="check",
                         help="plan Clippy and tests (default), compile only, or test only")
     parser.add_argument("--run", action="store_true", help="execute the printed commands")
+    parser.add_argument("--service-gates", action="store_true",
+                        help="print only the selected service gate names")
     args = parser.parse_args()
     try:
         paths = set() if args.all else git_changed_paths(ROOT, args.base)
-        reason, commands = plan(ROOT, paths, args.mode, args.all)
+        reason, commands, gates = plan(ROOT, paths, args.mode, args.all)
+        if args.service_gates:
+            for gate in sorted(gates):
+                print(gate)
+            return 0
         print(reason, flush=True)
         for command in commands:
             print(shlex.join(command), flush=True)
+        if args.mode != "build":
+            missing = {
+                gate: next((name for name in SERVICE_GATES[gate] if name not in os.environ), None)
+                for gate in sorted(gates)
+            }
+            if not args.run:
+                for gate, variable in missing.items():
+                    if variable:
+                        print(f"{gate} skipped: {variable} unset", flush=True)
+            if any(missing.values()):
+                replay = ["./scripts/service-gates.sh"]
+                if args.all:
+                    replay.append("--all")
+                elif args.base != "HEAD":
+                    replay.extend(["--base", args.base])
+                print(f"Run service gates: {shlex.join(replay)}", flush=True)
         if args.run:
             for command in commands:
                 subprocess.run(command, cwd=ROOT, check=True)

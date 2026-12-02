@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT public_key FROM checklist.issuer_keys WHERE issuer_id=$1 AND generation=$2\n         AND purpose=$3 AND revoked_at IS NULL FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "checklist.issuer_keys",
+            "name": "public_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "02d60194ce24ba36a9ca0edcf04baa7ceacbf38baf6ab28e6d078f2d66f7cbe6"
+}

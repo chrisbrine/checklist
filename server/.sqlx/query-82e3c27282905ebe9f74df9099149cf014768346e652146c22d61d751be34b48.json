@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.sessions\n                     SET authorization_generation=authorization_generation+1,revision=revision+1,state='fenced'\n                     WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "82e3c27282905ebe9f74df9099149cf014768346e652146c22d61d751be34b48"
+}

@@ -1,5 +1,8 @@
 //! S3-compatible object storage for Checklist.
 
+pub mod backend;
+pub mod transfer_edge;
+
 pub mod s3 {
     use futures_util::TryStreamExt;
     use object_store::{ObjectStore, aws::AmazonS3Builder, path::Path};

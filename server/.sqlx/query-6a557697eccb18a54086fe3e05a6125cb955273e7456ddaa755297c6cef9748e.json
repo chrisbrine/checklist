@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.capabilities::jsonb AS \"capabilities!\"\n           FROM checklist.project_grants g\n           JOIN checklist.workspace_grants w ON w.project_id=g.project_id\n           WHERE w.id=$1 AND g.issuer_id=$2 AND g.workspace_id=w.id AND g.revoked_at IS NULL\n           FOR SHARE OF g",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "capabilities!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6a557697eccb18a54086fe3e05a6125cb955273e7456ddaa755297c6cef9748e"
+}

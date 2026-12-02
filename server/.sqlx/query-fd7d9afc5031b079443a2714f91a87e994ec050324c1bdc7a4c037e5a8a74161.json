@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT generation::bigint AS \"generation!\" FROM checklist.project_grants\n           WHERE project_id=$1 AND issuer_id=$2 AND revoked_at IS NULL FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "fd7d9afc5031b079443a2714f91a87e994ec050324c1bdc7a4c037e5a8a74161"
+}

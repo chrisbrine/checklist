@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.auth_challenges c SET used_at=clock_timestamp()\n             FROM checklist.identity_challenge_bindings b\n             WHERE b.challenge_id=c.id AND b.authority_epoch=$1 AND c.used_at IS NULL AND c.expires_at > clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "039ad1eb60c8534cbe655af2fb42bdb09c67ce700d2c2c746bb8c939e17ac2bb"
+}

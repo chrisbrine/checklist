@@ -1,0 +1,128 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT issuer_id::text AS \"issuer_id!\", family_id,\n                      issuer_generation::bigint AS \"issuer_generation!\", audience, kind,\n                      verifier::bytea AS \"verifier!\", verifier_version, used_at, revoked_at,\n                      absolute_expires_at,\n                      (expires_at>clock_timestamp() AND absolute_expires_at>clock_timestamp()) AS \"unexpired!\"\n               FROM checklist.auth_tokens WHERE id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "issuer_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "family_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "family_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "issuer_generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "audience",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "audience"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "verifier!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "verifier_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "verifier_version"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "used_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "used_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "revoked_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "revoked_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "absolute_expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_tokens",
+            "name": "absolute_expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "unexpired!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      false,
+      false,
+      null,
+      false,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "af0bb706a4130dadf2ae6c8036efcda5891a23743fab2a6a181fb6c82d28038e"
+}

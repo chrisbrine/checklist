@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.issuer_keys k SET revoked_at=clock_timestamp() FROM checklist.issuer_bindings i\n             WHERE i.id=k.issuer_id AND i.kind='owner_device' AND k.revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "f29859cbee6e035d262940d6e67d0840cc2925c29ac153cc10f6356182838a41"
+}

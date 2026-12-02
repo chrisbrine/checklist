@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp()\n         WHERE issuer_id=$1 AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2c9a8d2d98813ebccdb10d0087bd162e0b3e7d7dcb7e65bd2d9d05ab44a1ee1b"
+}

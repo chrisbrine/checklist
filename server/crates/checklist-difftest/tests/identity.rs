@@ -1,0 +1,10 @@
+#[path = "identity/fixtures.rs"]
+mod fixtures;
+#[path = "identity/gates.rs"]
+mod gates;
+#[path = "identity/review_adversarial.rs"]
+mod review_adversarial;
+#[path = "identity/review_fixes.rs"]
+mod review_fixes;
+#[path = "identity/routes.rs"]
+mod routes;

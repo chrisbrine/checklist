@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.identity_owner_state SET initialized=true",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "267e7279adfd4523391d45859ec0e2d58463f95275a5ff38987e6342cbe12897"
+}

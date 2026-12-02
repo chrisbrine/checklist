@@ -1,0 +1,243 @@
+use super::{Digest, InvalidIdentity};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Audience {
+    Owner,
+    Agent,
+    Machine,
+}
+
+impl Audience {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Agent => "agent",
+            Self::Machine => "machine",
+        }
+    }
+
+    pub fn issuer_kind(self) -> &'static str {
+        match self {
+            Self::Owner => "owner_device",
+            Self::Agent => "agent_session",
+            Self::Machine => "machine",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyPurpose {
+    OwnerSigning,
+    OwnerTransport,
+    MachineAttestation,
+}
+
+impl KeyPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnerSigning => "owner_signing",
+            Self::OwnerTransport => "owner_transport",
+            Self::MachineAttestation => "machine_attestation",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EnrollmentPurpose {
+    FirstOwner,
+    AdditionalOwner,
+    OwnerKeyRotation,
+    MachineEnroll,
+    MachineKeyRotation,
+}
+
+impl EnrollmentPurpose {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FirstOwner => "first_owner",
+            Self::AdditionalOwner => "additional_owner",
+            Self::OwnerKeyRotation => "owner_key_rotation",
+            Self::MachineEnroll => "machine_enroll",
+            Self::MachineKeyRotation => "machine_key_rotation",
+        }
+    }
+
+    pub fn audience(self) -> Audience {
+        match self {
+            Self::FirstOwner | Self::AdditionalOwner | Self::OwnerKeyRotation => Audience::Owner,
+            Self::MachineEnroll | Self::MachineKeyRotation => Audience::Machine,
+        }
+    }
+
+    pub fn successor(self) -> bool {
+        matches!(self, Self::OwnerKeyRotation | Self::MachineKeyRotation)
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct EnrollmentTarget {
+    pub issuer_id: String,
+    pub fingerprint: Digest,
+    pub purpose: KeyPurpose,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+}
+
+impl EnrollmentTarget {
+    pub fn validate(&self, purpose: EnrollmentPurpose) -> Result<(), InvalidIdentity> {
+        let valid_purpose = match purpose {
+            EnrollmentPurpose::FirstOwner | EnrollmentPurpose::AdditionalOwner => {
+                self.purpose == KeyPurpose::OwnerSigning
+            }
+            EnrollmentPurpose::OwnerKeyRotation => {
+                matches!(
+                    self.purpose,
+                    KeyPurpose::OwnerSigning | KeyPurpose::OwnerTransport
+                )
+            }
+            EnrollmentPurpose::MachineEnroll | EnrollmentPurpose::MachineKeyRotation => {
+                self.purpose == KeyPurpose::MachineAttestation
+            }
+        };
+        if !valid_purpose
+            || !identifier_valid(&self.issuer_id)
+            || self.generation.is_some() != purpose.successor()
+        {
+            return Err(InvalidIdentity);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    Read,
+    Write,
+}
+
+impl Permission {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Write => "write",
+        }
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceApproval {
+    pub id: String,
+    pub project_id: String,
+    pub root_ref: String,
+    pub root_fingerprint: Digest,
+    pub binding_scope: String,
+    pub permission: Permission,
+    pub capabilities: BTreeSet<String>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineApproval {
+    pub providers: BTreeSet<String>,
+    pub workspaces: Vec<WorkspaceApproval>,
+}
+
+impl MachineApproval {
+    pub fn validate(&self) -> Result<(), InvalidIdentity> {
+        if self.providers.is_empty()
+            || self.providers.len() > 16
+            || !self.providers.iter().all(|name| capability_valid(name))
+            || self.workspaces.len() > 32
+        {
+            return Err(InvalidIdentity);
+        }
+        let mut ids = BTreeSet::new();
+        let mut roots = BTreeSet::new();
+        for workspace in &self.workspaces {
+            if ![
+                &workspace.id,
+                &workspace.project_id,
+                &workspace.root_ref,
+                &workspace.binding_scope,
+            ]
+            .into_iter()
+            .all(|it| identifier_valid(it))
+                || !ids.insert(&workspace.id)
+                || !roots.insert(&workspace.root_ref)
+                || !capabilities_valid(&workspace.capabilities)
+            {
+                return Err(InvalidIdentity);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The trusted host signs all these fields. An unverified binding derives no authority.
+#[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct BrokerBinding {
+    pub provider: String,
+    pub native_installation: String,
+    pub conversation: String,
+    pub subagent: Option<String>,
+    pub parent_session: Option<String>,
+    pub workspace_id: String,
+    pub root_ref: String,
+    pub root_fingerprint: Digest,
+    pub binding_scope: String,
+    pub roles: BTreeSet<String>,
+    pub capabilities: BTreeSet<String>,
+}
+
+impl BrokerBinding {
+    pub fn validate(&self) -> Result<(), InvalidIdentity> {
+        if ![
+            self.native_installation.as_str(),
+            self.conversation.as_str(),
+            self.workspace_id.as_str(),
+            self.root_ref.as_str(),
+            self.binding_scope.as_str(),
+        ]
+        .into_iter()
+        .chain(self.subagent.as_deref())
+        .chain(self.parent_session.as_deref())
+        .all(identifier_valid)
+            || !capability_valid(&self.provider)
+            || self.subagent.is_some() != self.parent_session.is_some()
+            || self.roles.is_empty()
+            || !self
+                .roles
+                .iter()
+                .all(|role| matches!(role.as_str(), "worker" | "reviewer" | "orchestrator"))
+            || !capabilities_valid(&self.capabilities)
+        {
+            return Err(InvalidIdentity);
+        }
+        Ok(())
+    }
+}
+
+pub fn identifier_valid(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
+}
+
+pub fn capabilities_valid(capabilities: &BTreeSet<String>) -> bool {
+    capabilities.len() <= 128 && capabilities.iter().all(|name| capability_valid(name))
+}
+
+fn capability_valid(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 96
+        && value.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-')
+        })
+}

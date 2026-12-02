@@ -1,0 +1,151 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.purpose, c.nonce, c.expires_at, c.binding_digest::bytea AS \"binding_digest!\",\n                      c.enrollment_id, b.incarnation, b.authority_epoch::bigint AS \"authority_epoch!\",\n                      b.origin, b.issuer_generation::bigint AS \"issuer_generation!\", b.method,\n                      b.project_id::text AS \"project_id?\", b.command_id,\n                      b.grant_generation::bigint AS \"grant_generation?\"\n               FROM checklist.auth_challenges c\n               JOIN checklist.identity_challenge_bindings b ON b.challenge_id = c.id\n               WHERE c.id=$1 AND c.issuer_id IS NOT DISTINCT FROM $2\n                 AND c.used_at IS NULL AND c.expires_at > clock_timestamp()\n                 AND b.incarnation=$3 AND b.authority_epoch=$4 AND b.origin=$5\n               FOR UPDATE OF c",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "purpose",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_challenges",
+            "name": "purpose"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "nonce",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_challenges",
+            "name": "nonce"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_challenges",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "binding_digest!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "enrollment_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_challenges",
+            "name": "enrollment_id"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "incarnation",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_challenge_bindings",
+            "name": "incarnation"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "authority_epoch!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "origin",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_challenge_bindings",
+            "name": "origin"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "issuer_generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "method",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_challenge_bindings",
+            "name": "method"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "project_id?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "command_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_challenge_bindings",
+            "name": "command_id"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "grant_generation?",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null,
+      true,
+      false,
+      null,
+      false,
+      null,
+      false,
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "cdb0d3a47a685a04d5b5b9624e9154ede2e25bcd8ed14b9216fc7ee4c0cc797f"
+}

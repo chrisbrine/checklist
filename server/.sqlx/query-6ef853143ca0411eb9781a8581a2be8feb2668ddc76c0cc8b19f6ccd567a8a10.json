@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.installation SET authority_epoch=authority_epoch+1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "6ef853143ca0411eb9781a8581a2be8feb2668ddc76c0cc8b19f6ccd567a8a10"
+}

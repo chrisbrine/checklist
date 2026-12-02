@@ -1,5 +1,8 @@
 //! HTTP response types shared by Checklist routes.
 
+pub mod identity;
+pub mod owner_settings_slice;
+
 pub mod base;
 
 pub mod health {

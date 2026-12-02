@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM checklist.identity_token_families\n                 WHERE id=$1 AND issuer_id=$2 AND incarnation=$3 AND authority_epoch=$4 AND revoked_at IS NULL\n                 FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_token_families",
+            "name": "id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "aa46fae5a761918986266cdf8194992a3c2400dff3f8fe62daea3c6139af7ce5"
+}

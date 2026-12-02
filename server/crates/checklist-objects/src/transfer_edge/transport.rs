@@ -1,0 +1,326 @@
+use super::{CHUNK_BYTES, Error};
+use rustls::{ServerConfig, ServerConnection};
+use std::{
+    io::{self, Cursor, Read, Write},
+    os::fd::{AsRawFd, RawFd},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, ReadBuf},
+    net::TcpStream,
+};
+
+const SOCKET_BYTES: usize = 10 * 1024;
+#[cfg(test)]
+pub(super) static PEAK_OUTPUT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+const TLS_BYTES: usize = CHUNK_BYTES + 64;
+
+pub(super) struct Socket {
+    stream: TcpStream,
+}
+
+impl Socket {
+    pub(super) fn new(stream: TcpStream) -> Result<Self, Error> {
+        stream.set_nodelay(true).map_err(|_| Error::Closed)?;
+        let socket = Self { stream };
+        set_socket(
+            socket.fd(),
+            libc::SO_SNDBUF,
+            &((SOCKET_BYTES / 2) as libc::c_int),
+        )?;
+        // Arm abortive close before the first possible socket send. An authority
+        // failure, timeout or lost task can then discard unsent data on drop.
+        socket.linger(true)?;
+        // Fail closed on kernels where the output queue cannot be inspected.
+        socket.pending()?;
+        Ok(socket)
+    }
+
+    fn linger(&self, abort: bool) -> Result<(), Error> {
+        set_socket(
+            self.fd(),
+            libc::SO_LINGER,
+            &libc::linger {
+                l_onoff: i32::from(abort),
+                l_linger: 0,
+            },
+        )
+    }
+
+    fn fd(&self) -> RawFd {
+        self.stream.as_raw_fd()
+    }
+
+    fn pending(&self) -> Result<usize, Error> {
+        pending(self.fd())
+    }
+
+    pub(super) async fn wait_output(&self) -> Result<(), Error> {
+        while self.pending()? > SOCKET_BYTES - TLS_BYTES {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        self.stream.writable().await.map_err(|_| Error::Closed)
+    }
+
+    pub(super) async fn wait_drained(&self) -> Result<(), Error> {
+        while self.pending()? != 0 {
+            // On a peer reset Linux can retain the last send sequence in TIOCOUTQ.
+            // A closed TCP state cannot drain, so abort and release on socket drop.
+            if tcp_closed(self.fd())? {
+                return Err(Error::Closed);
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        Ok(())
+    }
+
+    fn try_bounded(&self, buf: &[u8]) -> io::Result<usize> {
+        let pending = self.pending().map_err(io::Error::other)?;
+        let bytes = buf.len().min(SOCKET_BYTES.saturating_sub(pending));
+        if bytes == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        let result = self.stream.try_write(&buf[..bytes]);
+        #[cfg(test)]
+        if let Ok(n) = result {
+            PEAK_OUTPUT.fetch_max(pending + n, std::sync::atomic::Ordering::Relaxed);
+            assert!(pending + n <= SOCKET_BYTES);
+        }
+        result
+    }
+
+    pub(super) fn try_send(&self, buf: &[u8]) -> Result<usize, Error> {
+        match self.try_bounded(buf) {
+            Ok(0) => Err(Error::Closed),
+            Ok(n) => Ok(n),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(0),
+            Err(_) => Err(Error::Closed),
+        }
+    }
+}
+
+impl AsyncRead for Socket {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        ctx: &mut std::task::Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> std::task::Poll<io::Result<()>> {
+        std::pin::Pin::new(&mut self.stream).poll_read(ctx, buf)
+    }
+}
+
+fn set_socket<T>(fd: RawFd, name: libc::c_int, value: &T) -> Result<(), Error> {
+    // SAFETY: the borrowed fd is live and the option points to the documented C type.
+    let status = unsafe {
+        libc::setsockopt(
+            fd,
+            libc::SOL_SOCKET,
+            name,
+            std::ptr::from_ref(value).cast(),
+            std::mem::size_of::<T>() as libc::socklen_t,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(Error::Unavailable)
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pending(fd: RawFd) -> Result<usize, Error> {
+    let mut n: libc::c_int = 0;
+    // SAFETY: TIOCOUTQ writes one c_int for this connected TCP socket.
+    let status = unsafe { libc::ioctl(fd, libc::TIOCOUTQ, &mut n) };
+    if status != 0 || n < 0 {
+        return Err(Error::Unavailable);
+    }
+    Ok(n as usize)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn pending(_: RawFd) -> Result<usize, Error> {
+    Err(Error::Unavailable)
+}
+
+#[cfg(target_os = "linux")]
+fn tcp_closed(fd: RawFd) -> Result<bool, Error> {
+    // The constant follows Linux include/net/tcp_states.h.
+    const TCP_CLOSE: u8 = 7;
+    let mut info = std::mem::MaybeUninit::<libc::tcp_info>::zeroed();
+    let mut size = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
+    // SAFETY: TCP_INFO writes at most size bytes to the aligned, zeroed struct.
+    let status = unsafe {
+        libc::getsockopt(
+            fd,
+            libc::IPPROTO_TCP,
+            libc::TCP_INFO,
+            info.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != 0 || size == 0 {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: the allocation began initialized to zero and Linux wrote tcpi_state.
+    Ok(unsafe { info.assume_init() }.tcpi_state == TCP_CLOSE)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tcp_closed(_: RawFd) -> Result<bool, Error> {
+    Err(Error::Unavailable)
+}
+
+struct SocketWriter<'a>(&'a Socket);
+impl Write for SocketWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.try_bounded(buf)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        match bufs.iter().find(|b| !b.is_empty()) {
+            Some(buf) => self.write(buf),
+            None => Ok(0),
+        }
+    }
+}
+
+pub(super) struct Client {
+    pub(super) socket: Socket,
+    tls: ServerConnection,
+    plaintext: usize,
+    peer_closed: bool,
+}
+
+impl Client {
+    pub(super) async fn handshake(
+        socket: TcpStream,
+        tls: Arc<ServerConfig>,
+    ) -> Result<Self, Error> {
+        let mut tls = ServerConnection::new(tls).map_err(|_| Error::Unavailable)?;
+        tls.set_buffer_limit(Some(TLS_BYTES));
+        let mut client = Self {
+            socket: Socket::new(socket)?,
+            tls,
+            plaintext: 0,
+            peer_closed: false,
+        };
+        while client.tls.is_handshaking() {
+            client.flush().await?;
+            if !client.poll_record().await? {
+                return Err(Error::Closed);
+            }
+        }
+        client.flush().await?;
+        Ok(client)
+    }
+
+    pub(super) fn server_name(&self) -> Option<&str> {
+        self.tls.server_name()
+    }
+    pub(super) fn pending_plaintext(&self) -> usize {
+        self.plaintext
+    }
+    pub(super) fn wants_write(&self) -> bool {
+        self.tls.wants_write()
+    }
+
+    pub(super) async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        loop {
+            if self.plaintext > 0 {
+                let n = self.tls.reader().read(buf).map_err(|_| Error::Closed)?;
+                self.plaintext -= n;
+                return Ok(n);
+            }
+            if self.peer_closed || !self.poll_record().await? {
+                return Ok(0);
+            }
+            // This profile emits no unsolicited post-handshake traffic. Never flush it on read.
+            if self.wants_write() {
+                return Err(Error::BadRequest);
+            }
+        }
+    }
+
+    async fn poll_record(&mut self) -> Result<bool, Error> {
+        let mut data = [0u8; CHUNK_BYTES];
+        let bytes = loop {
+            self.socket
+                .stream
+                .readable()
+                .await
+                .map_err(|_| Error::Closed)?;
+            match self.socket.stream.try_read(&mut data) {
+                Ok(n) => break n,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(_) => return Err(Error::Closed),
+            }
+        };
+        if bytes == 0 {
+            return Ok(false);
+        }
+        let mut data = Cursor::new(&data[..bytes]);
+        while data.position() < bytes as u64 {
+            self.tls.read_tls(&mut data).map_err(|_| Error::Closed)?;
+            let ready = self
+                .tls
+                .process_new_packets()
+                .map_err(|_| Error::BadRequest)?;
+            self.plaintext = ready.plaintext_bytes_to_read();
+            if self.plaintext > 20 * 1024 {
+                return Err(Error::BadRequest);
+            }
+            self.peer_closed = ready.peer_has_closed();
+        }
+        Ok(true)
+    }
+
+    pub(super) fn queue(&mut self, data: &[u8]) -> Result<(), Error> {
+        if self.wants_write() || data.len() > CHUNK_BYTES {
+            return Err(Error::Unavailable);
+        }
+        let n = self.tls.writer().write(data).map_err(|_| Error::Closed)?;
+        if n != data.len() {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
+    pub(super) fn try_flush(&mut self) -> Result<(), Error> {
+        match self.tls.write_tls(&mut SocketWriter(&self.socket)) {
+            Ok(0) => Err(Error::Closed),
+            Ok(_) => Ok(()),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+            Err(_) => Err(Error::Closed),
+        }
+    }
+
+    async fn flush(&mut self) -> Result<(), Error> {
+        while self.wants_write() {
+            self.socket.wait_output().await?;
+            self.try_flush()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn close_notify(&mut self) {
+        self.tls.send_close_notify();
+    }
+    pub(super) fn clean_close(&mut self) {
+        let _ = self.socket.linger(false);
+    }
+
+    pub(super) async fn refuse(&mut self, response: &[u8]) -> Result<(), Error> {
+        self.queue(response)?;
+        self.close_notify();
+        self.flush().await?;
+        self.socket.wait_drained().await?;
+        self.clean_close();
+        Ok(())
+    }
+}

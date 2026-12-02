@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.sessions SET authorization_generation=$2,revision=revision+1,last_seen=clock_timestamp()\n             WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1f4c93913326acdaa5f9cfc973e7b41f5be464cc24b6fb5f17d7575bc585dd5a"
+}

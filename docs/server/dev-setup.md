@@ -31,9 +31,7 @@ source edits select their dependent gates in check and test modes. Add the
 owning crate names or source paths in
 `scripts/affected.py` when adding a gate from [the work breakdown](work-breakdown.md).
 Until a gate has a mapping, a change to a workspace dependency of the differential
-harness selects it. The PostgreSQL cases in `store_admission` need
-`CHECKLIST_STORE_TEST_DATABASE_URL` set to a disposable PostgreSQL 19
-instance. The fixture expects `postgresql://postgres@127.0.0.1:<port>/checklist_2b?sslmode=disable`.
+harness selects it.
 
 Local builds use Cargo's default dev profile, which includes incremental
 compilation, and the system linker on macOS. The Linux container builder uses
@@ -41,6 +39,35 @@ lld. Cargo's stable resolver can produce different transitive feature sets for
 different package selections. See the
 [Cargo resolver reference](https://doc.rust-lang.org/stable/cargo/reference/resolver.html).
 The server executable is `target/debug/checklist-server`.
+
+## Service gates
+
+`identity`, `owner_slice`, `store_admission`, and `s3_backend` use
+`CHECKLIST_TEST_DATABASE_URL` for disposable PostgreSQL 19. Use
+`postgresql://postgres@127.0.0.1:<port>/checklist_2b?sslmode=disable`.
+`s3_backend` also uses `CHECKLIST_TEST_S3_ADDR` for the Garage 2.6.0 loopback
+address in `127.0.0.1:<port>` form. A gate with a missing service variable
+prints `<gate> skipped: <variable> unset` and exits successfully before running
+its cases. The harness keeps the older environment names internal to the
+underlying Rust suites.
+
+From `server/`, with SSH access as the Docker-enabled user on `Nalgrove`:
+
+```sh
+./scripts/service-gates.sh                    # service gates selected by affected.sh
+./scripts/service-gates.sh --base origin/main # compare with a different Git commit
+./scripts/service-gates.sh --all              # all four service gates
+```
+
+The runner syncs the current Git working-tree server inputs to
+`/srv/scratch/checklist-gates/` and runs the Linux gate binaries there. The
+fixtures listen on loopback. PostgreSQL starts for every selected service run.
+Garage and the transfer-edge binary are added when `s3_backend` is selected.
+The runner provisions their synthetic fixtures, supplies the Linux runner's
+`CHECKLIST_TEST_S3_EDGE_BIN` and `CHECKLIST_TEST_S3_SCRATCH_DIR`, and verifies
+removal of its containers on exit, including failure and Ctrl-C. The remote
+Cargo target and downloaded dependencies stay warm between runs. Local
+`check.sh` prints the command to run skipped service gates.
 
 ## Build timings
 

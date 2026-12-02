@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.projects\n           SET agent_rule_changes = $2, revision = revision + 1,\n               settings_revision = settings_revision + 1, policy_revision = policy_revision + 1,\n               updated_at = clock_timestamp()\n           WHERE id = $1\n           RETURNING revision::bigint AS \"revision!\", settings_revision::bigint AS \"settings_revision!\",\n                     policy_revision::bigint AS \"policy_revision!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "settings_revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "policy_revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "bacbc48ef8fe0896981b2f7581f50af749624701dfbf831521350ed5acc70c31"
+}

@@ -1,5 +1,8 @@
 //! PostgreSQL access for Checklist.
 
+pub mod identity;
+pub mod owner_settings_slice;
+
 pub mod admission;
 pub mod base;
 pub mod events;

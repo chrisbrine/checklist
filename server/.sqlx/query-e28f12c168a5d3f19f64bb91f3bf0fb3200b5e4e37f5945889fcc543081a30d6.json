@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE checklist.triage_orchestrations\n                     SET state='fenced',ended_at=clock_timestamp(),revision=revision+1\n                     WHERE session_id=$1 AND ended_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e28f12c168a5d3f19f64bb91f3bf0fb3200b5e4e37f5945889fcc543081a30d6"
+}

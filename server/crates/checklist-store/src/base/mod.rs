@@ -225,21 +225,43 @@ impl Store {
         &self,
         lane: Lane,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
-        if self.blocked.load(Ordering::Acquire) {
-            return Err(Error::Fenced);
-        }
+        self.require_primary()?;
         let mut tx = begin_bounded(&self.pool, matches!(lane, Lane::Snapshot)).await?;
         sqlx::query!("SELECT pg_advisory_xact_lock_shared($1)", ADMISSION_LOCK)
             .execute(&mut *tx)
             .await?;
-        if self.blocked.load(Ordering::Acquire) {
-            return Err(Error::Fenced);
-        }
+        self.admit(tx, lane).await
+    }
+
+    /// Take exclusive admission on the current writable primary.
+    pub(crate) async fn begin_exclusive_write(
+        &self,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
+        let tx = begin_exclusive(&self.pool).await?;
+        self.admit(tx, Lane::Write).await
+    }
+
+    async fn admit(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        lane: Lane,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
         let installation = check_identity(&mut tx, self.identity, Some(lane)).await;
         if matches!(installation, Err(Error::ContinuityUnproved)) {
             self.block_primary();
         }
-        Ok((tx, installation?))
+        let installation = installation?;
+        self.require_primary()?;
+        Ok((tx, installation))
+    }
+
+    fn require_primary(&self) -> Result<(), Error> {
+        if self.blocked.load(Ordering::Acquire) {
+            return Err(Error::Fenced);
+        }
+        Ok(())
     }
 }
 

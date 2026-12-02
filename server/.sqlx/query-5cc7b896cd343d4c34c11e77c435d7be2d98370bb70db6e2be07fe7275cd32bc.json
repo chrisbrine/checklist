@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.identity_broker_sessions\n         (session_id,machine_generation,workspace_id,workspace_revision,machine_grant_generation,attestation)\n         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id) DO UPDATE\n          SET machine_generation=excluded.machine_generation, workspace_revision=excluded.workspace_revision,\n              machine_grant_generation=excluded.machine_grant_generation, attestation=excluded.attestation",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.entity_id",
+            "kind": {
+              "Domain": "Text"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.revision_number",
+            "kind": {
+              "Domain": "Int8"
+            }
+          }
+        },
+        {
+          "Custom": {
+            "name": "checklist.small_json",
+            "kind": {
+              "Domain": "Jsonb"
+            }
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5cc7b896cd343d4c34c11e77c435d7be2d98370bb70db6e2be07fe7275cd32bc"
+}

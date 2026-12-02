@@ -1,5 +1,8 @@
 //! Checklist domain rules and types.
 
+pub mod identity;
+pub mod owner_settings_slice;
+
 pub mod revision {
     /// The initial revision of a newly created record.
     pub const INITIAL: u64 = 1;

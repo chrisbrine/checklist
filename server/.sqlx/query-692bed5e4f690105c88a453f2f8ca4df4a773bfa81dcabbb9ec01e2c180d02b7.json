@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT issuer_lineage_id::text AS \"lineage!\"\n           FROM checklist.native_conversations\n           WHERE provider=$1 AND native_conversation_id=$2 AND native_subagent_id IS NOT DISTINCT FROM $3\n           LIMIT 2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "lineage!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "692bed5e4f690105c88a453f2f8ca4df4a773bfa81dcabbb9ec01e2c180d02b7"
+}

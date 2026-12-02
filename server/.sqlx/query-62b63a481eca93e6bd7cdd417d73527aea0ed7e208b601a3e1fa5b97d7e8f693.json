@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)\n         SELECT DISTINCT ON (g.project_id) g.project_id,$1::text,1,g.capabilities\n           FROM checklist.project_grants g JOIN checklist.issuer_bindings i ON i.id=g.issuer_id\n          WHERE i.kind='owner_device' AND i.principal=$2 AND i.id<>$1 AND g.revoked_at IS NULL\n          ORDER BY g.project_id,g.generation DESC,i.id\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "62b63a481eca93e6bd7cdd417d73527aea0ed7e208b601a3e1fa5b97d7e8f693"
+}

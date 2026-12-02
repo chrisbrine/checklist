@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT principal::text AS \"principal!\",initialized,recovery_public_key\n           FROM checklist.identity_owner_state FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "principal!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "initialized",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_owner_state",
+            "name": "initialized"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "recovery_public_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "checklist.identity_owner_state",
+            "name": "recovery_public_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "c93b42230a032c23382c07962cfacddeda1daa920767a418696ef73c6eb57771"
+}

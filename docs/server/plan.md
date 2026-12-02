@@ -124,10 +124,10 @@ merge and release checks; medium for comparisons, deployment files, docs and too
 | 0d | Agents section: received messages per agent, close on Done, owner and agent send | high | Independent Sol review passes | done 1 Dec (reviewed with 0e) |
 | 0e | Minimal pass on the Agents and client contracts; T3 Code integration through its CLI | high | Independent Sol review passes | done 1 Dec after 1 fix round; T3 start/open through its CLI, notes by MCP pickup until T3 can report pending items; simplification decisions in `work-breakdown.md` |
 | 1 | Object store comparison and PostgreSQL sizing on Nalgrove (disposable) | medium | Measured memory, throughput, prefix delete, presigned URLs | done 1 Dec: Garage 2.6.0 chosen (peak 117 MiB, 10,000-key delete 1.3 s); the local bundle moves from SeaweedFS to Garage in phase 2 |
-| 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | 2A (HTTPS base, limits) and 2B (store, admission, events, queues) done 1 Dec; 2C, 2D, 2E next |
-| 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | |
+| 2 | Server base: configuration, HTTP, health, metrics, migrations runner, S3 client | high | Health check on Linux and macOS | 2A, 2B, 2C (Garage adapter, transfer edge, Caddy guard), 2E (modular builds), 2F (service gates) done 1 Dec; 2D in progress |
+| 3 | Domain and storage, one domain group per package | xhigh / high | Differential tests equal to the Swift service | 3A0 (owner settings slice) done 1 Dec after 1 fix round |
 | 4 | Object service | high | Clear list equals the removed objects | |
-| 5 | Clients: Rust CLI and MCP shim, machine host; Swift app HTTPS client, server URL and pairing, owner device key | high / xhigh | App works against a remote server with no local files | |
+| 5 | Clients: Rust CLI and MCP shim, machine host; Swift app HTTPS client, server URL and pairing, owner device key | high / xhigh | App works against a remote server with no local files | 5A (identity, pairing, signed owner admission) done 1 Dec after 2 fix rounds |
 | 6 | Agents section; identity for container agents and T3 Code | high / xhigh | A Nalgrove agent claims and submits a synthetic ticket | |
 | 7 | Move tool: SQLite export, PostgreSQL and object import, counts and hashes; rehearsal on an owned copy | xhigh | Full rehearsal with a measured offline window | |
 | 8 | Nalgrove deployment (Fleet stack, Caddy site, Kuma, backups, pinned tags) | medium | Allowed and refused access; one real operation | |

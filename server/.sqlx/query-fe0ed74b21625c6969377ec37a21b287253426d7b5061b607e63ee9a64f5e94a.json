@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.machine_id::text AS \"machine_id!\", b.machine_generation::bigint AS \"machine_generation!\",\n                  b.workspace_revision::bigint AS \"workspace_revision!\",\n                  b.machine_grant_generation::bigint AS \"machine_grant_generation!\",\n                  b.attestation::jsonb AS \"attestation!\"\n           FROM checklist.identity_broker_sessions b JOIN checklist.sessions s ON s.id=b.session_id\n           WHERE s.id=$1 AND s.machine_id IS NOT NULL AND s.authorization_generation=$2\n             AND s.state='active' AND s.ended_at IS NULL FOR SHARE OF b,s",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "machine_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "machine_generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "workspace_revision!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "machine_grant_generation!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "attestation!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "fe0ed74b21625c6969377ec37a21b287253426d7b5061b607e63ee9a64f5e94a"
+}

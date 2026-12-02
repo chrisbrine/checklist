@@ -1,0 +1,81 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT verifier::bytea AS \"verifier!\", verifier_version,\n                      authorized_scope::jsonb AS \"authorized_scope!\",\n                      approval_binding::bytea AS \"approval_binding!\",\n                      target_key_fingerprint::bytea AS \"target_key_fingerprint!\",\n                      target_key_purpose, expires_at\n               FROM checklist.auth_enrollments\n               WHERE id=$1 AND authority_epoch=$2 AND used_at IS NULL AND expires_at > clock_timestamp()\n               FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "verifier!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "verifier_version",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_enrollments",
+            "name": "verifier_version"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "authorized_scope!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "approval_binding!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "target_key_fingerprint!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "target_key_purpose",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_enrollments",
+            "name": "target_key_purpose"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "expires_at",
+        "type_info": "Timestamptz",
+        "origin": {
+          "Table": {
+            "table": "checklist.auth_enrollments",
+            "name": "expires_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "511a6980d2e818240ea479bdc85605cd975eb200762067519d51e9e0c3618efe"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT FROM checklist.issuer_keys\n            WHERE fingerprint=$1 AND ($2::text IS NULL OR purpose<>$2)) AS \"conflicts!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "conflicts!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ed09ef3595b29a2d4b7a9c95876614bad8f7051d0e603cc04e920d509d97950a"
+}

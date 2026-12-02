@@ -6,3 +6,8 @@ rust-version.workspace = true
 
 [dependencies]
 serde.workspace = true
+axum.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-store = { path = "../checklist-store" }
+serde_json.workspace = true
+uuid = { workspace = true, features = ["serde"] }
