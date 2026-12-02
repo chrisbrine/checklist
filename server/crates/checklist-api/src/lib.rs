@@ -36,4 +36,5 @@ mod tests {
 pub mod projects;
 pub mod tickets;
 
+pub mod triages;
 

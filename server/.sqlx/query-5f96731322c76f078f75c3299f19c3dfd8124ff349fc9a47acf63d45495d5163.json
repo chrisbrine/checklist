@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT jsonb_build_object(\n    'id', id, 'project_id', project_id, 'revision', revision, 'type_id', type_id,\n    'round_id', round_id, 'item_id', item_id, 'task_id', task_id, 'state', state\n) AS \"identity!\", details::jsonb AS \"details!\", payload_id\nFROM checklist.media_records\nWHERE project_id = $1 AND family = $2 AND id = $3\n  AND state IS DISTINCT FROM 'deleted' AND state IS DISTINCT FROM 'deleting'\n  AND state IS DISTINCT FROM 'tombstone'\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "identity!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "details!",
+        "type_info": "Jsonb",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "payload_id",
+        "type_info": "Uuid",
+        "origin": {
+          "Table": {
+            "table": "checklist.media_records",
+            "name": "payload_id"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true
+    ]
+  },
+  "hash": "5f96731322c76f078f75c3299f19c3dfd8124ff349fc9a47acf63d45495d5163"
+}

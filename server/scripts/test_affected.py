@@ -2,7 +2,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from affected import plan
+from affected import SERVICE_GATES, plan
 
 
 ROOT = Path("/server")
@@ -48,7 +48,7 @@ class AffectedTests(unittest.TestCase):
                 reason, commands, gates = plan(ROOT, {path}, "test")
                 self.assertIn(path, reason)
                 self.assertEqual(commands, [["cargo", "test", "--locked", "--workspace"]])
-                self.assertEqual(gates, {"identity", "owner_slice", "s3_backend", "store_admission"})
+                self.assertEqual(gates, set(SERVICE_GATES))
 
     def test_docs_only_skips_cargo_metadata(self):
         with patch("affected.workspace_packages") as metadata:

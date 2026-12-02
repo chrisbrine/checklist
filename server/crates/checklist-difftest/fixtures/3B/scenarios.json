@@ -1,0 +1,23 @@
+{
+  "membership": {
+    "plan_claim_exit": "plan_claim", "empty_plan_archived": true, "foreign_add": "TRIAGE_ORCHESTRATED",
+    "helper_retained": true, "return_recorded": true, "review_moved": true, "review_carried": true,
+    "returned": true, "done_exit": "done", "done_members": 0, "removed_exit": "removed",
+    "open_intervals": 0, "stable_epics": true
+  },
+  "orchestration": {
+    "duplicate": "TRIAGE_ORCHESTRATOR_CONFLICT", "verified_rebind": true,
+    "duplicate_after_rebind": "TRIAGE_ORCHESTRATOR_CONFLICT", "takeover": true,
+    "fenced_before_resume": true, "checkpoint_before_resume": "FORBIDDEN",
+    "former_checkpoint": "FORBIDDEN", "finish_plan": true, "finish_archived": false,
+    "finish_members": 1, "empty_finish_archived": true, "stable_epic": true
+  },
+  "transition": {
+    "blocked": "TRIAGE_TRANSITION_BLOCKED", "blocker": "CLAIM_CONFLICT", "no_partial": true,
+    "transition_status": "parked", "transition_count": 2, "changed": 2, "same_status_no_op": true,
+    "same_status_unchanged": true, "no_direction_cursor": "DIRECTION_CURSOR_REQUIRED",
+    "subset_revision": "REVISION_CONFLICT",
+    "raced": "REVISION_CONFLICT", "no_partial_race": true, "cancel_exit": "canceled",
+    "cancel_archived": true, "stable_epics": true
+  }
+}
