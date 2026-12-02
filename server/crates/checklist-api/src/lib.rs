@@ -42,3 +42,4 @@ pub mod authority;
 pub mod review;
 pub mod media_intake;
 pub mod communication;
+pub mod activity;

@@ -1,0 +1,76 @@
+{
+  "boundaries": {
+    "cursor_subject": "CURSOR_RESET",
+    "first_page": ["first"],
+    "resumed": ["second", "backdated"],
+    "caught_up": true,
+    "change_after_empty_page": true,
+    "opaque": true
+  },
+  "hole": {
+    "before": ["prefix", "newer", "late"],
+    "after": ["prefix", "newer"]
+  },
+  "designation": {
+    "old_stream": "CURSOR_RESET",
+    "old_history": "CURSOR_RESET",
+    "home_readable": true
+  },
+  "health": {
+    "current": "current",
+    "request": "awaiting_response",
+    "before_grace": "awaiting_response",
+    "silence": "no_response",
+    "stable_request": true,
+    "one_silence_note": true,
+    "same_claim": true,
+    "same_status": "active",
+    "push_unavailable": true
+  },
+  "health_closure_orders": {
+    "reply_first": {
+      "returned_outcome": "fresh_claim_or_handoff_required",
+      "stored_outcome": "fresh_claim_or_handoff_required",
+      "first_replayed": false,
+      "terminal_notices": 1,
+      "later_request_kept": true
+    },
+    "observation_first": {
+      "returned_outcome": "ticket_queued",
+      "stored_outcome": "ticket_queued",
+      "first_replayed": true,
+      "terminal_notices": 1,
+      "later_request_kept": true
+    }
+  },
+  "history_large_revisions": {
+    "state": "corrected",
+    "count": 5,
+    "truncated": false,
+    "has_more": true,
+    "revision_lengths": [60000, 60000, 60000, 60000, 60000],
+    "next_is_first_correction": true
+  },
+  "history_corrected": {
+    "state": "corrected",
+    "count": 1,
+    "truncated": false,
+    "has_more": true,
+    "revision_text": ["Correction 1"],
+    "correction_state": "original",
+    "content": {"schema_version": 1, "blocks": [{"block_id": "revision", "type": "markdown", "fallback": "Correction 1"}]},
+    "content_schema_version": 1,
+    "content_digest": "441d5323e360a4d88f5ea5b0849d86c8cec45fe63b291a45fed1feb3de4610df"
+  },
+  "history_retracted": {
+    "state": "retracted",
+    "count": 12,
+    "truncated": true,
+    "has_more": true,
+    "revision_text": ["Correction 3", "Correction 4", "Correction 5", "Correction 6", "Correction 7", "Correction 8", "Correction 9", "Correction 10", "Correction 11", "Correction 12"],
+    "correction_state": "original",
+    "content": {"schema_version": 1, "blocks": [{"block_id": "revision", "type": "markdown", "fallback": "Correction 1"}]},
+    "content_schema_version": 1,
+    "content_digest": "441d5323e360a4d88f5ea5b0849d86c8cec45fe63b291a45fed1feb3de4610df"
+  }
+}

@@ -20,6 +20,7 @@ futures-util.workspace = true
 rcgen.workspace = true
 reqwest.workspace = true
 tokio.workspace = true
+time.workspace = true
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 tikv-jemallocator.workspace = true
