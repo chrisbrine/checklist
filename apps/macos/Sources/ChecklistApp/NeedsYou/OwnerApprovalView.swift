@@ -16,18 +16,7 @@ struct OwnerApprovalView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(entry.title).font(.title2)
             if let approval {
-                facts(approval.record, fields: ["purpose"])
-                facts(approval.record["target"], fields: ["issuer_id", "fingerprint", "purpose", "generation"])
-                let providers = approval.record["machine"]["providers"].array.compactMap(\.string)
-                if !providers.isEmpty { Text(providers.joined(separator: ", ")) }
-                ForEach(Array(approval.record["machine"]["workspaces"].array.enumerated()), id: \.offset) { _, grant in
-                    facts(grant, fields: ["id", "project_id", "root_ref", "root_fingerprint", "binding_scope", "permission"])
-                    let capabilities = grant["capabilities"].array.compactMap(\.string)
-                    if !capabilities.isEmpty { Text(capabilities.joined(separator: ", ")) }
-                }
-                if result == nil {
-                    Button("Approve this key and scope") { Task { await submit(approval) } }.disabled(busy)
-                }
+                approvalDetails(approval)
             } else if issue == nil { ProgressView("Loading approval…") }
             if let result {
                 OwnerReceiptView(result: result, title: "Approval") { Task { await recover(result.id) } }
@@ -47,6 +36,21 @@ struct OwnerApprovalView: View {
             catch { issue = ownerIssue(error) }
         }
         .onDisappear { showCode = false; handoff = nil }
+    }
+
+    @ViewBuilder private func approvalDetails(_ approval: OwnerApproval) -> some View {
+        facts(approval.record, fields: ["purpose"])
+        facts(approval.record["target"], fields: ["issuer_id", "fingerprint", "purpose", "generation"])
+        let providers = approval.record["machine"]["providers"].array.compactMap(\.string)
+        if !providers.isEmpty { Text(providers.joined(separator: ", ")) }
+        ForEach(Array(approval.record["machine"]["workspaces"].array.enumerated()), id: \.offset) { _, grant in
+            facts(grant, fields: ["id", "project_id", "root_ref", "root_fingerprint", "binding_scope", "permission"])
+            let capabilities = grant["capabilities"].array.compactMap(\.string)
+            if !capabilities.isEmpty { Text(capabilities.joined(separator: ", ")) }
+        }
+        if result == nil {
+            Button("Approve this key and scope") { Task { await submit(approval) } }.disabled(busy)
+        }
     }
 
     @MainActor private func submit(_ approval: OwnerApproval) async {

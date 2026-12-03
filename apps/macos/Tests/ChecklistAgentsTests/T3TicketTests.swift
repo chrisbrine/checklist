@@ -107,19 +107,25 @@ final class T3TicketTests: XCTestCase, @unchecked Sendable {
             XCTAssertNil(binding.expected.startedThread(malformed))
             XCTAssertNil(shown.thread)
 
-            let requests = fixture.requests("/v1/commands/t3_thread_start")
-            let start = try XCTUnwrap(requests.first)
-            XCTAssertEqual(requests.count, 1)
-            XCTAssertEqual(launched.values, [command])
-            XCTAssertEqual(Set(start.fields.keys),
-                           ["project_id", "task_id", "expected_revision", "machine_id", "t3_project_id", "binding_digest"])
-            XCTAssertEqual(start.fields["expected_revision"] as? Int64, 5)
-            XCTAssertEqual(start.fields["binding_digest"] as? String, digest)
+            try assertStartRequest(fixture, launched: launched, command: command, digest: digest)
             let refreshed = try await AgentTicket.read(id, using: client)
             for invariant in ["planned_assignee", "active_attempt_id", "triage_id"] {
                 XCTAssertEqual(refreshed[invariant], original[invariant])
             }
         }
+    }
+
+    private func assertStartRequest(
+        _ fixture: OwnerFixture, launched: Record<String>, command: String, digest: String
+    ) throws {
+        let requests = fixture.requests("/v1/commands/t3_thread_start")
+        let start = try XCTUnwrap(requests.first)
+        XCTAssertEqual(requests.count, 1)
+        XCTAssertEqual(launched.values, [command])
+        XCTAssertEqual(Set(start.fields.keys),
+                       ["project_id", "task_id", "expected_revision", "machine_id", "t3_project_id", "binding_digest"])
+        XCTAssertEqual(start.fields["expected_revision"] as? Int64, 5)
+        XCTAssertEqual(start.fields["binding_digest"] as? String, digest)
     }
 
     func testEveryChangedBindingRequiresANewPreviewAndSignature() async throws {
@@ -135,25 +141,7 @@ final class T3TicketTests: XCTestCase, @unchecked Sendable {
         let fixture = try OwnerFixture(onPresence: {
             if let changed = afterPresence.values.last { current.add(changed) }
         }) { request, reply, service in
-            guard let binding = current.values.last else { return false }
-            switch request.path {
-            case "/v1/projects/p/tickets/t":
-                OwnerFixture.respond(reply, data: ticketRecord(t3: t3Facet(binding)))
-            case "/v1/commands/t3_thread_start":
-                let id = request.headers["checklist-command-id"] ?? ""
-                guard service.verifiesCommand(request, projectIDInBody: true),
-                      request.fields["binding_digest"] as? String == (try? T3Binding.digest(of: binding)) else {
-                    reply.json(409, OwnerFixture.receipt(id, data: [:], code: "T3_BINDING_CHANGED")); return true
-                }
-                launches.add(id)
-                reply.json(OwnerFixture.receipt(id, data: [
-                    "state": "started", "machine_id": binding["machine_id"]!,
-                    "t3_project_id": binding["t3_project_id"]!, "environment_id": binding["environment_id"]!,
-                    "thread_id": "host-returned",
-                ]))
-            default: return false
-            }
-            return true
+            Self.routeChangedBinding(request, reply, service, current: current, launches: launches)
         }
 
         try await fixture.withSession { scope in
@@ -193,6 +181,31 @@ final class T3TicketTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(launches.values.count, earlierStarts + 1)
             }
         }
+    }
+
+    private static func routeChangedBinding(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService,
+        current: Record<[String: String]>, launches: Record<String>
+    ) -> Bool {
+        guard let binding = current.values.last else { return false }
+        switch request.path {
+        case "/v1/projects/p/tickets/t":
+            OwnerFixture.respond(reply, data: ticketRecord(t3: t3Facet(binding)))
+        case "/v1/commands/t3_thread_start":
+            let id = request.headers["checklist-command-id"] ?? ""
+            guard service.verifiesCommand(request, projectIDInBody: true),
+                  request.fields["binding_digest"] as? String == (try? T3Binding.digest(of: binding)) else {
+                reply.json(409, OwnerFixture.receipt(id, data: [:], code: "T3_BINDING_CHANGED")); return true
+            }
+            launches.add(id)
+            reply.json(OwnerFixture.receipt(id, data: [
+                "state": "started", "machine_id": binding["machine_id"]!,
+                "t3_project_id": binding["t3_project_id"]!, "environment_id": binding["environment_id"]!,
+                "thread_id": "host-returned",
+            ]))
+        default: return false
+        }
+        return true
     }
 }
 

@@ -54,8 +54,8 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
             guard case .committed(_, let resolved) = second else { return XCTFail("Expected resolved mention") }
             let mention = try OwnerNoteMentions(resolved, subject: subject, body: body)
             XCTAssertEqual(mention.resolvedNames, ["Fixture worker · mention-1"])
-            XCTAssertThrowsError(try destination.action(body: body + ".", audience: nil, mentions: mention, client: client))
-            let sent = try await destination.action(body: body, audience: nil, mentions: mention, client: client)
+            XCTAssertThrowsError(try destination.action(body: body + ".", mentions: mention, client: client))
+            let sent = try await destination.action(body: body, mentions: mention, client: client)
                 .send(using: client, scope: scope)
             guard case .committed = sent else { return XCTFail("Expected signed note") }
             XCTAssertEqual(fixture.requests("/v1/commands/message_send").count, 1)
@@ -111,7 +111,40 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
         let approvalID = UUID().uuidString.lowercased()
         let pairingCode = ScriptedService.randomSecret()
         let receipts = Record<String>()
-        let fixture = try OwnerFixture { request, reply, service in
+        let fixture = try installationGrantFixture(paths: paths, purposes: purposes, approvalID: approvalID,
+                                                   pairingCode: pairingCode, receipts: receipts)
+        try await fixture.withSession { scope in
+            for (index, purpose) in purposes.enumerated() {
+                var row = fixtureEntry("approval", purpose)
+                row["project_id"] = NSNull()
+                row["project_name"] = nil
+                let entry = try InboxEntry(wire(row))
+                let approval = try await OwnerApproval.read(fixture.client, entry: entry)
+                let action = try approval.action(client: fixture.client)
+                XCTAssertEqual(action.intent.method, methods[index])
+                if index == 2 {
+                    await assertMismatchedIssuer(method: methods[index], intent: action.intent, using: fixture.client)
+                }
+                fixture.device.permit()
+                let (result, handoff) = try await approval.send(using: fixture.client, scope: scope)
+                guard case .committed(_, let data) = result else { return XCTFail("Expected a signed grant receipt") }
+                XCTAssertEqual(handoff?.approvalID, approvalID)
+                XCTAssertTrue(handoff?.code == pairingCode)
+                XCTAssertEqual(data["code"], .null)
+                let replay = try await OwnerResult.recover(result.id, project: nil, using: fixture.client, scope: scope)
+                guard case .committed(_, let replayData) = replay else { return XCTFail("Expected retained receipt") }
+                XCTAssertEqual(replayData["code"], .null)
+            }
+            let challenges = fixture.requests("/v1/auth/owner/challenges")
+            XCTAssertEqual(challenges.compactMap { $0.fields["method"] as? String }, methods)
+            XCTAssertTrue(challenges.allSatisfy { $0.fields["project_id"] == nil })
+            XCTAssertFalse(fixture.vault.readAllJournals().contains { $0.range(of: Data(pairingCode.utf8)) != nil })
+        }
+    }
+
+    private func installationGrantFixture(paths: [String], purposes: [String], approvalID: String,
+                                          pairingCode: String, receipts: Record<String>) throws -> OwnerFixture {
+        try OwnerFixture { request, reply, service in
             if request.path == "/v1/workspace" {
                 let args = URLComponents(string: "https://fixture.invalid/?" + (request.query ?? ""))?.queryItems ?? []
                 guard !args.contains(where: { $0.name == "owner_inbox_project_id" }),
@@ -147,39 +180,15 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
             }
             return false
         }
-        try await fixture.withSession { scope in
-            for (index, purpose) in purposes.enumerated() {
-                var row = fixtureEntry("approval", purpose)
-                row["project_id"] = NSNull()
-                row["project_name"] = nil
-                let entry = try InboxEntry(wire(row))
-                let approval = try await OwnerApproval.read(fixture.client, entry: entry)
-                let action = try approval.action(client: fixture.client)
-                XCTAssertEqual(action.intent.method, methods[index])
-                if index == 2 {
-                    let mismatched = OwnerIntent(method: methods[index], target: action.intent.target,
-                                                 arguments: action.intent.arguments,
-                                                 route: ["v1", "auth", "issuers", "other-owner", "key-approvals"])
-                    do {
-                        _ = try await fixture.client.sendOwnerCommand(mismatched, verifyTarget: {})
-                        XCTFail("An issuer mismatch reached the approval route")
-                    } catch { XCTAssertEqual(error as? ClientError, .invalidRequest) }
-                }
-                fixture.device.permit()
-                let (result, handoff) = try await approval.send(using: fixture.client, scope: scope)
-                guard case .committed(_, let data) = result else { return XCTFail("Expected a signed grant receipt") }
-                XCTAssertEqual(handoff?.approvalID, approvalID)
-                XCTAssertTrue(handoff?.code == pairingCode)
-                XCTAssertEqual(data["code"], .null)
-                let replay = try await OwnerResult.recover(result.id, project: nil, using: fixture.client, scope: scope)
-                guard case .committed(_, let replayData) = replay else { return XCTFail("Expected retained receipt") }
-                XCTAssertEqual(replayData["code"], .null)
-            }
-            let challenges = fixture.requests("/v1/auth/owner/challenges")
-            XCTAssertEqual(challenges.compactMap { $0.fields["method"] as? String }, methods)
-            XCTAssertTrue(challenges.allSatisfy { $0.fields["project_id"] == nil })
-            XCTAssertFalse(fixture.vault.readAllJournals().contains { $0.range(of: Data(pairingCode.utf8)) != nil })
-        }
+    }
+
+    private func assertMismatchedIssuer(method: String, intent: OwnerIntent, using client: ChecklistClient) async {
+        let mismatched = OwnerIntent(method: method, target: intent.target, arguments: intent.arguments,
+                                     route: ["v1", "auth", "issuers", "other-owner", "key-approvals"])
+        do {
+            _ = try await client.sendOwnerCommand(mismatched, verifyTarget: {})
+            XCTFail("An issuer mismatch reached the approval route")
+        } catch { XCTAssertEqual(error as? ClientError, .invalidRequest) }
     }
 
     func testNotesBindResolvedDestinationAndProtectedDirection() async throws {
@@ -214,7 +223,7 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
             let subject = NoteSubject.ticket(WatchID("p", "t"))
             let shown = try await OwnerNoteDestination.read(client, subject: subject)
             let holder = try XCTUnwrap(shown.recipients.first)
-            let explicit = try shown.action(body: "Exact destination", audience: nil, exact: holder, client: client)
+            let explicit = try shown.action(body: "Exact destination", routing: .init(exact: holder), client: client)
             generations.add("4")
             do {
                 _ = try await explicit.send(using: client, scope: scope)
@@ -222,30 +231,33 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
             } catch { XCTAssertEqual(error as? WatchIssue, .changed) }
             let current = try await OwnerNoteDestination.read(client, subject: subject)
             let currentHolder = try XCTUnwrap(current.recipients.first)
-            XCTAssertThrowsError(try current.action(body: "Forbidden route", audience: "holder", direction: true, client: client))
+            XCTAssertThrowsError(try current.action(body: "Forbidden route", routing: .init(audience: "holder", direction: true), client: client))
             fixture.device.permit(4)
-            let exactResult = try await current.action(body: "Confirmed destination", audience: nil, exact: currentHolder,
+            let exactResult = try await current.action(body: "Confirmed destination", routing: .init(exact: currentHolder),
                                                        client: client).send(using: client, scope: scope)
             guard case .committed(_, let exactData) = exactResult else { return XCTFail("Expected note receipt") }
             XCTAssertEqual(OwnerDelivery.rows(exactData).first?.name, "holder")
-            let trusted = try await current.action(body: "Owner direction", audience: nil, direction: true, client: client)
+            let trusted = try await current.action(body: "Owner direction", routing: .init(direction: true), client: client)
                 .send(using: client, scope: scope)
             guard case .committed(_, let trustedData) = trusted else { return XCTFail("Expected direction receipt") }
             XCTAssertEqual(trustedData["origin"].string, "human_ui")
-            _ = try await current.action(body: "Correction", audience: nil, correction: "note", client: client)
+            _ = try await current.action(body: "Correction", routing: .init(correction: "note"), client: client)
                 .send(using: client, scope: scope)
             let triage = try await OwnerNoteDestination.read(client, subject: .triage(WatchID("p", "triage-1")))
-            _ = try await triage.action(body: "Triage note", audience: nil, client: client).send(using: client, scope: scope)
-            let writes = fixture.requests("/v1/commands/message_send")
-            XCTAssertEqual(writes.count, 4)
-            XCTAssertEqual(writes[0].fields["recipient"] as? [String: String], ["kind": "session", "session_id": "holder"])
-            XCTAssertEqual(writes[0].fields["expected_recipient_generation"] as? String, "4")
-            XCTAssertEqual(writes[1].fields["requires_action"] as? Bool, true)
-            XCTAssertNil(writes[1].fields["recipient"])
-            XCTAssertEqual(writes[1].fields["expected_destination"] as? String, "destination-4")
-            XCTAssertEqual(writes[2].fields["correction_of"] as? String, "note")
-            XCTAssertEqual(writes[3].fields["triage_id"] as? String, "triage-1")
-            XCTAssertTrue(writes.allSatisfy { $0.fields["origin"] == nil })
+            _ = try await triage.action(body: "Triage note", client: client).send(using: client, scope: scope)
+            assertNoteWrites(fixture.requests("/v1/commands/message_send"))
         }
+    }
+
+    private func assertNoteWrites(_ writes: [LoopbackHTTPS.Request]) {
+        XCTAssertEqual(writes.count, 4)
+        XCTAssertEqual(writes[0].fields["recipient"] as? [String: String], ["kind": "session", "session_id": "holder"])
+        XCTAssertEqual(writes[0].fields["expected_recipient_generation"] as? String, "4")
+        XCTAssertEqual(writes[1].fields["requires_action"] as? Bool, true)
+        XCTAssertNil(writes[1].fields["recipient"])
+        XCTAssertEqual(writes[1].fields["expected_destination"] as? String, "destination-4")
+        XCTAssertEqual(writes[2].fields["correction_of"] as? String, "note")
+        XCTAssertEqual(writes[3].fields["triage_id"] as? String, "triage-1")
+        XCTAssertTrue(writes.allSatisfy { $0.fields["origin"] == nil })
     }
 }

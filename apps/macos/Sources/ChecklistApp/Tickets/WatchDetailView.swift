@@ -114,34 +114,38 @@ struct WatchDetailView: View {
         if entry.panel == .history {
             history
         } else {
-            let members = detail.primary["members"].array
-            section("Current members") {
-                if members.isEmpty { Text("No current members").foregroundStyle(.secondary) }
-                ForEach(Array(members.enumerated()), id: \.offset) { _, member in
-                    let ticket = member["task"].fields.isEmpty ? member : member["task"]
-                    if let taskID = ticket.text("task_id", "id") {
-                        let destination = WatchDestination.ticket(WatchID(id.project, taskID))
-                        let label = [ticket.text("key", "task_key"), ticket.text("title"), ticket.text("status_name", "status_category")]
-                            .compactMap { $0 }.joined(separator: " · ")
-                        link(destination, label.isEmpty ? taskID : label, source: .row(destination))
-                    }
+            triageMembersAndBatches(id)
+        }
+    }
+
+    @ViewBuilder private func triageMembersAndBatches(_ id: WatchID) -> some View {
+        let members = detail.primary["members"].array
+        section("Current members") {
+            if members.isEmpty { Text("No current members").foregroundStyle(.secondary) }
+            ForEach(Array(members.enumerated()), id: \.offset) { _, member in
+                let ticket = member["task"].fields.isEmpty ? member : member["task"]
+                if let taskID = ticket.text("task_id", "id") {
+                    let destination = WatchDestination.ticket(WatchID(id.project, taskID))
+                    let label = [ticket.text("key", "task_key"), ticket.text("title"), ticket.text("status_name", "status_category")]
+                        .compactMap { $0 }.joined(separator: " · ")
+                    link(destination, label.isEmpty ? taskID : label, source: .row(destination))
                 }
             }
-            facts("Prior membership", rows: detail.primary["membership_history"].array,
-                  fields: ["task_key", "task_id", "joined_at", "exited_at", "exited_reason", "exit_reason", "reason", "actor"])
-            let result = detail.sections["Batches"] ?? .null
-            let page = result["batches"].array + result["items"].array
-            let batches = page.isEmpty && detail.next == nil ? detail.primary["batches"].array : page
-            issue("Batches")
-            section("Fixed batches") {
-                if batches.isEmpty { Text("No fixed batches").foregroundStyle(.secondary) }
-                ForEach(Array(batches.enumerated()), id: \.offset) { _, item in
-                    if let batch = item.text("id", "batch_id") {
-                        let label = item.text("name", "title", "key") ?? batch
-                        let destination = WatchDestination.batch(WatchID(id.project, batch))
-                        link(destination, label, source: .row(destination))
-                        facts(item, fields: ["state", "created_at", "submitted_at"])
-                    }
+        }
+        facts("Prior membership", rows: detail.primary["membership_history"].array,
+              fields: ["task_key", "task_id", "joined_at", "exited_at", "exited_reason", "exit_reason", "reason", "actor"])
+        let result = detail.sections["Batches"] ?? .null
+        let page = result["batches"].array + result["items"].array
+        let batches = page.isEmpty && detail.next == nil ? detail.primary["batches"].array : page
+        issue("Batches")
+        section("Fixed batches") {
+            if batches.isEmpty { Text("No fixed batches").foregroundStyle(.secondary) }
+            ForEach(Array(batches.enumerated()), id: \.offset) { _, item in
+                if let batch = item.text("id", "batch_id") {
+                    let label = item.text("name", "title", "key") ?? batch
+                    let destination = WatchDestination.batch(WatchID(id.project, batch))
+                    link(destination, label, source: .row(destination))
+                    facts(item, fields: ["state", "created_at", "submitted_at"])
                 }
             }
         }
@@ -260,22 +264,26 @@ struct WatchDetailView: View {
         ForEach(fields, id: \.0) { key, name in
             let rows = value[key].array + value["collections"][key].array
             if !rows.isEmpty {
-                section(name) {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
-                        let record = item["data"].fields.isEmpty ? item : item["data"]
-                        facts(record, fields: ["id", "kind", "title", "state", "role", "holder", "session_id", "attempt_id",
-                                              "manifest_id", "target_hash", "target_digest", "head_commit", "sha256",
-                                              "revision", "result", "verdict", "severity", "summary", "description", "reason",
-                                              "created_at", "started_at", "submitted_at", "ended_at"])
-                        let refs = record["evidence"]["artifact_refs"].array + record["artifact_refs"].array
-                        ForEach(Array(refs.enumerated()), id: \.offset) { _, ref in
-                            if let target = EvidenceTarget(ref, ticket: id, reference: true) {
-                                link(.evidence(target), target.name, source: .row(.evidence(target)))
-                                facts(target.metadata, fields: ["revision", "object_version", "sha256"])
-                            } else {
-                                facts(ref, fields: ["artifact_id", "attachment_id", "sha256", "availability"])
-                            }
-                        }
+                workRecords(name, rows: rows, ticket: id)
+            }
+        }
+    }
+
+    private func workRecords(_ name: String, rows: [WatchValue], ticket id: WatchID) -> some View {
+        section(name) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, item in
+                let record = item["data"].fields.isEmpty ? item : item["data"]
+                facts(record, fields: ["id", "kind", "title", "state", "role", "holder", "session_id", "attempt_id",
+                                      "manifest_id", "target_hash", "target_digest", "head_commit", "sha256",
+                                      "revision", "result", "verdict", "severity", "summary", "description", "reason",
+                                      "created_at", "started_at", "submitted_at", "ended_at"])
+                let refs = record["evidence"]["artifact_refs"].array + record["artifact_refs"].array
+                ForEach(Array(refs.enumerated()), id: \.offset) { _, ref in
+                    if let target = EvidenceTarget(ref, ticket: id, reference: true) {
+                        link(.evidence(target), target.name, source: .row(.evidence(target)))
+                        facts(target.metadata, fields: ["revision", "object_version", "sha256"])
+                    } else {
+                        facts(ref, fields: ["artifact_id", "attachment_id", "sha256", "availability"])
                     }
                 }
             }
@@ -316,18 +324,22 @@ func facts(_ value: WatchValue, fields: [String]) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(fields, id: \.self) { key in
                 if let text = value[key].display {
-                    ViewThatFits(in: .horizontal) {
-                        LabeledContent(label(key), value: text).fixedSize(horizontal: true, vertical: false)
-                        VStack(alignment: .leading) {
-                            Text(label(key)).foregroundStyle(.secondary)
-                            Text(text)
-                        }
-                    }
-                    .textSelection(.enabled)
+                    fact(key, text: text)
                 }
             }
         }
     }
+}
+
+private func fact(_ key: String, text: String) -> some View {
+        ViewThatFits(in: .horizontal) {
+            LabeledContent(label(key), value: text).fixedSize(horizontal: true, vertical: false)
+            VStack(alignment: .leading) {
+                Text(label(key)).foregroundStyle(.secondary)
+                Text(text)
+            }
+        }
+        .textSelection(.enabled)
 }
 
 @ViewBuilder

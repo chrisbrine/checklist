@@ -64,8 +64,8 @@ struct AnswerFileUpload: Sendable {
               let expiry = date.date(from: expires) ?? ISO8601DateFormatter().date(from: expires),
               transfer["headers"].fields.count == transfer["headers"].fields.compactMapValues(\.string).count
         else { throw ClientError.invalidResponse }
-        try await client.upload(file, with: .init(url: url, scope: scope, projectID: project, bytes: size,
-                                                 sha256: digest, expiresAt: expiry,
+        try await client.upload(file, with: .init(url: url, scope: scope, projectID: project,
+                                                 payload: .init(bytes: size, sha256: digest), expiresAt: expiry,
                                                  headers: transfer["headers"].fields.compactMapValues(\.string)))
         let commit = try OwnerAction("upload_commit", project: project, subject: uploadID,
                                      fields: ["upload_id": .string(uploadID)], route: base + [uploadID, "commit"], verify: verify)

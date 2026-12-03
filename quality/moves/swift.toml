@@ -1,0 +1,61 @@
+# Moved declarations formerly measured in the Swift baseline.
+
+[[move]]
+from = "apps/macos/Sources/ChecklistApp/Transport/OwnerCommands.swift::OwnerIntent.init"
+to = "apps/macos/Sources/ChecklistApp/Transport/OwnerIntent.swift::OwnerIntent.init"
+rule = "swift-arguments"
+
+[[move]]
+from = "apps/macos/Sources/ChecklistApp/Transport/OwnerCommands.swift::OwnerIntent.parts"
+to = "apps/macos/Sources/ChecklistApp/Transport/OwnerIntent.swift::OwnerIntent.parts"
+rule = "swift-complexity"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaFixture.route"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaFixture.swift::MediaFixture.route"
+rule = "swift-complexity"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaFixture.item"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaFixture.swift::MediaFixture.item"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaFixture.route"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaFixture.swift::MediaFixture.route"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaActionTests.testDroppedPublicationUsesOriginalReceiptAndSeparateDecision"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaPublicationTests.swift::MediaActionTests.testDroppedPublicationUsesOriginalReceiptAndSeparateDecision"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaActionTests.testLargeReadySetStagesOnlyTheConfirmedTuplesThroughPreview"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaPublicationTests.swift::MediaActionTests.testLargeReadySetStagesOnlyTheConfirmedTuplesThroughPreview"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaActionTests.testMixedDraftTerminalSelectionSignsOnlyReadyItem"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaPublicationTests.swift::MediaActionTests.testMixedDraftTerminalSelectionSignsOnlyReadyItem"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaActionTests.swift::MediaActionTests.testInterruptedContextActionRetiresAfterRoundAdvances"
+to = "apps/macos/Tests/ChecklistOwnerActionsTests/MediaContextActionTests.swift::MediaActionTests.testInterruptedContextActionRetiresAfterRoundAdvances"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistTransportTests/TransportTests.swift::TransportTests.testExpiredReplayWaitsBeforeReconnectingFromAppliedCursor"
+to = "apps/macos/Tests/ChecklistTransportTests/StreamTests.swift::TransportTests.testExpiredReplayWaitsBeforeReconnectingFromAppliedCursor"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistTransportTests/TransportTests.swift::TransportTests.testNullEntityReplayInvalidatesOwnerAndProjectScopesBeforeReady"
+to = "apps/macos/Tests/ChecklistTransportTests/StreamTests.swift::TransportTests.testNullEntityReplayInvalidatesOwnerAndProjectScopesBeforeReady"
+rule = "swift-function-lines"
+
+[[move]]
+from = "apps/macos/Tests/ChecklistTransportTests/TransportTests.swift::TransportTests.testUploadUsesExactLengthAndRangeSubstitutionIsRefused"
+to = "apps/macos/Tests/ChecklistTransportTests/TransferTests.swift::TransportTests.testUploadUsesExactLengthAndRangeSubstitutionIsRefused"
+rule = "swift-function-lines"

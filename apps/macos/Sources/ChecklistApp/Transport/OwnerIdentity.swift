@@ -165,10 +165,18 @@ struct SigningChallenge: Decodable, Sendable {
         init?(intValue: Int) { return nil }
     }
 
+    struct Binding {
+        var issuer: String?
+        var generation: String?
+        var approval: String?
+        var project: String?
+        var command: String?
+        var digest: String?
+    }
+
     func message(
         at origin: ServerOrigin, service: ServiceIdentity, purpose: String, method: String,
-        issuer: String? = nil, generation: String? = nil, approval: String? = nil,
-        project: String? = nil, command: String? = nil, digest: String? = nil
+        binding: Binding
     ) throws -> (command: String, data: Data) {
         let formatter = ISO8601DateFormatter()
         let expiry = formatter.date(from: expires_at) ?? {
@@ -177,17 +185,17 @@ struct SigningChallenge: Decodable, Sendable {
         }()
         guard v == 1, self.origin == origin.description, server_id.opaqueID == service.serverID.opaqueID,
               incarnation.opaqueID == service.incarnation.opaqueID, self.purpose == purpose, self.method == method,
-              issuer_id.isOpaqueHeader, issuer.map({ issuer_id.opaqueID == $0.opaqueID }) != false,
-              issuer_generation.isGeneration, generation.map({ issuer_generation == $0 }) != false,
+              issuer_id.isOpaqueHeader, binding.issuer.map({ issuer_id.opaqueID == $0.opaqueID }) != false,
+              issuer_generation.isGeneration, binding.generation.map({ issuer_generation == $0 }) != false,
               challenge_id.isWireUUID, Data(base64URL: challenge_nonce, count: 32) != nil,
               let expiry, expires_at.hasSuffix("Z"), expiry > Date(),
               expiry.timeIntervalSinceNow <= 125,
-              approval_id.opaqueID == approval.opaqueID, project_id.opaqueID == project.opaqueID,
-              command_id.opaqueID == (command ?? Self.unbound).opaqueID,
-              payload_sha256.isDigest, digest.map({ payload_sha256 == $0 }) != false else {
+              approval_id.opaqueID == binding.approval.opaqueID, project_id.opaqueID == binding.project.opaqueID,
+              command_id.opaqueID == (binding.command ?? Self.unbound).opaqueID,
+              payload_sha256.isDigest, binding.digest.map({ payload_sha256 == $0 }) != false else {
             throw ClientError.invalidProof
         }
-        let command = command ?? UUID().uuidString.lowercased()
+        let command = binding.command ?? UUID().uuidString.lowercased()
         let fields: [String: Any] = [
             "v": v, "purpose": self.purpose, "server_id": server_id, "incarnation": incarnation,
             "origin": self.origin, "issuer_id": issuer_id, "issuer_generation": issuer_generation,

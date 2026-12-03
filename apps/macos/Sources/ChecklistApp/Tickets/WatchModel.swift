@@ -262,11 +262,7 @@ final class WatchModel {
         let detailGeneration = projectGeneration(entry?.destination.id.project)
 
         async let newProjects = capture(readProjects) {
-            let result = try await client.watchRead(["v1", "projects"], [.init(name: "include_archived", value: "true")])
-            guard case .array = result["projects"] else { throw ClientError.invalidResponse }
-            return result["projects"].array.compactMap {
-                WatchRow($0, project: $0["id"].string)
-            }.filter { !denied.contains($0.id.project.opaqueID) }
+            try await fetchProjects(client, denied: denied)
         }
         async let newTickets = capture(readListing && listingAllowed && tab == .tickets) {
             try await fetchTickets(client, query: query, cursor: listCursor, generation: scopeGeneration, denied: denied)
@@ -284,24 +280,7 @@ final class WatchModel {
         guard stamp == selection, self.client === client, denied == deniedProjects else { return }
 
         func publish() {
-            if let value = result.0, !value.isStale || projects.value == nil { projects = value }
-            if let value = result.1, !value.isStale || tickets.value == nil {
-                if value.value?.reset == true {
-                    self.listCursor = nil
-                    pageNotice = "The list changed. Showing its first page."
-                }
-                tickets = value.map { $0.page }
-            }
-            if let value = result.2, !value.isStale || epics.value == nil {
-                if value.value?.reset == true { epicCursors = [] }
-                epicNext = value.value?.next
-                epicPreviousAvailable = !epicCursors.isEmpty
-                epics = value.map { $0.rows }
-            }
-            if let value = result.3, !value.isStale || detail.value == nil {
-                if value.value?.reset == true { navigation.resetCurrentPage() }
-                detail = value
-            }
+            publishLoad(projects: result.0, tickets: result.1, epics: result.2, detail: result.3)
         }
         if let generation {
             try generation.publish(publish)
@@ -314,6 +293,40 @@ final class WatchModel {
             publish()
         }
     }
+
+    private func publishLoad(
+        projects newProjects: WatchLoad<[WatchRow]>?,
+        tickets newTickets: WatchLoad<(page: WatchTicketPage, reset: Bool)>?,
+        epics newEpics: WatchLoad<(rows: [WatchRow], next: String?, reset: Bool)>?,
+        detail newDetail: WatchLoad<WatchDetail>?
+    ) {
+        if let value = newProjects, !value.isStale || projects.value == nil { projects = value }
+        if let value = newTickets, !value.isStale || tickets.value == nil {
+            if value.value?.reset == true {
+                self.listCursor = nil
+                pageNotice = "The list changed. Showing its first page."
+            }
+            tickets = value.map { $0.page }
+        }
+        if let value = newEpics, !value.isStale || epics.value == nil {
+            if value.value?.reset == true { epicCursors = [] }
+            epicNext = value.value?.next
+            epicPreviousAvailable = !epicCursors.isEmpty
+            epics = value.map { $0.rows }
+        }
+        if let value = newDetail, !value.isStale || detail.value == nil {
+            if value.value?.reset == true { navigation.resetCurrentPage() }
+            detail = value
+        }
+    }
+}
+
+private func fetchProjects(_ client: ChecklistClient, denied: Set<OpaqueID>) async throws -> [WatchRow] {
+    let result = try await client.watchRead(["v1", "projects"], [.init(name: "include_archived", value: "true")])
+    guard case .array = result["projects"] else { throw ClientError.invalidResponse }
+    return result["projects"].array.compactMap {
+        WatchRow($0, project: $0["id"].string)
+    }.filter { !denied.contains($0.id.project.opaqueID) }
 }
 
 private func capture<T: Sendable>(_ enabled: Bool, load: @Sendable () async throws -> T) async -> WatchLoad<T>? {

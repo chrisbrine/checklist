@@ -1,137 +1,5 @@
 import Foundation
 
-public struct DraftScope: Hashable, Codable, Sendable {
-    public let projectID: String?
-    public let form: String
-
-    public init(projectID: String?, form: String) {
-        self.projectID = projectID
-        self.form = form
-    }
-
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.projectID.opaqueID == rhs.projectID.opaqueID && lhs.form.opaqueID == rhs.form.opaqueID
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(projectID.opaqueID)
-        hasher.combine(form.opaqueID)
-    }
-}
-
-public struct OwnerIntent: Codable, Equatable, Sendable {
-    private static let ownerEnrollment = "POST /v1/auth/owner/enrollments"
-    private static let machineEnrollment = "POST /v1/auth/machines/enrollments"
-    private static let keyApproval = "POST /v1/auth/issuers/{id}/key-approvals"
-    public let method: String
-    public let target: DraftScope
-    public let arguments: Data
-    public let route: [String]?
-    public let pathArgumentNames: [String]
-    public let idInBody: Bool
-    // Older journal entries omit this field and keep their original signing basis.
-    private let projectIDInBody: Bool?
-
-    public init(
-        method: String, target: DraftScope, arguments: Data, route: [String]? = nil,
-        pathArgumentNames: [String] = [], idInBody: Bool = false, projectIDInBody: Bool = false
-    ) {
-        self.method = method
-        self.target = target
-        self.arguments = arguments
-        self.route = route
-        self.pathArgumentNames = pathArgumentNames
-        self.idInBody = idInBody
-        self.projectIDInBody = projectIDInBody ? true : nil
-    }
-
-    func parts() throws -> (normalized: Data, wire: Data) {
-        guard isEnrollment || ((1...96).contains(method.utf8.count) && method.utf8.allSatisfy({
-            (97...122).contains($0) || (48...57).contains($0) || $0 == 95
-        })), (1...512).contains(target.form.utf8.count), arguments.count <= 128 * 1024,
-        route.map({ $0.first == "v1" }) != false,
-        route != nil || pathArgumentNames.isEmpty else { throw ClientError.invalidRequest }
-        let canonical = try CanonicalJSON.encode(arguments)
-        guard var object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any],
-              object["command_id"] == nil,
-              object["origin"] == nil, object["actor"] == nil, object["human_origin"] == nil,
-              object["device_id"] == nil, object["role"] == nil else { throw ClientError.invalidRequest }
-        if isEnrollment { return try enrollmentParts(object) }
-        guard route?.starts(with: ["v1", "auth"]) != true else { throw ClientError.invalidRequest }
-        if projectIDInBody == true {
-            guard let project = object["project_id"] as? String, let scope = target.projectID,
-                  project.opaqueID == scope.opaqueID, !pathArgumentNames.contains("project_id") else {
-                throw ClientError.invalidRequest
-            }
-        } else if let bodyProject = object["project_id"] {
-            guard let project = bodyProject as? String, project.opaqueID == target.projectID.opaqueID else {
-                throw ClientError.invalidRequest
-            }
-        }
-        // The normalized digest covers path fields. The typed HTTP route consumes them.
-        var wireObject = object
-        for name in pathArgumentNames {
-            guard let value = wireObject.removeValue(forKey: name) as? String,
-                  route?.contains(where: { $0.opaqueID == value.opaqueID }) == true else {
-                throw ClientError.invalidRequest
-            }
-        }
-        let wire = pathArgumentNames.isEmpty ? canonical : try JSONSerialization.data(withJSONObject: wireObject)
-        guard projectIDInBody == true else { return (canonical, wire) }
-        // The server uses the body selector as the logical command's top-level scope.
-        object.removeValue(forKey: "project_id")
-        let normalized = try JSONSerialization.data(withJSONObject: object)
-        return (normalized, wire)
-    }
-
-    var isEnrollment: Bool { [Self.ownerEnrollment, Self.machineEnrollment, Self.keyApproval].contains(method) }
-
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.method == rhs.method && lhs.target == rhs.target && lhs.arguments == rhs.arguments &&
-            lhs.route?.map(\.opaqueID) == rhs.route?.map(\.opaqueID) && lhs.pathArgumentNames == rhs.pathArgumentNames &&
-            lhs.idInBody == rhs.idInBody && lhs.projectIDInBody == rhs.projectIDInBody
-    }
-
-    private func enrollmentParts(_ object: [String: Any]) throws -> (Data, Data) {
-        guard target.projectID == nil, projectIDInBody != true, pathArgumentNames.isEmpty, !idInBody,
-              Set(object.keys).isSubset(of: ["purpose", "target", "machine"]),
-              let purpose = object["purpose"] as? String, var key = object["target"] as? [String: Any],
-              Set(key.keys).isSubset(of: ["issuer_id", "fingerprint", "purpose", "generation"]),
-              let issuer = key["issuer_id"] as? String, !issuer.isEmpty,
-              (key["fingerprint"] as? String)?.isDigest == true,
-              let keyPurpose = key["purpose"] as? String else { throw ClientError.invalidRequest }
-        if key["generation"] is NSNull { key["generation"] = nil }
-        let machine = object["machine"] ?? NSNull()
-        let expected: (path: [String], machine: Bool, rotation: Bool)
-        switch (method, purpose, keyPurpose) {
-        case (Self.ownerEnrollment, "additional_owner", "owner_signing"):
-            expected = (["v1", "auth", "owner", "enrollments"], false, false)
-        case (Self.machineEnrollment, "machine_enroll", "machine_attestation"):
-            expected = (["v1", "auth", "machines", "enrollments"], true, false)
-        case (Self.keyApproval, "owner_key_rotation", "owner_signing"),
-             (Self.keyApproval, "owner_key_rotation", "owner_transport"):
-            expected = (["v1", "auth", "issuers", issuer, "key-approvals"], false, true)
-        case (Self.keyApproval, "machine_key_rotation", "machine_attestation"):
-            expected = (["v1", "auth", "issuers", issuer, "key-approvals"], true, true)
-        default: throw ClientError.invalidRequest
-        }
-        guard route?.map(\.opaqueID) == expected.path.map(\.opaqueID),
-              expected.rotation ? (key["generation"] as? String)?.isGeneration == true : key["generation"] == nil,
-              expected.machine ? machine is [String: Any] : machine is NSNull else { throw ClientError.invalidRequest }
-        let body = try JSONSerialization.data(withJSONObject: ["purpose": purpose, "target": key, "machine": machine])
-        return (body, body)
-    }
-
-    func matches(_ other: Self) throws -> Bool {
-        guard method == other.method, target == other.target, route?.map(\.opaqueID) == other.route?.map(\.opaqueID),
-              idInBody == other.idInBody, pathArgumentNames == other.pathArgumentNames else { return false }
-        let left = try parts()
-        let right = try other.parts()
-        return try CanonicalJSON.encode(left.normalized) == CanonicalJSON.encode(right.normalized) &&
-            CanonicalJSON.encode(left.wire) == CanonicalJSON.encode(right.wire)
-    }
-}
-
 public struct PairingHandoff: Decodable, Equatable, Sendable {
     public let approvalID: String
     public let code: String
@@ -426,56 +294,9 @@ extension ChecklistClient {
         let intent = record.intent
         let project = intent.target.projectID
         let stamp = authorityStamp
-        let fields = try intent.parts()
-
-        let projectJSON = try project.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
-        var logical = Data("{\"method\":".utf8)
-        logical.append(try JSONEncoder().encode(intent.method))
-        logical.append(Data(",\"project_id\":".utf8))
-        logical.append(projectJSON)
-        logical.append(Data(",\"args\":".utf8))
-        logical.append(fields.normalized)
-        logical.append(125)
-        let digest = try CanonicalJSON.encode(logical).sha256
-
-        var challengeFields = ["method": intent.method, "command_id": id, "payload_sha256": digest]
-        challengeFields["project_id"] = project
-        let challengeReply = try await post(["v1", "auth", "owner", "challenges"], fields: challengeFields, token: token())
-        try checkStamp(stamp)
-        noteRefusal(challengeReply.response.statusCode, project: project)
-        let challenge = try challengeReply.privateData(SigningChallenge.self)
-        let proof = try challenge.message(
-            at: origin, service: service, purpose: "owner_command", method: intent.method,
-            issuer: scope.issuer, generation: scope.issuerGeneration, project: project, command: id, digest: digest
+        let request = try await prepareSubmission(
+            record, scope: scope, service: service, stamp: stamp, verifyTarget: verifyTarget
         )
-        let signature: String
-        let accessToken: String
-        do {
-            let signer = try await authorizeOwnerSigning(reason: "Authorize this Checklist action.")
-            try checkStamp(stamp)
-            try await verifyTarget()
-            try checkStamp(stamp)
-            guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
-            accessToken = try token()
-            signature = try encodedSignature(for: proof.data, using: signer)
-        }
-        let path = intent.route ?? ["v1", "commands", intent.method]
-        var request = try http.request("POST", path, token: accessToken)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
-        request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
-        request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
-        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id")
-        request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
-        if intent.idInBody {
-            guard var body = try JSONSerialization.jsonObject(with: fields.wire) as? [String: Any] else {
-                throw ClientError.invalidRequest
-            }
-            body["command_id"] = id
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        } else {
-            request.httpBody = fields.wire
-        }
 
         // Presence and target checks can suspend. Reserve the form and persist the
         // exact admission only when the execution request is ready to send.
@@ -517,6 +338,71 @@ extension ChecklistClient {
         if receipt.outcome == "unknown" { throw ClientError.outcomeUnknown(id) }
         if receipt.terminal { try finish(receipt, scope: scope) }
         return receipt
+    }
+
+    private func prepareSubmission(
+        _ record: Journal.Command, scope: InstallationScope, service: ServiceIdentity, stamp: UUID,
+        verifyTarget: @Sendable () async throws -> Void
+    ) async throws -> URLRequest {
+        let intent = record.intent
+        let id = record.admission.command_id
+        let project = intent.target.projectID
+        let fields = try intent.parts()
+
+        let digest = try commandDigest(intent: intent, normalized: fields.normalized)
+
+        var challengeFields = ["method": intent.method, "command_id": id, "payload_sha256": digest]
+        challengeFields["project_id"] = project
+        let challengeReply = try await post(["v1", "auth", "owner", "challenges"], fields: challengeFields, token: token())
+        try checkStamp(stamp)
+        noteRefusal(challengeReply.response.statusCode, project: project)
+        let challenge = try challengeReply.privateData(SigningChallenge.self)
+        let proof = try challenge.message(
+            at: origin, service: service, purpose: "owner_command", method: intent.method,
+            binding: .init(issuer: scope.issuer, generation: scope.issuerGeneration, project: project, command: id, digest: digest)
+        )
+        let signature: String
+        let accessToken: String
+        do {
+            let signer = try await authorizeOwnerSigning(reason: "Authorize this Checklist action.")
+            try checkStamp(stamp)
+            try await verifyTarget()
+            try checkStamp(stamp)
+            guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+            accessToken = try token()
+            signature = try encodedSignature(for: proof.data, using: signer)
+        }
+        let path = intent.route ?? ["v1", "commands", intent.method]
+        var request = try http.request("POST", path, token: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
+        request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
+        request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
+        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id")
+        request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
+        if intent.idInBody {
+            guard var body = try JSONSerialization.jsonObject(with: fields.wire) as? [String: Any] else {
+                throw ClientError.invalidRequest
+            }
+            body["command_id"] = id
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        } else {
+            request.httpBody = fields.wire
+        }
+        return request
+    }
+
+    private func commandDigest(intent: OwnerIntent, normalized: Data) throws -> String {
+        let project = intent.target.projectID
+        let projectJSON = try project.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
+        var logical = Data("{\"method\":".utf8)
+        logical.append(try JSONEncoder().encode(intent.method))
+        logical.append(Data(",\"project_id\":".utf8))
+        logical.append(projectJSON)
+        logical.append(Data(",\"args\":".utf8))
+        logical.append(normalized)
+        logical.append(125)
+        return try CanonicalJSON.encode(logical).sha256
     }
 
     private func finish(_ receipt: CommandReceipt, scope: InstallationScope) throws {

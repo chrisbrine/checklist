@@ -157,37 +157,18 @@ final class OwnerInboxModel {
 
     func read(using client: ChecklistClient, more: Bool = false, generation: ReconciliationGeneration? = nil) async throws {
         let status = self.status
-        var cursor = more ? next : nil
+        let cursor = more ? next : nil
         guard !more || (isOpen && cursor != nil && !loading) else { return }
         let id = UUID()
         readID = id
         loading = true
-        var reset = false
         do {
-            var page: OwnerInboxPage
-            do { page = try await .read(client, status: status, cursor: cursor) }
-            catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
-                page = try await .read(client, status: status)
-                reset = true
-                cursor = nil
-            }
-            var history = mediaHistory
-            var historyIssue: String?
-            if status == .answered, isOpen, cursor == nil {
-                do { history = try await MediaDecisionHistory.entries(using: client) }
-                catch is CancellationError { throw CancellationError() }
-                catch {
-                    history = []
-                    historyIssue = "Couldn’t load saved media receipts."
-                }
-            }
+            let (page, reset) = try await readPage(using: client, status: status, cursor: cursor)
+            let append = !reset && cursor != nil
+            let (history, historyIssue) = try await receiptHistory(using: client, status: status, append: append)
             try Task.checkCancellation()
             guard readID == id else { throw ClientError.stale }
-            let combined = cursor == nil ? page.entries : entries + page.entries
-            guard (cursor == nil || count == page.actionableCount), combined.allSatisfy(allows),
-                  Set(combined.map(\.id)).count == combined.count,
-                  status != .open || (page.next == nil ? combined.count == page.actionableCount :
-                                      combined.count < page.actionableCount) else { throw ClientError.invalidResponse }
+            let combined = try validatedEntries(for: page, status: status, append: append)
             try publish(in: generation) {
                 entries = isOpen ? combined : []
                 mediaHistory = isOpen ? history.filter(allows) : []
@@ -197,28 +178,65 @@ final class OwnerInboxModel {
                 loading = false
             }
         } catch is CancellationError {
-            if Task.isCancelled { throw CancellationError() }
-            if generation != nil { throw ClientError.stale }
+            try checkReadCancellation(in: generation)
         } catch {
-            guard readID == id else {
-                // A newer foreground read may still fail. Replay the event until it can be applied.
-                if generation != nil { throw ClientError.stale }
-                return
-            }
-            let failure = WatchIssue(error)
-            let retry = generation != nil && failure == .stale
-            try? publish(in: generation) {
-                if !retry {
-                    entries = []
-                    mediaHistory = []
-                }
-                count = nil
-                next = nil
-                issue = failure.title
-                loading = false
-            }
-            if retry { throw error }
+            try publishReadFailure(error, readID: id, in: generation)
         }
+    }
+
+    private func checkReadCancellation(in generation: ReconciliationGeneration?) throws {
+        try Task.checkCancellation()
+        if generation != nil { throw ClientError.stale }
+    }
+
+    private func readPage(
+        using client: ChecklistClient, status: InboxStatus, cursor: String?
+    ) async throws -> (OwnerInboxPage, reset: Bool) {
+        do { return (try await .read(client, status: status, cursor: cursor), false) }
+        catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
+            return (try await .read(client, status: status), true)
+        }
+    }
+
+    private func receiptHistory(
+        using client: ChecklistClient, status: InboxStatus, append: Bool
+    ) async throws -> ([InboxEntry], String?) {
+        guard status == .answered, isOpen, !append else { return (mediaHistory, nil) }
+        do { return (try await MediaDecisionHistory.entries(using: client), nil) }
+        catch is CancellationError { throw CancellationError() }
+        catch { return ([], "Couldn’t load saved media receipts.") }
+    }
+
+    private func validatedEntries(for page: OwnerInboxPage, status: InboxStatus, append: Bool) throws -> [InboxEntry] {
+        let combined = append ? entries + page.entries : page.entries
+        guard (!append || count == page.actionableCount), combined.allSatisfy(allows),
+              Set(combined.map(\.id)).count == combined.count,
+              status != .open || (page.next == nil ? combined.count == page.actionableCount :
+                                  combined.count < page.actionableCount) else { throw ClientError.invalidResponse }
+        return combined
+    }
+
+    private func publishReadFailure(
+        _ error: any Error, readID id: UUID, in generation: ReconciliationGeneration?
+    ) throws {
+        guard readID == id else {
+            // A newer foreground read may still fail. Replay the event until it can be applied.
+            if generation != nil { throw ClientError.stale }
+            return
+        }
+        let failure = WatchIssue(error)
+        let retry = generation != nil && failure == .stale
+        try? publish(in: generation) {
+            if !retry {
+                entries = []
+                mediaHistory = []
+            }
+            count = nil
+            next = nil
+            issue = failure.title
+            loading = false
+        }
+        if retry { throw error }
     }
 
     private func publish(in generation: ReconciliationGeneration?, _ change: () -> Void) throws {
@@ -246,59 +264,9 @@ struct OwnerInboxView: View {
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
             }
             if let selected, allows(selected) {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 16) {
-                        HStack {
-                            if let project = selected.id.project {
-                                Button(selected.projectName) { openProject(project) }
-                                if let task = selected.taskID {
-                                    Button(selected.ticketKey ?? "Open ticket") { openTicket(WatchID(project, task)) }
-                                }
-                            } else {
-                                Text(selected.projectName)
-                            }
-                        }
-                        if let requester = selected.requester { Text("Requested by \(requester)") }
-                        if selected.blocking { Label("Blocking", systemImage: "exclamationmark.circle") }
-                        switch selected.id.kind {
-                        case .request, .review:
-                            OwnerRequestView(entry: selected, client: client, didSend: model.invalidate)
-                        case .approval:
-                            OwnerApprovalView(entry: selected, client: client, didSend: model.invalidate)
-                        case .media:
-                            OwnerMediaView(entry: selected, client: client, didSend: model.invalidate)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(1)
-                }
-                .id(selected.id)
+                detail(for: selected)
             } else {
-                Picker("Inbox status", selection: Binding(get: { model.status }, set: model.select)) {
-                    ForEach(InboxStatus.allCases, id: \.self) { Text(label($0.rawValue)).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                if let issue = model.issue { Text(issue).foregroundStyle(.secondary) }
-                let history = model.mediaHistory.filter(allows)
-                let empty = model.entries.isEmpty && history.isEmpty
-                if model.loading && empty {
-                    Spacer()
-                    ProgressView().frame(maxWidth: .infinity)
-                    Spacer()
-                } else if empty {
-                    ContentUnavailableView("No \(model.status.rawValue) items", systemImage: "tray")
-                } else {
-                    List {
-                        group("Requests", rows: model.entries.filter { $0.id.kind == .request })
-                        group("Approvals", rows: model.entries.filter { $0.id.kind == .approval })
-                        group("Reviews", rows: model.entries.filter { [.review, .media].contains($0.id.kind) })
-                        group("Media decision receipts", rows: history)
-                    }
-                    if model.next != nil {
-                        Button("Load more") { Task { try? await model.read(using: client, more: true) } }
-                            .disabled(model.loading)
-                    }
-                }
+                inboxList
             }
         }
         .padding()
@@ -308,6 +276,68 @@ struct OwnerInboxView: View {
         }
         .onChange(of: visibleProjects) {
             if let selected, !allows(selected) { self.selected = nil }
+        }
+    }
+
+    private func detail(for selected: InboxEntry) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                entryLinks(selected)
+                if let requester = selected.requester { Text("Requested by \(requester)") }
+                if selected.blocking { Label("Blocking", systemImage: "exclamationmark.circle") }
+                switch selected.id.kind {
+                case .request, .review:
+                    OwnerRequestView(entry: selected, client: client, didSend: model.invalidate)
+                case .approval:
+                    OwnerApprovalView(entry: selected, client: client, didSend: model.invalidate)
+                case .media:
+                    OwnerMediaView(entry: selected, client: client, didSend: model.invalidate)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(1)
+        }
+        .id(selected.id)
+    }
+
+    private func entryLinks(_ selected: InboxEntry) -> some View {
+        HStack {
+            if let project = selected.id.project {
+                Button(selected.projectName) { openProject(project) }
+                if let task = selected.taskID {
+                    Button(selected.ticketKey ?? "Open ticket") { openTicket(WatchID(project, task)) }
+                }
+            } else {
+                Text(selected.projectName)
+            }
+        }
+    }
+
+    @ViewBuilder private var inboxList: some View {
+        Picker("Inbox status", selection: Binding(get: { model.status }, set: model.select)) {
+            ForEach(InboxStatus.allCases, id: \.self) { Text(label($0.rawValue)).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        if let issue = model.issue { Text(issue).foregroundStyle(.secondary) }
+        let history = model.mediaHistory.filter(allows)
+        let empty = model.entries.isEmpty && history.isEmpty
+        if model.loading && empty {
+            Spacer()
+            ProgressView().frame(maxWidth: .infinity)
+            Spacer()
+        } else if empty {
+            ContentUnavailableView("No \(model.status.rawValue) items", systemImage: "tray")
+        } else {
+            List {
+                group("Requests", rows: model.entries.filter { $0.id.kind == .request })
+                group("Approvals", rows: model.entries.filter { $0.id.kind == .approval })
+                group("Reviews", rows: model.entries.filter { [.review, .media].contains($0.id.kind) })
+                group("Media decision receipts", rows: history)
+            }
+            if model.next != nil {
+                Button("Load more") { Task { try? await model.read(using: client, more: true) } }
+                    .disabled(model.loading)
+            }
         }
     }
 
@@ -325,21 +355,25 @@ struct OwnerInboxView: View {
             if !rows.isEmpty {
                 Section(title) {
                     ForEach(rows) { entry in
-                        Button {
-                            selected = entry
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(entry.title)
-                                Text([entry.projectName, entry.ticketKey].compactMap { $0 }.joined(separator: " · "))
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .buttonStyle(.plain)
+                        entryButton(entry)
                     }
                 }
             }
         }
+    }
+
+    private func entryButton(_ entry: InboxEntry) -> some View {
+        Button {
+            selected = entry
+        } label: {
+            VStack(alignment: .leading) {
+                Text(entry.title)
+                Text([entry.projectName, entry.ticketKey].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .buttonStyle(.plain)
     }
 }
 

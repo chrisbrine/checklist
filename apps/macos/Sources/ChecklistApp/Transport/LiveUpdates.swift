@@ -1,5 +1,4 @@
 import Foundation
-import os
 
 public enum StreamStatus: Sendable, Equatable {
     case resynchronizing, current, stale, waitingForReconciliation, revoked, authenticationRequired
@@ -82,19 +81,26 @@ private struct FrameParser {
             first = false
             if text.hasPrefix("\u{feff}") { text.removeFirst() }
         }
-        if text.isEmpty {
-            let frame: Frame?
-            if hasData { frame = Frame(type: type, cursor: id, data: data) }
-            else if hasComment { frame = Frame(type: "heartbeat", cursor: nil, data: Data()) }
-            else { frame = nil }
-            type = "message"
-            id = nil
-            data = Data()
-            hasData = false
-            hasComment = false
-            frameBytes = 0
-            return frame
-        }
+        if text.isEmpty { return finishFrame() }
+        readField(text)
+        return nil
+    }
+
+    private mutating func finishFrame() -> Frame? {
+        let frame: Frame?
+        if hasData { frame = Frame(type: type, cursor: id, data: data) }
+        else if hasComment { frame = Frame(type: "heartbeat", cursor: nil, data: Data()) }
+        else { frame = nil }
+        type = "message"
+        id = nil
+        data = Data()
+        hasData = false
+        hasComment = false
+        frameBytes = 0
+        return frame
+    }
+
+    private mutating func readField(_ text: String) {
         let key = text.prefix { $0 != ":" }
         var value = text.dropFirst(key.count)
         if value.first == ":" { value = value.dropFirst() }
@@ -109,7 +115,6 @@ private struct FrameParser {
             hasData = true
         default: break
         }
-        return nil
     }
 }
 
@@ -117,85 +122,6 @@ private struct Coverage: Sendable {
     var cursor: String
     var fromBootstrap = true
     var applied: [OpaqueID] = []
-}
-
-public struct ReconciliationGeneration: Sendable {
-    private let pending = OSAllocatedUnfairLock(initialState: true)
-    fileprivate let deadline: ContinuousClock.Instant
-
-    init(limit: Duration) {
-        deadline = ContinuousClock.now + limit
-    }
-
-    /// Commits a synchronous state update under the expiration lock. Prepare the update before calling.
-    public func publish(_ update: () -> Void) throws {
-        // The commit runs synchronously on the caller's executor and never crosses isolation.
-        try pending.withLockUnchecked { active in
-            try Task.checkCancellation()
-            guard active, ContinuousClock.now < deadline else { throw ClientError.stale }
-            update()
-        }
-    }
-
-    fileprivate func check() throws {
-        try publish {}
-    }
-
-    func finish() -> Bool {
-        pending.withLock { active in
-            let wasActive = active
-            active = false
-            return wasActive
-        }
-    }
-}
-
-private struct DeadlineAttempt<Value: Sendable> {
-    let task: Task<Void, Never>
-    let value: @Sendable () async throws -> Value
-}
-
-private func startDeadline<T: Sendable>(
-    _ limit: Duration, timeoutError: ClientError,
-    discard: @escaping @Sendable (T) -> Void = { _ in },
-    operationReturned: (@Sendable () async -> Void)? = nil,
-    _ operation: @escaping @Sendable (ReconciliationGeneration) async throws -> T
-) -> DeadlineAttempt<T> {
-    let generation = ReconciliationGeneration(limit: limit)
-    let (results, resultWriter) = AsyncStream<Result<T, Error>>.makeStream(bufferingPolicy: .bufferingOldest(1))
-    let work = Task {
-        let result: Result<T, Error>
-        do {
-            try generation.check()
-            result = .success(try await operation(generation))
-        } catch { result = .failure(error) }
-        let won = generation.finish()
-        let onTime = ContinuousClock.now < generation.deadline
-        await operationReturned?()
-        if won && onTime {
-            if case .terminated = resultWriter.yield(result), case .success(let value) = result { discard(value) }
-        } else {
-            if won { resultWriter.yield(.failure(timeoutError)) }
-            if case .success(let value) = result { discard(value) }
-        }
-    }
-    let timer = Task {
-        do { try await Task.sleep(until: generation.deadline, clock: .continuous) }
-        catch { return }
-        if generation.finish() { resultWriter.yield(.failure(timeoutError)) }
-    }
-    return DeadlineAttempt(task: work) {
-        defer {
-            _ = generation.finish()
-            work.cancel()
-            timer.cancel()
-            resultWriter.finish()
-        }
-        // The first result releases the waiter even if the work ignores cancellation.
-        var iterator = results.makeAsyncIterator()
-        guard let result = await iterator.next() else { throw CancellationError() }
-        return try result.get()
-    }
 }
 
 struct OutstandingReconciliation {
@@ -351,13 +277,7 @@ extension ChecklistClient {
             try await waitForReconciliation(stamp: stamp, status: status)
             do {
                 if coverage == nil {
-                    await status(.resynchronizing)
-                    let bootstrap = try await bootstrap()
-                    try await runReconciliation(limit: reconciliationLimit) { generation in
-                        try await apply(bootstrap, [], generation)
-                    }
-                    try checkStamp(stamp)
-                    coverage = Coverage(cursor: bootstrap.cursor)
+                    coverage = try await bootstrapCoverage(stamp: stamp, limit: reconciliationLimit, apply: apply, status: status)
                 }
                 guard let previous = coverage else { throw ClientError.invalidResponse }
                 let result = try await stream(
@@ -376,12 +296,7 @@ extension ChecklistClient {
                 stamp = authorityStamp
                 coverage = nil
                 consecutiveResets += 1
-                if consecutiveResets > 1 {
-                    await status(.resynchronizing)
-                    try await Task.sleep(for: .seconds(backoff))
-                    backoff = min(30, backoff * 2)
-                }
-                continue
+                backoff = try await backoffAfterReset(consecutiveResets, backoff: backoff, status: status)
             } catch let ClientError.refused(code, _) where code == 401 || code == 403 {
                 noteRefusal(code, project: nil)
                 await status(code == 401 ? .authenticationRequired : .revoked)
@@ -394,16 +309,43 @@ extension ChecklistClient {
             } catch ClientError.trust {
                 throw ClientError.trust
             } catch {
-                try checkStamp(stamp)
-                live = false
-                cancelTransfers()
-                await status(.stale)
-                let retryAt = ContinuousClock.now + .seconds(min(30, backoff * Double.random(in: 1...1.25)))
-                try await waitForReconciliation(stamp: stamp, status: status)
-                try await Task.sleep(until: retryAt, clock: .continuous)
+                try await waitToReconnect(stamp: stamp, backoff: backoff, status: status)
                 backoff = min(30, backoff * 2)
             }
         }
+    }
+
+    private func backoffAfterReset(
+        _ count: Int, backoff: Double, status: @Sendable (StreamStatus) async -> Void
+    ) async throws -> Double {
+        guard count > 1 else { return backoff }
+        await status(.resynchronizing)
+        try await Task.sleep(for: .seconds(backoff))
+        return min(30, backoff * 2)
+    }
+
+    private func bootstrapCoverage(
+        stamp: UUID, limit: Duration, apply: @escaping Apply, status: @Sendable (StreamStatus) async -> Void
+    ) async throws -> Coverage {
+        await status(.resynchronizing)
+        let bootstrap = try await bootstrap()
+        try await runReconciliation(limit: limit) { generation in
+            try await apply(bootstrap, [], generation)
+        }
+        try checkStamp(stamp)
+        return Coverage(cursor: bootstrap.cursor)
+    }
+
+    private func waitToReconnect(
+        stamp: UUID, backoff: Double, status: @Sendable (StreamStatus) async -> Void
+    ) async throws {
+        try checkStamp(stamp)
+        live = false
+        cancelTransfers()
+        await status(.stale)
+        let retryAt = ContinuousClock.now + .seconds(min(30, backoff * Double.random(in: 1...1.25)))
+        try await waitForReconciliation(stamp: stamp, status: status)
+        try await Task.sleep(until: retryAt, clock: .continuous)
     }
 
     private func runReconciliation(

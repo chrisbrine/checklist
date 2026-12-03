@@ -41,6 +41,17 @@ struct OwnerApproval: Sendable {
             method = "POST /v1/auth/issuers/{id}/key-approvals"
         default: throw ClientError.invalidResponse
         }
+        let machine = try approvalMachine(purpose: purpose)
+        return try OwnerAction(method, project: nil, subject: entry.id.id, fields: [
+            "target": .object(target.ownerFields(["issuer_id", "fingerprint", "purpose", "generation"])),
+            "purpose": .string(purpose), "machine": machine,
+        ], route: path) {
+            let fresh = try await Self.read(client, entry: entry)
+            guard fresh.record == record else { throw WatchIssue.changed }
+        }
+    }
+
+    private func approvalMachine(purpose: String) throws -> WatchValue {
         var machine = record["machine"]
         if purpose.hasPrefix("machine_") {
             let providers = try machine.requireArray("providers")
@@ -50,34 +61,30 @@ struct OwnerApproval: Sendable {
                   workspaces.isEmpty || entry.id.project == nil ||
                     workspaces.contains(where: { $0["project_id"].string.opaqueID == entry.id.project.opaqueID })
             else { throw ClientError.invalidResponse }
-            let normalized = try workspaces.map { workspace -> WatchValue in
-                guard Set(workspace.fields.keys) == ["id", "project_id", "root_ref", "root_fingerprint",
-                                                      "binding_scope", "permission", "capabilities"],
-                      EvidenceTarget.isDigest(workspace["root_fingerprint"].string),
-                      workspace["permission"].string.map({ ["read", "write"].contains($0) }) == true
-                else { throw ClientError.invalidResponse }
-                let capabilities = try workspace.requireArray("capabilities")
-                let sorted = capabilities.compactMap(\.string).sorted()
-                guard sorted.count == capabilities.count, Set(sorted).count == sorted.count else {
-                    throw ClientError.invalidResponse
-                }
-                var fields = workspace.fields
-                fields["capabilities"] = .array(sorted.map(WatchValue.string))
-                return .object(fields)
-            }
+            let normalized = try workspaces.map(normalizedWorkspace)
             machine = .object([
                 "providers": .array(ordered.map(WatchValue.string)), "workspaces": .array(normalized),
             ])
         } else if machine != .null {
             throw ClientError.invalidResponse
         }
-        return try OwnerAction(method, project: nil, subject: entry.id.id, fields: [
-            "target": .object(target.ownerFields(["issuer_id", "fingerprint", "purpose", "generation"])),
-            "purpose": .string(purpose), "machine": machine,
-        ], route: path) {
-            let fresh = try await Self.read(client, entry: entry)
-            guard fresh.record == record else { throw WatchIssue.changed }
+        return machine
+    }
+
+    private func normalizedWorkspace(_ workspace: WatchValue) throws -> WatchValue {
+        guard Set(workspace.fields.keys) == ["id", "project_id", "root_ref", "root_fingerprint",
+                                              "binding_scope", "permission", "capabilities"],
+              EvidenceTarget.isDigest(workspace["root_fingerprint"].string),
+              workspace["permission"].string.map({ ["read", "write"].contains($0) }) == true
+        else { throw ClientError.invalidResponse }
+        let capabilities = try workspace.requireArray("capabilities")
+        let sorted = capabilities.compactMap(\.string).sorted()
+        guard sorted.count == capabilities.count, Set(sorted).count == sorted.count else {
+            throw ClientError.invalidResponse
         }
+        var fields = workspace.fields
+        fields["capabilities"] = .array(sorted.map(WatchValue.string))
+        return .object(fields)
     }
 
     func send(using client: ChecklistClient, scope: InstallationScope) async throws -> (OwnerResult, PairingHandoff?) {

@@ -30,29 +30,8 @@ struct AgentNoteView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Send note to \(recipient.label)").font(.title2)
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Project", selection: Binding(get: { project.opaqueID }, set: { value in
-                    project = value?.rawValue
-                    ticket = nil
-                    destination = nil
-                    issue = nil
-                })) {
-                    Text("Choose project").tag(nil as OpaqueID?)
-                    ForEach(projects) { item in Text(item.title).tag(Optional(item.id.project.opaqueID)) }
-                }
-                Picker("Ticket", selection: Binding(get: { ticket }, set: { value in
-                    ticket = value
-                    destination = nil
-                    issue = nil
-                })) {
-                    Text("No ticket").tag(nil as WatchID?)
-                    ForEach(groups.filter { $0.id.projectID == project.opaqueID && $0.id.ticket != nil && $0.writable }) { group in
-                        Text(group.title).tag(group.id.ticket)
-                    }
-                    if let ticket, !groups.contains(where: { $0.id.ticket == ticket && $0.writable }) {
-                        Text("Selected ticket").tag(Optional(ticket))
-                    }
-                }
-                .disabled(project == nil)
+                projectPicker
+                ticketPicker
             }
             .disabled(busy || pending != nil || delivered != nil)
             TextField("Note", text: $bodyText, axis: .vertical)
@@ -65,19 +44,7 @@ struct AgentNoteView: View {
                 if delivered.evidence.isEmpty { Text("Delivery evidence unavailable") }
                 ForEach(Array(delivered.evidence.enumerated()), id: \.offset) { _, evidence in Text(evidence.display) }
             }
-            HStack {
-                if let pending {
-                    Button("Check original result") { Task { await recover(pending) } }.disabled(busy)
-                } else if delivered == nil {
-                    Button("Select destination") { Task { await selectDestination() } }
-                        .disabled(target == nil || busy)
-                }
-                Spacer()
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
-                Button("Review and send") { confirm = true }
-                    .disabled(destination == nil || destination?.target != target || busy || delivered != nil || pending != nil ||
-                              bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            buttons
         }
         .padding()
         .frame(minWidth: 440, idealWidth: 520)
@@ -91,6 +58,51 @@ struct AgentNoteView: View {
             Button("Sign and send") { Task { await send() } }
         } message: {
             Text(recipient.label + (ticket == nil ? " · No ticket" : " · Linked to ticket"))
+        }
+    }
+
+    private var projectPicker: some View {
+        Picker("Project", selection: Binding(get: { project.opaqueID }, set: { value in
+            project = value?.rawValue
+            ticket = nil
+            destination = nil
+            issue = nil
+        })) {
+            Text("Choose project").tag(nil as OpaqueID?)
+            ForEach(projects) { item in Text(item.title).tag(Optional(item.id.project.opaqueID)) }
+        }
+    }
+
+    private var ticketPicker: some View {
+        Picker("Ticket", selection: Binding(get: { ticket }, set: { value in
+            ticket = value
+            destination = nil
+            issue = nil
+        })) {
+            Text("No ticket").tag(nil as WatchID?)
+            ForEach(groups.filter { $0.id.projectID == project.opaqueID && $0.id.ticket != nil && $0.writable }) { group in
+                Text(group.title).tag(group.id.ticket)
+            }
+            if let ticket, !groups.contains(where: { $0.id.ticket == ticket && $0.writable }) {
+                Text("Selected ticket").tag(Optional(ticket))
+            }
+        }
+        .disabled(project == nil)
+    }
+
+    private var buttons: some View {
+        HStack {
+            if let pending {
+                Button("Check original result") { Task { await recover(pending) } }.disabled(busy)
+            } else if delivered == nil {
+                Button("Select destination") { Task { await selectDestination() } }
+                    .disabled(target == nil || busy)
+            }
+            Spacer()
+            Button("Close") { dismiss() }.keyboardShortcut(.cancelAction).disabled(busy)
+            Button("Review and send") { confirm = true }
+                .disabled(destination == nil || destination?.target != target || busy || delivered != nil || pending != nil ||
+                          bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
     }
 

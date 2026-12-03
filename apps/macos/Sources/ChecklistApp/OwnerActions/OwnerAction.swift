@@ -16,7 +16,7 @@ struct OwnerAction: Sendable {
         encoder.outputFormatting = [.sortedKeys]
         intent = try OwnerIntent(
             method: method, target: .init(projectID: project, form: method + ":" + subject),
-            arguments: encoder.encode(arguments), route: route, projectIDInBody: project != nil
+            arguments: encoder.encode(arguments), route: route, bodyFields: .init(projectID: project != nil)
         )
         self.verify = verify
     }

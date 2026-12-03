@@ -16,48 +16,66 @@ struct T3TicketActions: View {
     var body: some View {
         if let client, connected {
             VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    if ticket.binding != nil {
-                        Button("Start in T3") { Task { await inspect(client) } }
-                            .disabled(busy || pending != nil)
-                    }
-                    if let thread = ticket.thread {
-                        Link("Open in T3", destination: thread)
-                    } else if let site = ticket.site {
-                        Link("Open T3 site", destination: site)
-                    }
-                }
-                if let pending {
-                    Button("Check T3 start result") { Task { await recover(pending, client: client) } }.disabled(busy)
-                }
+                startControls(client)
+                pendingResult(client)
                 if let message = issue ?? ticket.reason { Text(message).foregroundStyle(.secondary) }
                 if started { Text("T3 started the thread. Session attachment is separate.").foregroundStyle(.secondary) }
             }
             .task(id: ticket.id) { await restore(client) }
             .sheet(isPresented: Binding(get: { preview != nil }, set: { if !$0 { preview = nil } })) {
-                if let preview, let binding = preview.binding {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Start in T3").font(.title2)
-                        LabeledContent("Computer", value: binding.machineLabel ?? binding.expected.machine)
-                        LabeledContent("T3 project", value: binding.projectLabel ?? binding.expected.project)
-                        LabeledContent("Environment", value: binding.expected.environment)
-                        LabeledContent("Verified workspace", value: binding.values["workspace_identity"] ?? "")
-                        LabeledContent("Provider", value: binding.values["provider"] ?? "")
-                        LabeledContent("Provider instance", value: binding.values["provider_instance_id"] ?? "")
-                        LabeledContent("Model", value: binding.values["model"] ?? "")
-                        HStack {
-                            Spacer()
-                            Button("Cancel") { self.preview = nil }.keyboardShortcut(.cancelAction)
-                            Button("Sign and start") {
-                                self.preview = nil
-                                Task { await start(preview, client: client) }
-                            }
-                        }
-                    }
-                    .textSelection(.enabled)
-                    .padding()
-                    .frame(minWidth: 420, idealWidth: 520)
-                }
+                startSheet(client)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func startSheet(_ client: ChecklistClient) -> some View {
+        if let preview, let binding = preview.binding {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Start in T3").font(.title2)
+                LabeledContent("Computer", value: binding.machineLabel ?? binding.expected.machine)
+                LabeledContent("T3 project", value: binding.projectLabel ?? binding.expected.project)
+                LabeledContent("Environment", value: binding.expected.environment)
+                LabeledContent("Verified workspace", value: binding.values["workspace_identity"] ?? "")
+                LabeledContent("Provider", value: binding.values["provider"] ?? "")
+                LabeledContent("Provider instance", value: binding.values["provider_instance_id"] ?? "")
+                LabeledContent("Model", value: binding.values["model"] ?? "")
+                startButtons(preview, client: client)
+            }
+            .textSelection(.enabled)
+            .padding()
+            .frame(minWidth: 420, idealWidth: 520)
+        }
+    }
+
+    private func startControls(_ client: ChecklistClient) -> some View {
+        HStack {
+            if ticket.binding != nil {
+                Button("Start in T3") { Task { await inspect(client) } }
+                    .disabled(busy || pending != nil)
+            }
+            if let thread = ticket.thread {
+                Link("Open in T3", destination: thread)
+            } else if let site = ticket.site {
+                Link("Open T3 site", destination: site)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func pendingResult(_ client: ChecklistClient) -> some View {
+        if let pending {
+            Button("Check T3 start result") { Task { await recover(pending, client: client) } }.disabled(busy)
+        }
+    }
+
+    private func startButtons(_ preview: T3Ticket, client: ChecklistClient) -> some View {
+        HStack {
+            Spacer()
+            Button("Cancel") { self.preview = nil }.keyboardShortcut(.cancelAction)
+            Button("Sign and start") {
+                self.preview = nil
+                Task { await start(preview, client: client) }
             }
         }
     }

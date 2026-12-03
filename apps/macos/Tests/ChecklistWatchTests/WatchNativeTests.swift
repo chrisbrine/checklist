@@ -11,7 +11,7 @@ final class WatchNativeTests: XCTestCase {
             case "/v1/projects": WatchFixture.projects(reply)
             case "/v1/tickets":
                 reply.json(WatchFixture.page(tasks: [WatchFixture.record("long", "p", "active",
-                    title: "Review the tools and confirm each item in this release before it is handed off")], next: "next"))
+                    title: "Review the tools and confirm each item in this release before it is handed off")], cursors: .init(next: "next")))
             case "/v1/projects/p/tickets/long":
                 var ticket = WatchFixture.record("long", "p", "active", title: "Verify the exact shipped assets")
                 ticket["brief"] = String(repeating: "Follow the linked checklist and record the original file’s digest. ", count: 16)

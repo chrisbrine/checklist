@@ -21,24 +21,7 @@ struct ProjectInfoView: View {
             }
             facts(detail.primary, fields: ["settings_revision", "policy_revision", "updated_by", "updated_at"])
             if let policy = detail.sections["Effective rules"] {
-                section("Effective rules") {
-                    facts(policy, fields: ["revision", "origin", "author", "created_at"])
-                    let rules = policy["policy"]
-                    facts(rules, fields: ["routing_preset", "review_batch_policy", "release_set_holds",
-                                          "allow_human_decision_evidence", "agent_rule_changes", "reason", "origin"])
-                    if let gates = list(rules["required_gates"]) { LabeledContent("Required gates", value: gates) }
-                    if let providers = list(rules["allowed_providers"]) { LabeledContent("Providers", value: providers) }
-                    ForEach(["coordinator", "implementer", "reviewer"], id: \.self) { role in
-                        let routing = rules["roles"][role]
-                        if let providers = list(routing["providers"]) {
-                            LabeledContent(label(role), value: providers)
-                        } else if let provider = routing.text("preferred_provider") {
-                            LabeledContent(label(role), value: provider)
-                        }
-                    }
-                    facts("Ticket type overrides", rows: rules["task_kind_overrides"].array,
-                          fields: ["kind", "review_batch_policy", "reason", "origin"])
-                }
+                effectiveRules(policy)
             }
             if let taxonomy = detail.sections["Taxonomy"] {
                 section("Taxonomy") {
@@ -58,20 +41,45 @@ struct ProjectInfoView: View {
                 if let issue = detail.issues[key] { LabeledContent(key, value: issue.title) }
             }
             if let current = AgentRule(detail.primary) {
-                section("Project settings") {
-                    Toggle("Agents may change this project’s rules and settings", isOn: Binding(
-                        get: { (choice ?? current) == .allowed },
-                        set: { choice = $0 ? .allowed : .ownerOnly }))
-                        .disabled(!connected || saving || client == nil)
-                    Button("Apply") { confirm = true }
-                        .disabled(!connected || saving || client == nil || choice == nil || choice == current)
-                    if let issue { Text(issue.title).foregroundStyle(.secondary) }
-                }
+                projectSettings(current)
             }
         }
         .onChange(of: detail.primary["revision"].integer) { _, _ in choice = nil; confirm = false }
         .confirmationDialog("Change who can edit project rules and settings?", isPresented: $confirm) {
             Button("Apply project setting", action: apply)
+        }
+    }
+
+    private func effectiveRules(_ policy: WatchValue) -> some View {
+        section("Effective rules") {
+            facts(policy, fields: ["revision", "origin", "author", "created_at"])
+            let rules = policy["policy"]
+            facts(rules, fields: ["routing_preset", "review_batch_policy", "release_set_holds",
+                                  "allow_human_decision_evidence", "agent_rule_changes", "reason", "origin"])
+            if let gates = list(rules["required_gates"]) { LabeledContent("Required gates", value: gates) }
+            if let providers = list(rules["allowed_providers"]) { LabeledContent("Providers", value: providers) }
+            ForEach(["coordinator", "implementer", "reviewer"], id: \.self) { role in
+                let routing = rules["roles"][role]
+                if let providers = list(routing["providers"]) {
+                    LabeledContent(label(role), value: providers)
+                } else if let provider = routing.text("preferred_provider") {
+                    LabeledContent(label(role), value: provider)
+                }
+            }
+            facts("Ticket type overrides", rows: rules["task_kind_overrides"].array,
+                  fields: ["kind", "review_batch_policy", "reason", "origin"])
+        }
+    }
+
+    private func projectSettings(_ current: AgentRule) -> some View {
+        section("Project settings") {
+            Toggle("Agents may change this project’s rules and settings", isOn: Binding(
+                get: { (choice ?? current) == .allowed },
+                set: { choice = $0 ? .allowed : .ownerOnly }))
+                .disabled(!connected || saving || client == nil)
+            Button("Apply") { confirm = true }
+                .disabled(!connected || saving || client == nil || choice == nil || choice == current)
+            if let issue { Text(issue.title).foregroundStyle(.secondary) }
         }
     }
 

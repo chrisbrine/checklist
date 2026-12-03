@@ -110,7 +110,7 @@ public actor ChecklistClient {
         let challenge = try await post(route + ["challenge"], fields: fields).privateData(SigningChallenge.self)
         let proof = try challenge.message(
             at: origin, service: service, purpose: "owner_pair", method: "POST /v1/auth/owner/pair/finish",
-            approval: approvalID
+            binding: .init(approval: approvalID)
         )
         let signature = try await sign(proof.data, account: account, reason: "Pair this Mac with Checklist.")
         fields["command_id"] = proof.command
@@ -161,7 +161,7 @@ public actor ChecklistClient {
         let proof = try challenge.message(
             at: origin, service: service, purpose: useRefresh ? "token_refresh" : "owner_reauth",
             method: "POST /" + (path + [finish]).joined(separator: "/"),
-            issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration
+            binding: .init(issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration)
         )
         fields["command_id"] = proof.command
         fields["challenge_id"] = challenge.challenge_id

@@ -99,18 +99,22 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
                 XCTAssertEqual(evidence.map(\.display), ["Queued · Provider Accepted · created · updated"])
                 try await client.retireFeature(target.draft, commandID: id)
             }
-            let requests = fixture.requests("/v1/commands/message_send")
-            XCTAssertEqual(requests.count, 2)
-            XCTAssertEqual(Set(committed.values).count, 2)
-            for (index, request) in requests.enumerated() {
-                XCTAssertEqual(request.fields["project_id"] as? String, "p")
-                XCTAssertEqual(request.fields["task_id"] as? String, index == 0 ? nil : "t")
-                XCTAssertEqual(request.fields["expected_recipient_generation"] as? String, "7")
-                XCTAssertEqual(request.fields["recipient"] as? [String: String],
-                               ["kind": "session", "session_id": "selected"])
-                XCTAssertEqual(request.fields["kind"] as? String, "note")
-                XCTAssertNil(request.fields["origin"])
-            }
+            assertSignedNoteRequests(fixture, committed: committed)
+        }
+    }
+
+    private func assertSignedNoteRequests(_ fixture: OwnerFixture, committed: Record<String>) {
+        let requests = fixture.requests("/v1/commands/message_send")
+        XCTAssertEqual(requests.count, 2)
+        XCTAssertEqual(Set(committed.values).count, 2)
+        for (index, request) in requests.enumerated() {
+            XCTAssertEqual(request.fields["project_id"] as? String, "p")
+            XCTAssertEqual(request.fields["task_id"] as? String, index == 0 ? nil : "t")
+            XCTAssertEqual(request.fields["expected_recipient_generation"] as? String, "7")
+            XCTAssertEqual(request.fields["recipient"] as? [String: String],
+                           ["kind": "session", "session_id": "selected"])
+            XCTAssertEqual(request.fields["kind"] as? String, "note")
+            XCTAssertNil(request.fields["origin"])
         }
     }
 
@@ -212,37 +216,10 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
         let heldBeforeAdmission = Record<String>()
         let committed = Record<String>()
         let lookups = Record<Int>()
-        let reason = "The retry's owner signature is invalid."
+        let reason = Self.retryProofRefusalReason
         let fixture = try OwnerFixture { request, reply, service in
-            switch request.path {
-            case "/v1/agents/selected/received":
-                agentPage(reply, [], generation: "7")
-            case "/v1/commands/message_send":
-                guard let id = request.headers["checklist-command-id"],
-                      request.headers["checklist-command-admission"] != nil else { return false }
-                let valid = service.verifiesCommand(request, projectIDInBody: true)
-                if heldBeforeAdmission.values.isEmpty {
-                    guard valid else { return false }
-                    // Hold the verified request before admission and lose its connection.
-                    heldBeforeAdmission.add(id)
-                    reply.drop()
-                } else {
-                    guard !valid else { return false }
-                    reply.json(403, ["error": ["code": "OWNER_PROOF_REFUSED", "details": ["reason": reason]]],
-                               headers: ["Cache-Control": "no-store"])
-                }
-            default:
-                guard request.method == "GET", let id = heldBeforeAdmission.values.first,
-                      request.path == "/v1/commands/" + id else { return false }
-                if committed.values.isEmpty {
-                    lookups.add(404)
-                    reply.json(404, ["error": ["code": "NOT_FOUND"]])
-                } else {
-                    lookups.add(200)
-                    reply.json(OwnerFixture.receipt(id, data: ["id": "committed-note"]))
-                }
-            }
-            return true
+            Self.routeRetryProofRefusal(request, reply, service,
+                heldBeforeAdmission: heldBeforeAdmission, committed: committed, lookups: lookups)
         }
         try await fixture.withSession { scope in
             let client = fixture.client
@@ -298,6 +275,43 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+    private static let retryProofRefusalReason = "The retry's owner signature is invalid."
+
+    private static func routeRetryProofRefusal(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService,
+        heldBeforeAdmission: Record<String>, committed: Record<String>, lookups: Record<Int>
+    ) -> Bool {
+        switch request.path {
+        case "/v1/agents/selected/received":
+            agentPage(reply, [], generation: "7")
+        case "/v1/commands/message_send":
+            guard let id = request.headers["checklist-command-id"],
+                  request.headers["checklist-command-admission"] != nil else { return false }
+            let valid = service.verifiesCommand(request, projectIDInBody: true)
+            if heldBeforeAdmission.values.isEmpty {
+                guard valid else { return false }
+                // Hold the verified request before admission and lose its connection.
+                heldBeforeAdmission.add(id)
+                reply.drop()
+            } else {
+                guard !valid else { return false }
+                reply.json(403, ["error": ["code": "OWNER_PROOF_REFUSED", "details": ["reason": retryProofRefusalReason]]],
+                           headers: ["Cache-Control": "no-store"])
+            }
+        default:
+            guard request.method == "GET", let id = heldBeforeAdmission.values.first,
+                  request.path == "/v1/commands/" + id else { return false }
+            if committed.values.isEmpty {
+                lookups.add(404)
+                reply.json(404, ["error": ["code": "NOT_FOUND"]])
+            } else {
+                lookups.add(200)
+                reply.json(OwnerFixture.receipt(id, data: ["id": "committed-note"]))
+            }
+        }
+        return true
+    }
+
     func testCommittedNoteWithRefusedReceiptRecoversWithoutSendingAgain() async throws {
         for code in ["FORBIDDEN", "RECEIPT_UNAVAILABLE"] {
             try await assertCommittedNoteWithRefusedReceipt(code: code)
@@ -308,28 +322,8 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
         let committed = Record<String>()
         let lookups = Record<Int>()
         let fixture = try OwnerFixture { request, reply, service in
-            switch request.path {
-            case "/v1/agents/selected/received":
-                agentPage(reply, [], generation: "7")
-            case "/v1/commands/message_send":
-                guard service.verifiesCommand(request, projectIDInBody: true),
-                      let id = request.headers["checklist-command-id"] else { return false }
-                committed.add(id)
-                var envelope: [String: Any] = ["error": ["code": code, "details": [:]]]
-                if code == "RECEIPT_UNAVAILABLE" { envelope["command_id"] = id }
-                reply.json(403, envelope, headers: ["Cache-Control": "no-store"])
-            case "/v1/projects/p/taxonomy":
-                reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE"]])
-            default:
-                guard request.method == "GET", let id = committed.values.first,
-                      request.path == "/v1/commands/" + id else { return false }
-                if lookups.add(1) == 1 {
-                    reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE"]])
-                } else {
-                    reply.json(code == "FORBIDDEN" ? 200 : 403, OwnerFixture.receipt(id, data: ["id": "committed-note"]))
-                }
-            }
-            return true
+            Self.routeCommittedNoteWithRefusedReceipt(request, reply, service,
+                code: code, committed: committed, lookups: lookups)
         }
         try await fixture.withSession { scope in
             let client = fixture.client
@@ -361,16 +355,7 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
             let reopenedDraft = try await reopened.draft(for: target.draft)
             XCTAssertEqual(reopenedDraft, draft)
 
-            do {
-                _ = try await OwnerResult.recoverFeature(id, target: target.draft, using: reopened)
-                XCTFail("The first original-ID lookup should fail")
-            } catch {
-                XCTAssertEqual(lookups.values, [1])
-            }
-            let stillPending = try await reopened.pendingCommandIDs()
-            XCTAssertEqual(stillPending, [id])
-            let recoveredDraft = try await reopened.draft(for: target.draft)
-            XCTAssertEqual(recoveredDraft, draft)
+            try await assertReceiptLookupKeepsDraft(reopened, commandID: id, target: target, draft: draft, lookups: lookups)
 
             let sameAction = try destination.action(body: body, using: reopened)
             fixture.device.permit()
@@ -388,6 +373,49 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
             _ = await stream.result
             await reopened.close()
         }
+    }
+
+    private func assertReceiptLookupKeepsDraft(
+        _ reopened: ChecklistClient, commandID id: String, target: AgentNoteTarget, draft: Data, lookups: Record<Int>
+    ) async throws {
+        do {
+            _ = try await OwnerResult.recoverFeature(id, target: target.draft, using: reopened)
+            XCTFail("The first original-ID lookup should fail")
+        } catch {
+            XCTAssertEqual(lookups.values, [1])
+        }
+        let stillPending = try await reopened.pendingCommandIDs()
+        XCTAssertEqual(stillPending, [id])
+        let recoveredDraft = try await reopened.draft(for: target.draft)
+        XCTAssertEqual(recoveredDraft, draft)
+    }
+
+    private static func routeCommittedNoteWithRefusedReceipt(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService,
+        code: String, committed: Record<String>, lookups: Record<Int>
+    ) -> Bool {
+        switch request.path {
+        case "/v1/agents/selected/received":
+            agentPage(reply, [], generation: "7")
+        case "/v1/commands/message_send":
+            guard service.verifiesCommand(request, projectIDInBody: true),
+                  let id = request.headers["checklist-command-id"] else { return false }
+            committed.add(id)
+            var envelope: [String: Any] = ["error": ["code": code, "details": [:]]]
+            if code == "RECEIPT_UNAVAILABLE" { envelope["command_id"] = id }
+            reply.json(403, envelope, headers: ["Cache-Control": "no-store"])
+        case "/v1/projects/p/taxonomy":
+            reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE"]])
+        default:
+            guard request.method == "GET", let id = committed.values.first,
+                  request.path == "/v1/commands/" + id else { return false }
+            if lookups.add(1) == 1 {
+                reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE"]])
+            } else {
+                reply.json(code == "FORBIDDEN" ? 200 : 403, OwnerFixture.receipt(id, data: ["id": "committed-note"]))
+            }
+        }
+        return true
     }
 
     func testCommandScopeDenialStillFencesFeatureAccess() async throws {

@@ -25,42 +25,7 @@ struct OwnerNoteView: View {
         VStack(alignment: .leading, spacing: 12) {
             Text(subject.field == "task_id" ? "Add note" : "Add Triage note").font(.title2)
             if let destination {
-                VStack(alignment: .leading, spacing: 10) {
-                    if !prior.isEmpty {
-                        Picker("Note", selection: Binding(get: { correction.opaqueID }, set: { correction = $0.rawValue })) {
-                            Text("New note").tag("".opaqueID)
-                            ForEach(prior.compactMap { $0["id"].string.opaqueID }, id: \.self) { id in
-                                let description = prior.first { $0["id"].string.opaqueID == id }?.text("body") ?? id.rawValue
-                                Text("Correct \(String(description.prefix(60)))").tag(id)
-                            }
-                        }
-                    }
-                    if correction.isEmpty {
-                        Toggle("Owner direction requiring action", isOn: $direction)
-                            .onChange(of: direction) { _, _ in route = "all" }
-                        if !direction {
-                            Picker("Send to", selection: Binding(get: { route.opaqueID }, set: { route = $0.rawValue })) {
-                                Text("Current handlers").tag("all".opaqueID)
-                                if subject.field == "task_id" {
-                                    Text("Holder").tag("holder".opaqueID)
-                                    Text("Triage orchestrator").tag("orchestrator".opaqueID)
-                                    ForEach(destination.recipients, id: \.identity) { recipient in
-                                        Text(recipient.name).tag(("session:" + recipient.id).opaqueID)
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        Toggle("Retract this note", isOn: $retraction)
-                    }
-                    TextField(retraction && !correction.isEmpty ? "Retraction reason" : "Note",
-                              text: $bodyText, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
-                        .lineLimit(4...8)
-                    if shouldPrepareMentions { mentionControls }
-                    Text(recipientDescription(destination)).foregroundStyle(.secondary)
-                }
-                .disabled(busy || result != nil || pendingMentionID != nil)
+                noteForm(destination)
             } else if issue == nil { ProgressView("Resolving recipients…") }
             if let pendingMentionID {
                 OwnerReceiptView(result: .pending(pendingMentionID), title: "Mention preparation") {
@@ -94,6 +59,57 @@ struct OwnerNoteView: View {
         }
     }
 
+    private func noteForm(_ destination: OwnerNoteDestination) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            correctionPicker
+            if correction.isEmpty {
+                Toggle("Owner direction requiring action", isOn: $direction)
+                    .onChange(of: direction) { _, _ in route = "all" }
+                if !direction {
+                    recipientPicker(destination)
+                }
+            } else {
+                Toggle("Retract this note", isOn: $retraction)
+            }
+            TextField(retraction && !correction.isEmpty ? "Retraction reason" : "Note",
+                      text: $bodyText, axis: .vertical)
+                .textFieldStyle(.roundedBorder)
+                .lineLimit(4...8)
+            if shouldPrepareMentions { mentionControls }
+            Text(recipientDescription(destination)).foregroundStyle(.secondary)
+        }
+        .disabled(busy || result != nil || pendingMentionID != nil)
+    }
+
+    @ViewBuilder private var correctionPicker: some View {
+        if !prior.isEmpty {
+            Picker("Note", selection: Binding(get: { correction.opaqueID }, set: { correction = $0.rawValue })) {
+                Text("New note").tag("".opaqueID)
+                correctionChoices
+            }
+        }
+    }
+
+    private var correctionChoices: some View {
+        ForEach(prior.compactMap { $0["id"].string.opaqueID }, id: \.self) { id in
+            let description = prior.first { $0["id"].string.opaqueID == id }?.text("body") ?? id.rawValue
+            Text("Correct \(String(description.prefix(60)))").tag(id)
+        }
+    }
+
+    private func recipientPicker(_ destination: OwnerNoteDestination) -> some View {
+        Picker("Send to", selection: Binding(get: { route.opaqueID }, set: { route = $0.rawValue })) {
+            Text("Current handlers").tag("all".opaqueID)
+            if subject.field == "task_id" {
+                Text("Holder").tag("holder".opaqueID)
+                Text("Triage orchestrator").tag("orchestrator".opaqueID)
+                ForEach(destination.recipients, id: \.identity) { recipient in
+                    Text(recipient.name).tag(("session:" + recipient.id).opaqueID)
+                }
+            }
+        }
+    }
+
     private var shouldPrepareMentions: Bool {
         subject.field == "task_id" && correction.isEmpty && !direction && route == "all" && bodyText.contains("@")
     }
@@ -101,21 +117,25 @@ struct OwnerNoteView: View {
     @ViewBuilder private var mentionControls: some View {
         if let mentions {
             ForEach(mentions.matches) { token in
-                if token.choices.isEmpty {
-                    Text("No match for \(token.title). Correct or escape the mention.")
-                } else {
-                    Picker(token.title, selection: Binding(
-                        get: { mentionChoices[token.id] ?? -1 }, set: { mentionChoices[token.id] = $0 }
-                    )) {
-                        Text("Choose exact target…").tag(-1)
-                        ForEach(token.choices) { Text($0.title).tag($0.id) }
-                    }
-                }
+                mentionChoice(token)
             }
         }
         if mentions?.resolved != true {
             Button("Resolve mentions") { Task { await resolveMentions() } }
                 .disabled(!((mentions?.matches ?? []).allSatisfy { $0.selection(mentionChoices[$0.id]) != nil }))
+        }
+    }
+
+    @ViewBuilder private func mentionChoice(_ token: OwnerNoteMentions.Mention) -> some View {
+        if token.choices.isEmpty {
+            Text("No match for \(token.title). Correct or escape the mention.")
+        } else {
+            Picker(token.title, selection: Binding(
+                get: { mentionChoices[token.id] ?? -1 }, set: { mentionChoices[token.id] = $0 }
+            )) {
+                Text("Choose exact target…").tag(-1)
+                ForEach(token.choices) { Text($0.title).tag($0.id) }
+            }
         }
     }
 
@@ -170,10 +190,12 @@ struct OwnerNoteView: View {
             let exact = destination.recipients.first { ("session:" + $0.id).opaqueID == route.opaqueID }
             let newNote = correction.isEmpty
             let narrowed = newNote && !direction && ["holder", "orchestrator"].contains(route) ? route : nil
-            let action = try destination.action(body: bodyText, audience: narrowed,
-                                                exact: newNote && !direction ? exact : nil,
-                                                direction: newNote && direction, correction: newNote ? nil : correction,
-                                                retraction: !newNote && retraction,
+            let routing = OwnerNoteDestination.Routing(
+                audience: narrowed, exact: newNote && !direction ? exact : nil,
+                direction: newNote && direction, correction: newNote ? nil : correction,
+                retraction: !newNote && retraction
+            )
+            let action = try destination.action(body: bodyText, routing: routing,
                                                 mentions: shouldPrepareMentions ? mentions : nil, client: client)
             result = try await action.send(using: client, scope: client.currentScope())
             if case .committed = result { didSend() }

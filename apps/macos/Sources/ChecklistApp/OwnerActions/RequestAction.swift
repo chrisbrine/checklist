@@ -231,33 +231,7 @@ struct OwnerRequest: Sendable {
         var fields: [String: WatchValue] = ["request_id": .string(id), "expected_revision": .integer(revision),
                                            "form_revision": .integer(formRevision), "form_identity": .string(formIdentity)]
         let ticket = request["task_id"].string.map { WatchID(project, $0) }
-        var exactEvidence = request["inspection_targets"].array
-        if let reviewID = request["review_request_id"].string {
-            guard let ticket, review["task"]["id"].string.opaqueID == ticket.id.opaqueID,
-                  review["task"]["project_id"].string.opaqueID == project.opaqueID,
-                  review["review_request"]["id"].string.opaqueID == reviewID.opaqueID,
-                  let target = request["target_manifest_id"].string,
-                  review["target_manifest"]["id"].string.opaqueID == target.opaqueID,
-                  review["review_request"]["target_manifest_id"].string.opaqueID == target.opaqueID,
-                  let digest = review["target_manifest"]["sha256"].string, EvidenceTarget.isDigest(digest)
-            else { throw WatchIssue.changed }
-            fields["review_request_id"] = .string(reviewID)
-            fields["expected_review_request_revision"] = .integer(try review["review_request"].requiredRevision())
-            fields["target_manifest_id"] = .string(target)
-            fields["target_manifest_sha256"] = .string(digest)
-            fields["expected_task_revision"] = .integer(try review["task"].requiredRevision())
-            fields["direction_cursor"] = .string(try review.requiredText("direction_cursor"))
-            exactEvidence += review["inspection_targets"].array
-        }
-        if let attachment = request["target_attachment_id"].string {
-            let digest = try request.requiredText("target_sha256")
-            guard EvidenceTarget.isDigest(digest), exactEvidence.contains(where: {
-                ($0["attachment_id"].string ?? $0["artifact_id"].string).opaqueID == attachment.opaqueID &&
-                    $0["sha256"].string == digest
-            }) else { throw WatchIssue.changed }
-            fields["target_attachment_id"] = .string(attachment)
-            fields["target_sha256"] = .string(digest)
-        }
+        let exactEvidence = try Self.exactEvidence(request, review: review, ticket: ticket, project: project, fields: &fields)
         evidence = try exactEvidence.map {
             guard let ticket, let target = EvidenceTarget($0, ticket: ticket, reference: true),
                   target.revision != nil, target.objectVersion != nil else { throw ClientError.invalidResponse }
@@ -275,6 +249,47 @@ struct OwnerRequest: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         draftScope = .init(projectID: project, form: "request:" + (try encoder.encode(identity)).ownerDigest)
+    }
+
+    private static func exactEvidence(
+        _ request: WatchValue, review: WatchValue, ticket: WatchID?, project: String,
+        fields: inout [String: WatchValue]
+    ) throws -> [WatchValue] {
+        var exactEvidence = request["inspection_targets"].array
+        if let reviewID = request["review_request_id"].string {
+            exactEvidence += try reviewEvidence(reviewID, request: request, review: review, ticket: ticket, project: project, fields: &fields)
+        }
+        if let attachment = request["target_attachment_id"].string {
+            let digest = try request.requiredText("target_sha256")
+            guard EvidenceTarget.isDigest(digest), exactEvidence.contains(where: {
+                ($0["attachment_id"].string ?? $0["artifact_id"].string).opaqueID == attachment.opaqueID &&
+                    $0["sha256"].string == digest
+            }) else { throw WatchIssue.changed }
+            fields["target_attachment_id"] = .string(attachment)
+            fields["target_sha256"] = .string(digest)
+        }
+        return exactEvidence
+    }
+
+    private static func reviewEvidence(
+        _ reviewID: String, request: WatchValue, review: WatchValue, ticket: WatchID?, project: String,
+        fields: inout [String: WatchValue]
+    ) throws -> [WatchValue] {
+        guard let ticket, review["task"]["id"].string.opaqueID == ticket.id.opaqueID,
+              review["task"]["project_id"].string.opaqueID == project.opaqueID,
+              review["review_request"]["id"].string.opaqueID == reviewID.opaqueID,
+              let target = request["target_manifest_id"].string,
+              review["target_manifest"]["id"].string.opaqueID == target.opaqueID,
+              review["review_request"]["target_manifest_id"].string.opaqueID == target.opaqueID,
+              let digest = review["target_manifest"]["sha256"].string, EvidenceTarget.isDigest(digest)
+        else { throw WatchIssue.changed }
+        fields["review_request_id"] = .string(reviewID)
+        fields["expected_review_request_revision"] = .integer(try review["review_request"].requiredRevision())
+        fields["target_manifest_id"] = .string(target)
+        fields["target_manifest_sha256"] = .string(digest)
+        fields["expected_task_revision"] = .integer(try review["task"].requiredRevision())
+        fields["direction_cursor"] = .string(try review.requiredText("direction_cursor"))
+        return review["inspection_targets"].array
     }
 
     var title: String { record.text("title") ?? entry.title }
@@ -303,49 +318,63 @@ struct OwnerRequest: Sendable {
             method = "human_request_cancel"
         case .answer, .partial, .clarification, .cannotDo:
             method = "human_request_answer"
-            let explanation = draft.explanation.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard explanation.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
-            let answers = try questions.compactMap { try $0.answer(draft) }
-            let incomplete = answers.contains { $0["result"].string == "not_checked" }
-            if incomplete || response == .clarification || response == .cannotDo {
-                guard !explanation.isEmpty else { throw ClientError.invalidRequest }
-            }
-            let files: [WatchValue] = try fileQuestions.compactMap { item in
-                guard let selected = draft.files[item.id.opaqueID], !selected.isEmpty else { return nil }
-                guard item.kind != "directory", selected.count <= (item.multiple ? 100 : 1),
-                      Set(selected.map(\.objectID.opaqueID)).count == selected.count else { throw ClientError.invalidRequest }
-                return .object(["file_request_id": .string(item.id), "object_refs": .array(selected.map(\.wire))])
-            }
-            if response == .answer {
-                guard questions.filter(\.required).allSatisfy({ question in
-                    answers.contains { $0["question_id"].string.opaqueID == question.id.opaqueID }
-                }), fileQuestions.filter(\.required).allSatisfy({ file in
-                    files.contains { $0["file_request_id"].string.opaqueID == file.id.opaqueID }
-                }) else { throw ClientError.invalidRequest }
-                if !incomplete {
-                    guard Set(evidence).isSubset(of: inspected) else { throw WatchIssue.changed }
-                    fields["inspected_evidence"] = try .array(evidence.map { target in
-                        guard let digest = target.sha256, let version = target.objectVersion else {
-                            throw ClientError.invalidResponse
-                        }
-                        return .object(["attachment_id": .string(target.attachment), "sha256": .string(digest),
-                                        "object_version": .integer(version)])
-                    })
-                }
-            }
-            if response == .partial {
-                guard !answers.isEmpty || !files.isEmpty || !explanation.isEmpty else { throw ClientError.invalidRequest }
-                fields["partial"] = .boolean(true)
-            }
-            fields["response"] = .string([.answer, .partial].contains(response) ? "answered" : response.rawValue)
-            fields["answers"] = .array(answers)
-            fields["files"] = .array(files)
-            fields["explanation"] = .string(explanation)
+            try addResponse(response, draft: draft, inspected: inspected, fields: &fields)
         }
         return try OwnerAction(method, project: entry.id.project, subject: record.requiredText("id"), fields: fields) {
             let current = try await Self.read(client, entry: entry)
             guard current.fence == fence, current.questions == questions, current.fileQuestions == fileQuestions,
                   current.allowed.contains(response), current.evidence == evidence else { throw WatchIssue.changed }
+        }
+    }
+
+    private func addResponse(
+        _ response: RequestResponse, draft: RequestDraft, inspected: Set<EvidenceTarget>,
+        fields: inout [String: WatchValue]
+    ) throws {
+        let explanation = draft.explanation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard explanation.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
+        let answers = try questions.compactMap { try $0.answer(draft) }
+        let incomplete = answers.contains { $0["result"].string == "not_checked" }
+        if incomplete || response == .clarification || response == .cannotDo {
+            guard !explanation.isEmpty else { throw ClientError.invalidRequest }
+        }
+        let files: [WatchValue] = try fileQuestions.compactMap { item in
+            guard let selected = draft.files[item.id.opaqueID], !selected.isEmpty else { return nil }
+            guard item.kind != "directory", selected.count <= (item.multiple ? 100 : 1),
+                  Set(selected.map(\.objectID.opaqueID)).count == selected.count else { throw ClientError.invalidRequest }
+            return .object(["file_request_id": .string(item.id), "object_refs": .array(selected.map(\.wire))])
+        }
+        if response == .answer {
+            try requireCompleteAnswer(answers: answers, files: files, incomplete: incomplete, inspected: inspected, fields: &fields)
+        }
+        if response == .partial {
+            guard !answers.isEmpty || !files.isEmpty || !explanation.isEmpty else { throw ClientError.invalidRequest }
+            fields["partial"] = .boolean(true)
+        }
+        fields["response"] = .string([.answer, .partial].contains(response) ? "answered" : response.rawValue)
+        fields["answers"] = .array(answers)
+        fields["files"] = .array(files)
+        fields["explanation"] = .string(explanation)
+    }
+
+    private func requireCompleteAnswer(
+        answers: [WatchValue], files: [WatchValue], incomplete: Bool, inspected: Set<EvidenceTarget>,
+        fields: inout [String: WatchValue]
+    ) throws {
+        guard questions.filter(\.required).allSatisfy({ question in
+            answers.contains { $0["question_id"].string.opaqueID == question.id.opaqueID }
+        }), fileQuestions.filter(\.required).allSatisfy({ file in
+            files.contains { $0["file_request_id"].string.opaqueID == file.id.opaqueID }
+        }) else { throw ClientError.invalidRequest }
+        if !incomplete {
+            guard Set(evidence).isSubset(of: inspected) else { throw WatchIssue.changed }
+            fields["inspected_evidence"] = try .array(evidence.map { target in
+                guard let digest = target.sha256, let version = target.objectVersion else {
+                    throw ClientError.invalidResponse
+                }
+                return .object(["attachment_id": .string(target.attachment), "sha256": .string(digest),
+                                "object_version": .integer(version)])
+            })
         }
     }
 }

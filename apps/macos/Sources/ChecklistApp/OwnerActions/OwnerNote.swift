@@ -60,32 +60,48 @@ struct OwnerNoteDestination: Sendable {
         return try Self(subject: subject, token: destination.requiredText("token"), recipients: recipients)
     }
 
+    struct Routing {
+        var audience: String?
+        var exact: Recipient?
+        var direction = false
+        var correction: String?
+        var retraction = false
+
+        var kind: String { correction == nil ? "note" : (retraction ? "retraction" : "correction") }
+
+        func validate() throws {
+            guard audience.map({ ["holder", "orchestrator"].contains($0) }) != false,
+                  !direction || (exact == nil && audience == nil && correction == nil),
+                  correction == nil || (exact == nil && audience == nil),
+                  exact == nil || audience == nil,
+                  !retraction || correction != nil else { throw ClientError.invalidRequest }
+        }
+    }
+
     func action(
-        body: String, audience: String?, exact: Recipient? = nil, direction: Bool = false,
-        correction: String? = nil, retraction: Bool = false, mentions: OwnerNoteMentions? = nil,
-        client: ChecklistClient
+        body: String, routing: Routing = .init(), mentions: OwnerNoteMentions? = nil, client: ChecklistClient
     ) throws -> OwnerAction {
         let id = subject.id
-        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf8.count <= 16_000,
-              audience.map({ ["holder", "orchestrator"].contains($0) }) != false,
-              !direction || (exact == nil && audience == nil && correction == nil),
-              correction == nil || (exact == nil && audience == nil),
-              exact == nil || audience == nil,
-              !retraction || correction != nil else { throw ClientError.invalidRequest }
-        let kind = correction == nil ? "note" : (retraction ? "retraction" : "correction")
-        var fields: [String: WatchValue] = [subject.field: .string(id.id), "body": .string(body), "kind": .string(kind)]
-        if let exact {
+        guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf8.count <= 16_000 else {
+            throw ClientError.invalidRequest
+        }
+        try routing.validate()
+        var fields: [String: WatchValue] = [
+            subject.field: .string(id.id), "body": .string(body), "kind": .string(routing.kind),
+        ]
+        if let exact = routing.exact {
             guard recipients.contains(exact), subject.field == "task_id" else { throw WatchIssue.changed }
             fields["recipient"] = .object(["kind": .string("session"), "session_id": .string(exact.id)])
             fields["expected_recipient_generation"] = .string(exact.generation)
         } else {
             fields["expected_destination"] = .string(token)
         }
-        if let audience { fields["audience"] = .string(audience) }
-        if direction { fields["requires_action"] = .boolean(true) }
-        if let correction { fields["correction_of"] = .string(correction) }
+        if let audience = routing.audience { fields["audience"] = .string(audience) }
+        if routing.direction { fields["requires_action"] = .boolean(true) }
+        if let correction = routing.correction { fields["correction_of"] = .string(correction) }
         if let mentions {
-            guard subject.field == "task_id", exact == nil, audience == nil, !direction, correction == nil,
+            guard subject.field == "task_id", routing.exact == nil, routing.audience == nil,
+                  !routing.direction, routing.correction == nil,
                   mentions.subject == subject, mentions.bodyDigest == Data(body.utf8).ownerDigest,
                   mentions.resolved else { throw WatchIssue.changed }
             if let token = mentions.token { fields["mention_target"] = .string(token) }
@@ -144,12 +160,7 @@ struct OwnerNoteMentions {
         token = data["mention_target"].string
         let state = data["state"].string
         resolved = state == "prepared" || state == "untagged"
-        switch state {
-        case "prepared" where token?.isEmpty == false: break
-        case "untagged" where token == nil && tokens.isEmpty: break
-        case "needs_selection" where token == nil && !tokens.isEmpty: break
-        default: throw ClientError.invalidResponse
-        }
+        try Self.validate(state: state, token: token, hasTokens: !tokens.isEmpty)
         let bytes = Array(body.utf8)
         var lastEnd: Int64 = 0
         var parsed: [Mention] = []
@@ -161,21 +172,7 @@ struct OwnerNoteMentions {
                 throw ClientError.invalidResponse
             }
             lastEnd = end
-            let candidates = try row.requireArray("candidates")
-            let choices = try candidates.enumerated().map { index, choice in
-                let target = choice["target"]
-                guard choice["project_id"].string.opaqueID == subject.id.project.opaqueID else { throw WatchIssue.changed }
-                let id: String
-                switch target["kind"].string {
-                case "ticket" where Set(target.fields.keys) == ["kind", "task_id"]:
-                    id = try target.requiredText("task_id")
-                case "session" where Set(target.fields.keys) == ["kind", "session_id", "authorization_generation"]:
-                    id = try target.requiredText("session_id")
-                    _ = try target.requiredText("authorization_generation")
-                default: throw ClientError.invalidResponse
-                }
-                return Choice(id: index, title: (choice.text("label", "key") ?? id) + " · " + id, target: target)
-            }
+            let choices = try Self.choices(in: row, for: subject)
             switch row["state"].string {
             case "resolved":
                 guard let match = choices.first(where: { $0.target == row["target"] }) else {
@@ -191,6 +188,33 @@ struct OwnerNoteMentions {
         guard resolved || !parsed.isEmpty else { throw ClientError.invalidResponse }
         matches = parsed
         resolvedNames = names
+    }
+
+    private static func validate(state: String?, token: String?, hasTokens: Bool) throws {
+        switch state {
+        case "prepared" where token?.isEmpty == false: break
+        case "untagged" where token == nil && !hasTokens: break
+        case "needs_selection" where token == nil && hasTokens: break
+        default: throw ClientError.invalidResponse
+        }
+    }
+
+    private static func choices(in row: WatchValue, for subject: NoteSubject) throws -> [Choice] {
+        let candidates = try row.requireArray("candidates")
+        return try candidates.enumerated().map { index, choice in
+            let target = choice["target"]
+            guard choice["project_id"].string.opaqueID == subject.id.project.opaqueID else { throw WatchIssue.changed }
+            let id: String
+            switch target["kind"].string {
+            case "ticket" where Set(target.fields.keys) == ["kind", "task_id"]:
+                id = try target.requiredText("task_id")
+            case "session" where Set(target.fields.keys) == ["kind", "session_id", "authorization_generation"]:
+                id = try target.requiredText("session_id")
+                _ = try target.requiredText("authorization_generation")
+            default: throw ClientError.invalidResponse
+            }
+            return Choice(id: index, title: (choice.text("label", "key") ?? id) + " · " + id, target: target)
+        }
     }
 }
 

@@ -199,7 +199,7 @@ struct AgentReads: Sendable {
 
     func recipientGeneration(session: String, project: String) async throws -> String {
         let value = try await read(Self.receivedPath(session), project: project, cursor: nil, generation: nil,
-                                   limit: 1, reusable: false)
+                                   options: .recipientGeneration)
         guard let generation = value["send_target"]["recipient_generation"].string,
               let number = UInt64(generation), number > 0, String(number) == generation else {
             throw WatchIssue.changed
@@ -207,15 +207,22 @@ struct AgentReads: Sendable {
         return generation
     }
 
+    private enum ReadOptions {
+        case page, recipientGeneration
+
+        var limit: Int { self == .page ? 25 : 1 }
+        var reusable: Bool { self == .page }
+    }
+
     private func read(
         _ path: [String], project: String?, cursor: String?, generation: String?,
-        arguments: [URLQueryItem] = [], limit: Int = 25, reusable: Bool = true
+        arguments: [URLQueryItem] = [], options: ReadOptions = .page
     ) async throws -> WatchValue {
-        var args = arguments + [URLQueryItem(name: "limit", value: String(limit))]
+        var args = arguments + [URLQueryItem(name: "limit", value: String(options.limit))]
         if let project { args.append(.init(name: "project_id", value: project)) }
         if let cursor { args.append(.init(name: "cursor", value: cursor)) }
         let response = try await client.read(.init(path, arguments: args, projectID: project,
-                                                   scopeGeneration: generation, reusable: reusable))
+                                                   scopeGeneration: generation, reusable: options.reusable))
         guard response.body.count <= 256 * 1024 else { throw ClientError.responseTooLarge }
         return try response.decode(WatchValue.self)
     }

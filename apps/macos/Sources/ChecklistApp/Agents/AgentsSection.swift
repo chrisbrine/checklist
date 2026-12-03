@@ -102,17 +102,7 @@ private struct AgentsView: View {
             }
             .padding(14)
             Divider()
-            if visible {
-                HSplitView {
-                    roster.frame(minWidth: 205, idealWidth: 245, maxWidth: 310)
-                    received
-                }
-            } else if watcher.status == .stale || watcher.status == .waitingForReconciliation {
-                ContentUnavailableView("Agents unavailable", systemImage: "wifi.slash",
-                                       description: Text("Reconnect to refresh the roster and Received."))
-            } else {
-                ProgressView("Loading Agents…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+            agentContent
         }
         .task(id: ConnectionContext(coverage: coverage, ready: ready)) {
             if ready, let client = watcher.client, project.opaqueID.map({ projectIDs.contains($0) }) != false {
@@ -145,15 +135,90 @@ private struct AgentsView: View {
             }
         }
         .sheet(item: $preview) { selection in
-            if canPreview(selection), let message = messages.first(where: { $0.id == selection.message }) {
-                AgentMessagePreview(message: message, load: {
-                    let text = try await model.messageText(selection.message, session: selection.session,
-                                                           coverage: selection.coverage)
-                    guard canPreview(selection) else { throw CancellationError() }
-                    return text
-                }, close: { preview = nil })
-            } else {
-                Button("Close") { preview = nil }.keyboardShortcut(.cancelAction).padding()
+            previewSheet(selection)
+        }
+    }
+
+    @ViewBuilder
+    private func previewSheet(_ selection: Preview) -> some View {
+        if canPreview(selection), let message = messages.first(where: { $0.id == selection.message }) {
+            AgentMessagePreview(message: message, load: {
+                let text = try await model.messageText(selection.message, session: selection.session,
+                                                       coverage: selection.coverage)
+                guard canPreview(selection) else { throw CancellationError() }
+                return text
+            }, close: { preview = nil })
+        } else {
+            Button("Close") { preview = nil }.keyboardShortcut(.cancelAction).padding()
+        }
+    }
+
+    @ViewBuilder
+    private var agentContent: some View {
+        if visible {
+            HSplitView {
+                roster.frame(minWidth: 205, idealWidth: 245, maxWidth: 310)
+                received
+            }
+        } else if watcher.status == .stale || watcher.status == .waitingForReconciliation {
+            ContentUnavailableView("Agents unavailable", systemImage: "wifi.slash",
+                                   description: Text("Reconnect to refresh the roster and Received."))
+        } else {
+            ProgressView("Loading Agents…").frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var sessionRows: some View {
+        ForEach(model.sessions.page?.rows ?? [], id: \.identity) { session in
+            VStack(alignment: .leading, spacing: 4) {
+                Button(session.label) { model.setSession(session) }
+                    .buttonStyle(.borderless)
+                    .fontWeight(model.session?.identity == session.identity ? .semibold : .regular)
+                    .accessibilityAddTraits(model.session?.identity == session.identity ? .isSelected : [])
+                Text([session.provider, label(session.state), label(session.observation)].joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary)
+                if let time = session.lastObserved {
+                    Text("Last observed \(time)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private var computerRows: some View {
+        ForEach(model.computers.page?.rows ?? [], id: \.identity) { computer in
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    model.setMachine(model.machine.opaqueID == computer.identity ? nil : computer.id)
+                } label: {
+                    Label(computer.label, systemImage: model.machine.opaqueID == computer.identity ? "chevron.down" : "chevron.right")
+                }
+                .buttonStyle(.borderless)
+                if let time = computer.lastVerifiedContact {
+                    Text("Last verified contact \(time)").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+
+    private func receivedGroups(_ session: AgentSession) -> some View {
+        ForEach(projects.filter { row in groups.contains { $0.id.projectID == row.id.project.opaqueID } }) { row in
+            VStack(alignment: .leading, spacing: 12) {
+                Text(row.title).font(.headline)
+                ForEach(groups.filter { $0.id.projectID == row.id.project.opaqueID }) { group in
+                    receivedGroup(group, session: session)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func receivedGroup(_ group: AgentMessageGroup, session: AgentSession) -> some View {
+        if group.history {
+            DisclosureGroup("History · " + group.title) { contents(group, session: session) }
+        } else {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(group.title).font(.subheadline.weight(.semibold))
+                contents(group, session: session)
             }
         }
     }
@@ -179,37 +244,13 @@ private struct AgentsView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Computers").font(.headline)
                 if model.computers.page?.rows.isEmpty == true { Text("No computers").foregroundStyle(.secondary) }
-                ForEach(model.computers.page?.rows ?? [], id: \.identity) { computer in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Button {
-                            model.setMachine(model.machine.opaqueID == computer.identity ? nil : computer.id)
-                        } label: {
-                            Label(computer.label, systemImage: model.machine.opaqueID == computer.identity ? "chevron.down" : "chevron.right")
-                        }
-                        .buttonStyle(.borderless)
-                        if let time = computer.lastVerifiedContact {
-                            Text("Last verified contact \(time)").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
+                computerRows
                 paging(model.computers, move: model.pageComputers)
                 if model.machine != nil {
                     Divider()
                     Toggle("Include ended sessions", isOn: Binding(get: { model.includeEnded }, set: model.setIncludeEnded))
                     if model.sessions.page?.rows.isEmpty == true { Text("No sessions").foregroundStyle(.secondary) }
-                    ForEach(model.sessions.page?.rows ?? [], id: \.identity) { session in
-                        VStack(alignment: .leading, spacing: 4) {
-                            Button(session.label) { model.setSession(session) }
-                                .buttonStyle(.borderless)
-                                .fontWeight(model.session?.identity == session.identity ? .semibold : .regular)
-                                .accessibilityAddTraits(model.session?.identity == session.identity ? .isSelected : [])
-                            Text([session.provider, label(session.state), label(session.observation)].joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
-                            if let time = session.lastObserved {
-                                Text("Last observed \(time)").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                    sessionRows
                     paging(model.sessions, move: model.pageSessions)
                 }
                 if model.loading { ProgressView().controlSize(.small) }
@@ -224,33 +265,9 @@ private struct AgentsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let session = model.session {
-                    HStack {
-                        Text("Received · \(session.label)").font(.headline)
-                        Spacer()
-                        Button("Current work") {
-                            let selectedProject = projects.first { $0.id.project.opaqueID == project.opaqueID }?.id
-                            guard project == nil || selectedProject != nil else { return }
-                            openCurrentWork(session.id, selectedProject)
-                        }
-                        Button("Send note") { compose = Compose(session: session, ticket: nil, project: project) }
-                            .disabled(projects.isEmpty || model.loading)
-                    }
+                    receivedHeader(session)
                     if model.received.page != nil && groups.isEmpty { Text("No received messages").foregroundStyle(.secondary) }
-                    ForEach(projects.filter { row in groups.contains { $0.id.projectID == row.id.project.opaqueID } }) { row in
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text(row.title).font(.headline)
-                            ForEach(groups.filter { $0.id.projectID == row.id.project.opaqueID }) { group in
-                                if group.history {
-                                    DisclosureGroup("History · " + group.title) { contents(group, session: session) }
-                                } else {
-                                    VStack(alignment: .leading, spacing: 8) {
-                                        Text(group.title).font(.subheadline.weight(.semibold))
-                                        contents(group, session: session)
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    receivedGroups(session)
                     paging(model.received, move: model.pageReceived)
                 } else {
                     Text("Select a session to see what it received.").foregroundStyle(.secondary)
@@ -258,6 +275,20 @@ private struct AgentsView: View {
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func receivedHeader(_ session: AgentSession) -> some View {
+        HStack {
+            Text("Received · \(session.label)").font(.headline)
+            Spacer()
+            Button("Current work") {
+                let selectedProject = projects.first { $0.id.project.opaqueID == project.opaqueID }?.id
+                guard project == nil || selectedProject != nil else { return }
+                openCurrentWork(session.id, selectedProject)
+            }
+            Button("Send note") { compose = Compose(session: session, ticket: nil, project: project) }
+                .disabled(projects.isEmpty || model.loading)
         }
     }
 

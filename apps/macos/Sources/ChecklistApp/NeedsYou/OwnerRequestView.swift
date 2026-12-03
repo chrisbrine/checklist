@@ -24,12 +24,7 @@ struct OwnerRequestView: View {
             if let request { form(request) }
             else if issue == nil { ProgressView("Opening request…") }
             if let issue { Text(issue).foregroundStyle(.secondary) }
-            if let changed, let request {
-                HStack {
-                    Text("Form revision \(changed.record["form_revision"].integer ?? 0) is available.")
-                    Button("Use current form") { Task { await reconcile(request, to: changed) } }
-                }
-            }
+            changedForm
             if let receipt {
                 OwnerReceiptView(result: receipt, title: "Request action") {
                     Task { await recover(receipt.id) }
@@ -55,8 +50,7 @@ struct OwnerRequestView: View {
             Text(request.map { "\($0.title) · form \($0.record["form_revision"].integer ?? 0)" } ?? entry.title)
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data]) { result in
-            guard let request, let fileQuestion else { return }
-            if case .success(let url) = result { Task { await stage(url, request: request, question: fileQuestion) } }
+            importFile(result)
         }
     }
 
@@ -73,70 +67,10 @@ struct OwnerRequestView: View {
                 .id(request.draftScope)
             if !request.allowed.isEmpty {
                 ForEach(request.questions, id: \.id.opaqueID) { question in
-                    let id = question.id.opaqueID
-                    VStack(alignment: .leading, spacing: 5) {
-                        Text(question.prompt).bold()
-                        if question.type != "text" {
-                            if question.multiple {
-                                ForEach(question.options, id: \.id.opaqueID) { option in
-                                    let optionID = option.id.opaqueID
-                                    Toggle(option.title, isOn: Binding(
-                                        get: { (draft.selections[id] ?? []).contains(optionID) },
-                                        set: { enabled in
-                                            var values = draft.selections[id] ?? []
-                                            values.removeAll { $0 == optionID }
-                                            if enabled { values.append(optionID) }
-                                            draft.selections[id] = values
-                                        }
-                                    ))
-                                    .toggleStyle(.checkbox)
-                                }
-                            } else {
-                                Picker(question.prompt, selection: Binding(
-                                    get: { draft.selections[id]?.first },
-                                    set: { draft.selections[id] = $0.map { [$0] } ?? [] }
-                                )) {
-                                    Text("Choose…").tag(nil as OpaqueID?)
-                                    ForEach(question.options, id: \.id.opaqueID) { Text($0.title).tag(Optional($0.id.opaqueID)) }
-                                }
-                                .labelsHidden()
-                                .accessibilityLabel(question.prompt)
-                            }
-                        }
-                        if question.type == "text" || question.custom {
-                            TextField(question.type == "text" ? question.prompt : "Custom answer",
-                                      text: Binding(get: { draft.text[id] ?? "" },
-                                                    set: { draft.text[id] = $0 }), axis: .vertical)
-                                .textFieldStyle(.roundedBorder)
-                        }
-                    }
+                    questionFields(question)
                 }
                 ForEach(request.fileQuestions, id: \.id.opaqueID) { question in
-                    let id = question.id.opaqueID
-                    VStack(alignment: .leading) {
-                        Text(question.prompt).bold()
-                        if question.kind == "directory" {
-                            Text("This request requires a directory. Managed uploads accept files.")
-                                .foregroundStyle(.secondary)
-                        } else {
-                            ForEach(draft.files[id] ?? [], id: \.objectID.opaqueID) { file in
-                                HStack {
-                                    Text(file.name)
-                                    Button("Remove") { draft.files[id]?.removeAll { $0 == file } }
-                                }
-                            }
-                            Button("Choose and upload file…") { fileQuestion = question; showImporter = true }
-                                .disabled(busy || changed != nil ||
-                                          draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
-                                          (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
-                            ForEach(draft.pendingFiles.filter { $0.questionID.opaqueID == id }, id: \.id.opaqueID) { pending in
-                                Button("Check upload for \(pending.file.name)") {
-                                    Task { await recoverFile(pending, for: request) }
-                                }
-                                .disabled(busy || changed != nil)
-                            }
-                        }
-                    }
+                    fileFields(question, for: request)
                 }
                 TextField("Explanation or evidence notes", text: $draft.explanation, axis: .vertical)
                     .textFieldStyle(.roundedBorder)
@@ -159,6 +93,101 @@ struct OwnerRequestView: View {
                     }
                 }
             }
+        }
+    }
+
+    @ViewBuilder private var changedForm: some View {
+        if let changed, let request {
+            HStack {
+                Text("Form revision \(changed.record["form_revision"].integer ?? 0) is available.")
+                Button("Use current form") { Task { await reconcile(request, to: changed) } }
+            }
+        }
+    }
+
+    private func importFile(_ result: Result<URL, any Error>) {
+        guard let request, let fileQuestion else { return }
+        if case .success(let url) = result { Task { await stage(url, request: request, question: fileQuestion) } }
+    }
+
+    private func questionFields(_ question: RequestQuestion) -> some View {
+        let id = question.id.opaqueID
+        return VStack(alignment: .leading, spacing: 5) {
+            Text(question.prompt).bold()
+            questionOptions(question)
+            if question.type == "text" || question.custom {
+                TextField(question.type == "text" ? question.prompt : "Custom answer",
+                          text: Binding(get: { draft.text[id] ?? "" },
+                                        set: { draft.text[id] = $0 }), axis: .vertical)
+                    .textFieldStyle(.roundedBorder)
+            }
+        }
+    }
+
+    @ViewBuilder private func questionOptions(_ question: RequestQuestion) -> some View {
+        let id = question.id.opaqueID
+        if question.type != "text" {
+            if question.multiple {
+                ForEach(question.options, id: \.id.opaqueID) { option in
+                    optionToggle(option, questionID: id)
+                }
+            } else {
+                Picker(question.prompt, selection: Binding(
+                    get: { draft.selections[id]?.first },
+                    set: { draft.selections[id] = $0.map { [$0] } ?? [] }
+                )) {
+                    Text("Choose…").tag(nil as OpaqueID?)
+                    ForEach(question.options, id: \.id.opaqueID) { Text($0.title).tag(Optional($0.id.opaqueID)) }
+                }
+                .labelsHidden()
+                .accessibilityLabel(question.prompt)
+            }
+        }
+    }
+
+    private func optionToggle(_ option: RequestQuestion.Option, questionID id: OpaqueID) -> some View {
+        let optionID = option.id.opaqueID
+        return Toggle(option.title, isOn: Binding(
+            get: { (draft.selections[id] ?? []).contains(optionID) },
+            set: { enabled in
+                var values = draft.selections[id] ?? []
+                values.removeAll { $0 == optionID }
+                if enabled { values.append(optionID) }
+                draft.selections[id] = values
+            }
+        ))
+        .toggleStyle(.checkbox)
+    }
+
+    private func fileFields(_ question: RequestFileQuestion, for request: OwnerRequest) -> some View {
+        VStack(alignment: .leading) {
+            Text(question.prompt).bold()
+            if question.kind == "directory" {
+                Text("This request requires a directory. Managed uploads accept files.")
+                    .foregroundStyle(.secondary)
+            } else {
+                fileUploads(question, for: request)
+            }
+        }
+    }
+
+    @ViewBuilder private func fileUploads(_ question: RequestFileQuestion, for request: OwnerRequest) -> some View {
+        let id = question.id.opaqueID
+        ForEach(draft.files[id] ?? [], id: \.objectID.opaqueID) { file in
+            HStack {
+                Text(file.name)
+                Button("Remove") { draft.files[id]?.removeAll { $0 == file } }
+            }
+        }
+        Button("Choose and upload file…") { fileQuestion = question; showImporter = true }
+            .disabled(busy || changed != nil ||
+                      draft.pendingFiles.contains(where: { $0.questionID.opaqueID == id }) ||
+                      (draft.files[id]?.count ?? 0) >= (question.multiple ? 100 : 1))
+        ForEach(draft.pendingFiles.filter { $0.questionID.opaqueID == id }, id: \.id.opaqueID) { pending in
+            Button("Check upload for \(pending.file.name)") {
+                Task { await recoverFile(pending, for: request) }
+            }
+            .disabled(busy || changed != nil)
         }
     }
 

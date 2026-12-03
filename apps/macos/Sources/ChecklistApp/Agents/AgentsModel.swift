@@ -131,14 +131,7 @@ final class AgentsModel {
         guard bootstrap != nil || !removals.isEmpty || !affected.isEmpty else { return }
 
         if bootstrap != nil || !removals.isEmpty {
-            try generation.publish {
-                if bootstrap != nil { revoked = [] }
-                revoked.formUnion(removals.map(\.opaqueID))
-                reset()
-                if let project = coverage.project.opaqueID, revoked.contains(project) {
-                    issue = "Project access was revoked."
-                }
-            }
+            try generation.publish { invalidate(bootstrap: bootstrap != nil, removing: removals) }
         }
         await manual?.value
         guard self.client === client else { return }
@@ -148,6 +141,15 @@ final class AgentsModel {
         if receivedOnly && session == nil { return }
         try await load(from: receivedOnly ? .received : .computers, move: nil, generation: generation,
                        client: client, stamp: stamp)
+    }
+
+    private func invalidate(bootstrap: Bool, removing removals: [String]) {
+        if bootstrap { revoked = [] }
+        revoked.formUnion(removals.map(\.opaqueID))
+        reset()
+        if let project = coverage.project.opaqueID, revoked.contains(project) {
+            issue = "Project access was revoked."
+        }
     }
 
     private func reset() {
@@ -209,18 +211,8 @@ final class AgentsModel {
                     try await reads.sessions(machine: machine, project: scope.project, includeEnded: ended,
                                              cursor: cursor, generation: scope.generation)
                 }
-                try await Self.fetch(&people, move: move ?? .first, read: readSessions)
-                if let selected = priorSession?.identity {
-                    person = people.page?.rows.first { $0.identity == selected }
-                    if person == nil {
-                        do {
-                            person = try await Self.lookup(selected, first: people.cursor == nil ? people.page : nil,
-                                                           read: readSessions)
-                        } catch ClientError.refused(_, "CURSOR_RESET") {
-                            person = try await Self.lookup(selected, first: nil, read: readSessions)
-                        }
-                    }
-                }
+                person = try await Self.refreshSessions(&people, selected: priorSession?.identity,
+                                                        move: move ?? .first, read: readSessions)
                 if person == nil { notes = .init() }
             }
             if let session = person?.id, level == .received || move == nil {
@@ -240,15 +232,30 @@ final class AgentsModel {
             throw CancellationError()
         } catch {
             let stale = WatchIssue(error) == .stale
-            try publish {
-                loading = false
-                issue = ownerIssue(error)
-                guard !stale else { return }
-                if level == .computers { computers = .init() }
-                if level != .received { sessions = .init(); session = nil }
-                received = .init()
-            }
+            try publish { showFailure(error, from: level, stale: stale) }
             if generation != nil, stale { throw error }
+        }
+    }
+
+    private func showFailure(_ error: any Error, from level: Level, stale: Bool) {
+        loading = false
+        issue = ownerIssue(error)
+        guard !stale else { return }
+        if level == .computers { computers = .init() }
+        if level != .received { sessions = .init(); session = nil }
+        received = .init()
+    }
+
+    private static func refreshSessions(_ people: inout AgentPaging<AgentSession>, selected: OpaqueID?,
+                                        move: AgentPageMove, read: (String?) async throws -> AgentPage<AgentSession>)
+        async throws -> AgentSession? {
+        try await fetch(&people, move: move, read: read)
+        guard let selected else { return nil }
+        if let session = people.page?.rows.first(where: { $0.identity == selected }) { return session }
+        do {
+            return try await lookup(selected, first: people.cursor == nil ? people.page : nil, read: read)
+        } catch ClientError.refused(_, "CURSOR_RESET") {
+            return try await lookup(selected, first: nil, read: read)
         }
     }
 

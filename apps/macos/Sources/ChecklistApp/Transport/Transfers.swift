@@ -12,22 +12,60 @@ public struct TransferGrant: Sendable {
     public let range: Range<Int64>?
     public let objectBytes: Int64?
 
+    public struct Payload: Sendable {
+        let bytes: Int64
+        let sha256: String
+        let range: Range<Int64>?
+        let objectBytes: Int64?
+
+        public init(bytes: Int64, sha256: String, range: Range<Int64>? = nil, objectBytes: Int64? = nil) {
+            self.bytes = bytes
+            self.sha256 = sha256
+            self.range = range
+            self.objectBytes = objectBytes
+        }
+    }
+
     public init(
-        url: URL, scope: InstallationScope, projectID: String, bytes: Int64, sha256: String, expiresAt: Date,
-        headers: [String: String] = [:], range: Range<Int64>? = nil, objectBytes: Int64? = nil
+        url: URL, scope: InstallationScope, projectID: String, payload: Payload, expiresAt: Date,
+        headers: [String: String] = [:]
     ) {
         self.url = url
         self.scope = scope
         self.projectID = projectID
-        self.bytes = bytes
-        self.sha256 = sha256
+        self.bytes = payload.bytes
+        self.sha256 = payload.sha256
         self.expiresAt = expiresAt
         self.headers = headers
-        self.range = range
-        self.objectBytes = objectBytes
+        self.range = payload.range
+        self.objectBytes = payload.objectBytes
     }
 
     func request(_ method: String) throws -> URLRequest {
+        try validatePath(method)
+        var request = URLRequest(url: url, timeoutInterval: 45)
+        request.httpMethod = method
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+        try setGrantHeaders(on: &request)
+        if let range {
+            guard method == "GET", let objectBytes, range.lowerBound >= 0, range.lowerBound < range.upperBound,
+                  range.upperBound <= objectBytes, range.count == bytes, bytes <= 8 * 1024 * 1024,
+                  request.value(forHTTPHeaderField: "Range") == "bytes=\(range.lowerBound)-\(range.upperBound - 1)"
+            else { throw ClientError.invalidRequest }
+        } else if request.value(forHTTPHeaderField: "Range") != nil {
+            throw ClientError.invalidRequest
+        }
+        if method == "PUT" {
+            guard request.value(forHTTPHeaderField: "Content-Length") == String(bytes),
+                  request.value(forHTTPHeaderField: "x-amz-checksum-sha256") != nil else {
+                throw ClientError.invalidRequest
+            }
+        }
+        return request
+    }
+
+    private func validatePath(_ method: String) throws {
         guard bytes >= 0, sha256.isDigest, expiresAt > Date(),
               expiresAt.timeIntervalSinceNow <= 305, !projectID.isEmpty,
               let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -49,11 +87,9 @@ public struct TransferGrant: Sendable {
         default:
             throw ClientError.invalidRequest
         }
+    }
 
-        var request = URLRequest(url: url, timeoutInterval: 45)
-        request.httpMethod = method
-        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
+    private func setGrantHeaders(on request: inout URLRequest) throws {
         let grantHeader = "x-checklist-grant"
         for (name, value) in headers {
             guard !name.isEmpty, name.utf8.allSatisfy({ byte in
@@ -76,21 +112,6 @@ public struct TransferGrant: Sendable {
             }
         }
         guard request.value(forHTTPHeaderField: grantHeader) != nil else { throw ClientError.invalidRequest }
-        if let range {
-            guard method == "GET", let objectBytes, range.lowerBound >= 0, range.lowerBound < range.upperBound,
-                  range.upperBound <= objectBytes, range.count == bytes, bytes <= 8 * 1024 * 1024,
-                  request.value(forHTTPHeaderField: "Range") == "bytes=\(range.lowerBound)-\(range.upperBound - 1)"
-            else { throw ClientError.invalidRequest }
-        } else if request.value(forHTTPHeaderField: "Range") != nil {
-            throw ClientError.invalidRequest
-        }
-        if method == "PUT" {
-            guard request.value(forHTTPHeaderField: "Content-Length") == String(bytes),
-                  request.value(forHTTPHeaderField: "x-amz-checksum-sha256") != nil else {
-                throw ClientError.invalidRequest
-            }
-        }
-        return request
     }
 
     func validateDownload(_ response: HTTPURLResponse) throws {

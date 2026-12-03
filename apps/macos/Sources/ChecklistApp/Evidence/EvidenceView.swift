@@ -28,36 +28,45 @@ struct EvidenceView: View {
             if pending != nil && file == nil && issue == nil { ProgressView("Verifying file…") }
             if let issue { Text(issue.title).foregroundStyle(.secondary) }
             if let file {
-                Text("\(label(file.representation.rawValue)) · version \(file.version)")
-                Text(file.sha256).font(.callout.monospaced()).textSelection(.enabled)
-                if !file.released {
-                    Text("The server did not confirm release. The hold expires automatically.")
-                        .foregroundStyle(.secondary)
-                }
-                if showQuickLook {
-                    EvidenceQuickLook(url: file.url)
-                        .frame(height: 360)
-                        .id(file.url)
-                        .accessibilityLabel("Quick Look preview of \(target.name)")
-                }
+                verifiedFile(file)
             }
         }
         .task(id: pending) {
-            guard let pending, let client, connected else { return }
-            do {
-                let verified = try await EvidenceReader(client: client).read(target, as: pending)
-                guard !Task.isCancelled else { verified.discard(); return }
-                file = verified
-                showQuickLook = pending == .preview
-            } catch is CancellationError {
-                return
-            } catch {
-                guard !Task.isCancelled else { return }
-                issue = WatchIssue(error)
-            }
+            await readSelection()
         }
         .onChange(of: connected) { _, live in if !live { clear() } }
         .onDisappear(perform: clear)
+    }
+
+    private func readSelection() async {
+        guard let pending, let client, connected else { return }
+        do {
+            let verified = try await EvidenceReader(client: client).read(target, as: pending)
+            guard !Task.isCancelled else { verified.discard(); return }
+            file = verified
+            showQuickLook = pending == .preview
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            issue = WatchIssue(error)
+        }
+    }
+
+    @ViewBuilder
+    private func verifiedFile(_ file: EvidenceFile) -> some View {
+        Text("\(label(file.representation.rawValue)) · version \(file.version)")
+        Text(file.sha256).font(.callout.monospaced()).textSelection(.enabled)
+        if !file.released {
+            Text("The server did not confirm release. The hold expires automatically.")
+                .foregroundStyle(.secondary)
+        }
+        if showQuickLook {
+            EvidenceQuickLook(url: file.url)
+                .frame(height: 360)
+                .id(file.url)
+                .accessibilityLabel("Quick Look preview of \(target.name)")
+        }
     }
 
     private func select(_ representation: EvidenceRepresentation) {

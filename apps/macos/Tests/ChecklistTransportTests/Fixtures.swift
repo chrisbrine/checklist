@@ -15,13 +15,18 @@ enum ActivityFrame {
     static func ready(_ cursor: String) -> String { frame("ready", cursor: cursor, data: "{}") }
     static func checkpoint(_ cursor: String) -> String { frame("checkpoint", cursor: cursor, data: "{}") }
 
+    struct Entity {
+        var id: String? = "t"
+        var kind: String? = "ticket"
+        var revision: Int64? = 1
+    }
+
     static func change(
-        _ id: String, cursor: String, project: String?, entityID: String? = "t", entityKind: String? = "ticket",
-        revision: Int64? = 1, kind: String = "updated", occurredAt: String? = "2026-12-02T17:00:00.000001+00:00"
+        _ id: String, cursor: String, project: String?, entity: Entity? = .init(), kind: String = "updated", occurredAt: String? = "2026-12-02T17:00:00.000001+00:00"
     ) -> String {
         let fields: [String: Any] = [
-            "event_id": id, "project_id": project as Any? ?? NSNull(), "entity_id": entityID as Any? ?? NSNull(),
-            "entity_kind": entityKind as Any? ?? NSNull(), "revision": revision as Any? ?? NSNull(),
+            "event_id": id, "project_id": project as Any? ?? NSNull(), "entity_id": entity?.id as Any? ?? NSNull(),
+            "entity_kind": entity?.kind as Any? ?? NSNull(), "revision": entity?.revision as Any? ?? NSNull(),
             "kind": kind, "occurred_at": occurredAt as Any? ?? NSNull(),
         ]
         let data = try! JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys])
@@ -141,6 +146,23 @@ final class ScriptedService: @unchecked Sendable {
             else { deny(reply); return }
             self.pairChallenge = nil
             credentials(reply)
+        case ("POST", "/v1/auth/owner/challenges") where acceptsOwner:
+            guard let method = fields["method"] as? String, let command = fields["command_id"] as? String,
+                  let digest = fields["payload_sha256"] as? String else { deny(reply); return }
+            var challenge = challenge(purpose: "owner_command", method: method)
+            challenge["command_id"] = command
+            challenge["payload_sha256"] = digest
+            challenge["project_id"] = fields["project_id"] ?? NSNull()
+            commandChallenge = challenge
+            reply.json(["data": challenge], headers: ["Cache-Control": "no-store"])
+        default:
+            handleAuthentication(request, reply: reply)
+        }
+    }
+
+    private func handleAuthentication(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply) {
+        let fields = request.fields
+        switch (request.method, request.path) {
         case ("POST", "/v1/auth/token/challenge"):
             guard request.headers["authorization"] == "Bearer \(refresh)" else { deny(reply, status: 401); return }
             let challenge = challenge(purpose: "token_refresh", method: "POST /v1/auth/token/refresh")
@@ -165,15 +187,6 @@ final class ScriptedService: @unchecked Sendable {
             self.refreshChallenge = nil
             refresh = "owner.refresh.\(UUID().uuidString.lowercased()).\(Self.randomSecret())"
             credentials(reply)
-        case ("POST", "/v1/auth/owner/challenges") where acceptsOwner:
-            guard let method = fields["method"] as? String, let command = fields["command_id"] as? String,
-                  let digest = fields["payload_sha256"] as? String else { deny(reply); return }
-            var challenge = challenge(purpose: "owner_command", method: method)
-            challenge["command_id"] = command
-            challenge["payload_sha256"] = digest
-            challenge["project_id"] = fields["project_id"] ?? NSNull()
-            commandChallenge = challenge
-            reply.json(["data": challenge], headers: ["Cache-Control": "no-store"])
         default:
             reply.json(404, ["error": ["code": "NOT_FOUND"]])
         }

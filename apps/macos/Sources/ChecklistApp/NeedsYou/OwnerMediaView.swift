@@ -36,27 +36,37 @@ struct OwnerMediaView: View {
                 OwnerReceiptView(result: publication, title: "Publication") { Task { await refresh() } }
                 if case .committed = publication, decision == nil { Text("Decision pending") }
             }
-            if let decision {
-                OwnerReceiptView(result: decision, title: "Decision") { Task { await refresh() } }
-                if case .committed(_, let data) = decision {
-                    facts(data, fields: ["target_id", "disposition"])
-                    if !decisionConsumed {
-                        Button("Acknowledge receipt") {
-                            Task {
-                                await run {
-                                    try await MediaDecisionConfirmation.consume(decision, for: entry, using: client)
-                                    decisionConsumed = true
-                                    didSend()
-                                }
-                            }
-                        }
-                        .disabled(busy)
-                    }
-                }
-            }
+            decisionReceipt
             Button("Refresh review") { Task { await refresh(useCurrentTarget: true) } }.disabled(busy)
         }
         .task { await refresh() }
+    }
+
+    @ViewBuilder private var decisionReceipt: some View {
+        if let decision {
+            OwnerReceiptView(result: decision, title: "Decision") { Task { await refresh() } }
+            if case .committed(_, let data) = decision {
+                facts(data, fields: ["target_id", "disposition"])
+                if !decisionConsumed {
+                    acknowledgeButton(decision)
+                }
+            }
+        }
+    }
+
+    private func acknowledgeButton(_ decision: OwnerResult) -> some View {
+        Button("Acknowledge receipt") {
+            Task { await acknowledge(decision) }
+        }
+        .disabled(busy)
+    }
+
+    @MainActor private func acknowledge(_ decision: OwnerResult) async {
+        await run {
+            try await MediaDecisionConfirmation.consume(decision, for: entry, using: client)
+            decisionConsumed = true
+            didSend()
+        }
     }
 
     private func detail(_ review: MediaReview) -> some View {
@@ -93,25 +103,7 @@ struct OwnerMediaView: View {
 
     @ViewBuilder private func draftActions(_ review: MediaReview) -> some View {
         if case .pending(let id) = contextApproval, review.needsProjectContext || review.hasContextAttention {
-            if let saved = contextConfirmation {
-                if (try? saved.action(review: review, client: client)) != nil {
-                    contextFacts(saved.kind, review: review)
-                    if let reason = saved.reason { Text(reason) }
-                    Button("Retry original context action") {
-                        Task { await changeContext(saved.kind, review: review, retry: id) }
-                    }
-                } else {
-                    Text("The context changed after this action was confirmed.").foregroundStyle(.secondary)
-                }
-            } else if review.needsProjectContext || review.hasContextAttention {
-                let kind: MediaContextConfirmation.Action = review.needsProjectContext ? .approve : .reconcile
-                contextFacts(kind, review: review)
-                if kind == .reconcile {
-                    TextField("Original reason", text: $reconciliationReason).textFieldStyle(.roundedBorder)
-                }
-                Button("Retry original context action") { Task { await changeContext(kind, review: review, retry: id) } }
-                    .disabled(kind == .reconcile && reconciliationReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            retryContext(review, id: id)
         } else if review.needsProjectContext {
             contextFacts(.approve, review: review)
             Button("Approve this context") {
@@ -125,26 +117,56 @@ struct OwnerMediaView: View {
             }
             .disabled(reconciliationReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         } else if publication == nil {
-            Button("Preview ready items") { Task { await prepare(review) } }
-                .disabled(inspection(review) == nil)
-            if let preview {
-                Text("Ready items in \(review.round.text("title") ?? review.roundID)").font(.headline)
-                LazyVStack(alignment: .leading) {
-                    ForEach(preview.items, id: \.id.opaqueID) { item in
-                        VStack(alignment: .leading) {
-                            Text(item.id.opaqueID == entry.id.id.opaqueID ? "\(item.title) · decision item" : item.title)
-                            Text("Revision \(item.revision) · \(item.target) · \(item.basis)")
-                                .font(.caption.monospaced()).textSelection(.enabled)
-                        }
-                    }
-                }
-                Button("Publish these ready items") { Task { await publish(preview, review: review) } }
-                    .disabled(inspection(review) == nil)
-            }
+            publicationPreview(review)
         } else if case .pending(let id) = publication, let confirmation = publicationConfirmation,
                   confirmation.item.opaqueID == entry.id.id.opaqueID {
             Button("Retry original publication") { Task { await publish(review: review, retry: id) } }
                 .disabled(inspection(review) == nil)
+        }
+    }
+
+    @ViewBuilder private func retryContext(_ review: MediaReview, id: String) -> some View {
+        if let saved = contextConfirmation {
+            if (try? saved.action(review: review, client: client)) != nil {
+                contextFacts(saved.kind, review: review)
+                if let reason = saved.reason { Text(reason) }
+                Button("Retry original context action") {
+                    Task { await changeContext(saved.kind, review: review, retry: id) }
+                }
+            } else {
+                Text("The context changed after this action was confirmed.").foregroundStyle(.secondary)
+            }
+        } else {
+            let kind: MediaContextConfirmation.Action = review.needsProjectContext ? .approve : .reconcile
+            contextFacts(kind, review: review)
+            if kind == .reconcile {
+                TextField("Original reason", text: $reconciliationReason).textFieldStyle(.roundedBorder)
+            }
+            Button("Retry original context action") { Task { await changeContext(kind, review: review, retry: id) } }
+                .disabled(kind == .reconcile && reconciliationReason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
+    }
+
+    @ViewBuilder private func publicationPreview(_ review: MediaReview) -> some View {
+        Button("Preview ready items") { Task { await prepare(review) } }
+            .disabled(inspection(review) == nil)
+        if let preview {
+            Text("Ready items in \(review.round.text("title") ?? review.roundID)").font(.headline)
+            readyItems(preview.items)
+            Button("Publish these ready items") { Task { await publish(preview, review: review) } }
+                .disabled(inspection(review) == nil)
+        }
+    }
+
+    private func readyItems(_ items: [MediaSelection]) -> some View {
+        LazyVStack(alignment: .leading) {
+            ForEach(items, id: \.id.opaqueID) { item in
+                VStack(alignment: .leading) {
+                    Text(item.id.opaqueID == entry.id.id.opaqueID ? "\(item.title) · decision item" : item.title)
+                    Text("Revision \(item.revision) · \(item.target) · \(item.basis)")
+                        .font(.caption.monospaced()).textSelection(.enabled)
+                }
+            }
         }
     }
 
@@ -217,84 +239,103 @@ struct OwnerMediaView: View {
                 decision = nil
                 decisionConfirmation = nil
             }
-            let contextScope = MediaFeature.context.scope(for: entry)
-            var currentContextReview: MediaReview?
-            if let saved = try await client.featureCommand(for: contextScope) {
-                let receipt = try await client.recoverCommand(saved.id)
-                if let receipt, receipt.terminal {
-                    contextApproval = try await OwnerResult.observe(receipt, feature: contextScope, using: client)
-                } else {
-                    contextApproval = .pending(saved.id)
-                    contextConfirmation = try saved.content.map { try JSONDecoder().decode(MediaContextConfirmation.self, from: $0) }
-                    let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
-                    if receipt == nil, let confirmation = contextConfirmation {
-                        contextApproval = try await confirmation.recoverMissingReceipt(saved.id, review: current, using: client)
-                        if contextApproval == nil {
-                            contextConfirmation = nil
-                            reconciliationReason = ""
-                            contextNotice = "The earlier context action did not reach the server."
-                        }
-                    }
-                    if contextApproval == nil || ifPending(contextApproval) {
-                        if current.needsProjectContext || current.hasContextAttention {
-                            setReview(current)
-                            return
-                        }
-                        currentContextReview = current
-                    }
-                }
-                if case .committed = contextApproval {
-                    try await client.retireFeature(contextScope, commandID: saved.id)
-                    contextConfirmation = nil
-                }
-            } else if ifPending(contextApproval) {
-                contextApproval = nil
-                contextConfirmation = nil
-            }
-            let publicationScope = MediaFeature.publication.scope(for: entry)
-            if let saved = try await client.featureCommand(for: publicationScope) {
-                let result = try await OwnerResult.recoverFeature(saved.id, target: publicationScope, using: client)
-                publication = result
-                guard let content = saved.content else { throw ClientError.invalidResponse }
-                let confirmation = try JSONDecoder().decode(MediaPublicationConfirmation.self, from: content)
-                publicationConfirmation = confirmation
-                if case .pending = result {
-                    if confirmation.item.opaqueID == entry.id.id.opaqueID,
-                       let current = try? await MediaReview.read(client, entry: entry, checkListedTarget: false),
-                       current.state == "draft" {
-                        setReview(current)
-                    }
-                    return
-                }
-                do {
-                    if let current = try await confirmation.published(from: result, client: client, entry: entry) {
-                        setReview(current)
-                    }
-                } catch WatchIssue.changed where useCurrentTarget && decision == nil {
-                    let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
-                    // An explicit refresh can start a decision for a new published basis.
-                    // It cannot resume an unresolved decision or substitute an unrelated publication.
-                    guard case .committed(_, let data) = result, current.state == "open",
-                          data["manifest"]["id"].string.opaqueID == current.manifest.opaqueID,
-                          data["manifest"]["digest"].string == current.manifestDigest,
-                          confirmation.item.opaqueID == entry.id.id.opaqueID,
-                          current.target["published_from_target_id"].string.opaqueID == confirmation.selected.id.opaqueID
-                    else { throw WatchIssue.changed }
-                    setReview(current)
-                    inspected = []
-                    issue = "The published basis changed. Inspect the current originals before signing."
-                }
+            let currentContextReview = try await recoverContext()
+            if let currentContextReview, currentContextReview.needsProjectContext || currentContextReview.hasContextAttention {
+                setReview(currentContextReview)
                 return
-            } else if ifPending(publication) {
-                publication = nil
-                publicationConfirmation = nil
             }
+            if try await recoverPublication(useCurrentTarget: useCurrentTarget) { return }
             let current = if let currentContextReview {
                 currentContextReview
             } else {
                 try await MediaReview.read(client, entry: entry, checkListedTarget: !useCurrentTarget && contextApproval == nil)
             }
             setReview(current)
+        }
+    }
+
+    @MainActor private func recoverContext() async throws -> MediaReview? {
+        let contextScope = MediaFeature.context.scope(for: entry)
+        if let saved = try await client.featureCommand(for: contextScope) {
+            let receipt = try await client.recoverCommand(saved.id)
+            if let receipt, receipt.terminal {
+                contextApproval = try await OwnerResult.observe(receipt, feature: contextScope, using: client)
+            } else {
+                contextApproval = .pending(saved.id)
+                contextConfirmation = try saved.content.map { try JSONDecoder().decode(MediaContextConfirmation.self, from: $0) }
+                let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
+                try await recoverMissingContext(receipt, commandID: saved.id, review: current)
+                if contextApproval == nil || ifPending(contextApproval) { return current }
+            }
+            if case .committed = contextApproval {
+                try await client.retireFeature(contextScope, commandID: saved.id)
+                contextConfirmation = nil
+            }
+        } else if ifPending(contextApproval) {
+            contextApproval = nil
+            contextConfirmation = nil
+        }
+        return nil
+    }
+
+    @MainActor private func recoverMissingContext(
+        _ receipt: CommandReceipt?, commandID: String, review current: MediaReview
+    ) async throws {
+        if receipt == nil, let confirmation = contextConfirmation {
+            contextApproval = try await confirmation.recoverMissingReceipt(commandID, review: current, using: client)
+            if contextApproval == nil {
+                contextConfirmation = nil
+                reconciliationReason = ""
+                contextNotice = "The earlier context action did not reach the server."
+            }
+        }
+    }
+
+    @MainActor private func recoverPublication(useCurrentTarget: Bool) async throws -> Bool {
+        let publicationScope = MediaFeature.publication.scope(for: entry)
+        if let saved = try await client.featureCommand(for: publicationScope) {
+            let result = try await OwnerResult.recoverFeature(saved.id, target: publicationScope, using: client)
+            publication = result
+            guard let content = saved.content else { throw ClientError.invalidResponse }
+            let confirmation = try JSONDecoder().decode(MediaPublicationConfirmation.self, from: content)
+            publicationConfirmation = confirmation
+            if case .pending = result {
+                if confirmation.item.opaqueID == entry.id.id.opaqueID,
+                   let current = try? await MediaReview.read(client, entry: entry, checkListedTarget: false),
+                   current.state == "draft" {
+                    setReview(current)
+                }
+                return true
+            }
+            try await resolvePublication(result, confirmation: confirmation, useCurrentTarget: useCurrentTarget)
+            return true
+        } else if ifPending(publication) {
+            publication = nil
+            publicationConfirmation = nil
+        }
+        return false
+    }
+
+    @MainActor private func resolvePublication(
+        _ result: OwnerResult, confirmation: MediaPublicationConfirmation, useCurrentTarget: Bool
+    ) async throws {
+        do {
+            if let current = try await confirmation.published(from: result, client: client, entry: entry) {
+                setReview(current)
+            }
+        } catch WatchIssue.changed where useCurrentTarget && decision == nil {
+            let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
+            // An explicit refresh can start a decision for a new published basis.
+            // It cannot resume an unresolved decision or substitute an unrelated publication.
+            guard case .committed(_, let data) = result, current.state == "open",
+                  data["manifest"]["id"].string.opaqueID == current.manifest.opaqueID,
+                  data["manifest"]["digest"].string == current.manifestDigest,
+                  confirmation.item.opaqueID == entry.id.id.opaqueID,
+                  current.target["published_from_target_id"].string.opaqueID == confirmation.selected.id.opaqueID
+            else { throw WatchIssue.changed }
+            setReview(current)
+            inspected = []
+            issue = "The published basis changed. Inspect the current originals before signing."
         }
     }
 

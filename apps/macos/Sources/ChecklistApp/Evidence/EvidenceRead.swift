@@ -76,13 +76,22 @@ struct EvidenceReader: Sendable {
     private static let previewLimit: Int64 = 8 * 1024 * 1024
     let client: ChecklistClient
 
+    private struct LeaseRequest {
+        let project: String
+        let name: String
+        let representation: EvidenceRepresentation
+        let scope: InstallationScope
+        let form: String
+        let fields: [String: WatchValue]
+    }
+
     func read(_ target: EvidenceTarget, as representation: EvidenceRepresentation) async throws -> EvidenceFile {
         let scope = try await client.currentScope()
         let initial = try await metadata(target, representation: representation)
-        return try await readLease(project: target.ticket.project, name: target.name, representation: representation,
+        return try await readLease(.init(project: target.ticket.project, name: target.name, representation: representation,
                                    scope: scope, form: "\(target.attachment):\(representation.rawValue)", fields: [
             "attachment_id": .string(target.attachment), "representation": .string(representation.rawValue),
-        ], verify: {
+        ]), verify: {
             guard try await client.currentScope() == scope,
                   try await metadata(target, representation: representation) == initial,
                   try await client.currentScope() == scope else { throw WatchIssue.changed }
@@ -95,11 +104,11 @@ struct EvidenceReader: Sendable {
         let scope = try await client.currentScope()
         let project = target.project.rawValue
         let attachment = target.attachment.rawValue
-        return try await readLease(project: project, name: target.name, representation: .original, scope: scope,
+        return try await readLease(.init(project: project, name: target.name, representation: .original, scope: scope,
                                    form: "\(attachment):original:\(target.version)", fields: [
             "attachment_id": .string(attachment), "representation": .string("original"),
             "object_version": .integer(target.version),
-        ], verify: {
+        ]), verify: {
             guard try await client.currentScope() == scope else { throw WatchIssue.changed }
         }) { lease in
             // The server flattens current attachment fields and overlays the exact leased object fields.
@@ -121,11 +130,10 @@ struct EvidenceReader: Sendable {
         }
     }
 
-    private func readLease(project: String, name: String, representation: EvidenceRepresentation, scope: InstallationScope,
-                           form: String, fields: [String: WatchValue], verify: @Sendable () async throws -> Void,
+    private func readLease(_ request: LeaseRequest, verify: @Sendable () async throws -> Void,
                            grant: (WatchValue) throws -> TransferGrant) async throws -> EvidenceFile {
-        let lease = try await sendWatchCommand(client, method: "attachment_read", project: project,
-                                               form: form, fields: fields, verify: verify)
+        let lease = try await sendWatchCommand(client, method: "attachment_read", project: request.project,
+                                               form: request.form, fields: request.fields, verify: verify)
         guard let hold = lease["read_hold_id"].string, UUID(uuidString: hold) != nil else {
             throw ClientError.invalidResponse
         }
@@ -133,7 +141,7 @@ struct EvidenceReader: Sendable {
         do {
             let grant = try grant(lease)
             let version = try lease.requiredRevision("object_version")
-            let url = try await verifiedFile(grant, name: name, type: lease["content_type"].string)
+            let url = try await verifiedFile(grant, name: request.name, type: lease["content_type"].string)
             do {
                 try await verify()
                 result = .success((url, version, grant.sha256))
@@ -146,14 +154,14 @@ struct EvidenceReader: Sendable {
         }
         // Dismissal cancels the download, and the exact acquired hold still gets a release attempt.
         let release = Task.detached {
-            (try? await sendWatchCommand(client, method: "attachment_read_release", project: project, form: hold,
+            (try? await sendWatchCommand(client, method: "attachment_read_release", project: request.project, form: hold,
                                          fields: ["read_hold_id": .string(hold)]) {
-                guard try await client.currentScope() == scope else { throw WatchIssue.denied }
+                guard try await client.currentScope() == request.scope else { throw WatchIssue.denied }
             })?["read_hold_id"].string.opaqueID == hold.opaqueID
         }
         let released = await release.value
         let file = try result.get()
-        let verified = EvidenceFile(url: file.url, representation: representation, version: file.version,
+        let verified = EvidenceFile(url: file.url, representation: request.representation, version: file.version,
                                     sha256: file.digest, released: released)
         if Task.isCancelled { verified.discard(); throw CancellationError() }
         return verified
@@ -217,8 +225,8 @@ struct EvidenceReader: Sendable {
         let headers = transfer["headers"].fields
         let strings = headers.compactMapValues(\.string)
         guard headers.count == strings.count else { throw ClientError.invalidResponse }
-        return TransferGrant(url: url, scope: scope, projectID: project, bytes: bytes,
-                             sha256: digest, expiresAt: expiry, headers: strings)
+        return TransferGrant(url: url, scope: scope, projectID: project, payload: .init(bytes: bytes, sha256: digest),
+                             expiresAt: expiry, headers: strings)
     }
 
     func verifiedFile(_ grant: TransferGrant, name: String, type: String?) async throws -> URL {
@@ -272,7 +280,7 @@ func sendWatchCommand(_ client: ChecklistClient, method: String, project: String
     let receipt = try await client.sendOwnerCommand(.init(
         method: method, target: .init(projectID: project, form: method + ":" + form),
         arguments: JSONEncoder().encode(fields.merging(["project_id": .string(project)]) { current, _ in current }),
-        projectIDInBody: true
+        bodyFields: .init(projectID: true)
     ), verifyTarget: verify)
     let result = try JSONDecoder().decode(WatchValue.self, from: receipt.body)
     guard ["succeeded", "committed"].contains(receipt.outcome) else {

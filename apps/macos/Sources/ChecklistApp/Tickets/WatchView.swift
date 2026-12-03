@@ -11,33 +11,7 @@ struct WatchView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            List {
-                scopeButton("All Tickets", icon: "tray.full", id: nil)
-                Section("Projects") {
-                    load(model.projects) { projects in
-                        if projects.isEmpty { Text("No projects").foregroundStyle(.secondary) }
-                        ForEach(projects.filter { $0.value["archived"].bool != true }) {
-                            scopeButton($0.title, icon: "folder", id: $0.id)
-                        }
-                        let archived = projects.filter { $0.value["archived"].bool == true }
-                        if !archived.isEmpty {
-                            DisclosureGroup("Archived projects", isExpanded: $showArchivedProjects) {
-                                ForEach(archived) { scopeButton($0.title, icon: "archivebox", id: $0.id) }
-                            }
-                        }
-                    }
-                }
-            }
-            .listStyle(.sidebar)
-            .navigationSplitViewColumnWidth(min: 158, ideal: 198, max: 260)
-            .safeAreaInset(edge: .bottom) {
-                Text(connectionLabel)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(.bar)
-            }
+            sidebar
         } detail: {
             ZStack {
                 listing
@@ -68,6 +42,45 @@ struct WatchView: View {
         }
     }
 
+    private var sidebar: some View {
+        List {
+            scopeButton("All Tickets", icon: "tray.full", id: nil)
+            projectScopes
+        }
+        .listStyle(.sidebar)
+        .navigationSplitViewColumnWidth(min: 158, ideal: 198, max: 260)
+        .safeAreaInset(edge: .bottom) {
+            Text(connectionLabel)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.bar)
+        }
+    }
+
+    private var projectScopes: some View {
+        Section("Projects") {
+            load(model.projects) { projects in
+                if projects.isEmpty { Text("No projects").foregroundStyle(.secondary) }
+                ForEach(projects.filter { $0.value["archived"].bool != true }) {
+                    scopeButton($0.title, icon: "folder", id: $0.id)
+                }
+                archivedScopes(projects)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func archivedScopes(_ projects: [WatchRow]) -> some View {
+        let archived = projects.filter { $0.value["archived"].bool == true }
+        if !archived.isEmpty {
+            DisclosureGroup("Archived projects", isExpanded: $showArchivedProjects) {
+                ForEach(archived) { scopeButton($0.title, icon: "archivebox", id: $0.id) }
+            }
+        }
+    }
+
     private func scopeButton(_ title: String, icon: String, id: WatchID?) -> some View {
         Button { model.selectProject(id) } label: {
             Label(title, systemImage: icon)
@@ -80,39 +93,7 @@ struct WatchView: View {
 
     private var listing: some View {
         VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text(model.project?.title ?? (model.selectedProject == nil ? "All Tickets" : "Project"))
-                        .font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    if let project = model.selectedProject {
-                        Button("Project info", systemImage: "info.circle") { model.open(.project(project)) }
-                            .focused($focus, equals: .row(.project(project)))
-                    }
-                }
-                if model.selectedProject != nil {
-                    Picker("Project tab", selection: Binding(get: { model.tab }, set: model.selectTab)) {
-                        ForEach(WatchTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                }
-                if model.tab == .tickets {
-                    ticketControls
-                    if let session = model.query.actualAssignee {
-                        HStack {
-                            Text("Actual assignee · \(session)").lineLimit(1).truncationMode(.middle)
-                            Button("Clear assignee filter", systemImage: "xmark.circle") {
-                                var next = model.query
-                                next.actualAssignee = nil
-                                model.setQuery(next)
-                            }
-                        }
-                        .font(.subheadline)
-                    }
-                }
-            }
-            .padding(14)
+            listingHeader
             Divider()
             if model.status == .stale || model.status == .waitingForReconciliation {
                 Label("Offline. Displayed information may be out of date.", systemImage: "wifi.slash")
@@ -120,6 +101,51 @@ struct WatchView: View {
             }
             if model.tab == .tickets { ticketList } else { epicList }
         }
+    }
+
+    private var listingHeader: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(model.project?.title ?? (model.selectedProject == nil ? "All Tickets" : "Project"))
+                    .font(.title2.bold()).accessibilityAddTraits(.isHeader)
+                Spacer()
+                if let project = model.selectedProject {
+                    Button("Project info", systemImage: "info.circle") { model.open(.project(project)) }
+                        .focused($focus, equals: .row(.project(project)))
+                }
+            }
+            projectTab
+            if model.tab == .tickets {
+                ticketControls
+                if let session = model.query.actualAssignee {
+                    assigneeFilter(session)
+                }
+            }
+        }
+        .padding(14)
+    }
+
+    @ViewBuilder
+    private var projectTab: some View {
+        if model.selectedProject != nil {
+            Picker("Project tab", selection: Binding(get: { model.tab }, set: model.selectTab)) {
+                ForEach(WatchTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+        }
+    }
+
+    private func assigneeFilter(_ session: String) -> some View {
+        HStack {
+            Text("Actual assignee · \(session)").lineLimit(1).truncationMode(.middle)
+            Button("Clear assignee filter", systemImage: "xmark.circle") {
+                var next = model.query
+                next.actualAssignee = nil
+                model.setQuery(next)
+            }
+        }
+        .font(.subheadline)
     }
 
     private var ticketControls: some View {
@@ -216,52 +242,66 @@ struct WatchView: View {
                 if page.tasks.isEmpty && page.triages.isEmpty {
                     empty("No matching tickets")
                 } else {
-                    ScrollViewReader { proxy in
-                        List {
-                            let activeOnly = model.query.status == "active"
-                            ForEach(page.triages) { row in
-                                DisclosureGroup(isExpanded: Binding(get: { model.expandedTriages.contains(row.id) }, set: { _ in
-                                    model.toggle(row.id)
-                                })) {
-                                    ForEach(page.members(in: row)) { member in
-                                        if !activeOnly || member.category == "active" {
-                                            ticketButton(member, in: page)
-                                        }
-                                    }
-                                } label: {
-                                    Button {
-                                        model.open(.triage(row.id))
-                                    } label: {
-                                        VStack(alignment: .leading, spacing: 3) {
-                                            Text(row.title).fontWeight(.semibold)
-                                            Text(row.orchestrator).foregroundStyle(.secondary)
-                                            let statuses = statusCounts(row, activeOnly: activeOnly)
-                                            if !statuses.isEmpty { Text(statuses).font(.callout).foregroundStyle(.secondary) }
-                                        }
-                                    }
-                                    .buttonStyle(.plain)
-                                    .id(WatchDestination.triage(row.id))
-                                    .focused($focus, equals: .row(.triage(row.id)))
-                                }
-                            }
-                            ForEach(Array(statusGroups(page.ordinary, activeOnly: activeOnly).enumerated()), id: \.offset) { _, group in
-                                Section(group.title) {
-                                    ForEach(group.rows) { ticketButton($0, in: page) }
-                                }
-                            }
-                        }
-                        .listStyle(.inset)
-                        .onChange(of: model.navigation.focusRevision) { _, _ in
-                            if model.navigation.current == nil, case .row(let row) = model.navigation.focus {
-                                proxy.scrollTo(row)
-                            }
-                        }
-                    }
+                    ticketRows(page)
                 }
                 paging(previous: page.previous.map { token in { model.pageTickets(token) } },
                        next: page.next.map { token in { model.pageTickets(token) } })
             }
         }
+    }
+
+    private func ticketRows(_ page: WatchTicketPage) -> some View {
+        ScrollViewReader { proxy in
+            List {
+                let activeOnly = model.query.status == "active"
+                ForEach(page.triages) { row in
+                    triageRow(row, in: page, activeOnly: activeOnly)
+                }
+                ordinaryRows(page, activeOnly: activeOnly)
+            }
+            .listStyle(.inset)
+            .onChange(of: model.navigation.focusRevision) { _, _ in
+                scrollToFocusedRow(proxy)
+            }
+        }
+    }
+
+    private func ordinaryRows(_ page: WatchTicketPage, activeOnly: Bool) -> some View {
+        ForEach(Array(statusGroups(page.ordinary, activeOnly: activeOnly).enumerated()), id: \.offset) { _, group in
+            Section(group.title) {
+                ForEach(group.rows) { ticketButton($0, in: page) }
+            }
+        }
+    }
+
+    private func triageRow(_ row: WatchRow, in page: WatchTicketPage, activeOnly: Bool) -> some View {
+        DisclosureGroup(isExpanded: Binding(get: { model.expandedTriages.contains(row.id) }, set: { _ in
+            model.toggle(row.id)
+        })) {
+            ForEach(page.members(in: row)) { member in
+                if !activeOnly || member.category == "active" {
+                    ticketButton(member, in: page)
+                }
+            }
+        } label: {
+            triageButton(row, activeOnly: activeOnly)
+        }
+    }
+
+    private func triageButton(_ row: WatchRow, activeOnly: Bool) -> some View {
+        Button {
+            model.open(.triage(row.id))
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(row.title).fontWeight(.semibold)
+                Text(row.orchestrator).foregroundStyle(.secondary)
+                let statuses = statusCounts(row, activeOnly: activeOnly)
+                if !statuses.isEmpty { Text(statuses).font(.callout).foregroundStyle(.secondary) }
+            }
+        }
+        .buttonStyle(.plain)
+        .id(WatchDestination.triage(row.id))
+        .focused($focus, equals: .row(.triage(row.id)))
     }
 
     private func ticketButton(_ row: WatchRow, in page: WatchTicketPage) -> some View {
@@ -277,20 +317,22 @@ struct WatchView: View {
             VStack(spacing: 0) {
                 if epics.isEmpty { empty("No Epics") }
                 else {
-                    ScrollViewReader { proxy in
-                        List(epics) { row in
-                            rowButton(.epic(row.id), title: row.title, subtitle: epicCount(row))
-                        }
-                        .listStyle(.inset)
-                        .onChange(of: model.navigation.focusRevision) { _, _ in
-                            if model.navigation.current == nil, case .row(let row) = model.navigation.focus {
-                                proxy.scrollTo(row)
-                            }
-                        }
-                    }
+                    epicRows(epics)
                 }
                 paging(previous: model.epicPreviousAvailable ? { model.pageEpics(forward: false) } : nil,
                        next: model.epicNext == nil ? nil : { model.pageEpics(forward: true) })
+            }
+        }
+    }
+
+    private func epicRows(_ epics: [WatchRow]) -> some View {
+        ScrollViewReader { proxy in
+            List(epics) { row in
+                rowButton(.epic(row.id), title: row.title, subtitle: epicCount(row))
+            }
+            .listStyle(.inset)
+            .onChange(of: model.navigation.focusRevision) { _, _ in
+                scrollToFocusedRow(proxy)
             }
         }
     }
@@ -337,6 +379,12 @@ struct WatchView: View {
         .buttonStyle(.plain)
         .id(destination)
         .focused($focus, equals: .row(destination))
+    }
+
+    private func scrollToFocusedRow(_ proxy: ScrollViewProxy) {
+        if model.navigation.current == nil, case .row(let row) = model.navigation.focus {
+            proxy.scrollTo(row)
+        }
     }
 
     private func restoreFocus() {

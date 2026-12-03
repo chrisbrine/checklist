@@ -57,6 +57,44 @@ Owner: "Efficiency and quality are important in engineering. Both are important.
 - Review each implementation package before merge, build and install (a fresh, non-contributor reviewer with the reviewer brief, no Checklist writes), and fix its blocking findings first. A reject after an install costs a full round.
 - Measure repeated steps (build, stage, slot create, tests). When a step is slow, find and remove the cause before you repeat it.
 
+## Code quality limits (owner direction, 2 December 2026)
+
+Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse code where can while keeping things modular ... make them strict
+for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
+These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
+
+| Unit | Hard limit |
+| --- | --- |
+| Source file (Rust, Swift) | 500 lines |
+| Test file (Rust `tests/` or test module file, Swift `Tests/`) | 700 lines |
+| SQL migration file | 400 lines |
+| Function or method | 60 code lines (clippy `too_many_lines`) |
+| Cognitive complexity of one function | 15 |
+| Function arguments | 6 |
+| Block nesting depth | 4 |
+| Library crate or Swift module, non-test source | 10,000 lines |
+| One test target (one test binary) | 5,000 lines |
+
+- Crates: one crate owns one area. Area crates depend only on the core crates and the dependencies listed in the crate map of
+  `docs/server/architecture.md`; the checker refuses any other workspace dependency. No grab-bag `utils` or `common` crate.
+- Dead code: rustc `unused`, `dead_code`, `unreachable_code` and `unreachable_pub` are errors. No unused dependency, no unused public item
+  across the workspace, no commented-out code, no production item that only a test uses. Swift builds use `-warnings-as-errors`.
+- Reuse: a block of 20 or more identical lines (after whitespace and comment normalization) in two places fails. Put the shared code in the
+  lowest crate or module that owns the concept, and call it from both places.
+- Suppression: `#[allow]` is an error (`clippy::allow_attributes`). The only suppression is `#[expect(<lint>, reason = "...")]` on one item,
+  and each one needs a matching entry in `quality/exceptions.toml`. The checker fails on an entry without code and on code without an entry.
+- Exceptions (`quality/exceptions.toml`): each entry names the path or item, the rule, a cap (the measured value; it can never grow), the
+  reason, the date and the independent review that approved it. Allowed reasons only: generated code; a migration already applied to a
+  deployed store; a verbatim external format or captured fixture that must stay byte-exact; one declarative table whose entries must be read
+  and changed together; a signature that an external trait or API forces. "Easier", "faster", "temporary", "only a test" and "needs a
+  refactor" are not reasons. An exception is the last choice after a split or a reuse was tried, and the entry says why they failed.
+- Baseline: until the quality refactor finishes, `quality/baseline.toml` lists the violations that existed on 2 December 2026. A new
+  violation, or a growth of a listed one, fails at once. The baseline only shrinks and is empty before the server 9A security review.
+- The legacy Swift app (`Sources/`, `Tests/`, `Package.swift` at the repository root) retires at cutover 10B. It is frozen under the
+  baseline rule: no new violation, no refactor.
+- Checks: `quality` runs in `cargo test --workspace`, `server/scripts/check.sh`, the service gates, the Swift app check and the staged-tree
+  commit check. Never skip it, and never edit the limits, the baseline or an exception to make a change pass.
+
 ## Authoritative documents
 
 Domain: docs/domain.md. Commands: docs/mcp-contract.md. Persistence/backup: docs/database-storage.md. Profile/adapter identity: docs/agent-profiles.md. Assistant contact/notifications: docs/assistant-plugin.md. Project settings: docs/project-customization.md. Provider qualification: docs/integrations.md. Observable release criteria: docs/acceptance.md.

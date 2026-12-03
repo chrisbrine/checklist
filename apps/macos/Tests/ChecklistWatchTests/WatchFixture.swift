@@ -70,12 +70,17 @@ final class WatchFixture: @unchecked Sendable {
          "active_attention": true, "epic_id": epic, "revision": 4, "brief": "Check the exact result."]
     }
 
+    struct PageCursors {
+        var next: String?
+        var previous: String?
+    }
+
     static func page(tasks: [[String: Any]], triages: [[String: Any]] = [], ordinary: [String]? = nil,
-                     matched: Int = 31, scoped: Int = 50, next: String? = nil, previous: String? = nil) -> [String: Any] {
+                     matched: Int = 31, scoped: Int = 50, cursors: PageCursors = .init()) -> [String: Any] {
         ["data": ["schema_version": 1, "tickets_page": [
             "tasks": tasks, "triages": triages, "ordinary_ids": ordinary ?? tasks.compactMap { $0["id"] as? String },
-            "matched_count": matched, "scoped_count": scoped, "next_cursor": next as Any? ?? NSNull(),
-            "previous_cursor": previous as Any? ?? NSNull(), "has_more": next != nil,
+            "matched_count": matched, "scoped_count": scoped, "next_cursor": cursors.next as Any? ?? NSNull(),
+            "previous_cursor": cursors.previous as Any? ?? NSNull(), "has_more": cursors.next != nil,
             "statuses": [["id": "active-one", "project_id": "p", "name": "Editing"]],
             "tags": [["id": "tag-a", "project_id": "p", "name": "Tools"]],
             "epics": [["id": "epic", "project_id": "p", "name": "Release tools"]],

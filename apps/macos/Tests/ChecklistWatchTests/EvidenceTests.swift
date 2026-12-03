@@ -132,38 +132,7 @@ private final class EvidenceScenario: @unchecked Sendable {
             reply.json(["command_id": UUID().uuidString.lowercased(), "command_admission": ScriptedService.randomSecret()],
                        headers: ["Cache-Control": "no-store"])
         case ("POST", "/v1/commands/attachment_read"), ("POST", "/v1/commands/attachment_read_release"):
-            let valid = service.verifiesCommand(request, projectIDInBody: true) && request.fields["project_id"] as? String == "p"
-            validCommands.add(valid)
-            guard valid, let id = request.headers["checklist-command-id"] else { return false }
-            if request.path.hasSuffix("_release"), let hold = request.fields["read_hold_id"] as? String {
-                releases.add(hold)
-                reply.json(["command_id": id, "command_outcome": "succeeded", "data": ["read_hold_id": hold]])
-            } else if mode == .refused || mode == .missing {
-                reply.json(mode == .refused ? 403 : 410, [
-                    "command_id": id, "command_outcome": "rejected",
-                    "error": ["code": mode == .refused ? "FORBIDDEN" : "OBJECT_UNAVAILABLE"],
-                ])
-            } else {
-                let selected = request.fields["representation"] as? String
-                let isPreview = selected == "preview" && mode != .fallback
-                let data = isPreview ? preview : original
-                let representation = isPreview ? "preview" : "original"
-                let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(mode == .expired ? -5 : 30))
-                var fields = WatchFixture.dictionary(metadata)
-                fields["size"] = data.count
-                fields["sha256"] = data.sha256
-                fields["object_version"] = isPreview ? 6 : 3
-                fields["offset"] = 0
-                fields["length"] = data.count
-                fields["eof"] = true
-                fields["read_hold_id"] = UUID().uuidString.lowercased()
-                if mode != .fallback { fields["representation"] = representation }
-                if mode == .wrongTicket { fields["task_id"] = "unrelated" }
-                fields["transfer"] = ["url": service.origin.description + "/checklist-managed/projects/p/file?shape=" + representation,
-                                      "headers": ["x-checklist-grant": grantID], "expires_at": expiry]
-                reply.json(["command_id": id, "command_outcome": "succeeded", "data": fields],
-                           headers: ["Cache-Control": "no-store"])
-            }
+            return routeReadCommand(request, reply, service)
         case ("GET", "/checklist-managed/projects/p/file"):
             guard request.headers["authorization"] == nil, request.headers["x-checklist-grant"] == grantID else { return false }
             let selected = WatchFixture.args(request)["shape"] ?? ""
@@ -172,6 +141,44 @@ private final class EvidenceScenario: @unchecked Sendable {
             reply.send(200, bytes: mode == .changedBytes ? Data(repeating: 65, count: data.count) : data,
                        headers: ["Cache-Control": "no-store"])
         default: return false
+        }
+        return true
+    }
+
+    private func routeReadCommand(
+        _ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService
+    ) -> Bool {
+        let valid = service.verifiesCommand(request, projectIDInBody: true) && request.fields["project_id"] as? String == "p"
+        validCommands.add(valid)
+        guard valid, let id = request.headers["checklist-command-id"] else { return false }
+        if request.path.hasSuffix("_release"), let hold = request.fields["read_hold_id"] as? String {
+            releases.add(hold)
+            reply.json(["command_id": id, "command_outcome": "succeeded", "data": ["read_hold_id": hold]])
+        } else if mode == .refused || mode == .missing {
+            reply.json(mode == .refused ? 403 : 410, [
+                "command_id": id, "command_outcome": "rejected",
+                "error": ["code": mode == .refused ? "FORBIDDEN" : "OBJECT_UNAVAILABLE"],
+            ])
+        } else {
+            let selected = request.fields["representation"] as? String
+            let isPreview = selected == "preview" && mode != .fallback
+            let data = isPreview ? preview : original
+            let representation = isPreview ? "preview" : "original"
+            let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(mode == .expired ? -5 : 30))
+            var fields = WatchFixture.dictionary(metadata)
+            fields["size"] = data.count
+            fields["sha256"] = data.sha256
+            fields["object_version"] = isPreview ? 6 : 3
+            fields["offset"] = 0
+            fields["length"] = data.count
+            fields["eof"] = true
+            fields["read_hold_id"] = UUID().uuidString.lowercased()
+            if mode != .fallback { fields["representation"] = representation }
+            if mode == .wrongTicket { fields["task_id"] = "unrelated" }
+            fields["transfer"] = ["url": service.origin.description + "/checklist-managed/projects/p/file?shape=" + representation,
+                                  "headers": ["x-checklist-grant": grantID], "expires_at": expiry]
+            reply.json(["command_id": id, "command_outcome": "succeeded", "data": fields],
+                       headers: ["Cache-Control": "no-store"])
         }
         return true
     }

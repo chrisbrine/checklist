@@ -37,44 +37,7 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Exact evidence").font(.headline)
                 ForEach(targets, id: \.self) { target in
-                    VStack(alignment: .leading) {
-                        Text(target.name)
-                        Text([(files[target]?.version ?? target.objectVersion).map { "Version \($0)" }, target.sha256].compactMap { $0 }
-                            .joined(separator: " · "))
-                            .font(.caption.monospaced()).textSelection(.enabled)
-                        HStack {
-                            if target.inlineText != nil {
-                                Button("Inspect text") {
-                                    selected = nil
-                                    issue = nil
-                                    quickLookURL = nil
-                                    shownInline = target
-                                }
-                            } else {
-                                Button("Inspect original") {
-                                    shownInline = nil
-                                    if let file = files[target] { quickLookURL = file.url }
-                                    else { selected = target }
-                                }
-                            }
-                            if files[target] != nil || shownInline == target {
-                                Button(inspected.contains(target) ? "Inspected" : "Mark inspected") {
-                                    inspected.insert(target)
-                                }
-                                .disabled(inspected.contains(target))
-                                if files[target] != nil, targets.count > 1 {
-                                    Toggle("Compare", isOn: Binding(
-                                        get: { comparing.contains(target) },
-                                        set: { show in
-                                            comparing.removeAll { $0 == target }
-                                            if show { comparing = Array((comparing + [target]).suffix(2)) }
-                                        }
-                                    ))
-                                    .toggleStyle(.checkbox)
-                                }
-                            }
-                        }
-                    }
+                    evidenceRow(target)
                 }
                 if selected != nil { ProgressView("Verifying original…") }
                 if let issue { Text(issue).foregroundStyle(.secondary) }
@@ -90,43 +53,10 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                 if let quickLookURL {
                     EvidenceQuickLook(url: quickLookURL).frame(height: 320).id(quickLookURL)
                 }
-                if comparing.count == 2 {
-                    HStack(alignment: .top) {
-                        ForEach(comparing, id: \.self) { target in
-                            VStack(alignment: .leading) {
-                                if let url = files[target]?.url, let image = thumbnail(url) {
-                                    Image(nsImage: image).resizable().scaledToFit()
-                                        .accessibilityLabel(target.name)
-                                        .frame(maxHeight: 230)
-                                } else if let url = files[target]?.url {
-                                    Button("Quick Look \(target.name)") { quickLookURL = url }
-                                }
-                                Text(target.name).font(.caption)
-                            }
-                            .frame(maxWidth: .infinity)
-                        }
-                    }
-                }
+                comparison
             }
             .task(id: selected) {
-                guard let target = selected else { return }
-                issue = nil
-                do {
-                    let file = try await target.readOriginal(using: client)
-                    guard !Task.isCancelled, selected == target else { file.discard(); return }
-                    if files.count >= 2, let evicted = files.keys.first(where: { !comparing.contains($0) }) ?? files.keys.first {
-                        files.removeValue(forKey: evicted)?.discard()
-                        comparing.removeAll { $0 == evicted }
-                    }
-                    files[target] = file
-                    shownInline = nil
-                    quickLookURL = file.url
-                } catch is CancellationError { return }
-                catch {
-                    guard !Task.isCancelled, selected == target else { return }
-                    issue = ownerIssue(error)
-                }
-                selected = nil
+                await loadOriginal()
             }
             .onDisappear {
                 shownInline = nil
@@ -136,6 +66,100 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                 comparing = []
             }
         }
+    }
+
+    private func evidenceRow(_ target: Target) -> some View {
+        VStack(alignment: .leading) {
+            Text(target.name)
+            Text([(files[target]?.version ?? target.objectVersion).map { "Version \($0)" }, target.sha256].compactMap { $0 }
+                .joined(separator: " · "))
+                .font(.caption.monospaced()).textSelection(.enabled)
+            HStack {
+                inspectionActions(target)
+            }
+        }
+    }
+
+    @ViewBuilder private func inspectionActions(_ target: Target) -> some View {
+        if target.inlineText != nil {
+            Button("Inspect text") {
+                selected = nil
+                issue = nil
+                quickLookURL = nil
+                shownInline = target
+            }
+        } else {
+            Button("Inspect original") {
+                shownInline = nil
+                if let file = files[target] { quickLookURL = file.url }
+                else { selected = target }
+            }
+        }
+        if files[target] != nil || shownInline == target {
+            Button(inspected.contains(target) ? "Inspected" : "Mark inspected") {
+                inspected.insert(target)
+            }
+            .disabled(inspected.contains(target))
+            if files[target] != nil, targets.count > 1 {
+                comparisonToggle(target)
+            }
+        }
+    }
+
+    private func comparisonToggle(_ target: Target) -> some View {
+        Toggle("Compare", isOn: Binding(
+            get: { comparing.contains(target) },
+            set: { show in
+                comparing.removeAll { $0 == target }
+                if show { comparing = Array((comparing + [target]).suffix(2)) }
+            }
+        ))
+        .toggleStyle(.checkbox)
+    }
+
+    @ViewBuilder private var comparison: some View {
+        if comparing.count == 2 {
+            HStack(alignment: .top) {
+                ForEach(comparing, id: \.self) { target in
+                    comparisonTile(target)
+                }
+            }
+        }
+    }
+
+    private func comparisonTile(_ target: Target) -> some View {
+        VStack(alignment: .leading) {
+            if let url = files[target]?.url, let image = thumbnail(url) {
+                Image(nsImage: image).resizable().scaledToFit()
+                    .accessibilityLabel(target.name)
+                    .frame(maxHeight: 230)
+            } else if let url = files[target]?.url {
+                Button("Quick Look \(target.name)") { quickLookURL = url }
+            }
+            Text(target.name).font(.caption)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func loadOriginal() async {
+        guard let target = selected else { return }
+        issue = nil
+        do {
+            let file = try await target.readOriginal(using: client)
+            guard !Task.isCancelled, selected == target else { file.discard(); return }
+            if files.count >= 2, let evicted = files.keys.first(where: { !comparing.contains($0) }) ?? files.keys.first {
+                files.removeValue(forKey: evicted)?.discard()
+                comparing.removeAll { $0 == evicted }
+            }
+            files[target] = file
+            shownInline = nil
+            quickLookURL = file.url
+        } catch is CancellationError { return }
+        catch {
+            guard !Task.isCancelled, selected == target else { return }
+            issue = ownerIssue(error)
+        }
+        selected = nil
     }
 
     private func thumbnail(_ url: URL) -> NSImage? {

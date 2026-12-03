@@ -1,0 +1,13 @@
+# Phase A transcription of docs/server/architecture.md, Workspace and crate boundaries.
+# The architecture table is the source of truth. B1 replaces this copy with a
+# machine-readable block in that document when edits to existing paths open.
+[crates]
+checklist-api = ["checklist-domain", "checklist-objects", "checklist-store"]
+checklist-cli = ["checklist-client", "checklist-domain"]
+checklist-client = ["checklist-domain"]
+checklist-difftest = ["checklist-client", "checklist-domain"]
+checklist-domain = []
+checklist-objects = ["checklist-domain", "checklist-store"]
+checklist-quality = []
+checklist-server = ["checklist-api", "checklist-domain", "checklist-objects", "checklist-store"]
+checklist-store = ["checklist-domain"]

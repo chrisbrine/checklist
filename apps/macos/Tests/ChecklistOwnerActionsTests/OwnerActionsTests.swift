@@ -57,18 +57,24 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             } catch { XCTAssertEqual(error as? ClientError, .stale) }
 
             await client.close()
-            let replacement = try await fixture.reopen()
-            let reopened = try await OwnerRequest.read(replacement, entry: reviewEntry())
-            XCTAssertEqual(reopened.draftScope, evidence.draftScope)
-            let retained = try await replacement.draft(for: reopened.draftScope)
-            XCTAssertEqual(retained, bytes)
-            let pendingDraft = try await replacement.draft(for: unresolved.draftScope)
-            XCTAssertEqual(pendingDraft, bytes)
-            let pendingCommand = try await replacement.featureCommand(for: unresolved.draftScope)
-            XCTAssertEqual(pendingCommand?.id, pending.id)
-            await replacement.close()
+            try await assertRelaunchedDrafts(fixture: fixture, evidenceScope: evidence.draftScope, bytes: bytes,
+                                            unresolvedScope: unresolved.draftScope, commandID: pending.id)
             XCTAssertEqual(fixture.requests(answersPath).count, 35)
         }
+    }
+
+    private func assertRelaunchedDrafts(fixture: OwnerFixture, evidenceScope: DraftScope, bytes: Data,
+                                       unresolvedScope: DraftScope, commandID: String) async throws {
+        let replacement = try await fixture.reopen()
+        let reopened = try await OwnerRequest.read(replacement, entry: reviewEntry())
+        XCTAssertEqual(reopened.draftScope, evidenceScope)
+        let retained = try await replacement.draft(for: reopened.draftScope)
+        XCTAssertEqual(retained, bytes)
+        let pendingDraft = try await replacement.draft(for: unresolvedScope)
+        XCTAssertEqual(pendingDraft, bytes)
+        let pendingCommand = try await replacement.featureCommand(for: unresolvedScope)
+        XCTAssertEqual(pendingCommand?.id, commandID)
+        await replacement.close()
     }
 
     func testInboxCountUsesReadyRowsAndIgnoresLegacyHumanTickets() async throws {
@@ -167,24 +173,27 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
                 .send(using: fixture.client, scope: scope)
             guard case .committed(_, let complete) = pass else { return XCTFail("Expected recorded verdict") }
             XCTAssertEqual(complete["complete"].bool, true)
-            let writes = fixture.requests("/v1/commands/human_request_answer")
-            XCTAssertEqual(writes.count, 3)
-            XCTAssertEqual(writes.first?.fields["partial"] as? Bool, true)
-            XCTAssertNil(writes[1].fields["inspected_evidence"])
-            let sent = try XCTUnwrap(writes.last?.fields)
-            XCTAssertEqual(sent["form_revision"] as? Int, 7)
-            XCTAssertEqual(sent["expected_revision"] as? Int, 11)
-            XCTAssertEqual(sent["expected_task_revision"] as? Int, 13)
-            XCTAssertEqual(sent["expected_review_request_revision"] as? Int, 2)
-            XCTAssertEqual(sent["target_manifest_id"] as? String, "manifest")
-            XCTAssertEqual(sent["target_manifest_sha256"] as? String, fixtureDigest)
-            XCTAssertEqual(sent["direction_cursor"] as? String, "observed-direction")
-            XCTAssertEqual((sent["inspected_evidence"] as? [[String: Any]])?.first?["object_version"] as? Int, 3)
-            let files = (sent["files"] as? [[String: Any]])?.first
-            XCTAssertEqual((files?["object_refs"] as? [[String: Any]])?.first?["object_id"] as? String, "managed-file")
-            XCTAssertNil(files?["paths"])
-            XCTAssertNil(sent["origin"])
+            try assertExactReviewWrites(fixture.requests("/v1/commands/human_request_answer"))
         }
+    }
+
+    private func assertExactReviewWrites(_ writes: [LoopbackHTTPS.Request]) throws {
+        XCTAssertEqual(writes.count, 3)
+        XCTAssertEqual(writes.first?.fields["partial"] as? Bool, true)
+        XCTAssertNil(writes[1].fields["inspected_evidence"])
+        let sent = try XCTUnwrap(writes.last?.fields)
+        XCTAssertEqual(sent["form_revision"] as? Int, 7)
+        XCTAssertEqual(sent["expected_revision"] as? Int, 11)
+        XCTAssertEqual(sent["expected_task_revision"] as? Int, 13)
+        XCTAssertEqual(sent["expected_review_request_revision"] as? Int, 2)
+        XCTAssertEqual(sent["target_manifest_id"] as? String, "manifest")
+        XCTAssertEqual(sent["target_manifest_sha256"] as? String, fixtureDigest)
+        XCTAssertEqual(sent["direction_cursor"] as? String, "observed-direction")
+        XCTAssertEqual((sent["inspected_evidence"] as? [[String: Any]])?.first?["object_version"] as? Int, 3)
+        let files = (sent["files"] as? [[String: Any]])?.first
+        XCTAssertEqual((files?["object_refs"] as? [[String: Any]])?.first?["object_id"] as? String, "managed-file")
+        XCTAssertNil(files?["paths"])
+        XCTAssertNil(sent["origin"])
     }
 
     func testRequestAttachmentRequiresExactEvidenceID() async throws {
