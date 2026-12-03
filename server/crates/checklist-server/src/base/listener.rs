@@ -1,6 +1,7 @@
 use axum::extract::connect_info::Connected;
 use axum_server::{AddrListener, Address};
 use checklist_api::activity::{SEND_BUDGET, StreamAuthority};
+use checklist_api_registry::registry::{ReceiptWaitDeadline, ReceiptWaitState};
 use futures_util::future::BoxFuture;
 use std::{
     future::Future,
@@ -92,6 +93,7 @@ pub(super) struct Peer {
 #[derive(Clone, Default)]
 pub(super) struct TransportOutput {
     authority: Arc<OnceLock<StreamAuthority>>,
+    pub(super) receipt_wait: ReceiptWaitDeadline,
     #[cfg(test)]
     probe: Arc<tests::WriteProbe>,
 }
@@ -120,10 +122,19 @@ pub(super) struct LimitedStream {
 
 impl LimitedStream {
     fn check_idle(&mut self, context: &mut Context<'_>) -> io::Result<()> {
-        if self.idle.as_mut().poll(context).is_ready() {
-            return Err(io::Error::new(io::ErrorKind::TimedOut, "connection idle"));
+        match self.output.receipt_wait.transport_state() {
+            // The handler owns the wait timer. Expiring the socket here could
+            // close it before HTTP/1 polls the handler for its timeout reply.
+            ReceiptWaitState::Waiting => return Ok(()),
+            ReceiptWaitState::Finished(at) => {
+                self.idle.as_mut().reset(at + CONNECTION_IDLE);
+            }
+            ReceiptWaitState::Idle => {}
         }
-        Ok(())
+        if self.idle.as_mut().poll(context).is_pending() {
+            return Ok(());
+        }
+        Err(io::Error::new(io::ErrorKind::TimedOut, "connection idle"))
     }
 
     fn record_activity(&mut self) {

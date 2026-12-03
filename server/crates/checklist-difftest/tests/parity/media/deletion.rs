@@ -2,6 +2,7 @@ use super::{
     AUTHORING, Assembly, OTHER_PROJECT, PROJECT, canceled_round, id, response_json, seed_project,
     step,
 };
+use crate::assembly::operation_wait::{ROUTE, error_code};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -12,18 +13,19 @@ const UNRELATED: &str = "different-round-import";
 pub(super) async fn run() {
     let mut server = Assembly::start().await;
     let (left_args, right_args) = prepare_deletions(&server).await;
-    let (left_id, right) = start_deletions(&server, &left_args, &right_args).await;
-    let blocker = wait_for_import(&server, &left_id).await;
+    let (accepted, right) = start_deletions(&server, &left_args, &right_args).await;
+    let left_id = accepted["operation_id"].as_str().unwrap();
+    let blocker = wait_for_import(&server, left_id).await;
     assert_eq!(blocker, IMPORT);
-    let publication = settle_exact_import(&mut server, &left_id).await;
+    let publication = settle_exact_import(&mut server, left_id).await;
     let (left, late, control) = resume_partial_deletion(
         &mut server,
         left_args["round_id"].as_str().unwrap(),
-        &left_id,
+        &accepted,
         publication,
     )
     .await;
-    assert!(left["error"].is_null(), "{}", left["error"]["code"]);
+    assert!(left["error"].is_null(), "{ROUTE}: {}", error_code(&left));
     assert_eq!(left["operation_id"], left_id);
     assert_ne!(left["operation_id"], right["operation_id"]);
     assert_deletion_receipts(
@@ -40,14 +42,17 @@ pub(super) async fn run() {
 async fn resume_partial_deletion(
     server: &mut Assembly,
     round_id: &str,
-    left_id: &str,
+    accepted: &Value,
     publication: sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> (Value, String, String) {
     server.stop_http();
     publication.rollback().await.unwrap();
+    let left_id = accepted["operation_id"].as_str().unwrap();
     let (late, control) = insert_late_deletion_events(&server.db.pool, left_id, round_id).await;
     server.restart_http_in_place().await;
-    let left = wait_for_deletion(server, left_id).await;
+    let left = server
+        .wait_for_terminal(&server.db.owner, Some(PROJECT), accepted)
+        .await;
     (left, late, control)
 }
 
@@ -79,20 +84,23 @@ async fn start_deletions(
     server: &Assembly,
     left_args: &Value,
     right_args: &Value,
-) -> (String, Value) {
+) -> (Value, Value) {
     let (left_reply, right_reply) = tokio::join!(
         server.owner_command("media_round_delete", Some(PROJECT), left_args),
         server.owner_command("media_round_delete", Some(OTHER_PROJECT), right_args),
     );
     let owner = &server.db.owner;
     let (_, accepted) = response_json(left_reply, StatusCode::ACCEPTED).await;
-    let left_id = accepted["operation_id"].as_str().unwrap().to_owned();
     assert_eq!(right_reply.status(), StatusCode::ACCEPTED);
     let (right_status, right) = server
         .terminal(owner, Some(OTHER_PROJECT), right_reply)
         .await;
-    assert_eq!(right_status, StatusCode::OK, "{}", right["error"]["code"]);
-    (left_id, right)
+    assert!(
+        right_status == StatusCode::OK,
+        "{ROUTE}: {}",
+        error_code(&right)
+    );
+    (accepted, right)
 }
 
 async fn seed_import_jobs(pool: &sqlx::PgPool, round_id: &str) {
@@ -149,7 +157,7 @@ async fn wait_for_import(server: &Assembly, left_id: &str) -> String {
     match blocker {
         Ok(blocker) => blocker,
         Err(_) => {
-            let operation = server
+            let (_, operation) = server
                 .wait_operation(&server.db.owner, left_id, Some(PROJECT), "0")
                 .await;
             let job: Option<(String, Option<String>)> = sqlx::query_as(
@@ -194,7 +202,7 @@ async fn assert_unrelated_import_leaves_deletion_parked(server: &Assembly, left_
         waiting_import(&server.db.pool, left_id).await.as_deref(),
         Some(IMPORT)
     );
-    let parked = server
+    let (_, parked) = server
         .wait_operation(&server.db.owner, left_id, Some(PROJECT), "0")
         .await;
     assert_eq!(parked["wait"]["finished"], false);
@@ -260,22 +268,6 @@ async fn insert_late_deletion_events(
     let late = late_deletion_event(pool, PROJECT, &member, &family).await;
     let control = late_deletion_event(pool, PROJECT, "other-retained-round", "media_round").await;
     (late, control)
-}
-
-async fn wait_for_deletion(server: &Assembly, left_id: &str) -> Value {
-    tokio::time::timeout(Duration::from_secs(55), async {
-        loop {
-            // Keep each request inside the listener's 15-second idle budget.
-            let reply = server
-                .wait_operation(&server.db.owner, left_id, Some(PROJECT), "2")
-                .await;
-            if reply["wait"]["finished"] == true {
-                break reply;
-            }
-        }
-    })
-    .await
-    .expect("settling the exact import resumes the original deletion")
 }
 
 async fn assert_deletion_receipts(pool: &sqlx::PgPool, results: [(&str, Value, Value); 2]) {

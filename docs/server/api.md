@@ -264,8 +264,16 @@ and wait observe only. Claim-producing terminal results can project a new claim 
 only after current attempt, binding and revocation checks. Report the original envelope
 (including failure) from compatibility wait. Accept zero and fractional seconds,
 default 45 s, clamp above 45 as in the Swift shim, and require the original project
-when scoped. A timeout returns `wait.finished=false`; disconnect or wait never
-cancels, restarts or acknowledges work.
+when scoped. Zero takes one authorized snapshot. A positive wait rechecks scope
+and reads the receipt serially. A read that finishes before the deadline supplies
+an immediate terminal reply, or an immediate reply with `wait.finished=false`
+if the operation is still pending and the next 250 ms poll would wake within
+50 ms of the deadline or later. The same delay and margin apply to transient lock
+and serialization retries. If a retry cannot fit, return `STORE_UNAVAILABLE`
+without receipt data. The deadline bounds each scoped read, including authorization
+and hydration. At expiry the service drops any outstanding read before polling it
+again and returns `STORE_UNAVAILABLE` without receipt data. Disconnect or wait
+never cancels, restarts or acknowledges work.
 
 Keep inspectable success and failure receipts for at least 30 days from their terminal
 time, subject to source removal and protected references. An expired body always
@@ -273,10 +281,10 @@ yields `COMMAND_RESULT_EXPIRED` from `command_status`, `operation_get` and
 `operation_wait`, including canonical error bodies. Retain the digest tombstone for
 the store lifetime. An expired failure cannot readmit work. The transaction that
 publishes a result or selected-file preview obeys the [removal fence](schema.md#removal-fences).
-The original owner device can recover a proved command ID after revocation. A
-revoked grant returns `RECEIPT_UNAVAILABLE` with that ID and no result. An
-authorized lookup of a purged result returns HTTP 410 and
-`COMMAND_RESULT_EXPIRED`.
+After revocation, the original owner device can recover a proved command ID.
+The service returns `RECEIPT_UNAVAILABLE` with that ID and no result. An agent
+denied access at the receipt scope check receives HTTP 403 and `FORBIDDEN`. An
+authorized lookup of a purged result returns HTTP 410 and `COMMAND_RESULT_EXPIRED`.
 
 Exact owner ticket reads, ticket context and exact Triage reads expose
 `owner_note_destination`. The observation includes the project and subject IDs,

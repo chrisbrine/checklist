@@ -87,7 +87,7 @@ async fn execute_step(
             location.unwrap().to_str().unwrap(),
             format!("/v1/operations/{operation}")
         );
-        let terminal = server
+        let (_, terminal) = server
             .wait_operation(&server.db.owner, operation, project, "20")
             .await;
         assert_ne!(

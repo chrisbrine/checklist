@@ -3,6 +3,7 @@ use super::{
     failure, id, json_response, owner_data, queued_failure, queued_ticket, scoped_owner_data,
     seed_project, send,
 };
+use crate::assembly::operation_wait::{ROUTE, error_code};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -167,15 +168,20 @@ async fn check_parked_receipts(
         };
         purge_control(server, project, ticket).await;
         let result = run_parked_intake(server, &pending).await;
-        assert_eq!(result["error"]["code"], intake["trace"][key]);
+        assert!(
+            result["error"]["code"] == intake["trace"][key],
+            "{ROUTE}: {}",
+            error_code(&result)
+        );
         let command = pending["command_id"].as_str().unwrap();
         let replay = send(server.get(&format!("/v1/commands/{command}"), owner)).await;
         failure(replay, &intake["trace"][key]).await;
         if let Some(literal) = literal {
             let result = run_parked_intake(server, &literal).await;
-            assert_eq!(
-                result["data"]["state"],
-                intake["trace"]["literal_foreign_project"]
+            assert!(
+                result["data"]["state"] == intake["trace"]["literal_foreign_project"],
+                "{ROUTE}: {}",
+                error_code(&result)
             );
         }
     }
@@ -286,6 +292,6 @@ async fn run_parked_intake(server: &Assembly, pending: &Value) -> Value {
     .unwrap();
     assert_eq!(updated.rows_affected(), 1);
     server
-        .wait_operation(&server.db.owner, operation, Some(PROJECT), "5")
+        .wait_for_terminal(&server.db.owner, Some(PROJECT), pending)
         .await
 }

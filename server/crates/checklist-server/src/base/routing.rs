@@ -143,6 +143,9 @@ async fn admit_application(
         Ok(admission) => Arc::new(admission),
         Err(error) => return error.status().into_response(),
     };
+    if let Some(ConnectInfo(output)) = parts.extensions.get::<ConnectInfo<TransportOutput>>() {
+        parts.extensions.insert(output.receipt_wait.clone());
+    }
     parts.extensions.insert(budget);
     let body = Body::from(Bytes::from_owner(RequestBody(admission.clone())));
     let request = Request::from_parts(parts, body);

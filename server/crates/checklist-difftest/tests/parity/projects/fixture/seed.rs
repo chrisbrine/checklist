@@ -218,7 +218,7 @@ async fn concurrent_epic_delete(server: &Assembly, project: Option<&str>, args: 
     };
     reached.expect("the deletion worker reached the held reference fence");
     writer.commit().await.unwrap();
-    let result = completion.await;
+    let (_, result) = completion.await;
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checklist.epics WHERE project_id=$1 AND id=$2)",
     )

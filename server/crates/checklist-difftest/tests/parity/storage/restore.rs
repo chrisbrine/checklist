@@ -2,10 +2,36 @@ use super::{
     operation_result, queued_ticket, seed_project, upload,
     worker::{captured_backup, private_worker},
 };
-use crate::{assembly::Assembly, identity_fixture::PROJECT};
+use crate::{
+    assembly::{Assembly, response_json},
+    identity_fixture::PROJECT,
+};
 use reqwest::{StatusCode, Url};
 use serde_json::{Value, json};
 use std::{env, fs, path::Path, time::Duration};
+
+pub(super) async fn queued_backup_wait_returns_pending_past_socket_idle() {
+    let server = Assembly::start().await;
+    // A capture stays queued while the private worker is absent.
+    let accepted = server
+        .owner_command(
+            "backup_create",
+            None,
+            &json!({"reason":"receipt wait fixture"}),
+        )
+        .await;
+    let (_, body) = response_json(accepted, StatusCode::ACCEPTED).await;
+    let operation = body["operation_id"].as_str().unwrap();
+    let start = tokio::time::Instant::now();
+    let (_, reply) = server
+        .wait_operation(&server.db.owner, operation, None, "20")
+        .await;
+    // The final authorized read may reply during the last poll interval plus margin.
+    assert!(start.elapsed() >= Duration::from_millis(19_700));
+    assert_eq!(reply["operation_id"], operation);
+    assert_eq!(reply["wait"]["finished"], false);
+    assert_eq!(reply["data"]["state"], "queued");
+}
 
 pub(super) async fn signed_managed_restore_reaches_original_receipt_and_fences_a_separate_copy() {
     let server = Assembly::start().await;

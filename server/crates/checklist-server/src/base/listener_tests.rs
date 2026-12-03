@@ -18,7 +18,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use tokio::{
-    io::AsyncWriteExt,
+    io::{AsyncReadExt, AsyncWriteExt},
     sync::{Notify, mpsc},
     time::timeout,
 };
@@ -55,6 +55,7 @@ async fn fill_socket(stream: &mut LimitedStream) -> io::Result<()> {
 
 async fn serve_https(
     router: Router,
+    path: &str,
 ) -> (
     Control,
     tokio::task::JoinHandle<io::Result<()>>,
@@ -80,8 +81,79 @@ async fn serve_https(
     (
         control,
         server,
-        client.get(format!("https://localhost:{port}/v1/events")),
+        client.get(format!("https://localhost:{port}{path}")),
     )
+}
+
+#[tokio::test]
+async fn https_receipt_wait_survives_socket_idle_deadline() {
+    let path = "/v1/operations/test/wait";
+    let router = Router::new().route(
+        path,
+        get(
+            |ConnectInfo(output): ConnectInfo<TransportOutput>| async move {
+                let deadline = Instant::now() + CONNECTION_IDLE + Duration::from_secs(1);
+                let _wait = output.receipt_wait.begin();
+                tokio::time::sleep_until(deadline).await;
+                axum::http::StatusCode::ACCEPTED
+            },
+        ),
+    );
+    let (control, server, request) = serve_https(router, path).await;
+    let reply = request.send().await;
+    control.graceful_shutdown(Some(Duration::from_secs(1)));
+    server.await.unwrap().unwrap();
+    assert_eq!(reply.unwrap().status(), axum::http::StatusCode::ACCEPTED);
+}
+
+#[tokio::test]
+async fn pipelined_read_preserves_receipt_wait_deadline() {
+    let wait = CONNECTION_IDLE * 2 + Duration::from_secs(4);
+    let router = Router::new()
+        .route(
+            "/wait",
+            get(
+                move |ConnectInfo(output): ConnectInfo<TransportOutput>| async move {
+                    let deadline = Instant::now() + wait;
+                    let _wait = output.receipt_wait.begin();
+                    tokio::time::sleep_until(deadline).await;
+                    "wait completed"
+                },
+            ),
+        )
+        .route("/next", get(|| async { "pipeline completed" }));
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = socket.local_addr().unwrap();
+    let control = Control::new();
+    let server = tokio::spawn(
+        bounded_server(socket, 1, &control)
+            .serve(router.into_make_service_with_connect_info::<TransportOutput>()),
+    );
+    let mut peer = TcpStream::connect(address).await.unwrap();
+    let started = Instant::now();
+    peer.write_all(b"GET /wait HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    tokio::time::sleep(CONNECTION_IDLE + Duration::from_secs(1)).await;
+    peer.write_all(b"GET /next HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+        .await
+        .unwrap();
+    let mut reply = String::new();
+    let read = tokio::time::timeout_at(
+        started + wait + Duration::from_secs(3),
+        peer.read_to_string(&mut reply),
+    )
+    .await;
+    control.shutdown();
+    server.await.unwrap().unwrap();
+
+    read.unwrap().unwrap();
+    assert!(
+        started.elapsed() >= wait,
+        "connection closed before the wait deadline"
+    );
+    assert!(reply.contains("wait completed"), "{reply}");
+    assert!(reply.ends_with("pipeline completed"), "{reply}");
 }
 
 fn revocable_authority(allowed: Arc<AtomicBool>, refused: Arc<Notify>) -> StreamAuthority {
@@ -124,7 +196,7 @@ async fn pending_https_write_drops_buffered_bytes_when_authority_is_revoked() {
             stream_response(output, probes, authority)
         }),
     );
-    let (control, server, request) = serve_https(router).await;
+    let (control, server, request) = serve_https(router, "/v1/events").await;
     let mut reply = request.send().await.unwrap();
     assert!(reply.status().is_success());
     let probe = probe.recv().await.unwrap();
@@ -167,7 +239,7 @@ async fn heartbeat_response() -> Response {
 #[tokio::test]
 async fn quiet_https_connection_allows_successive_heartbeat_checks() {
     let router = Router::new().route("/v1/events", get(heartbeat_response));
-    let (control, server, request) = serve_https(router).await;
+    let (control, server, request) = serve_https(router, "/v1/events").await;
     let mut response = request.send().await.unwrap();
     for _ in 0..3 {
         let bytes = timeout(Duration::from_secs(18), response.chunk())

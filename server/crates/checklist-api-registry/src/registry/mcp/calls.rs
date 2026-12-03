@@ -5,6 +5,7 @@ pub(super) struct ToolCall<'a> {
     pub(super) params: &'a Value,
     pub(super) raw: &'a str,
     pub(super) inbox_budget: InboxBudget,
+    pub(super) transport: Option<&'a ReceiptWaitDeadline>,
 }
 
 impl Registry {
@@ -15,10 +16,7 @@ impl Registry {
         output: &mut ToolOutput,
     ) -> Value {
         let ToolCall {
-            name,
-            params,
-            raw,
-            inbox_budget,
+            name, params, raw, ..
         } = call;
         let Some(tool) = tools().iter().find(|entry| entry.name == name) else {
             return tool_result(
@@ -49,9 +47,7 @@ impl Registry {
             return tool_failure(Error::InvalidInput.into());
         }
         if tool.read_only {
-            return self
-                .read_tool(access, tool, &args, inbox_budget, output)
-                .await;
+            return self.read_tool(access, tool, &args, call, output).await;
         }
         self.mutate_tool(access, tool, params, raw, output).await
     }
@@ -60,11 +56,14 @@ impl Registry {
         access: &str,
         tool: &Tool,
         args: &Value,
-        inbox_budget: InboxBudget,
+        call: ToolCall<'_>,
         output: &mut ToolOutput,
     ) -> Value {
         if matches!(tool.name, "history_list" | "session_inbox") {
-            return match self.raw_read(access, tool.name, args, inbox_budget).await {
+            return match self
+                .raw_read(access, tool.name, args, call.inbox_budget)
+                .await
+            {
                 Ok(data) => {
                     output.raw = Some(raw_tool_result(&data));
                     Value::Null
@@ -75,7 +74,9 @@ impl Registry {
         let result = match tool.name {
             "service_info" => self.service_info().await.map_err(ReadError::from),
             "command_status" | "operation_get" | "operation_wait" => {
-                return self.receipt_tool(access, tool.name, args, output).await;
+                return self
+                    .receipt_tool(access, tool.name, args, call.transport, output)
+                    .await;
             }
             _ => self.read_named(access, tool.name, args).await,
         };
@@ -89,6 +90,7 @@ impl Registry {
         access: &str,
         name: &str,
         args: &Value,
+        transport: Option<&ReceiptWaitDeadline>,
         output: &mut ToolOutput,
     ) -> Value {
         let wait = match receipt_wait(name, args) {
@@ -123,7 +125,13 @@ impl Registry {
             Err(error) => return tool_failure(error.into()),
         };
         match self
-            .await_receipt(access, locator, args["project_id"].as_str(), wait)
+            .await_receipt(
+                access,
+                locator,
+                args["project_id"].as_str(),
+                wait,
+                transport,
+            )
             .await
         {
             Ok((receipt, raw, finished, waiting_reason)) => {

@@ -1,4 +1,5 @@
 use crate::{
+    assembly::operation_wait::{ROUTE, error_code},
     assembly::{Assembly, json_response, response_json, send, sign},
     identity_fixture::PROJECT,
 };
@@ -129,21 +130,14 @@ pub(super) async fn operation_result(
     if status == StatusCode::OK {
         return body;
     }
-    let operation = body["operation_id"]
-        .as_str()
-        .expect("accepted operation ID");
-    let id = body["command_id"].as_str().expect("accepted command ID");
     let owner = &server.db.owner;
-    let result = server.wait_operation(owner, operation, project, "20").await;
-    assert_eq!(
-        result["wait"]["finished"], true,
-        "operation did not finish before the wait deadline"
-    );
+    let result = server.wait_for_terminal(owner, project, &body).await;
     assert!(
         result["error"].is_null(),
-        "operation returned a domain error: {}",
-        result["error"]["code"].as_str().unwrap_or("no-code")
+        "{ROUTE}: {}",
+        error_code(&result)
     );
+    let id = body["command_id"].as_str().unwrap();
     let (_, receipt) = json_response(
         server.get(&format!("/v1/commands/{id}"), owner),
         StatusCode::OK,

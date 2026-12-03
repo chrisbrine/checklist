@@ -1,4 +1,4 @@
-use super::{Registry, bearer, commands, no_store, single};
+use super::{ReceiptWaitDeadline, Registry, bearer, commands, no_store, single};
 use axum::{
     Router,
     body::{Body, Bytes, to_bytes},

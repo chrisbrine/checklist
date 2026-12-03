@@ -1,5 +1,6 @@
 use super::{operation_result, owner_storage_action, seed_project, upload};
 use crate::{
+    assembly::operation_wait::{ROUTE, error_code},
     assembly::{Admission, Assembly, json_response, response_json, send, sign},
     identity_fixture::{OTHER_PROJECT, PROJECT},
 };
@@ -58,7 +59,7 @@ async fn interrupt_import(
     server.stop_http();
     structural.rollback().await.unwrap();
     server.restart_http_in_place().await;
-    let interrupted = server
+    let (_, interrupted) = server
         .wait_operation(&server.db.owner, &operation, Some(PROJECT), "0")
         .await;
     assert_eq!(interrupted["operation_id"], operation.as_str());
@@ -82,11 +83,9 @@ async fn resume_import(
     let (_, pending) = response_json(retry, StatusCode::ACCEPTED).await;
     assert_eq!(pending["operation_id"], operation);
     let first = server
-        .wait_operation(owner, operation, Some(PROJECT), "10")
+        .wait_for_terminal(owner, Some(PROJECT), accepted)
         .await;
-    assert_eq!(first["wait"]["finished"], true);
-    assert_eq!(first["command_id"], accepted["command_id"]);
-    assert!(first["error"].is_null(), "{}", first["error"]["code"]);
+    assert!(first["error"].is_null(), "{ROUTE}: {}", error_code(&first));
     let replay = operation_result(
         server,
         send(import_commit_request(server, args, admitted, &renewed)).await,

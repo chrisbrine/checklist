@@ -1,5 +1,8 @@
 use super::unavailable_receipt;
-use super::{super::Registry, agent_actions};
+use super::{
+    super::{ActiveReceiptWait, ReceiptWaitDeadline, Registry},
+    agent_actions,
+};
 use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::Response,
@@ -11,7 +14,14 @@ use checklist_store::{
     projects::ReadError,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{
+    future::{Future, poll_fn},
+    pin::pin,
+    sync::OnceLock,
+    task::Poll,
+    time::Duration,
+};
+use tokio::time::{Instant, sleep_until};
 
 impl Registry {
     pub(in crate::registry) async fn message_wire(
@@ -37,11 +47,12 @@ impl Registry {
         )))
     }
 
-    pub(in crate::registry) async fn bound_receipt(
+    async fn bound_receipt(
         &self,
         access: &str,
         locator: ReceiptLocator,
         project_hint: Option<&str>,
+        protection: &ReceiptWaitProtection<'_>,
     ) -> Result<BoundReceipt, AuthError> {
         let identity = &self.0.config.identity;
         let address = identity.receipt_address(access, locator).await?;
@@ -75,6 +86,7 @@ impl Registry {
             };
             return Err(error.into());
         }
+        protection.authorize();
         let (raw, waiting_reason) = if address.method == "message_send" {
             (self.message_wire(access, project, &receipt).await?, None)
         } else {
@@ -96,18 +108,14 @@ impl Registry {
         locator: ReceiptLocator,
         project: Option<&str>,
         wait: Option<Duration>,
+        transport: Option<&ReceiptWaitDeadline>,
     ) -> Result<WaitedReceipt, AuthError> {
-        let deadline = tokio::time::Instant::now() + wait.unwrap_or_default();
-        loop {
-            let observed = self.bound_receipt(access, locator, project).await;
-            if let Some(receipt) = wait_result(observed, deadline, wait.is_some())? {
-                return Ok(receipt);
-            }
-            tokio::time::sleep_until(
-                deadline.min(tokio::time::Instant::now() + Duration::from_millis(250)),
-            )
-            .await;
-        }
+        let protection = ReceiptWaitProtection::new(wait, transport);
+        wait_for_receipt(
+            || self.bound_receipt(access, locator, project, &protection),
+            wait,
+        )
+        .await
     }
 
     pub(in crate::registry) fn receipt_response(
@@ -169,34 +177,92 @@ impl Registry {
 type BoundReceipt = (Receipt, Option<String>, Option<&'static str>);
 type WaitedReceipt = (Receipt, Option<String>, Option<bool>, Option<&'static str>);
 
-fn wait_result(
-    observation: Result<BoundReceipt, AuthError>,
-    deadline: tokio::time::Instant,
-    waited: bool,
-) -> Result<Option<WaitedReceipt>, AuthError> {
-    match observation {
-        Ok((receipt, raw, reason)) => {
-            let running = matches!(&receipt.outcome, ReceiptOutcome::Operation(operation)
-                if matches!(operation.state, OperationState::Queued | OperationState::Running));
-            Ok(
-                (!running || tokio::time::Instant::now() >= deadline).then_some((
-                    receipt,
-                    raw,
-                    waited.then_some(!running),
-                    reason,
-                )),
-            )
+struct ReceiptWaitProtection<'a> {
+    transport: Option<&'a ReceiptWaitDeadline>,
+    active: OnceLock<ActiveReceiptWait<'a>>,
+}
+
+impl<'a> ReceiptWaitProtection<'a> {
+    fn new(wait: Option<Duration>, transport: Option<&'a ReceiptWaitDeadline>) -> Self {
+        Self {
+            transport: transport.filter(|_| wait.is_some_and(|duration| !duration.is_zero())),
+            active: OnceLock::new(),
         }
-        // A wait can overlap the worker's terminal receipt write. Keep
-        // observing after a rolled-back lock or serialization conflict.
-        Err(AuthError::Store(error))
-            if tokio::time::Instant::now() < deadline
-                && matches!(error.sqlstate(), Some("55P03" | "40001" | "40P01")) =>
-        {
-            Ok(None)
-        }
-        Err(error) => Err(error),
     }
+
+    fn authorize(&self) {
+        if let Some(transport) = self.transport {
+            self.active.get_or_init(|| transport.begin());
+        }
+    }
+}
+
+const RECEIPT_POLL_INTERVAL: Duration = Duration::from_millis(250);
+const RECEIPT_WAKE_MARGIN: Duration = Duration::from_millis(50);
+
+async fn wait_for_receipt<F: Future<Output = Result<BoundReceipt, AuthError>>>(
+    mut observe: impl FnMut() -> F,
+    wait: Option<Duration>,
+) -> Result<WaitedReceipt, AuthError> {
+    let Some(duration) = wait.filter(|duration| !duration.is_zero()) else {
+        return observe()
+            .await
+            .map(|receipt| observed_reply(receipt, wait.is_some()));
+    };
+    let deadline = Instant::now() + duration;
+    while Instant::now() < deadline {
+        let result = read_before_deadline(observe(), deadline).await;
+        let observed_at = Instant::now();
+        if observed_at >= deadline {
+            break;
+        }
+        let wake_at = observed_at + RECEIPT_POLL_INTERVAL;
+        let no_time_to_poll = deadline.saturating_duration_since(wake_at) <= RECEIPT_WAKE_MARGIN;
+        match result {
+            Ok(receipt) => {
+                let reply = observed_reply(receipt, true);
+                if reply.2 == Some(true) || no_time_to_poll {
+                    return Ok(reply);
+                }
+            }
+            Err(error) if !retryable_receipt_read(&error) => return Err(error),
+            Err(_) if no_time_to_poll => break,
+            Err(_) => {}
+        }
+        sleep_until(wake_at).await;
+    }
+    Err(Error::Database(None).into())
+}
+
+async fn read_before_deadline<F: Future<Output = Result<BoundReceipt, AuthError>>>(
+    read: F,
+    deadline: Instant,
+) -> Result<BoundReceipt, AuthError> {
+    let mut read = pin!(read);
+    let read = poll_fn(|cx| {
+        // The timer can round a fractional deadline up to the next tick.
+        if Instant::now() >= deadline {
+            return Poll::Ready(Err(Error::Database(None).into()));
+        }
+        read.as_mut().poll(cx)
+    });
+    tokio::select! {
+        biased;
+        _ = sleep_until(deadline) => Err(Error::Database(None).into()),
+        _result = read => _result,
+    }
+}
+
+fn retryable_receipt_read(error: &AuthError) -> bool {
+    // A wait can overlap the worker's terminal receipt write.
+    matches!(error, AuthError::Store(error)
+        if matches!(error.sqlstate(), Some("55P03" | "40001" | "40P01")))
+}
+
+fn observed_reply((receipt, raw, reason): BoundReceipt, waited: bool) -> WaitedReceipt {
+    let pending = matches!(&receipt.outcome, ReceiptOutcome::Operation(operation)
+        if matches!(operation.state, OperationState::Queued | OperationState::Running));
+    (receipt, raw, waited.then_some(!pending), reason)
 }
 
 async fn agent_receipt(
@@ -372,3 +438,6 @@ fn wire_terminal(id: &str, terminal: Terminal) -> (StatusCode, Value) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

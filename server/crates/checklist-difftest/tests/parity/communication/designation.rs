@@ -316,14 +316,11 @@ async fn check_stale_answer(
     );
     assert_eq!(stale["error"]["details"]["reason"], "revoked_after_answer");
     set_designation(server, revision + 2, None).await;
-    json_response(
-        server.get(
-            &format!("{receipt_path}?project_id={OTHER_PROJECT}"),
-            worker,
-        ),
-        StatusCode::FORBIDDEN,
-    )
-    .await;
+    let scoped_receipt = format!("{receipt_path}?project_id={OTHER_PROJECT}");
+    let (_, refused_receipt) =
+        json_response(server.get(&scoped_receipt, worker), StatusCode::FORBIDDEN).await;
+    assert_eq!(refused_receipt["error"]["code"], "FORBIDDEN");
+    assert!(refused_receipt.get("data").is_none());
     let (status, _) = foreign_call(
         server,
         worker,

@@ -205,7 +205,13 @@ async fn observe(
     let result = async {
         let access = bearer(&parts.headers)?;
         registry
-            .await_receipt(access, locator?, project.as_deref(), wait)
+            .await_receipt(
+                access,
+                locator?,
+                project.as_deref(),
+                wait,
+                parts.extensions.get(),
+            )
             .await
     }
     .await;

@@ -206,9 +206,11 @@ send. To roll the certificate on Unix, update the chain and key files and send
 SIGHUP to the server. A failed reload keeps the previous certificate. The
 replacement leaf must cover the configured DNS name or IP address. New
 connections have 3 seconds for the TLS handshake and 3 seconds for HTTP
-headers. HTTP/1 connections have a 15-second socket idle deadline. Each server
-allows 96 client and 8 operator connections. SIGTERM and Ctrl-C allow 5 seconds
-to drain.
+headers. HTTP/1 connections have a 15-second socket idle deadline. Once the
+service authorizes the scoped operation receipt, it suspends that idle deadline
+through receipt hydration and retries until the wait ends. The 15-second idle
+window then resumes. Each server allows 96 client and 8 operator connections.
+SIGTERM and Ctrl-C allow 5 seconds to drain.
 
 `local_http` explicitly enables a loopback development listener. The
 `private_proxy` profile offers a loopback HTTP backend to a proxy and requires

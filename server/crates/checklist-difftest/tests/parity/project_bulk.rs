@@ -294,7 +294,7 @@ async fn check_operation_waits(server: &Assembly, receipt: &Value) {
     .await
     .unwrap();
     let operation = receipt["operation_id"].as_str().unwrap();
-    let (observed, ()) = tokio::join!(
+    let ((_, observed), ()) = tokio::join!(
         server.wait_operation(owner, operation, Some(PROJECT), "5"),
         async {
             wait_for_receipt_lock(server, blocker).await;
@@ -306,18 +306,16 @@ async fn check_operation_waits(server: &Assembly, receipt: &Value) {
     assert_eq!(observed["command_id"], receipt["command_id"]);
     assert_eq!(observed["data"], receipt["data"]);
     for seconds in ["0", "0.125", "60"] {
-        let replay = server
+        let (_, replay) = server
             .wait_operation(owner, operation, Some(PROJECT), seconds)
             .await;
         assert_eq!(replay["wait"]["finished"], true, "wait_seconds={seconds}");
         assert_eq!(replay["data"], receipt["data"]);
     }
-    assert_eq!(
-        server
-            .wait_operation(owner, operation, Some(PROJECT), "-1")
-            .await["error"]["code"],
-        "INVALID_INPUT"
-    );
+    let (_, invalid) = server
+        .wait_operation(owner, operation, Some(PROJECT), "-1")
+        .await;
+    assert_eq!(invalid["error"]["code"], "INVALID_INPUT");
 }
 
 async fn wait_for_receipt_lock(server: &Assembly, blocker: i32) {

@@ -1,4 +1,5 @@
 mod launch;
+pub mod operation_wait;
 pub mod reference;
 
 use crate::identity_fixture::{Fixture, Key, command_digest, machine_approval, native_binding};
@@ -10,7 +11,9 @@ use checklist_store::identity::Credentials;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde_json::{Value, json};
 use std::{
-    env, fs,
+    env,
+    error::Error,
+    fs,
     io::{Read, Write},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -257,16 +260,7 @@ impl Assembly {
         if status != StatusCode::ACCEPTED {
             return (status, body);
         }
-        let operation = body["operation_id"]
-            .as_str()
-            .expect("original operation ID");
-        let terminal = self.wait_operation(caller, operation, project, "20").await;
-        assert_eq!(
-            terminal["wait"]["finished"], true,
-            "operation wait must report terminal state, state={}, error={}",
-            terminal["data"]["state"], terminal["error"]["code"]
-        );
-        assert_eq!(terminal["command_id"], body["command_id"]);
+        let terminal = self.wait_for_terminal(caller, project, &body).await;
         let status = if terminal["error"].is_null() {
             StatusCode::OK
         } else {
@@ -281,14 +275,20 @@ impl Assembly {
         operation: &str,
         project: Option<&str>,
         seconds: &str,
-    ) -> Value {
+    ) -> (StatusCode, Value) {
         let mut query = vec![("wait_seconds", seconds)];
         if let Some(project) = project {
             query.push(("project_id", project));
         }
-        let response =
-            send(self.get_query(&format!("/v1/operations/{operation}/wait"), caller, &query)).await;
-        serde_json::from_slice(&response_bytes(response).await).expect("JSON operation reply")
+        let response = self
+            .get_query(&format!("/v1/operations/{operation}/wait"), caller, &query)
+            .send()
+            .await
+            .unwrap_or_else(|_| operation_wait::no_error_code());
+        let status = response.status();
+        let body = serde_json::from_slice(&response_bytes(response).await)
+            .unwrap_or_else(|_| operation_wait::no_error_code());
+        (status, body)
     }
 
     pub async fn owner_headers(
@@ -447,14 +447,26 @@ pub fn sign(
 }
 
 pub async fn send(request: RequestBuilder) -> Response {
-    request.send().await.unwrap_or_else(|error| {
-        let path = error.url().map_or("unknown route", Url::path);
-        assert!(
-            !error.is_timeout(),
-            "{path}: disposable 3I request timed out"
-        );
-        panic!("{path}: disposable 3I request failed");
+    transport_result(request.send().await)
+}
+
+fn transport_result<T>(result: Result<T, reqwest::Error>) -> T {
+    result.unwrap_or_else(|error| {
+        let route = error.url().map_or("/{route}", route_template);
+        let io_kind = std::iter::successors(error.source(), |&source| source.source())
+            .find_map(|source| source.downcast_ref::<std::io::Error>())
+            .map(std::io::Error::kind);
+        let (connect, timeout) = (error.is_connect(), error.is_timeout());
+        panic!("{route}: disposable 3I transport error (connect={connect}, timeout={timeout}, io={io_kind:?})");
     })
+}
+
+fn route_template(url: &Url) -> &'static str {
+    let path = url.path();
+    if path.starts_with("/v1/operations/") && path.ends_with("/wait") {
+        return operation_wait::ROUTE;
+    }
+    "/{route}"
 }
 
 pub async fn json_response(
@@ -466,7 +478,7 @@ pub async fn json_response(
 
 pub async fn response_json(reply: Response, status: StatusCode) -> (header::HeaderMap, Value) {
     let actual = reply.status();
-    let path = reply.url().path().to_owned();
+    let path = route_template(reply.url());
     let headers = reply.headers().clone();
     let bytes = response_bytes(reply).await;
     let value: Value = serde_json::from_slice(&bytes)
@@ -481,21 +493,31 @@ pub async fn response_json(reply: Response, status: StatusCode) -> (header::Head
 }
 
 pub async fn response_bytes(mut reply: Response) -> Vec<u8> {
-    let path = reply.url().path().to_owned();
+    let path = route_template(reply.url());
     let limit = commands::FRAME_BYTES;
-    assert!(
-        reply.content_length().is_none_or(|n| n <= limit as u64),
-        "{path}: response exceeds {limit} bytes"
-    );
+    let too_large = || {
+        if path == operation_wait::ROUTE {
+            operation_wait::no_error_code();
+        }
+        panic!("{path}: response exceeds {limit} bytes");
+    };
+    if reply.content_length().is_some_and(|n| n > limit as u64) {
+        too_large();
+    }
     let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await.expect("read fixture response chunk") {
-        assert!(
-            chunk.len() <= limit - bytes.len(),
-            "{path}: response exceeds {limit} bytes"
-        );
+    loop {
+        let read = reply.chunk().await;
+        if path == operation_wait::ROUTE && read.is_err() {
+            operation_wait::no_error_code();
+        }
+        let Some(chunk) = transport_result(read) else {
+            return bytes;
+        };
+        if chunk.len() > limit - bytes.len() {
+            too_large();
+        }
         bytes.extend_from_slice(&chunk);
     }
-    bytes
 }
 
 fn required_path(variable: &str) -> PathBuf {

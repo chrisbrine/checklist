@@ -9,7 +9,7 @@ mod continued;
 mod harness;
 #[path = "media_decisions/history.rs"]
 mod history;
-#[path = "identity/fixtures.rs"]
+#[path = "identity_support/agent.rs"]
 pub mod identity_fixture;
 #[path = "media_decisions/ordering.rs"]
 mod ordering;

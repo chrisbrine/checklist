@@ -17,3 +17,6 @@ checklist-store = { path = "../checklist-store" }
 sqlx = { workspace = true, features = ["uuid"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

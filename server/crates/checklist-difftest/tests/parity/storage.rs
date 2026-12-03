@@ -61,6 +61,8 @@ storage_cases! {
         "requires assembled import and permanent purge",
     restore::signed_managed_restore_reaches_original_receipt_and_fences_a_separate_copy =>
         "requires the private recovery process",
+    restore::queued_backup_wait_returns_pending_past_socket_idle =>
+        "requires the assembled HTTPS listener and private operation queue",
     projection::operator_registers_captured_projection_for_signed_exact_part_transfer =>
         "requires the private operator and portable transfer edge",
     #[cfg(target_os = "linux")]
