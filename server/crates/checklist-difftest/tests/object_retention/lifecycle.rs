@@ -1,5 +1,6 @@
 use super::*;
-use checklist_objects::{backend::Locator, cleanup::Page};
+use checklist_object_operations::backend::Locator;
+use checklist_object_recovery::cleanup::Page;
 
 pub(crate) async fn exercise() {
     let started = Instant::now();

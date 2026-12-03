@@ -34,10 +34,10 @@ pub(in crate::registry) const COMPATIBILITY_COMMANDS: &[&str] = &[
 ];
 
 pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
-    if method == checklist_api_http::source_capture::METHOD {
-        return vec![checklist_api_http::source_capture::ACTION];
+    if method == checklist_api::source_capture::METHOD {
+        return vec![checklist_api::source_capture::ACTION];
     }
-    if let Some(action) = checklist_api_http::native_handoff::agent_action(method) {
+    if let Some(action) = checklist_api::native_handoff::agent_action(method) {
         return vec![action];
     }
     if method == "message_ack" {
@@ -62,19 +62,19 @@ pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
     if let Some(actions) = alias_or_attachment(method) {
         return actions;
     }
-    if let Some(worker) = checklist_api_http::authority::agent_action(method, false) {
+    if let Some(worker) = checklist_api::authority::agent_action(method, false) {
         return [
             Some(worker),
-            checklist_api_http::authority::agent_action(method, true),
+            checklist_api::authority::agent_action(method, true),
         ]
         .into_iter()
         .flatten()
         .collect();
     }
-    if let Some(worker) = checklist_api_http::review::agent_action(method, false) {
+    if let Some(worker) = checklist_api::review::agent_action(method, false) {
         return std::iter::once(worker)
             .chain(
-                checklist_api_http::review::agent_action(method, true)
+                checklist_api::review::agent_action(method, true)
                     .filter(|reviewer| reviewer.role != worker.role),
             )
             .collect();
@@ -82,7 +82,7 @@ pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
     if method == "project_create" {
         return Vec::new();
     }
-    if let Some(method) = checklist_api_http::project_transfer::WORKER_COMMANDS
+    if let Some(method) = checklist_api::project_transfer::WORKER_COMMANDS
         .iter()
         .find(|m| m.name() == method)
     {
@@ -147,17 +147,17 @@ fn alias_or_attachment(method: &str) -> Option<Vec<AgentAction>> {
 fn registered_action(method: &str) -> Vec<AgentAction> {
     let name = PROJECT_COMMANDS
         .iter()
-        .chain(checklist_api_http::triages::COMMANDS)
-        .chain(checklist_api_http::communication::WORKER_COMMANDS)
-        .chain(checklist_api_http::activity::COMMANDS)
+        .chain(checklist_api::triages::COMMANDS)
+        .chain(checklist_api::communication::WORKER_COMMANDS)
+        .chain(checklist_api::activity::COMMANDS)
         .copied()
         .chain(
-            checklist_api_http::backup_records::WORKER_COMMANDS
+            checklist_api::backup_records::WORKER_COMMANDS
                 .iter()
                 .map(|method| method.name()),
         )
         .chain(
-            checklist_api_http::retention_records::WORKER_COMMANDS
+            checklist_api::retention_records::WORKER_COMMANDS
                 .iter()
                 .map(|method| method.name()),
         )

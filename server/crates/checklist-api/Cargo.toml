@@ -1,9 +1,0 @@
-[package]
-name = "checklist-api"
-version.workspace = true
-edition.workspace = true
-rust-version.workspace = true
-
-[dependencies]
-checklist-api-http = { path = "../checklist-api-http" }
-checklist-api-registry = { path = "../checklist-api-registry" }

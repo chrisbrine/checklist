@@ -7,7 +7,7 @@ use axum::{
     middleware::{self, Next},
     response::Response,
 };
-use checklist_api_http::{
+use checklist_api::{
     base::limits::{KIB, decoded_json_charge},
     identity::StrictJson,
 };
@@ -20,7 +20,7 @@ enum Dispatch {
 }
 
 pub(super) fn router(registry: Registry) -> Router {
-    checklist_api_http::desktop_observations::router(
+    checklist_api::desktop_observations::router(
         registry.0.config.identity.clone(),
         registry.0.respond,
     )
@@ -28,7 +28,7 @@ pub(super) fn router(registry: Registry) -> Router {
 }
 
 async fn dispatch(State(registry): State<Registry>, request: Request, next: Next) -> Response {
-    use checklist_api_http::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH};
+    use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH};
 
     if request.method() != Method::POST
         || !matches!(request.uri().path(), LEASE_PATH | OBSERVATIONS_PATH)
@@ -67,7 +67,7 @@ async fn dispatch_observation(
     input: Value,
     bytes: Bytes,
 ) -> Result<Dispatch, AuthError> {
-    use checklist_api_http::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH};
+    use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH};
     let data = match (path, input["kind"].as_str()) {
         (LEASE_PATH, Some(METHOD)) => {
             if bytes.len() > 8 * KIB {
@@ -98,8 +98,8 @@ async fn dispatch_observation(
                 )
                 .await?
         }
-        (OBSERVATIONS_PATH, _) if checklist_api_http::native_handoff::is_observation(&input) => {
-            checklist_api_http::native_handoff::observe(&registry.0.config.identity, access, input)
+        (OBSERVATIONS_PATH, _) if checklist_api::native_handoff::is_observation(&input) => {
+            checklist_api::native_handoff::observe(&registry.0.config.identity, access, input)
                 .await?
         }
         _ => return Ok(Dispatch::Desktop(bytes)),

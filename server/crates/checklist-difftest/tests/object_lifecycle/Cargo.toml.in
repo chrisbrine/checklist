@@ -10,9 +10,10 @@ name = "lifecycle"
 path = "../../crates/checklist-difftest/tests/object_lifecycle/harness.rs"
 
 [dependencies]
-checklist-api = { path = "../../crates/checklist-api" }
+checklist-api = { path = "../../crates/checklist-api-http" }
+checklist-object-operations = { path = "../../crates/checklist-object-operations" }
+checklist-transfer-edge = { path = "../../crates/checklist-transfer-edge" }
 checklist-domain = { path = "../../crates/checklist-domain" }
-checklist-objects = { path = "../../crates/checklist-objects" }
 checklist-store = { path = "../../crates/checklist-store" }
 axum = "0.8"
 rcgen = "0.14"

@@ -81,15 +81,15 @@ impl Registry {
                 .await
                 .map(Some);
         }
-        if method == checklist_api_http::source_capture::METHOD {
+        if method == checklist_api::source_capture::METHOD {
             let project = require_project()?;
             return self.register_source(command, project).await.map(Some);
         }
-        if method == checklist_api_http::native_handoff::PREPARE
-            || checklist_api_http::native_handoff::WORKER_COMMANDS.contains(&method)
+        if method == checklist_api::native_handoff::PREPARE
+            || checklist_api::native_handoff::WORKER_COMMANDS.contains(&method)
         {
             return Ok(Some(
-                checklist_api_http::native_handoff::submit(
+                checklist_api::native_handoff::submit(
                     identity,
                     access,
                     require_project()?,
@@ -131,7 +131,7 @@ impl Registry {
         let mutation = command.mutation();
         let args = &input.args;
         let identity = &self.0.config.identity;
-        let registration = match checklist_api_http::source_capture::Registration::new(
+        let registration = match checklist_api::source_capture::Registration::new(
             identity,
             &self.0.config.origin,
             access,
@@ -150,7 +150,7 @@ impl Registry {
                 access,
                 AgentCommand {
                     project,
-                    action: checklist_api_http::source_capture::ACTION,
+                    action: checklist_api::source_capture::ACTION,
                     mutation,
                     args,
                 },
@@ -174,7 +174,7 @@ impl Registry {
         let project = input.project.as_deref();
         let require_project = || project.ok_or(Error::InvalidInput);
         let identity = &self.0.config.identity;
-        let parsed = checklist_api_http::communication::decode_command_args(
+        let parsed = checklist_api::communication::decode_command_args(
             method,
             input.communication.as_deref().ok_or(Error::InvalidInput)?,
         )?;
@@ -183,20 +183,20 @@ impl Registry {
         }
         Ok(if access.starts_with("owner.access.") {
             let inspection = self.inspect_answer(command, project).await?;
-            checklist_api_http::communication::owner_write_composed(
+            checklist_api::communication::owner_write_composed(
                 identity,
                 access,
                 project,
                 &parsed,
                 mutation,
-                Some(checklist_api_http::communication::OwnerReview {
+                Some(checklist_api::communication::OwnerReview {
                     store: self.0.config.store.clone(),
                     inspection,
                 }),
             )
             .await?
         } else {
-            checklist_api_http::communication::worker_write_composed(
+            checklist_api::communication::worker_write_composed(
                 identity,
                 access,
                 require_project()?,
@@ -212,7 +212,7 @@ impl Registry {
         &self,
         command: Command<'_>,
         project: Option<&str>,
-        parsed: &checklist_api_http::communication::CommandArgs<'_>,
+        parsed: &checklist_api::communication::CommandArgs<'_>,
     ) -> Result<Receipt, ReadError> {
         let access = command.access;
         let mutation = command.mutation();
@@ -241,7 +241,7 @@ impl Registry {
                     .await
             }
             Err(AuthError::Store(Error::Unauthorized)) => {
-                checklist_api_http::communication::worker_write_composed(
+                checklist_api::communication::worker_write_composed(
                     identity, access, project, parsed, mutation, None,
                 )
                 .await
@@ -298,8 +298,8 @@ impl Registry {
         let project = input.project.as_deref();
         let args = &input.args;
         let require_project = || project.ok_or(Error::InvalidInput);
-        if let Some(method) = checklist_api_http::retention_records::command(method, args) {
-            return checklist_api_http::retention_records::submit(
+        if let Some(method) = checklist_api::retention_records::command(method, args) {
+            return checklist_api::retention_records::submit(
                 &self.0.retention,
                 access,
                 require_project()?,
@@ -314,13 +314,13 @@ impl Registry {
         if is_communication(method) {
             return self.dispatch_communication(command).await.map(Some);
         }
-        if let Some(command) = checklist_api_http::backup_records::OWNER_COMMANDS
+        if let Some(command) = checklist_api::backup_records::OWNER_COMMANDS
             .iter()
-            .chain(checklist_api_http::backup_records::WORKER_COMMANDS)
+            .chain(checklist_api::backup_records::WORKER_COMMANDS)
             .find(|entry| entry.name() == method)
         {
             return Ok(Some(
-                checklist_api_http::backup_records::submit(
+                checklist_api::backup_records::submit(
                     &self.0.backups,
                     access,
                     project,
@@ -331,12 +331,12 @@ impl Registry {
                 .await?,
             ));
         }
-        if let Some(command) = checklist_api_http::project_transfer::OWNER_COMMANDS
+        if let Some(command) = checklist_api::project_transfer::OWNER_COMMANDS
             .iter()
             .find(|entry| entry.name() == method)
         {
             return Ok(Some(
-                checklist_api_http::project_transfer::submit(
+                checklist_api::project_transfer::submit(
                     &self.0.transfer,
                     access,
                     require_project()?,
@@ -402,7 +402,7 @@ impl Registry {
         let identity = &self.0.config.identity;
         if method == "work_health_respond" {
             let task = args["task_id"].as_str().ok_or(Error::InvalidInput)?;
-            return Ok(checklist_api_http::activity::submit_registry_health(
+            return Ok(checklist_api::activity::submit_registry_health(
                 identity,
                 access,
                 require_project()?,

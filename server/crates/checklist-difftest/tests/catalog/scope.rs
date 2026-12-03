@@ -246,7 +246,7 @@ async fn paired_enrolled_and_reviewer_catalogs() {
 }
 
 async fn collect_role_catalog(server: &Assembly, role: &str) -> BTreeMap<String, Value> {
-    let capabilities = checklist_api::registry::catalog_capabilities(role);
+    let capabilities = checklist_api_registry::registry::catalog_capabilities(role);
     let capabilities: Vec<_> = capabilities.into_iter().collect();
     let mut role_tools = BTreeMap::new();
     // A machine workspace has a bounded capability list. Combine catalogs

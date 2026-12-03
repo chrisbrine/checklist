@@ -14,10 +14,9 @@ use selected_cases::{
 pub mod identity_fixture;
 
 use checklist_domain::media_authoring::sha256;
-use checklist_objects::{
-    backend::{BucketNames, Locator, Maintenance, ObjectProof, Signer},
+use checklist_object_operations::{
+    backend::{BucketNames, Locator, Maintenance, MaintenanceEndpoint, ObjectProof, Signer},
     reads::{Read, Representation},
-    transfer_edge::{Authority as EdgeAuthority, Edge},
     uploads::{CommitOutcome, Reserve},
     versions::{Issuer, Kind, Objects},
 };
@@ -25,6 +24,7 @@ use checklist_store::{
     Error,
     media_intake::{FileVerifier, MediaFile, MediaInspection, MediaObjects, Method},
 };
+use checklist_transfer_edge::transfer_edge::{Authority as EdgeAuthority, Edge};
 use futures_util::TryStreamExt;
 use harness::{Harness, User};
 use identity_fixture::{Fixture, OTHER_PROJECT, OWNER_ID, PROJECT};
@@ -121,19 +121,21 @@ impl GarageFixture {
 
     fn backend(&self, fixture: &Fixture) -> Maintenance {
         Maintenance::new(
-            &self.endpoint,
-            "us-east-1",
-            constant("KEY"),
-            constant("SECRET"),
-            None,
+            MaintenanceEndpoint {
+                url: &self.endpoint,
+                region: "us-east-1",
+                key: constant("KEY"),
+                secret: constant("SECRET"),
+                ca: None,
+            },
             self.buckets.clone(),
             fixture.pool.clone(),
         )
         .unwrap()
     }
 
-    fn bucket(&self) -> checklist_objects::s3::Bucket {
-        checklist_objects::s3::connect(
+    fn bucket(&self) -> checklist_object_operations::s3::Bucket {
+        checklist_object_operations::s3::connect(
             &self.endpoint,
             "us-east-1",
             self.buckets.managed(),

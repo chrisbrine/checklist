@@ -6,7 +6,7 @@ use super::{
 };
 use crate::objects::{Gateway, missing_archive};
 use checklist_domain::identity::{Audience, Digest, Origin};
-use checklist_objects::{backend::Maintenance, uploads::Upload};
+use checklist_object_operations::{backend::Maintenance, uploads::Upload};
 use serde_json::{Value, json};
 use std::{
     fs,

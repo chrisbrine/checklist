@@ -2,6 +2,8 @@ from pathlib import Path
 from shlex import quote
 import json
 import subprocess
+import tarfile
+import tempfile
 import unittest
 
 
@@ -315,6 +317,44 @@ run "$@"
         self.assertEqual(result.returncode, 143, result.stderr)
         self.assertIn("worker-cancelled\n", result.stdout)
         self.assertNotIn("test:", result.stdout)
+
+
+class ServiceGateWarmSyncTests(unittest.TestCase):
+    def test_retires_empty_crate_folders_and_keeps_incoming_folders(self):
+        trash_root = Path.home() / ".Trash"
+        trash_root.mkdir(exist_ok=True)
+        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-", dir=trash_root))
+        lane, work, trash = (fixture / name for name in ("lane", "work", "run-trash"))
+        work.mkdir()
+        retired = Path("server/crates/retired/src/lib.rs")
+        kept = Path("server/crates/kept/Cargo.toml")
+        stale = Path("server/crates/stale/src")
+        cache = Path("server/target/debug")
+        for folder in (retired.parent, stale, cache):
+            (lane / folder).mkdir(parents=True)
+        (lane / retired).write_text("retired contents\n")
+        (lane / "source-files").write_text(f"{retired}\n")
+        (fixture / "Cargo.toml").write_text("incoming contents\n")
+        source = fixture / "source.tar"
+        with tarfile.open(source, "w") as archive:
+            archive.add(fixture / "Cargo.toml", arcname=str(kept))
+        with tarfile.open(fixture / "quality.tar", "w"):
+            pass
+
+        sync = REMOTE.split('# without deleting them.', 1)[1].split("\nPY\n", 1)[0]
+        sync = sync.split("<<'PY'\n", 1)[1]
+        result = subprocess.run(
+            ["python3", "-B", "-", lane, source, work, trash],
+            input=sync, capture_output=True, text=True, timeout=12,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((lane / retired.parents[1]).exists())
+        self.assertFalse((lane / stale.parent).exists())
+        self.assertEqual((trash / retired).read_text(), "retired contents\n")
+        self.assertTrue((trash / "empty-source-folders" / retired.parent).is_dir())
+        self.assertTrue((trash / "empty-source-folders" / stale).is_dir())
+        self.assertEqual((lane / kept).read_text(), "incoming contents\n")
+        self.assertTrue((lane / cache).is_dir())
 
 
 class ServiceGateArtifactTests(unittest.TestCase):

@@ -19,7 +19,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         [mode] if mode == "--private-backup-worker-btrfs-fd" => {
             // SAFETY: Fleet transfers fd 3 to this process. No runtime, thread,
             // connection or child has started, and this is the only adoption.
-            let root = unsafe { checklist_api::registry::private_backup::take_recovery_root() }
+            let root = unsafe { checklist_object_operations::backups::take_recovery_root() }
                 .map_err(|_| "private backup root descriptor unavailable")?;
             Mode::PrivateWorker(Some(root))
         }

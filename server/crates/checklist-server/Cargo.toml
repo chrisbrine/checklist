@@ -5,10 +5,14 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-api = { path = "../checklist-api-http" }
+checklist-api-registry = { path = "../checklist-api-registry" }
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-operations = { path = "../checklist-object-operations" }
+uuid.workspace = true
 async-trait = "=0.1.92"
 axum.workspace = true
 axum-server.workspace = true
-checklist-api = { path = "../checklist-api" }
 checklist-store = { path = "../checklist-store" }
 figment = { version = "=0.10.19", features = ["env", "toml"] }
 futures-util.workspace = true

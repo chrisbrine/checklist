@@ -813,17 +813,10 @@ dependencies = [
 name = "checklist-api"
 version = "0.1.0"
 dependencies = [
- "checklist-api-http",
- "checklist-api-registry",
-]
-
-[[package]]
-name = "checklist-api-http"
-version = "0.1.0"
-dependencies = [
  "axum",
  "checklist-domain",
- "checklist-objects",
+ "checklist-object-operations",
+ "checklist-object-recovery",
  "checklist-store",
  "futures-util",
  "serde",
@@ -838,9 +831,10 @@ name = "checklist-api-registry"
 version = "0.1.0"
 dependencies = [
  "axum",
- "checklist-api-http",
+ "checklist-api",
  "checklist-domain",
- "checklist-objects",
+ "checklist-object-operations",
+ "checklist-object-recovery",
  "checklist-store",
  "futures-util",
  "serde",
@@ -943,11 +937,14 @@ dependencies = [
  "axum",
  "axum-server",
  "checklist-api",
+ "checklist-api-registry",
  "checklist-client",
  "checklist-domain",
- "checklist-objects",
+ "checklist-object-operations",
+ "checklist-object-recovery",
  "checklist-server",
  "checklist-store",
+ "checklist-transfer-edge",
  "futures-util",
  "object_store",
  "rcgen",
@@ -1040,6 +1037,9 @@ dependencies = [
  "axum",
  "axum-server",
  "checklist-api",
+ "checklist-api-registry",
+ "checklist-domain",
+ "checklist-object-operations",
  "checklist-store",
  "figment",
  "futures-util",
@@ -1054,6 +1054,7 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -1085,7 +1086,6 @@ version = "0.1.0"
 dependencies = [
  "aws-sdk-s3",
  "checklist-object-operations",
- "checklist-object-recovery",
  "httparse",
  "libc",
  "rcgen",

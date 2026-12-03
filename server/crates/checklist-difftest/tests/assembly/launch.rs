@@ -2,10 +2,8 @@ use super::{Assembly, EdgeTask, ServerProcess, put, report_binary, required_path
 use crate::identity_fixture::{Fixture, RECOVERY_TEST_KEY};
 use axum_server::tls_rustls::RustlsConfig;
 use checklist_domain::identity::encode_secret;
-use checklist_objects::{
-    backend::BucketNames,
-    transfer_edge::{Authority, Edge},
-};
+use checklist_object_operations::backend::BucketNames;
+use checklist_transfer_edge::transfer_edge::{Authority, Edge};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use reqwest::{Client, StatusCode, Url};
 use std::{

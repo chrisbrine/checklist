@@ -6,8 +6,8 @@ use serde_json::{Value, json, value::RawValue};
 use std::collections::BTreeMap;
 
 pub(in crate::registry) fn is_communication(method: &str) -> bool {
-    checklist_api_http::communication::OWNER_COMMANDS.contains(&method)
-        || checklist_api_http::communication::WORKER_COMMANDS.contains(&method)
+    checklist_api::communication::OWNER_COMMANDS.contains(&method)
+        || checklist_api::communication::WORKER_COMMANDS.contains(&method)
 }
 
 pub(in crate::registry) struct Input {
@@ -39,7 +39,7 @@ impl Input {
         transport_id: Option<CommandId>,
         validator: Option<&str>,
     ) -> Result<Self, Error> {
-        let checklist_api_http::identity::StrictJson(value) =
+        let checklist_api::identity::StrictJson(value) =
             serde_json::from_slice(raw).map_err(|_| Error::InvalidInput)?;
         let mut args = match value {
             Value::Object(args) => args,

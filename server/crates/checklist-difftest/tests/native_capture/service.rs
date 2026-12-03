@@ -4,7 +4,7 @@ use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, Envelope, MachineApproval, Origin, Permission,
     WorkspaceApproval,
 };
-use checklist_objects::backend::Maintenance;
+use checklist_object_operations::backend::Maintenance;
 use checklist_store::{
     Error,
     admission::{
@@ -489,7 +489,7 @@ impl RegistrationContext<'_> {
         admission: &Admission,
         task: &str,
         claim: &Value,
-        object: &checklist_objects::uploads::Upload,
+        object: &checklist_object_operations::uploads::Upload,
     ) -> Value {
         self.sign(admission, self.report(task, claim, object))
     }
@@ -498,7 +498,7 @@ impl RegistrationContext<'_> {
         &self,
         task: &str,
         claim: &Value,
-        object: &checklist_objects::uploads::Upload,
+        object: &checklist_object_operations::uploads::Upload,
     ) -> Value {
         let capture = self.capture;
         json!({

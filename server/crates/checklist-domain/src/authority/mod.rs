@@ -56,19 +56,31 @@ pub struct VerifiedFiles {
     files: Vec<FileScope>,
 }
 
+pub struct VerifiedHostFiles<'a> {
+    pub workspace: String,
+    pub workspace_revision: i64,
+    pub root_fingerprint: [u8; 32],
+    pub session: String,
+    pub generation: i64,
+    pub storage: &'a str,
+    pub root: &'a str,
+    pub files: Vec<FileScope>,
+}
+
 impl VerifiedFiles {
     /// The broker must have verified alias identity, path resolution and the final
     /// declared link for the whole request. No canonicalization occurs on the server.
-    pub fn from_verified_host(
-        workspace: String,
-        workspace_revision: i64,
-        root_fingerprint: [u8; 32],
-        session: String,
-        generation: i64,
-        storage: &str,
-        root: &str,
-        files: Vec<FileScope>,
-    ) -> Result<Self, &'static str> {
+    pub fn from_verified_host(input: VerifiedHostFiles<'_>) -> Result<Self, &'static str> {
+        let VerifiedHostFiles {
+            workspace,
+            workspace_revision,
+            root_fingerprint,
+            session,
+            generation,
+            storage,
+            root,
+            files,
+        } = input;
         if !identifier_valid(storage)
             || !identifier_valid(&workspace)
             || !identifier_valid(&session)

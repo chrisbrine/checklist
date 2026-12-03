@@ -3,8 +3,9 @@ use super::{
     dependencies,
     settings::{PEM_BYTES, Settings, read_file, read_secret},
 };
-use checklist_api::registry::private_backup::{
-    BackupWorker, DEFAULT_BACKUP_ROOT, ExactStorage, WorkerStorage, publish_recovery_ready,
+use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
+use checklist_object_operations::backups::{
+    DEFAULT_BACKUP_ROOT, ExactStorage, publish_recovery_ready,
 };
 use checklist_store::{Store, admission::AdmissionKey, base::Identity};
 use std::{error::Error, os::fd::OwnedFd, path::Path, time::Duration};

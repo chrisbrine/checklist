@@ -272,7 +272,7 @@ pub(super) const WAV: &[u8] = b"RIFF\x28\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40
 
 pub(super) struct GarageInspection {
     pub(super) backend: Arc<Maintenance>,
-    pub(super) bucket: checklist_objects::s3::Bucket,
+    pub(super) bucket: checklist_object_operations::s3::Bucket,
     pub(super) bucket_name: String,
 }
 impl FileVerifier for GarageInspection {

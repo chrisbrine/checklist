@@ -165,22 +165,22 @@ impl Registry {
         if let Some(data) = self.read_work_activity(access, method, args).await? {
             return Ok(Some(data));
         }
-        if let Some(method) = checklist_api_http::backup_records::OWNER_QUERIES
+        if let Some(method) = checklist_api::backup_records::OWNER_QUERIES
             .iter()
             .find(|m| m.name() == method)
         {
             return Ok(Some(
-                checklist_api_http::backup_records::read(&self.0.backups, access, project, *method)
+                checklist_api::backup_records::read(&self.0.backups, access, project, *method)
                     .await?,
             ));
         }
-        if let Some(method) = checklist_api_http::retention_records::QUERIES
+        if let Some(method) = checklist_api::retention_records::QUERIES
             .iter()
             .find(|m| m.name() == method)
         {
             let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;
             fields.remove("project_id");
-            return checklist_api_http::retention_records::read(
+            return checklist_api::retention_records::read(
                 &self.0.retention,
                 access,
                 project.ok_or(Error::InvalidInput)?,
@@ -195,7 +195,7 @@ impl Registry {
             let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;
             fields.remove("project_id");
             return Ok(Some(
-                checklist_api_http::project_transfer::receipt(
+                checklist_api::project_transfer::receipt(
                     &self.0.transfer,
                     access,
                     project.ok_or(Error::InvalidInput)?,

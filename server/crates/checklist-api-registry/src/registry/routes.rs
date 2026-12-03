@@ -57,33 +57,33 @@ fn command_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
     for name in super::commands::PROJECT_COMMANDS
         .iter()
         .chain(super::commands::COMPATIBILITY_COMMANDS)
-        .chain(checklist_api_http::authority::COMMANDS)
-        .chain(checklist_api_http::authority::OWNER_COMMANDS)
-        .chain(checklist_api_http::review::OWNER_COMMANDS)
-        .chain(checklist_api_http::review::WORKER_COMMANDS)
-        .chain(checklist_api_http::review::REVIEWER_COMMANDS)
-        .chain(checklist_api_http::triages::COMMANDS)
-        .chain(checklist_api_http::communication::WORKER_COMMANDS)
-        .chain(checklist_api_http::communication::OWNER_COMMANDS)
-        .chain(checklist_api_http::activity::COMMANDS)
+        .chain(checklist_api::authority::COMMANDS)
+        .chain(checklist_api::authority::OWNER_COMMANDS)
+        .chain(checklist_api::review::OWNER_COMMANDS)
+        .chain(checklist_api::review::WORKER_COMMANDS)
+        .chain(checklist_api::review::REVIEWER_COMMANDS)
+        .chain(checklist_api::triages::COMMANDS)
+        .chain(checklist_api::communication::WORKER_COMMANDS)
+        .chain(checklist_api::communication::OWNER_COMMANDS)
+        .chain(checklist_api::activity::COMMANDS)
         .copied()
         .chain(
-            checklist_api_http::backup_records::OWNER_COMMANDS
+            checklist_api::backup_records::OWNER_COMMANDS
                 .iter()
                 .map(|entry| entry.name()),
         )
         .chain(
-            checklist_api_http::backup_records::WORKER_COMMANDS
+            checklist_api::backup_records::WORKER_COMMANDS
                 .iter()
                 .map(|entry| entry.name()),
         )
         .chain(
-            checklist_api_http::retention_records::OWNER_COMMANDS
+            checklist_api::retention_records::OWNER_COMMANDS
                 .iter()
                 .map(|entry| entry.name()),
         )
         .chain(
-            checklist_api_http::project_transfer::OWNER_COMMANDS
+            checklist_api::project_transfer::OWNER_COMMANDS
                 .iter()
                 .map(|entry| entry.name()),
         )
@@ -99,11 +99,11 @@ fn command_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
 }
 
 fn query_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
-    for name in checklist_api_http::backup_records::OWNER_QUERIES
+    for name in checklist_api::backup_records::OWNER_QUERIES
         .iter()
         .map(|entry| entry.name())
         .chain(
-            checklist_api_http::retention_records::QUERIES
+            checklist_api::retention_records::QUERIES
                 .iter()
                 .map(|entry| entry.name()),
         )
@@ -157,7 +157,7 @@ const GET_PATHS: &[&str] = &[
     "/healthz",
     "/v1/service",
     "/v1/workspace/bootstrap",
-    checklist_api_http::owner_inbox::PATH,
+    checklist_api::owner_inbox::PATH,
     "/v1/orchestrator",
     "/v1/projects",
     "/v1/tickets",
@@ -169,24 +169,24 @@ const GET_PATHS: &[&str] = &[
     "/v1/projects/{project_id}/tickets/{task_ref}",
     "/v1/projects/{project_id}/relations",
     "/v1/projects/{project_id}/tickets/{task_ref}/relations",
-    checklist_api_http::triages::LIST_PATH,
-    checklist_api_http::owner_settings_slice::SETTINGS_PATH,
-    checklist_api_http::communication::PROJECT_INBOX,
-    checklist_api_http::communication::ALL_PROJECTS_INBOX,
-    checklist_api_http::communication::DELIVERIES,
-    checklist_api_http::communication::REQUEST,
-    checklist_api_http::agents::ROSTER_PATH,
-    checklist_api_http::agents::RECEIVED_PATH,
-    checklist_api_http::activity::EVENTS_PATH,
-    checklist_api_http::activity::HISTORY_PATH,
-    checklist_api_http::activity::HEALTH_PATH,
+    checklist_api::triages::LIST_PATH,
+    checklist_api::owner_settings_slice::SETTINGS_PATH,
+    checklist_api::communication::PROJECT_INBOX,
+    checklist_api::communication::ALL_PROJECTS_INBOX,
+    checklist_api::communication::DELIVERIES,
+    checklist_api::communication::REQUEST,
+    checklist_api::agents::ROSTER_PATH,
+    checklist_api::agents::RECEIVED_PATH,
+    checklist_api::activity::EVENTS_PATH,
+    checklist_api::activity::HISTORY_PATH,
+    checklist_api::activity::HEALTH_PATH,
     "/v1/commands/{command_id}",
     "/v1/operations/{operation_id}",
     "/v1/operations/{operation_id}/wait",
     "/v1/backups/{backup_id}",
     "/v1/queries/project_resolve",
     "/v1/queries/import_receipt_get",
-    checklist_api_http::object_routes::ATTACHMENT_METADATA_PATH,
+    checklist_api::object_routes::ATTACHMENT_METADATA_PATH,
     super::objects::SCHEDULE,
     super::objects::RESULT,
     super::objects::PART,
@@ -194,11 +194,11 @@ const GET_PATHS: &[&str] = &[
     "/v1/queries/storage_status",
     "/v1/projects/{project_id}/tickets/{task_id}/context",
     "/v1/queries/task_context",
-    checklist_api_http::review::REVIEW_CONTEXT,
+    checklist_api::review::REVIEW_CONTEXT,
     "/v1/projects/{project_id}/review-requests/{review_request_id}",
-    checklist_api_http::review::BATCH_LIST,
-    checklist_api_http::review::BATCH_GET,
-    checklist_api_http::review::REVIEW_BATCH_INPUTS,
+    checklist_api::review::BATCH_LIST,
+    checklist_api::review::BATCH_GET,
+    checklist_api::review::REVIEW_BATCH_INPUTS,
 ];
 
 const POST_PATHS: &[&str] = &[
@@ -208,8 +208,8 @@ const POST_PATHS: &[&str] = &[
     "/v1/auth/owner/pair/challenge",
     "/v1/auth/owner/pair/finish",
     "/v1/auth/owner/challenges",
-    checklist_api_http::identity::OWNER_REAUTH_CHALLENGE,
-    checklist_api_http::identity::OWNER_REAUTH_FINISH,
+    checklist_api::identity::OWNER_REAUTH_CHALLENGE,
+    checklist_api::identity::OWNER_REAUTH_FINISH,
     "/v1/auth/owner/enrollments",
     "/v1/auth/machines/enrollments",
     "/v1/auth/machines/pair/challenge",
@@ -221,11 +221,11 @@ const POST_PATHS: &[&str] = &[
     "/v1/auth/issuers/{id}/revoke",
     "/v1/auth/issuers/{id}/key-approvals",
     "/v1/auth/project-grants/{project_id}/{issuer_id}/revoke",
-    checklist_api_http::owner_settings_slice::SAVE_PATH,
-    checklist_api_http::object_routes::RESERVE_PATH,
-    checklist_api_http::object_routes::COMMIT_PATH,
-    checklist_api_http::object_routes::ATTACHMENT_READ_PATH,
-    checklist_api_http::object_routes::ATTACHMENT_RELEASE_PATH,
+    checklist_api::owner_settings_slice::SAVE_PATH,
+    checklist_api::object_routes::RESERVE_PATH,
+    checklist_api::object_routes::COMMIT_PATH,
+    checklist_api::object_routes::ATTACHMENT_READ_PATH,
+    checklist_api::object_routes::ATTACHMENT_RELEASE_PATH,
     super::objects::APPLY,
     super::objects::EXPORT,
     "/v1/commands/media_original_read",
@@ -238,5 +238,5 @@ const POST_PATHS: &[&str] = &[
     "/v1/host/observations",
     "/v1/host/deliveries/lease",
     "/v1/host/deliveries/{delivery_id}/result",
-    checklist_api_http::review::REVIEW_PREPARE,
+    checklist_api::review::REVIEW_PREPARE,
 ];

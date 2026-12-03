@@ -1,5 +1,5 @@
 use super::*;
-use checklist_objects::backups::Error as RecoveryError;
+use checklist_object_operations::StorageError as RecoveryError;
 
 impl BackupWorker {
     pub(super) async fn restore(

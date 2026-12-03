@@ -131,28 +131,28 @@ pub(crate) async fn return_never_reacquires_a_conflicting_file() {
 }
 
 async fn claim_file(case: &Case, task: &Value, agent: usize, namespace: &str, path: &str) -> Value {
-    use checklist_domain::authority::{Access, FileScope, VerifiedFiles};
+    use checklist_domain::authority::{Access, FileScope, VerifiedFiles, VerifiedHostFiles};
 
     let root = native_binding();
     let session = &case.agents[agent];
-    let proof = VerifiedFiles::from_verified_host(
-        root.workspace_id,
-        1,
-        Digest::hash(b"approved-root")
+    let proof = VerifiedFiles::from_verified_host(VerifiedHostFiles {
+        workspace: root.workspace_id,
+        workspace_revision: 1,
+        root_fingerprint: Digest::hash(b"approved-root")
             .as_bytes()
             .try_into()
             .unwrap(),
-        session.issuer_id.clone(),
-        session.issuer_generation.parse().unwrap(),
-        namespace,
-        "/fixture",
-        vec![FileScope {
+        session: session.issuer_id.clone(),
+        generation: session.issuer_generation.parse().unwrap(),
+        storage: namespace,
+        root: "/fixture",
+        files: vec![FileScope {
             storage_id: namespace.into(),
             canonical_path: path.into(),
             declared_path: path.into(),
             access: Access::Write,
         }],
-    )
+    })
     .unwrap();
     let args = json!({"task_id":id(task),"expected_revision":task["revision"],"file_scopes":[{"path":path,"access":"write"}]});
     let mut db = case.fixture.pool.begin().await.unwrap();

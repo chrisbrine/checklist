@@ -8,7 +8,7 @@ use checklist_domain::{
     backup_records::{Method, RestoreSource},
     identity::Digest,
 };
-use checklist_objects::{
+use checklist_object_recovery::{
     backups::{
         CAPTURE_TIMEOUT, CaptureFiles, Captures, ExportRequest, PgDump, PgRestore,
         PortablePublisher, VerifiedRetirement, projection_spool,
@@ -33,9 +33,7 @@ use std::{
 };
 use uuid::Uuid;
 
-pub use checklist_objects::backups::{
-    DEFAULT_BACKUP_ROOT, ExactStorage, publish_recovery_ready, take_recovery_root,
-};
+use checklist_object_operations::backups::ExactStorage;
 
 pub struct WorkerStorage {
     pub managed: ExactStorage,
@@ -103,7 +101,7 @@ impl BackupWorker {
                 return Ok(true);
             }
             let scheduled = self
-                .cleanup_turn(store, checklist_api_http::object_retention::CLEAR_JOB)
+                .cleanup_turn(store, checklist_api::object_retention::CLEAR_JOB)
                 .await;
             let exact = self.cleanup_turn(store, "retention_bytes").await;
             return Ok(scheduled? || exact?);
@@ -155,7 +153,7 @@ impl BackupWorker {
             Ok(verified) => {
                 operation
                     .finish(async move |db| {
-                        checklist_api_http::object_retention::finish_capture(db, id, verified).await
+                        checklist_api::object_retention::finish_capture(db, id, verified).await
                     })
                     .await?;
                 store.rearm_backup_waiters().await?;

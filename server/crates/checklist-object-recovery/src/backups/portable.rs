@@ -12,7 +12,6 @@ use uuid::Uuid;
 mod projection;
 mod publication;
 
-pub use checklist_object_operations::portable_read::{PartRequest, PortableRead};
 use projection::ProjectionDigest;
 pub use projection::{
     projection_available, projection_spool, register_projection, seal_projection,

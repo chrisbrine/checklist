@@ -5,14 +5,14 @@
 )]
 async fn deployment_manifest_matches_the_public_listener_and_keeps_private_paths_closed() {
     let server = Assembly::start().await;
-    let routes = checklist_api::registry::deployment_routes()
+    let routes = checklist_api_registry::registry::deployment_routes()
         .expect("unique deployment method and path pairs");
     assert_deployment_manifest(&routes);
     assert_public_listener_matches_manifest(&server, routes).await;
 }
 
-fn assert_deployment_manifest(routes: &[checklist_api::registry::Route]) {
-    use checklist_api::registry::Access;
+fn assert_deployment_manifest(routes: &[checklist_api_registry::registry::Route]) {
+    use checklist_api_registry::registry::Access;
 
     assert!(
         routes
@@ -60,9 +60,9 @@ fn assert_deployment_manifest(routes: &[checklist_api::registry::Route]) {
 
 async fn assert_public_listener_matches_manifest(
     server: &Assembly,
-    routes: Vec<checklist_api::registry::Route>,
+    routes: Vec<checklist_api_registry::registry::Route>,
 ) {
-    use checklist_api::registry::Access;
+    use checklist_api_registry::registry::Access;
 
     for route in routes {
         let path = concrete_route(&route.path);

@@ -13,7 +13,7 @@ use axum::{
     response::Response,
 };
 use checklist_domain::identity::identifier_valid;
-use checklist_objects::{
+use checklist_object_operations::{
     reads::Read,
     uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
     versions::{Issuer, Objects},
@@ -64,7 +64,8 @@ impl Intent {
     fn capability(&self) -> &'static str {
         match self {
             Self::Reserve(reservation)
-                if reservation.kind == checklist_objects::versions::Kind::ProjectImport =>
+                if reservation.kind
+                    == checklist_object_operations::versions::Kind::ProjectImport =>
             {
                 "import_preview"
             }

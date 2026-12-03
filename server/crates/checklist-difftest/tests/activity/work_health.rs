@@ -515,10 +515,12 @@ async fn answer(case: &Case, agent: &Credentials, facts: &Facts, args: &Value) -
         &case.db.service,
         &agent.access_token,
         facts,
-        PROJECT,
-        TICKET,
-        args,
-        mutation,
+        checklist_api::activity::HealthResponse {
+            project: PROJECT,
+            task: TICKET,
+            args,
+            mutation,
+        },
     )
     .await
     .unwrap();

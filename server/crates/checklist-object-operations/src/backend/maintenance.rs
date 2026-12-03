@@ -16,6 +16,14 @@ pub struct ObjectProof {
     pub sha256: [u8; 32],
 }
 
+pub struct MaintenanceEndpoint<'a> {
+    pub url: &'a str,
+    pub region: &'a str,
+    pub key: &'a str,
+    pub secret: &'a str,
+    pub ca: Option<&'a [u8]>,
+}
+
 #[derive(Clone)]
 pub struct Maintenance {
     client: Client,
@@ -26,15 +34,17 @@ pub struct Maintenance {
 impl Maintenance {
     /// Plain HTTP requires numeric loopback. Other endpoints require verified HTTPS.
     pub fn new(
-        endpoint: &str,
-        region: &str,
-        key: &str,
-        secret: &str,
-        ca: Option<&[u8]>,
+        endpoint: MaintenanceEndpoint<'_>,
         buckets: BucketNames,
         primary: PgPool,
     ) -> Result<Self, Error> {
-        let client = maintenance_client(endpoint, region, key, secret, ca)?;
+        let client = maintenance_client(
+            endpoint.url,
+            endpoint.region,
+            endpoint.key,
+            endpoint.secret,
+            endpoint.ca,
+        )?;
         Ok(Self {
             client,
             buckets,

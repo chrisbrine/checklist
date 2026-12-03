@@ -79,7 +79,7 @@ async fn read_body(
             json!({}),
         ));
     };
-    if checklist_api_http::base::limits::decoded_json_charge(&bytes, 2 * 1024 * 1024).is_err() {
+    if checklist_api::base::limits::decoded_json_charge(&bytes, 2 * 1024 * 1024).is_err() {
         return Err(registry.fail(
             ext,
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -87,7 +87,7 @@ async fn read_body(
             json!({}),
         ));
     }
-    if serde_json::from_slice::<checklist_api_http::identity::StrictJson>(&bytes).is_err() {
+    if serde_json::from_slice::<checklist_api::identity::StrictJson>(&bytes).is_err() {
         return Err(rpc_error(
             registry,
             ext,

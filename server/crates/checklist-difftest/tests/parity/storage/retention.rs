@@ -4,7 +4,7 @@ use super::{
 };
 use crate::{assembly::Assembly, identity_fixture::PROJECT};
 use checklist_domain::identity::Digest;
-use checklist_objects::backups::{ExactStorage, FileProof, StoredObject};
+use checklist_object_recovery::backups::{ExactStorage, FileProof, StoredObject};
 use reqwest::{StatusCode, Url};
 use serde_json::{Value, json};
 use std::{

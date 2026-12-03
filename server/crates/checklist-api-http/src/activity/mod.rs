@@ -93,16 +93,26 @@ fn refused(error: Error) -> Response {
         .into_response()
 }
 
+pub struct HealthResponse<'a> {
+    pub project: &'a str,
+    pub task: &'a str,
+    pub args: &'a serde_json::Value,
+    pub mutation: checklist_store::identity::Mutation<'a>,
+}
+
 /// Apply the worker's exact correlated answer through normal command admission.
 pub async fn submit_health_response(
     identity: &checklist_store::identity::IdentityService,
     access: &str,
     lookup: &impl checklist_store::activity::HealthLookup,
-    project: &str,
-    task: &str,
-    args: &serde_json::Value,
-    mutation: checklist_store::identity::Mutation<'_>,
+    response: HealthResponse<'_>,
 ) -> Result<checklist_store::admission::Receipt, Error> {
+    let HealthResponse {
+        project,
+        task,
+        args,
+        mutation,
+    } = response;
     let (normalized, answer) = command_answer(task, args, &mutation)?;
     let subject = identity
         .authenticate(access, checklist_domain::identity::Audience::Agent)

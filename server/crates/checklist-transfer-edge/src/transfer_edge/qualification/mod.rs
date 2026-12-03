@@ -6,8 +6,8 @@ mod scope;
 
 use super::{Authority, Edge};
 use crate::backend::{
-    self, BucketNames, Locator, Maintenance, ObjectProof, ReadRange, SignedTransfer, Signer,
-    Transfer,
+    self, BucketNames, Locator, Maintenance, MaintenanceEndpoint, ObjectProof, ReadRange,
+    SignedTransfer, Signer, Transfer,
 };
 use rcgen::{CertifiedKey, generate_simple_self_signed};
 use reqwest::{Method, Response, StatusCode};
@@ -81,6 +81,12 @@ struct Put {
     grant: SignedTransfer,
 }
 
+struct TransferRequest {
+    key: Locator,
+    transfer: Transfer,
+    upload: Option<Uuid>,
+}
+
 impl Fixture {
     async fn create_database() -> (String, PgPool) {
         let base = env("CHECKLIST_2C_DATABASE");
@@ -137,12 +143,7 @@ impl Fixture {
              next_epic_number,next_triage_number) VALUES($1,1,'Fixture','FX','owner_only',1,1,1,1,30,1,1,1)",
         ).bind(&project).execute(&pool).await.unwrap();
 
-        let buckets = BucketNames::new(MANAGED, EXPORTS).unwrap();
-        let signer = Signer::new(ORIGIN, REGION, KEY, SECRET, buckets.clone()).unwrap();
-        let endpoint = format!("http://{garage}");
-        let maintenance =
-            Maintenance::new(&endpoint, REGION, KEY, SECRET, None, buckets, pool.clone()).unwrap();
-        let raw_garage = backend::maintenance_client(&endpoint, REGION, KEY, SECRET, None).unwrap();
+        let (signer, maintenance, raw_garage) = Self::object_clients(garage, &pool);
 
         let CertifiedKey { cert, signing_key } =
             generate_simple_self_signed(vec![HOST.into()]).unwrap();
@@ -182,6 +183,29 @@ impl Fixture {
             tls: Arc::new(tls),
             server,
         }
+    }
+
+    fn object_clients(
+        garage: SocketAddr,
+        pool: &PgPool,
+    ) -> (Signer, Maintenance, aws_sdk_s3::Client) {
+        let buckets = BucketNames::new(MANAGED, EXPORTS).unwrap();
+        let signer = Signer::new(ORIGIN, REGION, KEY, SECRET, buckets.clone()).unwrap();
+        let endpoint = format!("http://{garage}");
+        let maintenance = Maintenance::new(
+            MaintenanceEndpoint {
+                url: &endpoint,
+                region: REGION,
+                key: KEY,
+                secret: SECRET,
+                ca: None,
+            },
+            buckets,
+            pool.clone(),
+        )
+        .unwrap();
+        let raw_garage = backend::maintenance_client(&endpoint, REGION, KEY, SECRET, None).unwrap();
+        (signer, maintenance, raw_garage)
     }
 
     async fn issuer(&self) -> String {
@@ -248,9 +272,11 @@ impl Fixture {
             .grant(
                 issuer,
                 &object,
-                locator.clone(),
-                Transfer::Put { bytes, sha256 },
-                Some(upload),
+                TransferRequest {
+                    key: locator.clone(),
+                    transfer: Transfer::Put { bytes, sha256 },
+                    upload: Some(upload),
+                },
                 Duration::from_secs(120),
             )
             .await;
@@ -272,9 +298,11 @@ impl Fixture {
         self.grant(
             issuer,
             object,
-            object.locator.clone(),
-            Transfer::Get { range },
-            None,
+            TransferRequest {
+                key: object.locator.clone(),
+                transfer: Transfer::Get { range },
+                upload: None,
+            },
             expiry,
         )
         .await
@@ -284,11 +312,14 @@ impl Fixture {
         &self,
         issuer: &str,
         object: &Object,
-        key: Locator,
-        transfer: Transfer,
-        upload: Option<Uuid>,
+        request: TransferRequest,
         expiry: Duration,
     ) -> SignedTransfer {
+        let TransferRequest {
+            key,
+            transfer,
+            upload,
+        } = request;
         let id = Uuid::new_v4();
         let signed = self
             .signer

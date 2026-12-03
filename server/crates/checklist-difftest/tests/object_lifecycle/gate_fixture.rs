@@ -1,4 +1,5 @@
 use super::*;
+use checklist_object_operations::backend::MaintenanceEndpoint;
 
 pub(super) struct Fixture {
     database: String,
@@ -30,11 +31,13 @@ impl Fixture {
         seed_fixture_project(&pool, &project, &ticket).await;
         let names = buckets();
         let maintenance = Maintenance::new(
-            &format!("http://{garage}"),
-            "us-east-1",
-            fixture_constant("KEY"),
-            fixture_constant("SECRET"),
-            None,
+            MaintenanceEndpoint {
+                url: &format!("http://{garage}"),
+                region: "us-east-1",
+                key: fixture_constant("KEY"),
+                secret: fixture_constant("SECRET"),
+                ca: None,
+            },
             names.clone(),
             pool.clone(),
         )

@@ -1,5 +1,6 @@
 use super::*;
-use checklist_objects::{backend::Locator, backups::StagedRecovery};
+use checklist_object_operations::backend::Locator;
+use checklist_object_recovery::backups::StagedRecovery;
 use serde_json::Value;
 
 pub(super) async fn portable(

@@ -40,7 +40,7 @@ impl BackupWorker {
                     .await?;
                 operation
                     .stage(async move |db| {
-                        checklist_api_http::object_retention::finish_prune(db, proof).await?;
+                        checklist_api::object_retention::finish_prune(db, proof).await?;
                         complete_prune_member(db, id, generation).await
                     })
                     .await?;
@@ -80,7 +80,7 @@ impl BackupWorker {
                     .await?;
                 store
                     .backup_retention_step(&lease, async move |db| {
-                        checklist_api_http::object_retention::finish_prune(db, proof).await?;
+                        checklist_api::object_retention::finish_prune(db, proof).await?;
                         complete_prune_member(db, key, generation).await
                     })
                     .await?;
@@ -126,8 +126,8 @@ impl BackupWorker {
                 }
                 Ok(Step::Recorded | Step::Admitted) => (),
                 Err(
-                    checklist_objects::cleanup::Error::Busy
-                    | checklist_objects::cleanup::Error::CaptureBlocked,
+                    checklist_object_recovery::cleanup::Error::Busy
+                    | checklist_object_recovery::cleanup::Error::CaptureBlocked,
                 ) => break,
                 Err(error) => {
                     store
@@ -143,8 +143,8 @@ impl BackupWorker {
     async fn cleanup_step(
         &self,
         kind: &str,
-        permit: checklist_objects::cleanup::WorkerPermit,
-    ) -> Result<Step, checklist_objects::cleanup::Error> {
+        permit: checklist_object_recovery::cleanup::WorkerPermit,
+    ) -> Result<Step, checklist_object_recovery::cleanup::Error> {
         if kind == "retention_bytes" {
             self.cleanup
                 .step_exact(

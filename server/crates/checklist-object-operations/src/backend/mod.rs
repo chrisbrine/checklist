@@ -4,7 +4,7 @@ mod maintenance;
 mod signing;
 
 pub use keys::{BucketNames, Locator, ReadRange, Transfer};
-pub use maintenance::{Maintenance, ObjectProof};
+pub use maintenance::{Maintenance, MaintenanceEndpoint, ObjectProof};
 pub use signing::checksum;
 pub use signing::{
     AgentScope, CHECKSUM_HEADER, GRANT_HEADER, GrantBinding, SignedTransfer, Signer,

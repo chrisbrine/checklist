@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_server::tls_rustls::RustlsConfig;
-use checklist_api::registry::{Config, Registry};
+use checklist_api_registry::registry::{Config, Registry};
 use checklist_client::{
     commands::{Server, mcp::Mcp},
     transport::Trust,

@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use axum_server::tls_rustls::RustlsConfig;
-use checklist_api::registry::{Config, Registry};
+use checklist_api_registry::registry::{Config, Registry};
 use checklist_client::commands::mcp::channel::{
     dispatch_acknowledgment, dispatched_command, read_value, stamp_deadline, write_frame,
 };

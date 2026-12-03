@@ -32,14 +32,19 @@ use checklist_api::{
     object_retention::{self as api, Routes},
 };
 use checklist_domain::backup_records::Method;
-use checklist_objects::{
-    backend::{BucketNames, Maintenance, Signer},
-    backups::{
-        CaptureFiles, Captures, Error, ExactStorage, PartRequest, PortablePart, PortableProject,
-        PortablePublisher, PortableTicket, SnapshotWriter, StoredObject, register_projection,
-    },
-    cleanup::{Cleanup, Filter, Step, WorkerPermit},
+use checklist_object_operations::{
+    backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
+    backups::{ExactStorage, StoredObject},
+    portable_read::PartRequest,
     versions::{Issuer, Objects},
+};
+use checklist_object_recovery::{
+    backups::{
+        CaptureFiles, Captures, PortablePart, PortableProject, PortablePublisher, PortableTicket,
+        SnapshotWriter, register_projection,
+    },
+    cleanup::Error,
+    cleanup::{Cleanup, Filter, Step, WorkerPermit},
 };
 use checklist_store::{
     Error as StoreError,
@@ -168,7 +173,7 @@ impl Gear {
         &self,
         ticket: &str,
         content: &[u8],
-    ) -> (Uuid, checklist_objects::backend::Locator) {
+    ) -> (Uuid, checklist_object_operations::backend::Locator) {
         let id = Uuid::new_v4();
         let locator = self
             .managed
@@ -426,9 +431,9 @@ async fn backup_finish(
 async fn reserve_trash(
     g: &Gear,
     object: Uuid,
-    live: &checklist_objects::backend::Locator,
+    live: &checklist_object_operations::backend::Locator,
     worker: WorkerPermit,
-) -> (Uuid, checklist_objects::backend::Locator) {
+) -> (Uuid, checklist_object_operations::backend::Locator) {
     let intent = Uuid::new_v4();
     let trash = g
         .managed
@@ -460,11 +465,13 @@ async fn configured_objects(
 ) -> Arc<Objects> {
     let buckets = BucketNames::new(names.0, names.1).unwrap();
     let maintenance = Maintenance::new(
-        origin,
-        region,
-        key,
-        secret,
-        None,
+        MaintenanceEndpoint {
+            url: origin,
+            region,
+            key,
+            secret,
+            ca: None,
+        },
         buckets.clone(),
         f.pool.clone(),
     )
@@ -489,7 +496,7 @@ async fn publish_finished_backup(
     operation: Uuid,
     lease: &Lease,
     run: &OperationRun,
-    verified: checklist_objects::backups::VerifiedCapture,
+    verified: checklist_object_recovery::backups::VerifiedCapture,
 ) -> String {
     let mut verified = Some(verified);
     g.f.store

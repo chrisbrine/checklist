@@ -8,4 +8,3 @@ dependencies = ["checklist-object-operations"]
 [crates.checklist-transfer-edge]
 area = "Transfer serving and its process entry point"
 dependencies = ["checklist-object-operations"]
-dev-dependencies = ["checklist-object-recovery"]

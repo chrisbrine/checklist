@@ -6,7 +6,7 @@ use crate::{
     assembly::{Assembly, send, sign},
     identity_fixture::PROJECT,
 };
-use checklist_objects::{
+use checklist_object_operations::{
     backend::Locator,
     backups::{ExactStorage, FileProof, StoredObject},
 };

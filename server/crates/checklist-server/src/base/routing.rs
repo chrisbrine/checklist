@@ -167,7 +167,7 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
     }
     if parts
         .extensions
-        .remove::<checklist_api::registry::BoundedRawOutput>()
+        .remove::<checklist_api::base::BoundedRawOutput>()
         .is_some()
     {
         let frames = futures_util::StreamExt::map(body.into_data_stream(), move |frame| {

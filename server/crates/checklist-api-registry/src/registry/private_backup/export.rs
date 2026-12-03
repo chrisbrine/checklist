@@ -24,7 +24,7 @@ impl BackupWorker {
         let source = source.try_into().map_err(|_| Error::RetentionUnproved)?;
         let projection = match projection_spool(&self.scratch, request.backup_id, project) {
             Ok(projection) => projection,
-            Err(checklist_objects::backups::Error::Missing) => {
+            Err(checklist_object_operations::StorageError::Missing) => {
                 return operation
                     .finish(async |_| {
                         Ok(TransactionWork::new(Terminal::Failure {
@@ -53,7 +53,7 @@ impl BackupWorker {
         let prepared = result?;
         operation
             .finish(async move |db| {
-                checklist_api_http::object_retention::finish_export(db, &prepared).await
+                checklist_api::object_retention::finish_export(db, &prepared).await
             })
             .await
     }

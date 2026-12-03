@@ -29,17 +29,11 @@ pub(super) fn router(registry: Registry) -> Router {
         .route("/v1/service", get(service))
         .route("/v1/workspace/bootstrap", get(bootstrap))
         .route("/v1/orchestrator", get(orchestrator))
-        .route(checklist_api_http::triages::LIST_PATH, get(triages))
-        .route(
-            checklist_api_http::communication::DELIVERIES,
-            get(deliveries),
-        )
-        .route(
-            checklist_api_http::communication::REQUEST,
-            get(human_request),
-        )
+        .route(checklist_api::triages::LIST_PATH, get(triages))
+        .route(checklist_api::communication::DELIVERIES, get(deliveries))
+        .route(checklist_api::communication::REQUEST, get(human_request))
         .route("/v1/backups/{backup_id}", get(backup_receipt))
-        .route(checklist_api_http::activity::HEALTH_PATH, get(health))
+        .route(checklist_api::activity::HEALTH_PATH, get(health))
         .route("/v1/queries/{name}", get(query))
         .route("/v1/commands/review_prepare", post(review_prepare))
         .route(POLICY_PREVIEW, post(policy_preview))
@@ -55,7 +49,7 @@ fn workflow_routes(mut router: Router<Registry>) -> Router<Registry> {
             "task_id",
         ),
         (
-            checklist_api_http::review::REVIEW_CONTEXT,
+            checklist_api::review::REVIEW_CONTEXT,
             "review_context",
             "review_request_id",
         ),
@@ -64,11 +58,7 @@ fn workflow_routes(mut router: Router<Registry>) -> Router<Registry> {
             "review_request_get",
             "review_request_id",
         ),
-        (
-            checklist_api_http::review::BATCH_GET,
-            "batch_get",
-            "batch_id",
-        ),
+        (checklist_api::review::BATCH_GET, "batch_get", "batch_id"),
     ] {
         router = router.route(
             path,
@@ -90,7 +80,7 @@ fn workflow_routes(mut router: Router<Registry>) -> Router<Registry> {
         );
     }
     router.route(
-        checklist_api_http::review::BATCH_LIST,
+        checklist_api::review::BATCH_LIST,
         get(
             |State(registry): State<Registry>,
              Path(project): Path<String>,
@@ -178,7 +168,7 @@ async fn policy_preview(State(registry): State<Registry>, request: Request) -> R
         let bytes = axum::body::to_bytes(body, 256 * 1024)
             .await
             .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
-        let checklist_api_http::identity::StrictJson(args) =
+        let checklist_api::identity::StrictJson(args) =
             serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
         registry.read_named(access, "policy_preview", &args).await
     }
@@ -199,7 +189,7 @@ async fn review_prepare(State(registry): State<Registry>, request: Request) -> R
         let body = axum::body::to_bytes(body, 256 * 1024)
             .await
             .map_err(|_| Error::InvalidInput)?;
-        let args = checklist_api_http::review::decode_command_args(&body)?;
+        let args = checklist_api::review::decode_command_args(&body)?;
         registry
             .0
             .config
@@ -216,14 +206,14 @@ async fn review_prepare(State(registry): State<Registry>, request: Request) -> R
 
 pub(super) fn stream_router(registry: Registry) -> Router {
     Router::new()
-        .route(checklist_api_http::activity::EVENTS_PATH, get(events))
-        .route(checklist_api_http::activity::HISTORY_PATH, get(history))
+        .route(checklist_api::activity::EVENTS_PATH, get(events))
+        .route(checklist_api::activity::HISTORY_PATH, get(history))
         .route(
-            checklist_api_http::communication::PROJECT_INBOX,
+            checklist_api::communication::PROJECT_INBOX,
             get(project_inbox),
         )
         .route(
-            checklist_api_http::communication::ALL_PROJECTS_INBOX,
+            checklist_api::communication::ALL_PROJECTS_INBOX,
             get(all_inbox),
         )
         .with_state(registry)
@@ -319,7 +309,7 @@ async fn events(
 async fn history(
     State(registry): State<Registry>,
     Path(project): Path<String>,
-    Query(input): Query<checklist_api_http::activity::HistoryInput>,
+    Query(input): Query<checklist_api::activity::HistoryInput>,
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
@@ -328,7 +318,7 @@ async fn history(
         let auth =
             ActivityAuthority::new(registry.0.config.identity.clone(), bearer(&parts.headers)?)?;
         let subject = input.subject()?;
-        checklist_api_http::activity::history_response(
+        checklist_api::activity::history_response(
             &registry.0.config.store,
             &auth,
             &registry.0.cursor,
@@ -416,12 +406,8 @@ async fn backup_receipt(
         if parts.uri.query().is_some() {
             return Err(Error::InvalidInput.into());
         }
-        checklist_api_http::backup_records::receipt(
-            &registry.0.backups,
-            bearer(&parts.headers)?,
-            &id,
-        )
-        .await
+        checklist_api::backup_records::receipt(&registry.0.backups, bearer(&parts.headers)?, &id)
+            .await
     }
     .await;
     match result {

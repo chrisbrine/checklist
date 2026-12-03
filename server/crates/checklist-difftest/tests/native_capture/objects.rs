@@ -1,13 +1,13 @@
 use crate::identity_fixture::{Fixture, PROJECT};
 use axum_server::tls_rustls::RustlsConfig;
 use checklist_domain::identity::Digest;
-use checklist_objects::{
-    backend::{BucketNames, Maintenance, SignedTransfer, Signer},
+use checklist_object_operations::{
+    backend::{BucketNames, Maintenance, MaintenanceEndpoint, SignedTransfer, Signer},
     reads::{Read, Representation},
-    transfer_edge::{Authority, Edge},
     uploads::{CommitOutcome, Reserve, Upload},
     versions::{Issuer, Kind, Objects},
 };
+use checklist_transfer_edge::transfer_edge::{Authority, Edge};
 use reqwest::{Method, StatusCode};
 use sqlx::ConnectOptions;
 use std::{
@@ -46,11 +46,13 @@ impl Gateway {
         assert!(address.ip().is_loopback());
         let names = BucketNames::new(constant("MANAGED"), constant("EXPORTS")).unwrap();
         let maintenance = Maintenance::new(
-            &format!("http://{address}"),
-            "us-east-1",
-            constant("KEY"),
-            constant("SECRET"),
-            None,
+            MaintenanceEndpoint {
+                url: &format!("http://{address}"),
+                region: "us-east-1",
+                key: constant("KEY"),
+                secret: constant("SECRET"),
+                ca: None,
+            },
             names.clone(),
             fixture.pool.clone(),
         )
@@ -377,11 +379,13 @@ pub(super) async fn missing_archive(
     let address = socket.local_addr().unwrap();
     let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
     let maintenance = Maintenance::new(
-        &format!("http://{address}"),
-        "us-east-1",
-        constant("KEY"),
-        constant("SECRET"),
-        None,
+        MaintenanceEndpoint {
+            url: &format!("http://{address}"),
+            region: "us-east-1",
+            key: constant("KEY"),
+            secret: constant("SECRET"),
+            ca: None,
+        },
         BucketNames::new(constant("MANAGED"), constant("EXPORTS")).unwrap(),
         fixture.pool.clone(),
     )

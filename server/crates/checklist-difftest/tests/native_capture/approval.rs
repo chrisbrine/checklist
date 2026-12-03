@@ -7,7 +7,7 @@ use crate::{
     objects::{Gateway, missing_archive},
 };
 use checklist_domain::identity::{Audience, Digest, Origin, Permission};
-use checklist_objects::uploads::Upload;
+use checklist_object_operations::uploads::Upload;
 use checklist_store::identity::Credentials;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
@@ -238,16 +238,16 @@ async fn response_count(fixture: &Fixture, request_id: &str) -> i64 {
 }
 
 async fn verify_approval_target(
-    backend: &checklist_objects::backend::Maintenance,
+    backend: &checklist_object_operations::backend::Maintenance,
     bucket: &str,
     key: &str,
     target_digest: Digest,
 ) {
-    let locator = checklist_objects::backend::Locator::new(bucket, key).unwrap();
+    let locator = checklist_object_operations::backend::Locator::new(bucket, key).unwrap();
     backend
         .verify(
             &locator,
-            &checklist_objects::backend::ObjectProof {
+            &checklist_object_operations::backend::ObjectProof {
                 bytes: TARGET.len() as u64,
                 sha256: target_digest.as_bytes().try_into().unwrap(),
             },

@@ -10,10 +10,8 @@ use checklist_client::{
     transport::Trust,
 };
 use checklist_domain::identity::{Digest, encode_secret};
-use checklist_objects::{
-    backend::BucketNames,
-    transfer_edge::{Authority, Edge},
-};
+use checklist_object_operations::backend::BucketNames;
+use checklist_transfer_edge::transfer_edge::{Authority, Edge};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use serde_json::{Value, json};
 use sqlx::ConnectOptions;

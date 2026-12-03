@@ -1,6 +1,6 @@
 use super::*;
-use checklist_api::registry::private_backup::{BackupWorker, WorkerStorage};
-use checklist_objects::backups::PgDump;
+use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStorage};
+use checklist_object_recovery::backups::PgDump;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use std::{path::Path, process::Stdio, str::FromStr};
 

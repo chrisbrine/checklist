@@ -8,16 +8,18 @@ use axum::{
     http::{Extensions, StatusCode, uri::Authority},
     response::{IntoResponse, Response},
 };
-use checklist_api::registry::{
-    self, BucketNames, Maintenance, MediaObjects, ObjectServices, Objects, Origin, Registry,
-    Signer, Uuid,
+use checklist_api_registry::registry::{self, ObjectServices, Registry};
+use checklist_domain::identity::{Origin, decode_secret};
+use checklist_object_operations::{
+    backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
+    versions::Objects,
 };
 use checklist_store::{
     Store,
     events::{Wake, WakeListener},
     identity::IdentityService,
     media_decisions::MediaDecisions,
-    media_intake::MediaIntake,
+    media_intake::{MediaIntake, MediaObjects},
     production::OperationServices,
     project_transfer::{ObjectStageReader, ProjectTransfer},
     retention_records::Retention,
@@ -32,6 +34,7 @@ use tokio::{
     task::JoinHandle,
     time::{interval, sleep, timeout},
 };
+use uuid::Uuid;
 
 const STARTUP_TIME: Duration = Duration::from_secs(60);
 
@@ -168,7 +171,7 @@ fn operation_services(
 
 pub(super) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static str> {
     let value = read_secret(path, "invalid application key file")?;
-    registry::decode_secret(&value).map_err(|_| "invalid application key encoding")
+    decode_secret(&value).map_err(|_| "invalid application key encoding")
 }
 
 async fn object_services(
@@ -192,11 +195,13 @@ async fn object_services(
         .transpose()
         .map_err(|_| "invalid S3 CA file")?;
     let maintenance = Maintenance::new(
-        endpoint.as_str().trim_end_matches('/'),
-        &settings.s3_region,
-        &access,
-        &secret,
-        ca.as_deref(),
+        MaintenanceEndpoint {
+            url: endpoint.as_str().trim_end_matches('/'),
+            region: &settings.s3_region,
+            key: &access,
+            secret: &secret,
+            ca: ca.as_deref(),
+        },
         buckets.clone(),
         pool.clone(),
     )

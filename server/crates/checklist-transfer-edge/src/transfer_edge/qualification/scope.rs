@@ -1,10 +1,10 @@
 use super::*;
 use crate::{
     backend::AgentScope,
-    backups::PartRequest,
     transfer_edge::{Error, Request},
     versions::{Issuer, Objects, hash_text},
 };
+use checklist_object_operations::portable_read::PartRequest;
 
 pub(super) async fn portable(fx: &Fixture) {
     let issuer = fx.issuer().await;

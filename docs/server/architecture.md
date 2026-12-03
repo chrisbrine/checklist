@@ -14,11 +14,10 @@ store or routes the action to a different server.
 | checklist-domain | Command and wire types, validators, state transitions, authorization facts and error codes. Pure decisions over supplied facts. | |
 | checklist-store | SQL repositories, transactions, migrations, durable commands, outbox and event cursors. Maps typed rows to domain facts. | checklist-domain, checklist-objects |
 | checklist-objects | Compatibility imports and transfer-edge binary entry point. | checklist-object-operations, checklist-object-recovery, checklist-transfer-edge |
-| checklist-api | Compatibility imports for HTTP resources and MCP dispatch. | checklist-api-http, checklist-api-registry |
-| checklist-server | Binary, process configuration, TLS, worker supervision, health and metrics. | checklist-api, checklist-store |
+| checklist-server | Binary, process configuration, TLS, worker supervision, health and metrics. | checklist-api, checklist-api-registry, checklist-domain, checklist-object-operations, checklist-store |
 | checklist-client | HTTP, SSE and MCP client adapters, retry and scoped cache metadata. | checklist-domain |
 | checklist-cli | Command parsing and dispatch for the CLI executable. | checklist-client, checklist-cli-host, checklist-cli-move, checklist-cli-native |
-| checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | dev:checklist-client, dev:checklist-domain, dev:checklist-api, dev:checklist-objects, dev:checklist-server, dev:checklist-store |
+| checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | dev:checklist-client, dev:checklist-domain, dev:checklist-api, dev:checklist-api-registry, dev:checklist-object-operations, dev:checklist-object-recovery, dev:checklist-transfer-edge, dev:checklist-server, dev:checklist-store |
 <!-- /quality-crate-map -->
 
 The checker reads the marked rows and merges lane additions from `quality/crates.d/`.

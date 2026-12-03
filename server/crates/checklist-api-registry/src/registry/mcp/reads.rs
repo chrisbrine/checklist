@@ -27,7 +27,7 @@ impl Registry {
         }
         let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;
         fields.remove("project_id");
-        let input: checklist_api_http::activity::HistoryInput =
+        let input: checklist_api::activity::HistoryInput =
             serde_json::from_value(Value::Object(fields)).map_err(|_| Error::InvalidInput)?;
         let auth = ActivityAuthority::new(self.0.config.identity.clone(), access)?;
         let mut output = HistoryFrame(Vec::new());

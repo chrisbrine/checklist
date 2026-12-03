@@ -1,8 +1,8 @@
 use super::*;
 
 pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, upload: &Upload) {
-    use crate::object_routes::{ATTACHMENT_METADATA_PATH, router};
     use axum::{Json, response::IntoResponse as _};
+    use checklist_api::object_routes::{ATTACHMENT_METADATA_PATH, router};
 
     let app = router(
         owner.identity(),
@@ -31,7 +31,7 @@ pub(super) async fn start_operation(
     owner: &str,
     operation: CommitOperation,
     proof_digest: &str,
-) -> Option<checklist_objects::uploads::Commit> {
+) -> Option<checklist_object_operations::uploads::Commit> {
     let mut db = fixture.tx().await;
     let plan = fixture
         .service
@@ -52,7 +52,7 @@ pub(super) async fn finish_operation(
     fixture: &Fixture,
     owner: &str,
     operation: CommitOperation,
-    result: checklist_objects::uploads::CopyResult<'_>,
+    result: checklist_object_operations::uploads::CopyResult<'_>,
 ) {
     let mut db = fixture.tx().await;
     fixture
@@ -122,7 +122,7 @@ pub(super) async fn prepare(
     owner: &str,
     upload: &Upload,
     command: Uuid,
-) -> checklist_objects::uploads::Commit {
+) -> checklist_object_operations::uploads::Commit {
     let mut db = fixture.tx().await;
     let intent = fixture
         .service
@@ -142,7 +142,7 @@ pub(super) async fn prepare(
 pub(super) async fn finish(
     fixture: &Fixture,
     owner: &str,
-    result: checklist_objects::uploads::CopyResult<'_>,
+    result: checklist_object_operations::uploads::CopyResult<'_>,
 ) -> Result<CommitOutcome, Error> {
     let mut db = fixture.tx().await;
     let receipt = fixture

@@ -1,5 +1,5 @@
 use super::*;
-use checklist_objects::cleanup::Page;
+use checklist_object_recovery::cleanup::Page;
 
 pub(super) async fn retirement_order(g: &Gear, generation: Uuid, object: Uuid, worker: Uuid) {
     let id = generation.to_string();

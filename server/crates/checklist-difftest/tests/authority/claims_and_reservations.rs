@@ -1,4 +1,5 @@
 use super::*;
+use checklist_domain::authority::VerifiedHostFiles;
 
 pub(crate) async fn claim_and_owner() -> Value {
     let c = Case::new().await;
@@ -168,21 +169,21 @@ async fn assert_shared_storage_serializes(c: &Case) {
 
 async fn assert_verified_scope_required(c: &Case) {
     assert!(
-        VerifiedFiles::from_verified_host(
-            "w".into(),
-            1,
-            [0; 32],
-            "s".into(),
-            1,
-            NAMESPACE,
-            ROOT,
-            vec![FileScope {
+        VerifiedFiles::from_verified_host(VerifiedHostFiles {
+            workspace: "w".into(),
+            workspace_revision: 1,
+            root_fingerprint: [0; 32],
+            session: "s".into(),
+            generation: 1,
+            storage: NAMESPACE,
+            root: ROOT,
+            files: vec![FileScope {
                 storage_id: NAMESPACE.into(),
                 canonical_path: "/sharedness/x".into(),
                 declared_path: "/shared/link".into(),
                 access: Access::Write
             }]
-        )
+        })
         .is_err()
     );
     let unproven = c

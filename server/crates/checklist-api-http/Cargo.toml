@@ -1,17 +1,18 @@
 [package]
-name = "checklist-api-http"
+name = "checklist-api"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
 serde.workspace = true
 axum.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-store = { path = "../checklist-store" }
-checklist-objects = { path = "../checklist-objects" }
 sqlx = { workspace = true, features = ["uuid"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 uuid = { workspace = true, features = ["serde"] }

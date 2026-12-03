@@ -10,9 +10,10 @@ name = "selected"
 path = "../../crates/checklist-difftest/tests/media_intake/selected.rs"
 
 [dependencies]
-checklist-api = { path = "../../crates/checklist-api" }
+checklist-api = { path = "../../crates/checklist-api-http" }
+checklist-object-operations = { path = "../../crates/checklist-object-operations" }
+checklist-transfer-edge = { path = "../../crates/checklist-transfer-edge" }
 checklist-domain = { path = "../../crates/checklist-domain" }
-checklist-objects = { path = "../../crates/checklist-objects" }
 checklist-store = { path = "../../crates/checklist-store", features = ["media-intake-test-support"] }
 axum = "0.8"
 futures-util = "0.3.32"

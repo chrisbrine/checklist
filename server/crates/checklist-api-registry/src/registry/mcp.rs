@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use checklist_api_http::object_routes::{AttachmentCommand, ObjectCommands};
+use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store::{
     Error,

@@ -2,7 +2,7 @@ use crate::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding, sign_command,
 };
 use checklist_domain::{
-    authority::{Access, FileScope, VerifiedFiles},
+    authority::{Access, FileScope, VerifiedFiles, VerifiedHostFiles},
     identity::{Audience, BrokerBinding, KeyPurpose, Permission},
 };
 use checklist_store::{
@@ -142,21 +142,21 @@ impl Case {
             declared_path: alias.into(),
             access: Access::Write,
         }];
-        VerifiedFiles::from_verified_host(
-            agent.binding.workspace_id.clone(),
-            1,
-            agent
+        VerifiedFiles::from_verified_host(VerifiedHostFiles {
+            workspace: agent.binding.workspace_id.clone(),
+            workspace_revision: 1,
+            root_fingerprint: agent
                 .binding
                 .root_fingerprint
                 .as_bytes()
                 .try_into()
                 .unwrap(),
-            agent.session.issuer_id.clone(),
-            agent.session.issuer_generation.parse().unwrap(),
-            NAMESPACE,
-            ROOT,
+            session: agent.session.issuer_id.clone(),
+            generation: agent.session.issuer_generation.parse().unwrap(),
+            storage: NAMESPACE,
+            root: ROOT,
             files,
-        )
+        })
         .unwrap()
     }
 

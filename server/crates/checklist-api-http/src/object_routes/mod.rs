@@ -12,7 +12,7 @@ use axum::{
     routing::{get, post},
 };
 use checklist_domain::identity::{Audience, identifier_valid};
-use checklist_objects::{
+use checklist_object_operations::{
     backend::SignedTransfer,
     reads::Representation,
     versions::{Error, Issuer, Objects},

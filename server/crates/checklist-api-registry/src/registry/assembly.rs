@@ -11,15 +11,14 @@ impl Registry {
         } = self.0.as_ref();
         let identity = config.identity.clone();
         let ordinary = self.ordinary_routes();
-        let documents =
-            checklist_api_http::media_authoring::document_router(identity, *respond).merge(
-                checklist_api_http::media_intake::document_router(intake.clone(), *respond),
-            );
+        let documents = checklist_api::media_authoring::document_router(identity, *respond).merge(
+            checklist_api::media_intake::document_router(intake.clone(), *respond),
+        );
         Routers {
             ordinary,
             documents,
             streams: reads::stream_router(self.clone())
-                .merge(checklist_api_http::agents::router(
+                .merge(checklist_api::agents::router(
                     config.identity.clone(),
                     config.cursor_key,
                     *respond,
@@ -39,19 +38,17 @@ impl Registry {
             ..
         } = self.0.as_ref();
         let identity = config.identity.clone();
-        let mut ordinary = checklist_api_http::identity::router(identity.clone(), *respond)
+        let mut ordinary = checklist_api::identity::router(identity.clone(), *respond)
             .merge(host::router(self.clone()))
-            .merge(checklist_api_http::projects::application_router(
+            .merge(checklist_api::projects::application_router(
                 identity.clone(),
                 *respond,
             ))
-            .merge(
-                checklist_api_http::owner_settings_slice::application_router(
-                    identity.clone(),
-                    *respond,
-                ),
-            )
-            .merge(checklist_api_http::owner_inbox::router(
+            .merge(checklist_api::owner_settings_slice::application_router(
+                identity.clone(),
+                *respond,
+            ))
+            .merge(checklist_api::owner_inbox::router(
                 config.store.clone(),
                 identity.clone(),
                 checklist_store::owner_inbox::WorkspaceCursorKey::new(
@@ -60,15 +57,15 @@ impl Registry {
                 ),
                 *respond,
             ))
-            .merge(checklist_api_http::media_authoring::router(
+            .merge(checklist_api::media_authoring::router(
                 identity.clone(),
                 *respond,
             ))
-            .merge(checklist_api_http::media_intake::router(
+            .merge(checklist_api::media_intake::router(
                 intake.clone(),
                 *respond,
             ))
-            .merge(checklist_api_http::media_decisions::router(
+            .merge(checklist_api::media_decisions::router(
                 decisions.clone(),
                 *respond,
             ))
@@ -76,7 +73,7 @@ impl Registry {
             .merge(commands::router(self.clone()))
             .merge(objects::router(self.clone()));
         if let Some(object) = &config.objects {
-            ordinary = ordinary.merge(checklist_api_http::object_routes::router(
+            ordinary = ordinary.merge(checklist_api::object_routes::router(
                 identity.clone(),
                 config.pool.clone(),
                 object.objects.clone(),

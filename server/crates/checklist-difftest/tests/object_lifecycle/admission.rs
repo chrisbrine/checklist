@@ -1,10 +1,8 @@
-use crate::{
-    identity_fixture::{Key, Signed, pair, service, sign_command_as},
-    object_routes::admit_upload,
-};
+use crate::identity_fixture::{Key, Signed, pair, service, sign_command_as};
 use axum::{body::Body, http::Request};
+use checklist_api::object_routes::admit_commit;
 use checklist_domain::identity::{Audience, KeyPurpose, encode_secret};
-use checklist_objects::{
+use checklist_object_operations::{
     uploads::{CommitOperation, commit_proof_digest},
     versions::Objects,
 };
@@ -121,15 +119,19 @@ impl SignedCommit<'_> {
         )
         .body(Body::from("{}"))
         .unwrap();
-        admit_upload(
+        let (parts, body) = request.into_parts();
+        admit_commit(
             &self.owner.identity,
             objects,
             self.project.to_owned(),
             self.upload,
-            request,
+            &parts,
+            body,
         )
         .await
+        .map_err(|failure| failure.code)
         .expect("4A commit admission")
+        .receipt
     }
 
     pub(super) async fn admit(&self, objects: &Arc<Objects>) -> CommitOperation {

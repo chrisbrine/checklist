@@ -1,5 +1,5 @@
 use super::*;
-use checklist_objects::backend::Locator;
+use checklist_object_operations::backend::Locator;
 
 type PausedCopy = (
     tokio::task::JoinHandle<Result<Step, Error>>,

@@ -16,7 +16,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-pub(super) use checklist_api_http::base::unavailable_receipt;
+pub(super) use checklist_api::base::unavailable_receipt;
 use checklist_store::{
     Error,
     identity::{AuthError, Mutation, ReceiptLocator},
@@ -61,7 +61,7 @@ async fn command(
             .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
         let input = Input::decode(&method, &bytes, &parts.headers)?;
         command_id = Some(input.id.clone());
-        let signature = checklist_api_http::identity::owner_headers(&parts.headers)?;
+        let signature = checklist_api::identity::owner_headers(&parts.headers)?;
         let mutation = Mutation {
             command_id: &input.id,
             admission: single(&parts.headers, "checklist-command-admission")?,

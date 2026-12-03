@@ -1,6 +1,6 @@
 use super::{Caller, Failure, Intent};
 use checklist_domain::identity::{Permission, identifier_valid};
-use checklist_objects::versions::{Error as ObjectsError, Issuer, Objects};
+use checklist_object_operations::versions::{Error as ObjectsError, Issuer, Objects};
 use checklist_store::{
     Error,
     admission::{CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork},

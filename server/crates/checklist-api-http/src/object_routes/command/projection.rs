@@ -1,6 +1,6 @@
 use super::{Caller, Failure, Intent, Issuer, ObjectCommands, append_transfer};
 use axum::http::StatusCode;
-use checklist_objects::{reads::Lease, uploads::Upload};
+use checklist_object_operations::{reads::Lease, uploads::Upload};
 use checklist_store::{
     Error,
     admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal},

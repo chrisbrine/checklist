@@ -8,7 +8,7 @@ fn standard_tool(name: &'static str, read_only: bool, fields: &[&str], required:
             "object_version" => json!({"type":"integer","minimum":1}),
             "offset" => json!({"type":"integer","minimum":0}),
             "length" if name == "attachment_read" => json!({
-                "type":"integer","minimum":1,"maximum":checklist_objects::versions::MAX_RANGE_BYTES
+                "type":"integer","minimum":1,"maximum":checklist_object_operations::versions::MAX_RANGE_BYTES
             }),
             "representation" if name == "attachment_read" => json!({"enum":["original","preview"]}),
             "sort_order" => json!({"type":"integer"}),
@@ -105,21 +105,21 @@ fn build_tools() -> Vec<Tool> {
         tools.push(standard_tool(name, false, &fields, &required));
     }
     tools.extend(
-        checklist_api_http::media_authoring::worker_tools().map(|(method, schema)| Tool {
+        checklist_api::media_authoring::worker_tools().map(|(method, schema)| Tool {
             name: method.name(),
             read_only: method.read(),
             schema,
         }),
     );
     tools.extend(
-        checklist_api_http::media_intake::worker_tools().map(|(method, schema)| Tool {
+        checklist_api::media_intake::worker_tools().map(|(method, schema)| Tool {
             name: method.name(),
             read_only: method.name() == "media_intake_get",
             schema,
         }),
     );
     tools.extend(
-        checklist_api_http::media_decisions::worker_tools().map(|(method, schema)| Tool {
+        checklist_api::media_decisions::worker_tools().map(|(method, schema)| Tool {
             name: method.name(),
             read_only: method.read(),
             schema,

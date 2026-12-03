@@ -566,12 +566,33 @@ root, archive, work, trash = map(Path, sys.argv[1:])
 manifest = root / "source-files"
 incoming = set()
 references = {"reference/manifest.json", "reference/3A-result.json", "reference/catalog.json"}
+source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/",
+          "Sources/", "Tests/", "Packages/ChecklistShared/")
 
 def archive_members():
     for bundle in (archive, archive.with_name("quality.tar")):
         with tarfile.open(bundle) as snapshot:
             for member in snapshot:
                 yield snapshot, member
+
+def retire_empty_folders(scope):
+    if scope.is_symlink():
+        return
+    directories = []
+    for folder, children, files in os.walk(scope):
+        path = Path(folder)
+        directories.append((path, children.copy(), files))
+        if path == root / "server" and "target" in children:
+            children.remove("target")
+    empty = set()
+    for folder, children, files in reversed(directories):
+        if not files and all(folder / child in empty for child in children):
+            empty.add(folder)
+    for folder in empty:
+        if folder.parent not in empty:
+            destination = trash / "empty-source-folders" / folder.relative_to(root)
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            folder.rename(destination)
 
 for snapshot, member in archive_members():
     if member.name in references and member.isfile():
@@ -581,8 +602,6 @@ for snapshot, member in archive_members():
             output.write(snapshot.extractfile(member).read())
         continue
     path = PurePosixPath(member.name)
-    source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/",
-              "Sources/", "Tests/", "Packages/ChecklistShared/")
     files = {"docs/server/architecture.md", "apps/macos/Package.swift", "Package.swift", "Package.resolved"}
     name = path.as_posix()
     if (not member.isfile() or path.is_absolute() or ".." in path.parts
@@ -604,11 +623,14 @@ if manifest.exists():
         destination = trash / old
         destination.parent.mkdir(parents=True, exist_ok=True)
         (root / old).rename(destination)
+for scope in source:
+    retire_empty_folders(root / scope)
 manifest.write_text("".join(f"{name}\n" for name in sorted(incoming)))
 if work == archive.parent:
     for bundle in (archive, archive.with_name("quality.tar")):
         bundle.rename(trash / bundle.name)
 PY
+echo "Service gate slot $slot synchronized source (run $run)."
 
 configure_gates() {
 has_s3=false

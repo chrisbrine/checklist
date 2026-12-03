@@ -1,7 +1,7 @@
-[crates.checklist-api-http]
+[crates.checklist-api]
 area = "HTTP resources, authorization, and admission"
-dependencies = ["checklist-domain", "checklist-objects", "checklist-store"]
+dependencies = ["checklist-domain", "checklist-object-operations", "checklist-object-recovery", "checklist-store"]
 
 [crates.checklist-api-registry]
 area = "Command dispatch, MCP registry and catalog"
-dependencies = ["checklist-api-http", "checklist-domain", "checklist-objects", "checklist-store"]
+dependencies = ["checklist-api", "checklist-domain", "checklist-object-operations", "checklist-object-recovery", "checklist-store"]

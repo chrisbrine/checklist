@@ -1,10 +1,13 @@
 //! Owner-only 4B registrar fragment and the shared worker terminal callbacks.
 
 use checklist_domain::identity::{Audience, Digest, identifier_valid};
-use checklist_objects::{
-    backups::{ExportRequest, PartRequest, PortableRead, PreparedExport, VerifiedCapture},
-    cleanup::{self, Apply, ClearSchedules, Filter, Page},
+use checklist_object_operations::{
+    portable_read::{PartRequest, PortableRead},
     versions::{Issuer, Objects},
+};
+use checklist_object_recovery::{
+    backups::{ExportRequest, PreparedExport, VerifiedCapture},
+    cleanup::{self, Apply, ClearSchedules, Filter, Page},
 };
 use checklist_store::{
     Error,
@@ -245,9 +248,10 @@ async fn queue_export(
     args: Value,
     owner: &checklist_store::identity::VerifiedOwner,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
-    let Some(digest) = checklist_objects::backups::projection_available(db, project, request)
-        .await
-        .map_err(store_error)?
+    let Some(digest) =
+        checklist_object_recovery::backups::projection_available(db, project, request)
+            .await
+            .map_err(store_error)?
     else {
         return Ok(TransactionWork::new(CommandOutcome::Complete(
             Terminal::Failure {
@@ -389,7 +393,7 @@ fn store_error(error: cleanup::Error) -> Error {
 
 pub async fn finish_prune(
     db: &mut PgConnection,
-    proof: checklist_objects::backups::VerifiedRetirement,
+    proof: checklist_object_recovery::backups::VerifiedRetirement,
 ) -> Result<(), Error> {
     let (generation, intent) = proof.into_binding();
     checklist_store::backup_records::finish_retirement(

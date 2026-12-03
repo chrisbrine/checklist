@@ -14,15 +14,9 @@ mod tests;
 pub use mcp::catalog_capabilities;
 pub use routes::{Access, Route, deployment_routes};
 
-pub use checklist_api_http::base::BoundedRawOutput;
-use checklist_api_http::base::receipt_unavailable_response;
-pub use checklist_domain::identity::{Origin, decode_secret};
-pub use checklist_objects::{
-    backend::{BucketNames, Maintenance, Signer},
-    versions::Objects,
-};
-pub use checklist_store::media_intake::MediaObjects;
-pub use uuid::Uuid;
+use checklist_api::base::{BoundedRawOutput, ReserveOutput, receipt_unavailable_response};
+use checklist_domain::identity::Origin;
+use checklist_object_operations::{backend::Maintenance, versions::Objects};
 
 use axum::{
     Router,
@@ -35,7 +29,7 @@ use checklist_store::{
     backup_records::BackupRecords,
     identity::{AuthError, IdentityService},
     media_decisions::MediaDecisions,
-    media_intake::MediaIntake,
+    media_intake::{MediaIntake, MediaObjects},
     project_transfer::ProjectTransfer,
     projects::{ReadError, ResourceView},
     retention_records::Retention,
@@ -45,7 +39,7 @@ use sqlx::PgPool;
 use std::sync::Arc;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
-use checklist_api_http::{activity::Events, identity::ProjectResponse};
+use checklist_api::{activity::Events, identity::ProjectResponse};
 
 pub struct Config {
     pub pool: PgPool,
@@ -72,10 +66,9 @@ pub struct Routers {
     pub mcp: Router,
 }
 
-pub use checklist_api_http::base::ReserveOutput;
 type ProjectRaw = fn(&Extensions, &str) -> Response;
 
-pub const BOUNDED_RAW_BYTES: usize = 2 * checklist_api_http::base::limits::MIB;
+pub const BOUNDED_RAW_BYTES: usize = 2 * checklist_api::base::limits::MIB;
 
 #[derive(Clone)]
 pub struct Registry(Arc<Services>);
@@ -93,7 +86,7 @@ struct Services {
     intake: MediaIntake,
     decisions: MediaDecisions,
     t3: checklist_store::agents::t3::T3,
-    object_retention: Option<checklist_api_http::object_retention::Routes>,
+    object_retention: Option<checklist_api::object_retention::Routes>,
     mcp: mcp::Sessions,
     wait_slots: Semaphore,
 }
@@ -112,7 +105,7 @@ impl AsRef<[u8]> for HeldBytes {
 
 fn raw_stream(value: String, permit: OwnedSemaphorePermit) -> Response {
     use axum::body::{Body, Bytes};
-    use checklist_api_http::base::limits::PART_BYTES;
+    use checklist_api::base::limits::PART_BYTES;
     let bytes = Bytes::from_owner(HeldBytes {
         bytes: value.into_bytes(),
         _permit: permit,
@@ -166,7 +159,7 @@ impl Registry {
             config.key_version,
         );
         let object_retention = config.objects.as_ref().map(|services| {
-            checklist_api_http::object_retention::Routes::new(
+            checklist_api::object_retention::Routes::new(
                 identity.clone(),
                 config.pool.clone(),
                 store.identity().incarnation,
@@ -225,7 +218,7 @@ impl Registry {
     }
 
     fn raw(&self, extensions: &Extensions, value: String) -> Response {
-        use checklist_api_http::base::limits::ORDINARY_OUTPUT_BYTES;
+        use checklist_api::base::limits::ORDINARY_OUTPUT_BYTES;
         if value.len() > BOUNDED_RAW_BYTES {
             return StatusCode::PAYLOAD_TOO_LARGE.into_response();
         }
@@ -277,7 +270,7 @@ impl Registry {
     }
 
     fn view(&self, extensions: &Extensions, headers: &HeaderMap, view: ResourceView) -> Response {
-        let no_store = checklist_api_http::projects::cursor_bearing(&view.data);
+        let no_store = checklist_api::projects::cursor_bearing(&view.data);
         if no_store {
             let mut response = (self.0.respond)(extensions, &json!({"data":view.data}));
             response

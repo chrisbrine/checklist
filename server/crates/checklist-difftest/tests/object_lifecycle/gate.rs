@@ -1,9 +1,8 @@
 use crate::admission::{Owner, SignedCommit};
 use checklist_domain::identity::Digest;
-use checklist_objects::{
+use checklist_object_operations::{
     backend::{BucketNames, Maintenance, SignedTransfer, Signer},
     reads::{Lease, Read, Representation},
-    transfer_edge::{Authority as EdgeAuthority, Edge},
     uploads::{CommitOperation, CommitOutcome, Rejection, Reserve, Upload},
     versions::{Error, Issuer, Kind, Objects},
 };
@@ -12,6 +11,7 @@ use checklist_store::{
     admission::{OperationState, ReceiptBody, ReceiptOutcome},
     base::{Identity, InitialMode},
 };
+use checklist_transfer_edge::transfer_edge::{Authority as EdgeAuthority, Edge};
 use reqwest::{Method, StatusCode, Url};
 use rustls::{
     ServerConfig,

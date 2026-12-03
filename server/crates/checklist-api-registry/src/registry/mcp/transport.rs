@@ -91,7 +91,7 @@ async fn legacy_stream(State(registry): State<Registry>, request: Request) -> Re
     let check = {
         let access = std::sync::Arc::<str>::from(access);
         let headers = std::sync::Arc::new(parts.headers);
-        checklist_api_http::activity::StreamAuthority::new(move || {
+        checklist_api::activity::StreamAuthority::new(move || {
             let (registry, access, headers) = (registry.clone(), access.clone(), headers.clone());
             async move {
                 registry
@@ -108,12 +108,11 @@ async fn legacy_stream(State(registry): State<Registry>, request: Request) -> Re
         (check.clone(), true),
         |(check, first)| async move {
             if !first {
-                tokio::time::sleep(checklist_api_http::activity::HEARTBEAT).await;
+                tokio::time::sleep(checklist_api::activity::HEARTBEAT).await;
             }
-            let allowed =
-                tokio::time::timeout(checklist_api_http::activity::SEND_BUDGET, check.check())
-                    .await
-                    .ok()?;
+            let allowed = tokio::time::timeout(checklist_api::activity::SEND_BUDGET, check.check())
+                .await
+                .ok()?;
             allowed.then_some((
                 Ok::<_, std::convert::Infallible>(Bytes::from_static(b": heartbeat\n\n")),
                 (check, false),

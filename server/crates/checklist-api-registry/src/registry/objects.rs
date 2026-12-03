@@ -7,7 +7,8 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use checklist_objects::{backups::PartRequest, cleanup::Filter};
+use checklist_object_operations::portable_read::PartRequest;
+use checklist_object_recovery::cleanup::Filter;
 use checklist_store::{Error, identity::Mutation};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -68,9 +69,7 @@ async fn schedule(
         };
         match service.create(access, &project, &filter, query.limit).await {
             Ok(page) => Ok(page),
-            Err(checklist_api_http::object_retention::CreateError::Authentication(error)) => {
-                Err(error)
-            }
+            Err(checklist_api::object_retention::CreateError::Authentication(error)) => Err(error),
             Err(error) => {
                 return registry.fail(
                     ext,
@@ -130,7 +129,7 @@ async fn apply(
         request,
         Some(project),
         ("schedule_id", schedule),
-        checklist_api_http::object_retention::CLEAR_APPLY,
+        checklist_api::object_retention::CLEAR_APPLY,
     )
     .await
 }
@@ -145,7 +144,7 @@ async fn export(
         request,
         None,
         ("backup_id", backup),
-        checklist_api_http::object_retention::BACKUP_EXPORT,
+        checklist_api::object_retention::BACKUP_EXPORT,
     )
     .await
 }
@@ -185,13 +184,13 @@ async fn write(
             return Err(Error::InvalidInput.into());
         }
         args[locator.0] = path_value;
-        let signature = checklist_api_http::identity::owner_headers(&parts.headers)?;
+        let signature = checklist_api::identity::owner_headers(&parts.headers)?;
         let mutation = Mutation {
             command_id: &input.id,
             admission: single(&parts.headers, "checklist-command-admission")?,
             signature: signature.as_ref(),
         };
-        if method == checklist_api_http::object_retention::CLEAR_APPLY {
+        if method == checklist_api::object_retention::CLEAR_APPLY {
             service.apply(access, &project, &args, mutation).await
         } else {
             service.export(access, &project, &args, mutation).await
