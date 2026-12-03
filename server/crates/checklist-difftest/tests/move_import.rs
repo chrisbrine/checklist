@@ -2,11 +2,13 @@
 
 #[path = "move_import/fixture.rs"]
 mod fixture;
+#[path = "identity/fixtures.rs"]
+pub mod identity_fixture;
 #[path = "move_import/review_findings.rs"]
 mod review_findings;
 
-use checklist_store::importer::Error;
-use fixture::{Services, Synthetic};
+use checklist_store::importer::{Digest, Error, Importer};
+use fixture::{Key, Services, Synthetic, Target};
 
 #[tokio::test]
 async fn exact_capture_resume_and_conflicting_receipts() {
@@ -59,17 +61,21 @@ async fn exact_capture_resume_and_conflicting_receipts() {
     );
     synthetic.verify_source_unchanged();
 
-    let other = Synthetic::projection(&services, "normal");
+    check_capture_conflicts(&services, &target, &synthetic).await;
+}
+
+async fn check_capture_conflicts(services: &Services, target: &Target, synthetic: &Synthetic) {
+    let other = Synthetic::projection(services, "normal");
     assert!(matches!(
         target.open(&other).stage().await,
         Err(Error::Conflict(_))
     ));
     assert!(matches!(
-        target.open_with_digest(&synthetic, [0x22; 32]),
+        target.open_with_digest(synthetic, [0x22; 32]),
         Err(Error::Conflict(_))
     ));
 
-    let conflicting = Synthetic::projection(&services, "conflicting-receipt");
+    let conflicting = Synthetic::projection(services, "conflicting-receipt");
     let isolated = services.target().await;
     assert!(matches!(
         isolated.open(&conflicting).stage().await,
@@ -97,164 +103,16 @@ async fn historical_effects_identity_links_and_signed_promotion() {
     assert_eq!(target.mode().await, "read_only");
     let snapshot = importer.snapshot();
 
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT event_head FROM checklist.installation")
-            .await,
-        9_007_199_254_740_993
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.events_default")
-            .await,
-        0
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.event_ids")
-            .await,
-        1
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT storage_order FROM checklist.projects")
-            .await,
-        -4
-    );
-    assert_eq!(
-        target
-            .scalar::<String>("SELECT state FROM checklist.deliveries")
-            .await,
-        "quarantined"
-    );
-    assert_eq!(
-        target
-            .scalar::<String>("SELECT external_outcome FROM checklist.deliveries")
-            .await,
-        "unknown"
-    );
-    assert_eq!(
-        target
-            .scalar::<String>("SELECT origin FROM checklist.request_responses")
-            .await,
-        "legacy_human"
-    );
-    assert_eq!(
-        target
-            .scalar::<String>("SELECT state FROM checklist.sessions")
-            .await,
-        "fenced"
-    );
-    assert_eq!(
-        target
-            .scalar::<String>("SELECT interruption_code FROM checklist.operations")
-            .await,
-        "OPERATION_INTERRUPTED"
-    );
-    assert_eq!(
-        target
-            .scalar::<String>("SELECT state FROM checklist.commands WHERE state='accepted'")
-            .await,
-        "accepted"
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.worker_jobs")
-            .await,
-        0
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.project_grants")
-            .await,
-        0
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.owner_proofs")
-            .await,
-        0
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.backup_retention_confirmations")
-            .await,
-        0
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.object_references WHERE active")
-            .await,
-        1
-    );
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.legacy_command_ids")
-            .await,
-        4
-    );
+    check_historical_projection(&target).await;
 
     let owner = fixture::Key::new();
     let verifier = fixture::Key::new();
     let machine = fixture::Key::new();
-    target.seed_owner(&owner).await;
-    let link = target.owner_link(&synthetic, snapshot, "legacy-owner");
-    let accept = owner.signature("legacy-identity-acceptance", &link);
-    let bad_signed = owner.signed("legacy-identity-continuity", link);
-    assert!(matches!(
-        importer
-            .link_identity(verifier.public(), &bad_signed, &accept)
-            .await,
-        Err(Error::Unproved(_))
-    ));
-    let link = target.owner_link(&synthetic, snapshot, "legacy-owner");
-    let signed = verifier.signed("legacy-identity-continuity", link);
-    importer
-        .link_identity(verifier.public(), &signed, &accept)
-        .await
-        .unwrap();
-    importer
-        .link_identity(verifier.public(), &signed, &accept)
-        .await
-        .unwrap();
-
-    let alias = target.owner_link(&synthetic, snapshot, "legacy-owner-alias");
-    let accept = owner.signature("legacy-identity-acceptance", &alias);
-    let signed_alias = verifier.signed("legacy-identity-continuity", alias);
-    assert!(matches!(
-        importer
-            .link_identity(verifier.public(), &signed_alias, &accept)
-            .await,
-        Err(Error::Conflict(_))
-    ));
-    assert_eq!(
-        target
-            .scalar::<i64>("SELECT count(*) FROM checklist.legacy_principal_bindings")
-            .await,
-        1
-    );
-
-    let worker_link = target.worker_link(&synthetic, snapshot);
-    let acceptance = machine.signature("legacy-identity-acceptance", &worker_link);
-    let worker_signed = verifier.signed("legacy-identity-continuity", worker_link);
-    assert!(matches!(
-        importer
-            .link_identity(verifier.public(), &worker_signed, &acceptance)
-            .await,
-        Err(Error::Unproved(_))
-    ));
-    target.seed_worker(&machine).await;
-    assert!(matches!(
-        importer
-            .link_identity(verifier.public(), &worker_signed, &acceptance)
-            .await,
-        Err(Error::Unproved(_))
-    ));
-    target.seed_worker_machine_grant().await;
-    importer
-        .link_identity(verifier.public(), &worker_signed, &acceptance)
-        .await
-        .unwrap();
+    check_owner_continuity(&target, &synthetic, &importer, snapshot, &owner, &verifier).await;
+    check_worker_continuity(
+        &target, &synthetic, &importer, snapshot, &machine, &verifier,
+    )
+    .await;
 
     let statement = target.verification(&synthetic, snapshot, projected);
     let receipt = verifier.signed("independent-verification", statement);
@@ -284,6 +142,135 @@ async fn historical_effects_identity_links_and_signed_promotion() {
         .unwrap();
     assert_eq!(target.mode().await, "writable");
     synthetic.verify_source_unchanged();
+}
+
+async fn check_historical_projection(target: &Target) {
+    for (sql, expected) in [
+        (
+            "SELECT event_head FROM checklist.installation",
+            9_007_199_254_740_993,
+        ),
+        ("SELECT count(*) FROM checklist.events_default", 0),
+        ("SELECT count(*) FROM checklist.event_ids", 1),
+        ("SELECT storage_order FROM checklist.projects", -4),
+    ] {
+        assert_eq!(target.scalar::<i64>(sql).await, expected, "{sql}");
+    }
+    for (sql, expected) in [
+        ("SELECT state FROM checklist.deliveries", "quarantined"),
+        (
+            "SELECT external_outcome FROM checklist.deliveries",
+            "unknown",
+        ),
+        (
+            "SELECT origin FROM checklist.request_responses",
+            "legacy_human",
+        ),
+        ("SELECT state FROM checklist.sessions", "fenced"),
+        (
+            "SELECT interruption_code FROM checklist.operations",
+            "OPERATION_INTERRUPTED",
+        ),
+        (
+            "SELECT state FROM checklist.commands WHERE state='accepted'",
+            "accepted",
+        ),
+    ] {
+        assert_eq!(target.scalar::<String>(sql).await, expected, "{sql}");
+    }
+    for (sql, expected) in [
+        ("SELECT count(*) FROM checklist.worker_jobs", 0),
+        ("SELECT count(*) FROM checklist.project_grants", 0),
+        ("SELECT count(*) FROM checklist.owner_proofs", 0),
+        (
+            "SELECT count(*) FROM checklist.backup_retention_confirmations",
+            0,
+        ),
+        (
+            "SELECT count(*) FROM checklist.object_references WHERE active",
+            1,
+        ),
+        ("SELECT count(*) FROM checklist.legacy_command_ids", 4),
+    ] {
+        assert_eq!(target.scalar::<i64>(sql).await, expected, "{sql}");
+    }
+}
+
+async fn check_owner_continuity(
+    target: &Target,
+    synthetic: &Synthetic,
+    importer: &Importer,
+    snapshot: Digest,
+    owner: &Key,
+    verifier: &Key,
+) {
+    target.seed_owner(owner).await;
+    let link = target.owner_link(synthetic, snapshot, "legacy-owner");
+    let accept = owner.signature("legacy-identity-acceptance", &link);
+    let bad_signed = owner.signed("legacy-identity-continuity", link);
+    assert!(matches!(
+        importer
+            .link_identity(verifier.public(), &bad_signed, &accept)
+            .await,
+        Err(Error::Unproved(_))
+    ));
+    let link = target.owner_link(synthetic, snapshot, "legacy-owner");
+    let signed = verifier.signed("legacy-identity-continuity", link);
+    importer
+        .link_identity(verifier.public(), &signed, &accept)
+        .await
+        .unwrap();
+    importer
+        .link_identity(verifier.public(), &signed, &accept)
+        .await
+        .unwrap();
+
+    let alias = target.owner_link(synthetic, snapshot, "legacy-owner-alias");
+    let accept = owner.signature("legacy-identity-acceptance", &alias);
+    let signed_alias = verifier.signed("legacy-identity-continuity", alias);
+    assert!(matches!(
+        importer
+            .link_identity(verifier.public(), &signed_alias, &accept)
+            .await,
+        Err(Error::Conflict(_))
+    ));
+    assert_eq!(
+        target
+            .scalar::<i64>("SELECT count(*) FROM checklist.legacy_principal_bindings")
+            .await,
+        1
+    );
+}
+
+async fn check_worker_continuity(
+    target: &Target,
+    synthetic: &Synthetic,
+    importer: &Importer,
+    snapshot: Digest,
+    machine: &Key,
+    verifier: &Key,
+) {
+    let worker_link = target.worker_link(synthetic, snapshot);
+    let acceptance = machine.signature("legacy-identity-acceptance", &worker_link);
+    let worker_signed = verifier.signed("legacy-identity-continuity", worker_link);
+    assert!(matches!(
+        importer
+            .link_identity(verifier.public(), &worker_signed, &acceptance)
+            .await,
+        Err(Error::Unproved(_))
+    ));
+    target.seed_worker(machine).await;
+    assert!(matches!(
+        importer
+            .link_identity(verifier.public(), &worker_signed, &acceptance)
+            .await,
+        Err(Error::Unproved(_))
+    ));
+    target.seed_worker_machine_grant().await;
+    importer
+        .link_identity(verifier.public(), &worker_signed, &acceptance)
+        .await
+        .unwrap();
 }
 
 #[tokio::test]
@@ -429,6 +416,11 @@ async fn verified_application_restore_stays_fenced_and_revokes_old_authority() {
     assert_eq!(actual.incarnation, proof.statement.destination_incarnation);
     assert_eq!(target.restore(&verifier, &proof).await.unwrap(), actual);
     assert_eq!(target.mode().await, "fenced");
+    check_restored_authority(&target).await;
+    synthetic.verify_source_unchanged();
+}
+
+async fn check_restored_authority(target: &Target) {
     assert_eq!(
         target
             .scalar::<i64>("SELECT authority_epoch FROM checklist.installation")
@@ -469,7 +461,6 @@ async fn verified_application_restore_stays_fenced_and_revokes_old_authority() {
             .await,
         "fenced"
     );
-    synthetic.verify_source_unchanged();
 }
 
 #[tokio::test]

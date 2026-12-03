@@ -7,11 +7,27 @@ use checklist_store::{
     },
     projects::ReadError,
 };
-use serde_json::json;
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
 
 #[tokio::test]
 async fn selected_request_and_review_use_the_exact_form_and_target() {
     let fixture = Fixture::new().await;
+    seed_selected_review(&fixture).await;
+    let request = check_selected_request(&fixture).await;
+    let mut db = fixture.pool.begin().await.unwrap();
+    check_exact_form(&mut db, &request).await;
+    check_exact_target(&fixture, &mut db).await;
+    let mut historical = request;
+    historical["state"] = json!("answered");
+    assert_eq!(
+        request_detail(&mut db, historical).await.unwrap()["owner_actions"],
+        json!([])
+    );
+    db.commit().await.unwrap();
+}
+
+async fn seed_selected_review(fixture: &Fixture) {
     let mut db = fixture.pool.begin().await.unwrap();
     for statement in [
         "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
@@ -34,6 +50,9 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
         sqlx::query(statement).bind(PROJECT).execute(&mut *db).await.unwrap();
     }
     db.commit().await.unwrap();
+}
+
+async fn check_selected_request(fixture: &Fixture) -> Value {
     let query: WorkspaceQuery = serde_json::from_value(json!({
         "surface":"requests","owner_inbox_status":"open"
     }))
@@ -65,7 +84,10 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
     let CommunicationProjection::Json(request) = projection else {
         panic!("request detail JSON");
     };
-    let mut db = fixture.pool.begin().await.unwrap();
+    request
+}
+
+async fn check_exact_form(db: &mut Transaction<'_, Postgres>, request: &Value) {
     assert_eq!(
         request["owner_actions"],
         json!([
@@ -80,15 +102,10 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
     assert_eq!(request["form_revision"], 2);
     let signed_form = json!({"form_revision":2,"form_identity":request["form_identity"]});
     let form = json!({"title":"Check fixture","questions":[]});
-    let from_row = request_detail_from_row(
-        &mut db,
-        request.clone(),
-        &form,
-        None,
-        Some("inbox-manifest"),
-    )
-    .await
-    .unwrap();
+    let from_row =
+        request_detail_from_row(db, request.clone(), &form, None, Some("inbox-manifest"))
+            .await
+            .unwrap();
     assert_eq!(from_row["form_identity"], request["form_identity"]);
     assert_eq!(from_row["target_manifest_id"], "inbox-manifest");
     validate_form_from_row(&form, 2, &signed_form).unwrap();
@@ -100,20 +117,16 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
         ),
         Err(ReadError::Rule("REQUEST_CHANGED", _))
     ));
-    validate_form(&mut db, PROJECT, "inbox-request", &signed_form)
+    validate_form(db, PROJECT, "inbox-request", &signed_form)
         .await
         .unwrap();
     assert!(matches!(
-        validate_form(
-            &mut db,
-            PROJECT,
-            "inbox-request",
-            &json!({"form_revision":1})
-        )
-        .await,
+        validate_form(db, PROJECT, "inbox-request", &json!({"form_revision":1})).await,
         Err(ReadError::Rule("REQUEST_CHANGED", _))
     ));
+}
 
+async fn check_exact_target(fixture: &Fixture, db: &mut Transaction<'_, Postgres>) {
     let args = json!({"review_request_id":"inbox-review"});
     let read_context = |project| {
         fixture.service.workflow_read(
@@ -140,19 +153,12 @@ async fn selected_request_and_review_use_the_exact_form_and_target() {
     let mut answer = json!({"review_request_id":"inbox-review","target_manifest_id":"inbox-manifest",
         "target_manifest_sha256":review["target_manifest"]["sha256"],"expected_review_request_revision":4,
         "expected_task_revision":1,"inspected_evidence":[]});
-    validate_review_answer(&mut db, PROJECT, "inbox-request", &answer)
+    validate_review_answer(db, PROJECT, "inbox-request", &answer)
         .await
         .unwrap();
     answer["expected_review_request_revision"] = json!(3);
     assert!(matches!(
-        validate_review_answer(&mut db, PROJECT, "inbox-request", &answer).await,
+        validate_review_answer(db, PROJECT, "inbox-request", &answer).await,
         Err(ReadError::Rule("REVIEW_TARGET_MISMATCH", _))
     ));
-    let mut historical = request;
-    historical["state"] = json!("answered");
-    assert_eq!(
-        request_detail(&mut db, historical).await.unwrap()["owner_actions"],
-        json!([])
-    );
-    db.commit().await.unwrap();
 }

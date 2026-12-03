@@ -1,8 +1,7 @@
 //! Package 3Ha. Drive signed commands against a disposable PostgreSQL store.
 
-#[allow(dead_code, reason = "Shared identity fixture serves multiple gates.")]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 
 #[path = "retention_records/scenarios.rs"]
 mod scenarios;

@@ -170,122 +170,32 @@ impl SourceService {
         let operator_addr = operator.local_addr().unwrap().to_string();
         let origin = format!("https://{client_addr}");
         let transfer_origin = format!("https://{}", transfer.local_addr().unwrap());
-        let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
-        let tls_key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["127.0.0.1".into()])
-            .unwrap()
-            .signed_by(&tls_key, &ca)
-            .unwrap();
-        let cert_file = private_file(root, "tls-cert", cert.pem());
-        let key_file = private_file(root, "tls-key", tls_key.serialize_pem());
+        let (ca, cert_file, key_file) = source_tls(root);
         let mut dsn = fixture.pool.connect_options().to_url_lossy();
         assert_eq!(dsn.host_str(), Some("127.0.0.1"));
         dsn.set_password(Some("synthetic-fixture")).unwrap();
         dsn.set_query(None);
         let garage: SocketAddr = env("CHECKLIST_TEST_S3_ADDR").parse().unwrap();
         assert!(garage.ip().is_loopback());
-        let installation = fixture.store.identity();
-        let authority = Authority::connect(
-            dsn.as_str(),
-            installation.server_id,
-            installation.incarnation,
-            None,
-        )
-        .await
-        .unwrap();
-        let tls = RustlsConfig::from_pem_file(&cert_file, &key_file)
-            .await
-            .unwrap();
-        let edge = Arc::new(
-            Edge::new(
-                authority,
-                garage,
-                &transfer_origin,
-                BucketNames::new("checklist-managed", "checklist-exports").unwrap(),
-                tls.get_inner().as_ref().clone(),
-            )
-            .unwrap(),
-        );
-        let mut command = Command::new(env("CHECKLIST_3I_SERVER"));
-        command
-            .env_clear()
-            .env("CHECKLIST_SERVER_PROFILE", "tls")
-            .env("CHECKLIST_SERVER_LISTEN_ADDR", &client_addr)
-            .env("CHECKLIST_SERVER_OPERATOR_LISTEN_ADDR", operator_addr)
-            .env("CHECKLIST_SERVER_AUTHORITY", client_addr)
-            .env("CHECKLIST_SERVER_ORIGIN", &origin)
-            .env(
-                "CHECKLIST_SERVER_SERVER_ID",
-                installation.server_id.to_string(),
-            )
-            .env(
-                "CHECKLIST_SERVER_STORE_INCARNATION",
-                installation.incarnation.to_string(),
-            )
-            .env("CHECKLIST_SERVER_TRANSFER_ORIGIN", transfer_origin)
-            .env("CHECKLIST_SERVER_TLS_CERTIFICATE_FILE", cert_file)
-            .env("CHECKLIST_SERVER_TLS_KEY_FILE", key_file)
-            .env(
-                "CHECKLIST_SERVER_DATABASE_URL_FILE",
-                private_file(root, "postgres", dsn.as_str()),
-            )
-            .env("CHECKLIST_SERVER_S3_ENDPOINT", format!("http://{garage}"))
-            .env("CHECKLIST_SERVER_S3_BUCKET", "checklist-managed")
-            .env(
-                "CHECKLIST_SERVER_S3_ACCESS_KEY_FILE",
-                env("CHECKLIST_3I_S3_ACCESS_FILE"),
-            )
-            .env(
-                "CHECKLIST_SERVER_S3_SECRET_KEY_FILE",
-                env("CHECKLIST_3I_S3_SECRET_FILE"),
-            )
-            .env(
-                "CHECKLIST_SERVER_IDENTITY_KEY_FILE",
-                private_file(root, "identity", encode_secret(RECOVERY_TEST_KEY)),
-            )
-            .env(
-                "CHECKLIST_SERVER_ADMISSION_KEY_FILE",
-                private_file(root, "admission", encode_secret(&[53; 32])),
-            )
-            .env(
-                "CHECKLIST_SERVER_CURSOR_KEY_FILE",
-                private_file(root, "cursor", encode_secret(&[18; 32])),
-            )
-            .env("CHECKLIST_SERVER_WORK_DIR", root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
+        let address = SourceAddress {
+            client_addr: &client_addr,
+            operator_addr: &operator_addr,
+            origin: &origin,
+            transfer_origin: &transfer_origin,
+            cert_file: &cert_file,
+            key_file: &key_file,
+            garage,
+        };
+        let edge = source_edge(fixture, dsn.as_str(), &address).await;
+        let mut command = source_command(root, fixture, dsn.as_str(), &address);
         drop((client, operator));
         let mut server = command
             .spawn()
             .expect("start the assembled Checklist server");
-        let ca = ca.pem();
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(1))
-            .tls_certs_only([reqwest::Certificate::from_pem(ca.as_bytes()).unwrap()])
-            .build()
-            .unwrap();
-        timeout(Duration::from_secs(10), async {
-            loop {
-                assert!(
-                    server.try_wait().unwrap().is_none(),
-                    "assembled server exited"
-                );
-                if client
-                    .get(format!("{origin}/healthz"))
-                    .send()
-                    .await
-                    .is_ok_and(|reply| reply.status().is_success())
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        })
+        timeout(
+            Duration::from_secs(10),
+            source_ready(&mut server, &origin, &ca),
+        )
         .await
         .expect("assembled server readiness deadline");
         let edge = tokio::spawn(async move {
@@ -299,6 +209,140 @@ impl SourceService {
             _server: server,
             edge,
         }
+    }
+}
+
+struct SourceAddress<'a> {
+    client_addr: &'a str,
+    operator_addr: &'a str,
+    origin: &'a str,
+    transfer_origin: &'a str,
+    cert_file: &'a Path,
+    key_file: &'a Path,
+    garage: SocketAddr,
+}
+
+fn source_tls(root: &Path) -> (String, PathBuf, PathBuf) {
+    let mut params = CertificateParams::default();
+    params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap()).unwrap();
+    let tls_key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["127.0.0.1".into()])
+        .unwrap()
+        .signed_by(&tls_key, &ca)
+        .unwrap();
+    let cert_file = private_file(root, "tls-cert", cert.pem());
+    let key_file = private_file(root, "tls-key", tls_key.serialize_pem());
+    (ca.pem(), cert_file, key_file)
+}
+
+async fn source_edge(fixture: &Fixture, dsn: &str, address: &SourceAddress<'_>) -> Arc<Edge> {
+    let installation = fixture.store.identity();
+    let authority = Authority::connect(dsn, installation.server_id, installation.incarnation, None)
+        .await
+        .unwrap();
+    let tls = RustlsConfig::from_pem_file(address.cert_file, address.key_file)
+        .await
+        .unwrap();
+    Arc::new(
+        Edge::new(
+            authority,
+            address.garage,
+            address.transfer_origin,
+            BucketNames::new("checklist-managed", "checklist-exports").unwrap(),
+            tls.get_inner().as_ref().clone(),
+        )
+        .unwrap(),
+    )
+}
+
+fn source_command(
+    root: &Path,
+    fixture: &Fixture,
+    dsn: &str,
+    address: &SourceAddress<'_>,
+) -> Command {
+    let installation = fixture.store.identity();
+    let mut command = Command::new(env("CHECKLIST_3I_SERVER"));
+    command
+        .env_clear()
+        .env("CHECKLIST_SERVER_PROFILE", "tls")
+        .env("CHECKLIST_SERVER_LISTEN_ADDR", address.client_addr)
+        .env(
+            "CHECKLIST_SERVER_OPERATOR_LISTEN_ADDR",
+            address.operator_addr,
+        )
+        .env("CHECKLIST_SERVER_AUTHORITY", address.client_addr)
+        .env("CHECKLIST_SERVER_ORIGIN", address.origin)
+        .env(
+            "CHECKLIST_SERVER_SERVER_ID",
+            installation.server_id.to_string(),
+        )
+        .env(
+            "CHECKLIST_SERVER_STORE_INCARNATION",
+            installation.incarnation.to_string(),
+        )
+        .env("CHECKLIST_SERVER_TRANSFER_ORIGIN", address.transfer_origin)
+        .env("CHECKLIST_SERVER_TLS_CERTIFICATE_FILE", address.cert_file)
+        .env("CHECKLIST_SERVER_TLS_KEY_FILE", address.key_file)
+        .env(
+            "CHECKLIST_SERVER_DATABASE_URL_FILE",
+            private_file(root, "postgres", dsn),
+        )
+        .env(
+            "CHECKLIST_SERVER_S3_ENDPOINT",
+            format!("http://{}", address.garage),
+        )
+        .env("CHECKLIST_SERVER_S3_BUCKET", "checklist-managed")
+        .env(
+            "CHECKLIST_SERVER_S3_ACCESS_KEY_FILE",
+            env("CHECKLIST_3I_S3_ACCESS_FILE"),
+        )
+        .env(
+            "CHECKLIST_SERVER_S3_SECRET_KEY_FILE",
+            env("CHECKLIST_3I_S3_SECRET_FILE"),
+        )
+        .env(
+            "CHECKLIST_SERVER_IDENTITY_KEY_FILE",
+            private_file(root, "identity", encode_secret(RECOVERY_TEST_KEY)),
+        )
+        .env(
+            "CHECKLIST_SERVER_ADMISSION_KEY_FILE",
+            private_file(root, "admission", encode_secret(&[53; 32])),
+        )
+        .env(
+            "CHECKLIST_SERVER_CURSOR_KEY_FILE",
+            private_file(root, "cursor", encode_secret(&[18; 32])),
+        )
+        .env("CHECKLIST_SERVER_WORK_DIR", root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    command
+}
+
+async fn source_ready(server: &mut Child, origin: &str, ca: &str) {
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(1))
+        .tls_certs_only([reqwest::Certificate::from_pem(ca.as_bytes()).unwrap()])
+        .build()
+        .unwrap();
+    loop {
+        assert!(
+            server.try_wait().unwrap().is_none(),
+            "assembled server exited"
+        );
+        if client
+            .get(format!("{origin}/healthz"))
+            .send()
+            .await
+            .is_ok_and(|reply| reply.status().is_success())
+        {
+            return;
+        }
+        sleep(Duration::from_millis(100)).await;
     }
 }
 

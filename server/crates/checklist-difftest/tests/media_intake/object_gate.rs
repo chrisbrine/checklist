@@ -1,6 +1,6 @@
 use std::{env, fs, path::Path, process::Command};
 
-pub fn run() {
+pub(crate) fn run() {
     if env::var_os("CHECKLIST_TEST_DATABASE_URL").is_none()
         && env::var_os("CHECKLIST_TEST_S3_ADDR").is_none()
     {

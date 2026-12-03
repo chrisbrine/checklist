@@ -96,6 +96,9 @@ impl<'a> ReferenceIndex<'a> {
     }
 
     fn used_only_in_tests(&self, path: &str, file: &RustFile, item: &Declaration) -> bool {
+        if item.derived_use {
+            return false;
+        }
         let references = file
             .references
             .get(&item.name)
@@ -122,6 +125,20 @@ fn other_file(paths: Option<&BTreeSet<&str>>, candidate: &str) -> bool {
 
 pub(super) fn metas(list: &syn::MetaList) -> Option<Punctuated<Meta, Comma>> {
     list.parse_args_with(Punctuated::parse_terminated).ok()
+}
+
+pub(super) fn has_serde_derive(attrs: &[syn::Attribute]) -> bool {
+    attrs
+        .iter()
+        .filter_map(|attribute| match &attribute.meta {
+            Meta::List(list) if list.path.is_ident("derive") => metas(list),
+            _ => None,
+        })
+        .flatten()
+        .any(|meta| {
+            matches!(meta, Meta::Path(path) if path.segments.last().is_some_and(|segment|
+                segment.ident == "Serialize" || segment.ident == "Deserialize"))
+        })
 }
 
 pub(super) fn serde_default(attribute: &syn::Attribute) -> Option<syn::Path> {

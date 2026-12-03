@@ -28,17 +28,7 @@ async fn shared_host_socket_has_no_worker_catalog_or_claim_access() {
         0,
         "fixture peer must be unprivileged"
     );
-    let mut child = Command::new(shim)
-        .env_clear()
-        .arg("provider-channel")
-        .arg(&socket)
-        .arg("https://127.0.0.1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .spawn()
-        .expect("run the shim in the disposable container");
+    let mut child = spawn_shim(&shim, &socket);
     let mut input = child.stdin.take().expect("shim input");
     let mut output = BufReader::new(child.stdout.take().expect("shim output")).lines();
     let steps = [
@@ -69,29 +59,47 @@ async fn shared_host_socket_has_no_worker_catalog_or_claim_access() {
             let reply: Value =
                 serde_json::from_str(&line.expect("shim still available")).expect("MCP envelope");
             assert_eq!(reply["id"], id);
-            match method {
-                "initialize" => assert!(
-                    reply["result"]["instructions"]
-                        .as_str()
-                        .unwrap()
-                        .contains("verified conversation")
-                ),
-                "tools/list" => {
-                    assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 1);
-                    assert_eq!(reply["result"]["tools"][0]["name"], "service_info");
-                }
-                _ => {
-                    assert_eq!(reply["result"]["isError"], true);
-                    assert_eq!(
-                        reply["result"]["structuredContent"]["error"]["code"],
-                        "BROKER_REQUIRED"
-                    );
-                }
-            }
+            assert_restricted_reply(method, &reply);
         }
         drop(input);
         assert!(child.wait().await.expect("reap shim").success());
     })
     .await
     .expect("shared-host diagnostic deadline");
+}
+
+fn assert_restricted_reply(method: &str, reply: &Value) {
+    match method {
+        "initialize" => assert!(
+            reply["result"]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains("verified conversation")
+        ),
+        "tools/list" => {
+            assert_eq!(reply["result"]["tools"].as_array().unwrap().len(), 1);
+            assert_eq!(reply["result"]["tools"][0]["name"], "service_info");
+        }
+        _ => {
+            assert_eq!(reply["result"]["isError"], true);
+            assert_eq!(
+                reply["result"]["structuredContent"]["error"]["code"],
+                "BROKER_REQUIRED"
+            );
+        }
+    }
+}
+
+fn spawn_shim(shim: &std::ffi::OsStr, socket: &Path) -> tokio::process::Child {
+    Command::new(shim)
+        .env_clear()
+        .arg("provider-channel")
+        .arg(socket)
+        .arg("https://127.0.0.1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("run the shim in the disposable container")
 }

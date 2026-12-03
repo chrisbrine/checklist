@@ -8,13 +8,13 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-pub struct Fixture {
+pub(super) struct Fixture {
     pub roles: BTreeMap<String, String>,
     pub steps: Vec<Step>,
     identities: BTreeMap<String, String>,
 }
 
-pub struct Step {
+pub(super) struct Step {
     pub id: String,
     pub caller: String,
     pub method: String,
@@ -23,8 +23,46 @@ pub struct Step {
     bindings: BTreeMap<String, String>,
 }
 
+fn validate_fixture_identities(
+    roles: &BTreeMap<String, String>,
+    identities: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let recognized = [
+        "owner",
+        "worker",
+        "independent_reviewer",
+        "orchestrator",
+        "verified_child",
+        "revoked_worker",
+        "foreign_worker",
+        "machine_fixture",
+    ];
+    let identity_types = [
+        "project",
+        "session",
+        "subject",
+        "generation",
+        "link",
+        "operation",
+        "command",
+        "event",
+        "time",
+    ];
+    if roles.is_empty()
+        || roles
+            .values()
+            .any(|role| !recognized.contains(&role.as_str()))
+        || identities
+            .values()
+            .any(|kind| !identity_types.contains(&kind.as_str()))
+    {
+        return Err("invalid fixture role or identity type".into());
+    }
+    Ok(())
+}
+
 impl Fixture {
-    pub fn parse(raw: &str) -> Result<Self, String> {
+    pub(super) fn parse(raw: &str) -> Result<Self, String> {
         let root: Value = serde_json::from_str(raw).map_err(|_| "invalid fixture JSON")?;
         require_keys(&root, &["version", "roles", "steps", "identities"])?;
         if root["version"] != 1 {
@@ -32,37 +70,7 @@ impl Fixture {
         }
         let roles = string_map(&root["roles"])?;
         let identities = string_map(&root["identities"])?;
-        let recognized = [
-            "owner",
-            "worker",
-            "independent_reviewer",
-            "orchestrator",
-            "verified_child",
-            "revoked_worker",
-            "foreign_worker",
-            "machine_fixture",
-        ];
-        let identity_types = [
-            "project",
-            "session",
-            "subject",
-            "generation",
-            "link",
-            "operation",
-            "command",
-            "event",
-            "time",
-        ];
-        if roles.is_empty()
-            || roles
-                .values()
-                .any(|role| !recognized.contains(&role.as_str()))
-            || identities
-                .values()
-                .any(|kind| !identity_types.contains(&kind.as_str()))
-        {
-            return Err("invalid fixture role or identity type".into());
-        }
+        validate_fixture_identities(&roles, &identities)?;
         let steps = root["steps"]
             .as_array()
             .filter(|steps| (1..=1000).contains(&steps.len()))
@@ -115,7 +123,7 @@ impl Fixture {
         })
     }
 
-    pub fn bindings(&self) -> Bindings<'_> {
+    pub(super) fn bindings(&self) -> Bindings<'_> {
         Bindings {
             types: &self.identities,
             values: BTreeMap::new(),
@@ -123,13 +131,13 @@ impl Fixture {
     }
 }
 
-pub struct Bindings<'a> {
+pub(super) struct Bindings<'a> {
     types: &'a BTreeMap<String, String>,
     values: BTreeMap<String, Value>,
 }
 
 impl Bindings<'_> {
-    pub fn bind(&mut self, name: &str, value: &Value) -> Result<(), String> {
+    pub(super) fn bind(&mut self, name: &str, value: &Value) -> Result<(), String> {
         let kind = self.types.get(name).ok_or("undeclared identity")?;
         if !identity_value(kind, value) {
             return Err(format!("wrong value type for identity {name}"));
@@ -151,7 +159,7 @@ impl Bindings<'_> {
         Ok(())
     }
 
-    pub fn expand(&self, value: &Value) -> Result<Value, String> {
+    pub(super) fn expand(&self, value: &Value) -> Result<Value, String> {
         match value {
             Value::Array(items) => items.iter().map(|item| self.expand(item)).collect(),
             Value::Object(fields) if fields.len() == 1 && fields.contains_key("$ref") => {
@@ -169,7 +177,7 @@ impl Bindings<'_> {
         }
     }
 
-    pub fn normalize(
+    pub(super) fn normalize(
         &mut self,
         step: &Step,
         reply: &Value,
@@ -237,7 +245,7 @@ impl Bindings<'_> {
         Ok(())
     }
 
-    pub fn receipt(&self, step: &Step) -> BTreeMap<String, Value> {
+    pub(super) fn receipt(&self, step: &Step) -> BTreeMap<String, Value> {
         step.bindings
             .keys()
             .map(|name| (name.clone(), self.values[name].clone()))
@@ -246,7 +254,7 @@ impl Bindings<'_> {
 }
 
 impl Step {
-    pub fn check(&self, normalized: &Value, backend: &str) -> Result<(), String> {
+    pub(super) fn check(&self, normalized: &Value, backend: &str) -> Result<(), String> {
         match difference(&self.expect, normalized) {
             Some(path) => Err(self.mismatch(backend, &path, normalized)),
             None => Ok(()),
@@ -263,7 +271,7 @@ impl Step {
     }
 }
 
-pub fn outcome_code(value: &Value) -> &str {
+pub(super) fn outcome_code(value: &Value) -> &str {
     value["code"]
         .as_str()
         .filter(|code| valid_name(code))
@@ -288,51 +296,52 @@ fn same_identity(left: &Value, right: &Value) -> bool {
     }
 }
 
-pub fn difference(expected: &Value, actual: &Value) -> Option<String> {
-    fn walk(expected: &Value, actual: &Value, path: &str) -> Option<String> {
-        let at = || {
-            if path.is_empty() {
-                "/".into()
-            } else {
-                path.into()
-            }
-        };
-        match (expected, actual) {
-            (Value::Object(left), Value::Object(right)) => {
-                for (key, value) in left {
-                    let path = field_path(path, key);
-                    let Some(other) = right.get(key) else {
-                        return Some(path);
-                    };
-                    if let Some(first) = walk(value, other, &path) {
-                        return Some(first);
-                    }
-                }
-                (left.len() != right.len()).then(at)
-            }
-            (Value::Array(left), Value::Array(right)) => {
-                for (index, (item, other)) in left.iter().zip(right).enumerate() {
-                    if let Some(first) = walk(item, other, &format!("{path}/{index}")) {
-                        return Some(first);
-                    }
-                }
-                (left.len() != right.len()).then(at)
-            }
-            _ => (expected != actual).then(at),
+pub(super) fn difference(expected: &Value, actual: &Value) -> Option<String> {
+    walk_difference(expected, actual, "")
+}
+
+fn walk_difference(expected: &Value, actual: &Value, path: &str) -> Option<String> {
+    let at = || {
+        if path.is_empty() {
+            "/".into()
+        } else {
+            path.into()
         }
+    };
+    match (expected, actual) {
+        (Value::Object(left), Value::Object(right)) => {
+            for (key, value) in left {
+                let path = field_path(path, key);
+                let Some(other) = right.get(key) else {
+                    return Some(path);
+                };
+                if let Some(first) = walk_difference(value, other, &path) {
+                    return Some(first);
+                }
+            }
+            (left.len() != right.len()).then(at)
+        }
+        (Value::Array(left), Value::Array(right)) => {
+            for (index, (item, other)) in left.iter().zip(right).enumerate() {
+                if let Some(first) = walk_difference(item, other, &format!("{path}/{index}")) {
+                    return Some(first);
+                }
+            }
+            (left.len() != right.len()).then(at)
+        }
+        _ => (expected != actual).then(at),
     }
-    walk(expected, actual, "")
 }
 
 fn field_path(parent: &str, key: &str) -> String {
     format!("{parent}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
-pub fn sha256(bytes: &[u8]) -> String {
+pub(super) fn sha256(bytes: &[u8]) -> String {
     hex_digest(ring::digest::digest(&ring::digest::SHA256, bytes))
 }
 
-pub fn file_digest(path: &Path) -> io::Result<String> {
+pub(super) fn file_digest(path: &Path) -> io::Result<String> {
     let mut file = File::open(path)?;
     let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
     let mut buffer = [0u8; 65536];
@@ -353,14 +362,14 @@ fn hex_digest(digest: ring::digest::Digest) -> String {
         .collect()
 }
 
-pub fn epoch_seconds() -> i64 {
+pub(super) fn epoch_seconds() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .expect("wall clock")
         .as_secs() as i64
 }
 
-pub fn check_event_times(
+pub(super) fn check_event_times(
     reply: &Value,
     [start, finish]: [i64; 2],
     last: &mut i64,

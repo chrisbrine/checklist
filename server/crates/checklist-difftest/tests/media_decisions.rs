@@ -9,16 +9,14 @@ mod continued;
 mod harness;
 #[path = "media_decisions/history.rs"]
 mod history;
-#[expect(
-    dead_code,
-    reason = "the approved shared fixture also covers unrelated identity endpoints"
-)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "media_decisions/ordering.rs"]
 mod ordering;
 #[path = "media_decisions/owner_context.rs"]
 mod owner_context;
+#[path = "media_decisions/round_fixture.rs"]
+mod round_fixture;
 #[path = "media_decisions/scenarios.rs"]
 mod scenarios;
 #[path = "media_decisions/successor.rs"]

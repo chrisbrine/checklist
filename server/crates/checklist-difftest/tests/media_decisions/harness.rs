@@ -1,19 +1,15 @@
-use crate::identity_fixture::{
-    Fixture, Key, OTHER_PROJECT, PROJECT, RECOVERY_TEST_KEY, machine_approval, native_binding,
-    pair, sign_command,
-};
-use checklist_domain::identity::{
-    Audience, EnrollmentPurpose, KeyPurpose, Permission, encode_secret,
-};
+use crate::identity_fixture::{PROJECT, RECOVERY_TEST_KEY, sign_command};
+use crate::round_fixture::RoundFixture;
+pub(crate) use crate::round_fixture::{fault, success};
+use checklist_domain::identity::{Audience, Permission, encode_secret};
 use checklist_store::{
     Error,
     admission::{
         Access, Authorize, Caller, IssuerKind, OperationRun, Receipt, ReceiptBody, ReceiptOutcome,
-        Scope, Terminal,
+        Scope,
     },
-    identity::{Credentials, Mutation},
-    media_authoring,
-    media_decisions::{self, Fault, MediaDecisions, Method},
+    identity::Mutation,
+    media_decisions::{DeletionProgress, MediaDecisions, Method, PreparedDeletion},
     media_intake::{self, MediaIntake, OperationInput},
     queues::{Lease, WorkerLane},
 };
@@ -22,14 +18,21 @@ use sqlx::PgConnection;
 use std::time::Duration;
 use uuid::Uuid;
 
-pub struct Harness {
-    pub fixture: Fixture,
+pub(crate) struct Harness {
+    round: RoundFixture,
     pub service: MediaDecisions,
     pub intake: MediaIntake,
-    pub worker: Credentials,
     http_task: tokio::task::JoinHandle<()>,
     url: String,
     client: reqwest::Client,
+}
+
+impl std::ops::Deref for Harness {
+    type Target = RoundFixture;
+
+    fn deref(&self) -> &Self::Target {
+        &self.round
+    }
 }
 
 impl Drop for Harness {
@@ -39,55 +42,9 @@ impl Drop for Harness {
 }
 
 impl Harness {
-    pub async fn new() -> Self {
-        let fixture = Fixture::new().await;
-        fixture.store.prepare_event_window().await.unwrap();
-        for project in [PROJECT, OTHER_PROJECT] {
-            sqlx::query("INSERT INTO checklist.project_work_fences(project_id) VALUES($1)")
-                .bind(project)
-                .execute(&fixture.pool)
-                .await
-                .unwrap();
-        }
-        let capabilities = media_decisions::METHODS
-            .iter()
-            .filter(|m| m.worker())
-            .map(|m| m.name().to_owned())
-            .chain(["media_round_get".into(), "media_round_publish".into()])
-            .collect::<std::collections::BTreeSet<_>>();
-        let key = Key::new();
-        let target = key.target("fixture-3gc-machine", KeyPurpose::MachineAttestation);
-        let mut approval = machine_approval(Permission::Write);
-        approval.workspaces[0].capabilities = capabilities.clone();
-        let purpose = EnrollmentPurpose::MachineEnroll;
-        let signed = sign_command(
-            &fixture,
-            "POST /v1/auth/machines/enrollments",
-            None,
-            &json!({"purpose":purpose,"target":target,"machine":approval}),
-        )
-        .await;
-        let (_, approved) = fixture
-            .service
-            .approve_enrollment(
-                &fixture.owner.access_token,
-                signed.mutation(),
-                target,
-                Some(approval),
-                purpose,
-            )
-            .await
-            .unwrap();
-        let machine = pair(
-            &fixture.service,
-            Audience::Machine,
-            &approved.unwrap(),
-            &key,
-        )
-        .await;
-        let mut binding = native_binding();
-        binding.capabilities = capabilities;
-        let worker = fixture.agent(&key, &machine, &binding).await;
+    pub(crate) async fn new() -> Self {
+        let round = RoundFixture::new().await;
+        let fixture = &round.fixture;
         let service = MediaDecisions::new(
             fixture.store.clone(),
             fixture.service.clone(),
@@ -115,74 +72,36 @@ impl Harness {
             .build()
             .unwrap();
         Self {
-            fixture,
+            round,
             service,
             intake,
-            worker,
             http_task,
             url,
             client,
         }
     }
 
-    pub async fn seed_type(&self) {
-        let schema = json!({"schema_version":1,"id":"fixture-text","name":"Text",
-            "fields":[],"slots":[{"id":"text","kind":"text","required":true}],"max_candidates":4,
-            "layout":{"kind":"text_compare","review_in_draft":true}});
-        for (id, family, state, body) in [
-            (
-                "fixture-text",
-                "media_review_type",
-                Some("enabled"),
-                json!({"enabled":true,"title":"Text",
-                "adopted_revision_id":"fixture-text-v1","draft_revision_id":"fixture-text-v1",
-                "adoptions":[{"type_revision_id":"fixture-text-v1"}]}),
-            ),
-            (
-                "fixture-text-v1",
-                "media_review_type_revision",
-                None,
-                json!({"type_id":"fixture-text","schema":schema,"rubric":""}),
-            ),
-        ] {
-            sqlx::query("INSERT INTO checklist.media_records(id,project_id,revision,family,type_id,state,details,authored_at)
-              VALUES($1,$2,1,$3,$4,$5,$6::jsonb || jsonb_build_object('created_at','2026-12-02T00:00:00Z','record_references',jsonb_build_array()),clock_timestamp())")
-                .bind(id).bind(PROJECT).bind(family).bind(body["type_id"].as_str()).bind(state)
-                .bind(body).execute(&self.fixture.pool).await.unwrap();
-        }
+    pub(super) async fn assert_one_manifest(&self, round: &Value) {
+        let manifests: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM checklist.media_records WHERE project_id=$1 AND round_id=$2
+             AND family='media_round_manifest'",
+        )
+        .bind(PROJECT)
+        .bind(round.as_str())
+        .fetch_one(&self.fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(manifests, 1);
     }
 
-    pub async fn author(&self, method: media_authoring::Method, args: &Value) -> Value {
-        let signed = sign_command(&self.fixture, method.name(), Some(PROJECT), args).await;
-        let result = self
-            .fixture
-            .service
-            .write_media(
-                &self.fixture.owner.access_token,
-                method,
-                PROJECT,
-                args,
-                signed.mutation(),
-            )
-            .await
-            .map_err(fault)
-            .unwrap();
-        success(result).unwrap()
-    }
-
-    pub async fn header(&self, round: &Value, worker: bool) -> Value {
-        let (credential, method) = if worker {
-            (&self.worker, media_authoring::Method::RoundGet)
-        } else {
-            (&self.fixture.owner, media_authoring::Method::RoundHeader)
-        };
+    pub(super) async fn read_item(&self, round: &Value, item: &Value) -> Value {
         self.fixture
             .service
             .read_media(
-                &credential.access_token,
-                method,
+                &self.fixture.owner.access_token,
+                checklist_store::media_authoring::Method::ItemGet,
                 PROJECT,
-                &json!({"round_id":round}),
+                &json!({"round_id":round,"item_id":item}),
             )
             .await
             .map_err(fault)
@@ -190,7 +109,12 @@ impl Harness {
             .data
     }
 
-    pub async fn query(&self, method: Method, args: &Value, worker: bool) -> Result<Value, String> {
+    pub(crate) async fn query(
+        &self,
+        method: Method,
+        args: &Value,
+        worker: bool,
+    ) -> Result<Value, String> {
         let credential = if worker {
             &self.worker
         } else {
@@ -202,7 +126,7 @@ impl Harness {
             .map_err(fault)
     }
 
-    pub async fn decide(&self, method: Method, args: &Value) -> Result<Value, String> {
+    pub(crate) async fn decide(&self, method: Method, args: &Value) -> Result<Value, String> {
         let signed = sign_command(&self.fixture, method.name(), Some(PROJECT), args).await;
         let receipt = self
             .service
@@ -223,7 +147,7 @@ impl Harness {
         success(receipt)
     }
 
-    pub async fn settle_successor(&self, receipt: Receipt, worker: bool) -> Receipt {
+    pub(crate) async fn settle_successor(&self, receipt: Receipt, worker: bool) -> Receipt {
         use checklist_store::admission::OperationState;
         let ReceiptOutcome::Operation(operation) = &receipt.outcome else {
             return receipt;
@@ -271,7 +195,7 @@ impl Harness {
         }
     }
 
-    pub async fn signed_http(
+    pub(crate) async fn signed_http(
         &self,
         method: Method,
         args: &Value,
@@ -307,7 +231,11 @@ impl Harness {
         }
     }
 
-    pub async fn worker_command(&self, method: Method, args: &Value) -> Result<Receipt, String> {
+    pub(crate) async fn worker_command(
+        &self,
+        method: Method,
+        args: &Value,
+    ) -> Result<Receipt, String> {
         let admission = self
             .fixture
             .service
@@ -323,7 +251,7 @@ impl Harness {
         .await
     }
 
-    pub async fn worker_write(
+    pub(crate) async fn worker_write(
         &self,
         method: Method,
         args: &Value,
@@ -346,7 +274,7 @@ impl Harness {
             .map_err(fault)
     }
 
-    pub async fn preview(&self, round: &Value) -> Value {
+    pub(crate) async fn preview(&self, round: &Value) -> Value {
         self.intake
             .read(
                 &self.fixture.owner.access_token,
@@ -360,7 +288,7 @@ impl Harness {
             .data
     }
 
-    pub async fn publish(&self, args: &Value, worker: bool) -> (Receipt, String) {
+    pub(crate) async fn publish(&self, args: &Value, worker: bool) -> (Receipt, String) {
         let (immediate, command) = self.commit_publication(args, worker).await;
         let receipt = match immediate {
             Some(receipt) => receipt,
@@ -369,7 +297,7 @@ impl Harness {
         (receipt, command)
     }
 
-    pub async fn commit_publication(
+    pub(crate) async fn commit_publication(
         &self,
         args: &Value,
         worker: bool,
@@ -408,7 +336,7 @@ impl Harness {
         self.finish_publication(receipt, command, worker).await
     }
 
-    pub async fn admit_signed_publication(
+    pub(crate) async fn admit_signed_publication(
         &self,
         args: &Value,
         signed: &crate::identity_fixture::Signed,
@@ -426,7 +354,7 @@ impl Harness {
             .unwrap()
     }
 
-    pub async fn finish_publication(
+    pub(crate) async fn finish_publication(
         &self,
         receipt: Receipt,
         command: String,
@@ -471,7 +399,7 @@ impl Harness {
         (None, command)
     }
 
-    pub async fn publication_receipt(&self, command: &str, worker: bool) -> Receipt {
+    pub(crate) async fn publication_receipt(&self, command: &str, worker: bool) -> Receipt {
         let method = media_intake::Method::Publish;
         if worker {
             self.fixture
@@ -498,7 +426,59 @@ impl Harness {
         }
     }
 
-    pub async fn start(&self, id: Uuid, worker: bool) -> Pending {
+    pub(super) async fn sign_delete(&self, args: &Value) -> crate::identity_fixture::Signed {
+        sign_command(
+            &self.fixture,
+            Method::RoundDelete.name(),
+            Some(PROJECT),
+            args,
+        )
+        .await
+    }
+
+    pub(super) async fn start_owner_deletion(
+        &self,
+        args: &Value,
+    ) -> (crate::identity_fixture::Signed, Value, Pending) {
+        let signed = self.sign_delete(args).await;
+        let accepted = self.deletion_receipt(args, &signed).await.unwrap();
+        let pending = self.start_accepted(&accepted).await;
+        (signed, accepted, pending)
+    }
+
+    pub(super) async fn deletion_receipt(
+        &self,
+        args: &Value,
+        signed: &crate::identity_fixture::Signed,
+    ) -> Result<Value, String> {
+        self.signed_http(Method::RoundDelete, args, signed).await
+    }
+
+    pub(super) async fn canceled_round(&self, title: &str, reason: &str) -> Value {
+        use checklist_store::media_authoring::Method as A;
+        let round = self
+            .author(
+                A::RoundCreate,
+                &json!({"type_id":"fixture-text","title":title}),
+            )
+            .await;
+        self.author(
+            A::RoundCancel,
+            &json!({"round_id":round["id"],"reason":reason,
+            "expected_revision":round["revision"]}),
+        )
+        .await
+    }
+
+    pub(super) async fn start_accepted(&self, accepted: &Value) -> Pending {
+        self.start(
+            serde_json::from_value(accepted["operation_id"].clone()).unwrap(),
+            false,
+        )
+        .await
+    }
+
+    pub(crate) async fn start(&self, id: Uuid, worker: bool) -> Pending {
         let lease = self
             .fixture
             .store
@@ -560,7 +540,7 @@ impl Harness {
     }
 }
 
-pub struct Pending {
+pub(crate) struct Pending {
     pub id: Uuid,
     pub run: OperationRun,
     pub lease: Lease,
@@ -572,7 +552,56 @@ pub struct Pending {
 }
 
 impl Pending {
-    pub fn caller(&self) -> Caller<'_> {
+    pub(super) async fn prepare_deletion(&self, h: &Harness) -> PreparedDeletion {
+        h.service
+            .prepare_deletion(self.caller(), scope(), &self.run)
+            .await
+            .unwrap()
+    }
+
+    pub(super) async fn advance_deletion(
+        &self,
+        h: &Harness,
+        prepared: &mut PreparedDeletion,
+    ) -> Result<DeletionProgress, Error> {
+        h.service
+            .advance_deletion(
+                self.caller(),
+                scope(),
+                &self.run,
+                &self.lease,
+                &Permit,
+                prepared,
+            )
+            .await
+    }
+
+    pub(super) async fn finish_deletion(
+        &self,
+        h: &Harness,
+        prepared: PreparedDeletion,
+    ) -> Result<DeletionProgress, Error> {
+        h.service
+            .finish_deletion(
+                self.caller(),
+                scope(),
+                &self.run,
+                &self.lease,
+                &Permit,
+                prepared,
+            )
+            .await
+    }
+
+    pub(super) async fn operation(&self, h: &Harness) -> checklist_store::admission::Operation {
+        h.fixture
+            .store
+            .operation_get(self.caller(), scope(), self.id, &Permit)
+            .await
+            .unwrap()
+    }
+
+    pub(crate) fn caller(&self) -> Caller<'_> {
         Caller::Issuer {
             principal: &self.principal,
             id: &self.issuer,
@@ -583,14 +612,14 @@ impl Pending {
     }
 }
 
-pub fn scope() -> Scope<'static> {
+pub(crate) fn scope() -> Scope<'static> {
     Scope::Project {
         id: PROJECT,
         grant_generation: 1,
     }
 }
 
-pub struct Permit;
+pub(crate) struct Permit;
 impl Authorize for Permit {
     async fn authorize(
         &self,
@@ -600,29 +629,5 @@ impl Authorize for Permit {
         _: Access<'_>,
     ) -> Result<(), Error> {
         Ok(())
-    }
-}
-
-pub fn success(receipt: Receipt) -> Result<Value, String> {
-    use checklist_store::admission::OperationState;
-    match receipt.outcome {
-        ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))) => Ok(data),
-        ReceiptOutcome::Terminal(Terminal::Failure { code, .. })
-        | ReceiptOutcome::Operation(checklist_store::admission::Operation {
-            state: OperationState::Failed(Terminal::Failure { code, .. }),
-            ..
-        }) => Err(code),
-        ReceiptOutcome::Operation(checklist_store::admission::Operation {
-            state: OperationState::Succeeded(ReceiptBody::Inline(data)),
-            ..
-        }) => Ok(data),
-        outcome => panic!("unexpected result {outcome:?}"),
-    }
-}
-
-pub fn fault(fault: Fault) -> String {
-    match fault {
-        Fault::Rule(code, _) => code.into(),
-        Fault::Auth(error) => error.code().into(),
     }
 }

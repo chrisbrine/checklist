@@ -1,7 +1,5 @@
-#![allow(dead_code)]
-
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "harness/rust_slice.rs"]
 mod rust_slice;
 #[path = "harness/script.rs"]

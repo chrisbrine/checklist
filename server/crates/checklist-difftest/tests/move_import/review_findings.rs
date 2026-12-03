@@ -14,9 +14,7 @@ use serde_json::{Value, json};
 use std::fs;
 
 // The shared enrollment fixture supplies genuine owner and agent subjects for this read-path test.
-#[allow(dead_code)]
-#[path = "../identity/fixtures.rs"]
-mod identity;
+use crate::identity_fixture;
 
 const PROJECT: &str = "fictional-project";
 const BUDGET: i64 = 1024 * 1024 * 1024;
@@ -199,7 +197,7 @@ async fn real_export_null_entity_activity_keeps_only_known_project_kinds_project
 }
 
 async fn history_subjects() -> [Subject; 2] {
-    let auth = identity::Fixture::new().await;
+    let auth = identity_fixture::Fixture::new().await;
     let owner = auth
         .service
         .authenticate(&auth.owner.access_token, Audience::Owner)
@@ -208,7 +206,7 @@ async fn history_subjects() -> [Subject; 2] {
     let (machine_key, machine) = auth
         .machine(checklist_domain::identity::Permission::Read)
         .await;
-    let binding = identity::native_binding();
+    let binding = identity_fixture::native_binding();
     let agent = auth.agent(&machine_key, &machine, &binding).await;
     let agent = auth
         .service
@@ -412,38 +410,14 @@ async fn promotion_refuses_another_capture_marker_and_same_named_bucket_on_anoth
         Err(Error::Unproved(_))
     ));
 
-    let reencoded = source.root.join("reencoded-capture-fence.json");
-    let original: Value = serde_json::from_slice(&fs::read(&source.fence).unwrap()).unwrap();
-    fs::write(&reencoded, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
-    let changed_bytes = target
-        .open_with_inputs(
-            &source,
-            source.manifest,
-            &reencoded,
-            BUDGET,
-            target.objects.clone(),
-        )
-        .unwrap();
-    assert!(matches!(
-        changed_bytes.stage().await,
-        Err(Error::Conflict(_))
-    ));
+    check_reencoded_fence(&source, &target).await;
 
     let signed = verifier.signed(
         "independent-verification",
         target.verification(&source, importer.snapshot(), projected),
     );
     let approval = owner.signed("owner-cutover-approval", target.approval(&signed));
-    let same_bucket = std::env::var("CHECKLIST_7AB_S3_BUCKET").unwrap();
-    let storage = ImportStorage::connect(
-        "http://127.0.0.1:1",
-        "us-east-1",
-        "fixture",
-        "fixture",
-        None,
-        &same_bucket,
-    )
-    .unwrap();
+    let storage = same_bucket_at_other_endpoint();
     let different = target
         .open_with_inputs(&source, source.manifest, &source.fence, BUDGET, storage)
         .unwrap();
@@ -460,6 +434,38 @@ async fn promotion_refuses_another_capture_marker_and_same_named_bucket_on_anoth
         .unwrap();
     assert_eq!(target.mode().await, "writable");
     source.verify_source_unchanged();
+}
+
+async fn check_reencoded_fence(source: &Synthetic, target: &Target) {
+    let reencoded = source.root.join("reencoded-capture-fence.json");
+    let original: Value = serde_json::from_slice(&fs::read(&source.fence).unwrap()).unwrap();
+    fs::write(&reencoded, serde_json::to_vec_pretty(&original).unwrap()).unwrap();
+    let changed_bytes = target
+        .open_with_inputs(
+            source,
+            source.manifest,
+            &reencoded,
+            BUDGET,
+            target.objects.clone(),
+        )
+        .unwrap();
+    assert!(matches!(
+        changed_bytes.stage().await,
+        Err(Error::Conflict(_))
+    ));
+}
+
+fn same_bucket_at_other_endpoint() -> ImportStorage {
+    let same_bucket = std::env::var("CHECKLIST_7AB_S3_BUCKET").unwrap();
+    ImportStorage::connect(
+        "http://127.0.0.1:1",
+        "us-east-1",
+        "fixture",
+        "fixture",
+        None,
+        &same_bucket,
+    )
+    .unwrap()
 }
 
 #[tokio::test]

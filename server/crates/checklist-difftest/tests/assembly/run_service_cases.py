@@ -14,7 +14,8 @@ import tarfile
 
 SERVER = Path(__file__).resolve().parents[4]
 GATES = {"activity", "authority", "backup_records", "catalog", "communication",
-         "identity", "owner_slice", "parity", "projects", "review"}
+         "identity", "owner_slice", "parity", "parity_communication", "parity_media",
+         "parity_storage", "parity_workflow", "projects", "review"}
 CASE = re.compile(r"[A-Za-z0-9_]+(?:::[A-Za-z0-9_]+)*\Z")
 
 
@@ -59,11 +60,6 @@ def main():
                                  lambda _: f"selection='{args.gate}'", script, flags=re.M)
     if selections != 1:
         parser.error("service-gates.sh changed its affected selector")
-    script = script.replace(
-        "^(0|[1-9][0-9]{0,2})$", "^(0|[1-9][0-9]{0,3})$",
-    ).replace("lease_wait > 900", "lease_wait > 1800").replace("0 and 900 seconds", "0 and 1800 seconds")
-    script = re.sub(r"\^\(parity\|catalog\|projects\|activity\|communication\|authority\|review\)\$",
-                    lambda _: "^(" + "|".join(sorted(GATES)) + ")$", script)
     reference = os.environ.get("CHECKLIST_3I_REFERENCE_DIR")
     if reference and (Path(reference) / "candidate.tar").is_file():
         original = 'source_snapshot pack "$reference_dir" "$candidate" |'
@@ -73,7 +69,7 @@ def main():
         script = script.replace(original, f'{stream} "$reference_dir" "$candidate" |')
     env = {
         **os.environ,
-        "CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS": "1800",
+        "CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS": "900",
         "CHECKLIST_3I_CASES": ",".join(args.cases),
     }
     observed = set()

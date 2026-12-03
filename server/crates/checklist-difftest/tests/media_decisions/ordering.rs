@@ -1,5 +1,5 @@
 use crate::{
-    harness::{Harness, Permit, fault, scope, success},
+    harness::{Harness, success},
     identity_fixture::PROJECT,
     scenarios::publication,
 };
@@ -11,11 +11,11 @@ use checklist_store::{
 use serde_json::{Value, json};
 use std::{future::Future, time::Duration};
 
-pub async fn competing_writers(h: &Harness) {
+pub(crate) async fn competing_writers(h: &Harness) {
     for link_first in [false, true] {
         let (round, item, decision) = open(h).await;
         let changes = h.decide(M::Decide, &decision).await.unwrap();
-        let item = read_item(h, &round["id"], &item).await;
+        let item = h.read_item(&round["id"], &item).await;
         let mut withdraw = observation(&round);
         withdraw["items"] = json!([{"item_id":item["id"],"expected_revision":item["revision"],
             "decision_id":changes["decisions"][0]["id"]}]);
@@ -23,8 +23,10 @@ pub async fn competing_writers(h: &Harness) {
         link["observed_context_token"] =
             h.header(&round["id"], true).await["observed_context_token"].clone();
         link["reason"] = json!("Competing exact follow-up");
-        let owner = async { h.decide(M::Withdraw, &withdraw).await };
-        let worker = async { success(h.worker_command(M::FollowUp, &link).await.unwrap()) };
+        // The ordering future holds both writers across the fence wait.
+        let owner = Box::pin(h.decide(M::Withdraw, &withdraw));
+        let worker =
+            Box::pin(async { success(h.worker_command(M::FollowUp, &link).await.unwrap()) });
         let (withdrawn, linked) = if link_first {
             let (linked, withdrawn) = ordered(h, "link first", worker, owner).await;
             (withdrawn, linked)
@@ -32,23 +34,19 @@ pub async fn competing_writers(h: &Harness) {
             ordered(h, "withdrawal first", owner, worker).await
         };
         let (decisions, links) = counts(h, &round["id"]).await;
-        if link_first {
-            assert_eq!(withdrawn.unwrap_err(), "MEDIA_DECISION_IN_USE");
-            assert!(linked.is_ok());
-            assert_eq!((decisions, links), (1, 1));
-        } else {
-            assert!(withdrawn.is_ok());
-            assert_eq!(linked.unwrap_err(), "REVISION_CONFLICT");
-            assert_eq!((decisions, links), (2, 0));
-        }
+        assert_withdrawal_order(link_first, withdrawn, linked, (decisions, links));
     }
 
+    Box::pin(decision_and_cancellation(h)).await;
+}
+
+async fn decision_and_cancellation(h: &Harness) {
     for decision_first in [false, true] {
         let (round, _, decision) = open(h).await;
         let cancel = json!({"round_id":round["id"],"expected_revision":round["revision"],
             "reason":"Competing exact cancellation"});
-        let decide = async { h.decide(M::Decide, &decision).await };
-        let close = async { h.author(A::RoundCancel, &cancel).await };
+        let decide = Box::pin(h.decide(M::Decide, &decision));
+        let close = Box::pin(h.author(A::RoundCancel, &cancel));
         let (outcome, closed) = if decision_first {
             ordered(h, "decision first", decide, close).await
         } else {
@@ -56,18 +54,9 @@ pub async fn competing_writers(h: &Harness) {
             (outcome, closed)
         };
         assert_eq!(closed["state"], "canceled");
+        assert_cancellation_order(h, decision_first, &round, outcome).await;
         if decision_first {
-            assert!(outcome.is_ok());
-            assert_eq!(counts(h, &round["id"]).await, (1, 0));
-        } else {
-            assert!(matches!(
-                outcome.unwrap_err().as_str(),
-                "REVISION_CONFLICT" | "MEDIA_MANIFEST_CHANGED" | "MEDIA_CONTEXT_CHANGED"
-            ));
-            assert_eq!(counts(h, &round["id"]).await, (0, 0));
-        }
-        if decision_first {
-            worker_delete(h, &closed, &decision).await;
+            Box::pin(worker_delete(h, &closed, &decision)).await;
         }
     }
 }
@@ -84,33 +73,13 @@ async fn worker_delete(h: &Harness, closed: &Value, decision: &Value) {
         panic!("worker deletion must be accepted");
     };
     let run = h.start(operation.id, true).await;
-    let prepared = h
-        .service
-        .prepare_deletion(run.caller(), scope(), &run.run)
-        .await
-        .unwrap();
-    let deletion = async {
-        let result = h
-            .service
-            .finish_deletion(
-                run.caller(),
-                scope(),
-                &run.run,
-                &run.lease,
-                &Permit,
-                prepared,
-            )
-            .await;
-        let state = h
-            .fixture
-            .store
-            .operation_get(run.caller(), scope(), run.id, &Permit)
-            .await
-            .unwrap()
-            .state;
+    let prepared = run.prepare_deletion(h).await;
+    let deletion = Box::pin(async {
+        let result = run.finish_deletion(h, prepared).await;
+        let state = run.operation(h).await.state;
         (result, state)
-    };
-    let competing_decision = async { h.decide(M::Decide, decision).await };
+    });
+    let competing_decision = Box::pin(h.decide(M::Decide, decision));
     let ((outcome, _), decision) =
         ordered(h, "worker deletion first", deletion, competing_decision).await;
     assert_eq!(outcome.unwrap(), DeletionProgress::Finished);
@@ -151,7 +120,7 @@ async fn open(h: &Harness) -> (Value, Value, Value) {
     assert_eq!(round["state"], "open");
     round["manifest"] = published["manifest"].clone();
     let id = item["id"].clone();
-    let item = read_item(h, &draft["id"], &id).await;
+    let item = h.read_item(&draft["id"], &id).await;
     let mut decision = observation(&round);
     decision["disposition"] = json!("changes_requested");
     decision["items"] = json!([{"item_id":id,"expected_revision":item["revision"],
@@ -163,21 +132,6 @@ fn observation(round: &Value) -> Value {
     json!({"round_id":round["id"],"expected_revision":round["revision"],
         "observed_context_token":round["observed_context_token"],
         "manifest_id":round["manifest"]["id"],"manifest_digest":round["manifest"]["digest"]})
-}
-
-async fn read_item(h: &Harness, round: &Value, item: &Value) -> Value {
-    h.fixture
-        .service
-        .read_media(
-            &h.fixture.owner.access_token,
-            A::ItemGet,
-            PROJECT,
-            &json!({"round_id":round,"item_id":item}),
-        )
-        .await
-        .map_err(fault)
-        .unwrap()
-        .data
 }
 
 async fn counts(h: &Harness, round: &Value) -> (i64, i64) {
@@ -244,15 +198,50 @@ async fn ordered<A: std::fmt::Debug, B: std::fmt::Debug>(
     let (tx, fence) = hold_project(h).await;
     let mut first = std::pin::pin!(first);
     tokio::select! {
-        value = &mut first => panic!("{case}: first writer completed before release: {value:?}"),
+        value = &mut first => panic!("{case}: first writer completed before release: {:?}", value),
         () = waiting_writers(h, fence, 1, case) => {}
     }
     let mut second = std::pin::pin!(second);
     tokio::select! {
-        value = &mut first => panic!("{case}: first writer completed before release: {value:?}"),
-        value = &mut second => panic!("{case}: second writer completed before release: {value:?}"),
+        value = &mut first => panic!("{case}: first writer completed before release: {:?}", value),
+        value = &mut second => panic!("{case}: second writer completed before release: {:?}", value),
         () = waiting_writers(h, fence, 2, case) => {}
     }
     tx.commit().await.unwrap();
     tokio::join!(first, second)
+}
+
+fn assert_withdrawal_order(
+    link_first: bool,
+    withdrawn: Result<Value, String>,
+    linked: Result<Value, String>,
+    counts: (i64, i64),
+) {
+    if link_first {
+        assert_eq!(withdrawn.unwrap_err(), "MEDIA_DECISION_IN_USE");
+        assert!(linked.is_ok());
+        assert_eq!(counts, (1, 1));
+    } else {
+        assert!(withdrawn.is_ok());
+        assert_eq!(linked.unwrap_err(), "REVISION_CONFLICT");
+        assert_eq!(counts, (2, 0));
+    }
+}
+
+async fn assert_cancellation_order(
+    h: &Harness,
+    decision_first: bool,
+    round: &Value,
+    outcome: Result<Value, String>,
+) {
+    if decision_first {
+        assert!(outcome.is_ok());
+        assert_eq!(counts(h, &round["id"]).await, (1, 0));
+    } else {
+        assert!(matches!(
+            outcome.unwrap_err().as_str(),
+            "REVISION_CONFLICT" | "MEDIA_MANIFEST_CHANGED" | "MEDIA_CONTEXT_CHANGED"
+        ));
+        assert_eq!(counts(h, &round["id"]).await, (0, 0));
+    }
 }

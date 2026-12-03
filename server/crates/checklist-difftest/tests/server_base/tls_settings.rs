@@ -110,15 +110,36 @@ async fn production_https_checks_chain_name_and_authority_and_rolls_certificate(
     let first_ca = || Trust::PemRoots(original.ca.as_bytes());
     let endpoint = Endpoint::new(&url, first_ca()).unwrap();
     child.wait_endpoint(&endpoint).await;
+    check_https_ingress(endpoint, &url, client, operator, &original.ca).await;
+    let _expired = check_stalled_handshakes(client, &url, &original.ca).await;
+    check_certificate_reload(
+        &files,
+        &child,
+        &url,
+        &original.ca,
+        &replacement,
+        &wrong_name,
+    )
+    .await;
+    child.stop().await;
+}
+
+async fn check_https_ingress(
+    endpoint: Endpoint,
+    url: &str,
+    client: SocketAddr,
+    operator: SocketAddr,
+    ca: &str,
+) {
     assert!(
-        Endpoint::new(&url, Trust::Platform)
+        Endpoint::new(url, Trust::Platform)
             .unwrap()
             .check_health()
             .await
             .is_err()
     );
     assert!(
-        Endpoint::new(&format!("https://{client}"), first_ca())
+        Endpoint::new(&format!("https://{client}"), Trust::PemRoots(ca.as_bytes()))
             .unwrap()
             .check_health()
             .await
@@ -128,7 +149,7 @@ async fn production_https_checks_chain_name_and_authority_and_rolls_certificate(
     let trusted = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
-        .tls_certs_only(reqwest::Certificate::from_pem_bundle(original.ca.as_bytes()).unwrap())
+        .tls_certs_only(reqwest::Certificate::from_pem_bundle(ca.as_bytes()).unwrap())
         .build()
         .unwrap();
     let wrong_host = trusted
@@ -159,12 +180,14 @@ async fn production_https_checks_chain_name_and_authority_and_rolls_certificate(
         StatusCode::OK
     );
     drop((endpoint, trusted));
+}
 
+async fn check_stalled_handshakes(client: SocketAddr, url: &str, ca: &str) -> TcpStream {
     let mut stalled = Vec::new();
     for _ in 0..96 {
         stalled.push(TcpStream::connect(client).await.unwrap());
     }
-    let fresh = Endpoint::new(&url, first_ca()).unwrap();
+    let fresh = Endpoint::new(url, Trust::PemRoots(ca.as_bytes())).unwrap();
     timeout(Duration::from_secs(5), fresh.check_health())
         .await
         .unwrap()
@@ -176,11 +199,22 @@ async fn production_https_checks_chain_name_and_authority_and_rolls_certificate(
     assert!(closed.is_err() || closed.unwrap() == 0);
     drop(stalled);
 
+    expired
+}
+
+async fn check_certificate_reload(
+    files: &ProcessFiles,
+    child: &ServerTestChild,
+    url: &str,
+    original_ca: &str,
+    replacement: &Certificate,
+    wrong_name: &Certificate,
+) {
     files.put("server.pem", &replacement.chain);
-    signal_reload(&child);
-    wait_log(&files, "TLS certificate reload refused", 1).await;
+    signal_reload(child);
+    wait_log(files, "TLS certificate reload refused", 1).await;
     // Each endpoint creates its own pool so the handshake observes the current key.
-    Endpoint::new(&url, first_ca())
+    Endpoint::new(url, Trust::PemRoots(original_ca.as_bytes()))
         .unwrap()
         .check_health()
         .await
@@ -188,9 +222,9 @@ async fn production_https_checks_chain_name_and_authority_and_rolls_certificate(
 
     files.put("server.pem", &wrong_name.chain);
     files.put("server-key.pem", &wrong_name.key);
-    signal_reload(&child);
-    wait_log(&files, "TLS certificate reload refused", 2).await;
-    Endpoint::new(&url, first_ca())
+    signal_reload(child);
+    wait_log(files, "TLS certificate reload refused", 2).await;
+    Endpoint::new(url, Trust::PemRoots(original_ca.as_bytes()))
         .unwrap()
         .check_health()
         .await
@@ -198,22 +232,21 @@ async fn production_https_checks_chain_name_and_authority_and_rolls_certificate(
 
     files.put("server.pem", &replacement.chain);
     files.put("server-key.pem", &replacement.key);
-    signal_reload(&child);
-    wait_log(&files, "TLS certificate reloaded", 1).await;
+    signal_reload(child);
+    wait_log(files, "TLS certificate reloaded", 1).await;
     let new_ca = Trust::PemRoots(replacement.ca.as_bytes());
-    Endpoint::new(&url, new_ca)
+    Endpoint::new(url, new_ca)
         .unwrap()
         .check_health()
         .await
         .unwrap();
     assert!(
-        Endpoint::new(&url, first_ca())
+        Endpoint::new(url, Trust::PemRoots(original_ca.as_bytes()))
             .unwrap()
             .check_health()
             .await
             .is_err()
     );
-    child.stop().await;
 }
 
 fn signal_reload(child: &ServerTestChild) {
@@ -287,6 +320,10 @@ async fn settings_take_toml_then_environment_and_reject_unsafe_dependencies_with
     );
     child.stop().await;
 
+    check_refused_settings(&files, build_command).await;
+}
+
+async fn check_refused_settings(files: &ProcessFiles, build_command: impl Fn() -> Command) {
     let mut external_object_store = build_command();
     external_object_store.env_remove("CHECKLIST_SERVER_S3_ENDPOINT");
     startup_refuses(

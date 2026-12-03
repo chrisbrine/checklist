@@ -1,9 +1,8 @@
 //! 3F's PostgreSQL component gate and shared Swift compatibility observations.
 
 // The shared signed identity fixture also contains helpers used by other gates.
-#[allow(dead_code)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "activity/scenarios.rs"]
 mod scenarios;
 

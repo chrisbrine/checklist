@@ -8,9 +8,9 @@ use std::{
     sync::OnceLock,
 };
 
-pub const FAMILIES: &str = include_str!("../../fixtures/7Aa/families.txt");
+pub(crate) const FAMILIES: &str = include_str!("../../fixtures/7Aa/families.txt");
 
-pub struct Fixture {
+pub(crate) struct Fixture {
     pub root: PathBuf,
     case: String,
     fence: String,
@@ -18,7 +18,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub fn new(case: &str) -> Self {
+    pub(crate) fn new(case: &str) -> Self {
         let root = std::env::temp_dir()
             .canonicalize()
             .expect("resolve the temporary directory for move export")
@@ -71,7 +71,7 @@ impl Fixture {
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
-    pub fn peak_rss(&self) -> (u64, Value) {
+    pub(crate) fn peak_rss(&self) -> (u64, Value) {
         // A fresh monitor launches only the exporter, so RUSAGE_CHILDREN
         // measures that process and excludes fixture generation and parsing.
         let mut command = Command::new("python3");
@@ -98,7 +98,7 @@ impl Fixture {
         (peak, manifest)
     }
 
-    pub fn succeeds(&self, output: &str) -> Value {
+    pub(crate) fn succeeds(&self, output: &str) -> Value {
         let result = self.run(output, &self.fence);
         assert!(
             result.status.success(),
@@ -110,11 +110,11 @@ impl Fixture {
             .unwrap()
     }
 
-    pub fn refuses(&self, output: &str, clue: &str) {
+    pub(crate) fn refuses(&self, output: &str, clue: &str) {
         self.refuse_with_digest(output, &self.fence, clue);
     }
 
-    pub fn refuse_with_digest(&self, output: &str, digest: &str, clue: &str) {
+    pub(crate) fn refuse_with_digest(&self, output: &str, digest: &str, clue: &str) {
         let result = self.run(output, digest);
         assert!(!result.status.success(), "accepted {}", self.case);
         let error = String::from_utf8(result.stderr).unwrap();
@@ -127,7 +127,7 @@ impl Fixture {
         self.verify_source_unchanged();
     }
 
-    pub fn rows(&self, output: &str, name: &str) -> Vec<Value> {
+    pub(crate) fn rows(&self, output: &str, name: &str) -> Vec<Value> {
         let path = self
             .root
             .join(output)
@@ -140,14 +140,14 @@ impl Fixture {
             .collect()
     }
 
-    pub fn verify_source_unchanged(&self) {
+    pub(crate) fn verify_source_unchanged(&self) {
         let path = self.root.join("capture/database.sqlite");
         assert_eq!(self.source_digest, file_sha(&path));
         assert!(!self.root.join("capture/database.sqlite-shm").exists());
         assert!(!self.root.join("capture/database.sqlite-journal").exists());
     }
 
-    pub fn verify_seal(&self, output: &str, manifest: &Value) {
+    pub(crate) fn verify_seal(&self, output: &str, manifest: &Value) {
         let seal = serde_json::json!({
             "source_fingerprint":manifest["source_fingerprint"],
             "source_incarnation":manifest["source_incarnation"],
@@ -172,7 +172,7 @@ impl Fixture {
         }
     }
 
-    pub fn assert_no_capabilities(&self, manifest: &Value) {
+    pub(crate) fn assert_no_capabilities(&self, manifest: &Value) {
         for f in manifest["files"].as_array().unwrap() {
             let bytes =
                 fs::read(self.root.join("output").join(f["path"].as_str().unwrap())).unwrap();
@@ -200,7 +200,7 @@ fn file_sha(path: &Path) -> String {
         .collect()
 }
 
-pub fn sha(bytes: &[u8]) -> String {
+pub(crate) fn sha(bytes: &[u8]) -> String {
     digest(&SHA256, bytes)
         .as_ref()
         .iter()

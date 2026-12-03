@@ -1,0 +1,16 @@
+[package]
+name = "checklist-cli-move"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+clap.workspace = true
+libc = "0.2"
+libsqlite3-sys = { version = "=0.40.0", features = ["bundled"] }
+ring.workspace = true
+serde.workspace = true
+serde_jcs.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["parsing"] }
+uuid = { workspace = true, features = ["serde"] }

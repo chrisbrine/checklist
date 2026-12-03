@@ -138,40 +138,62 @@ async fn extended_settings_take_work_fence_before_grant_and_skip_it_on_replay() 
     let envelope = routes.challenge(owner, &intent, &args).await;
     let save = || sign(routes.save(owner, &intent, &args), &envelope, &f.owner_key);
     let mut fence = f.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, PROJECT).await.unwrap();
+    checklist_store::projects::lock_project_work(&mut fence, PROJECT)
+        .await
+        .unwrap();
     fence.commit().await.unwrap();
 
     let mut fence = f.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, PROJECT).await.unwrap();
+    checklist_store::projects::lock_project_work(&mut fence, PROJECT)
+        .await
+        .unwrap();
     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *fence).await.unwrap();
+        .fetch_one(&mut *fence)
+        .await
+        .unwrap();
     let request = tokio::spawn(response(save(), 200));
-    tokio::time::timeout(Duration::from_millis(400), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM pg_stat_activity
-                 WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
-                   AND query LIKE 'SELECT project_id::text FROM checklist.project_work_fences%')",
-            ).bind(blocker).fetch_one(&f.pool).await.unwrap();
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }).await.expect("signed save must wait on the project work fence");
+    tokio::time::timeout(
+        Duration::from_millis(400),
+        wait_for_work_fence(&f.pool, blocker),
+    )
+    .await
+    .expect("signed save must wait on the project work fence");
     let grant = sqlx::query(
         "SELECT 1 FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2 FOR UPDATE NOWAIT",
     ).bind(PROJECT).bind(OWNER_ID).execute(&mut *fence).await;
     fence.rollback().await.unwrap();
     grant.expect("waiting for the work fence must leave the grant unlocked");
     let (_, committed) = request.await.unwrap();
-    assert_eq!(committed["data"]["work_health_settings"]["inactivity_minutes"], 24);
+    assert_eq!(
+        committed["data"]["work_health_settings"]["inactivity_minutes"],
+        24
+    );
 
     let mut fence = f.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, PROJECT).await.unwrap();
+    checklist_store::projects::lock_project_work(&mut fence, PROJECT)
+        .await
+        .unwrap();
     let (_, replay) = response(save(), 200).await;
     assert_eq!(replay, committed);
     fence.rollback().await.unwrap();
+}
+
+async fn wait_for_work_fence(pool: &sqlx::PgPool, blocker: i32) {
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity
+             WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+               AND query LIKE 'SELECT project_id::text FROM checklist.project_work_fences%')",
+        )
+        .bind(blocker)
+        .fetch_one(pool)
+        .await
+        .unwrap();
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 async fn response(request: RequestBuilder, expected: u16) -> (reqwest::header::HeaderMap, Value) {
@@ -217,268 +239,36 @@ fn expect_settings(reply: &Value, expected: &Value) {
     assert_eq!(reply["data"], expected);
 }
 
+#[path = "trace.rs"]
+mod trace;
+
 #[tokio::test]
 async fn real_routes_follow_swift_switch_and_revision_sequence() {
-    let f = fixture().await;
-    let (broker_key, machine) = f.machine(Permission::Write).await;
-    let worker = f.agent(&broker_key, &machine, &native_binding()).await;
-    let worker = &worker.access_token;
-    let owner = &f.owner.access_token;
-    let routes = Routes::new(&f).await;
-    let trace: Value =
-        serde_json::from_str(SWIFT_EXPECTATIONS).expect("source-derived fixture fragment");
-    let steps = trace["steps"].as_array().expect("ordered steps");
-    let disable = &steps[1]["parameters"];
-
-    let (headers, initial) = response(routes.read(PROJECT).bearer_auth(worker), 200).await;
-    expect_settings(&initial, &steps[0]["expect"]);
-    let initial_tag = &headers["etag"];
-    assert!(
-        initial_tag
-            .to_str()
-            .expect("ASCII ETag")
-            .starts_with("\"7-")
-    );
-    assert_eq!(headers["cache-control"], "private, no-cache");
-    response(
-        routes
-            .read(PROJECT)
-            .bearer_auth(worker)
-            .header("If-None-Match", initial_tag),
-        304,
-    )
-    .await;
-    response(
-        routes
-            .read(OTHER_PROJECT)
-            .bearer_auth(worker)
-            .header("If-None-Match", initial_tag),
-        403,
-    )
-    .await;
-    response(
-        routes.read(PROJECT).header("If-None-Match", initial_tag),
-        401,
-    )
-    .await;
-
-    let intended = routes.mint(owner).await;
-    let envelope = routes.challenge(owner, &intended, disable).await;
-    let worker_intent = routes.mint(worker).await;
-    for (request, code) in [
-        (
-            routes.save(owner, &intended, disable),
-            "HUMAN_CHANNEL_REQUIRED",
-        ),
-        (
-            routes.save(worker, &worker_intent, disable),
-            "HUMAN_CHANNEL_REQUIRED",
-        ),
-        (
-            sign(
-                routes.save(worker, &intended, disable),
-                &envelope,
-                &f.owner_key,
-            ),
-            "HUMAN_CHANNEL_REQUIRED",
-        ),
-        (
-            sign(
-                routes.save(owner, &intended, disable),
-                &envelope,
-                &broker_key,
-            ),
-            "OWNER_PROOF_REFUSED",
-        ),
-        (
-            sign(
-                routes.save(
-                    owner,
-                    &intended,
-                    &json!({
-                        "expected_revision":7,"policy":{"agent_rule_changes":"allowed"}
-                    }),
-                ),
-                &envelope,
-                &f.owner_key,
-            ),
-            "OWNER_PROOF_REFUSED",
-        ),
-    ] {
-        let (_, denied) = response(request, 403).await;
-        assert_eq!(denied["error"]["code"], code);
-        if code == "OWNER_PROOF_REFUSED" {
-            assert!(denied.get("command_id").is_none());
-        }
-    }
-    let (_, missing) = response(
-        routes.save(owner, &intended, &json!({"policy":disable["policy"]})),
-        428,
-    )
-    .await;
-    assert_eq!(missing["error"]["code"], "REVISION_REQUIRED");
-    response(routes.save(owner, &intended, disable).body(format!(
-        r#"{{"project_id":"{PROJECT}","expected_revision":7,"policy":{{"agent_rule_changes":"allowed","agent_rule_changes":"owner_only"}}}}"#,
-    )), 400).await;
-    assert_eq!(
-        f.count_owner_proofs().await,
-        1,
-        "only the signed machine enrollment"
-    );
-    expect_settings(
-        &response(routes.read(PROJECT).bearer_auth(worker), 200)
-            .await
-            .1,
-        &steps[0]["expect"],
-    );
-
-    let (headers, saved) = response(
-        sign(
-            routes.save(owner, &intended, disable),
-            &envelope,
-            &f.owner_key,
-        ),
-        200,
-    )
-    .await;
-    expect_settings(&saved, &steps[1]["expect"]);
-    assert_eq!(saved["command_outcome"], "succeeded");
-    assert_eq!(saved["command_id"], json!(intended.id));
-    assert_eq!(headers["cache-control"], "no-store");
-    let (_, read) = response(
-        routes
-            .read(PROJECT)
-            .bearer_auth(worker)
-            .header("If-None-Match", initial_tag),
-        200,
-    )
-    .await;
-    expect_settings(&read, &steps[2]["expect"]);
-
-    let (_, replay) = response(
-        sign(
-            routes.save(owner, &intended, disable),
-            &envelope,
-            &f.owner_key,
-        ),
-        200,
-    )
-    .await;
-    assert_eq!(replay, saved, "exact replay returns the first receipt");
-    let fresh_id = routes.mint(owner).await;
-    response(
-        sign(
-            routes.save(owner, &fresh_id, disable),
-            &envelope,
-            &f.owner_key,
-        ),
-        403,
-    )
-    .await;
-    let stale = routes.mint(owner).await;
-    let stale_envelope = routes.challenge(owner, &stale, disable).await;
-    let (_, conflict) = response(
-        sign(
-            routes.save(owner, &stale, disable),
-            &stale_envelope,
-            &f.owner_key,
-        ),
-        412,
-    )
-    .await;
-    assert_eq!(conflict["error"]["code"], "REVISION_CONFLICT");
-    assert_eq!(conflict["error"]["details"], json!({"current_revision":8}));
-    assert_eq!(conflict["command_outcome"], "rejected");
-
-    let restore = &steps[3]["parameters"];
-    let restore_id = routes.mint(owner).await;
-    let restore_envelope = routes.challenge(owner, &restore_id, restore).await;
-    let (_, restored) = response(
-        sign(
-            routes.save(owner, &restore_id, restore),
-            &restore_envelope,
-            &f.owner_key,
-        ),
-        200,
-    )
-    .await;
-    expect_settings(&restored, &steps[3]["expect"]);
-    expect_settings(
-        &response(routes.read(PROJECT).bearer_auth(worker), 200)
-            .await
-            .1,
-        &steps[4]["expect"],
-    );
-
-    let history: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('version', version, 'policy', details->'policy')
-         FROM checklist.project_revisions WHERE project_id=$1 AND family='policy_revision'
-         ORDER BY version",
-    )
-    .bind(PROJECT)
-    .fetch_all(&f.pool)
-    .await
-    .expect("immutable policy revisions");
-    let current = &trace["policy_history"][0];
-    let mut disabled_policy = current["policy"].clone();
-    disabled_policy["agent_rule_changes"] = disable["policy"]["agent_rule_changes"].clone();
-    let mut restored_policy = current["policy"].clone();
-    restored_policy["agent_rule_changes"] = restore["policy"]["agent_rule_changes"].clone();
-    assert_eq!(
-        json!(history),
-        json!([
-            current,
-            {"version":steps[1]["expect"]["policy_revision"],"policy":disabled_policy},
-            {"version":steps[3]["expect"]["policy_revision"],"policy":restored_policy}
-        ])
-    );
-    let events = sqlx::query_as::<_, (String, i64, Uuid, String)>(
-        "SELECT kind, entity_revision::bigint, owner_proof_id, payload->>'origin'
-         FROM checklist.events WHERE project_id=$1 ORDER BY seq",
-    )
-    .bind(PROJECT)
-    .fetch_all(&f.pool)
-    .await
-    .expect("verified owner event provenance");
-    assert_eq!(
-        events,
-        [
-            (
-                "policy_updated".into(),
-                8,
-                envelope.challenge_id,
-                "human_ui".into()
-            ),
-            (
-                "project_settings_saved".into(),
-                8,
-                envelope.challenge_id,
-                "human_ui".into()
-            ),
-            (
-                "policy_updated".into(),
-                9,
-                restore_envelope.challenge_id,
-                "human_ui".into()
-            ),
-            (
-                "project_settings_saved".into(),
-                9,
-                restore_envelope.challenge_id,
-                "human_ui".into()
-            )
-        ]
-    );
+    trace::check_rule_switch().await;
 }
+
 #[tokio::test]
 async fn scoped_if_match_is_signed_and_binds_the_terminal_receipt() {
     let f = fixture().await;
     let (key, machine) = f.machine(Permission::Write).await;
     let worker = f.agent(&key, &machine, &native_binding()).await;
     let routes = Routes::new(&f).await;
-    let owner = &f.owner.access_token;
-    let (headers, initial) =
-        response(routes.read(PROJECT).bearer_auth(&worker.access_token), 200).await;
+    let (owner_tag, worker_tag) = check_scoped_tags(&f, &routes, &worker.access_token).await;
+    let (intent, envelope, args, swapped, revision_only) =
+        check_if_match_proofs(&f, &routes, owner_tag, worker_tag).await;
+    check_if_match_replay(
+        &f,
+        &routes,
+        &intent,
+        &envelope,
+        &args,
+        [&swapped, &revision_only],
+    )
+    .await;
+}
+
+async fn check_scoped_tags(f: &Fixture, routes: &Routes, worker: &str) -> (String, String) {
+    let (headers, initial) = response(routes.read(PROJECT).bearer_auth(worker), 200).await;
     let worker_tag = headers["etag"].to_str().expect("worker ETag");
     let binding: Value = sqlx::query_scalar(
         "SELECT jsonb_build_array(i.server_id, i.incarnation, i.authority_epoch,
@@ -497,6 +287,16 @@ async fn scoped_if_match_is_signed_and_binds_the_terminal_receipt() {
     assert!(worker_tag.starts_with("\"7-"));
     assert_ne!(owner_tag, worker_tag);
 
+    (owner_tag, worker_tag.to_owned())
+}
+
+async fn check_if_match_proofs(
+    f: &Fixture,
+    routes: &Routes,
+    owner_tag: String,
+    worker_tag: String,
+) -> (Intent, Envelope, Value, Value, Value) {
+    let owner = &f.owner.access_token;
     let revision_only = json!({"expected_revision":7,"policy":{"agent_rule_changes":"owner_only"}});
     let mut args = revision_only.clone();
     args["if_match"] = json!(owner_tag);
@@ -539,6 +339,18 @@ async fn scoped_if_match_is_signed_and_binds_the_terminal_receipt() {
     .await;
     assert_eq!(denied["error"]["details"], json!({"current_revision":7}));
 
+    (intent, envelope, args, swapped, revision_only)
+}
+
+async fn check_if_match_replay(
+    f: &Fixture,
+    routes: &Routes,
+    intent: &Intent,
+    envelope: &Envelope,
+    args: &Value,
+    changed: [&Value; 2],
+) {
+    let owner = &f.owner.access_token;
     let mut header_only = args.clone();
     header_only
         .as_object_mut()
@@ -546,26 +358,22 @@ async fn scoped_if_match_is_signed_and_binds_the_terminal_receipt() {
         .remove("expected_revision");
     let (_, saved) = response(
         sign(
-            routes.save(owner, &intent, &header_only),
-            &envelope,
+            routes.save(owner, intent, &header_only),
+            envelope,
             &f.owner_key,
         ),
         200,
     )
     .await;
     let (_, replay) = response(
-        sign(routes.save(owner, &intent, &args), &envelope, &f.owner_key),
+        sign(routes.save(owner, intent, args), envelope, &f.owner_key),
         200,
     )
     .await;
     assert_eq!(saved, replay);
-    for changed in [&swapped, &revision_only] {
+    for changed in changed {
         let (_, conflict) = response(
-            sign(
-                routes.save(owner, &intent, changed),
-                &envelope,
-                &f.owner_key,
-            ),
+            sign(routes.save(owner, intent, changed), envelope, &f.owner_key),
             409,
         )
         .await;

@@ -23,9 +23,9 @@ use uuid::Uuid;
 const HOST: &str = "source-objects.example";
 const ORIGIN: &str = "https://source-objects.example";
 
-pub struct Gateway {
-    pub objects: Arc<Objects>,
-    pub maintenance: Maintenance,
+pub(super) struct Gateway {
+    pub(super) objects: Arc<Objects>,
+    pub(super) maintenance: Maintenance,
     client: reqwest::Client,
     port: u16,
     task: JoinHandle<()>,
@@ -38,7 +38,7 @@ impl Drop for Gateway {
 }
 
 impl Gateway {
-    pub async fn start(fixture: &Fixture) -> Self {
+    pub(super) async fn start(fixture: &Fixture) -> Self {
         let address: std::net::SocketAddr = std::env::var("CHECKLIST_TEST_S3_ADDR")
             .unwrap()
             .parse()
@@ -68,50 +68,12 @@ impl Gateway {
             maintenance.clone(),
             Some(signer),
         ));
-        let cert = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
-        let pem = cert.cert.pem();
-        let mut tls = RustlsConfig::from_pem(
-            pem.as_bytes().to_vec(),
-            cert.signing_key.serialize_pem().into_bytes(),
-        )
-        .await
-        .unwrap()
-        .get_inner()
-        .as_ref()
-        .clone();
-        tls.alpn_protocols.clear();
-        let installation = fixture.store.identity();
-        let connection = fixture.pool.connect_options().to_url_lossy();
-        let authority = Authority::connect(
-            connection.as_str(),
-            installation.server_id,
-            installation.incarnation,
-            None,
-        )
-        .await
-        .unwrap();
-        let edge = Arc::new(Edge::new(authority, address, ORIGIN, names, tls).unwrap());
-        let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = socket.local_addr().unwrap();
-        let task = tokio::spawn(async move {
-            while let Ok((socket, _)) = socket.accept().await {
-                edge.accept(socket);
-            }
-        });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .http1_only()
-            .redirect(reqwest::redirect::Policy::none())
-            .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
-            .resolve(HOST, addr)
-            .timeout(Duration::from_secs(8))
-            .build()
-            .unwrap();
+        let (client, port, task) = start_transfer_edge(fixture, address, names).await;
         Self {
             objects,
             maintenance,
             client,
-            port: addr.port(),
+            port,
             task,
         }
     }
@@ -140,7 +102,7 @@ impl Gateway {
             .unwrap_or_else(|_| panic!("exact fixture transfer failed"))
     }
 
-    pub async fn put(
+    pub(super) async fn put(
         &self,
         fixture: &Fixture,
         session: &str,
@@ -152,7 +114,7 @@ impl Gateway {
             .await
     }
 
-    pub async fn put_approval_target(
+    pub(super) async fn put_approval_target(
         &self,
         fixture: &Fixture,
         session: &str,
@@ -177,23 +139,48 @@ impl Gateway {
             capability: "attachment_add",
             write: true,
         };
+        let (upload, grant) = self
+            .reserve(fixture, &issuer, task, archive, source.is_some())
+            .await;
+        let mut body = archive.to_vec();
+        if !exact {
+            body[0] ^= 1;
+        }
+        let response = self.exchange(grant, Method::PUT, body).await;
+        if exact {
+            assert_eq!(response.status(), StatusCode::OK);
+        } else {
+            assert!(!response.status().is_success());
+        }
+        await_transfer(fixture, upload.upload_id).await;
+        self.commit_upload(fixture, &issuer, upload, exact).await
+    }
+
+    async fn reserve(
+        &self,
+        fixture: &Fixture,
+        issuer: &Issuer<'_>,
+        task: &str,
+        archive: &[u8],
+        source: bool,
+    ) -> (Upload, SignedTransfer) {
         let mut db = fixture.pool.begin().await.unwrap();
         let upload = self
             .objects
             .reserve(
                 &mut db,
                 PROJECT,
-                &issuer,
+                issuer,
                 &Reserve {
                     task_id: Some(task.into()),
-                    kind: if source.is_some() {
+                    kind: if source {
                         Kind::SourceCapture
                     } else {
                         Kind::Attachment
                     },
                     object_series_id: None,
                     expected_object_id: None,
-                    name: if source.is_some() {
+                    name: if source {
                         "source.checklist"
                     } else {
                         "target.txt"
@@ -207,46 +194,30 @@ impl Gateway {
             .unwrap();
         let (grant, _) = self
             .objects
-            .upload_handle(&mut db, PROJECT, &issuer, upload.upload_id)
+            .upload_handle(&mut db, PROJECT, issuer, upload.upload_id)
             .await
             .unwrap()
             .expect("qualified fixture edge");
         db.commit().await.unwrap();
-        let mut body = archive.to_vec();
-        if !exact {
-            body[0] ^= 1;
-        }
-        let response = self.exchange(grant, Method::PUT, body).await;
-        if exact {
-            assert_eq!(response.status(), StatusCode::OK);
-        } else {
-            assert!(!response.status().is_success());
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
-        loop {
-            let active: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM checklist.transfer_admissions a
-                 JOIN checklist.transfer_grants g ON g.id=a.grant_id
-                 WHERE g.upload_id=$1 AND a.finished_at IS NULL AND a.deadline > clock_timestamp())",
-            ).bind(upload.upload_id).fetch_one(&fixture.pool).await.unwrap();
-            if !active {
-                break;
-            }
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "transfer should finish"
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        (upload, grant)
+    }
+
+    async fn commit_upload(
+        &self,
+        fixture: &Fixture,
+        issuer: &Issuer<'_>,
+        upload: Upload,
+        exact: bool,
+    ) -> Upload {
         let command = Uuid::new_v4();
         let mut db = fixture.pool.begin().await.unwrap();
         self.objects
-            .claim_commit(&mut db, PROJECT, &issuer, upload.upload_id, command)
+            .claim_commit(&mut db, PROJECT, issuer, upload.upload_id, command)
             .await
             .unwrap();
         let plan = self
             .objects
-            .prepare_commit(&mut db, PROJECT, &issuer, upload.upload_id, command)
+            .prepare_commit(&mut db, PROJECT, issuer, upload.upload_id, command)
             .await
             .unwrap();
         db.commit().await.unwrap();
@@ -255,7 +226,7 @@ impl Gateway {
         let mut db = fixture.pool.begin().await.unwrap();
         let result = self
             .objects
-            .finish_commit(&mut db, PROJECT, &issuer, copy)
+            .finish_commit(&mut db, PROJECT, issuer, copy)
             .await
             .unwrap();
         db.commit().await.unwrap();
@@ -266,7 +237,7 @@ impl Gateway {
         }
     }
 
-    pub async fn read(
+    pub(super) async fn read(
         &self,
         fixture: &Fixture,
         session: &str,
@@ -308,8 +279,77 @@ impl Gateway {
     }
 }
 
+async fn await_transfer(fixture: &Fixture, upload_id: Uuid) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        let active: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM checklist.transfer_admissions a
+             JOIN checklist.transfer_grants g ON g.id=a.grant_id
+             WHERE g.upload_id=$1 AND a.finished_at IS NULL AND a.deadline > clock_timestamp())",
+        )
+        .bind(upload_id)
+        .fetch_one(&fixture.pool)
+        .await
+        .unwrap();
+        if !active {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "transfer should finish"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
+async fn start_transfer_edge(
+    fixture: &Fixture,
+    address: std::net::SocketAddr,
+    names: BucketNames,
+) -> (reqwest::Client, u16, JoinHandle<()>) {
+    let cert = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
+    let pem = cert.cert.pem();
+    let mut tls = RustlsConfig::from_pem(
+        pem.as_bytes().to_vec(),
+        cert.signing_key.serialize_pem().into_bytes(),
+    )
+    .await
+    .unwrap()
+    .get_inner()
+    .as_ref()
+    .clone();
+    tls.alpn_protocols.clear();
+    let installation = fixture.store.identity();
+    let connection = fixture.pool.connect_options().to_url_lossy();
+    let authority = Authority::connect(
+        connection.as_str(),
+        installation.server_id,
+        installation.incarnation,
+        None,
+    )
+    .await
+    .unwrap();
+    let edge = Arc::new(Edge::new(authority, address, ORIGIN, names, tls).unwrap());
+    let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = socket.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((socket, _)) = socket.accept().await {
+            edge.accept(socket);
+        }
+    });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .http1_only()
+        .redirect(reqwest::redirect::Policy::none())
+        .add_root_certificate(reqwest::Certificate::from_pem(pem.as_bytes()).unwrap())
+        .resolve(HOST, addr)
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    (client, addr.port(), task)
+}
 /// Serve the exact missing-key response without deleting the Garage fixture.
-pub async fn missing_archive(
+pub(super) async fn missing_archive(
     fixture: &Fixture,
     object: Uuid,
 ) -> (Maintenance, JoinHandle<()>, Arc<AtomicUsize>) {

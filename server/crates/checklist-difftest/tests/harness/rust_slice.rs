@@ -13,10 +13,10 @@ use sqlx::postgres::PgConnectOptions;
 use std::{net::SocketAddrV4, time::Duration};
 use uuid::Uuid;
 
-pub const SAVE: &str = "project_settings_save";
-pub const GET: &str = "project_settings_get";
+pub(super) const SAVE: &str = "project_settings_save";
+pub(super) const GET: &str = "project_settings_get";
 
-pub struct RustSlice {
+pub(super) struct RustSlice {
     fixture: Fixture,
     project_id: String,
     client: Client,
@@ -26,22 +26,12 @@ pub struct RustSlice {
 }
 
 impl RustSlice {
-    pub async fn start(listener: SocketAddrV4) -> Result<Self, String> {
+    pub(super) async fn start(listener: SocketAddrV4) -> Result<Self, String> {
         fn project(_: &Extensions, value: &Value) -> Response {
             Json(value).into_response()
         }
 
-        let database = std::env::var("CHECKLIST_TEST_DATABASE_URL")
-            .map_err(|_| "missing disposable PostgreSQL 19 database")?;
-        let endpoint: PgConnectOptions = database
-            .parse()
-            .map_err(|_| "invalid disposable database URL")?;
-        if endpoint.get_host() != "127.0.0.1"
-            || endpoint.get_socket().is_some()
-            || endpoint.get_database() != Some("differential")
-        {
-            return Err("expected an owned loopback PostgreSQL database named differential".into());
-        }
+        validate_database()?;
 
         // Bind an unused owned origin. Never send fixture credentials to an existing listener.
         let socket = tokio::net::TcpListener::bind(listener)
@@ -53,26 +43,7 @@ impl RustSlice {
                 .local_addr()
                 .map_err(|_| "Rust fixture address unavailable")?
         );
-        let fixture = Fixture::new().await;
-        fixture
-            .store
-            .prepare_event_window()
-            .await
-            .map_err(|_| "Rust fixture event partitions unavailable")?;
-        let project_id = sqlx::query_scalar(
-            "UPDATE checklist.projects SET agent_rule_changes='allowed', details=$2
-             WHERE id=$1 RETURNING id",
-        )
-        .bind(PROJECT)
-        .bind(json!({"policy":{"agent_rule_changes":"allowed"}}))
-        .fetch_one(&fixture.pool)
-        .await
-        .map_err(|_| "could not seed the synthetic Rust project")?;
-        let (machine_key, machine) = fixture.machine(Permission::Write).await;
-        let worker = fixture
-            .agent(&machine_key, &machine, &native_binding())
-            .await
-            .access_token;
+        let (fixture, project_id, worker) = seed_rust_fixture().await?;
         let router = checklist_api::identity::router(fixture.service.clone(), project).merge(
             checklist_api::owner_settings_slice::router(fixture.service.clone(), project),
         );
@@ -95,11 +66,11 @@ impl RustSlice {
         })
     }
 
-    pub fn project(&self) -> &str {
+    pub(super) fn project(&self) -> &str {
         &self.project_id
     }
 
-    pub fn metadata(&self) -> Value {
+    pub(super) fn metadata(&self) -> Value {
         let digest = std::env::current_exe()
             .ok()
             .and_then(|path| crate::script::file_digest(&path).ok());
@@ -107,92 +78,24 @@ impl RustSlice {
             "capabilities":[GET, SAVE], "stderr":"no separate service process"})
     }
 
-    pub async fn invoke(
+    pub(super) async fn invoke(
         &self,
         role: &str,
         method: &str,
-        mut parameters: Value,
+        parameters: Value,
     ) -> Result<Value, String> {
         let project = self.project();
         if parameters["project_id"] != project {
             return Err("Rust fixture project mismatch".into());
         }
         if (role, method) == ("worker", GET) {
-            let (status, response) = exchange(
-                self.client
-                    .get(format!("{}/v1/projects/{project}/settings", self.base))
-                    .bearer_auth(&self.worker),
-            )
-            .await?;
-            if status != StatusCode::OK {
-                return Err(format!(
-                    "Rust settings read HTTP status {}",
-                    status.as_u16()
-                ));
-            }
-            return settings(&response["data"], project);
+            return self.read_settings(project).await;
         }
         if method != SAVE || !["owner", "worker"].contains(&role) {
             return Err("Rust fixture route unavailable".into());
         }
         let previous_sequence = self.event_sequence().await?;
-        let owner = &self.fixture.owner.access_token;
-        let bearer = if role == "owner" { owner } else { &self.worker };
-        let (_, intent) = successful(
-            self.client
-                .post(format!("{}/v1/command-admissions", self.base))
-                .bearer_auth(bearer),
-        )
-        .await?;
-        let id: Uuid = serde_json::from_value(intent["command_id"].clone())
-            .map_err(|_| "invalid Rust command admission ID")?;
-        let proof = intent["command_admission"]
-            .as_str()
-            .ok_or("missing Rust command admission")?;
-        parameters
-            .as_object_mut()
-            .ok_or("invalid Rust settings parameters")?
-            .remove("project_id");
-        let signed = if role == "owner" {
-            let (_, reply) = successful(
-                self.client
-                    .post(format!("{}/v1/auth/owner/challenges", self.base))
-                    .bearer_auth(owner)
-                    .header("Content-Type", "application/json")
-                    .body(
-                        json!({
-                            "method":SAVE,"project_id":project,"command_id":id,
-                            "payload_sha256":command_digest(SAVE, Some(project), &parameters),
-                        })
-                        .to_string(),
-                    ),
-            )
-            .await?;
-            Some(
-                serde_json::from_value::<Envelope>(reply["data"].clone())
-                    .map_err(|_| "invalid Rust owner challenge")?,
-            )
-        } else {
-            None
-        };
-        parameters["project_id"] = json!(project);
-        parameters["command_id"] = json!(id);
-        let mut request = self
-            .client
-            .post(format!("{}/v1/commands/{SAVE}", self.base))
-            .bearer_auth(bearer)
-            .header("Content-Type", "application/json")
-            .header("Checklist-Command-Admission", proof)
-            .body(parameters.to_string());
-        if let Some(ref envelope) = signed {
-            request = request
-                .header("Checklist-Device-Id", OWNER_ID)
-                .header("Checklist-Challenge-Id", envelope.challenge_id.to_string())
-                .header(
-                    "Checklist-Signature",
-                    self.fixture.owner_key.wire_signature(envelope),
-                );
-        }
+        let (id, signed, request) = self.save_request(role, parameters).await?;
         let (status, reply) = exchange(request).await?;
         if status != StatusCode::OK {
             if role != "worker" || status != StatusCode::FORBIDDEN {
@@ -220,6 +123,99 @@ impl RustSlice {
         )
         .await?;
         Ok(result)
+    }
+
+    async fn read_settings(&self, project: &str) -> Result<Value, String> {
+        let (status, response) = exchange(
+            self.client
+                .get(format!("{}/v1/projects/{project}/settings", self.base))
+                .bearer_auth(&self.worker),
+        )
+        .await?;
+        if status != StatusCode::OK {
+            return Err(format!(
+                "Rust settings read HTTP status {}",
+                status.as_u16()
+            ));
+        }
+        settings(&response["data"], project)
+    }
+
+    async fn save_request(
+        &self,
+        role: &str,
+        mut parameters: Value,
+    ) -> Result<(Uuid, Option<Envelope>, RequestBuilder), String> {
+        let project = self.project();
+        let owner = &self.fixture.owner.access_token;
+        let bearer = if role == "owner" { owner } else { &self.worker };
+        let (_, intent) = successful(
+            self.client
+                .post(format!("{}/v1/command-admissions", self.base))
+                .bearer_auth(bearer),
+        )
+        .await?;
+        let id: Uuid = serde_json::from_value(intent["command_id"].clone())
+            .map_err(|_| "invalid Rust command admission ID")?;
+        let proof = intent["command_admission"]
+            .as_str()
+            .ok_or("missing Rust command admission")?;
+        parameters
+            .as_object_mut()
+            .ok_or("invalid Rust settings parameters")?
+            .remove("project_id");
+        let signed = if role == "owner" {
+            Some(
+                self.owner_challenge(owner, project, id, &parameters)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        parameters["project_id"] = json!(project);
+        parameters["command_id"] = json!(id);
+        let mut request = self
+            .client
+            .post(format!("{}/v1/commands/{SAVE}", self.base))
+            .bearer_auth(bearer)
+            .header("Content-Type", "application/json")
+            .header("Checklist-Command-Admission", proof)
+            .body(parameters.to_string());
+        if let Some(ref envelope) = signed {
+            request = request
+                .header("Checklist-Device-Id", OWNER_ID)
+                .header("Checklist-Challenge-Id", envelope.challenge_id.to_string())
+                .header(
+                    "Checklist-Signature",
+                    self.fixture.owner_key.wire_signature(envelope),
+                );
+        }
+        Ok((id, signed, request))
+    }
+
+    async fn owner_challenge(
+        &self,
+        owner: &str,
+        project: &str,
+        id: Uuid,
+        parameters: &Value,
+    ) -> Result<Envelope, String> {
+        let (_, reply) = successful(
+            self.client
+                .post(format!("{}/v1/auth/owner/challenges", self.base))
+                .bearer_auth(owner)
+                .header("Content-Type", "application/json")
+                .body(
+                    json!({
+                        "method":SAVE,"project_id":project,"command_id":id,
+                        "payload_sha256":command_digest(SAVE, Some(project), parameters),
+                    })
+                    .to_string(),
+                ),
+        )
+        .await?;
+        serde_json::from_value::<Envelope>(reply["data"].clone())
+            .map_err(|_| "invalid Rust owner challenge".into())
     }
 
     async fn event_sequence(&self) -> Result<i64, String> {
@@ -271,47 +267,14 @@ impl RustSlice {
         result: &mut Value,
         previous_sequence: i64,
     ) -> Result<(), String> {
-        let receipt: Option<Value> = sqlx::query_scalar::<_, Value>(
-            "SELECT result FROM checklist.commands WHERE command_id=$1 AND principal=$2
-             AND project_id=$3 AND method=$4 AND state='succeeded' AND semantic_committed",
-        )
-        .bind(id.to_string())
-        .bind(OWNER_PRINCIPAL)
-        .bind(self.project())
-        .bind(SAVE)
-        .fetch_optional(&self.fixture.pool)
-        .await
-        .map_err(|_| "Rust canonical command read failed")?;
-        if receipt.as_ref() != Some(response) {
-            return Err("Rust canonical command result differed from the HTTP reply".into());
-        }
+        self.verify_canonical_receipt(id, response).await?;
         let revision = result["revision"]
             .as_i64()
             .ok_or("Rust response needs an exact revision")?;
         let policy_revision = result["policy_revision"]
             .as_i64()
             .ok_or("Rust response needs an exact policy revision")?;
-        let events = sqlx::query_as::<
-            _,
-            (
-                String,
-                String,
-                String,
-                Option<Uuid>,
-                Option<i64>,
-                Value,
-                i64,
-            ),
-        >(
-            "SELECT id, kind, actor, owner_proof_id, entity_revision::bigint, payload,
-             floor(extract(epoch FROM occurred_at))::bigint FROM checklist.events
-             WHERE project_id=$1 AND entity_id=$1 AND seq>$2 ORDER BY seq LIMIT 3",
-        )
-        .bind(self.project())
-        .bind(previous_sequence)
-        .fetch_all(&self.fixture.pool)
-        .await
-        .map_err(|_| "Rust canonical event read failed")?;
+        let events = self.canonical_events(previous_sequence).await?;
         let [policy_event, settings_event] = events.as_slice() else {
             return Err("Rust owner save did not produce exactly two scoped events".into());
         };
@@ -340,6 +303,89 @@ impl RustSlice {
             .collect();
         Ok(())
     }
+
+    async fn verify_canonical_receipt(&self, id: Uuid, response: &Value) -> Result<(), String> {
+        let receipt: Option<Value> = sqlx::query_scalar::<_, Value>(
+            "SELECT result FROM checklist.commands WHERE command_id=$1 AND principal=$2
+             AND project_id=$3 AND method=$4 AND state='succeeded' AND semantic_committed",
+        )
+        .bind(id.to_string())
+        .bind(OWNER_PRINCIPAL)
+        .bind(self.project())
+        .bind(SAVE)
+        .fetch_optional(&self.fixture.pool)
+        .await
+        .map_err(|_| "Rust canonical command read failed")?;
+        if receipt.as_ref() != Some(response) {
+            return Err("Rust canonical command result differed from the HTTP reply".into());
+        }
+        Ok(())
+    }
+
+    async fn canonical_events(
+        &self,
+        previous_sequence: i64,
+    ) -> Result<Vec<CanonicalSettingsEvent>, String> {
+        sqlx::query_as::<_, CanonicalSettingsEvent>(
+            "SELECT id, kind, actor, owner_proof_id, entity_revision::bigint, payload,
+             floor(extract(epoch FROM occurred_at))::bigint FROM checklist.events
+             WHERE project_id=$1 AND entity_id=$1 AND seq>$2 ORDER BY seq LIMIT 3",
+        )
+        .bind(self.project())
+        .bind(previous_sequence)
+        .fetch_all(&self.fixture.pool)
+        .await
+        .map_err(|_| "Rust canonical event read failed".into())
+    }
+}
+
+type CanonicalSettingsEvent = (
+    String,
+    String,
+    String,
+    Option<Uuid>,
+    Option<i64>,
+    Value,
+    i64,
+);
+
+fn validate_database() -> Result<(), String> {
+    let database = std::env::var("CHECKLIST_TEST_DATABASE_URL")
+        .map_err(|_| "missing disposable PostgreSQL 19 database")?;
+    let endpoint: PgConnectOptions = database
+        .parse()
+        .map_err(|_| "invalid disposable database URL")?;
+    if endpoint.get_host() != "127.0.0.1"
+        || endpoint.get_socket().is_some()
+        || endpoint.get_database() != Some("differential")
+    {
+        return Err("expected an owned loopback PostgreSQL database named differential".into());
+    }
+    Ok(())
+}
+
+async fn seed_rust_fixture() -> Result<(Fixture, String, String), String> {
+    let fixture = Fixture::new().await;
+    fixture
+        .store
+        .prepare_event_window()
+        .await
+        .map_err(|_| "Rust fixture event partitions unavailable")?;
+    let project_id = sqlx::query_scalar(
+        "UPDATE checklist.projects SET agent_rule_changes='allowed', details=$2
+         WHERE id=$1 RETURNING id",
+    )
+    .bind(PROJECT)
+    .bind(json!({"policy":{"agent_rule_changes":"allowed"}}))
+    .fetch_one(&fixture.pool)
+    .await
+    .map_err(|_| "could not seed the synthetic Rust project")?;
+    let (machine_key, machine) = fixture.machine(Permission::Write).await;
+    let worker = fixture
+        .agent(&machine_key, &machine, &native_binding())
+        .await
+        .access_token;
+    Ok((fixture, project_id, worker))
 }
 
 impl Drop for RustSlice {
@@ -440,7 +486,7 @@ async fn insert_unexpected_event(rust: &RustSlice, project: &str, revision: Opti
     .unwrap();
 }
 
-pub fn settings(data: &Value, project: &str) -> Result<Value, String> {
+pub(super) fn settings(data: &Value, project: &str) -> Result<Value, String> {
     if data["id"] != project {
         return Err("settings result had the wrong project identity".into());
     }

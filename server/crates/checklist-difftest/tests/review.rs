@@ -2,12 +2,8 @@
 
 #[path = "review/batches.rs"]
 mod batches;
-#[expect(
-    dead_code,
-    reason = "The shared synthetic enrollment fixture serves other gates."
-)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "review/scenarios.rs"]
 mod scenarios;
 

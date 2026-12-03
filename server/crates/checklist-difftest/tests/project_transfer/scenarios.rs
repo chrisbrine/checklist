@@ -272,12 +272,22 @@ fn has(doc: &Value, key: &str, value: &Value) -> bool {
     }
 }
 
-pub async fn run() -> Value {
+pub(super) async fn run() -> Value {
     let c = Case::new().await;
     assert!(api::decode_arguments(br#"{"staged_upload":"one","staged_upload":"two"}"#).is_err());
 
     let request = args("synthetic-source");
-    let preview = c.successful(Method::Preview, &request).await;
+    let (review, changed) = check_preview_fences(&c, &request).await;
+    let (idempotency, id, command) = check_idempotent_import(&c, &request, changed).await;
+    let (history, receipt) = check_historical_export(&c, &id).await;
+    let (rollback, second) = check_rollback(&c, &id, &command, &receipt).await;
+    check_purged_history(&c, &second["receipt_id"]).await;
+
+    json!({"review":review,"idempotency":idempotency,"history":history,"rollback":rollback})
+}
+
+async fn check_preview_fences(c: &Case, request: &Value) -> (Value, Value) {
+    let preview = c.successful(Method::Preview, request).await;
     let mut changed: Value = serde_json::from_slice(SOURCE).unwrap();
     changed["project"]["brief"] = json!("Changed source after preview");
     c.stages.set(Some(serde_json::to_vec(&changed).unwrap()));
@@ -290,7 +300,7 @@ pub async fn run() -> Value {
         .unwrap()
         .push(preview["canonical_bundle"]["source_envelope"]["task"][0].clone());
     c.stages.set(Some(serde_json::to_vec(&changed).unwrap()));
-    let duplicate = c.successful(Method::Preview, &request).await;
+    let duplicate = c.successful(Method::Preview, request).await;
     assert_eq!(
         failure(
             c.command(Method::Commit, &commit(request.clone(), &duplicate))
@@ -314,14 +324,21 @@ pub async fn run() -> Value {
         "stale_source_refused":changed_source=="IMPORT_PREVIEW_CHANGED",
         "stale_destination_refused":changed_destination=="IMPORT_PREVIEW_CHANGED",
     });
+    (review, changed)
+}
 
-    let preview = c.successful(Method::Preview, &request).await;
+async fn check_idempotent_import(
+    c: &Case,
+    request: &Value,
+    mut changed: Value,
+) -> (Value, Value, Value) {
+    let preview = c.successful(Method::Preview, request).await;
     let command = commit(request.clone(), &preview);
     let signed = sign_command(&c.fixture, Method::Commit.name(), Some(PROJECT), &command).await;
     let accepted = c.submit(Method::Commit, &command, &signed).await;
     let finished = c.finish(Method::Commit, &signed, accepted).await;
     let result = c.inline(&finished).await;
-    let id = &result["receipt_id"];
+    let id = result["receipt_id"].clone();
     c.stages.set(None);
     let replay = c.submit(Method::Commit, &command, &signed).await;
     c.stages.set(Some(SOURCE.to_vec()));
@@ -332,11 +349,15 @@ pub async fn run() -> Value {
     c.stages.set(Some(SOURCE.to_vec()));
     let idempotency = json!({
         "original_command_replayed":replay==finished,
-        "source_replayed":source_replay["source_replayed"]==true && source_replay["receipt_id"]==*id,
+        "source_replayed":source_replay["source_replayed"]==true && source_replay["receipt_id"]==id,
         "changed_namespace_refused":changed_namespace=="IMPORT_SOURCE_CONFLICT",
         "one_ticket":c.tickets().await==1,
     });
 
+    (idempotency, id, command)
+}
+
+async fn check_historical_export(c: &Case, id: &Value) -> (Value, Value) {
     let receipt = c.receipt(id, PROJECT).await.unwrap();
     assert_eq!(
         c.receipt(id, OTHER_PROJECT).await.unwrap_err().code(),
@@ -375,11 +396,15 @@ pub async fn run() -> Value {
         "no_active_claim_or_consent":inactive,
     });
 
+    (history, receipt)
+}
+
+async fn check_rollback(c: &Case, id: &Value, command: &Value, receipt: &Value) -> (Value, Value) {
     let rollback_args = json!({"receipt_id":id,"expected_revision":receipt["revision"]});
     let removed = c.successful(Method::Rollback, &rollback_args).await;
     let rolled_back = c.receipt(id, PROJECT).await.unwrap();
     let count_after_rollback = c.tickets().await;
-    let reserved_namespace = failure(c.command(Method::Commit, &command).await);
+    let reserved_namespace = failure(c.command(Method::Commit, command).await);
 
     let next = args("another-import");
     let preview = c.successful(Method::Preview, &next).await;
@@ -399,6 +424,10 @@ pub async fn run() -> Value {
         "later_work_refused":later=="IMPORT_ROLLBACK_CHANGED" && c.tickets().await==1,
     });
 
+    (rollback, second)
+}
+
+async fn check_purged_history(c: &Case, receipt_id: &Value) {
     let ticket: String =
         sqlx::query_scalar("SELECT id::text FROM checklist.tickets WHERE project_id=$1")
             .bind(PROJECT)
@@ -413,7 +442,7 @@ pub async fn run() -> Value {
         .execute(&c.fixture.pool)
         .await
         .unwrap();
-    let retired = c.receipt(&second["receipt_id"], PROJECT).await.unwrap();
+    let retired = c.receipt(receipt_id, PROJECT).await.unwrap();
     assert_eq!(retired["history_state"], "retired");
     assert_eq!(retired["records"], json!([]));
     let export = c.successful(Method::Export, &json!({})).await;
@@ -423,11 +452,9 @@ pub async fn run() -> Value {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let retired = c.receipt(&second["receipt_id"], PROJECT).await.unwrap();
+    let retired = c.receipt(receipt_id, PROJECT).await.unwrap();
     assert_eq!(retired["history_state"], "retired");
     assert_eq!(retired["records"], json!([]));
-
-    json!({"review":review,"idempotency":idempotency,"history":history,"rollback":rollback})
 }
 
 #[path = "scenarios/fidelity.rs"]

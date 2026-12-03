@@ -18,8 +18,15 @@ use serde_json::json;
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub async fn run() {
+pub(super) async fn run() {
     let f = Fixture::new().await;
+    let upload = check_staged_import(&f).await;
+    let service = ProjectTransfer::new(f.store.clone(), f.service.clone());
+    let worker = enroll_transfer_worker(&f).await;
+    check_worker_permission(&f, &service, &worker, &upload).await;
+}
+
+async fn check_staged_import(f: &Fixture) -> String {
     let source = include_bytes!("../../fixtures/3Hc/project.json");
     let bucket = Arc::new(InMemory::new());
     let object = Uuid::new_v4();
@@ -42,6 +49,18 @@ pub async fn run() {
     ).bind(upload).bind(object).bind(OWNER_PRINCIPAL).bind(format!("staging/{upload}/project.json"))
      .bind(OWNER_ID).bind(f.store.identity().incarnation).execute(&f.pool).await.unwrap();
 
+    let upload = upload.to_string();
+    check_stage_scope(f, bucket, &path, source, &upload).await;
+    upload
+}
+
+async fn check_stage_scope(
+    f: &Fixture,
+    bucket: Arc<InMemory>,
+    path: &Path,
+    source: &[u8],
+    upload: &str,
+) {
     let caller = Caller::Issuer {
         principal: OWNER_PRINCIPAL,
         id: OWNER_ID,
@@ -53,7 +72,6 @@ pub async fn run() {
         id,
         grant_generation: 1,
     };
-    let upload = upload.to_string();
     let stages = ObjectStageReader::new(
         f.store.clone(),
         bucket.clone(),
@@ -63,26 +81,27 @@ pub async fn run() {
     .unwrap();
     assert_eq!(
         stages
-            .load(caller, scope(PROJECT), &upload)
+            .load(caller, scope(PROJECT), upload)
             .await
             .unwrap()
             .document,
         source
     );
     assert!(matches!(
-        stages.load(caller, scope(OTHER_PROJECT), &upload).await,
+        stages.load(caller, scope(OTHER_PROJECT), upload).await,
         Err(Error::NotFound)
     ));
     bucket
-        .put(&path, vec![b' '; source.len()].into())
+        .put(path, vec![b' '; source.len()].into())
         .await
         .unwrap();
     assert!(matches!(
-        stages.load(caller, scope(PROJECT), &upload).await,
+        stages.load(caller, scope(PROJECT), upload).await,
         Err(Error::Conflict)
     ));
+}
 
-    let service = ProjectTransfer::new(f.store.clone(), f.service.clone());
+async fn enroll_transfer_worker(f: &Fixture) -> String {
     let key = Key::new();
     let mut approval = machine_approval(Permission::Write);
     approval.workspaces[0].capabilities = api::WORKER_COMMANDS
@@ -97,7 +116,7 @@ pub async fn run() {
     let target = key.target("project-transfer-machine", KeyPurpose::MachineAttestation);
     let purpose = EnrollmentPurpose::MachineEnroll;
     let signed = sign_command(
-        &f,
+        f,
         "POST /v1/auth/machines/enrollments",
         None,
         &json!({"purpose":purpose,"target":target,"machine":approval}),
@@ -117,12 +136,16 @@ pub async fn run() {
         .1
         .unwrap();
     let machine = pair(&f.service, Audience::Machine, &approved, &key).await;
-    let worker = f.agent(&key, &machine, &binding).await;
-    let proof = f
-        .service
-        .mint(&worker.access_token, Audience::Agent)
-        .await
-        .unwrap();
+    f.agent(&key, &machine, &binding).await.access_token
+}
+
+async fn check_worker_permission(
+    f: &Fixture,
+    service: &ProjectTransfer,
+    worker: &str,
+    upload: &str,
+) {
+    let proof = f.service.mint(worker, Audience::Agent).await.unwrap();
     let command_id = proof.command_id.to_string();
     let mutation = || Mutation {
         command_id: &command_id,
@@ -131,23 +154,16 @@ pub async fn run() {
     };
     let args = json!({"staged_upload":upload,"source_format":"checklist-project/1","source_namespace":"worker-check"});
     assert_eq!(
-        api::submit(
-            &service,
-            &worker.access_token,
-            PROJECT,
-            Method::Preview,
-            &args,
-            mutation()
-        )
-        .await
-        .unwrap_err()
-        .code(),
+        api::submit(service, worker, PROJECT, Method::Preview, &args, mutation())
+            .await
+            .unwrap_err()
+            .code(),
         "FORBIDDEN",
     );
     assert_eq!(
         api::submit(
-            &service,
-            &worker.access_token,
+            service,
+            worker,
             PROJECT,
             Method::Export,
             &json!({}),
@@ -163,15 +179,8 @@ pub async fn run() {
         .execute(&f.pool)
         .await
         .unwrap();
-    let queued = api::submit(
-        &service,
-        &worker.access_token,
-        PROJECT,
-        Method::Preview,
-        &args,
-        mutation(),
-    )
-    .await
-    .unwrap();
+    let queued = api::submit(service, worker, PROJECT, Method::Preview, &args, mutation())
+        .await
+        .unwrap();
     assert!(matches!(queued.outcome, ReceiptOutcome::Operation(_)));
 }

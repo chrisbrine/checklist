@@ -3,7 +3,8 @@ use checklist_domain::identity::{
     Audience, EnrollmentPurpose, EnrollmentTarget, KeyPurpose, Permission, Signature, encode_secret,
 };
 use checklist_store::identity::{
-    ApprovedEnrollment, PairFinish, ReauthenticateFinish, RecoveryFinish, RefreshFinish,
+    ApprovedEnrollment, Credentials, PairFinish, ReauthenticateFinish, RecoveryFinish,
+    RefreshFinish,
 };
 use serde_json::json;
 use std::time::Duration;
@@ -29,26 +30,13 @@ async fn store_only_fence_stops_recovery_waiting_for_exclusive_admission() {
         .await
         .expect("hold shared admission");
     let mut recover = std::pin::pin!(f.service.recover_owner(&f.operator, request));
-    let wait = tokio::time::timeout(Duration::from_millis(400), async {
-        loop {
-            let waiting: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM pg_locks
-                 WHERE locktype='advisory' AND mode='ExclusiveLock' AND NOT granted
-                   AND $1 = ANY(pg_blocking_pids(pid)))",
-            )
-            .bind(blocker_pid)
-            .fetch_one(&f.pool)
-            .await
-            .expect("observe the exclusive admission waiter");
-            if waiting {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    });
+    let wait = tokio::time::timeout(
+        Duration::from_millis(400),
+        wait_for_admission(&f.pool, blocker_pid),
+    );
     tokio::select! {
         _ = &mut recover => panic!("recovery finished before taking exclusive admission"),
-        result = wait => result.expect("recovery must queue for exclusive admission"),
+        () = async { wait.await.expect("recovery must queue for exclusive admission") } => {},
     }
 
     f.store.block_primary();
@@ -64,6 +52,24 @@ async fn store_only_fence_stops_recovery_waiting_for_exclusive_admission() {
     .await
     .expect("inspect the unchanged recovery state");
     assert_eq!(state, (1, true, 0));
+}
+
+async fn wait_for_admission(pool: &sqlx::PgPool, blocker_pid: i32) {
+    loop {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM pg_locks
+             WHERE locktype='advisory' AND mode='ExclusiveLock' AND NOT granted
+               AND $1 = ANY(pg_blocking_pids(pid)))",
+        )
+        .bind(blocker_pid)
+        .fetch_one(pool)
+        .await
+        .expect("observe the exclusive admission waiter");
+        if waiting {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
 }
 
 fn successor(key: &Key, issuer: &str, purpose: KeyPurpose, generation: &str) -> EnrollmentTarget {
@@ -205,10 +211,33 @@ async fn revoked_approver_voids_pending_challenges_and_finishes_for_other_issuer
     let machine_finish = prepare_pair(&f, &machine_approval, &machine_key, Audience::Machine).await;
     let reauth = reauth_request(&f, OWNER_ID, &f.owner_key).await;
 
+    revoke_original_approver(&f, &reviewer_credentials, &reviewer).await;
+    assert_revoked_approver_pair_refusals(
+        &f,
+        [
+            (Audience::Owner, owner_approval, owner, owner_finish),
+            (
+                Audience::Machine,
+                machine_approval,
+                machine_key,
+                machine_finish,
+            ),
+        ],
+    )
+    .await;
+    error_code(f.service.reauth_challenge(OWNER_ID).await, "FORBIDDEN");
+    error_code(f.service.finish_reauth(reauth).await, "FORBIDDEN");
+    f.service
+        .authenticate(&machine.access_token, Audience::Machine)
+        .await
+        .expect("pending rotation did not replace the machine");
+}
+
+async fn revoke_original_approver(f: &Fixture, reviewer_credentials: &Credentials, reviewer: &Key) {
     let revoke = sign_command_as(
         &f.service,
-        &reviewer_credentials,
-        &reviewer,
+        reviewer_credentials,
+        reviewer,
         "POST /v1/auth/issuers/{id}/revoke",
         None,
         &json!({"issuer_id": OWNER_ID}),
@@ -222,15 +251,13 @@ async fn revoked_approver_voids_pending_challenges_and_finishes_for_other_issuer
         )
         .await
         .expect("second owner revokes the original approver");
-    for (audience, approval, key, finish) in [
-        (Audience::Owner, owner_approval, owner, owner_finish),
-        (
-            Audience::Machine,
-            machine_approval,
-            machine_key,
-            machine_finish,
-        ),
-    ] {
+}
+
+async fn assert_revoked_approver_pair_refusals(
+    f: &Fixture,
+    pairs: [(Audience, ApprovedEnrollment, Key, PairFinish); 2],
+) {
+    for (audience, approval, key, finish) in pairs {
         error_code(
             f.service
                 .pair_challenge(audience, pair_start(&approval, &key))
@@ -239,12 +266,6 @@ async fn revoked_approver_voids_pending_challenges_and_finishes_for_other_issuer
         );
         error_code(f.service.finish_pair(audience, finish).await, "FORBIDDEN");
     }
-    error_code(f.service.reauth_challenge(OWNER_ID).await, "FORBIDDEN");
-    error_code(f.service.finish_reauth(reauth).await, "FORBIDDEN");
-    f.service
-        .authenticate(&machine.access_token, Audience::Machine)
-        .await
-        .expect("pending rotation did not replace the machine");
 }
 
 #[tokio::test]
@@ -252,10 +273,17 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
     let f = Fixture::new().await;
     let (machine, _) = f.machine(Permission::Read).await;
     let purpose = EnrollmentPurpose::OwnerKeyRotation;
-    for key in [&f.owner_key, &f.recovery_key, &machine] {
+    assert_key_purposes_are_exclusive(&f, &machine, purpose).await;
+    let current = rotate_transport_and_verify_signing(&f, purpose).await;
+    let (current, revoked) = rotate_signing_key(&f, current, purpose).await;
+    assert_historical_signing_key_cannot_pair_as_machine(&f, &current, &revoked).await;
+}
+
+async fn assert_key_purposes_are_exclusive(f: &Fixture, machine: &Key, purpose: EnrollmentPurpose) {
+    for key in [&f.owner_key, &f.recovery_key, machine] {
         let target = successor(key, OWNER_ID, KeyPurpose::OwnerTransport, "2");
-        let approval = approve(&f, target, purpose, KEY_APPROVAL).await;
-        let finish = prepare_pair(&f, &approval, key, Audience::Owner).await;
+        let approval = approve(f, target, purpose, KEY_APPROVAL).await;
+        let finish = prepare_pair(f, &approval, key, Audience::Owner).await;
         error_code(
             f.service.finish_pair(Audience::Owner, finish).await,
             "FORBIDDEN",
@@ -264,25 +292,25 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
     let approval = f
         .machine_approval("offline-as-machine", &f.recovery_key, Permission::Read)
         .await;
-    let finish = prepare_pair(&f, &approval, &f.recovery_key, Audience::Machine).await;
+    let finish = prepare_pair(f, &approval, &f.recovery_key, Audience::Machine).await;
     error_code(
         f.service.finish_pair(Audience::Machine, finish).await,
         "FORBIDDEN",
     );
     let approval = approve(
-        &f,
+        f,
         f.recovery_key
             .target("offline-as-owner", KeyPurpose::OwnerSigning),
         EnrollmentPurpose::AdditionalOwner,
         ADD_OWNER,
     )
     .await;
-    let finish = prepare_pair(&f, &approval, &f.recovery_key, Audience::Owner).await;
+    let finish = prepare_pair(f, &approval, &f.recovery_key, Audience::Owner).await;
     error_code(
         f.service.finish_pair(Audience::Owner, finish).await,
         "FORBIDDEN",
     );
-    let recovery = recovery_request(&f, "machine-as-owner", &machine).await;
+    let recovery = recovery_request(f, "machine-as-owner", machine).await;
     error_code(
         f.service.recover_owner(&f.operator, recovery).await,
         "FORBIDDEN",
@@ -291,11 +319,16 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
         .authenticate(&f.owner.access_token, Audience::Owner)
         .await
         .expect("refused replacement leaves current authority live");
+}
 
-    let reauth_from_old_generation = reauth_request(&f, OWNER_ID, &f.owner_key).await;
+async fn rotate_transport_and_verify_signing(
+    f: &Fixture,
+    purpose: EnrollmentPurpose,
+) -> Credentials {
+    let reauth_from_old_generation = reauth_request(f, OWNER_ID, &f.owner_key).await;
     let pending_key = Key::new();
     let pending = approve(
-        &f,
+        f,
         pending_key.target("pending-under-gen-one", KeyPurpose::OwnerSigning),
         EnrollmentPurpose::AdditionalOwner,
         ADD_OWNER,
@@ -303,7 +336,7 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
     .await;
     let transport = Key::new();
     let target = successor(&transport, OWNER_ID, KeyPurpose::OwnerTransport, "2");
-    let approval = approve(&f, target, purpose, KEY_APPROVAL).await;
+    let approval = approve(f, target, purpose, KEY_APPROVAL).await;
     let current = pair(&f.service, Audience::Owner, &approval, &transport).await;
     assert_eq!(current.issuer_generation, "2");
     error_code(
@@ -316,15 +349,20 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
         f.service.finish_reauth(reauth_from_old_generation).await,
         "FORBIDDEN",
     );
-    let wrong_reauth = reauth_request(&f, OWNER_ID, &transport).await;
+    let wrong_reauth = reauth_request(f, OWNER_ID, &transport).await;
     error_code(f.service.finish_reauth(wrong_reauth).await, "FORBIDDEN");
-    let reauth = reauth_request(&f, OWNER_ID, &f.owner_key).await;
-    let current = f
-        .service
+    let reauth = reauth_request(f, OWNER_ID, &f.owner_key).await;
+    f.service
         .finish_reauth(reauth)
         .await
-        .expect("signing key carries forward");
+        .expect("signing key carries forward")
+}
 
+async fn rotate_signing_key(
+    f: &Fixture,
+    current: Credentials,
+    purpose: EnrollmentPurpose,
+) -> (Credentials, Key) {
     let revoked = Key::new();
     let target = successor(&revoked, OWNER_ID, KeyPurpose::OwnerSigning, "3");
     let args = json!({"purpose":purpose,"target":target,"machine":null});
@@ -352,6 +390,14 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
         .expect("pairing code");
     let current = pair(&f.service, Audience::Owner, &approval, &revoked).await;
     assert_eq!(current.issuer_generation, "3");
+    (current, revoked)
+}
+
+async fn assert_historical_signing_key_cannot_pair_as_machine(
+    f: &Fixture,
+    current: &Credentials,
+    revoked: &Key,
+) {
     let purpose = EnrollmentPurpose::MachineEnroll;
     let target = f.owner_key.target(
         "historical-signing-as-machine",
@@ -361,8 +407,8 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
     let args = json!({"purpose":purpose,"target":target,"machine":scopes});
     let signed = sign_command_as(
         &f.service,
-        &current,
-        &revoked,
+        current,
+        revoked,
         "POST /v1/auth/machines/enrollments",
         None,
         &args,
@@ -381,7 +427,7 @@ async fn key_material_is_separated_and_transport_rotation_keeps_the_signing_key(
         .expect("approve machine target")
         .1
         .expect("pairing code");
-    let finish = prepare_pair(&f, &approval, &f.owner_key, Audience::Machine).await;
+    let finish = prepare_pair(f, &approval, &f.owner_key, Audience::Machine).await;
     error_code(
         f.service.finish_pair(Audience::Machine, finish).await,
         "FORBIDDEN",

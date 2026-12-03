@@ -1,8 +1,7 @@
 //! 3Hc PostgreSQL component observations paired with the Swift reference.
 
-#[allow(dead_code, reason = "Shared identity fixture serves multiple gates.")]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 
 #[path = "project_transfer/scenarios.rs"]
 mod scenarios;

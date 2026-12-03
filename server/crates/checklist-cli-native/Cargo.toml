@@ -1,0 +1,23 @@
+[package]
+name = "checklist-cli-native"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-cli-host = { path = "../checklist-cli-host" }
+checklist-client = { path = "../checklist-client" }
+libc = "0.2"
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["parsing"] }
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libsqlite3-sys = { version = "=0.40.0", features = ["bundled"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+checklist-cli-capture = { path = "../checklist-cli-capture" }
+serde_jcs = "=0.4.0"

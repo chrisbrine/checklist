@@ -4,7 +4,9 @@ use axum::{
     http::Extensions,
     response::{IntoResponse, Response},
 };
-use checklist_domain::identity::{EnrollmentPurpose, KeyPurpose, Permission, encode_secret};
+use checklist_domain::identity::{
+    EnrollmentPurpose, Envelope, KeyPurpose, Permission, encode_secret,
+};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -14,6 +16,18 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
     let key = Key::new();
     let (base, client, task) = serve(&f).await;
 
+    let (command_id, admission) = mint_owner_command(&f, &base, &client).await;
+    let (approval_id, code) =
+        approve_machine_on_http(&f, &base, &client, &key, command_id, &admission).await;
+    let envelope = machine_pair_challenge(&base, &client, &key, approval_id, &code).await;
+    finish_machine_pair(&base, &client, &key, approval_id, &code, &envelope).await;
+    assert_private_identity_routes(&f, &base, &client).await;
+    assert_owner_http_reauthentication(&f, &base, &client, &key).await;
+    task.abort();
+    let _ = task.await;
+}
+
+async fn mint_owner_command(f: &Fixture, base: &str, client: &reqwest::Client) -> (Uuid, String) {
     let mint = client
         .post(format!("{base}/v1/command-admissions"))
         .bearer_auth(&f.owner.access_token)
@@ -33,6 +47,17 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
     let admission = mint["command_admission"]
         .as_str()
         .expect("minted admission proof");
+    (command_id, admission.to_owned())
+}
+
+async fn approve_machine_on_http(
+    f: &Fixture,
+    base: &str,
+    client: &reqwest::Client,
+    key: &Key,
+    command_id: Uuid,
+    admission: &str,
+) -> (Uuid, String) {
     let method = "POST /v1/auth/machines/enrollments";
     let target = key.target(MACHINE_ID, KeyPurpose::MachineAttestation);
     let args = json!({
@@ -86,6 +111,16 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
     let approval_id: Uuid =
         serde_json::from_value(value["data"]["approval_id"].clone()).expect("approval ID");
     let code = value["data"]["code"].as_str().expect("one-use code");
+    (approval_id, code.to_owned())
+}
+
+async fn machine_pair_challenge(
+    base: &str,
+    client: &reqwest::Client,
+    key: &Key,
+    approval_id: Uuid,
+    code: &str,
+) -> Envelope {
     let challenge_path = format!("{base}/v1/auth/machines/pair/challenge");
     let dup = client
         .post(&challenge_path)
@@ -126,15 +161,24 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
         .remove("approval_id");
     let command_id = Uuid::new_v4();
     signed["command_id"] = json!(command_id);
-    let envelope: checklist_domain::identity::Envelope =
-        serde_json::from_value(signed).expect("closed HTTP challenge envelope");
+    serde_json::from_value(signed).expect("closed HTTP challenge envelope")
+}
+
+async fn finish_machine_pair(
+    base: &str,
+    client: &reqwest::Client,
+    key: &Key,
+    approval_id: Uuid,
+    code: &str,
+    envelope: &Envelope,
+) {
     let result = client
         .post(format!("{base}/v1/auth/machines/pair"))
         .body(
             json!({
                 "approval_id": approval_id, "code":code, "public_key":key.public(),
-                "challenge_id": envelope.challenge_id, "command_id":command_id,
-                "signature":key.wire_signature(&envelope),
+                "challenge_id": envelope.challenge_id, "command_id":envelope.command_id,
+                "signature":key.wire_signature(envelope),
             })
             .to_string(),
         )
@@ -149,6 +193,9 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
             .expect("cache directive"),
         "no-store"
     );
+}
+
+async fn assert_private_identity_routes(f: &Fixture, base: &str, client: &reqwest::Client) {
     let forbidden = client
         .post(format!("{base}/v1/auth/owner/recovery"))
         .send()
@@ -172,7 +219,14 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
         .expect("expired bearer");
     assert_eq!(expired.status(), 401);
     assert_eq!(f.checkouts() - checkouts, 1, "expired access refusal");
+}
 
+async fn assert_owner_http_reauthentication(
+    f: &Fixture,
+    base: &str,
+    client: &reqwest::Client,
+    key: &Key,
+) {
     let challenge = client
         .post(format!("{base}/v1/auth/owner/reauth/challenge"))
         .body(json!({"issuer_id": OWNER_ID}).to_string())
@@ -200,7 +254,7 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
                 .to_string(),
             )
     };
-    let denied = reauth(&key)
+    let denied = reauth(key)
         .send()
         .await
         .expect("wrong reauthentication signature");
@@ -217,8 +271,6 @@ async fn http_identity_routes_use_closed_input_and_no_store() {
             .expect("cache directive"),
         "no-store"
     );
-    task.abort();
-    let _ = task.await;
 }
 
 #[tokio::test]

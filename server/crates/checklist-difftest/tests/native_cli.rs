@@ -4,8 +4,7 @@
 mod attestation;
 use checklist_api::host_attestation;
 #[path = "identity/fixtures.rs"]
-#[allow(dead_code, reason = "only selected helpers are needed by this gate")]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "native_cli/unisolated.rs"]
 mod unisolated;
 #[cfg(feature = "assembled-3i")]

@@ -1,0 +1,13 @@
+[package]
+name = "checklist-cli-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-client = { path = "../checklist-client" }
+libc = "0.2"
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std"] }
+uuid.workspace = true

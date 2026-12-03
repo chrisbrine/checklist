@@ -12,7 +12,13 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}
 DIFFTEST = "checklist-difftest"
 DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", "crates/checklist-difftest/fixtures")
-ASSEMBLED_PACKAGES = {
+PARITY_GATES = {"parity_communication", "parity_media", "parity_storage", "parity_workflow"}
+CLI_NATIVE_PACKAGES = {"checklist-cli-native", "checklist-cli-host", "checklist-cli-capture"}
+CLI_MOVE_PACKAGE = "checklist-cli-move"
+IDENTITY_FIXTURE = "crates/checklist-difftest/tests/identity/fixtures.rs"
+SWIFT_REFERENCE = "crates/checklist-difftest/tests/scenario_support/swift_reference.rs"
+MEDIA_DECISION_PACKAGES = {"checklist-api", "checklist-domain", "checklist-store"}
+ASSEMBLED_PACKAGES = CLI_NATIVE_PACKAGES | {
     "checklist-api", "checklist-cli", "checklist-client", "checklist-domain",
     "checklist-objects", "checklist-server", "checklist-store",
 }
@@ -35,25 +41,25 @@ ASSEMBLED_EXTERNAL = tuple(
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
     "catalog": ASSEMBLED_PACKAGES,
-    "parity": ASSEMBLED_PACKAGES,
+    **dict.fromkeys(PARITY_GATES, ASSEMBLED_PACKAGES),
     "backup_records": {"checklist-api", "checklist-domain", "checklist-store"},
     "activity": {"checklist-api", "checklist-domain", "checklist-store"},
     "retention_records": {"checklist-api", "checklist-domain", "checklist-store"},
     "communication": {"checklist-api", "checklist-domain", "checklist-store"},
     "authority": {"checklist-api", "checklist-domain", "checklist-store"},
     "client_protocol": {"checklist-cli", "checklist-client"},
-    "move_export": {"checklist-cli", "checklist-client"},
-    "move_import": {"checklist-store", "checklist-objects", "checklist-cli"},
+    "move_export": {"checklist-cli", "checklist-client", CLI_MOVE_PACKAGE},
+    "move_import": {"checklist-store", "checklist-objects", "checklist-cli", CLI_MOVE_PACKAGE},
     "native_capture": ASSEMBLED_PACKAGES,
     "native_cli": ASSEMBLED_PACKAGES,
-    "native_desktop": {"checklist-cli", "checklist-store", "checklist-api"},
-    "native_handoff": {"checklist-cli", "checklist-store", "checklist-api"},
+    "native_desktop": CLI_NATIVE_PACKAGES | {"checklist-cli", "checklist-store", "checklist-api"},
+    "native_handoff": CLI_NATIVE_PACKAGES | {"checklist-cli", "checklist-store", "checklist-api"},
     "native_t3": ASSEMBLED_PACKAGES,
     "server_base": {"checklist-api", "checklist-client", "checklist-server"},
     "store_admission": {"checklist-store"},
     "identity": {"checklist-api", "checklist-store"},
     "media_authoring": {"checklist-api", "checklist-domain", "checklist-store"},
-    "media_decisions": {"checklist-api", "checklist-domain", "checklist-store"},
+    **dict.fromkeys(("media_decisions", "media_decisions_terminal"), MEDIA_DECISION_PACKAGES),
     "media_intake": {"checklist-api", "checklist-domain", "checklist-objects", "checklist-store"},
     "owner_inbox": {"checklist-api", "checklist-domain", "checklist-store"},
     "owner_agents": {"checklist-api", "checklist-domain", "checklist-store"},
@@ -68,20 +74,27 @@ GATE_PACKAGES = {
 }
 GATE_PATHS = {
     "catalog": ASSEMBLED_INPUTS,
-    "parity": ASSEMBLED_INPUTS + PARITY_EXTERNAL + ("edge",),
+    **dict.fromkeys(
+        PARITY_GATES, ASSEMBLED_INPUTS + PARITY_EXTERNAL + ("edge", "crates/checklist-difftest/tests/parity"),
+    ),
     "backup_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "activity": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "communication": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "authority": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "media_authoring": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "media_decisions": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "media_authoring": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
+    "media_decisions": (IDENTITY_FIXTURE,),
+    "media_decisions_terminal": (
+        IDENTITY_FIXTURE,
+        "crates/checklist-difftest/tests/media_decisions/round_fixture.rs",
+        "crates/checklist-difftest/tests/media_decisions/terminal.rs",
+    ),
     "media_intake": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "owner_inbox": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "owner_agents": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "owner_slice": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "project_transfer": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "projects": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "projects": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
     "review": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "s3_backend": ("edge",),
     "move_export": ("crates/checklist-difftest/fixtures/7Aa",),
@@ -94,21 +107,21 @@ GATE_PATHS = {
     "native_handoff": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "native_t3": (
         "crates/checklist-difftest/tests/identity/fixtures.rs",
-        "crates/checklist-cli/src/providers/t3",
+        "crates/checklist-cli-native/src/providers/tests/t3",
     ),
     "object_lifecycle": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "object_retention": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "triages": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "triages": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
-ASSEMBLED_SERVICE_GATES = {"catalog", "parity"}
+ASSEMBLED_SERVICE_GATES = {"catalog"} | PARITY_GATES
 ASSEMBLED_ENV = (
     DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_3I_SERVER", "CHECKLIST_3I_SCRATCH",
     "CHECKLIST_3I_S3_ACCESS_FILE", "CHECKLIST_3I_S3_SECRET_FILE",
 )
 SERVICE_GATES = {
     "catalog": (*ASSEMBLED_ENV, "CHECKLIST_5B_SHIM"),
-    "parity": (*ASSEMBLED_ENV, "CHECKLIST_4B_PG_TOOLS"),
+    **dict.fromkeys(PARITY_GATES, (*ASSEMBLED_ENV, "CHECKLIST_4B_PG_TOOLS")),
     "backup_records": (DATABASE_URL,),
     "activity": (DATABASE_URL,),
     "retention_records": (DATABASE_URL,),
@@ -127,6 +140,7 @@ SERVICE_GATES = {
     "identity": (DATABASE_URL,),
     "media_authoring": (DATABASE_URL,),
     "media_decisions": (DATABASE_URL,),
+    "media_decisions_terminal": (DATABASE_URL,),
     "media_intake": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "owner_inbox": (DATABASE_URL,),
     "owner_agents": (DATABASE_URL,),
@@ -321,7 +335,8 @@ def main():
             requested = os.environ.get("CHECKLIST_SERVICE_GATE")
             if requested:
                 selected = set(requested.split(","))
-                unavailable = selected - gates
+                available = gates | ({"parity"} if gates & PARITY_GATES else set())
+                unavailable = selected - available
                 if unavailable:
                     parser.error(f"not affected service gates: {', '.join(sorted(unavailable))}")
                 gates = selected

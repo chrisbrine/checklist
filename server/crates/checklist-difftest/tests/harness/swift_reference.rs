@@ -9,7 +9,7 @@ use std::{
 
 const TEST_TARGET: &str = "ChecklistDifferentialReferenceTests";
 
-pub fn run(checkout: &Path, fixture: &str) -> Result<(Value, Value, [i64; 2]), String> {
+pub(super) fn run(checkout: &Path, fixture: &str) -> Result<(Value, Value, [i64; 2]), String> {
     let workspace = checkout.join(".local/swift-ws/wSRV/src");
     let scratch = workspace.join("../.build");
     if !workspace.join("Package.swift").is_file() {

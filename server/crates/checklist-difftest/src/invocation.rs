@@ -61,7 +61,7 @@ pub fn valid_name(value: &str) -> bool {
 
 /// Assembled tests whose common domain observations are compared with Swift.
 /// Transport-specific assertions in these cases also run on the Rust service.
-pub const PAIRED_TESTS: &[&str] = &[
+const PAIRED_TESTS: &[&str] = &[
     "role_catalog_and_scope_reload",
     "stdio::rust_stdio_compares_disconnected_and_enrolled_catalogs",
     "parity::projects::owner_switch_current_proof_etag_and_exact_receipt",
@@ -107,6 +107,35 @@ pub const PAIRED_TESTS: &[&str] = &[
     "parity::storage::import_later_work_blocks_rollback_and_purge_retires_history",
 ];
 
+pub const PAIRED_TARGETS: &[&str] = &[
+    "catalog",
+    "parity_workflow",
+    "parity_communication",
+    "parity_media",
+    "parity_storage",
+];
+
+pub fn paired_target(test: &str) -> Option<&'static str> {
+    if matches!(
+        test,
+        "parity::projects::full_bulk_undo_replays_the_offloaded_receipt"
+            | "parity::projects::large_status_remap_matches_every_ticket_revision_and_publishes_ordered_audit"
+    ) {
+        return Some("parity_storage");
+    }
+    let module = test
+        .strip_prefix("parity::")
+        .and_then(|name| name.split("::").next());
+    match module {
+        None => Some("catalog"),
+        Some("projects" | "work") => Some("parity_workflow"),
+        Some("communication" | "streams") => Some("parity_communication"),
+        Some("media" | "terminal_media") => Some("parity_media"),
+        Some("storage" | "protected_copy") => Some("parity_storage"),
+        Some(_) => None,
+    }
+}
+
 pub fn paired_tests(case: Option<&str>) -> impl Iterator<Item = &'static str> {
     PAIRED_TESTS
         .iter()
@@ -124,6 +153,7 @@ mod tests {
         let mut short = BTreeSet::new();
         for test in paired_tests(None) {
             let name = test.rsplit("::").next().unwrap();
+            assert!(PAIRED_TARGETS.contains(&paired_target(test).unwrap()));
             assert!(short.insert(name));
             assert_eq!(paired_tests(Some(name)).collect::<Vec<_>>(), [test]);
         }

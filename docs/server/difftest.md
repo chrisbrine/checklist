@@ -142,13 +142,22 @@ qualifies the service leg and carries no Swift comparison result.
 
 Use `server/scripts/service-gates.sh --candidate` before the reference run.
 It hashes the ordered server source and fixture paths and their contents.
-Set `CHECKLIST_3I_REFERENCE_DIR` and `CHECKLIST_3I_CANDIDATE` on the catalog
-or parity service-gate invocation to send the reference manifest and output
-to its disposable runner. The upload refuses a changed source digest. Catalog
-requires `catalog.json`. The project parity comparisons require
-`3A-result.json`. Use `CHECKLIST_3I_CASES` with comma-separated exact test names
-for a focused catalog, parity, projects, activity, communication, authority or review run.
-A focused rerun records only the cases it selected.
+Set `CHECKLIST_3I_REFERENCE_DIR` and `CHECKLIST_3I_CANDIDATE` on the
+service-gate invocation to send the reference manifest and output to its disposable runner.
+The upload refuses a changed source digest. Use `CHECKLIST_SERVICE_GATE=catalog` for
+`catalog.json`. For `3A-result.json`, select one of `parity_communication`,
+`parity_media`, `parity_storage` or `parity_workflow`.
+
+The legacy `CHECKLIST_SERVICE_GATE=parity` selector runs all four targets. For a focused
+parity run, `CHECKLIST_3I_CASES` takes comma-separated exact libtest names. The runner
+resolves those names against the selected binaries and rejects unknown names before any
+case starts. `CHECKLIST_3I_PARITY_SCOPE` still filters by original libtest module names
+for `core` and `media-storage`. The exact-case helper accepts the same parity selectors.
+Catalog, projects, activity, communication, authority and review also accept exact case
+filters. A focused rerun records only the cases it selected.
+
+The database-only `media_decisions_terminal` gate contains the two terminal cases
+previously in `media_decisions`. It uses the shared media round fixtures.
 
 | Suite | Required differential proofs |
 |---|---|

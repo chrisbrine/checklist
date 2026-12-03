@@ -134,24 +134,7 @@ async fn overlapping_snapshot_cleanup_allows_both_first_pages() {
         .unwrap();
     let release = async {
         // Ensure both requests reach the snapshot table before cleanup commits.
-        tokio::time::timeout(Duration::from_millis(400), async {
-            loop {
-                let waiting: i64 = sqlx::query_scalar(
-                    "SELECT count(DISTINCT pid) FROM pg_locks
-                     WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
-                     AND relation='checklist.query_snapshots'::regclass AND NOT granted",
-                )
-                .fetch_one(pool)
-                .await
-                .unwrap();
-                if waiting == 2 {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(5)).await;
-            }
-        })
-        .await
-        .expect("both requests must reach the snapshot table");
+        wait_for_snapshot_requests(pool).await;
         sqlx::query(
             "WITH expired AS (DELETE FROM checklist.query_snapshots WHERE id=$1 RETURNING payload_id)
              DELETE FROM checklist.payloads WHERE id IN (SELECT payload_id FROM expired)",
@@ -177,6 +160,27 @@ async fn overlapping_snapshot_cleanup_allows_both_first_pages() {
         .await
         .unwrap();
     assert_eq!(snapshots, 2);
+}
+
+async fn wait_for_snapshot_requests(pool: &sqlx::PgPool) {
+    tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT pid) FROM pg_locks
+                 WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database())
+                 AND relation='checklist.query_snapshots'::regclass AND NOT granted",
+            )
+            .fetch_one(pool)
+            .await
+            .unwrap();
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("both requests must reach the snapshot table");
 }
 
 #[tokio::test]
@@ -212,34 +216,7 @@ async fn item_cursors_fit_https_and_freeze_100_and_101_items() {
             .await;
         assert_ne!(unseen["draft_target_id"], edited["draft_target_id"]);
 
-        let continuation = |limit| {
-            json!({"round_id":round["id"],"limit":limit,
-            "cursor":page["next_cursor"]})
-        };
-        let request = |role, args: &Value| h.reader("media_round_get", role, PROJECT, args);
-        let wire = request("worker", &continuation(1)).build().unwrap();
-        let target_bytes = wire.url().path().len() + 1 + wire.url().query().unwrap().len();
-        assert!(
-            target_bytes <= MAX_REQUEST_TARGET,
-            "size {size}: {target_bytes} bytes"
-        );
-        let (status, next) = Harness::send(request("worker", &continuation(100))).await;
-        assert_eq!(status, StatusCode::OK, "size {size}: {next}");
-        let data = &next["data"];
-        assert_eq!(data["total"], size);
-        assert_eq!(data["counts"], page["counts"]);
-        assert_eq!(data["has_more"], false);
-        let actual = data["items"].as_array().unwrap();
-        assert_eq!(actual.len(), size - 1);
-        for (seen, original) in actual.iter().zip(&items[1..]) {
-            assert_eq!(seen["id"], original["id"]);
-            assert_eq!(seen["target_id"], original["draft_target_id"]);
-            assert_eq!(seen["revision"], original["revision"]);
-            assert_eq!(seen["title"], original["title"]);
-        }
-        let (status, refused) = Harness::send(request("peer", &continuation(100))).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(refused["error"]["code"], "CURSOR_RESET");
+        assert_frozen_cursor(&h, &round, &page, &items, size).await;
         if let Some(payload) = expired_payload {
             let still_exists: bool =
                 sqlx::query_scalar("SELECT EXISTS (SELECT FROM checklist.payloads WHERE id=$1)")
@@ -258,10 +235,59 @@ async fn item_cursors_fit_https_and_freeze_100_and_101_items() {
             .await
             .unwrap(),
         );
-        let (status, refused) = Harness::send(request("worker", &continuation(100))).await;
+        let (status, refused) = Harness::send(h.reader(
+            "media_round_get",
+            "worker",
+            PROJECT,
+            &cursor_args(&round, &page, 100),
+        ))
+        .await;
         assert_eq!(status, StatusCode::CONFLICT);
         assert_eq!(refused["error"]["code"], "CURSOR_RESET");
         *items.last_mut().unwrap() = edited;
+    }
+}
+
+fn cursor_args(round: &Value, page: &Value, limit: u32) -> Value {
+    json!({"round_id":round["id"],"limit":limit,"cursor":page["next_cursor"]})
+}
+
+async fn assert_frozen_cursor(
+    h: &Harness,
+    round: &Value,
+    page: &Value,
+    items: &[Value],
+    size: usize,
+) {
+    let request = |role, args: &Value| h.reader("media_round_get", role, PROJECT, args);
+    let wire = request("worker", &cursor_args(round, page, 1))
+        .build()
+        .unwrap();
+    let target_bytes = wire.url().path().len() + 1 + wire.url().query().unwrap().len();
+    assert!(
+        target_bytes <= MAX_REQUEST_TARGET,
+        "size {size}: {target_bytes} bytes"
+    );
+    let (status, next) = Harness::send(request("worker", &cursor_args(round, page, 100))).await;
+    assert_eq!(status, StatusCode::OK, "size {size}: {next}");
+    let data = &next["data"];
+    assert_eq!(data["total"], size);
+    assert_eq!(data["counts"], page["counts"]);
+    assert_eq!(data["has_more"], false);
+    let actual = data["items"].as_array().unwrap();
+    assert_eq!(actual.len(), size - 1);
+    assert_snapshot_items(actual, &items[1..]);
+    let (status, refused) = Harness::send(request("peer", &cursor_args(round, page, 100))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(refused["error"]["code"], "CURSOR_RESET");
+}
+
+fn assert_snapshot_items(actual: &[Value], originals: &[Value]) {
+    for (seen, original) in actual.iter().zip(originals) {
+        assert_eq!(seen["id"], original["id"]);
+        assert_eq!(seen["target_id"], original["draft_target_id"]);
+        assert_eq!(seen["revision"], original["revision"]);
+        assert_eq!(seen["title"], original["title"]);
     }
 }
 
@@ -275,17 +301,9 @@ async fn documented_media_query_encoding() {
         json!({"round_id":round["id"],"title":"Matching item"}),
     )
     .await;
-    let query = |method: &str, role, fields: &[(&str, &str)]| {
-        let mut url = reqwest::Url::parse(&format!("{}/v1/queries/{method}", h.base)).unwrap();
-        url.query_pairs_mut()
-            .append_pair("project_id", PROJECT)
-            .extend_pairs(fields.iter().copied());
-        h.client
-            .get(url)
-            .bearer_auth(&h.access(role).0.access_token)
-    };
     let rounds = "media_round_list";
-    let (status, list) = Harness::send(query(
+    let (status, list) = Harness::send(raw_query(
+        &h,
         rounds,
         "worker",
         &[("state", "draft"), ("state", "open")],
@@ -298,15 +316,37 @@ async fn documented_media_query_encoding() {
         vec![("limit", "1"), ("limit", "2")],
     ] {
         assert_eq!(
-            Harness::send(query(rounds, "worker", &invalid)).await.0,
+            Harness::send(raw_query(&h, rounds, "worker", &invalid))
+                .await
+                .0,
             StatusCode::BAD_REQUEST
         );
     }
+    assert_query_filter_encoding(&h, &round).await;
+}
+
+fn raw_query(
+    h: &Harness,
+    method: &str,
+    role: &str,
+    fields: &[(&str, &str)],
+) -> reqwest::RequestBuilder {
+    let mut url = reqwest::Url::parse(&format!("{}/v1/queries/{method}", h.base)).unwrap();
+    url.query_pairs_mut()
+        .append_pair("project_id", PROJECT)
+        .extend_pairs(fields.iter().copied());
+    h.client
+        .get(url)
+        .bearer_auth(&h.access(role).0.access_token)
+}
+
+async fn assert_query_filter_encoding(h: &Harness, round: &Value) {
     let items = "media_item_counts";
     let round_id = round["id"].as_str().unwrap();
     let raw = r#"{"dispositions":["pending"]}"#;
     let encoded = encode_secret(raw.as_bytes());
-    let (status, count) = Harness::send(query(
+    let (status, count) = Harness::send(raw_query(
+        h,
         items,
         "owner",
         &[("round_id", round_id), ("filter", &encoded)],
@@ -322,7 +362,8 @@ async fn documented_media_query_encoding() {
         encode_secret(&[0xff]),
     ] {
         assert_eq!(
-            Harness::send(query(
+            Harness::send(raw_query(
+                h,
                 items,
                 "owner",
                 &[("round_id", round_id), ("filter", &invalid)]

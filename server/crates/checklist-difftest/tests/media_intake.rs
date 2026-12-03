@@ -3,12 +3,8 @@
 mod commands;
 #[path = "media_intake/harness.rs"]
 mod harness;
-#[expect(
-    dead_code,
-    reason = "this gate uses only part of the approved shared identity fixture"
-)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "media_intake/object_gate.rs"]
 mod object_gate;
 #[path = "media_intake/scenarios.rs"]

@@ -3,11 +3,7 @@
 use checklist_store::source_capture;
 
 #[path = "identity/fixtures.rs"]
-#[allow(
-    dead_code,
-    reason = "the source gate needs only the machine and signer fixtures"
-)]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "native_capture/objects.rs"]
 mod objects;
 #[path = "native_capture/service.rs"]

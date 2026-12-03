@@ -1,0 +1,18 @@
+//! Protected native provider command and machine-host integration.
+
+#[path = "providers/codex_handoff/mod.rs"]
+mod codex_handoff;
+#[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
+mod desktop;
+#[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
+#[path = "providers/codex_desktop/mod.rs"]
+mod desktop_providers;
+mod machine_host;
+#[path = "providers/codex_cli/mod.rs"]
+mod providers;
+#[cfg(test)]
+#[path = "providers/tests/t3/mod.rs"]
+mod t3;
+
+pub use machine_host::run as run_machine_host;
+pub use providers::dispatch;

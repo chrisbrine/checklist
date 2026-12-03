@@ -1,11 +1,7 @@
 //! Needs You against the real owner credentials and a disposable PostgreSQL store.
 
-#[expect(
-    dead_code,
-    reason = "the shared identity fixture covers additional routes"
-)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "owner_inbox/manifest.rs"]
 mod manifest;
 #[path = "owner_inbox/request.rs"]
@@ -31,6 +27,42 @@ fn reply(_: &Extensions, value: &Value) -> Response {
 async fn pages_count_only_actionable_rows_and_fence_scope() {
     let fixture = Fixture::new().await;
     fixture.store.prepare_event_window().await.unwrap();
+    seed_request_statuses(&fixture).await;
+    let round = media_draft(&fixture).await;
+    let key = Key::new();
+    let issued = fixture
+        .machine_approval("inbox-fixture-machine", &key, Permission::Read)
+        .await;
+    let machine = pair(&fixture.service, Audience::Machine, &issued, &key).await;
+    let agent = fixture.agent(&key, &machine, &native_binding()).await;
+
+    let (client, url, task) = serve_inbox(&fixture).await;
+    let read = |token: &str, status: &str, cursor: Option<&str>| {
+        client
+            .get(inbox_url(&url, status, cursor))
+            .bearer_auth(token)
+    };
+    for credential in [&agent, &machine] {
+        assert_eq!(
+            read(&credential.access_token, "open", None)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            403
+        );
+    }
+    let token = &fixture.owner.access_token;
+    let read = |status: &str, cursor: Option<&str>| read(token, status, cursor);
+    let first_cursor = check_open_pages(read, &round).await;
+    check_filtered_pages(read).await;
+    check_legacy_page_and_hidden_approval(&client, &url, token, &issued.approval_id.to_string())
+        .await;
+    check_inbox_fences(&fixture, read, &first_cursor).await;
+    task.abort();
+}
+
+async fn seed_request_statuses(fixture: &Fixture) {
     for (id, state, snoozed) in [
         ("open-request", "pending", false),
         ("snoozed-request", "pending", true),
@@ -44,15 +76,11 @@ async fn pages_count_only_actionable_rows_and_fence_scope() {
         ).bind(OTHER_PROJECT).bind(id).bind(state).bind(snoozed)
             .execute(&fixture.pool).await.unwrap();
     }
+}
 
-    let round = media_draft(&fixture).await;
-    let key = Key::new();
-    let issued = fixture
-        .machine_approval("inbox-fixture-machine", &key, Permission::Read)
-        .await;
-    let machine = pair(&fixture.service, Audience::Machine, &issued, &key).await;
-    let agent = fixture.agent(&key, &machine, &native_binding()).await;
-
+async fn serve_inbox(
+    fixture: &Fixture,
+) -> (reqwest::Client, reqwest::Url, tokio::task::JoinHandle<()>) {
     let routes = checklist_api::owner_inbox::router(
         fixture.store.clone(),
         fixture.service.clone(),
@@ -67,78 +95,86 @@ async fn pages_count_only_actionable_rows_and_fence_scope() {
     .unwrap();
     let task = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
-    let read_url = |status: &str, cursor: Option<&str>| {
-        let mut url = url.clone();
-        url.query_pairs_mut().extend_pairs([
-            ("surface", "requests"),
-            ("owner_inbox_status", status),
-            ("limit", "1"),
-        ]);
-        if let Some(cursor) = cursor {
-            url.query_pairs_mut().append_pair("cursor", cursor);
-        }
-        url
-    };
-    let read = |token: &str, status: &str, cursor: Option<&str>| {
-        client.get(read_url(status, cursor)).bearer_auth(token)
-    };
-    for credential in [&agent, &machine] {
-        assert_eq!(
-            read(&credential.access_token, "open", None)
-                .send()
-                .await
-                .unwrap()
-                .status(),
-            403
-        );
+    (client, url, task)
+}
+
+fn inbox_url(url: &reqwest::Url, status: &str, cursor: Option<&str>) -> reqwest::Url {
+    let mut url = url.clone();
+    url.query_pairs_mut().extend_pairs([
+        ("surface", "requests"),
+        ("owner_inbox_status", status),
+        ("limit", "1"),
+    ]);
+    if let Some(cursor) = cursor {
+        url.query_pairs_mut().append_pair("cursor", cursor);
     }
-    let token = &fixture.owner.access_token;
-    let response = read(token, "open", None).send().await.unwrap();
+    url
+}
+
+async fn check_open_pages(
+    read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder,
+    round: &Value,
+) -> String {
+    let response = read("open", None).send().await.unwrap();
     assert_eq!(response.headers()["cache-control"], "no-store");
     let first = inbox(response).await;
     assert_eq!(first["actionable_count"], 3);
     assert_eq!(first["rows"][0]["id"], "open-request");
     let first_cursor = first["next_cursor"].as_str().unwrap();
-    assert_reset(
-        read(token, "snoozed", Some(first_cursor))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
+    check_cursor_validation(&read, first_cursor).await;
+    check_cursor_pages(read, round, first_cursor).await;
+    first_cursor.to_owned()
+}
+
+async fn check_cursor_validation(
+    read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder,
+    first_cursor: &str,
+) {
+    assert_reset(read("snoozed", Some(first_cursor)).send().await.unwrap()).await;
     let tampered = format!("{}A", &first_cursor[..first_cursor.len() - 2]);
-    assert_reset(read(token, "open", Some(&tampered)).send().await.unwrap()).await;
-    let second = inbox(
-        read(token, "open", Some(first_cursor))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
+    assert_reset(read("open", Some(&tampered)).send().await.unwrap()).await;
+}
+
+async fn check_cursor_pages(
+    read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder,
+    round: &Value,
+    first_cursor: &str,
+) {
+    let second = inbox(read("open", Some(first_cursor)).send().await.unwrap()).await;
     assert_eq!(second["actionable_count"], 3);
     assert_eq!(second["rows"][0]["id"], "request");
     let third = inbox(
-        read(token, "open", second["next_cursor"].as_str())
+        read("open", second["next_cursor"].as_str())
             .send()
             .await
             .unwrap(),
     )
     .await;
     assert_eq!(third["actionable_count"], 3);
-    assert_eq!(third["rows"][0]["round_id"], round);
+    assert_eq!(third["rows"][0]["round_id"], *round);
     assert_eq!(third["rows"][0]["title"], "Ready");
     assert_eq!(third["rows"][0]["publication_ready"], true);
     assert_eq!(third["has_more"], false);
+}
 
+async fn check_filtered_pages(read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder) {
     for (status, id) in [
         ("snoozed", "snoozed-request"),
         ("answered", "answered-request"),
     ] {
-        let page = inbox(read(token, status, None).send().await.unwrap()).await;
+        let page = inbox(read(status, None).send().await.unwrap()).await;
         assert_eq!(page["actionable_count"], 3);
         assert_eq!(page["rows"][0]["id"], id);
         assert_eq!(page["has_more"], false);
     }
+}
+
+async fn check_legacy_page_and_hidden_approval(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+    token: &str,
+    approval: &str,
+) {
     let mut legacy_url = url.clone();
     legacy_url
         .query_pairs_mut()
@@ -155,10 +191,10 @@ async fn pages_count_only_actionable_rows_and_fence_scope() {
     assert_eq!(legacy["data"]["total"], 2);
     assert_eq!(legacy["data"]["needs_you_count"], 2);
     assert!(legacy["data"].get("owner_inbox").is_none());
-    let mut approval_url = read_url("open", None);
+    let mut approval_url = inbox_url(url, "open", None);
     approval_url.query_pairs_mut().extend_pairs([
         ("owner_inbox_kind", "approval"),
-        ("owner_inbox_id", &issued.approval_id.to_string()),
+        ("owner_inbox_id", approval),
     ]);
     assert_eq!(
         client
@@ -170,30 +206,29 @@ async fn pages_count_only_actionable_rows_and_fence_scope() {
             .status(),
         404
     );
+}
 
+async fn check_inbox_fences(
+    fixture: &Fixture,
+    read: impl Fn(&str, Option<&str>) -> reqwest::RequestBuilder,
+    first_cursor: &str,
+) {
     sqlx::query("UPDATE checklist.human_requests SET revision=revision+1 WHERE project_id=$1 AND id='request'")
         .bind(PROJECT).execute(&fixture.pool).await.unwrap();
-    assert_reset(
-        read(token, "open", Some(first_cursor))
-            .send()
-            .await
-            .unwrap(),
-    )
-    .await;
-    let current = inbox(read(token, "open", None).send().await.unwrap()).await;
+    assert_reset(read("open", Some(first_cursor)).send().await.unwrap()).await;
+    let current = inbox(read("open", None).send().await.unwrap()).await;
     sqlx::query("UPDATE checklist.project_grants SET revoked_at=clock_timestamp() WHERE issuer_id=$1 AND project_id=$2")
         .bind(OWNER_ID).bind(OTHER_PROJECT).execute(&fixture.pool).await.unwrap();
     assert_reset(
-        read(token, "open", current["next_cursor"].as_str())
+        read("open", current["next_cursor"].as_str())
             .send()
             .await
             .unwrap(),
     )
     .await;
-    let current = inbox(read(token, "open", None).send().await.unwrap()).await;
+    let current = inbox(read("open", None).send().await.unwrap()).await;
     assert_eq!(current["actionable_count"], 2);
     assert_eq!(current["rows"][0]["id"], "request");
-    task.abort();
 }
 
 async fn inbox(response: reqwest::Response) -> Value {

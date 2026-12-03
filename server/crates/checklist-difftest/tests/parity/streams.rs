@@ -1,3 +1,4 @@
+use super::communication::new_worker;
 use crate::{
     assembly::{Assembly, binding, json_response, send, sign},
     identity_fixture::{Key, OTHER_PROJECT, PROJECT, RECOVERY_TEST_KEY},
@@ -15,10 +16,17 @@ use checklist_store::{
 };
 use futures_util::StreamExt;
 use reqwest::{Method, Response, StatusCode, Url, header};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{collections::BTreeSet, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use uuid::Uuid;
+
+#[path = "streams/owner_events.rs"]
+mod owner_events;
+#[path = "streams/recovery.rs"]
+mod recovery;
+
+pub(super) use owner_events::OwnerEvents;
 
 #[derive(Clone, Copy, Debug)]
 enum CursorForm {
@@ -89,14 +97,7 @@ async fn empty_replay_sends_ready_then_live_changes_for_both_cursor_forms() {
 async fn replay_over_256_changes_and_withheld_tail_emits_one_frontier_for_each_cursor_form() {
     let server = Assembly::start().await;
     let capabilities = ["settings_read", "project_list", "history_list"];
-    let (key, machine) = server.machine(&capabilities).await;
-    let worker = server
-        .enroll(
-            &machine,
-            &key,
-            &binding("worker", "stream-scoped", &capabilities),
-        )
-        .await;
+    let worker = new_worker(&server, "stream-scoped", &capabilities).await;
     let session = server.session(&worker);
 
     let (_, reply) = json_response(
@@ -119,36 +120,7 @@ async fn replay_over_256_changes_and_withheld_tail_emits_one_frontier_for_each_c
         let mut stream = Events::connect(&session, form.start(cursor))
             .await
             .expect("start paged replay");
-        let mut seen = Vec::new();
-        let mut checkpoint = None;
-        let ready = tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                match next(&mut stream).await {
-                    Some(Event::Change { data, .. }) => {
-                        assert!(checkpoint.is_none());
-                        assert_eq!(data["project_id"], PROJECT);
-                        assert!(data.get("sequence").is_none());
-                        assert!(data.get("payload").is_none());
-                        seen.push(uuid(&data));
-                        assert!(seen.len() <= expected.len(), "replayed too many changes");
-                    }
-                    Some(Event::Checkpoint { cursor }) => {
-                        assert_eq!(seen.len(), expected.len());
-                        assert!(checkpoint.replace(cursor).is_none());
-                    }
-                    Some(Event::Ready { cursor }) => break cursor,
-                    _ => panic!("replay ended before its frontier"),
-                }
-            }
-        })
-        .await
-        .expect("paged replay deadline");
-        assert_eq!(
-            seen, expected,
-            "replay omitted, duplicated or reordered changes"
-        );
-        assert_eq!(BTreeSet::from_iter(seen).len(), expected.len());
-        assert_eq!(checkpoint.as_deref(), Some(ready.as_str()));
+        assert_paged_frontier(&mut stream, &expected).await;
         caught_up.push(stream);
     }
     let live = append(&server, 1, PROJECT).await;
@@ -156,6 +128,48 @@ async fn replay_over_256_changes_and_withheld_tail_emits_one_frontier_for_each_c
         match next(&mut stream).await {
             Some(Event::Change { data, .. }) => assert_eq!(uuid(&data), live[0]),
             _ => panic!("expected one ready and then a live change"),
+        }
+    }
+}
+
+async fn assert_paged_frontier(stream: &mut Events, expected: &[Uuid]) {
+    let mut seen = Vec::new();
+    let mut checkpoint = None;
+    let ready = tokio::time::timeout(Duration::from_secs(20), async {
+        read_paged_frontier(stream, expected.len(), &mut seen, &mut checkpoint).await
+    })
+    .await
+    .expect("paged replay deadline");
+    assert_eq!(
+        seen, expected,
+        "replay omitted, duplicated or reordered changes"
+    );
+    assert_eq!(BTreeSet::from_iter(seen).len(), expected.len());
+    assert_eq!(checkpoint.as_deref(), Some(ready.as_str()));
+}
+
+async fn read_paged_frontier(
+    stream: &mut Events,
+    expected_count: usize,
+    seen: &mut Vec<Uuid>,
+    checkpoint: &mut Option<String>,
+) -> String {
+    loop {
+        match next(stream).await {
+            Some(Event::Change { data, .. }) => {
+                assert!(checkpoint.is_none());
+                assert_eq!(data["project_id"], PROJECT);
+                assert!(data.get("sequence").is_none());
+                assert!(data.get("payload").is_none());
+                seen.push(uuid(&data));
+                assert!(seen.len() <= expected_count, "replayed too many changes");
+            }
+            Some(Event::Checkpoint { cursor }) => {
+                assert_eq!(seen.len(), expected_count);
+                assert!(checkpoint.replace(cursor).is_none());
+            }
+            Some(Event::Ready { cursor }) => return cursor,
+            _ => panic!("replay ended before its frontier"),
         }
     }
 }
@@ -207,20 +221,23 @@ async fn window_changes_after_headers_emit_reset_without_ready_for_both_cursor_f
     }
     invalidate_window(&server).await;
     for mut stream in readers {
-        let mut changes = 1;
-        tokio::time::timeout(Duration::from_secs(20), async {
-            loop {
-                match next(&mut stream).await {
-                    Some(Event::Change { .. }) => changes += 1,
-                    Some(Event::Reset) => break,
-                    _ => panic!("expired replay must reset before ready"),
-                }
-            }
-        })
-        .await
-        .expect("expired stream reset deadline");
+        let changes =
+            tokio::time::timeout(Duration::from_secs(20), read_expired_replay(&mut stream))
+                .await
+                .expect("expired stream reset deadline");
         assert!(changes < replay.len());
         assert!(next(&mut stream).await.is_none());
+    }
+}
+
+async fn read_expired_replay(stream: &mut OwnerEvents) -> usize {
+    let mut changes = 1;
+    loop {
+        match next(stream).await {
+            Some(Event::Change { .. }) => changes += 1,
+            Some(Event::Reset) => return changes,
+            _ => panic!("expired replay must reset before ready"),
+        }
     }
 }
 
@@ -232,10 +249,7 @@ async fn window_changes_after_headers_emit_reset_without_ready_for_both_cursor_f
 async fn identical_issuer_stops_stream_and_cannot_reopen_after_revocation() {
     let server = Assembly::start().await;
     let caps = ["settings_read", "project_list", "history_list"];
-    let (key, machine) = server.machine(&caps).await;
-    let agent = server
-        .enroll(&machine, &key, &binding("worker", "stream-revoked", &caps))
-        .await;
+    let agent = new_worker(&server, "stream-revoked", &caps).await;
     let session = server.session(&agent);
     let mut stream = Events::connect(&session, Start::Current).await.unwrap();
     let cursor = match next(&mut stream).await {
@@ -245,8 +259,12 @@ async fn identical_issuer_stops_stream_and_cannot_reopen_after_revocation() {
 
     server.revoke(&agent, None).await;
     append(&server, 1, PROJECT).await;
-    assert!(matches!(tokio::time::timeout(Duration::from_secs(20), stream.next()).await.unwrap(),
-        Ok(None | Some(Event::Reset)) | Err(Error::Network)));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .unwrap(),
+        Ok(None | Some(Event::Reset)) | Err(Error::Network)
+    ));
     assert!(matches!(
         Events::connect(&session, Start::Resume(&cursor)).await,
         Err(Error::Http(StatusCode::UNAUTHORIZED))
@@ -261,14 +279,7 @@ async fn identical_issuer_stops_stream_and_cannot_reopen_after_revocation() {
 async fn project_grant_revocation_stops_visible_replay_for_the_same_issuer() {
     let server = Assembly::start().await;
     let caps = ["settings_read", "project_list", "history_list"];
-    let (key, machine) = server.machine(&caps).await;
-    let agent = server
-        .enroll(
-            &machine,
-            &key,
-            &binding("worker", "stream-grant-revoked", &caps),
-        )
-        .await;
+    let agent = new_worker(&server, "stream-grant-revoked", &caps).await;
     let session = server.session(&agent);
     let mut stream = Events::connect(&session, Start::Current).await.unwrap();
     let Some(Event::Ready { cursor }) = next(&mut stream).await else {
@@ -276,8 +287,12 @@ async fn project_grant_revocation_stops_visible_replay_for_the_same_issuer() {
     };
     server.revoke(&agent, Some(PROJECT)).await;
     append(&server, 1, PROJECT).await;
-    assert!(matches!(tokio::time::timeout(Duration::from_secs(20), stream.next()).await.unwrap(),
-        Ok(None | Some(Event::Reset)) | Err(Error::Network)));
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .unwrap(),
+        Ok(None | Some(Event::Reset)) | Err(Error::Network)
+    ));
     for form in CursorForm::BOTH {
         assert!(matches!(
             Events::connect(&session, form.start(&cursor)).await,
@@ -299,10 +314,7 @@ async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
 
     let server = Assembly::start().await;
     let caps = ["project_list"];
-    let (key, machine) = server.machine(&caps).await;
-    let worker = server
-        .enroll(&machine, &key, &binding("worker", "stream-pending", &caps))
-        .await;
+    let worker = new_worker(&server, "stream-pending", &caps).await;
     let auth = || ActivityAuthority::new(server.db.service.clone(), &worker.access_token).unwrap();
     let cursor_key = CursorKey::new(1, [23; 32]);
     let (cursor, ()) = server
@@ -397,23 +409,31 @@ async fn replay_across_months_uses_sequence_and_preserves_nullable_change_fields
         let mut stream = OwnerEvents::connect(&server, form.start(&cursor))
             .await
             .unwrap();
-        for (position, id) in expected.iter().enumerate() {
-            let Some(Event::Change { data, .. }) = next(&mut stream).await else {
-                panic!("{form:?} lost a committed change across event months");
-            };
-            assert_eq!(data["event_id"], id.as_str());
-            if position == 2 {
-                for field in ["project_id", "entity_id", "entity_kind", "revision"] {
-                    assert!(
-                        data.get(field).is_some_and(serde_json::Value::is_null),
-                        "{field} must permit null"
-                    );
-                }
-            } else {
-                assert_eq!(data["project_id"], PROJECT);
-            }
+        assert_month_replay(&mut stream, &expected, form).await;
+    }
+}
+
+async fn assert_month_replay(stream: &mut OwnerEvents, expected: &[String], form: CursorForm) {
+    for (position, id) in expected.iter().enumerate() {
+        let Some(Event::Change { data, .. }) = next(stream).await else {
+            panic!("{form:?} lost a committed change across event months");
+        };
+        assert_eq!(data["event_id"], id.as_str());
+        assert_month_fields(&data, position);
+    }
+    assert!(matches!(next(stream).await, Some(Event::Ready { .. })));
+}
+
+fn assert_month_fields(data: &Value, position: usize) {
+    if position == 2 {
+        for field in ["project_id", "entity_id", "entity_kind", "revision"] {
+            assert!(
+                data.get(field).is_some_and(serde_json::Value::is_null),
+                "{field} must permit null"
+            );
         }
-        assert!(matches!(next(&mut stream).await, Some(Event::Ready { .. })));
+    } else {
+        assert_eq!(data["project_id"], PROJECT);
     }
 }
 
@@ -614,484 +634,5 @@ async fn durable_catchup_after_listener_gap_uses_last_applied_position() {
     ignore = "requires isolated PostgreSQL primary switch and assembled HTTPS"
 )]
 async fn primary_switch_refuses_lost_admission_and_resets_published_watermark() {
-    const METHOD: &str = "message_send";
-    const ROTATED_KEY: [u8; 32] = [54; 32];
-    let mut source = Assembly::start().await;
-    super::work::seed_project(&source).await;
-    let ticket = super::work::queued_ticket(&source, "Primary switch control").await;
-    let caps = [METHOD, "session_inbox"];
-    let (key, machine) = source.machine(&caps).await;
-    let recipient = source
-        .enroll(
-            &machine,
-            &key,
-            &binding("worker", "switch-recipient", &caps),
-        )
-        .await;
-    let retained_args = json!({"task_id":ticket,"body":"Synthetic retained receipt"});
-    let (_, retained) = crate::assembly::response_json(
-        source
-            .owner_command(METHOD, Some(PROJECT), &retained_args)
-            .await,
-        StatusCode::OK,
-    )
-    .await;
-    let retained_id = Uuid::parse_str(retained["command_id"].as_str().unwrap()).unwrap();
-    let (candidate, dsn) = clone_before_lost_reply(&source).await;
-    let original = source.db.store.identity();
-    let candidate_store =
-        Store::for_verified_primary(candidate.clone(), original, AdmissionKey::new(&[53; 32]));
-    let mut observer = OwnerEvents::connect(&source, Start::Current).await.unwrap();
-    assert!(matches!(
-        next(&mut observer).await,
-        Some(Event::Ready { .. })
-    ));
-
-    let args = json!({"task_id":ticket,"body":"Synthetic lost reply",
-        "recipient":{"kind":"session","session_id":recipient.issuer_id}});
-    let owner = &source.db.owner;
-    let intent = source.mint(owner).await;
-    let envelope = source
-        .owner_headers(METHOD, Some(PROJECT), &args, &intent)
-        .await;
-    let lost_reply = send(sign(
-        source.command(METHOD, Some(PROJECT), &args, owner, &intent),
-        owner,
-        &envelope,
-        &source.db.owner_key,
-    ))
-    .await;
-    assert_eq!(lost_reply.status(), StatusCode::OK);
-    drop(lost_reply);
-    let lost_id = intent.id;
-    let (published, published_message) = match next(&mut observer).await {
-        Some(Event::Change { cursor, data }) => {
-            assert_eq!(data["kind"], "message_saved");
-            (cursor, data["entity_id"].as_str().unwrap().to_owned())
-        }
-        _ => panic!("another client did not receive the lost command's committed event"),
-    };
-    let (_, lost_receipt) = json_response(
-        source.get(&format!("/v1/commands/{lost_id}"), owner),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(lost_receipt["data"]["id"], published_message);
-    super::assert_deliveries(
-        &source,
-        &published_message,
-        "queued",
-        &[(&recipient, "recipient")],
-    )
-    .await;
-    assert_unreserved(&candidate, lost_id).await;
-    let published_seq: i64 = sqlx::query_scalar(
-        "SELECT seq FROM checklist.events WHERE project_id=$1 AND entity_id=$2 AND kind='message_saved'",
-    ).bind(PROJECT).bind(&published_message).fetch_one(&source.db.pool).await.unwrap();
-    let candidate_event: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.events WHERE seq=$1 OR entity_id=$2)",
-    )
-    .bind(published_seq)
-    .bind(&published_message)
-    .fetch_one(&candidate)
-    .await
-    .unwrap();
-    assert!(!candidate_event);
-
-    // A plausible allocator head cannot prove continuity without the published event and receipt.
-    sqlx::query("UPDATE checklist.installation SET event_head=$1")
-        .bind(published_seq)
-        .execute(&candidate)
-        .await
-        .unwrap();
-    let refusal = source.db.store.reject_unproved_switch(&candidate).await;
-    assert!(matches!(refusal, Err(error) if error.code() == "STORE_CONTINUITY_UNPROVED"));
-    source.db.store.fence().await.unwrap();
-    for pool in [&source.db.pool, &candidate] {
-        let mode: String = sqlx::query_scalar("SELECT admission_mode FROM checklist.installation")
-            .fetch_one(pool)
-            .await
-            .unwrap();
-        assert_eq!(mode, "fenced");
-    }
-    source.stop_http();
-    drop(observer);
-    let fence = RecoveryFence { previous: original };
-    let new_incarnation = Uuid::new_v4();
-    assert!(matches!(
-        candidate_store.recover_fenced(&fence, new_incarnation, AdmissionKey::new(&[53; 32])).await,
-        Err(error) if error.code() == "STORE_CONTINUITY_UNPROVED"
-    ));
-    let recovered = Arc::new(
-        candidate_store
-            .recover_fenced(&fence, new_incarnation, AdmissionKey::new(&ROTATED_KEY))
-            .await
-            .unwrap(),
-    );
-    recovered.allow_recovery_enrollment(&fence).await.unwrap();
-    recovered.reopen_recovered(&fence).await.unwrap();
-    let (identity, operator) = IdentityService::new(
-        recovered.clone(),
-        Origin::parse(&source.origin).unwrap(),
-        RECOVERY_TEST_KEY,
-        1,
-    )
-    .unwrap();
-    let replacement = Key::new();
-    let target = replacement.target("recovered-switch-owner", KeyPurpose::OwnerSigning);
-    let mut challenge = identity
-        .recovery_challenge(&operator, &target)
-        .await
-        .unwrap()
-        .envelope;
-    challenge.command_id = Uuid::new_v4();
-    let enrolled = identity
-        .recover_owner(
-            &operator,
-            RecoveryFinish {
-                target,
-                replacement_key: replacement.public(),
-                challenge_id: challenge.challenge_id,
-                command_id: challenge.command_id,
-                recovery_signature: source.db.recovery_key.sign(&challenge),
-                replacement_signature: replacement.sign(&challenge),
-            },
-        )
-        .await
-        .unwrap();
-    let previous_owner = std::mem::replace(&mut source.db.owner, enrolled);
-    source.db.pool = candidate;
-    source.db.store = recovered;
-    source.db.service = Arc::new(identity);
-    source.db.operator = operator;
-    source.db.owner_key = replacement;
-    source
-        .start_http_on_recovered_primary(dsn, &ROTATED_KEY)
-        .await;
-    let old_owner = send(source.get("/v1/workspace/bootstrap", &previous_owner)).await;
-    let status = old_owner.status();
-    assert!(matches!(
-        status,
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
-    ));
-    let (_, refused) = crate::assembly::response_json(old_owner, status).await;
-    assert!(matches!(
-        refused["error"]["code"].as_str(),
-        Some("UNAUTHENTICATED" | "FORBIDDEN")
-    ));
-    for form in CursorForm::BOTH {
-        let request = match form {
-            CursorForm::Bootstrap => {
-                source.get_query("/v1/events", &source.db.owner, &[("cursor", &published)])
-            }
-            CursorForm::Reconnect => source
-                .get("/v1/events", &source.db.owner)
-                .header("Last-Event-ID", &published),
-        };
-        let (_, reset) = json_response(
-            request.header(header::ACCEPT, "text/event-stream"),
-            StatusCode::CONFLICT,
-        )
-        .await;
-        assert_eq!(reset["error"]["code"], "CURSOR_RESET", "{form:?}");
-    }
-    let fresh_cursor = bootstrap(&source).await;
-    let mut new_stream = OwnerEvents::connect(&source, Start::Bootstrap(&fresh_cursor))
-        .await
-        .unwrap();
-    assert!(matches!(
-        next(&mut new_stream).await,
-        Some(Event::Ready { .. })
-    ));
-
-    let owner = &source.db.owner;
-    let (_, missing) = json_response(
-        source.get(&format!("/v1/commands/{lost_id}"), owner),
-        StatusCode::NOT_FOUND,
-    )
-    .await;
-    assert_eq!(missing["error"]["code"], "NOT_FOUND");
-    let wrong = source.mint(owner).await;
-    let before = switch_counts(&source.db.pool).await;
-    let mut refusal_metadata = Vec::new();
-    for (attempt, proof) in [
-        ("old incarnation", Some(intent.proof.as_str())),
-        ("no proof", None),
-        ("wrong command ID", Some(wrong.proof.as_str())),
-    ] {
-        let signature = source
-            .owner_headers_for_id(METHOD, Some(PROJECT), &args, lost_id)
-            .await;
-        let (_, refused) = json_response(
-            sign(
-                source.command_with_proof(METHOD, Some(PROJECT), &args, owner, lost_id, proof),
-                owner,
-                &signature,
-                &source.db.owner_key,
-            ),
-            StatusCode::CONFLICT,
-        )
-        .await;
-        assert_eq!(
-            refused["error"]["code"], "COMMAND_ADMISSION_REQUIRED",
-            "{attempt}"
-        );
-        refusal_metadata.push((
-            attempt,
-            refused.get("command_id").cloned(),
-            refused.get("command_outcome").cloned(),
-        ));
-    }
-    assert_unreserved(&source.db.pool, lost_id).await;
-    assert_eq!(
-        switch_counts(&source.db.pool).await,
-        before,
-        "the lost command left no writes or dispatches"
-    );
-
-    let retained_proof = source
-        .owner_headers_for_id(METHOD, Some(PROJECT), &retained_args, retained_id)
-        .await;
-    let (_, replay) = json_response(
-        sign(
-            source.command_with_proof(
-                METHOD,
-                Some(PROJECT),
-                &retained_args,
-                owner,
-                retained_id,
-                None,
-            ),
-            owner,
-            &retained_proof,
-            &source.db.owner_key,
-        ),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(replay["command_id"], retained["command_id"]);
-    assert_eq!(replay["data"], retained["data"]);
-    assert_eq!(
-        switch_counts(&source.db.pool).await,
-        before,
-        "retained replay must not write again"
-    );
-
-    let (key, machine) = source
-        .approve_machine("recovered-switch-machine", Some(PROJECT), &caps)
-        .await;
-    let mut binding = binding("worker", "recovered-switch-recipient", &caps);
-    binding.workspace_id = format!("workspace-{PROJECT}");
-    let recipient = source.enroll(&machine, &key, &binding).await;
-    let args = json!({"task_id":ticket,"body":"Synthetic new intent after recovery",
-        "recipient":{"kind":"session","session_id":recipient.issuer_id}});
-    let fresh = source.mint(owner).await;
-    let proof = source
-        .owner_headers(METHOD, Some(PROJECT), &args, &fresh)
-        .await;
-    let call = || {
-        sign(
-            source.command(METHOD, Some(PROJECT), &args, owner, &fresh),
-            owner,
-            &proof,
-            &source.db.owner_key,
-        )
-    };
-    let before = switch_counts(&source.db.pool).await;
-    let (_, first) = json_response(call(), StatusCode::OK).await;
-    let (_, retry) = json_response(call(), StatusCode::OK).await;
-    assert_eq!(first["command_id"], fresh.id.to_string());
-    assert_eq!(first, retry);
-    let id = first["data"]["id"].as_str().unwrap();
-    super::assert_deliveries(&source, id, "queued", &[(&recipient, "recipient")]).await;
-    let after = switch_counts(&source.db.pool).await;
-    assert_eq!((after.0 - before.0, after.1 - before.1), (1, 1));
-    assert_unreserved(&source.db.pool, lost_id).await;
-    let expected = ["old incarnation", "no proof", "wrong command ID"]
-        .map(|attempt| (attempt, Some(json!(lost_id)), Some(json!("unknown"))));
-    assert_eq!(
-        refusal_metadata, expected,
-        "refusal must preserve the supplied unproved command ID and outcome"
-    );
-}
-
-async fn assert_unreserved(pool: &PgPool, id: Uuid) {
-    let exists: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.commands WHERE command_id=$1::uuid::text)
-             OR EXISTS(SELECT FROM checklist.operations WHERE command_id=$1::uuid::text)
-             OR EXISTS(SELECT FROM checklist.legacy_command_ids WHERE command_id=$1)",
-    )
-    .bind(id)
-    .fetch_one(pool)
-    .await
-    .unwrap();
-    assert!(!exists, "lost intent was reserved or dispatched");
-}
-
-async fn switch_counts(pool: &PgPool) -> (i64, i64, i64, i64, i64) {
-    sqlx::query_as(
-        "SELECT (SELECT count(*) FROM checklist.messages), (SELECT count(*) FROM checklist.deliveries),
-                (SELECT count(*) FROM checklist.worker_jobs), (SELECT count(*) FROM checklist.delivery_effect_attempts),
-                (SELECT count(*) FROM checklist.events)",
-    ).fetch_one(pool).await.unwrap()
-}
-
-async fn clone_before_lost_reply(source: &Assembly) -> (PgPool, Url) {
-    let tools = PathBuf::from(
-        std::env::var_os("CHECKLIST_4B_PG_TOOLS").expect("disposable PostgreSQL tools"),
-    );
-    let mut dsn = Url::parse(&std::env::var("CHECKLIST_TEST_DATABASE_URL").unwrap()).unwrap();
-    assert_eq!(dsn.host_str(), Some("127.0.0.1"));
-    let target = format!("identity_switch_{}", Uuid::new_v4().simple());
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {target}")))
-        .execute(&source.db.pool)
-        .await
-        .unwrap();
-    let origin: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&source.db.pool)
-        .await
-        .unwrap();
-    let dump = source.directory.join("primary-before-lost-reply.pg");
-    let port = dsn.port().unwrap().to_string();
-    for (tool, database, options) in [
-        (
-            "pg_dump",
-            origin.as_str(),
-            &["--format=custom", "--file"][..],
-        ),
-        (
-            "pg_restore",
-            target.as_str(),
-            &["--exit-on-error", "--single-transaction"][..],
-        ),
-    ] {
-        let status = tokio::time::timeout(
-            Duration::from_secs(25),
-            tokio::process::Command::new(tools.join(tool))
-                .env_clear()
-                .args([
-                    "--no-password",
-                    "--host=127.0.0.1",
-                    "--port",
-                    &port,
-                    "--username",
-                    dsn.username(),
-                    "--dbname",
-                    database,
-                ])
-                .args(options)
-                .arg(&dump)
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .kill_on_drop(true)
-                .status(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(status.success(), "isolated {tool} failed");
-    }
-    dsn.set_path(&target);
-    let candidate = PgPoolOptions::new()
-        .max_connections(8)
-        .connect(dsn.as_str())
-        .await
-        .unwrap();
-    (candidate, dsn)
-}
-
-/// The Rust agent client refuses owner credentials. Use the signed app's
-/// wire contract directly for the owner SSE cases.
-pub(super) struct OwnerEvents {
-    response: Response,
-    buffer: Vec<u8>,
-}
-
-impl OwnerEvents {
-    pub(super) async fn connect(server: &Assembly, start: Start<'_>) -> Result<Self, Error> {
-        let owner = &server.db.owner;
-        let request = match start {
-            Start::Current => server.get("/v1/events", owner),
-            Start::Bootstrap(cursor) => {
-                server.get_query("/v1/events", owner, &[("cursor", cursor)])
-            }
-            Start::Resume(cursor) => server
-                .get("/v1/events", owner)
-                .header("Last-Event-ID", cursor),
-        };
-        let response = request
-            .header(header::ACCEPT, "text/event-stream")
-            .send()
-            .await
-            .map_err(|_| Error::Network)?;
-        if !response.status().is_success() {
-            return Err(Error::Http(response.status()));
-        }
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "text/event-stream"
-        );
-        assert!(
-            response
-                .headers()
-                .get(header::CONTENT_ENCODING)
-                .is_none_or(|value| value == "identity")
-        );
-        assert_eq!(response.headers()["x-accel-buffering"], "no");
-        Ok(Self {
-            response,
-            buffer: Vec::new(),
-        })
-    }
-
-    pub(super) async fn next(&mut self) -> Result<Option<Event>, Error> {
-        loop {
-            if let Some(end) = self.buffer.windows(2).position(|bytes| bytes == b"\n\n") {
-                let frame = std::str::from_utf8(&self.buffer[..end])
-                    .map_err(|_| Error::Protocol("invalid SSE frame"))?;
-                let event = parse_frame(frame)?;
-                self.buffer.drain(..end + 2);
-                if event.is_some() {
-                    return Ok(event);
-                }
-                continue;
-            }
-            let Some(chunk) = self.response.chunk().await.map_err(|_| Error::Network)? else {
-                return Ok(None);
-            };
-            if self.buffer.len() + chunk.len() > 512 * 1024 {
-                return Err(Error::Protocol("oversized SSE frame"));
-            }
-            self.buffer.extend_from_slice(&chunk);
-        }
-    }
-}
-
-fn parse_frame(frame: &str) -> Result<Option<Event>, Error> {
-    let field = |prefix| frame.lines().find_map(|line| line.strip_prefix(prefix));
-    let cursor = || {
-        field("id: ")
-            .filter(|token| !token.is_empty() && token.bytes().all(|b| b.is_ascii_graphic()))
-            .map(str::to_owned)
-            .ok_or(Error::Protocol("missing sealed event cursor"))
-    };
-    let data = || field("data: ").ok_or(Error::Protocol("missing event data"));
-    match field("event: ") {
-        Some("change") => Ok(Some(Event::Change {
-            cursor: cursor()?,
-            data: serde_json::from_str(data()?)
-                .map_err(|_| Error::Protocol("invalid invalidation"))?,
-        })),
-        Some("ready") => {
-            assert_eq!(data()?, "{}");
-            Ok(Some(Event::Ready { cursor: cursor()? }))
-        }
-        Some("checkpoint") => Ok(Some(Event::Checkpoint { cursor: cursor()? })),
-        Some("reset") => {
-            assert!(field("id: ").is_none());
-            Ok(Some(Event::Reset))
-        }
-        _ => Ok(None),
-    }
+    recovery::run().await;
 }

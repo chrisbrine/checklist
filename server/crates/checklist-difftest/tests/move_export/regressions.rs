@@ -171,6 +171,12 @@ fn exact_swift_event_actions_keep_their_declared_fields() {
     for kind in ["message_acknowledged", "message_addressed"] {
         assert_eq!(data(kind), &json!({"reaction":"thumbs_up"}));
     }
+    check_workflow_events(data);
+    check_review_events(data);
+    check_unrecognized_and_bulk_events(event, data);
+}
+
+fn check_workflow_events<'a>(data: impl Fn(&str) -> &'a serde_json::Value) {
     for action in ["start", "checkpoint", "finish", "takeover", "resume"] {
         let kind = format!("triage_orchestration_{action}");
         assert_eq!(
@@ -194,6 +200,9 @@ fn exact_swift_event_actions_keep_their_declared_fields() {
             &json!({"origin":"agent","reason":"synthetic reason"})
         );
     }
+}
+
+fn check_review_events<'a>(data: impl Fn(&str) -> &'a serde_json::Value) {
     for verdict in ["pass", "reject", "blocked", "evidence_missing", "not_run"] {
         let body = data(&format!("review_{verdict}"));
         assert_eq!(body["review_id"], "r");
@@ -211,6 +220,12 @@ fn exact_swift_event_actions_keep_their_declared_fields() {
             _ => {}
         }
     }
+}
+
+fn check_unrecognized_and_bulk_events<'a>(
+    event: impl Fn(&str) -> &'a serde_json::Value,
+    data: impl Fn(&str) -> &'a serde_json::Value,
+) {
     assert_eq!(data("fixture-extra-event-field"), &json!({"review_id":"r"}));
     assert_eq!(
         event("fixture-extra-event-field")["disposition"],

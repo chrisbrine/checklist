@@ -189,7 +189,40 @@ fn unsupported_native_context_only_shows_diagnostics() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stdio_shim_forwards_to_https_and_measures_added_round_trip_time() {
-    let fixture = Tls::spawn(|_| Router::new().route("/mcp", post(
+    let fixture = forwarding_fixture().await;
+    let (child, broker) = StdUnixStream::pair().unwrap();
+    let mut shim = Shim::start(&binary(), &fixture.origin, Some(&child));
+    drop(child);
+    broker.set_nonblocking(true).unwrap();
+    let (reader, writer) = UnixStream::from_std(broker).unwrap().into_split();
+    let transport = Mcp::new(fixture.session());
+    let broker = tokio::spawn(forward_broker(
+        reader,
+        writer,
+        fixture.origin.clone(),
+        transport,
+    ));
+
+    let init = shim.exchange(&initialize("2025-11-25"));
+    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+    shim.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let list = json!({"jsonrpc":"2.0","id":"catalog","method":"tools/list"});
+    let reply = shim.exchange(&list);
+    assert_eq!(reply["result"]["tools"][0]["name"], "service_info");
+    let mut direct = Mcp::new(fixture.session());
+    direct.exchange(list).await;
+
+    let timing = measure_round_trips(&mut shim, &mut direct).await;
+    shim.finish();
+    timeout(Duration::from_secs(5), broker)
+        .await
+        .unwrap()
+        .unwrap();
+    print_round_trip_stats(timing);
+}
+
+async fn forwarding_fixture() -> Tls {
+    Tls::spawn(|_| Router::new().route("/mcp", post(
         |headers: HeaderMap, Json(request): Json<Value>| async move {
             assert!(headers["authorization"].to_str().unwrap().starts_with("Bearer agent.access."));
             assert_eq!(headers["mcp-method"], request["method"].as_str().unwrap());
@@ -202,41 +235,38 @@ async fn stdio_shim_forwards_to_https_and_measures_added_round_trip_time() {
             };
             Json(json!({"jsonrpc":"2.0","id":request["id"],"result":result}))
         }
-    ))).await;
+    ))).await
+}
 
-    let (child, broker) = StdUnixStream::pair().unwrap();
-    let mut shim = Shim::start(&binary(), &fixture.origin, Some(&child));
-    drop(child);
-    broker.set_nonblocking(true).unwrap();
-    let (reader, mut writer) = UnixStream::from_std(broker).unwrap().into_split();
-    let origin = fixture.origin.clone();
-    let mut transport = Mcp::new(fixture.session());
-    let broker = tokio::spawn(async move {
-        let mut lines = AsyncBufReader::new(reader).lines();
-        let hello: Value =
-            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(hello, json!({"origin":origin}));
-        writer.write_all(b"{\"ready\":true}\n").await.unwrap();
-        while let Some(line) = lines.next_line().await.unwrap() {
-            let reply = transport
-                .exchange(serde_json::from_str(&line).unwrap())
-                .await;
-            writer
-                .write_all(format!("{reply}\n").as_bytes())
-                .await
-                .unwrap();
-        }
-    });
+async fn forward_broker(
+    reader: tokio::net::unix::OwnedReadHalf,
+    mut writer: tokio::net::unix::OwnedWriteHalf,
+    origin: String,
+    mut transport: Mcp,
+) {
+    let mut lines = AsyncBufReader::new(reader).lines();
+    let hello: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(hello, json!({"origin":origin}));
+    writer.write_all(b"{\"ready\":true}\n").await.unwrap();
+    while let Some(line) = lines.next_line().await.unwrap() {
+        let reply = transport
+            .exchange(serde_json::from_str(&line).unwrap())
+            .await;
+        writer
+            .write_all(format!("{reply}\n").as_bytes())
+            .await
+            .unwrap();
+    }
+}
 
-    let init = shim.exchange(&initialize("2025-11-25"));
-    assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
-    shim.send(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
-    let list = json!({"jsonrpc":"2.0","id":"catalog","method":"tools/list"});
-    let reply = shim.exchange(&list);
-    assert_eq!(reply["result"]["tools"][0]["name"], "service_info");
-    let mut direct = Mcp::new(fixture.session());
-    direct.exchange(list).await;
+struct RoundTripSamples {
+    idle_rss: Vec<usize>,
+    direct_times: Vec<i128>,
+    shim_times: Vec<i128>,
+    added_times: Vec<i128>,
+}
 
+async fn measure_round_trips(shim: &mut Shim, direct: &mut Mcp) -> RoundTripSamples {
     let call = |id| {
         json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
             "name":"service_info","arguments":{}
@@ -266,11 +296,21 @@ async fn stdio_shim_forwards_to_https_and_measures_added_round_trip_time() {
         added_times.push(shim_time - direct_time);
         assert_eq!(local, remote);
     }
-    shim.finish();
-    timeout(Duration::from_secs(5), broker)
-        .await
-        .unwrap()
-        .unwrap();
+    RoundTripSamples {
+        idle_rss,
+        direct_times,
+        shim_times,
+        added_times,
+    }
+}
+
+fn print_round_trip_stats(samples: RoundTripSamples) {
+    let RoundTripSamples {
+        idle_rss,
+        mut direct_times,
+        mut shim_times,
+        mut added_times,
+    } = samples;
     let (direct_p50, direct_p95) = stats(&mut direct_times);
     let (shim_p50, shim_p95) = stats(&mut shim_times);
     let (added_p50, added_p95) = stats(&mut added_times);
@@ -302,48 +342,9 @@ async fn stdio_carries_the_original_call_deadline_through_the_initial_handshake(
     );
     drop(child);
     broker.set_nonblocking(true).unwrap();
-    let mut socket = AsyncBufReader::new(UnixStream::from_std(broker).unwrap());
+    let socket = AsyncBufReader::new(UnixStream::from_std(broker).unwrap());
     let command = uuid::Uuid::new_v4();
-    let host = tokio::spawn(async move {
-        let mut line = String::new();
-        socket.read_line(&mut line).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&line).unwrap(),
-            json!({"origin":"https://example.test"})
-        );
-        tokio::time::sleep(Duration::from_millis(250)).await;
-        let ready_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
-        socket.write_all(b"{\"ready\":true}\n").await.unwrap();
-        line.clear();
-        socket.read_line(&mut line).await.unwrap();
-        let request: Value = serde_json::from_str(&line).unwrap();
-        let deadline = request["broker_deadline_ms"]
-            .as_u64()
-            .expect("shim call deadline");
-        let remaining = u128::from(deadline).saturating_sub(ready_at.as_millis());
-        assert!((1_000..3_900).contains(&remaining), "{remaining} ms left");
-
-        let notice = json!({"id":request["id"],"dispatch_command_id":command});
-        socket
-            .write_all(format!("{notice}\n").as_bytes())
-            .await
-            .unwrap();
-        line.clear();
-        socket.read_line(&mut line).await.unwrap();
-        assert_eq!(
-            serde_json::from_str::<Value>(&line).unwrap(),
-            json!({
-                "id":request["id"], "acknowledged_command_id":command
-            })
-        );
-        // Keep the connection open without a reply so the shim reaches its deadline.
-        line.clear();
-        assert_eq!(
-            socket.read_line(&mut line).await.unwrap(),
-            0,
-            "expected the shim to close the broker channel after the deadline; got {line:?}"
-        );
-    });
+    let host = tokio::spawn(check_initial_deadline(socket, command));
 
     shim.exchange(&initialize("2025-11-25"));
     let reply = shim.exchange(
@@ -357,6 +358,47 @@ async fn stdio_carries_the_original_call_deadline_through_the_initial_handshake(
         .unwrap();
     assert_unknown(&reply, command);
     shim.finish();
+}
+
+async fn check_initial_deadline(mut socket: AsyncBufReader<UnixStream>, command: uuid::Uuid) {
+    let mut line = String::new();
+    socket.read_line(&mut line).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        json!({"origin":"https://example.test"})
+    );
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    let ready_at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    socket.write_all(b"{\"ready\":true}\n").await.unwrap();
+    line.clear();
+    socket.read_line(&mut line).await.unwrap();
+    let request: Value = serde_json::from_str(&line).unwrap();
+    let deadline = request["broker_deadline_ms"]
+        .as_u64()
+        .expect("shim call deadline");
+    let remaining = u128::from(deadline).saturating_sub(ready_at.as_millis());
+    assert!((1_000..3_900).contains(&remaining), "{remaining} ms left");
+
+    let notice = json!({"id":request["id"],"dispatch_command_id":command});
+    socket
+        .write_all(format!("{notice}\n").as_bytes())
+        .await
+        .unwrap();
+    line.clear();
+    socket.read_line(&mut line).await.unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&line).unwrap(),
+        json!({
+            "id":request["id"], "acknowledged_command_id":command
+        })
+    );
+    // Keep the connection open without a reply so the shim reaches its deadline.
+    line.clear();
+    assert_eq!(
+        socket.read_line(&mut line).await.unwrap(),
+        0,
+        "expected the shim to close the broker channel after the deadline; got {line:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -470,39 +512,13 @@ async fn broker_disconnect(replay: bool) {
     let mut shim = Shim::start(&binary(), "https://example.test", Some(&child));
     drop(child);
     broker.set_nonblocking(true).unwrap();
-    let (reader, mut writer) = UnixStream::from_std(broker).unwrap().into_split();
+    let (reader, writer) = UnixStream::from_std(broker).unwrap().into_split();
     let command = uuid::Uuid::new_v4();
     let (ack, dispatched) = oneshot::channel();
     let (finish, cancelled) = oneshot::channel();
-    let broker = tokio::spawn(async move {
-        let mut lines = AsyncBufReader::new(reader).lines();
-        assert!(lines.next_line().await.unwrap().is_some());
-        writer.write_all(b"{\"ready\":true}\n").await.unwrap();
-        let request: Value =
-            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-        assert_eq!(request["params"]["name"], "message_send");
-        if replay {
-            assert_eq!(request["params"]["arguments"]["command_id"], json!(command));
-        } else {
-            assert!(request["params"]["arguments"].get("command_id").is_none());
-            let dispatch = json!({"id":request["id"],"dispatch_command_id":command});
-            writer
-                .write_all(format!("{dispatch}\n").as_bytes())
-                .await
-                .unwrap();
-            let acknowledgment: Value =
-                serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
-            assert_eq!(
-                acknowledgment,
-                json!({
-                    "id":request["id"], "acknowledged_command_id":command
-                })
-            );
-            ack.send(()).unwrap();
-            cancelled.await.unwrap();
-        }
-        // The original upstream attempt may have committed before the channel broke.
-    });
+    let broker = tokio::spawn(disconnect_broker(
+        reader, writer, command, replay, ack, cancelled,
+    ));
 
     shim.exchange(&initialize("2025-11-25"));
     let mut args = json!({"project_id":"project-1","body":"synthetic message"});
@@ -540,6 +556,42 @@ async fn broker_disconnect(replay: bool) {
     assert_eq!(data["error"]["code"], "BROKER_REQUIRED");
     assert!(data.get("command_outcome").is_none());
     shim.finish();
+}
+
+async fn disconnect_broker(
+    reader: tokio::net::unix::OwnedReadHalf,
+    mut writer: tokio::net::unix::OwnedWriteHalf,
+    command: uuid::Uuid,
+    replay: bool,
+    ack: oneshot::Sender<()>,
+    cancelled: oneshot::Receiver<()>,
+) {
+    let mut lines = AsyncBufReader::new(reader).lines();
+    assert!(lines.next_line().await.unwrap().is_some());
+    writer.write_all(b"{\"ready\":true}\n").await.unwrap();
+    let request: Value = serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+    assert_eq!(request["params"]["name"], "message_send");
+    if replay {
+        assert_eq!(request["params"]["arguments"]["command_id"], json!(command));
+    } else {
+        assert!(request["params"]["arguments"].get("command_id").is_none());
+        let dispatch = json!({"id":request["id"],"dispatch_command_id":command});
+        writer
+            .write_all(format!("{dispatch}\n").as_bytes())
+            .await
+            .unwrap();
+        let acknowledgment: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(
+            acknowledgment,
+            json!({
+                "id":request["id"], "acknowledged_command_id":command
+            })
+        );
+        ack.send(()).unwrap();
+        cancelled.await.unwrap();
+    }
+    // The original upstream attempt may have committed before the channel broke.
 }
 
 fn assert_unknown(reply: &Value, command: uuid::Uuid) {

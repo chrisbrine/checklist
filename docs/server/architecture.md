@@ -17,12 +17,18 @@ store or routes the action to a different server.
 | checklist-api | Compatibility imports for HTTP resources and MCP dispatch. | checklist-api-http, checklist-api-registry |
 | checklist-server | Binary, process configuration, TLS, worker supervision, health and metrics. | checklist-api, checklist-store |
 | checklist-client | HTTP, SSE and MCP client adapters, retry and scoped cache metadata. | checklist-domain |
-| checklist-cli | CLI, stdio shim, machine host, local provider adapters and offline move subcommand. | checklist-client, checklist-domain |
+| checklist-cli | Command parsing and dispatch for the CLI executable. | checklist-client, checklist-cli-host, checklist-cli-move, checklist-cli-native |
 | checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | dev:checklist-client, dev:checklist-domain, dev:checklist-api, dev:checklist-objects, dev:checklist-server, dev:checklist-store |
 <!-- /quality-crate-map -->
 
 The checker reads the marked rows and merges lane additions from `quality/crates.d/`.
 The `dev:` prefix limits an edge to a dev-dependency.
+
+The CLI delegates to `checklist-cli-host` for trusted provisioning and the MCP stdio shim,
+`checklist-cli-native` for native provider observations and relay, and `checklist-cli-move`
+for offline legacy-store transfer. The native crate uses `checklist-cli-capture` for pinned
+workspace capture and signed source registration. Their crate-map rows are in
+[`quality/crates.d/Q-cli.toml`](../../quality/crates.d/Q-cli.toml).
 
 Workspace metadata and the toolchain pin live under `server/`. Shared domain DTOs have
 separate modules from persistence and HTTP. Swift needs no Rust library or direct database

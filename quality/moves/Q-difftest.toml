@@ -1,0 +1,1626 @@
+# Moved declarations formerly measured in the difftest baseline.
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::boundaries"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::boundaries"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::boundaries"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::boundaries"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::boundaries"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::boundaries"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::designation"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::designation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::designation"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::designation"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::designation"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::designation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::empty_replay_sends_ready_for_both_cursor_forms"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::empty_replay_sends_ready_for_both_cursor_forms"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::empty_replay_sends_ready_for_both_cursor_forms"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::empty_replay_sends_ready_for_both_cursor_forms"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::exact_history_hydration"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::exact_history_hydration"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::health_closes_once"
+to = "server/crates/checklist-difftest/tests/activity/work_health.rs::health_closes_once"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::health_closes_once"
+to = "server/crates/checklist-difftest/tests/activity/work_health.rs::health_closes_once"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::health_closes_once"
+to = "server/crates/checklist-difftest/tests/activity/work_health.rs::health_closes_once"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::history_large_revisions"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::history_large_revisions"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::history_large_revisions"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::history_large_revisions"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::history_large_revisions"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::history_large_revisions"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::history_revisions"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::history_revisions"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::history_revisions"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::history_revisions"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::history_revisions"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::history_revisions"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::hole"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::hole"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::hole"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::hole"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::hole"
+to = "server/crates/checklist-difftest/tests/activity/history_pages.rs::hole"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::listener_gap_uses_durable_catch_up"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::listener_gap_uses_durable_catch_up"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::paged_replay_sends_ready_at_the_frontier"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::paged_replay_sends_ready_at_the_frontier"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::paged_replay_sends_ready_at_the_frontier"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::paged_replay_sends_ready_at_the_frontier"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::pickup_response_and_wait"
+to = "server/crates/checklist-difftest/tests/activity/work_health.rs::pickup_response_and_wait"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::pickup_response_and_wait"
+to = "server/crates/checklist-difftest/tests/activity/work_health.rs::pickup_response_and_wait"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::pickup_response_and_wait"
+to = "server/crates/checklist-difftest/tests/activity/work_health.rs::pickup_response_and_wait"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::reset_before_the_frontier_closes_without_ready"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::reset_before_the_frontier_closes_without_ready"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::scope_and_cached_validator"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::scope_and_cached_validator"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::scope_and_cached_validator"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::scope_and_cached_validator"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::scope_and_cached_validator"
+to = "server/crates/checklist-difftest/tests/activity/history_reads.rs::scope_and_cached_validator"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::scoped_backup_history"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::scoped_backup_history"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::scoped_backup_history"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::scoped_backup_history"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/activity/scenarios.rs::scoped_backup_history"
+to = "server/crates/checklist-difftest/tests/activity/event_replay.rs::scoped_backup_history"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::restart_http_in_place"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::restart_http_in_place"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::restart_http_in_place"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::restart_http_in_place"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::start"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::start"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::start"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::start"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::start_http"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::start_http"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::start_http_on_recovered_primary"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::start_http_on_recovered_primary"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::start_http_on_recovered_primary"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::start_http_on_recovered_primary"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::stop_http"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::stop_http"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/mod.rs::Assembly::stop_http"
+to = "server/crates/checklist-difftest/tests/assembly/launch.rs::Assembly::stop_http"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/reference.rs::swift_catalog"
+to = "server/crates/checklist-difftest/tests/catalog/comparison.rs::swift_catalog"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/assembly/reference.rs::swift_catalog"
+to = "server/crates/checklist-difftest/tests/catalog/comparison.rs::swift_catalog"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::children"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::children"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::children"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::children"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::children"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::children"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::claim_and_owner"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::claim_and_owner"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::closure"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::closure"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::closure"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::closure"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::closure"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::closure"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::frozen"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::frozen"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::frozen"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::frozen"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::frozen"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::frozen"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::recovery"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::recovery"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::recovery"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::recovery"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::remap_and_owner"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::remap_and_owner"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::remap_and_owner"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::remap_and_owner"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::remap_and_owner"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::remap_and_owner"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::replay_and_fenced"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::replay_and_fenced"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::replay_and_fenced"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::replay_and_fenced"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::replay_and_fenced"
+to = "server/crates/checklist-difftest/tests/authority/frozen_and_fenced.rs::replay_and_fenced"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::reservation"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::reservation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::reservation"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::reservation"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::reservation"
+to = "server/crates/checklist-difftest/tests/authority/claims_and_reservations.rs::reservation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::target_and_prerequisites"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::target_and_prerequisites"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::target_and_prerequisites"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::target_and_prerequisites"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::transfer"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::transfer"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::transfer"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::transfer"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/authority/scenarios.rs::transfer"
+to = "server/crates/checklist-difftest/tests/authority/transfer_and_recovery.rs::transfer"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::accepted_restore_protects_source_before_claim"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::accepted_restore_protects_source_before_claim"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::accepted_restore_protects_source_before_claim"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::accepted_restore_protects_source_before_claim"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::accepted_restore_protects_source_before_claim"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::accepted_restore_protects_source_before_claim"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::backup_publication_and_prune_share_the_fence"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::backup_publication_and_prune_share_the_fence"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::backup_publication_and_prune_share_the_fence"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::backup_publication_and_prune_share_the_fence"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::backup_publication_and_prune_share_the_fence"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::backup_publication_and_prune_share_the_fence"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::interrupted_restore_replay_is_receipt_only"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::interrupted_restore_replay_is_receipt_only"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::large_restore_preview_preserves_the_owner_projection"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::large_restore_preview_preserves_the_owner_projection"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::large_restore_preview_preserves_the_owner_projection"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::large_restore_preview_preserves_the_owner_projection"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::replay_after_interruption"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::replay_after_interruption"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::replay_after_interruption"
+to = "server/crates/checklist-difftest/tests/backup_records/admission_races.rs::replay_after_interruption"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::restore_and_retention"
+to = "server/crates/checklist-difftest/tests/backup_records/restore.rs::restore_and_retention"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::restore_and_retention"
+to = "server/crates/checklist-difftest/tests/backup_records/restore.rs::restore_and_retention"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_counts_only_verified_usable_generations"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_counts_only_verified_usable_generations"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_crosses_inventory_pages"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_crosses_inventory_pages"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_crosses_inventory_pages"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_crosses_inventory_pages"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_crosses_inventory_pages"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_crosses_inventory_pages"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_protects_the_pre_upgrade_backup"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_protects_the_pre_upgrade_backup"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_protects_the_pre_upgrade_backup"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_protects_the_pre_upgrade_backup"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_uses_signed_installation_count"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_uses_signed_installation_count"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_uses_signed_installation_count"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_uses_signed_installation_count"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/backup_records/scenarios.rs::retention_uses_signed_installation_count"
+to = "server/crates/checklist-difftest/tests/backup_records/inventory.rs::retention_uses_signed_installation_count"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::compare_swift_catalog"
+to = "server/crates/checklist-difftest/tests/catalog/comparison.rs::compare_swift_catalog"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::compare_swift_catalog"
+to = "server/crates/checklist-difftest/tests/catalog/comparison.rs::compare_swift_catalog"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::deployment_manifest_matches_the_public_listener_and_keeps_private_paths_closed"
+to = "server/crates/checklist-difftest/tests/catalog/deployment.rs::deployment_manifest_matches_the_public_listener_and_keeps_private_paths_closed"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::owner_reauth_challenge_issue_is_durably_bounded_and_recovery_still_works"
+to = "server/crates/checklist-difftest/tests/catalog/deployment.rs::owner_reauth_challenge_issue_is_durably_bounded_and_recovery_still_works"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::paired_enrolled_and_reviewer_catalogs"
+to = "server/crates/checklist-difftest/tests/catalog/scope.rs::paired_enrolled_and_reviewer_catalogs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::revoked_owner_grant_keeps_exact_command_and_operation_recovery_ids"
+to = "server/crates/checklist-difftest/tests/catalog/receipt_recovery.rs::revoked_owner_grant_keeps_exact_command_and_operation_recovery_ids"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::role_catalog_and_scope_reload"
+to = "server/crates/checklist-difftest/tests/catalog/scope.rs::role_catalog_and_scope_reload"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::transport_profiles_and_private_hooks"
+to = "server/crates/checklist-difftest/tests/catalog/transport.rs::transport_profiles_and_private_hooks"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/catalog.rs::transport_profiles_and_private_hooks"
+to = "server/crates/checklist-difftest/tests/catalog/transport.rs::transport_profiles_and_private_hooks"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::DeadlineFixture::origin"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::DeadlineFixture::origin"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::DeadlineFixture::serve"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::DeadlineFixture::serve"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::DeadlineFixture::start"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::DeadlineFixture::start"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::DeadlineFixture::start"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::DeadlineFixture::start"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::DeadlineFixture::start"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::DeadlineFixture::start"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::exercise_renewal"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::exercise_renewal"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::exercise_renewal"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::exercise_renewal"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/client_protocol/bootstrap.rs::exercise_renewal"
+to = "server/crates/checklist-difftest/tests/client_protocol/bootstrap_continuity.rs::exercise_renewal"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::chart_numbers"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::chart_numbers"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::chart_numbers"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::chart_numbers"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::chart_numbers"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::chart_numbers"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::designation"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::designation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::designation"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::designation"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::designation"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::designation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::inbox"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::inbox"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::inbox"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::inbox"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::inbox"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::inbox"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::large_rich_note"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::large_rich_note"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::large_rich_note"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::large_rich_note"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::note_inputs"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::note_inputs"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::note_inputs"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::note_inputs"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::note_inputs"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::note_inputs"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::paged_earlier_answers"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::paged_earlier_answers"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::receipt_privacy"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::receipt_privacy"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::receipts"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::receipts"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::receipts"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::receipts"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::receipts"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::receipts"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::received"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::received"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::received"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::received"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::received"
+to = "server/crates/checklist-difftest/tests/communication/inbox_and_designation.rs::received"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::reply_designation"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::reply_designation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::reply_designation"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::reply_designation"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::reply_designation"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::reply_designation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::reply_project_grant"
+to = "server/crates/checklist-difftest/tests/communication/note_and_reply_inputs.rs::reply_project_grant"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::requests"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::requests"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::routing"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::routing"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::routing"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::routing"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/communication/scenarios.rs::routing"
+to = "server/crates/checklist-difftest/tests/communication/routing_and_delivery.rs::routing"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/identity/gates.rs::agent_machine_and_replay_cannot_create_owner_origin"
+to = "server/crates/checklist-difftest/tests/identity/owner_origin.rs::agent_machine_and_replay_cannot_create_owner_origin"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_authoring/scenarios.rs::manifest_and_authority"
+to = "server/crates/checklist-difftest/tests/media_authoring/authority.rs::manifest_and_authority"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_authoring/scenarios.rs::manifest_and_authority"
+to = "server/crates/checklist-difftest/tests/media_authoring/authority.rs::manifest_and_authority"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_authoring/scenarios.rs::manifest_and_authority"
+to = "server/crates/checklist-difftest/tests/media_authoring/authority.rs::manifest_and_authority"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/captures.rs::borrowed_handoff"
+to = "server/crates/checklist-difftest/tests/media_decisions/capture_handoff.rs::borrowed_handoff"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/captures.rs::borrowed_handoff"
+to = "server/crates/checklist-difftest/tests/media_decisions/capture_handoff.rs::borrowed_handoff"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/harness.rs::fault"
+to = "server/crates/checklist-difftest/tests/media_decisions/round_fixture.rs::fault"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/harness.rs::success"
+to = "server/crates/checklist-difftest/tests/media_decisions/round_fixture.rs::success"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/scenarios.rs::delete_with_fence"
+to = "server/crates/checklist-difftest/tests/media_decisions/deletion.rs::delete_with_fence"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/scenarios.rs::delete_with_fence"
+to = "server/crates/checklist-difftest/tests/media_decisions/deletion.rs::delete_with_fence"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/scenarios.rs::deletion_without_ticket_fences_a_preexisting_store_preview"
+to = "server/crates/checklist-difftest/tests/media_decisions/deletion.rs::deletion_without_ticket_fences_a_preexisting_store_preview"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/scenarios.rs::deletion_without_ticket_fences_a_preexisting_store_preview"
+to = "server/crates/checklist-difftest/tests/media_decisions/deletion.rs::deletion_without_ticket_fences_a_preexisting_store_preview"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/scenarios.rs::terminal_media_waits_for_last_done_and_reuses_only_the_saved_route"
+to = "server/crates/checklist-difftest/tests/media_decisions/terminal.rs::terminal_media_waits_for_last_done_and_reuses_only_the_saved_route"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_decisions/scenarios.rs::terminal_media_warning_restarts_after_one_bounded_page"
+to = "server/crates/checklist-difftest/tests/media_decisions/terminal.rs::terminal_media_warning_restarts_after_one_bounded_page"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_intake/scenarios.rs::assert_paged_authoring_reads"
+to = "server/crates/checklist-difftest/tests/media_intake/large.rs::assert_paged_authoring_reads"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_intake/scenarios.rs::assert_paged_authoring_reads"
+to = "server/crates/checklist-difftest/tests/media_intake/large.rs::assert_paged_authoring_reads"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_intake/scenarios.rs::large_round"
+to = "server/crates/checklist-difftest/tests/media_intake/large.rs::large_round"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_intake/scenarios.rs::large_round"
+to = "server/crates/checklist-difftest/tests/media_intake/large.rs::large_round"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/media_intake/scenarios.rs::large_round"
+to = "server/crates/checklist-difftest/tests/media_intake/large.rs::large_round"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::batch_completion_with_stale_sibling"
+to = "server/crates/checklist-difftest/tests/native_capture/batch.rs::batch_completion_with_stale_sibling"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::batch_completion_with_stale_sibling"
+to = "server/crates/checklist-difftest/tests/native_capture/batch.rs::batch_completion_with_stale_sibling"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::exercise"
+to = "server/crates/checklist-difftest/tests/native_capture/journey.rs::exercise"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::exercise"
+to = "server/crates/checklist-difftest/tests/native_capture/journey.rs::exercise"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::exercise"
+to = "server/crates/checklist-difftest/tests/native_capture/journey.rs::exercise"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::exercise_mixed_approval"
+to = "server/crates/checklist-difftest/tests/native_capture/approval.rs::exercise_mixed_approval"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::exercise_mixed_approval"
+to = "server/crates/checklist-difftest/tests/native_capture/approval.rs::exercise_mixed_approval"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/native_capture/service.rs::exercise_mixed_approval"
+to = "server/crates/checklist-difftest/tests/native_capture/approval.rs::exercise_mixed_approval"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::RevokeAt"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::RevokeAt"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::check_portable_edge"
+to = "server/crates/checklist-difftest/tests/object_retention/portable_export.rs::check_portable_edge"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::clear_revoked"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::clear_revoked"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::clear_revoked"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::clear_revoked"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::clear_revoked"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::clear_revoked"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::count_prune"
+to = "server/crates/checklist-difftest/tests/object_retention/prune.rs::count_prune"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::count_prune"
+to = "server/crates/checklist-difftest/tests/object_retention/prune.rs::count_prune"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::count_prune"
+to = "server/crates/checklist-difftest/tests/object_retention/prune.rs::count_prune"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::exercise"
+to = "server/crates/checklist-difftest/tests/object_retention/lifecycle.rs::exercise"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::exercise"
+to = "server/crates/checklist-difftest/tests/object_retention/lifecycle.rs::exercise"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::exercise"
+to = "server/crates/checklist-difftest/tests/object_retention/lifecycle.rs::exercise"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::incomplete_prune"
+to = "server/crates/checklist-difftest/tests/object_retention/prune.rs::incomplete_prune"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::incomplete_prune"
+to = "server/crates/checklist-difftest/tests/object_retention/prune.rs::incomplete_prune"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::incomplete_prune"
+to = "server/crates/checklist-difftest/tests/object_retention/prune.rs::incomplete_prune"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::large_schedule"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::large_schedule"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::large_schedule"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::large_schedule"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::large_schedule"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::large_schedule"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::pause_trash_copy"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::pause_trash_copy"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::portable"
+to = "server/crates/checklist-difftest/tests/object_retention/portable_export.rs::portable"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::portable"
+to = "server/crates/checklist-difftest/tests/object_retention/portable_export.rs::portable"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::private_worker_keeps_capture_ciphertext_only"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::private_worker_keeps_capture_ciphertext_only"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::private_worker_keeps_capture_ciphertext_only"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::private_worker_keeps_capture_ciphertext_only"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::private_worker_keeps_capture_ciphertext_only"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::private_worker_keeps_capture_ciphertext_only"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::private_worker_keeps_capture_ciphertext_only"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::private_worker_keeps_capture_ciphertext_only"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::real_pg_dump"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::real_pg_dump"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::real_pg_dump"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::real_pg_dump"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::real_pg_dump"
+to = "server/crates/checklist-difftest/tests/object_retention/private_capture.rs::real_pg_dump"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::restart_before_protected_copy"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::restart_before_protected_copy"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::restart_before_protected_copy"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::restart_before_protected_copy"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::restart_before_protected_copy"
+to = "server/crates/checklist-difftest/tests/object_retention/revoked_clear.rs::restart_before_protected_copy"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::restart_capture"
+to = "server/crates/checklist-difftest/tests/object_retention/interrupted_capture.rs::restart_capture"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::restart_capture"
+to = "server/crates/checklist-difftest/tests/object_retention/interrupted_capture.rs::restart_capture"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::restart_capture"
+to = "server/crates/checklist-difftest/tests/object_retention/interrupted_capture.rs::restart_capture"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::retirement_order"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::retirement_order"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::retirement_order"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::retirement_order"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::schedule_page_bytes"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::schedule_page_bytes"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::schedule_page_bytes"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::schedule_page_bytes"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/object_retention/cases.rs::schedule_page_bytes"
+to = "server/crates/checklist-difftest/tests/object_retention/schedule.rs::schedule_page_bytes"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::check_full_bulk_undo"
+to = "server/crates/checklist-difftest/tests/parity/project_bulk.rs::check_full_bulk_undo"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::check_full_bulk_undo"
+to = "server/crates/checklist-difftest/tests/parity/project_bulk.rs::check_full_bulk_undo"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::large_status_remap_matches_every_ticket_revision_and_publishes_ordered_audit"
+to = "server/crates/checklist-difftest/tests/parity/project_bulk.rs::large_status_remap_matches_every_ticket_revision_and_publishes_ordered_audit"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::large_status_remap_matches_every_ticket_revision_and_publishes_ordered_audit"
+to = "server/crates/checklist-difftest/tests/parity/project_bulk.rs::large_status_remap_matches_every_ticket_revision_and_publishes_ordered_audit"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::run"
+to = "server/crates/checklist-difftest/tests/parity/projects/fixture.rs::run"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::run"
+to = "server/crates/checklist-difftest/tests/parity/projects/fixture.rs::run"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::run"
+to = "server/crates/checklist-difftest/tests/parity/projects/fixture.rs::run"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::seed_observation"
+to = "server/crates/checklist-difftest/tests/parity/projects/fixture/seed.rs::seed_observation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::seed_observation"
+to = "server/crates/checklist-difftest/tests/parity/projects/fixture/seed.rs::seed_observation"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/projects.rs::seed_observation"
+to = "server/crates/checklist-difftest/tests/parity/projects/fixture/seed.rs::seed_observation"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::archive_cleanup_undo_keeps_the_exact_garage_original"
+to = "server/crates/checklist-difftest/tests/parity/storage/archive.rs::archive_cleanup_undo_keeps_the_exact_garage_original"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::attachment_leases_label_the_preview_and_preserve_the_exact_original"
+to = "server/crates/checklist-difftest/tests/parity/storage/attachment.rs::attachment_leases_label_the_preview_and_preserve_the_exact_original"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::bootstrap_service_identity_and_installation_backup_retention"
+to = "server/crates/checklist-difftest/tests/parity/storage/service.rs::bootstrap_service_identity_and_installation_backup_retention"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::check_mcp_attachment_lease"
+to = "server/crates/checklist-difftest/tests/parity/storage/attachment.rs::check_mcp_attachment_lease"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::check_mcp_attachment_lease"
+to = "server/crates/checklist-difftest/tests/parity/storage/attachment.rs::check_mcp_attachment_lease"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::clear_schedule_pages_stay_frozen_and_signed_apply_rechecks_current_state"
+to = "server/crates/checklist-difftest/tests/parity/storage/clear_schedule.rs::clear_schedule_pages_stay_frozen_and_signed_apply_rechecks_current_state"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::clear_schedule_pages_stay_frozen_and_signed_apply_rechecks_current_state"
+to = "server/crates/checklist-difftest/tests/parity/storage/clear_schedule.rs::clear_schedule_pages_stay_frozen_and_signed_apply_rechecks_current_state"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::import_later_work_blocks_rollback_and_purge_retires_history"
+to = "server/crates/checklist-difftest/tests/parity/storage/imports.rs::import_later_work_blocks_rollback_and_purge_retires_history"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::operator_registers_captured_projection_for_signed_exact_part_transfer"
+to = "server/crates/checklist-difftest/tests/parity/storage/projection.rs::operator_registers_captured_projection_for_signed_exact_part_transfer"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::private_worker_command"
+to = "server/crates/checklist-difftest/tests/parity/storage/worker.rs::private_worker_command"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::published_object_serves_the_exact_paired_range_then_releases_hold"
+to = "server/crates/checklist-difftest/tests/parity/storage/attachment.rs::published_object_serves_the_exact_paired_range_then_releases_hold"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::signed_keep_count_prunes_the_old_verified_generation_only"
+to = "server/crates/checklist-difftest/tests/parity/storage/retention.rs::signed_keep_count_prunes_the_old_verified_generation_only"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::signed_keep_count_prunes_the_old_verified_generation_only"
+to = "server/crates/checklist-difftest/tests/parity/storage/retention.rs::signed_keep_count_prunes_the_old_verified_generation_only"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::signed_managed_restore_reaches_original_receipt_and_fences_a_separate_copy"
+to = "server/crates/checklist-difftest/tests/parity/storage/restore.rs::signed_managed_restore_reaches_original_receipt_and_fences_a_separate_copy"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::signed_managed_restore_reaches_original_receipt_and_fences_a_separate_copy"
+to = "server/crates/checklist-difftest/tests/parity/storage/restore.rs::signed_managed_restore_reaches_original_receipt_and_fences_a_separate_copy"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::signed_owner_reauth_replaces_family_and_refuses_replay"
+to = "server/crates/checklist-difftest/tests/parity/storage/reauth.rs::signed_owner_reauth_replaces_family_and_refuses_replay"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::staged_project_bytes_import_and_replay_with_inert_history"
+to = "server/crates/checklist-difftest/tests/parity/storage/imports.rs::staged_project_bytes_import_and_replay_with_inert_history"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::verify_isolated_dump"
+to = "server/crates/checklist-difftest/tests/parity/storage/retention.rs::verify_isolated_dump"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/storage.rs::verify_isolated_dump"
+to = "server/crates/checklist-difftest/tests/parity/storage/retention.rs::verify_isolated_dump"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/streams.rs::OwnerEvents::next"
+to = "server/crates/checklist-difftest/tests/parity/streams/owner_events.rs::OwnerEvents::next"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/streams.rs::clone_before_lost_reply"
+to = "server/crates/checklist-difftest/tests/parity/streams/recovery.rs::clone_before_lost_reply"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/work.rs::independent_pass_input"
+to = "server/crates/checklist-difftest/tests/parity/review_evidence.rs::independent_pass_input"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/parity/work.rs::signed_owner_approval_and_decline_bind_exact_managed_target_bytes"
+to = "server/crates/checklist-difftest/tests/parity/work_media.rs::signed_owner_approval_and_decline_bind_exact_managed_target_bytes"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::Server::seed"
+to = "server/crates/checklist-difftest/tests/projects/seed.rs::Server::seed"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::Server::seed"
+to = "server/crates/checklist-difftest/tests/projects/seed.rs::Server::seed"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::Server::seed"
+to = "server/crates/checklist-difftest/tests/projects/seed.rs::Server::seed"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::Server::seed"
+to = "server/crates/checklist-difftest/tests/projects/seed.rs::Server::seed"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::epic_delete_resets_event_cursor"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::epic_delete_resets_event_cursor"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::epic_delete_resets_event_cursor"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::epic_delete_resets_event_cursor"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::epic_delete_resets_event_cursor"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::epic_delete_resets_event_cursor"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::event_page_boundaries"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::event_page_boundaries"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::event_page_boundaries"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::event_page_boundaries"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::event_page_boundaries"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::event_page_boundaries"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::measure_project_writes"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::measure_project_writes"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::measure_project_writes"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::measure_project_writes"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::measure_project_writes"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::measure_project_writes"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::remap_boundaries"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::remap_boundaries"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::remap_boundaries"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::remap_boundaries"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::remap_boundaries"
+to = "server/crates/checklist-difftest/tests/projects/history_and_remap.rs::remap_boundaries"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::run"
+to = "server/crates/checklist-difftest/tests/projects/scripted_comparison.rs::run"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::run"
+to = "server/crates/checklist-difftest/tests/projects/scripted_comparison.rs::run"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/projects/scenarios.rs::run"
+to = "server/crates/checklist-difftest/tests/projects/scripted_comparison.rs::run"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::closed"
+to = "server/crates/checklist-difftest/tests/retention_records/closed_policy.rs::closed"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::done_and_routine_retention"
+to = "server/crates/checklist-difftest/tests/retention_records/closed_policy.rs::done_and_routine_retention"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::done_and_routine_retention"
+to = "server/crates/checklist-difftest/tests/retention_records/closed_policy.rs::done_and_routine_retention"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::paired_preview_graph"
+to = "server/crates/checklist-difftest/tests/retention_records/reviewed_purge.rs::paired_preview_graph"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge"
+to = "server/crates/checklist-difftest/tests/retention_records/reviewed_purge.rs::purge"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge"
+to = "server/crates/checklist-difftest/tests/retention_records/reviewed_purge.rs::purge"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge_keeps_cleanup_previews"
+to = "server/crates/checklist-difftest/tests/retention_records/preview_references.rs::purge_keeps_cleanup_previews"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge_keeps_cleanup_previews"
+to = "server/crates/checklist-difftest/tests/retention_records/preview_references.rs::purge_keeps_cleanup_previews"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge_preserves_note_reference"
+to = "server/crates/checklist-difftest/tests/retention_records/preview_references.rs::purge_preserves_note_reference"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge_with_detached_preview"
+to = "server/crates/checklist-difftest/tests/retention_records/detached_preview.rs::purge_with_detached_preview"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::purge_with_detached_preview"
+to = "server/crates/checklist-difftest/tests/retention_records/detached_preview.rs::purge_with_detached_preview"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/retention_records/scenarios.rs::while_unrelated_commits"
+to = "server/crates/checklist-difftest/tests/retention_records/writer_order.rs::while_unrelated_commits"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/batches.rs::bounded_retry_keeps_original_operation"
+to = "server/crates/checklist-difftest/tests/review/batch_retry.rs::bounded_retry_keeps_original_operation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/batches.rs::bounded_retry_keeps_original_operation"
+to = "server/crates/checklist-difftest/tests/review/batch_retry.rs::bounded_retry_keeps_original_operation"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/batches.rs::bounded_retry_keeps_original_operation"
+to = "server/crates/checklist-difftest/tests/review/batch_retry.rs::bounded_retry_keeps_original_operation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::check_same_session_roles"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::check_same_session_roles"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::exact_acceptance_map"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::exact_acceptance_map"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::exact_direction_cursor"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::exact_direction_cursor"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::exact_direction_cursor"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::exact_direction_cursor"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::gates"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::gates"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::gates"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::gates"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::gates"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::gates"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::independence"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::independence"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::independence"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::independence"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::reentry"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::reentry"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::reentry"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::reentry"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::release_set_requires_exact_observed_members"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::release_set_requires_exact_observed_members"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::release_set_requires_exact_observed_members"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::release_set_requires_exact_observed_members"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::release_set_requires_exact_observed_members"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::release_set_requires_exact_observed_members"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::return_never_reacquires_a_conflicting_file"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::return_never_reacquires_a_conflicting_file"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::return_never_reacquires_a_conflicting_file"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::return_never_reacquires_a_conflicting_file"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::return_never_reacquires_a_conflicting_file"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::return_never_reacquires_a_conflicting_file"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::return_triage"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::return_triage"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::return_triage"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::return_triage"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::review_rubric_stays_pinned_until_next_claim"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::review_rubric_stays_pinned_until_next_claim"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::review_rubric_stays_pinned_until_next_claim"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::review_rubric_stays_pinned_until_next_claim"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::reviewer_report_uses_exact_finalized_upload"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::reviewer_report_uses_exact_finalized_upload"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::reviewer_report_uses_exact_finalized_upload"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::reviewer_report_uses_exact_finalized_upload"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::source_reference_names_the_exact_verified_capture"
+to = "server/crates/checklist-difftest/tests/review/immutable_evidence.rs::source_reference_names_the_exact_verified_capture"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::submission"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::submission"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::ungrouped_return"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::ungrouped_return"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::ungrouped_return"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::ungrouped_return"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::verdicts"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::verdicts"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/review/scenarios.rs::verdicts"
+to = "server/crates/checklist-difftest/tests/review/verdict_and_return.rs::verdicts"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::exit_timestamp"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::exit_timestamp"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::issuer_revocation"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::issuer_revocation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::last_member_exit_and_revocation"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::last_member_exit_and_revocation"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::last_member_exit_and_revocation"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::last_member_exit_and_revocation"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::membership"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::membership"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::membership"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::membership"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::membership"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::membership"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::membership_replacement"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::membership_replacement"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::membership_replacement"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::membership_replacement"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::orchestration"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::orchestration"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::orchestration"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::orchestration"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::orchestration"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::orchestration"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::plan_restart"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::plan_restart"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::projection_and_membership_batch"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::projection_and_membership_batch"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::projection_and_membership_batch"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::projection_and_membership_batch"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::projection_and_membership_batch"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::projection_and_membership_batch"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::reenrollment_authority"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::reenrollment_authority"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::reenrollment_authority"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::reenrollment_authority"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::reenrollment_authority"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::reenrollment_authority"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::transition"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::transition"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::transition"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::transition"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::transition"
+to = "server/crates/checklist-difftest/tests/triages/membership_and_transition.rs::transition"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::wrong_completion_cursor_keys"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::wrong_completion_cursor_keys"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-difftest/tests/triages/scenarios.rs::wrong_completion_cursor_keys"
+to = "server/crates/checklist-difftest/tests/triages/authority_and_restart.rs::wrong_completion_cursor_keys"
+rule = "rust-expect:unreachable_pub"

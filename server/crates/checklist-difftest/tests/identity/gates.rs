@@ -1,13 +1,17 @@
 use super::fixtures::*;
-use checklist_domain::identity::{Audience, EnrollmentPurpose, KeyPurpose, Permission};
+use checklist_domain::identity::{
+    Audience, BrokerBinding, EnrollmentPurpose, Envelope, KeyPurpose, Permission,
+};
 use checklist_store::{
     Error,
+    admission::Receipt,
     base::Identity,
     identity::{
-        AgentAction, AgentEnroll, CommandFuture, RecoveryFinish, RefreshFinish, VerifiedOwner,
+        AgentAction, AgentEnroll, ApprovedEnrollment, CommandFuture, Credentials, RecoveryFinish,
+        RefreshFinish, VerifiedOwner,
     },
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -33,21 +37,31 @@ async fn machine_pair_denies_copied_code_and_allows_one_concurrent_finish() {
     let approval = f
         .machine_approval(MACHINE_ID, &machine_key, Permission::Write)
         .await;
+    let (a, b) = machine_pair_challenges(&f, &approval, &machine_key, &wrong_key).await;
+    finish_concurrent_machine_pair(&f, &approval, &machine_key, &a, &b).await;
+}
+
+async fn machine_pair_challenges(
+    f: &Fixture,
+    approval: &ApprovedEnrollment,
+    machine_key: &Key,
+    wrong_key: &Key,
+) -> (Envelope, Envelope) {
     error_code(
         f.service
-            .pair_challenge(Audience::Machine, pair_start(&approval, &wrong_key))
+            .pair_challenge(Audience::Machine, pair_start(approval, wrong_key))
             .await,
         "FORBIDDEN",
     );
     error_code(
         f.service
-            .pair_challenge(Audience::Owner, pair_start(&approval, &machine_key))
+            .pair_challenge(Audience::Owner, pair_start(approval, machine_key))
             .await,
         "FORBIDDEN",
     );
     let a = f
         .service
-        .pair_challenge(Audience::Machine, pair_start(&approval, &machine_key))
+        .pair_challenge(Audience::Machine, pair_start(approval, machine_key))
         .await
         .expect("first challenge");
     assert_eq!(a.approval_id, Some(approval.approval_id));
@@ -55,7 +69,7 @@ async fn machine_pair_denies_copied_code_and_allows_one_concurrent_finish() {
     assert_eq!(a.envelope.issuer_generation, "1");
     let b = f
         .service
-        .pair_challenge(Audience::Machine, pair_start(&approval, &machine_key))
+        .pair_challenge(Audience::Machine, pair_start(approval, machine_key))
         .await
         .expect("second challenge");
     let before: i64 =
@@ -71,22 +85,31 @@ async fn machine_pair_denies_copied_code_and_allows_one_concurrent_finish() {
     b.command_id = Uuid::new_v4();
     error_code(
         f.service
-            .finish_pair(Audience::Machine, pair_finish(&approval, &wrong_key, &a))
+            .finish_pair(Audience::Machine, pair_finish(approval, wrong_key, &a))
             .await,
         "FORBIDDEN",
     );
-    let mut mismatched = pair_finish(&approval, &machine_key, &a);
+    let mut mismatched = pair_finish(approval, machine_key, &a);
     mismatched.signature = wrong_key.sign(&a);
     error_code(
         f.service.finish_pair(Audience::Machine, mismatched).await,
         "FORBIDDEN",
     );
+    (a, b)
+}
 
+async fn finish_concurrent_machine_pair(
+    f: &Fixture,
+    approval: &ApprovedEnrollment,
+    machine_key: &Key,
+    a: &Envelope,
+    b: &Envelope,
+) {
     let (left, right) = tokio::join!(
         f.service
-            .finish_pair(Audience::Machine, pair_finish(&approval, &machine_key, &a)),
+            .finish_pair(Audience::Machine, pair_finish(approval, machine_key, a)),
         f.service
-            .finish_pair(Audience::Machine, pair_finish(&approval, &machine_key, &b)),
+            .finish_pair(Audience::Machine, pair_finish(approval, machine_key, b)),
     );
     let credentials = match (left, right) {
         (Ok(credentials), Err(Error::Unauthorized))
@@ -115,11 +138,17 @@ async fn machine_pair_denies_copied_code_and_allows_one_concurrent_finish() {
 #[tokio::test]
 async fn additional_owner_and_signing_successor_are_key_bound() {
     let f = Fixture::new().await;
+    let second_owner = enroll_additional_owner(&f).await;
+    let rotated = rotate_owner_signing_key(&f).await;
+    assert_owner_rotation(&f, &rotated, &second_owner).await;
+}
+
+async fn enroll_additional_owner(f: &Fixture) -> Credentials {
     let second = Key::new();
     let purpose = EnrollmentPurpose::AdditionalOwner;
     let target = second.target("second-owner", KeyPurpose::OwnerSigning);
     let args = json!({"purpose":purpose, "target":target, "machine":null});
-    let signed = sign_command(&f, "POST /v1/auth/owner/enrollments", None, &args).await;
+    let signed = sign_command(f, "POST /v1/auth/owner/enrollments", None, &args).await;
     let (_, approval) = f
         .service
         .approve_enrollment(
@@ -154,13 +183,16 @@ async fn additional_owner_and_signing_successor_are_key_bound() {
         replay.is_none(),
         "a receipt must not replay the one-use code"
     );
+    second_owner
+}
 
+async fn rotate_owner_signing_key(f: &Fixture) -> Credentials {
     let successor = Key::new();
     let purpose = EnrollmentPurpose::OwnerKeyRotation;
     let mut target = successor.target(OWNER_ID, KeyPurpose::OwnerSigning);
     target.generation = Some("2".to_owned());
     let args = json!({"purpose":purpose, "target":target, "machine":null});
-    let signed = sign_command(&f, "POST /v1/auth/issuers/{id}/key-approvals", None, &args).await;
+    let signed = sign_command(f, "POST /v1/auth/issuers/{id}/key-approvals", None, &args).await;
     let (_, approval) = f
         .service
         .approve_enrollment(
@@ -191,14 +223,16 @@ async fn additional_owner_and_signing_successor_are_key_bound() {
         .authenticate(&f.owner.access_token, Audience::Owner)
         .await
         .expect("current owner until proof");
-    let rotated = f
-        .service
+    f.service
         .finish_pair(
             Audience::Owner,
             pair_finish(&approval, &successor, &envelope),
         )
         .await
-        .expect("successor proves its own key");
+        .expect("successor proves its own key")
+}
+
+async fn assert_owner_rotation(f: &Fixture, rotated: &Credentials, second_owner: &Credentials) {
     assert_eq!(rotated.issuer_generation, "2");
     error_code(
         f.service
@@ -234,6 +268,12 @@ async fn recovery_requires_operator_and_offline_proof_and_retires_old_epoch() {
         &json!({"request_id":"request","answer":"fixture"}),
     )
     .await;
+    let recovered = recover_with_offline_proof(&f).await;
+    assert_old_owner_epoch_retired(&f, &recovered, &stale_approval, &stale_key, &stale_signed)
+        .await;
+}
+
+async fn recover_with_offline_proof(f: &Fixture) -> Credentials {
     let replacement = Key::new();
     let target = replacement.target("recovered-owner", KeyPurpose::OwnerSigning);
     let (_, foreign_operator) = service(
@@ -288,9 +328,19 @@ async fn recovery_requires_operator_and_offline_proof_and_retires_old_epoch() {
             .await,
         "FORBIDDEN",
     );
+    recovered
+}
+
+async fn assert_old_owner_epoch_retired(
+    f: &Fixture,
+    recovered: &Credentials,
+    stale_approval: &ApprovedEnrollment,
+    stale_key: &Key,
+    stale_signed: &Signed,
+) {
     error_code(
         f.service
-            .pair_challenge(Audience::Machine, pair_start(&stale_approval, &stale_key))
+            .pair_challenge(Audience::Machine, pair_start(stale_approval, stale_key))
             .await,
         "FORBIDDEN",
     );
@@ -378,9 +428,28 @@ async fn trusted_broker_enrollment_and_refresh_preserve_exact_session() {
     let f = Fixture::new().await;
     let (key, machine) = f.machine(Permission::Write).await;
     let binding = native_binding();
+    let (enrolled, changed) = enroll_only_exact_session(&f, &key, &machine, &binding).await;
+    let rotated = refresh_only_exact_session(&f, &key, &enrolled, &binding, changed).await;
+    assert_refresh_retires_bearers(&f, &enrolled, &rotated).await;
+    let resumed = f.agent(&key, &machine, &binding).await;
+    assert_eq!(resumed.issuer_id, enrolled.issuer_id);
+    assert_eq!(resumed.issuer_generation, "2");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.native_conversations")
+        .fetch_one(&f.pool)
+        .await
+        .expect("canonical session count");
+    assert_eq!(count, 1);
+}
+
+async fn enroll_only_exact_session(
+    f: &Fixture,
+    key: &Key,
+    machine: &Credentials,
+    binding: &BrokerBinding,
+) -> (Credentials, BrokerBinding) {
     let challenge = f
         .service
-        .agent_challenge(&machine.access_token, &binding)
+        .agent_challenge(&machine.access_token, binding)
         .await
         .expect("broker challenge");
     let mut changed = binding.clone();
@@ -410,6 +479,16 @@ async fn trusted_broker_enrollment_and_refresh_preserve_exact_session() {
             .await,
         "FORBIDDEN",
     );
+    (enrolled, changed)
+}
+
+async fn refresh_only_exact_session(
+    f: &Fixture,
+    key: &Key,
+    enrolled: &Credentials,
+    binding: &BrokerBinding,
+    changed: BrokerBinding,
+) -> Credentials {
     let mut envelope = f
         .service
         .refresh_challenge(&enrolled.refresh_token)
@@ -434,17 +513,25 @@ async fn trusted_broker_enrollment_and_refresh_preserve_exact_session() {
     );
     error_code(
         f.service
-            .finish_refresh(&enrolled.refresh_token, refresh(&key, changed))
+            .finish_refresh(&enrolled.refresh_token, refresh(key, changed))
             .await,
         "FORBIDDEN",
     );
     let rotated = f
         .service
-        .finish_refresh(&enrolled.refresh_token, refresh(&key, binding.clone()))
+        .finish_refresh(&enrolled.refresh_token, refresh(key, binding.clone()))
         .await
         .expect("trusted refresh proof");
     assert_eq!(rotated.issuer_id, enrolled.issuer_id);
     assert_eq!(rotated.issuer_generation, enrolled.issuer_generation);
+    rotated
+}
+
+async fn assert_refresh_retires_bearers(
+    f: &Fixture,
+    enrolled: &Credentials,
+    rotated: &Credentials,
+) {
     error_code(
         f.service
             .authenticate(&enrolled.access_token, Audience::Agent)
@@ -465,15 +552,6 @@ async fn trusted_broker_enrollment_and_refresh_preserve_exact_session() {
             .await,
         "FORBIDDEN",
     );
-
-    let resumed = f.agent(&key, &machine, &binding).await;
-    assert_eq!(resumed.issuer_id, enrolled.issuer_id);
-    assert_eq!(resumed.issuer_generation, "2");
-    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.native_conversations")
-        .fetch_one(&f.pool)
-        .await
-        .expect("canonical session count");
-    assert_eq!(count, 1);
 }
 
 #[tokio::test]
@@ -498,6 +576,11 @@ async fn grants_intersect_workspace_machine_session_project_and_role() {
         "FORBIDDEN",
     );
     let agent = f.agent(&key, &machine, &binding).await;
+    assert_agent_read_authority(&f, &agent).await;
+    assert_agent_grant_revocation(&f, &agent).await;
+}
+
+async fn assert_agent_read_authority(f: &Fixture, agent: &Credentials) {
     let read = async |_: &mut PgConnection| Ok(3);
     assert_eq!(
         f.service
@@ -546,9 +629,12 @@ async fn grants_intersect_workspace_machine_session_project_and_role() {
             .await,
         "FORBIDDEN",
     );
+}
+
+async fn assert_agent_grant_revocation(f: &Fixture, agent: &Credentials) {
     let method = "POST /v1/auth/project-grants/{project_id}/{issuer_id}/revoke";
     let args = json!({"project_id":PROJECT,"issuer_id":agent.issuer_id});
-    let signed = sign_command(&f, method, Some(PROJECT), &args).await;
+    let signed = sign_command(f, method, Some(PROJECT), &args).await;
     f.service
         .revoke_grant(
             &f.owner.access_token,
@@ -558,6 +644,7 @@ async fn grants_intersect_workspace_machine_session_project_and_role() {
         )
         .await
         .expect("signed grant revocation");
+    let read = async |_: &mut PgConnection| Ok(3);
     error_code(
         f.service
             .with_agent_authority(&agent.access_token, PROJECT, READ, read)
@@ -566,169 +653,4 @@ async fn grants_intersect_workspace_machine_session_project_and_role() {
     );
 }
 
-#[tokio::test]
-async fn agent_machine_and_replay_cannot_create_owner_origin() {
-    let f = Fixture::new().await;
-    let (host_key, machine) = f.machine(Permission::Write).await;
-    let agent = f.agent(&host_key, &machine, &native_binding()).await;
-    let baseline = f.count_owner_proofs().await;
-    let payload = json!({"request_id":"request","form_revision":"1","answer":"fixture"});
-    let stale_grant = sign_command(&f, ANSWER, Some(PROJECT), &payload).await;
-    sqlx::query(
-        "UPDATE checklist.project_grants SET generation=generation+1 WHERE project_id=$1 AND issuer_id=$2",
-    ).bind(PROJECT).bind(OWNER_ID).execute(&f.pool).await.expect("advance synthetic project grant");
-    error_code(
-        f.service
-            .submit_owner(
-                &f.owner.access_token,
-                stale_grant.command(ANSWER, Some(PROJECT), &payload),
-                write_owner_response,
-            )
-            .await,
-        "OWNER_PROOF_REFUSED",
-    );
-    let signed = sign_command(&f, ANSWER, Some(PROJECT), &payload).await;
-    for token in [&agent.access_token, &machine.access_token] {
-        error_code(
-            f.service
-                .submit_owner(
-                    token,
-                    signed.command(ANSWER, Some(PROJECT), &payload),
-                    write_owner_response,
-                )
-                .await,
-            "FORBIDDEN",
-        );
-    }
-    let mut missing_admission = signed.command(ANSWER, Some(PROJECT), &payload);
-    missing_admission.admission = None;
-    error_code(
-        f.service
-            .submit_owner(
-                &f.owner.access_token,
-                missing_admission,
-                write_owner_response,
-            )
-            .await,
-        "COMMAND_ADMISSION_REQUIRED",
-    );
-    let forged = json!({"request_id":"request","origin":"human_ui"});
-    error_code(
-        f.service
-            .submit_owner(
-                &f.owner.access_token,
-                signed.command(ANSWER, Some(PROJECT), &forged),
-                write_owner_response,
-            )
-            .await,
-        "INVALID_INPUT",
-    );
-    let changed = json!({"request_id":"request","form_revision":"2","answer":"fixture"});
-    error_code(
-        f.service
-            .submit_owner(
-                &f.owner.access_token,
-                signed.command(ANSWER, Some(PROJECT), &changed),
-                write_owner_response,
-            )
-            .await,
-        "OWNER_PROOF_REFUSED",
-    );
-    error_code(
-        f.service
-            .submit_owner(
-                &f.owner.access_token,
-                signed.command(ANSWER, Some(OTHER_PROJECT), &payload),
-                write_owner_response,
-            )
-            .await,
-        "OWNER_PROOF_REFUSED",
-    );
-    assert_eq!(f.count_owner_proofs().await, baseline);
-    assert_eq!(f.count_responses().await, 0);
-    let original = f
-        .service
-        .submit_owner(
-            &f.owner.access_token,
-            signed.command(ANSWER, Some(PROJECT), &payload),
-            write_owner_response,
-        )
-        .await
-        .expect("one signed owner admission");
-    let replay = f
-        .service
-        .submit_owner(
-            &f.owner.access_token,
-            signed.command(ANSWER, Some(PROJECT), &payload),
-            |_, _| Box::pin(async { panic!("a replay cannot execute") }),
-        )
-        .await
-        .expect("same retained result");
-    assert_eq!(original, replay);
-    let read = f
-        .service
-        .owner_receipt(&f.owner.access_token, Some(PROJECT), &original.command_id)
-        .await
-        .expect("recover retained reply");
-    assert_eq!(original, read);
-    let fresh = f
-        .service
-        .owner_challenge(
-            &f.owner.access_token,
-            ANSWER,
-            Some(PROJECT),
-            original.command_id.parse().expect("original command ID"),
-            command_digest(ANSWER, Some(PROJECT), &payload),
-        )
-        .await
-        .expect("new challenge for exact retained command");
-    let headers = checklist_store::identity::OwnerHeaders {
-        device_id: f.owner.issuer_id.clone(),
-        challenge_id: fresh.envelope.challenge_id,
-        signature: f.owner_key.sign(&fresh.envelope),
-    };
-    let mut same_intent = signed.command(ANSWER, Some(PROJECT), &payload);
-    same_intent.signature = Some(&headers);
-    same_intent.admission = None;
-    let fresh_replay = f
-        .service
-        .submit_owner(&f.owner.access_token, same_intent, |_, _| {
-            Box::pin(async { panic!("a fresh signature cannot run an exact terminal replay") })
-        })
-        .await
-        .expect("fresh signature can recover the same receipt");
-    assert_eq!(original, fresh_replay);
-    let new_id = f
-        .service
-        .mint(&f.owner.access_token, Audience::Owner)
-        .await
-        .expect("new ID");
-    let new_id_text = new_id.command_id.to_string();
-    let mut replay = signed.command(ANSWER, Some(PROJECT), &payload);
-    replay.command_id = &new_id_text;
-    replay.admission = Some(new_id.proof());
-    error_code(
-        f.service
-            .submit_owner(&f.owner.access_token, replay, write_owner_response)
-            .await,
-        "OWNER_PROOF_REFUSED",
-    );
-    assert_eq!(f.count_owner_proofs().await, baseline + 1);
-    assert_eq!(f.count_responses().await, 1);
-}
-
-fn write_owner_response(db: &mut PgConnection, proof: VerifiedOwner) -> CommandFuture<'_> {
-    Box::pin(async move {
-        sqlx::query(
-            "INSERT INTO checklist.request_responses
-            (project_id,id,request_id,revision,form_revision,origin,proof_id,created_at,payload)
-         VALUES ($1,$2,'request',1,1,'owner_verified',$3,clock_timestamp(),'{}')",
-        )
-        .bind(PROJECT)
-        .bind(Uuid::new_v4().to_string())
-        .bind(proof.proof_id())
-        .execute(db)
-        .await?;
-        Ok(terminal())
-    })
-}
+include!("owner_origin.rs");

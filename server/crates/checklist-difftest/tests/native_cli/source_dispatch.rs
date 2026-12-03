@@ -46,6 +46,42 @@ async fn source_capture_validation_runs_on_the_enrolled_broker() {
 }
 
 async fn exercise() {
+    let (socket, origin, ca, tls) = transport().await;
+    let installation = Installation {
+        server_id: Uuid::new_v4(),
+        incarnation: Uuid::new_v4(),
+    };
+    let machine_id = Uuid::new_v4();
+    let (server, service) = source_service(socket, &origin, &ca, tls, installation, machine_id);
+    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
+        .unwrap();
+    let mut binding = native_binding();
+    binding.binding_scope = "codex_cli".into();
+    binding.capabilities = ["work_submit".into(), "attachment_add".into()].into();
+    binding.roles = ["worker".into()].into();
+
+    // The unextended broker takes the old forwarding path with the same arguments.
+    for (with_source, expected) in [(false, "TOOL_UNAVAILABLE"), (true, "INVALID_INPUT")] {
+        let mut machine = Machine::resume(
+            server.clone(),
+            &origin,
+            installation,
+            Attestor::from_pkcs8(key.as_ref()).unwrap(),
+            credentials("machine", machine_id),
+        )
+        .unwrap();
+        assert_source_selection(&mut machine, &binding, with_source, expected).await;
+    }
+    service.abort();
+    assert!(service.await.unwrap_err().is_cancelled());
+}
+
+async fn transport() -> (
+    TcpListener,
+    String,
+    CertifiedIssuer<'static, KeyPair>,
+    RustlsConfig,
+) {
     let socket = TcpListener::bind("127.0.0.1:0").unwrap();
     socket.set_nonblocking(true).unwrap();
     let origin = format!("https://{}", socket.local_addr().unwrap());
@@ -63,17 +99,23 @@ async fn exercise() {
     )
     .await
     .unwrap();
-    let installation = Installation {
-        server_id: Uuid::new_v4(),
-        incarnation: Uuid::new_v4(),
-    };
-    let machine_id = Uuid::new_v4();
+    (socket, origin, ca, tls)
+}
+
+fn source_service(
+    socket: TcpListener,
+    origin: &str,
+    ca: &CertifiedIssuer<'_, KeyPair>,
+    tls: RustlsConfig,
+    installation: Installation,
+    machine_id: Uuid,
+) -> (Server, tokio::task::JoinHandle<()>) {
     let challenge = json!(Envelope {
         v: 1,
         purpose: "agent_enroll".into(),
         server_id: installation.server_id,
         incarnation: installation.incarnation,
-        origin: origin.clone(),
+        origin: origin.to_owned(),
         issuer_id: machine_id.to_string(),
         issuer_generation: "1".into(),
         challenge_id: Uuid::new_v4(),
@@ -117,98 +159,96 @@ async fn exercise() {
             .await
             .unwrap();
     });
-    let server = Server::new(&origin, Trust::PemRoots(ca.pem().as_bytes())).unwrap();
-    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-        .unwrap();
-    let mut binding = native_binding();
-    binding.binding_scope = "codex_cli".into();
-    binding.capabilities = ["work_submit".into(), "attachment_add".into()].into();
-    binding.roles = ["worker".into()].into();
+    let server = Server::new(origin, Trust::PemRoots(ca.pem().as_bytes())).unwrap();
+    (server, service)
+}
 
-    // The unextended broker takes the old forwarding path with the same arguments.
-    for (with_source, expected) in [(false, "TOOL_UNAVAILABLE"), (true, "INVALID_INPUT")] {
-        let mut machine = Machine::resume(
-            server.clone(),
-            &origin,
-            installation,
-            Attestor::from_pkcs8(key.as_ref()).unwrap(),
-            credentials("machine", machine_id),
-        )
-        .unwrap();
-        let (broker, peer) = duplex(16 * 1024);
-        let (broker_input, mut broker_output) = split(broker);
-        let (peer_input, mut peer_output) = split(peer);
-        let mut broker_input = BufReader::new(broker_input);
-        let mut peer_input = BufReader::new(peer_input);
-        let channel = async {
-            if with_source {
-                channel::serve_with_workspace_and_source(
-                    &mut machine,
-                    &binding,
-                    Some("/synthetic"),
-                    &mut broker_input,
-                    &mut broker_output,
-                    async |_| Ok(None),
-                    Some(Arc::new(NoSourceProduction)),
-                )
-                .await
-            } else {
-                channel::serve_with_workspace(
-                    &mut machine,
-                    &binding,
-                    Some("/synthetic"),
-                    &mut broker_input,
-                    &mut broker_output,
-                    async |_| Ok(None),
-                )
-                .await
-            }
-        };
-        let peer = async move {
-            assert_eq!(
-                channel::read_value(&mut peer_input).await.unwrap(),
-                json!({"ready":true})
-            );
-            let mut list = json!({"id":1,"jsonrpc":"2.0","method":"tools/list"});
-            channel::stamp_deadline(&mut list, Instant::now() + Duration::from_secs(5)).unwrap();
-            channel::write_frame(&mut peer_output, &list).await.unwrap();
-            let list = channel::read_value(&mut peer_input).await.unwrap();
-            let tools = list["result"]["tools"].as_array().unwrap();
-            assert_eq!(
-                tools
-                    .iter()
-                    .any(|tool| tool["name"] == "work_source_capture"),
-                with_source
-            );
+async fn assert_source_selection(
+    machine: &mut Machine,
+    binding: &checklist_domain::identity::BrokerBinding,
+    with_source: bool,
+    expected: &str,
+) {
+    let (broker, peer) = duplex(16 * 1024);
+    let (broker_input, mut broker_output) = split(broker);
+    let (peer_input, peer_output) = split(peer);
+    let mut broker_input = BufReader::new(broker_input);
+    let peer_input = BufReader::new(peer_input);
+    let channel = async {
+        if with_source {
+            channel::serve_with_workspace_and_source(
+                machine,
+                binding,
+                &mut broker_input,
+                &mut broker_output,
+                async |_| Ok(None),
+                channel::ChannelOptions {
+                    verified_workspace: Some("/synthetic"),
+                    source: Some(Arc::new(NoSourceProduction)),
+                },
+            )
+            .await
+        } else {
+            channel::serve_with_workspace(
+                machine,
+                binding,
+                Some("/synthetic"),
+                &mut broker_input,
+                &mut broker_output,
+                async |_| Ok(None),
+            )
+            .await
+        }
+    };
+    let peer = test_peer(peer_input, peer_output, with_source, expected);
+    let (result, ()) = tokio::join!(channel, peer);
+    result.unwrap();
+}
 
-            let id = json!(2);
-            let mut request = json!({"id":id,"jsonrpc":"2.0","method":"tools/call","params":{
-                "name":"work_source_capture","arguments":{
-                    "project_id":"synthetic","task_id":"ticket","attempt_id":"attempt",
-                    "ticket_revision":1,"attempt_revision":0,
-                }
-            }});
-            channel::stamp_deadline(&mut request, Instant::now() + Duration::from_secs(5)).unwrap();
-            channel::write_frame(&mut peer_output, &request)
-                .await
-                .unwrap();
-            let mut reply = channel::read_value(&mut peer_input).await.unwrap();
-            if let Some(command) = channel::dispatched_command(&reply, &id).unwrap() {
-                assert!(!with_source, "invalid selection announced a write");
-                let ack = channel::dispatch_acknowledgment(&id, command);
-                channel::write_frame(&mut peer_output, &ack).await.unwrap();
-                reply = channel::read_value(&mut peer_input).await.unwrap();
-            }
-            assert_eq!(
-                reply["result"]["structuredContent"]["error"]["code"],
-                expected
-            );
-        };
-        let (result, ()) = tokio::join!(channel, peer);
-        result.unwrap();
+async fn test_peer(
+    mut peer_input: BufReader<tokio::io::ReadHalf<tokio::io::DuplexStream>>,
+    mut peer_output: tokio::io::WriteHalf<tokio::io::DuplexStream>,
+    with_source: bool,
+    expected: &str,
+) {
+    assert_eq!(
+        channel::read_value(&mut peer_input).await.unwrap(),
+        json!({"ready":true})
+    );
+    let mut list = json!({"id":1,"jsonrpc":"2.0","method":"tools/list"});
+    channel::stamp_deadline(&mut list, Instant::now() + Duration::from_secs(5)).unwrap();
+    channel::write_frame(&mut peer_output, &list).await.unwrap();
+    let list = channel::read_value(&mut peer_input).await.unwrap();
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(
+        tools
+            .iter()
+            .any(|tool| tool["name"] == "work_source_capture"),
+        with_source
+    );
+
+    let id = json!(2);
+    let mut request = json!({"id":id,"jsonrpc":"2.0","method":"tools/call","params":{
+        "name":"work_source_capture","arguments":{
+            "project_id":"synthetic","task_id":"ticket","attempt_id":"attempt",
+            "ticket_revision":1,"attempt_revision":0,
+        }
+    }});
+    channel::stamp_deadline(&mut request, Instant::now() + Duration::from_secs(5)).unwrap();
+    channel::write_frame(&mut peer_output, &request)
+        .await
+        .unwrap();
+    let mut reply = channel::read_value(&mut peer_input).await.unwrap();
+    if let Some(command) = channel::dispatched_command(&reply, &id).unwrap() {
+        assert!(!with_source, "invalid selection announced a write");
+        let ack = channel::dispatch_acknowledgment(&id, command);
+        channel::write_frame(&mut peer_output, &ack).await.unwrap();
+        reply = channel::read_value(&mut peer_input).await.unwrap();
     }
-    service.abort();
-    assert!(service.await.unwrap_err().is_cancelled());
+    assert_eq!(
+        reply["result"]["structuredContent"]["error"]["code"],
+        expected
+    );
 }
 
 fn credentials(audience: &str, issuer: Uuid) -> Value {

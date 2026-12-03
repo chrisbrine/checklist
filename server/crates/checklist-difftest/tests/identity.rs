@@ -1,5 +1,5 @@
 #[path = "identity/fixtures.rs"]
-mod fixtures;
+pub mod fixtures;
 #[path = "identity/gates.rs"]
 mod gates;
 #[path = "identity/review_adversarial.rs"]

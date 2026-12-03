@@ -1,6 +1,6 @@
 use super::fixtures::*;
 use checklist_domain::identity::{Audience, EnrollmentPurpose, KeyPurpose};
-use checklist_store::identity::{RecoveryFinish, RefreshFinish};
+use checklist_store::identity::{PairFinish, RecoveryFinish, RefreshFinish};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -85,37 +85,8 @@ async fn review_concurrent_valid_refreshes_fence_the_winning_family() {
 #[tokio::test]
 async fn review_owner_recovery_serializes_with_an_approved_pair() {
     let fixture = Fixture::new().await;
+    let pending = prepare_pending_owner_pair(&fixture).await;
     let service = &fixture.service;
-    let pair_key = Key::new();
-    let pending_target = pair_key.target("review-pending-owner", KeyPurpose::OwnerSigning);
-    let purpose = EnrollmentPurpose::AdditionalOwner;
-    let approval_args = json!({"purpose":purpose,"target":pending_target,"machine":null});
-    let approved_command = sign_command(
-        &fixture,
-        "POST /v1/auth/owner/enrollments",
-        None,
-        &approval_args,
-    )
-    .await;
-    let (_, approved) = service
-        .approve_enrollment(
-            &fixture.owner.access_token,
-            approved_command.mutation(),
-            pending_target,
-            None,
-            purpose,
-        )
-        .await
-        .expect("signed owner approval");
-    let approved = approved.expect("pair approval");
-    let mut pending = service
-        .pair_challenge(Audience::Owner, pair_start(&approved, &pair_key))
-        .await
-        .expect("pending owner challenge")
-        .envelope;
-    pending.command_id = Uuid::new_v4();
-    let pending = pair_finish(&approved, &pair_key, &pending);
-
     let replacement = Key::new();
     let target = replacement.target("review-recovered-owner", KeyPurpose::OwnerSigning);
     let mut recovery = service
@@ -162,4 +133,37 @@ async fn review_owner_recovery_serializes_with_an_approved_pair() {
         "SELECT count(*) FROM checklist.issuer_bindings WHERE kind='owner_device' AND revoked_at IS NULL",
     ).fetch_one(&fixture.pool).await.expect("count active synthetic owners");
     assert_eq!(live_devices, 1);
+}
+
+async fn prepare_pending_owner_pair(fixture: &Fixture) -> PairFinish {
+    let service = &fixture.service;
+    let pair_key = Key::new();
+    let pending_target = pair_key.target("review-pending-owner", KeyPurpose::OwnerSigning);
+    let purpose = EnrollmentPurpose::AdditionalOwner;
+    let approval_args = json!({"purpose":purpose,"target":pending_target,"machine":null});
+    let approved_command = sign_command(
+        fixture,
+        "POST /v1/auth/owner/enrollments",
+        None,
+        &approval_args,
+    )
+    .await;
+    let (_, approved) = service
+        .approve_enrollment(
+            &fixture.owner.access_token,
+            approved_command.mutation(),
+            pending_target,
+            None,
+            purpose,
+        )
+        .await
+        .expect("signed owner approval");
+    let approved = approved.expect("pair approval");
+    let mut pending = service
+        .pair_challenge(Audience::Owner, pair_start(&approved, &pair_key))
+        .await
+        .expect("pending owner challenge")
+        .envelope;
+    pending.command_id = Uuid::new_v4();
+    pair_finish(&approved, &pair_key, &pending)
 }

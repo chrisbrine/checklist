@@ -1,0 +1,14 @@
+[crates.checklist-cli-host]
+area = "Trusted machine host provisioning and MCP stdio shim"
+dependencies = ["checklist-client"]
+
+[crates.checklist-cli-native]
+area = "Native provider observations, broker dispatch and desktop relay"
+dependencies = ["checklist-cli-capture", "checklist-cli-host", "checklist-client"]
+
+[crates.checklist-cli-capture]
+area = "Source capture and machine-signed registration"
+dependencies = ["checklist-client"]
+
+[crates.checklist-cli-move]
+area = "Offline legacy store export and migration import"

@@ -1,4 +1,5 @@
-use super::{CaptureFailure, Digest, refusal, stage_failure};
+use super::source::{CaptureFailure, refusal, stage_failure};
+use crate::commands::Digest;
 use reqwest::{RequestBuilder, header};
 use serde_json::Value;
 use std::fs::File;

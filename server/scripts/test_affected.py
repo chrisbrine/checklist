@@ -4,7 +4,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from affected import SERVICE_GATES, main, plan
+from affected import PARITY_GATES, SERVICE_GATES, main, plan
 
 
 ROOT = Path("/server")
@@ -34,11 +34,13 @@ PACKAGES = [
         ("identity", "tests/identity.rs"),
         ("owner_slice", "tests/owner_slice.rs"),
         ("catalog", "tests/catalog.rs"),
-        ("parity", "tests/parity.rs"),
+        *((gate, f"tests/{gate}.rs") for gate in sorted(PARITY_GATES)),
+        ("media_decisions_terminal", "tests/media_decisions_terminal.rs"),
         ("extra", "tests/extra.rs"),
     ]),
 ]
 DIFF_ROOT = "crates/checklist-difftest"
+PARITY_FLAGS = [flag for name in sorted(PARITY_GATES) for flag in ("--test", name)]
 
 
 class AffectedTests(unittest.TestCase):
@@ -56,12 +58,21 @@ class AffectedTests(unittest.TestCase):
 
     def test_service_gate_groups_select_only_requested_targets(self):
         output = StringIO()
-        with patch("affected.plan", return_value=("test", [], {"catalog", "parity", "review"})), \
-                patch.dict("os.environ", {"CHECKLIST_SERVICE_GATE": "parity,catalog"}), \
+        with patch("affected.plan", return_value=("test", [], {"catalog", "parity_workflow", "review"})), \
+                patch.dict("os.environ", {"CHECKLIST_SERVICE_GATE": "catalog,parity_workflow"}), \
                 patch("sys.argv", ["affected.py", "--all", "--mode", "test", "--service-gates"]), \
                 redirect_stdout(output):
             self.assertEqual(main(), 0)
-        self.assertEqual(output.getvalue().splitlines(), ["catalog", "parity"])
+        self.assertEqual(output.getvalue().splitlines(), ["catalog", "parity_workflow"])
+
+    def test_legacy_parity_selector_reaches_the_runner(self):
+        output = StringIO()
+        with patch("affected.plan", return_value=("test", [], {"parity_media"})), \
+                patch.dict("os.environ", {"CHECKLIST_SERVICE_GATE": "parity"}), \
+                patch("sys.argv", ["affected.py", "--all", "--service-gates"]), \
+                redirect_stdout(output):
+            self.assertEqual(main(), 0)
+        self.assertEqual(output.getvalue().splitlines(), ["parity"])
 
     def planned(self, path, mode="test"):
         with patch("affected.workspace_packages", return_value=PACKAGES):
@@ -97,7 +108,8 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--locked", "-p", "checklist-domain", "-p", "checklist-server",
              "-p", "checklist-store"],
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
-             "--test", "extra", "--test", "identity", "--test", "owner_slice", "--test", "parity", "--test", "server_base",
+             "--test", "extra", "--test", "identity", "--test", "media_decisions_terminal",
+             "--test", "owner_slice", *PARITY_FLAGS, "--test", "server_base",
              "--test", "store_admission"],
         ])
 
@@ -118,7 +130,8 @@ class AffectedTests(unittest.TestCase):
             with self.subTest(path=path):
                 [command] = self.planned(f"{DIFF_ROOT}/{path}")
                 self.assertEqual(command[command.index("--test") + 1::2],
-                                 ["catalog", "extra", "identity", "owner_slice", "parity", "s3_backend",
+                                 ["catalog", "extra", "identity", "media_decisions_terminal", "owner_slice",
+                                  *sorted(PARITY_GATES), "s3_backend",
                                   "server_base", "store_admission"])
 
     def test_move_export_fixture_selects_just_its_gate_and_prebuilds_the_cli(self):
@@ -133,15 +146,31 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_export"],
         ])
 
-    def test_identity_fixture_selects_both_consuming_gates(self):
+    def test_identity_fixture_selects_consuming_gates(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/identity/fixtures.rs"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "catalog", "--test", "identity", "--test", "owner_slice", "--test", "parity"],
+             "--test", "catalog", "--test", "identity", "--test", "media_decisions_terminal",
+             "--test", "owner_slice", *PARITY_FLAGS],
         ])
+
+    def test_shared_parity_fixture_selects_all_parity_targets(self):
+        self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/parity/tickets.rs"), [
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS],
+        ])
+
+    def test_terminal_shared_fixture_selects_both_media_targets(self):
+        packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
+            ("media_decisions", "tests/media_decisions.rs"),
+            ("media_decisions_terminal", "tests/media_decisions_terminal.rs"),
+        ])]
+        with patch("affected.workspace_packages", return_value=packages):
+            _, _, gates = plan(ROOT, {f"{DIFF_ROOT}/tests/media_decisions/round_fixture.rs"}, "test")
+        self.assertEqual(gates, {"media_decisions", "media_decisions_terminal"})
+        self.assertEqual(SERVICE_GATES["media_decisions_terminal"], SERVICE_GATES["media_decisions"])
 
     def test_edge_uses_its_named_gate(self):
         self.assertEqual(self.planned("edge/caddy_guard/main.go"), [
-            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "parity",
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS,
              "--test", "s3_backend"],
         ])
 
@@ -162,7 +191,7 @@ class AffectedTests(unittest.TestCase):
         ])
 
     def test_local_assembled_gates_enable_feature_or_report_pending_delegation(self):
-        for gate in ("catalog", "parity"):
+        for gate in ("catalog", *sorted(PARITY_GATES)):
             for ready in (False, True):
                 with self.subTest(gate=gate, ready=ready):
                     changed = {f"{DIFF_ROOT}/tests/{gate}.rs"}

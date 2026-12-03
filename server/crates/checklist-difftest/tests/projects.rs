@@ -1,12 +1,14 @@
 //! Package 3A's PostgreSQL and two-sided differential gate.
-#![allow(dead_code)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[cfg(target_os = "macos")]
 #[path = "projects/reference.rs"]
 mod reference;
 #[path = "projects/scenarios.rs"]
 mod scenarios;
+#[cfg(target_os = "macos")]
+#[path = "scenario_support/swift_reference.rs"]
+mod swift_reference;
 
 const CASES: &[(&str, &str)] = &[
     ("epic-proof", include_str!("../fixtures/3A/epic-proof.json")),

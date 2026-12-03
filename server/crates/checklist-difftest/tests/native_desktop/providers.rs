@@ -64,6 +64,10 @@ fn codex_freshness_and_route_gates() {
         );
     }
 
+    assert_codex_route_gates();
+}
+
+fn assert_codex_route_gates() {
     let thread = Uuid::new_v4();
     assert!(codex::preflight(true, thread, &inspection(thread)).is_ok());
     assert_eq!(
@@ -197,6 +201,10 @@ fn codex_process_refusals_and_unloaded_bound() {
         );
         assert_eq!(codex::preflight(true, thread, &input).err(), Some(reason));
     }
+    assert_codex_unloaded_bound(thread);
+}
+
+fn assert_codex_unloaded_bound(thread: Uuid) {
     let mut input = inspection(thread);
     let after = &mut input.after_queue_read;
     assert_eq!(codex::thread_load(after, thread, Some(90)), Load::Loaded);
@@ -252,6 +260,10 @@ fn claude_uses_reserved_prompting_class_and_exact_peer_correlation() {
     assert!(claude::decode(&status(Uuid::new_v4(), "held"), peer, peer, message, true).is_none());
     assert!(claude::decode(&status(message, "accepted"), peer, peer, message, true).is_none());
 
+    assert_claude_reply(peer, message);
+}
+
+fn assert_claude_reply(peer: claude::Peer, message: Uuid) {
     let reply = line(json!({"type":"user","message":{"role":"user","content":
         format!("<cross-session-message from=\"uds:/tmp/peer.sock\">\nCHECKLIST_REPLY {message}: fixture reply\n</cross-session-message>")}}));
     for wrong in [

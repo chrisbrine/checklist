@@ -1,5 +1,5 @@
 use crate::identity_fixture::{
-    Fixture, Key, MACHINE_ID, PROJECT, Signed, machine_approval, native_binding, pair, sign_command,
+    Fixture, Key, MACHINE_ID, PROJECT, Signed, machine_approval, native_binding, sign_command,
 };
 use axum::{
     Json,
@@ -7,9 +7,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH, router};
-use checklist_domain::identity::{
-    Audience, Digest, EnrollmentPurpose, KeyPurpose, Origin, Permission,
-};
+use checklist_domain::identity::{Digest, Origin, Permission};
 use checklist_store::{
     admission::{CommandOutcome, ReceiptBody, ReceiptOutcome, RemovalScope, TransactionWork},
     agents::t3::{ApprovedBinding, Binding, METHOD, T3, ticket_hint},
@@ -43,30 +41,9 @@ impl Harness {
     async fn new() -> Self {
         let fixture = Fixture::new().await;
         let key = Key::new();
-        let target = key.target(MACHINE_ID, KeyPurpose::MachineAttestation);
-        let approval = machine_approval(Permission::Write);
-        let purpose = EnrollmentPurpose::MachineEnroll;
-        let args = json!({"purpose":purpose,"target":target,"machine":approval});
-        let signed =
-            sign_command(&fixture, "POST /v1/auth/machines/enrollments", None, &args).await;
-        let (_, approved) = fixture
-            .service
-            .approve_enrollment(
-                &fixture.owner.access_token,
-                signed.mutation(),
-                target,
-                Some(approval),
-                purpose,
-            )
-            .await
-            .expect("synthetic approval");
-        let machine = pair(
-            &fixture.service,
-            Audience::Machine,
-            &approved.expect("machine approval"),
-            &key,
-        )
-        .await;
+        let machine = fixture
+            .enroll_approved_machine(MACHINE_ID, &key, machine_approval(Permission::Write))
+            .await;
         let original = native_binding();
         let approval = ApprovedBinding {
             workspace_id: original.workspace_id,
@@ -81,36 +58,7 @@ impl Harness {
             },
             t3_project_label: "Synthetic T3 project".to_owned(),
         };
-        for (id, category) in [("active", "active"), ("done", "done")] {
-            sqlx::query(
-                "INSERT INTO checklist.statuses (project_id,id,revision,name,category,sort_order)
-                 VALUES ($1,$2,1,$2,$3,1)",
-            )
-            .bind(PROJECT)
-            .bind(id)
-            .bind(category)
-            .execute(&fixture.pool)
-            .await
-            .expect("fixture statuses");
-        }
-        sqlx::query(
-            "INSERT INTO checklist.epics (project_id,id,key,revision,name)
-             VALUES ($1,'epic','ID-E1',1,'Synthetic epic')",
-        )
-        .bind(PROJECT)
-        .execute(&fixture.pool)
-        .await
-        .expect("fixture epic");
-        sqlx::query(
-            "INSERT INTO checklist.tickets
-                (project_id,id,key,revision,title,epic_id,status_id,readiness,assigned_owner)
-             VALUES ($1,$2,'ID-1',1,'Synthetic T3 test ticket','epic','active','ready',true)",
-        )
-        .bind(PROJECT)
-        .bind(TASK)
-        .execute(&fixture.pool)
-        .await
-        .expect("fixture ticket");
+        seed_ticket(&fixture).await;
         let t3 = T3::new(fixture.service.clone(), Some(site()));
         t3.approve_binding(&fixture.operator, PROJECT, &approval)
             .await
@@ -418,4 +366,37 @@ async fn ticket_has_no_open_link_with_a_matching_launch_receipt() {
     assert!(hint["start_preview"].is_null());
     assert!(hint["verified_thread"].is_null());
     assert_eq!(h.ticket_values().await, ticket);
+}
+
+async fn seed_ticket(fixture: &Fixture) {
+    for (id, category) in [("active", "active"), ("done", "done")] {
+        sqlx::query(
+            "INSERT INTO checklist.statuses (project_id,id,revision,name,category,sort_order)
+             VALUES ($1,$2,1,$2,$3,1)",
+        )
+        .bind(PROJECT)
+        .bind(id)
+        .bind(category)
+        .execute(&fixture.pool)
+        .await
+        .expect("fixture statuses");
+    }
+    sqlx::query(
+        "INSERT INTO checklist.epics (project_id,id,key,revision,name)
+         VALUES ($1,'epic','ID-E1',1,'Synthetic epic')",
+    )
+    .bind(PROJECT)
+    .execute(&fixture.pool)
+    .await
+    .expect("fixture epic");
+    sqlx::query(
+        "INSERT INTO checklist.tickets
+            (project_id,id,key,revision,title,epic_id,status_id,readiness,assigned_owner)
+         VALUES ($1,$2,'ID-1',1,'Synthetic T3 test ticket','epic','active','ready',true)",
+    )
+    .bind(PROJECT)
+    .bind(TASK)
+    .execute(&fixture.pool)
+    .await
+    .expect("fixture ticket");
 }

@@ -11,10 +11,10 @@ use std::{
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-pub struct ProcessFiles(PathBuf);
+pub(super) struct ProcessFiles(PathBuf);
 
 impl ProcessFiles {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let work = std::env::var_os("CHECKLIST_SERVER_BASE_WORK").map_or_else(
             || {
                 let exe = std::env::current_exe().unwrap();
@@ -38,11 +38,11 @@ impl ProcessFiles {
         Self(path)
     }
 
-    pub fn path(&self, name: &str) -> PathBuf {
+    pub(super) fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
 
-    pub fn put(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
+    pub(super) fn put(&self, name: &str, contents: impl AsRef<[u8]>) -> PathBuf {
         let path = self.path(name);
         OpenOptions::new()
             .write(true)
@@ -56,11 +56,11 @@ impl ProcessFiles {
         path
     }
 
-    pub fn logs(&self) -> File {
+    pub(super) fn logs(&self) -> File {
         File::create(self.path("server.log")).unwrap()
     }
 
-    pub fn configure(
+    pub(super) fn configure(
         &self,
         command: &mut Command,
         client: SocketAddr,
@@ -97,7 +97,7 @@ impl ProcessFiles {
     }
 }
 
-pub fn toml_path(path: &Path) -> String {
+pub(super) fn toml_path(path: &Path) -> String {
     // Cargo and Linux fixture directories contain no TOML quote characters.
     format!("'{}'", path.display())
 }

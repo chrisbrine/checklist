@@ -1,13 +1,4 @@
 mod commands;
-mod host;
-#[path = "move_tool/export/mod.rs"] mod move_tool;
-#[path = "move_tool/import/mod.rs"] pub mod move_import;
-mod shim;
-pub mod source_capture;
-#[path = "providers/codex_cli/mod.rs"] mod providers;
-#[path = "providers/codex_desktop/mod.rs"] pub mod desktop_providers;
-#[path = "providers/codex_handoff/mod.rs"] pub mod codex_handoff;
-#[path = "providers/t3/mod.rs"] pub mod t3;
 
 use checklist_client::commands::DEFAULT_ORIGIN;
 use clap::Parser;
@@ -26,9 +17,15 @@ struct Cli {
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> ExitCode {
-    if let Some(code) = move_import::dispatch() { return code; }
-    if let Some(code) = move_tool::dispatch() { return code; }
-    if let Some(code) = providers::dispatch().await { return code; }
+    if let Some(code) = checklist_cli_move::dispatch_import() {
+        return code;
+    }
+    if let Some(code) = checklist_cli_move::dispatch_export() {
+        return code;
+    }
+    if let Some(code) = checklist_cli_native::dispatch().await {
+        return code;
+    }
     let cli = Cli::parse();
     if !matches!(cli.command, Command::Server { .. })
         && checklist_client::commands::validate_origin(&cli.server).is_err()

@@ -2,9 +2,7 @@
 
 mod admission;
 mod gate;
-#[allow(dead_code)]
 #[path = "../identity/fixtures.rs"]
-mod identity_fixture;
-#[allow(dead_code)]
+pub mod identity_fixture;
 #[path = "../../../checklist-api/src/object_routes/mod.rs"]
-mod object_routes;
+pub mod object_routes;

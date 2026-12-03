@@ -1,6 +1,6 @@
 mod move_export {
     mod descriptor_regression;
-    pub mod fixture;
+    pub(super) mod fixture;
     mod regressions;
 }
 
@@ -19,6 +19,35 @@ fn every_swift_family_has_an_ordered_verified_stream_and_the_deleted_event_tail_
     assert_eq!(first["schema_version"], 6);
     assert_eq!(first["event_head"], "10");
     assert_eq!(first["sqlite_event_high_water"], "9007199254740993");
+    check_manifest_fields(&first);
+    check_family_streams(&fixture, &first);
+    let families = first["families"].as_array().unwrap();
+    let project = fixture.rows("first", "records--project");
+    assert_eq!(project[0]["source_ordinal"], "-42");
+    let messages = fixture.rows("first", "records--message");
+    let ids: Vec<_> = messages
+        .iter()
+        .map(|r| r["key"][0].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        ids,
+        ["fixture-message", "m-a", "m-a\0z", "m-é", "m-é", "m-🧾"]
+    );
+    assert_eq!(messages[2]["source_ordinal"], "903");
+    let tag = fixture.rows("first", "records--tag");
+    assert_eq!(tag[1]["source_epic_payload"], "payload_too_large");
+    assert_eq!(tag[2]["revision"], "9007199254740993");
+    assert_eq!(tag[2]["body"]["data"]["revision"], "9007199254740993");
+    check_event_tail(&fixture);
+    assert_eq!(
+        families.iter().find(|f| f["table"] == "cursors").unwrap()["counts"]["excluded"],
+        1
+    );
+    fixture.verify_seal("first", &first);
+    fixture.verify_source_unchanged();
+}
+
+fn check_manifest_fields(first: &Value) {
     let fields: BTreeSet<_> = first
         .as_object()
         .unwrap()
@@ -44,6 +73,9 @@ fn every_swift_family_has_an_ordered_verified_stream_and_the_deleted_event_tail_
             "source_incarnation",
         ])
     );
+}
+
+fn check_family_streams(fixture: &Fixture, first: &Value) {
     let registry: BTreeSet<_> = FAMILIES.split_whitespace().collect();
     assert_eq!(registry.len(), 64);
     let families = first["families"].as_array().unwrap();
@@ -77,22 +109,9 @@ fn every_swift_family_has_an_ordered_verified_stream_and_the_deleted_event_tail_
         assert_eq!(family["sha256"], sha(&bytes));
         assert!(bytes.ends_with(b"\n"));
     }
-    let project = fixture.rows("first", "records--project");
-    assert_eq!(project[0]["source_ordinal"], "-42");
-    let messages = fixture.rows("first", "records--message");
-    let ids: Vec<_> = messages
-        .iter()
-        .map(|r| r["key"][0].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        ids,
-        ["fixture-message", "m-a", "m-a\0z", "m-é", "m-é", "m-🧾"]
-    );
-    assert_eq!(messages[2]["source_ordinal"], "903");
-    let tag = fixture.rows("first", "records--tag");
-    assert_eq!(tag[1]["source_epic_payload"], "payload_too_large");
-    assert_eq!(tag[2]["revision"], "9007199254740993");
-    assert_eq!(tag[2]["body"]["data"]["revision"], "9007199254740993");
+}
+
+fn check_event_tail(fixture: &Fixture) {
     let event_rows = fixture.rows("first", "events--events");
     assert_eq!(event_rows[0]["key"][0], 2);
     assert_eq!(event_rows[1]["key"][0], 10);
@@ -105,12 +124,6 @@ fn every_swift_family_has_an_ordered_verified_stream_and_the_deleted_event_tail_
     assert!(first_event.starts_with("{\"body\":{"));
     let allocation = fixture.rows("first", "sqlite_sequence--events");
     assert_eq!(allocation[0]["body"]["seq"], "9007199254740993");
-    assert_eq!(
-        families.iter().find(|f| f["table"] == "cursors").unwrap()["counts"]["excluded"],
-        1
-    );
-    fixture.verify_seal("first", &first);
-    fixture.verify_source_unchanged();
 }
 
 #[test]
@@ -193,38 +206,46 @@ fn redacts_nested_authority_and_keeps_exact_backup_proof_and_graph_audit() {
             kept[0]["body"]["value"][0]["attachment_id"],
             "fixture-attachment"
         );
-        let backup = fixture.rows("output", "metadata--command-operation");
-        let body = &backup[0]["body"];
-        assert_eq!(body["value"]["state"], "failed");
-        assert_eq!(body["value"]["error"]["code"], "OPERATION_INTERRUPTED");
-        assert!(body["value"]["error_result_command_id"].is_string());
-        if case == "valid" {
-            let proof = &body["backup_commit_proof"];
-            assert_eq!(proof["source_incarnation"], report["source_incarnation"]);
-            assert_eq!(proof["receipt"]["data"]["status"], "complete");
-            assert!(proof["receipt"]["data"].get("path").is_none());
-        } else {
-            assert!(body.get("backup_commit_proof").is_none());
-        }
-        let jobs = fixture.rows("output", "records--storage_job");
-        let page = jobs
-            .iter()
-            .find(|row| row["body"]["data"]["cause"] == "descriptor_page")
-            .unwrap();
-        assert_eq!(
-            page["body"]["data"]["media_initial_files"][0]["status"],
-            "held"
-        );
-        let receipt = jobs
-            .iter()
-            .find(|row| row["body"]["data"]["cause"] == "media_round_delete")
-            .unwrap();
-        assert_eq!(receipt["source_ordinal"], "952");
-        let watermark = fixture.rows("output", "metadata--ticket-cleanup-backup-seen");
-        assert_eq!(watermark[0]["body"]["value"], "9223372036854775807");
-        let consumed = fixture.rows("output", "metadata--ticket-cleanup-copy-retry-seen");
-        assert_eq!(consumed[0]["body"]["value"], true);
+        check_backup_proof(&fixture, case, &report);
+        check_graph_audit(&fixture);
     }
+}
+
+fn check_backup_proof(fixture: &Fixture, case: &str, report: &Value) {
+    let backup = fixture.rows("output", "metadata--command-operation");
+    let body = &backup[0]["body"];
+    assert_eq!(body["value"]["state"], "failed");
+    assert_eq!(body["value"]["error"]["code"], "OPERATION_INTERRUPTED");
+    assert!(body["value"]["error_result_command_id"].is_string());
+    if case == "valid" {
+        let proof = &body["backup_commit_proof"];
+        assert_eq!(proof["source_incarnation"], report["source_incarnation"]);
+        assert_eq!(proof["receipt"]["data"]["status"], "complete");
+        assert!(proof["receipt"]["data"].get("path").is_none());
+    } else {
+        assert!(body.get("backup_commit_proof").is_none());
+    }
+}
+
+fn check_graph_audit(fixture: &Fixture) {
+    let jobs = fixture.rows("output", "records--storage_job");
+    let page = jobs
+        .iter()
+        .find(|row| row["body"]["data"]["cause"] == "descriptor_page")
+        .unwrap();
+    assert_eq!(
+        page["body"]["data"]["media_initial_files"][0]["status"],
+        "held"
+    );
+    let receipt = jobs
+        .iter()
+        .find(|row| row["body"]["data"]["cause"] == "media_round_delete")
+        .unwrap();
+    assert_eq!(receipt["source_ordinal"], "952");
+    let watermark = fixture.rows("output", "metadata--ticket-cleanup-backup-seen");
+    assert_eq!(watermark[0]["body"]["value"], "9223372036854775807");
+    let consumed = fixture.rows("output", "metadata--ticket-cleanup-copy-retry-seen");
+    assert_eq!(consumed[0]["body"]["value"], true);
 }
 
 #[test]

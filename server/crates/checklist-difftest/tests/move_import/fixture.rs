@@ -26,14 +26,14 @@ const WORKER: &str = "fictional-worker";
 const SOURCE: &str = "00000000-0000-4000-8000-00000000007b";
 const FENCE: &str = "00000000-0000-4000-8000-00000000007f";
 
-pub struct Services {
+pub(super) struct Services {
     db: PgConnectOptions,
     s3: ImportStorage,
     scratch: PathBuf,
 }
 
 impl Services {
-    pub fn load() -> Option<Self> {
+    pub(super) fn load() -> Option<Self> {
         let Some(database) = std::env::var_os("CHECKLIST_TEST_DATABASE_URL") else {
             eprintln!("move_import skipped: disposable PostgreSQL and Garage are unset");
             return None;
@@ -62,7 +62,7 @@ impl Services {
         Some(Self { db, s3, scratch })
     }
 
-    pub async fn target(&self) -> Target {
+    pub(super) async fn target(&self) -> Target {
         // The database name is derived exclusively from a fresh UUID.
         let name = format!("move_{}", Uuid::new_v4().simple());
         let harness = PgPool::connect_with(self.db.clone()).await.unwrap();
@@ -100,7 +100,7 @@ impl Services {
     }
 }
 
-pub struct Synthetic {
+pub(super) struct Synthetic {
     pub root: PathBuf,
     pub bundle: PathBuf,
     pub fence: PathBuf,
@@ -109,7 +109,7 @@ pub struct Synthetic {
 }
 
 impl Synthetic {
-    pub fn exported(services: &Services) -> Self {
+    pub(super) fn exported(services: &Services) -> Self {
         let root = services
             .scratch
             .join(format!("7Ab-export-{}", Uuid::new_v4()));
@@ -155,7 +155,7 @@ impl Synthetic {
         )
     }
 
-    pub fn projection(services: &Services, case: &str) -> Self {
+    pub(super) fn projection(services: &Services, case: &str) -> Self {
         let root = services
             .scratch
             .join(format!("7Ab-projection-{}", Uuid::new_v4()));
@@ -230,7 +230,7 @@ impl Synthetic {
         }
     }
 
-    pub fn verify_source_unchanged(&self) {
+    pub(super) fn verify_source_unchanged(&self) {
         for (path, original) in &self.unchanged {
             assert_eq!(
                 file_digest(path),
@@ -255,11 +255,11 @@ fn exporter_binary() -> PathBuf {
         })
 }
 
-pub fn file_digest(path: &Path) -> Digest {
+pub(super) fn file_digest(path: &Path) -> Digest {
     digest(&fs::read(path).unwrap())
 }
 
-pub struct Target {
+pub(super) struct Target {
     pub pool: PgPool,
     pub destination: Destination,
     pub objects: ImportStorage,
@@ -267,11 +267,11 @@ pub struct Target {
 }
 
 impl Target {
-    pub fn open(&self, fixture: &Synthetic) -> Importer {
+    pub(super) fn open(&self, fixture: &Synthetic) -> Importer {
         self.open_with_digest(fixture, fixture.manifest).unwrap()
     }
 
-    pub fn open_with_budget(&self, fixture: &Synthetic, budget: i64) -> Importer {
+    pub(super) fn open_with_budget(&self, fixture: &Synthetic, budget: i64) -> Importer {
         self.open_with_inputs(
             fixture,
             fixture.manifest,
@@ -282,7 +282,7 @@ impl Target {
         .unwrap()
     }
 
-    pub fn open_with_digest(
+    pub(super) fn open_with_digest(
         &self,
         fixture: &Synthetic,
         digest: Digest,
@@ -296,7 +296,7 @@ impl Target {
         )
     }
 
-    pub fn open_with_inputs(
+    pub(super) fn open_with_inputs(
         &self,
         fixture: &Synthetic,
         digest: Digest,
@@ -319,7 +319,7 @@ impl Target {
         )
     }
 
-    pub async fn scalar<T>(&self, sql: &str) -> T
+    pub(super) async fn scalar<T>(&self, sql: &str) -> T
     where
         T: for<'row> sqlx::Decode<'row, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
     {
@@ -329,12 +329,12 @@ impl Target {
             .unwrap()
     }
 
-    pub async fn mode(&self) -> String {
+    pub(super) async fn mode(&self) -> String {
         self.scalar("SELECT admission_mode FROM checklist.installation")
             .await
     }
 
-    pub async fn seed_owner(&self, owner: &Key) {
+    pub(super) async fn seed_owner(&self, owner: &Key) {
         seed_issuer(
             &self.pool,
             "fictional-owner-device",
@@ -342,12 +342,11 @@ impl Target {
             "owner_device",
             owner,
             "owner_signing",
-            1,
         )
         .await;
     }
 
-    pub async fn seed_worker(&self, machine: &Key) {
+    pub(super) async fn seed_worker(&self, machine: &Key) {
         seed_issuer(
             &self.pool,
             "fictional-machine",
@@ -355,7 +354,6 @@ impl Target {
             "machine",
             machine,
             "machine_attestation",
-            1,
         )
         .await;
         sqlx::query(
@@ -395,14 +393,14 @@ impl Target {
         ).bind(checklist_store::importer::hex(&digest(&value))).execute(&self.pool).await.unwrap();
     }
 
-    pub async fn seed_worker_machine_grant(&self) {
+    pub(super) async fn seed_worker_machine_grant(&self) {
         sqlx::query(
             "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,workspace_id,capabilities)
              VALUES ('fictional-project','fictional-machine',1,'fictional-workspace','{}')",
         ).execute(&self.pool).await.unwrap();
     }
 
-    pub fn restore_statement(&self) -> RestoreVerification {
+    pub(super) fn restore_statement(&self) -> RestoreVerification {
         RestoreVerification {
             server: self.destination.server,
             source_incarnation: self.destination.incarnation,
@@ -417,7 +415,7 @@ impl Target {
         }
     }
 
-    pub async fn fence_for_restore(&self) {
+    pub(super) async fn fence_for_restore(&self) {
         Store::for_verified_primary(
             self.pool.clone(),
             Identity {
@@ -431,7 +429,7 @@ impl Target {
         .unwrap();
     }
 
-    pub async fn restore(
+    pub(super) async fn restore(
         &self,
         verifier: &Key,
         proof: &Signed<RestoreVerification>,
@@ -439,7 +437,7 @@ impl Target {
         fence_restored_application(&self.pool, verifier.public(), proof).await
     }
 
-    pub fn owner_link(&self, _: &Synthetic, snapshot: Digest, legacy: &str) -> IdentityLink {
+    pub(super) fn owner_link(&self, _: &Synthetic, snapshot: Digest, legacy: &str) -> IdentityLink {
         IdentityLink {
             destination: self.destination,
             source_snapshot: snapshot,
@@ -454,7 +452,7 @@ impl Target {
         }
     }
 
-    pub fn worker_link(&self, _: &Synthetic, snapshot: Digest) -> IdentityLink {
+    pub(super) fn worker_link(&self, _: &Synthetic, snapshot: Digest) -> IdentityLink {
         IdentityLink {
             destination: self.destination,
             source_snapshot: snapshot,
@@ -479,7 +477,7 @@ impl Target {
         }
     }
 
-    pub fn verification(
+    pub(super) fn verification(
         &self,
         fixture: &Synthetic,
         snapshot: Digest,
@@ -498,7 +496,7 @@ impl Target {
         }
     }
 
-    pub fn approval(&self, receipt: &Signed<IndependentVerification>) -> CutoverApproval {
+    pub(super) fn approval(&self, receipt: &Signed<IndependentVerification>) -> CutoverApproval {
         CutoverApproval {
             verification_digest: receipt.evidence_digest().unwrap(),
             destination: self.destination,
@@ -516,21 +514,20 @@ async fn seed_issuer(
     kind: &str,
     key: &Key,
     purpose: &str,
-    generation: i64,
 ) {
     sqlx::query(
         "WITH saved AS (INSERT INTO checklist.issuer_bindings(id,principal,kind,generation,created_at)
          VALUES ($1,$2,$3,$4,clock_timestamp()) RETURNING id)
          INSERT INTO checklist.issuer_keys (issuer_id,generation,purpose,public_key,fingerprint)
          SELECT id,$4,$5,$6,$7 FROM saved",
-    ).bind(device).bind(principal).bind(kind).bind(generation).bind(purpose)
+    ).bind(device).bind(principal).bind(kind).bind(1_i64).bind(purpose)
         .bind(key.public()).bind(&digest(key.public())[..]).execute(pool).await.unwrap();
 }
 
-pub struct Key(EcdsaKeyPair);
+pub(super) struct Key(EcdsaKeyPair);
 
 impl Key {
-    pub fn new() -> Self {
+    pub(super) fn new() -> Self {
         let random = SystemRandom::new();
         let bytes =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
@@ -540,13 +537,13 @@ impl Key {
         )
     }
 
-    pub fn public(&self) -> &[u8] {
+    pub(super) fn public(&self) -> &[u8] {
         self.0.public_key().as_ref()
     }
 
     // A Value bound selects the Serialize implementation without a direct
     // serde dependency in this gate's manifest.
-    pub fn signature<T>(&self, purpose: &str, value: &T) -> Vec<u8>
+    pub(super) fn signature<T>(&self, purpose: &str, value: &T) -> Vec<u8>
     where
         for<'a> serde_json::Value: From<Proof<'a, T>>,
     {
@@ -559,7 +556,7 @@ impl Key {
             .to_vec()
     }
 
-    pub fn signed<T>(&self, purpose: &str, statement: T) -> Signed<T>
+    pub(super) fn signed<T>(&self, purpose: &str, statement: T) -> Signed<T>
     where
         for<'a> serde_json::Value: From<Proof<'a, T>>,
     {

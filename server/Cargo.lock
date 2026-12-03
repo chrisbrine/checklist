@@ -854,8 +854,63 @@ dependencies = [
 name = "checklist-cli"
 version = "0.1.0"
 dependencies = [
+ "checklist-cli-host",
+ "checklist-cli-move",
+ "checklist-cli-native",
  "checklist-client",
  "clap",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "checklist-cli-capture"
+version = "0.1.0"
+dependencies = [
+ "checklist-client",
+ "libc",
+ "ring",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-cli-host"
+version = "0.1.0"
+dependencies = [
+ "checklist-client",
+ "libc",
+ "serde",
+ "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-cli-move"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "libc",
+ "libsqlite3-sys",
+ "ring",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-cli-native"
+version = "0.1.0"
+dependencies = [
+ "checklist-cli-capture",
+ "checklist-cli-host",
+ "checklist-client",
  "libc",
  "libsqlite3-sys",
  "ring",

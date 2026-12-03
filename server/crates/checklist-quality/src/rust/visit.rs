@@ -12,6 +12,7 @@ pub(super) struct Analyzer {
     directory: Vec<String>,
     test_only: bool,
     trait_impl: bool,
+    serde_fields: bool,
     depth: usize,
 }
 
@@ -26,6 +27,7 @@ impl Analyzer {
             directory: Vec::new(),
             test_only: false,
             trait_impl: false,
+            serde_fields: false,
             depth: 0,
         }
     }
@@ -51,19 +53,27 @@ impl Analyzer {
         self.scope = old_subject;
     }
 
-    fn declare_when(&mut self, should_declare: bool, name: &str, span: Span, public: bool) {
+    fn declare_when(
+        &mut self,
+        should_declare: bool,
+        name: &str,
+        span: Span,
+        public: bool,
+        derived_use: bool,
+    ) {
         if should_declare {
-            self.declare(name, span, public);
+            self.declare(name, span, public, derived_use);
         }
     }
 
-    fn declare(&mut self, name: &str, span: Span, public: bool) {
+    fn declare(&mut self, name: &str, span: Span, public: bool, derived_use: bool) {
         self.result.declarations.push(Declaration {
             name: name.into(),
             subject: self.scope.clone(),
             range: Location::of(span),
             public,
             test_only: self.test_only,
+            derived_use,
         });
     }
 
@@ -144,12 +154,16 @@ impl<'ast> Visit<'ast> for Analyzer {
             visit::visit_item(self, item);
             return;
         };
+        let serde_fields = matches!(item, Item::Struct(_) | Item::Enum(_))
+            && symbols::has_serde_derive(info.attrs);
+        let previous_serde_fields = std::mem::replace(&mut self.serde_fields, serde_fields);
         self.within(info.attrs, span, |this| {
             this.named(&info.name, span, |this| {
-                this.declare_when(info.candidate, &info.name, span, info.public);
+                this.declare_when(info.candidate, &info.name, span, info.public, false);
                 visit::visit_item(this, item);
             });
         });
+        self.serde_fields = previous_serde_fields;
     }
 
     fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
@@ -214,6 +228,7 @@ impl<'ast> Visit<'ast> for Analyzer {
                     range: Location::of(span),
                     public: true,
                     test_only: self.test_only,
+                    derived_use: false,
                 });
             }
         }
@@ -230,7 +245,7 @@ impl<'ast> Visit<'ast> for Analyzer {
         let span = item.span();
         self.within(info.attrs, span, |this| {
             this.named(&info.name, span, |this| {
-                this.declare_when(!this.trait_impl, &info.name, span, info.public);
+                this.declare_when(!this.trait_impl, &info.name, span, info.public, false);
                 visit::visit_impl_item(this, item);
             });
         });
@@ -261,7 +276,7 @@ impl<'ast> Visit<'ast> for Analyzer {
         let span = item.span();
         self.within(info.attrs, span, |this| {
             this.named(&info.name, span, |this| {
-                this.declare(&info.name, span, info.public);
+                this.declare(&info.name, span, info.public, false);
                 visit::visit_foreign_item(this, item);
             });
         });
@@ -275,7 +290,7 @@ impl<'ast> Visit<'ast> for Analyzer {
         let public = matches!(field.vis, Visibility::Public(_));
         self.within(&field.attrs, span, |this| {
             this.named(&name, span, |this| {
-                this.declare_when(public, &name, span, public);
+                this.declare_when(public, &name, span, public, this.serde_fields);
                 visit::visit_field(this, field);
             });
         });

@@ -1,6 +1,6 @@
 use crate::{
     harness::{Harness, success},
-    identity_fixture::{PROJECT, sign_command},
+    identity_fixture::{PROJECT, Signed, sign_command},
     scenarios::publication,
 };
 use checklist_store::{
@@ -9,16 +9,47 @@ use checklist_store::{
 };
 use serde_json::{Value, json};
 
-pub async fn run() {
+pub(crate) async fn run() {
     let h = Harness::new().await;
     h.seed_type().await;
+    let (round, item, omitted, unrelated_item) = predecessor(&h).await;
+    let (source_item, source_target, decision) = accept(&h, &round["id"], &item["id"]).await;
+    let (req, atomic_refusal) =
+        refuse_unpublished_source(&h, &round, &item, &omitted, &decision).await;
+    let (worker_args, worker_gate) = assert_worker_gate(&h, &round, &item, &decision).await;
+    let signed = sign_command(&h.fixture, M::RoundSuccessor.name(), Some(PROJECT), &req).await;
+    let owner = write_owner_successor(&h, &req, &signed, true).await;
+    let owner_decision = assert_carried_owner_candidate(
+        &h,
+        &owner["successor"]["items"][0],
+        &source_target,
+        &decision,
+        &unrelated_item,
+    )
+    .await;
+    let withdrawal = assert_linked_withdrawal(&h, &round, &item, &source_item, &decision).await;
+    let worker_decision = allow_worker_successor(&h, &worker_args, &source_target, &decision).await;
+    let same_id_replay = close_and_replay_owner_successor(&h, &round, &req, &signed, &owner).await;
+    let changed_reason = assert_changed_basis(&h, &round, &item, &decision, &source_target).await;
+
+    let trace = json!({"atomic_refusal":atomic_refusal,"worker_gate":worker_gate,
+        "same_basis_carried":owner["successor"]["items"][0]["carried"],"same_id_replay":same_id_replay,
+        "owner_origin":owner_decision["origin"],"worker_origin":worker_decision["origin"],
+        "withdrawal":withdrawal,"changed_basis_reason":changed_reason});
+    let expected: Value =
+        serde_json::from_str(include_str!("../../fixtures/3Gc/successor.json")).unwrap();
+    assert_eq!(trace, expected);
+    println!("3Gc successor {trace}");
+}
+
+async fn predecessor(h: &Harness) -> (Value, Value, Value, Value) {
     let round = h
         .author(
             A::RoundCreate,
             &json!({"type_id":"fixture-text","title":"Predecessor"}),
         )
         .await;
-    let item = make_item(&h, &round["id"], "Reviewed source").await;
+    let item = make_item(h, &round["id"], "Reviewed source").await;
     let omitted = h
         .author(
             A::ItemCreate,
@@ -31,50 +62,43 @@ pub async fn run() {
             &json!({"type_id":"fixture-text","title":"Unrelated round"}),
         )
         .await;
-    let unrelated_item = make_item(&h, &other_round["id"], "Unrelated source").await;
+    let unrelated_item = make_item(h, &other_round["id"], "Unrelated source").await;
     let mut publish = publication(&h.preview(&round["id"]).await);
     publish["items"]
         .as_array_mut()
         .unwrap()
         .retain(|entry| entry["item_id"] == item["id"]);
     success(h.publish(&publish, false).await.0).unwrap();
-    let (source_item, source_target, decision) = accept(&h, &round["id"], &item["id"]).await;
+    (round, item, omitted, unrelated_item)
+}
 
-    let mut req = successor_args(&h, &round["id"], &item["id"], &decision["id"], false).await;
+async fn refuse_unpublished_source(
+    h: &Harness,
+    round: &Value,
+    item: &Value,
+    omitted: &Value,
+    decision: &Value,
+) -> (Value, String) {
+    let req = successor_args(h, &round["id"], &item["id"], &decision["id"], false).await;
     let mut invalid = req.clone();
     invalid["items"]
         .as_array_mut()
         .unwrap()
         .push(json!({"item_id":omitted["id"]}));
     let atomic_refusal = h.decide(M::RoundSuccessor, &invalid).await.unwrap_err();
-    assert_eq!(successor_count(&h, &round["id"]).await, 0);
+    assert_eq!(successor_count(h, &round["id"]).await, 0);
 
-    let worker_args = successor_args(&h, &round["id"], &item["id"], &decision["id"], true).await;
-    let receipt = h
-        .worker_command(M::RoundSuccessor, &worker_args)
-        .await
-        .unwrap();
-    let worker_gate = success(h.settle_successor(receipt, true).await).unwrap_err();
-    let signed = sign_command(&h.fixture, M::RoundSuccessor.name(), Some(PROJECT), &req).await;
-    let owner_write = || {
-        h.service.write(
-            &h.fixture.owner.access_token,
-            M::RoundSuccessor,
-            PROJECT,
-            &req,
-            signed.mutation(),
-        )
-    };
-    let owner = success(
-        h.settle_successor(owner_write().await.unwrap(), false)
-            .await,
-    )
-    .unwrap();
-    assert_eq!(owner["state"], "draft");
-    assert_eq!(owner["predecessor_manifest_id"], req["manifest_id"]);
-    let owner_result = &owner["successor"]["items"][0];
-    assert_eq!(owner["successor"]["items"].as_array().unwrap().len(), 1);
-    let owner_decision = check_carried(&h, owner_result, &source_target, &decision, None).await;
+    (req, atomic_refusal)
+}
+
+async fn assert_carried_owner_candidate(
+    h: &Harness,
+    owner_result: &Value,
+    source_target: &authoring::Record,
+    decision: &Value,
+    unrelated_item: &Value,
+) -> Value {
+    let carried = check_carried(h, owner_result, source_target, decision, None).await;
     let mut db = h.fixture.pool.acquire().await.unwrap();
     let copied_item = get_record(
         &mut db,
@@ -106,39 +130,43 @@ pub async fn run() {
         .expect("unrelated candidate");
     assert_eq!(crate::harness::fault(unrelated), "NOT_FOUND");
     drop(db);
+    carried
+}
 
-    let mut withdraw = observation(&h, &round["id"], false).await;
-    withdraw["items"] = json!([{"item_id":item["id"], "expected_revision":source_item.body["revision"],
-        "decision_id":decision["id"]}]);
-    let withdrawal = h.decide(M::Withdraw, &withdraw).await.unwrap_err();
-
+async fn allow_worker_successor(
+    h: &Harness,
+    worker_args: &Value,
+    source_target: &authoring::Record,
+    decision: &Value,
+) -> Value {
     sqlx::query("UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1")
         .bind(PROJECT)
         .execute(&h.fixture.pool)
         .await
         .unwrap();
     let receipt = h
-        .worker_command(M::RoundSuccessor, &worker_args)
+        .worker_command(M::RoundSuccessor, worker_args)
         .await
         .unwrap();
     let worker = success(h.settle_successor(receipt, true).await).unwrap();
     let worker_result = &worker["successor"]["items"][0];
-    let worker_decision = check_carried(
-        &h,
+    check_carried(
+        h,
         worker_result,
-        &source_target,
-        &decision,
+        source_target,
+        decision,
         Some(&h.worker.issuer_id),
     )
-    .await;
-    let finish = observation(&h, &round["id"], false).await;
-    assert_eq!(
-        h.decide(M::RoundFinish, &finish).await.unwrap()["state"],
-        "closed"
-    );
-    let same_id_replay = success(owner_write().await.unwrap()).unwrap() == owner;
-    assert_eq!(successor_count(&h, &round["id"]).await, 2);
+    .await
+}
 
+async fn assert_changed_basis(
+    h: &Harness,
+    round: &Value,
+    item: &Value,
+    decision: &Value,
+    source_target: &authoring::Record,
+) -> Value {
     h.decide(
         M::ContextApprove,
         &json!({"kind":"direction","type_id":"fixture-text",
@@ -146,7 +174,7 @@ pub async fn run() {
     )
     .await
     .unwrap();
-    req = successor_args(&h, &round["id"], &item["id"], &decision["id"], false).await;
+    let req = successor_args(h, &round["id"], &item["id"], &decision["id"], false).await;
     let changed = h.decide(M::RoundSuccessor, &req).await.unwrap();
     let changed_item = &changed["items"][0];
     let changed_outcome = &changed["successor"]["items"][0];
@@ -164,16 +192,9 @@ pub async fn run() {
         changed_item["draft_target"]["review_basis_signature"],
         source_target.body["review_basis_signature"]
     );
-    assert_eq!(successor_count(&h, &round["id"]).await, 3);
+    assert_eq!(successor_count(h, &round["id"]).await, 3);
 
-    let trace = json!({"atomic_refusal":atomic_refusal,"worker_gate":worker_gate,
-        "same_basis_carried":owner_result["carried"],"same_id_replay":same_id_replay,
-        "owner_origin":owner_decision["origin"],"worker_origin":worker_decision["origin"],
-        "withdrawal":withdrawal,"changed_basis_reason":changed_outcome["reason"]});
-    let expected: Value =
-        serde_json::from_str(include_str!("../../fixtures/3Gc/successor.json")).unwrap();
-    assert_eq!(trace, expected);
-    println!("3Gc successor {trace}");
+    changed_outcome["reason"].clone()
 }
 
 async fn make_item(h: &Harness, round: &Value, title: &str) -> Value {
@@ -296,4 +317,72 @@ async fn successor_count(h: &Harness, source: &Value) -> i64 {
     .fetch_one(&h.fixture.pool)
     .await
     .unwrap()
+}
+
+async fn assert_worker_gate(
+    h: &Harness,
+    round: &Value,
+    item: &Value,
+    decision: &Value,
+) -> (Value, String) {
+    let worker_args = successor_args(h, &round["id"], &item["id"], &decision["id"], true).await;
+    let receipt = h
+        .worker_command(M::RoundSuccessor, &worker_args)
+        .await
+        .unwrap();
+    let worker_gate = success(h.settle_successor(receipt, true).await).unwrap_err();
+    (worker_args, worker_gate)
+}
+
+async fn write_owner_successor(h: &Harness, req: &Value, signed: &Signed, settle: bool) -> Value {
+    let receipt = {
+        h.service.write(
+            &h.fixture.owner.access_token,
+            M::RoundSuccessor,
+            PROJECT,
+            req,
+            signed.mutation(),
+        )
+    }
+    .await
+    .unwrap();
+    if !settle {
+        return success(receipt).unwrap();
+    }
+    let owner = success(h.settle_successor(receipt, false).await).unwrap();
+    assert_eq!(owner["state"], "draft");
+    assert_eq!(owner["predecessor_manifest_id"], req["manifest_id"]);
+    assert_eq!(owner["successor"]["items"].as_array().unwrap().len(), 1);
+    owner
+}
+
+async fn assert_linked_withdrawal(
+    h: &Harness,
+    round: &Value,
+    item: &Value,
+    source_item: &authoring::Record,
+    decision: &Value,
+) -> String {
+    let mut withdraw = observation(h, &round["id"], false).await;
+    withdraw["items"] = json!([{"item_id":item["id"], "expected_revision":source_item.body["revision"],
+        "decision_id":decision["id"]}]);
+    h.decide(M::Withdraw, &withdraw).await.unwrap_err()
+}
+
+async fn close_and_replay_owner_successor(
+    h: &Harness,
+    round: &Value,
+    req: &Value,
+    signed: &Signed,
+    owner: &Value,
+) -> bool {
+    let finish = observation(h, &round["id"], false).await;
+    assert_eq!(
+        h.decide(M::RoundFinish, &finish).await.unwrap()["state"],
+        "closed"
+    );
+    let same_id_replay = write_owner_successor(h, req, signed, false).await == *owner;
+    assert_eq!(successor_count(h, &round["id"]).await, 2);
+
+    same_id_replay
 }

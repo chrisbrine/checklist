@@ -104,6 +104,7 @@ struct Declaration {
     range: Location,
     public: bool,
     test_only: bool,
+    derived_use: bool,
 }
 
 struct Reference {

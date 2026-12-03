@@ -1,9 +1,8 @@
 //! 4B on the disposable PostgreSQL 19 and Garage 2.6 service gate.
 #[path = "object_retention/cases.rs"]
 mod cases;
-#[allow(dead_code)] // Shared fixtures include cases for other gates.
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 
 static MEASUREMENT: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 

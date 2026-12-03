@@ -1,8 +1,7 @@
 //! 3Hb drives real signed admission, receipts and retention in disposable PostgreSQL.
 
-#[allow(dead_code, reason = "Shared identity fixture serves multiple gates.")]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 
 #[path = "backup_records/scenarios.rs"]
 mod scenarios;

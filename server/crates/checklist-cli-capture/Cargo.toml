@@ -1,0 +1,23 @@
+[package]
+name = "checklist-cli-capture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+checklist-client = { path = "../checklist-client" }
+libc = "0.2"
+ring.workspace = true
+serde.workspace = true
+serde_jcs.workspace = true
+serde_json.workspace = true
+time.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+checklist-client = { path = "../checklist-client" }
+ring.workspace = true
+serde_jcs.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["parsing"] }
+uuid.workspace = true

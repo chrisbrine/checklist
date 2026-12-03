@@ -1,4 +1,4 @@
-use checklist_difftest::invocation::{Comparison, paired_tests};
+use checklist_difftest::invocation::{Comparison, PAIRED_TARGETS, paired_target, paired_tests};
 use std::{
     env,
     fs::OpenOptions,
@@ -96,50 +96,16 @@ fn assembled(comparison: Comparison) -> Result<(), String> {
         return Err("missing CHECKLIST_3I_REFERENCE_DIR".into());
     }
     let mut receipt = format!("3I Swift comparison candidate {candidate}\n");
-    for (target, is_parity) in [("catalog", false), ("parity", true)] {
+    for &target in PAIRED_TARGETS {
         let selected: Vec<_> = tests
             .iter()
-            .filter(|test| test.starts_with("parity::") == is_parity)
+            .copied()
+            .filter(|test| paired_target(test) == Some(target))
             .collect();
         if selected.is_empty() {
             continue;
         }
-        let mut invocation = Command::new(env!("CARGO"));
-        invocation
-            .args([
-                "test",
-                "--locked",
-                "-p",
-                "checklist-difftest",
-                "--features",
-                "assembled-3i",
-                "--test",
-                target,
-                "--",
-                "--exact",
-                "--test-threads=1",
-                "--show-output",
-            ])
-            .args(selected.iter().copied())
-            .env("CHECKLIST_3I_REQUIRE_REFERENCE", "1")
-            .env("NO_COLOR", "1");
-        let output = invocation
-            .output()
-            .map_err(|error| format!("start 3I {target}: {error}"))?;
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        eprint!("{}", String::from_utf8_lossy(&output.stderr));
-        if !output.status.success() {
-            eprint!("{stdout}");
-            return Err(format!("3I {target} exited {}", output.status));
-        }
-        for test in selected {
-            let passed = format!("test {test} ... ok");
-            if !stdout.lines().any(|line| line == passed) {
-                return Err(format!("3I {target} did not pass registered case {test}"));
-            }
-            receipt.push_str(&format!("passed {target} {test}\n"));
-        }
-        receipt.push_str(&stdout);
+        receipt.push_str(&run_paired_target(target, &selected)?);
     }
     if comparison.evidence.as_os_str() == "-" {
         print!("{receipt}");
@@ -152,4 +118,45 @@ fn assembled(comparison: Comparison) -> Result<(), String> {
             .map_err(|error| format!("write 3I comparison evidence: {error}"))?;
     }
     Ok(())
+}
+
+fn run_paired_target(target: &str, selected: &[&str]) -> Result<String, String> {
+    let mut invocation = Command::new(env!("CARGO"));
+    invocation
+        .args([
+            "test",
+            "--locked",
+            "-p",
+            "checklist-difftest",
+            "--features",
+            "assembled-3i",
+            "--test",
+            target,
+            "--",
+            "--exact",
+            "--test-threads=1",
+            "--show-output",
+        ])
+        .args(selected.iter().copied())
+        .env("CHECKLIST_3I_REQUIRE_REFERENCE", "1")
+        .env("NO_COLOR", "1");
+    let output = invocation
+        .output()
+        .map_err(|error| format!("start 3I {target}: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+    if !output.status.success() {
+        eprint!("{stdout}");
+        return Err(format!("3I {target} exited {}", output.status));
+    }
+    let mut receipt = String::new();
+    for test in selected {
+        let passed = format!("test {test} ... ok");
+        if !stdout.lines().any(|line| line == passed) {
+            return Err(format!("3I {target} did not pass registered case {test}"));
+        }
+        receipt.push_str(&format!("passed {target} {test}\n"));
+    }
+    receipt.push_str(&stdout);
+    Ok(receipt)
 }

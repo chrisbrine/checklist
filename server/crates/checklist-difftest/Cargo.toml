@@ -4,6 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[[bin]]
+name = "checklist-difftest"
+test = false
+bench = false
+
 [features]
 # Enable the promotion tests when the production 3I server can be launched.
 assembled-3i = []

@@ -1,31 +1,9 @@
-use std::{fs, os::unix::fs::DirBuilderExt, path::Path, process::Command, time::Instant};
+use crate::swift_reference::{bounded, build};
+use std::{fs, os::unix::fs::DirBuilderExt, time::Instant};
 
-pub fn run() -> serde_json::Value {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .unwrap();
-    let fixed = root.join(".local/swift-ws/wSRV/src");
+pub(crate) fn run() -> serde_json::Value {
+    let (fixed, build) = build("incremental Swift build", "Swift reference build failed");
     let scratch = fixed.join("../.build");
-    let start = Instant::now();
-    let built = bounded(960)
-        .args([
-            "/usr/bin/nice",
-            "-n",
-            "15",
-            "/usr/bin/swift",
-            "build",
-            "--scratch-path",
-            "../.build",
-            "--target",
-            "ChecklistDifferentialReferenceTests",
-            "--disable-automatic-resolution",
-        ])
-        .current_dir(&fixed)
-        .status()
-        .expect("incremental Swift build");
-    assert!(built.success(), "Swift reference build failed");
-    let build = start.elapsed();
     let basename = format!("checklist-3b-{}", uuid::Uuid::new_v4());
     let directory = scratch
         .join(&basename)
@@ -73,14 +51,4 @@ pub fn run() -> serde_json::Value {
     })();
     fs::rename(&directory, &trash).expect("move owned Swift fixture to Trash");
     serde_json::from_slice(&execution.expect("observed Swift trace")).expect("valid Swift trace")
-}
-
-fn bounded(seconds: u16) -> Command {
-    let mut command = Command::new("/usr/bin/perl");
-    command.args([
-        "-e",
-        "alarm shift; exec @ARGV or die $!",
-        &seconds.to_string(),
-    ]);
-    command
 }

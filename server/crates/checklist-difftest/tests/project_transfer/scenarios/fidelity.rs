@@ -171,6 +171,11 @@ async fn portable_families_match_swift_and_survive_reexport() {
     let portable = c.successful(Method::Export, &json!({})).await;
     let expected: Value =
         serde_json::from_str(include_str!("../../../fixtures/3Hc/portable.json")).unwrap();
+    check_portable_parity(&portable, &expected);
+    check_inert_reexport(&portable, &expected).await;
+}
+
+fn check_portable_parity(portable: &Value, expected: &Value) {
     let mut selected = serde_json::Map::new();
     for (family, fields) in expected.as_object().unwrap() {
         let rows = portable[family]
@@ -191,7 +196,7 @@ async fn portable_families_match_swift_and_survive_reexport() {
         selected.insert(family.clone(), Value::Object(fields.collect()));
     }
     let selected = Value::Object(selected);
-    assert_eq!(selected, expected);
+    assert_eq!(selected, *expected);
     assert_eq!(portable["profiles"].as_array().unwrap().len(), 1);
     assert_eq!(portable["session"].as_array().unwrap().len(), 1);
     assert_eq!(portable["storage_job"].as_array().unwrap().len(), 2);
@@ -224,9 +229,11 @@ async fn portable_families_match_swift_and_survive_reexport() {
         assert!(!raw.contains(marker), "{marker}");
     }
     println!("3Hc portable {selected}");
+}
 
+async fn check_inert_reexport(portable: &Value, expected: &Value) {
     let destination = Case::new().await;
-    let (_, receipt) = import(&destination, &portable, "checklist-project/1").await;
+    let (_, receipt) = import(&destination, portable, "checklist-project/1").await;
     let again = destination.successful(Method::Export, &json!({})).await;
     let records = &again["import_record"];
     for (family, expected) in expected.as_object().unwrap() {

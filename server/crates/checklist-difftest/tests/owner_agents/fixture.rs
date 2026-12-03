@@ -19,10 +19,10 @@ use tokio::{
     task::JoinHandle,
 };
 
-pub use crate::identity_fixture::{OTHER_PROJECT, OWNER_ID, PROJECT};
-pub const TASK: &str = "ticket-café";
+pub(super) use crate::identity_fixture::{OTHER_PROJECT, OWNER_ID, PROJECT};
+pub(super) const TASK: &str = "ticket-café";
 
-pub struct Fixture {
+pub(super) struct Fixture {
     pub identity: identity_fixture::Fixture,
     pub machine: Credentials,
     pub agents: Vec<Credentials>,
@@ -34,7 +34,7 @@ pub struct Fixture {
 }
 
 impl Fixture {
-    pub async fn new() -> Self {
+    pub(super) async fn new() -> Self {
         let identity = identity_fixture::Fixture::new().await;
         identity.store.prepare_event_window().await.unwrap();
         let mut approval = identity_fixture::machine_approval(Permission::Write);
@@ -85,21 +85,26 @@ impl Fixture {
         }
     }
 
-    pub fn session(&self) -> &str {
+    pub(super) fn session(&self) -> &str {
         &self.agents[0].issuer_id
     }
 
-    pub async fn reenroll(&self) -> Credentials {
+    pub(super) async fn reenroll(&self) -> Credentials {
         self.identity
             .agent(&self.machine_key, &self.machine, &self.binding)
             .await
     }
 
-    pub fn owner(&self, route: &[&str], query: &[(&str, &str)]) -> RequestBuilder {
+    pub(super) fn owner(&self, route: &[&str], query: &[(&str, &str)]) -> RequestBuilder {
         self.get(&self.identity.owner.access_token, route, query)
     }
 
-    pub fn get(&self, token: &str, route: &[&str], query: &[(&str, &str)]) -> RequestBuilder {
+    pub(super) fn get(
+        &self,
+        token: &str,
+        route: &[&str],
+        query: &[(&str, &str)],
+    ) -> RequestBuilder {
         let mut url = self.url.clone();
         url.path_segments_mut().unwrap().clear().extend(route);
         if !query.is_empty() {
@@ -108,13 +113,13 @@ impl Fixture {
         self.client.get(url).bearer_auth(token)
     }
 
-    pub async fn unlinked_machine(&self) {
+    pub(super) async fn unlinked_machine(&self) {
         let mut approval = identity_fixture::machine_approval(Permission::Read);
         approval.workspaces.clear();
         install(&self.identity, "unlinked", &Key::new(), &approval).await;
     }
 
-    pub async fn retained_session(&self) {
+    pub(super) async fn retained_session(&self) {
         sqlx::query("INSERT INTO checklist.sessions(id,revision,provider,authorization_generation,state,ended_at)
                      VALUES('retained',1,'claude',1,'ended',clock_timestamp())")
             .execute(&self.identity.pool).await.unwrap();
@@ -123,7 +128,7 @@ impl Fixture {
             .bind(PROJECT).execute(&self.identity.pool).await.unwrap();
     }
 
-    pub async fn claude_desktop(&self) -> (Credentials, Credentials, Target) {
+    pub(super) async fn claude_desktop(&self) -> (Credentials, Credentials, Target) {
         let mut binding = self.binding.clone();
         binding.provider = "claude".into();
         binding.binding_scope = "claude_desktop".into();
@@ -150,12 +155,11 @@ impl Fixture {
         (machine, agent, target)
     }
 
-    pub async fn message(
+    pub(super) async fn message(
         &self,
         project: &str,
         id: &str,
-        task: Option<&str>,
-        kind: &str,
+        (task, kind): (Option<&str>, &str),
         body: &str,
         details: Value,
     ) {
@@ -166,13 +170,12 @@ impl Fixture {
             .execute(&self.identity.pool).await.unwrap();
     }
 
-    pub async fn delivery(
+    pub(super) async fn delivery(
         &self,
         project: &str,
         message: &str,
         id: &str,
-        recipient: &str,
-        generation: i64,
+        (recipient, generation): (&str, i64),
         state: &str,
     ) {
         sqlx::query("INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
@@ -185,7 +188,7 @@ impl Fixture {
             .execute(&self.identity.pool).await.unwrap();
     }
 
-    pub async fn status(&self, status: &str) {
+    pub(super) async fn status(&self, status: &str) {
         sqlx::query("UPDATE checklist.tickets SET status_id=$3,revision=revision+1 WHERE project_id=$1 AND id=$2")
             .bind(PROJECT).bind(TASK).bind(status).execute(&self.identity.pool).await.unwrap();
     }
@@ -223,7 +226,7 @@ async fn install(
     pair(&f.service, Audience::Machine, &approved, key).await
 }
 
-pub async fn data(response: reqwest::Response) -> Value {
+pub(super) async fn data(response: reqwest::Response) -> Value {
     let status = response.status();
     let bytes = response.bytes().await.unwrap();
     assert_eq!(
@@ -236,7 +239,7 @@ pub async fn data(response: reqwest::Response) -> Value {
     response.get_mut("data").unwrap().take()
 }
 
-pub async fn error(response: reqwest::Response, status: StatusCode, code: &str) {
+pub(super) async fn error(response: reqwest::Response, status: StatusCode, code: &str) {
     assert_eq!(response.status(), status);
     assert_eq!(response.headers()["cache-control"], "no-store");
     let bytes = response.bytes().await.unwrap();

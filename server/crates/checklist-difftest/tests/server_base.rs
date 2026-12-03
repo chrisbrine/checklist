@@ -1,19 +1,15 @@
 use axum::{
     Router,
-    body::{Body, Bytes},
+    body::Bytes,
     extract::Extension,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{StatusCode, header},
     response::{IntoResponse, Redirect, Response},
     routing::{get, post},
 };
-use checklist_api::base::limits::{
-    DOCUMENT_FRAME_BYTES, JSON_DEPTH, KIB, ORDINARY_FRAME_BYTES, ORDINARY_OUTPUT_BYTES, PART_BYTES,
-    STORED_ENVELOPE_BYTES, STORED_ENVELOPE_PARTS,
-};
-use checklist_server::base::framing::{FrameBudget, FrameError, FrameKind};
-use checklist_server::base::parts::StoredParts;
+use checklist_api::base::limits::{DOCUMENT_FRAME_BYTES, KIB, ORDINARY_OUTPUT_BYTES};
+use checklist_server::base::framing::FrameBudget;
 use futures_util::{StreamExt, stream};
-use std::{convert::Infallible, net::SocketAddr, process, sync::Arc, time::Duration};
+use std::{convert::Infallible, net::SocketAddr, process, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[path = "server_base/memory.rs"]
@@ -37,7 +33,6 @@ static OVERLONG_OUTPUT: [u8; ORDINARY_OUTPUT_BYTES + 1] = [b'x'; ORDINARY_OUTPUT
 
 #[tokio::test]
 async fn client_requires_the_configured_ca_and_endpoint_name_and_refuses_redirects() {
-    use checklist_client::transport::{Endpoint, Trust};
     use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 
     let mut ca = CertificateParams::default();
@@ -69,6 +64,12 @@ async fn client_requires_the_configured_ca_and_endpoint_name_and_refuses_redirec
             .serve(router.into_make_service()),
     );
 
+    check_tls_health(addr, &roots).await;
+    fixture.abort();
+}
+
+async fn check_tls_health(addr: SocketAddr, roots: &str) {
+    use checklist_client::transport::{Endpoint, Trust};
     let valid = format!("https://localhost:{}", addr.port());
     let wrong_name = format!("https://{addr}");
     let trust = || Trust::PemRoots(roots.as_bytes());
@@ -99,7 +100,6 @@ async fn client_requires_the_configured_ca_and_endpoint_name_and_refuses_redirec
             .unwrap_err()
             .contains("307")
     );
-    fixture.abort();
 }
 
 #[tokio::test]
@@ -121,7 +121,6 @@ async fn liveness_and_operator_ingress_are_separate_during_dependency_failure() 
     drop((client_socket, operator_socket));
     let mut server = ServerTestChild::start(client_addr, operator_addr, postgres_addr, s3_addr);
     let client_url = format!("http://{client_addr}");
-    let operator_url = format!("http://{operator_addr}");
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -129,6 +128,17 @@ async fn liveness_and_operator_ingress_are_separate_during_dependency_failure() 
         .unwrap();
     server.wait_live(&client_url).await;
 
+    check_operator_ingress(&client, client_addr, operator_addr).await;
+    stalled.abort();
+}
+
+async fn check_operator_ingress(
+    client: &reqwest::Client,
+    client_addr: SocketAddr,
+    operator_addr: SocketAddr,
+) {
+    let client_url = format!("http://{client_addr}");
+    let operator_url = format!("http://{operator_addr}");
     for path in ["/health/ready", "/readyz", "/metrics", "/health/%72eady"] {
         let result = client
             .get(format!("{client_url}{path}"))
@@ -156,6 +166,14 @@ async fn liveness_and_operator_ingress_are_separate_during_dependency_failure() 
         .unwrap();
     assert_eq!(refused.status(), StatusCode::MISDIRECTED_REQUEST);
 
+    check_readiness_and_metrics(client, &client_url, &operator_url).await;
+}
+
+async fn check_readiness_and_metrics(
+    client: &reqwest::Client,
+    client_url: &str,
+    operator_url: &str,
+) {
     let readiness = client.get(format!("{operator_url}/health/ready")).send();
     let liveness = client.get(format!("{client_url}/health/live")).send();
     let (readiness, liveness) = tokio::join!(readiness, liveness);
@@ -178,7 +196,6 @@ async fn liveness_and_operator_ingress_are_separate_during_dependency_failure() 
             "checklist_health_requests_total{probe=\"ready\",outcome=\"unavailable\"} 1\n"
         )
     );
-    stalled.abort();
 }
 
 #[tokio::test]
@@ -219,6 +236,15 @@ async fn stalled_operator_connections_release_capacity() {
             .unwrap();
         stalled.push(peer);
     }
+    check_stalled_operator_peers(stalled, &client_url, operator_addr).await;
+    server.stop().await;
+}
+
+async fn check_stalled_operator_peers(
+    stalled: Vec<tokio::net::TcpStream>,
+    client_url: &str,
+    operator_addr: SocketAddr,
+) {
     let client = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(5))
@@ -245,7 +271,6 @@ async fn stalled_operator_connections_release_capacity() {
             .expect("stalled socket closed");
         assert!(read.is_err() || result.is_empty() || result.starts_with(b"HTTP/1.1 408"));
     }
-    server.stop().await;
 }
 
 #[tokio::test]
@@ -290,6 +315,11 @@ async fn measure_ingress_memory() {
         .tls_certs_only(reqwest::Certificate::from_pem_bundle(certificate.ca.as_bytes()).unwrap())
         .build()
         .unwrap();
+    check_stalled_uploads(pid, &url, &client).await;
+    server.stop().await;
+}
+
+async fn check_stalled_uploads(pid: u32, url: &str, client: &reqwest::Client) {
     let idle = memory::sample(pid).await;
     let idle_sender = memory::sample(process::id()).await;
 
@@ -333,41 +363,41 @@ async fn measure_ingress_memory() {
     for upload in uploads {
         upload.abort();
     }
-    server.stop().await;
 }
 
 // The same process wiring as the shipping binary, with an isolated environment.
 #[tokio::test]
 #[ignore = "launched by the server base process test"]
 async fn server_entry() {
-    if std::env::var_os("CHECKLIST_TEST_SERVER_BASE_CHILD").is_some() {
-        if std::env::var_os("CHECKLIST_TEST_SERVER_PRODUCTION_ENTRY").is_some() {
-            if let Err(error) = checklist_server::base::run().await {
-                eprintln!("{error}");
-                process::exit(1);
-            }
-            return;
-        }
-        let application = Router::new()
-            .route(
-                "/fixture/project",
-                post(fixture_projection::<ORDINARY_OUTPUT_BYTES>),
-            )
-            .route(
-                "/fixture/unbudgeted",
-                post(|| async { Bytes::from_static(&OVERLONG_OUTPUT) }),
-            )
-            .route(
-                "/fixture/overflow",
-                post(fixture_projection::<{ ORDINARY_OUTPUT_BYTES + 1 }>),
-            )
-            .route("/fixture/empty", post(|| async { StatusCode::NO_CONTENT }));
-        let documents =
-            Router::new().route("/fixture/frame", post(|| async { StatusCode::NO_CONTENT }));
-        checklist_server::base::run_with_routes(application, documents)
-            .await
-            .unwrap();
+    if std::env::var_os("CHECKLIST_TEST_SERVER_BASE_CHILD").is_none() {
+        return;
     }
+    if std::env::var_os("CHECKLIST_TEST_SERVER_PRODUCTION_ENTRY").is_some() {
+        if let Err(error) = checklist_server::base::run().await {
+            eprintln!("{error}");
+            process::exit(1);
+        }
+        return;
+    }
+    let application = Router::new()
+        .route(
+            "/fixture/project",
+            post(fixture_projection::<ORDINARY_OUTPUT_BYTES>),
+        )
+        .route(
+            "/fixture/unbudgeted",
+            post(|| async { Bytes::from_static(&OVERLONG_OUTPUT) }),
+        )
+        .route(
+            "/fixture/overflow",
+            post(fixture_projection::<{ ORDINARY_OUTPUT_BYTES + 1 }>),
+        )
+        .route("/fixture/empty", post(|| async { StatusCode::NO_CONTENT }));
+    let documents =
+        Router::new().route("/fixture/frame", post(|| async { StatusCode::NO_CONTENT }));
+    checklist_server::base::run_with_routes(application, documents)
+        .await
+        .unwrap();
 }
 
 async fn fixture_projection<const SIZE: usize>(
@@ -413,19 +443,20 @@ impl ServerTestChild {
     }
 
     async fn wait_endpoint(&mut self, endpoint: &checklist_client::transport::Endpoint) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                assert!(self.0.try_wait().unwrap().is_none(), "server exited");
-                if endpoint.check_health().await.is_ok() {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        })
-        .await
-        .expect("server became live");
+        tokio::time::timeout(Duration::from_secs(5), self.poll_health(endpoint))
+            .await
+            .expect("server became live");
     }
 
+    async fn poll_health(&mut self, endpoint: &checklist_client::transport::Endpoint) {
+        loop {
+            assert!(self.0.try_wait().unwrap().is_none(), "server exited");
+            if endpoint.check_health().await.is_ok() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
     async fn stop(&mut self) {
         assert!(
             process::Command::new("kill")
@@ -434,20 +465,21 @@ impl ServerTestChild {
                 .unwrap()
                 .success()
         );
-        tokio::time::timeout(Duration::from_secs(6), async {
-            loop {
-                if let Some(status) = self.0.try_wait().unwrap() {
-                    assert!(status.success(), "server shutdown failed");
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
+        tokio::time::timeout(Duration::from_secs(6), self.poll_shutdown())
+            .await
+            .expect("server shut down");
+    }
+
+    async fn poll_shutdown(&mut self) {
+        loop {
+            if let Some(status) = self.0.try_wait().unwrap() {
+                assert!(status.success(), "server shutdown failed");
+                break;
             }
-        })
-        .await
-        .expect("server shut down");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 }
-
 impl Drop for ServerTestChild {
     fn drop(&mut self) {
         let _ = self.0.kill();
@@ -455,392 +487,40 @@ impl Drop for ServerTestChild {
     }
 }
 
+#[path = "server_base/framing.rs"]
+mod framing;
+
 #[tokio::test]
 async fn rejects_encoding_and_declared_length_before_reading() {
-    let budget = FrameBudget::default();
-    let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
-    assert_eq!(
-        budget
-            .receive(&headers, unreadable_body(), FrameKind::Ordinary)
-            .await
-            .err(),
-        Some(FrameError::Encoding)
-    );
-    headers.insert(
-        header::CONTENT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("1048577"));
-    assert_eq!(
-        budget
-            .receive(&headers, unreadable_body(), FrameKind::Ordinary)
-            .await
-            .err(),
-        Some(FrameError::TooLarge)
-    );
-    headers.insert(
-        header::TRANSFER_ENCODING,
-        HeaderValue::from_static("chunked"),
-    );
-    assert_eq!(
-        budget
-            .receive(&headers, unreadable_body(), FrameKind::Ordinary)
-            .await
-            .err(),
-        Some(FrameError::Length)
-    );
+    framing::rejects_encoding_and_declared_length_before_reading().await;
 }
 
 #[tokio::test]
 async fn checks_total_frame_bytes_and_json_depth() {
-    let budget = FrameBudget::default();
-    let headers = HeaderMap::new();
-    for (kind, limit) in [
-        (FrameKind::Ordinary, ORDINARY_FRAME_BYTES),
-        (FrameKind::Document, DOCUMENT_FRAME_BYTES),
-    ] {
-        let exact = budget
-            .receive(&headers, string_frame(limit), kind)
-            .await
-            .unwrap();
-        assert_eq!(exact.as_bytes().len(), limit);
-        drop(exact);
-        assert_eq!(
-            budget
-                .receive(&headers, string_frame(limit + 1), kind)
-                .await
-                .err(),
-            Some(FrameError::TooLarge)
-        );
-    }
-
-    let nested = |depth| Body::from("[".repeat(depth) + "0" + &"]".repeat(depth));
-    assert!(
-        budget
-            .receive(&headers, nested(JSON_DEPTH), FrameKind::Ordinary)
-            .await
-            .is_ok()
-    );
-    assert_eq!(
-        budget
-            .receive(&headers, nested(JSON_DEPTH + 1), FrameKind::Ordinary)
-            .await
-            .err(),
-        Some(FrameError::TooLarge)
-    );
-    let dense = Body::from("[".to_owned() + &"0,".repeat(200_000) + "0]");
-    assert_eq!(
-        budget
-            .receive(&headers, dense, FrameKind::Ordinary)
-            .await
-            .err(),
-        Some(FrameError::TooLarge)
-    );
-    for malformed in ["[}", "{}false", "\"unterminated"] {
-        assert_eq!(
-            budget
-                .receive(&headers, Body::from(malformed), FrameKind::Ordinary)
-                .await
-                .err(),
-            Some(FrameError::Json)
-        );
-    }
+    framing::checks_total_frame_bytes_and_json_depth().await;
 }
 
 #[tokio::test]
 async fn frame_validation_and_typed_decode_agree_on_escaped_unicode() {
-    let budget = FrameBudget::default();
-    for (json, valid) in [
-        (r#"["\u00E9","\uD83D\uDE00"]"#, true),
-        (r#"["\uD800"]"#, false),
-        (r#"["\uDC00"]"#, false),
-        (r#"["\uD800\u0000"]"#, false),
-    ] {
-        let typed = axum::Json::<Vec<String>>::from_bytes(json.as_bytes());
-        let admitted = budget
-            .receive(&HeaderMap::new(), Body::from(json), FrameKind::Ordinary)
-            .await;
-        assert_eq!(typed.is_ok(), valid, "{json}");
-        assert_eq!(admitted.is_ok(), valid, "{json}");
-    }
-
-    for json in [r#"{"\uD800": null}"#, r#"{"key":[{"inner":"\uDC00"}]}"#] {
-        assert!(matches!(
-            budget
-                .receive(&HeaderMap::new(), Body::from(json), FrameKind::Ordinary)
-                .await,
-            Err(FrameError::Json)
-        ));
-    }
+    framing::frame_validation_and_typed_decode_agree_on_escaped_unicode().await;
 }
 
 #[tokio::test]
 async fn shared_decoded_bytes_exhaust_before_document_slots() {
-    let budget = FrameBudget::default();
-    let document = HeaderMap::from_iter([(
-        header::CONTENT_LENGTH,
-        HeaderValue::from(DOCUMENT_FRAME_BYTES),
-    )]);
-    let frame = Arc::new(
-        budget
-            .receive(
-                &document,
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document,
-            )
-            .await
-            .unwrap(),
-    );
-    let retained = frame.clone().decode::<String>().unwrap();
-    assert_eq!(retained.len(), DOCUMENT_FRAME_BYTES - 2);
-    assert!(matches!(
-        frame.clone().decode::<String>(),
-        Err(FrameError::Busy)
-    ));
-    drop(frame);
-    assert!(matches!(
-        budget
-            .receive(
-                &document,
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document
-            )
-            .await,
-        Err(FrameError::Busy)
-    ));
-    let small = HeaderMap::from_iter([(header::CONTENT_LENGTH, HeaderValue::from_static("4"))]);
-    let tiny = budget
-        .receive(&small, Body::from("null"), FrameKind::Document)
-        .await
-        .unwrap();
-    let other = budget
-        .receive(&small, Body::from("null"), FrameKind::Document)
-        .await
-        .unwrap();
-    assert_eq!(tiny.as_bytes(), other.as_bytes());
-    drop(retained);
-    assert!(
-        budget
-            .receive(
-                &document,
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document
-            )
-            .await
-            .is_ok()
-    );
+    framing::shared_decoded_bytes_exhaust_before_document_slots().await;
 }
 
 #[test]
 fn stored_parts_enforce_count_order_length_digest_and_decode_budget() {
-    let budget = FrameBudget::default();
-    let sha = parse_hash("74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b");
-    let begin = |count| StoredParts::begin(budget.clone(), 4, count, sha).unwrap();
-    let assembled = begin(2)
-        .push(0, b"nu")
-        .unwrap()
-        .push(1, b"ll")
-        .unwrap()
-        .finish()
-        .unwrap();
-    assert_eq!(assembled.as_bytes(), b"null");
-    assert!(assembled.into_json().is_ok());
-    assert!(matches!(begin(2).push(1, b"nu"), Err(FrameError::Length)));
-    assert!(matches!(
-        begin(2).push(0, b"nu").unwrap().push(0, b"ll"),
-        Err(FrameError::Length)
-    ));
-    assert!(matches!(
-        begin(1).push(0, b"nullp"),
-        Err(FrameError::Length)
-    ));
-    assert!(matches!(
-        begin(2).push(0, b"nu").unwrap().finish(),
-        Err(FrameError::Length)
-    ));
-    assert!(matches!(
-        begin(1).push(0, b"taco").unwrap().finish(),
-        Err(FrameError::Length)
-    ));
-    assert!(matches!(
-        StoredParts::begin(budget.clone(), STORED_ENVELOPE_BYTES + 1, 64, sha),
-        Err(FrameError::TooLarge)
-    ));
-    assert!(matches!(
-        StoredParts::begin(budget.clone(), STORED_ENVELOPE_BYTES, 65, sha),
-        Err(FrameError::TooLarge)
-    ));
-
-    static BLOCK: [u8; PART_BYTES] = [b'x'; PART_BYTES];
-    static OVERLONG: [u8; PART_BYTES + 1] = [b'x'; PART_BYTES + 1];
-    let hash = parse_hash("a06c26cbac8b80704f420222dae5658b88ff2da96702d12ef7a4223e9361f7c1");
-    let full = || {
-        StoredParts::begin(
-            budget.clone(),
-            STORED_ENVELOPE_BYTES,
-            STORED_ENVELOPE_PARTS,
-            hash,
-        )
-        .unwrap()
-    };
-    assert!(matches!(
-        full().push(0, &OVERLONG),
-        Err(FrameError::TooLarge)
-    ));
-    let mut assembler = full();
-    for ordinal in 0..STORED_ENVELOPE_PARTS {
-        assembler = assembler.push(ordinal, &BLOCK).unwrap();
-    }
-    let assembled = assembler.finish().unwrap();
-    assert_eq!(assembled.as_bytes().len(), STORED_ENVELOPE_BYTES);
-    assert!(matches!(assembled.into_json(), Err(FrameError::TooLarge)));
-}
-
-fn parse_hash(hex: &str) -> [u8; 32] {
-    std::array::from_fn(|index| u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16).unwrap())
+    framing::stored_parts_enforce_count_order_length_digest_and_decode_budget();
 }
 
 #[tokio::test]
 async fn production_router_bounds_projection_and_retains_queued_bytes() {
-    let client_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let operator_socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let unavailable = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let client_addr = client_socket.local_addr().unwrap();
-    let operator_addr = operator_socket.local_addr().unwrap();
-    drop((client_socket, operator_socket));
-    let dep = unavailable.local_addr().unwrap();
-    let mut server = ServerTestChild::start(client_addr, operator_addr, dep, dep);
-    let url = format!("http://{client_addr}");
-    server.wait_live(&url).await;
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
-    for (path, status) in [
-        ("project", StatusCode::OK),
-        ("overflow", StatusCode::PAYLOAD_TOO_LARGE),
-        ("unbudgeted", StatusCode::PAYLOAD_TOO_LARGE),
-    ] {
-        let response = client
-            .post(format!("{url}/fixture/{path}"))
-            .body("null")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(response.status(), status);
-        assert_eq!(
-            response.bytes().await.unwrap().len(),
-            if status.is_success() {
-                ORDINARY_OUTPUT_BYTES
-            } else {
-                0
-            }
-        );
-    }
-    server.stop().await;
-
-    let budget = FrameBudget::default();
-    let document = HeaderMap::from_iter([(
-        header::CONTENT_LENGTH,
-        HeaderValue::from(DOCUMENT_FRAME_BYTES),
-    )]);
-    let _frame = budget
-        .receive(
-            &document,
-            string_frame(DOCUMENT_FRAME_BYTES),
-            FrameKind::Document,
-        )
-        .await
-        .unwrap();
-    let held: Vec<_> = (0..31)
-        .map(|_| {
-            budget
-                .project(|output| output.write_all(b"null"))
-                .unwrap()
-                .into_response()
-        })
-        .collect();
-    assert!(matches!(budget.project(|_| Ok(())), Err(FrameError::Busy)));
-    drop(held);
-    assert!(budget.project(|_| Ok(())).is_ok());
+    framing::production_router_bounds_projection_and_retains_queued_bytes().await;
 }
 
 #[tokio::test]
 async fn bounds_memory_while_peers_stall_and_releases_on_disconnect() {
-    let budget = FrameBudget::default();
-    let mut waits = Vec::new();
-    for _ in 0..4 {
-        let (drained, wait) = tokio::sync::oneshot::channel();
-        let stream = string_chunks(DOCUMENT_FRAME_BYTES).chain(stream::once(async move {
-            let _ = drained.send(());
-            std::future::pending().await
-        }));
-        let budget = budget.clone();
-        let task = tokio::spawn(async move {
-            budget
-                .receive(
-                    &HeaderMap::new(),
-                    Body::from_stream(stream),
-                    FrameKind::Document,
-                )
-                .await
-        });
-        waits.push((task, wait));
-    }
-    for (_, wait) in &mut waits {
-        tokio::time::timeout(std::time::Duration::from_secs(4), wait)
-            .await
-            .expect("fixture finished sending")
-            .expect("fixture reached stall");
-    }
-    assert_eq!(
-        budget
-            .receive(&HeaderMap::new(), unreadable_body(), FrameKind::Document)
-            .await
-            .err()
-            .map(FrameError::status),
-        Some(StatusCode::TOO_MANY_REQUESTS)
-    );
-    // Leave a window for the external 200 ms process RSS sampler.
-    tokio::time::sleep(std::time::Duration::from_millis(450)).await;
-    for (task, _) in waits {
-        task.abort();
-        let _ = task.await;
-    }
-    assert!(
-        budget
-            .receive(
-                &HeaderMap::new(),
-                string_frame(DOCUMENT_FRAME_BYTES),
-                FrameKind::Document
-            )
-            .await
-            .is_ok()
-    );
-}
-
-fn unreadable_body() -> Body {
-    Body::from_stream(stream::poll_fn(
-        |_| -> std::task::Poll<Option<Result<Bytes, Infallible>>> {
-            panic!("a refused body was read")
-        },
-    ))
-}
-
-fn string_chunks(size: usize) -> impl futures_util::Stream<Item = Result<Bytes, Infallible>> {
-    let payload = size - 2;
-    let chunks = (0..payload.div_ceil(CHUNK)).map(move |ordinal| {
-        Ok(Bytes::from_static(
-            &BLOCK[..CHUNK.min(payload - ordinal * CHUNK)],
-        ))
-    });
-    stream::iter([Ok(Bytes::from_static(b"\""))])
-        .chain(stream::iter(chunks))
-        .chain(stream::iter([Ok(Bytes::from_static(b"\""))]))
-}
-
-fn string_frame(size: usize) -> Body {
-    Body::from_stream(string_chunks(size))
+    framing::bounds_memory_while_peers_stall_and_releases_on_disconnect().await;
 }

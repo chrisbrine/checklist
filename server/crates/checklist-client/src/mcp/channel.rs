@@ -1,29 +1,34 @@
 //! JSON-line framing and session renewal on the private broker channel.
 
-use crate::commands::{BrokerBinding, Digest, Enrollment, Error, FRAME_BYTES, Machine, Session};
-use base64::{Engine, engine::general_purpose::STANDARD};
-use checklist_domain::identity::{WorkspaceSetup, identifier_valid};
-use reqwest::{Method, RequestBuilder, StatusCode, Url, header};
-use serde::Deserialize;
+use crate::commands::{BrokerBinding, Enrollment, Error, FRAME_BYTES, Machine};
+use checklist_domain::identity::WorkspaceSetup;
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{
     fs::File,
     io,
     pin::pin,
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt},
+    io::{AsyncBufRead, AsyncWrite},
     sync::oneshot,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
 use uuid::Uuid;
 
 use super::{Mcp, rpc_error, tool_error, unknown_outcome};
-use source_upload::StagedCapture;
+use source::{broker_exchange, source_enabled};
 
+mod frames;
+mod setup;
+mod source;
 mod source_upload;
+
+use setup::serve_setup;
+
+pub use frames::{decode_frame, read_frame, read_frame_into, read_value, write_frame};
 
 const REQUEST_BUDGET: Duration = Duration::from_secs(46);
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
@@ -73,11 +78,13 @@ pub async fn serve_with_workspace(
     serve_with_workspace_and_source(
         machine,
         binding,
-        verified_workspace,
         reader,
         writer,
         verify_binding,
-        None,
+        ChannelOptions {
+            verified_workspace,
+            source: None,
+        },
     )
     .await
 }
@@ -89,50 +96,34 @@ pub trait SourceCapture: Send + Sync + 'static {
     fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value>;
 }
 
+pub struct ChannelOptions<'a> {
+    pub verified_workspace: Option<&'a str>,
+    pub source: Option<Arc<dyn SourceCapture>>,
+}
+
 pub async fn serve_with_workspace_and_source(
     machine: &mut Machine,
     binding: &BrokerBinding,
-    verified_workspace: Option<&str>,
     reader: &mut (impl AsyncBufRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
     mut verify_binding: impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
-    source: Option<Arc<dyn SourceCapture>>,
+    options: ChannelOptions<'_>,
 ) -> io::Result<()> {
-    enum Entry {
-        Enrolled(Enrollment),
-        Setup(WorkspaceSetup),
-    }
-    let entry = match (machine.enroll(binding).await, verified_workspace) {
-        (Ok(enrollment), _) => Entry::Enrolled(enrollment),
-        (Err(Error::Http(StatusCode::FORBIDDEN)), Some(workspace_path)) => {
-            let setup = WorkspaceSetup {
-                binding: binding.clone(),
-                workspace_path: workspace_path.into(),
-            };
-            timeout(FRAME_WRITE_BUDGET, verify_binding(false)).await??;
-            machine
-                .check_project_setup(&setup)
-                .await
-                .map_err(io::Error::other)?;
-            Entry::Setup(setup)
-        }
-        (Err(error), _) => return Err(io::Error::other(error)),
+    let verify = &mut verify_binding;
+    let ChannelOptions {
+        verified_workspace,
+        source,
+    } = options;
+    let mut io = BrokerIo {
+        reader,
+        writer,
+        buffer: Vec::new(),
     };
-    timeout(
-        FRAME_WRITE_BUDGET,
-        write_frame(writer, &json!({"ready":true})),
-    )
-    .await??;
-    let mut enrolled = match entry {
-        Entry::Enrolled(enrollment) => enrollment,
-        Entry::Setup(setup) => {
-            let Some(enrollment) =
-                serve_setup(machine, &setup, reader, writer, &mut verify_binding).await?
-            else {
-                return Ok(());
-            };
-            enrollment
-        }
+    let Some(mut enrolled) = io
+        .enroll(machine, binding, verified_workspace, verify)
+        .await?
+    else {
+        return Ok(());
     };
     // Setup may narrow the attested roles to worker for the new project.
     // Renew against the binding actually admitted on this channel.
@@ -140,36 +131,15 @@ pub async fn serve_with_workspace_and_source(
     let source = source.filter(|_| verified_workspace.is_some() && source_enabled(&binding));
     let mut refresh_at = refresh_deadline(&enrolled);
     let mut mcp = Mcp::new(enrolled.session.clone());
+    let mut renewal = Renewal {
+        machine,
+        enrolled: &mut enrolled,
+        binding: &binding,
+        verify,
+        at: &mut refresh_at,
+    };
 
-    let mut buffer = Vec::new();
-    loop {
-        let frame = {
-            let mut next = pin!(read_frame_into(reader, FRAME_BYTES, &mut buffer));
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = sleep_until(refresh_at) => {
-                        let renewed = renew(machine, &mut enrolled, &binding, &mut verify_binding).await;
-                        if let Err(error) = renewed {
-                            eprintln!("Checklist conversation credential refresh failed: {error}");
-                            if let Some(frame) = next.await? {
-                                let request = decode_frame(&frame)?;
-                                let response = refresh_failure(&request);
-                                timeout(FRAME_WRITE_BUDGET, write_frame(writer, &response)).await??;
-                            }
-                            return Ok(());
-                        }
-                        mcp.session = enrolled.session.clone();
-                        mcp.catalog.clear();
-                        refresh_at = refresh_deadline(&enrolled);
-                    }
-                    frame = &mut next => break frame?,
-                }
-            }
-        };
-        let Some(frame) = frame else {
-            return Ok(());
-        };
+    while let Some(frame) = io.read(&mut mcp, &mut renewal).await? {
         let request = decode_frame(&frame)?;
         if request == cancel_request(&request["cancel_request_id"]) {
             // A cancellation can cross a reply that was already sent.
@@ -178,576 +148,213 @@ pub async fn serve_with_workspace_and_source(
         let id = request["id"].clone();
         let replay = requested_write_id(&request);
         let Some(deadline) = broker_deadline(&request) else {
-            timeout(
-                FRAME_WRITE_BUDGET,
-                write_frame(writer, &request_timeout(id, replay)),
-            )
-            .await??;
+            io.reply(&request_timeout(id, replay)).await?;
             continue;
         };
-        let (announce, mut notice) = oneshot::channel();
-        let (acknowledge, acknowledged) = oneshot::channel();
-        let mut acknowledge = Some(acknowledge);
-        let dispatch = async move |command| {
-            announce.send(command).map_err(|_| Error::Network)?;
-            acknowledged.await.map_err(|_| Error::Network)
-        };
-        let exchange = broker_exchange(
-            &mut mcp,
-            &binding,
-            source.as_ref(),
-            request,
+        let window = RequestWindow {
+            id,
+            replay,
             deadline,
-            dispatch,
-        );
-        let mut exchange = pin!(exchange);
-        let mut announced = None;
-        let (response, close) = loop {
-            tokio::select! {
-                biased;
-                _ = sleep_until(deadline) => {
-                    let confirmed = acknowledge.is_none();
-                    let command = if confirmed { announced.flatten() } else { None };
-                    break (request_timeout(id, command.or(replay)), announced.is_some() && !confirmed);
-                }
-                control = read_frame_into(reader, FRAME_BYTES, &mut buffer), if acknowledge.is_some() => {
-                    let Some(frame) = control? else { return Ok(()); };
-                    let control = decode_frame(&frame)?;
-                    if control == cancel_request(&id) {
-                        break (rpc_error(id, -32800, "Checklist request cancelled."), false);
-                    }
-                    let Some(command) = announced else {
-                        return Err(io::Error::other("unexpected Checklist broker control frame"));
-                    };
-                    if control != dispatch_acknowledgment(&id, command) {
-                        return Err(io::Error::other("invalid Checklist broker acknowledgment"));
-                    }
-                    if Instant::now() >= deadline {
-                        break (request_timeout(id, replay), true);
-                    }
-                    // A socket write alone does not prove the shim saw the notice.
-                    let _ = acknowledge.take().expect("acknowledgment still pending").send(());
-                }
-                response = &mut exchange => break (response, false),
-                command = &mut notice, if announced.is_none() => {
-                    let command = command.map_err(io::Error::other)?;
-                    let frame = json!({"id":id,"dispatch_command_id":command});
-                    timeout_at(deadline, write_frame(writer, &frame)).await??;
-                    announced = Some(command);
-                }
-            }
         };
-        timeout(FRAME_WRITE_BUDGET, write_frame(writer, &response)).await??;
+        let Some((response, close)) = io
+            .exchange(&mut mcp, &binding, source.as_ref(), request, window)
+            .await?
+        else {
+            return Ok(());
+        };
+        io.reply(&response).await?;
         if close {
             // An acknowledgment may still be in flight.
             return Ok(());
         }
     }
+    Ok(())
 }
 
-const SOURCE_TOOL: &str = "work_source_capture";
-
-fn source_enabled(binding: &BrokerBinding) -> bool {
-    binding.subagent.is_none()
-        && binding.parent_session.is_none()
-        && binding.roles.contains("worker")
-        && binding.capabilities.contains("work_submit")
-        && binding.capabilities.contains("attachment_add")
-        && matches!(
-            (binding.provider.as_str(), binding.binding_scope.as_str()),
-            ("codex", "codex_cli") | ("claude", "claude_cli")
-        )
+struct Renewal<'a, V> {
+    machine: &'a mut Machine,
+    enrolled: &'a mut Enrollment,
+    binding: &'a BrokerBinding,
+    verify: &'a mut V,
+    at: &'a mut Instant,
 }
 
-async fn broker_exchange(
-    mcp: &mut Mcp,
-    binding: &BrokerBinding,
-    source: Option<&Arc<dyn SourceCapture>>,
-    request: Value,
-    deadline: Instant,
-    dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-) -> Value {
-    let params = &request["params"];
-    if let Some(source) = source
-        && request["method"] == "tools/call"
-        && params["name"] == SOURCE_TOOL
-    {
-        let id = request["id"].clone();
-        if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
-            return rpc_error(id, -32600, "Invalid Request");
-        }
-        if params.get("_meta").is_some_and(|meta| !meta.is_object()) {
-            return rpc_error(id, -32602, "Invalid params");
-        }
-        if params["_meta"].get(super::COMMAND_ADMISSION).is_some() {
-            return tool_error(id, "INVALID_INPUT", "The broker supplies admission.", None);
-        }
-        if let Some(command) = requested_write_id(&request) {
-            return unknown_outcome(id, command);
-        }
-        if params["_meta"].get(super::COMMAND_ID).is_some() {
-            return tool_error(id, "INVALID_INPUT", "Invalid command ID.", None);
-        }
-        let Ok(selection) = serde_json::from_value::<SourceSelection>(params["arguments"].clone())
-        else {
-            return tool_error(id, "INVALID_INPUT", "Invalid source selection.", None);
-        };
-        if !selection.valid() {
-            return tool_error(id, "INVALID_INPUT", "Invalid source selection.", None);
-        }
-        return match capture_source(&mcp.session, binding, source, selection, deadline, dispatch)
-            .await
-        {
-            Ok(reply) => json!({"jsonrpc":"2.0","id":id,"result":setup_result(reply)}),
-            Err(CaptureFailure::Upstream(Error::Unknown(command))) => unknown_outcome(id, command),
-            Err(failure) => {
-                let code = match &failure {
-                    CaptureFailure::Refused(code) => code,
-                    CaptureFailure::Upstream(Error::Http(
-                        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
-                    )) => "NOT_AUTHORIZED",
-                    CaptureFailure::Upstream(_) => "CHECKLIST_UNAVAILABLE",
+impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Renewal<'_, V> {
+    async fn refresh(&mut self, mcp: &mut Mcp) -> io::Result<()> {
+        renew(self.machine, self.enrolled, self.binding, self.verify).await?;
+        mcp.session = self.enrolled.session.clone();
+        mcp.catalog.clear();
+        *self.at = refresh_deadline(self.enrolled);
+        Ok(())
+    }
+}
+
+struct BrokerIo<'a, R, W> {
+    reader: &'a mut R,
+    writer: &'a mut W,
+    buffer: Vec<u8>,
+}
+
+impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
+    async fn enroll(
+        &mut self,
+        machine: &mut Machine,
+        binding: &BrokerBinding,
+        workspace: Option<&str>,
+        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    ) -> io::Result<Option<Enrollment>> {
+        match (machine.enroll(binding).await, workspace) {
+            (Ok(enrollment), _) => {
+                self.reply(&json!({"ready":true})).await?;
+                Ok(Some(enrollment))
+            }
+            (Err(Error::Http(StatusCode::FORBIDDEN)), Some(workspace_path)) => {
+                let setup = WorkspaceSetup {
+                    binding: binding.clone(),
+                    workspace_path: workspace_path.into(),
                 };
-                tool_error(id, code, code, None)
+                timeout(FRAME_WRITE_BUDGET, verify(false)).await??;
+                machine
+                    .check_project_setup(&setup)
+                    .await
+                    .map_err(io::Error::other)?;
+                self.reply(&json!({"ready":true})).await?;
+                serve_setup(machine, &setup, self.reader, self.writer, verify).await
             }
-        };
-    }
-    let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
-    let mut reply = mcp
-        .exchange_with_dispatch(request, Some(deadline), dispatch)
-        .await;
-    if source.is_some()
-        && first_tool_page
-        && let Some(tools) = reply["result"]["tools"].as_array_mut()
-    {
-        tools.push(json!({
-            "name":SOURCE_TOOL,
-            "description":"Capture the enrolled Git workspace for the current implementation attempt.",
-            "inputSchema":{"type":"object","additionalProperties":false,
-                "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
-                "properties":{
-                    "project_id":{"type":"string"},
-                    "task_id":{"type":"string"},
-                    "attempt_id":{"type":"string"},
-                    "ticket_revision":{"type":"integer","minimum":1},
-                    "attempt_revision":{"type":"integer","minimum":1},
-                    "additional_paths":{"type":"array","items":{"type":"string"}}
-                }
-            },
-            "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
-        }));
-    }
-    reply
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SourceSelection {
-    project_id: String,
-    task_id: String,
-    attempt_id: String,
-    ticket_revision: i64,
-    attempt_revision: i64,
-    #[serde(default)]
-    additional_paths: Vec<String>,
-}
-
-impl SourceSelection {
-    fn valid(&self) -> bool {
-        self.ticket_revision > 0
-            && self.attempt_revision > 0
-            && [&self.project_id, &self.task_id, &self.attempt_id]
-                .into_iter()
-                .all(|id| identifier_valid(id))
-    }
-}
-
-enum CaptureFailure {
-    Refused(String),
-    Upstream(Error),
-}
-
-impl From<Error> for CaptureFailure {
-    fn from(error: Error) -> Self {
-        Self::Upstream(error)
-    }
-}
-
-fn refusal(code: &str) -> CaptureFailure {
-    CaptureFailure::Refused(code.into())
-}
-
-fn stage_failure(error: io::Error) -> CaptureFailure {
-    let code = error.to_string();
-    if code.len() <= 64 && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
-        refusal(&code)
-    } else {
-        refusal("SOURCE_CAPTURE_FAILED")
-    }
-}
-
-async fn capture_source(
-    session: &Session,
-    binding: &BrokerBinding,
-    source: &Arc<dyn SourceCapture>,
-    selection: SourceSelection,
-    deadline: Instant,
-    dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-) -> Result<Value, CaptureFailure> {
-    let capture = Arc::clone(source);
-    let SourceSelection {
-        project_id,
-        task_id,
-        attempt_id,
-        ticket_revision,
-        attempt_revision,
-        additional_paths,
-    } = selection;
-    let staged = tokio::task::spawn_blocking(move || {
-        let (file, details) = capture
-            .stage(&additional_paths, deadline)
-            .map_err(stage_failure)?;
-        StagedCapture::from_file(file, details)
-    })
-    .await
-    .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
-
-    let verify = || {
-        source
-            .verify_launch()
-            .map_err(|_| refusal("LAUNCH_CHANGED"))
-    };
-    verify()?;
-    let admission = session.admit().await?;
-    let command = admission.command_id;
-    // Announce the registration admission before the first write. If the
-    // connection drops later, this ID is safe to use for receipt lookup.
-    dispatch(Some(command)).await?;
-    verify()?;
-    let (object, details) =
-        upload_source(session, &project_id, &task_id, staged, deadline, verify).await?;
-    let report = json!({
-        "task_id":task_id,"attempt_id":attempt_id,"ticket_revision":ticket_revision,
-        "attempt_revision":attempt_revision,"workspace_id":binding.workspace_id,
-        "root_fingerprint":binding.root_fingerprint,"object_id":object.id,
-        "object_version":object.version,"capture":details
-    });
-    verify()?;
-    let mut args = source
-        .sign(&project_id, command, admission.proof(), report)
-        .map_err(|_| refusal("SOURCE_ATTESTATION_REFUSED"))?;
-    args["project_id"] = json!(project_id);
-    let pending = crate::commands::PendingCommand {
-        session,
-        admission,
-        name: "source_capture_register".into(),
-        args,
-        id_in_body: false,
-        sent: AtomicBool::new(false),
-    };
-    verify()?;
-    let reply = pending.send().await?;
-    match crate::commands::known_outcome(&reply, command) {
-        Some("succeeded" | "committed") => Ok(reply),
-        _ => Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED")),
-    }
-}
-
-#[derive(Deserialize, PartialEq)]
-struct SourceObject {
-    #[serde(rename = "object_id")]
-    id: Uuid,
-    #[serde(rename = "object_version")]
-    version: i64,
-    size: u64,
-    sha256: Digest,
-}
-
-async fn upload_source(
-    session: &Session,
-    project: &str,
-    task: &str,
-    staged: StagedCapture,
-    deadline: Instant,
-    verify_launch: impl Fn() -> Result<(), CaptureFailure>,
-) -> Result<(SourceObject, Value), CaptureFailure> {
-    let path = ["v1", "projects", project, "uploads"];
-    let size = staged.size;
-    let reserve = upload_command(session, &path, json!({
-        "task_id":task,"kind":"source_capture","name":"source.archive","size":size,"sha256":staged.digest
-    })).await?;
-    if reserve["command_outcome"] != "succeeded" {
-        return Err(receipt_failure(&reserve, "SOURCE_UPLOAD_REFUSED"));
-    }
-    let data = &reserve["data"];
-    let object: SourceObject =
-        serde_json::from_value(data.clone()).map_err(|_| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    if object.size != size
-        || object.sha256 != staged.digest
-        || object.version != 1
-        || object.id.is_nil()
-    {
-        return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-    }
-    let upload_id = data["upload_id"]
-        .as_str()
-        .filter(|id| crate::commands::canonical_id(id).is_ok())
-        .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    let request = transfer_request(session, &data["transfer"], size, object.sha256)?;
-    let (put, details) = staged.into_upload(request);
-    verify_launch()?;
-    if !crate::commands::send(put).await?.status().is_success() {
-        return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-    }
-
-    verify_launch()?;
-    let path = ["v1", "projects", project, "uploads", upload_id, "commit"];
-    let mut commit = upload_command(session, &path, json!({})).await?;
-    if commit["command_outcome"] == "accepted" {
-        let operation = commit["operation_id"]
-            .as_str()
-            .filter(|id| crate::commands::canonical_id(id).is_ok())
-            .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
-        let wait = deadline.saturating_duration_since(Instant::now());
-        let terminal = session
-            .operation(operation, Some(project), Some(wait))
-            .await?;
-        if terminal["command_id"] != commit["command_id"] {
-            return Err(refusal("SOURCE_UPLOAD_REFUSED"));
+            (Err(error), _) => Err(io::Error::other(error)),
         }
-        commit = terminal;
     }
-    if commit["command_outcome"] != "succeeded" {
-        return Err(receipt_failure(&commit, "SOURCE_UPLOAD_REFUSED"));
-    }
-    let published: SourceObject = serde_json::from_value(commit["data"].clone())
-        .map_err(|_| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    if published != object || commit["data"]["state"] != "published" {
-        return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-    }
-    Ok((published, details))
-}
 
-async fn upload_command(session: &Session, path: &[&str], args: Value) -> Result<Value, Error> {
-    let admission = session.admit().await?;
-    let mut proof = header::HeaderValue::from_str(admission.proof())
-        .map_err(|_| Error::Protocol("invalid server command admission"))?;
-    proof.set_sensitive(true);
-    let request = session
-        .request(Method::POST, path)
-        .header("checklist-command-id", admission.command_id.to_string())
-        .header("checklist-command-admission", proof);
-    let reply = crate::commands::read_reply(crate::commands::with_json(request, &args)?).await?;
-    if crate::commands::known_outcome(&reply, admission.command_id).is_none()
-        && !(reply.get("command_id").is_none() && reply["error"].is_object())
-    {
-        return Err(Error::Protocol("invalid upload command receipt"));
-    }
-    Ok(reply)
-}
-
-fn transfer_request(
-    session: &Session,
-    transfer: &Value,
-    size: u64,
-    digest: Digest,
-) -> Result<RequestBuilder, CaptureFailure> {
-    let refused = || refusal("SOURCE_UPLOAD_REFUSED");
-    let url = transfer["url"]
-        .as_str()
-        .and_then(|url| Url::parse(url).ok())
-        .filter(|url| {
-            url.scheme() == "https"
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-                && url.query().is_some()
-        })
-        .ok_or_else(refused)?;
-    let headers = transfer["headers"].as_object().ok_or_else(refused)?;
-    let length = size.to_string();
-    let checksum = STANDARD.encode(digest.as_bytes());
-    let grant = headers
-        .get("x-checklist-grant")
-        .and_then(Value::as_str)
-        .filter(|grant| crate::commands::canonical_id(grant).is_ok())
-        .ok_or_else(refused)?;
-    if headers.len() != 3
-        || headers.get("content-length").and_then(Value::as_str) != Some(&length)
-        || headers.get("x-amz-checksum-sha256").and_then(Value::as_str) != Some(&checksum)
-    {
-        return Err(refused());
-    }
-    // Use the configured roots and no-redirect policy without the agent bearer.
-    let mut grant = header::HeaderValue::from_str(grant).map_err(|_| refused())?;
-    grant.set_sensitive(true);
-    Ok(session
-        .server
-        .client
-        .put(url)
-        .header("x-amz-checksum-sha256", checksum)
-        .header("x-checklist-grant", grant))
-}
-
-fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {
-    let code = reply["error"]["code"].as_str().filter(|code| {
-        !code.is_empty()
-            && code.len() <= 64
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
-    });
-    refusal(code.unwrap_or(fallback))
-}
-
-const SETUP_STATUS: &str =
-    "Read limited Checklist status for a verified workspace awaiting project creation.";
-
-fn setup_tools() -> Value {
-    json!({"tools":[{
-        "name":"service_info","description":SETUP_STATUS,
-        "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
-        "annotations":{"readOnlyHint":true,"openWorldHint":false}
-    },{
-        "name":"project_create",
-        "description":"Create a Checklist project for this verified native conversation's own folder and connect this worker atomically. root_path, if supplied, must equal that folder. Continue setup through the full tool set after success.",
-        "inputSchema":{"type":"object","additionalProperties":false,"required":["command_id","name"],
-            "properties":{
-                "command_id":{"type":"string","format":"uuid","maxLength":100},
-                "name":{"type":"string","maxLength":200},"key_prefix":{"type":"string","maxLength":12},
-                "root_path":{"type":"string","maxLength":4000},"icon":{"type":"string","maxLength":4000},
-                "accent":{"type":"string","maxLength":4000}
-            }},
-        "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}
-    }]})
-}
-
-async fn serve_setup(
-    machine: &Machine,
-    setup: &WorkspaceSetup,
-    reader: &mut (impl AsyncBufRead + Unpin),
-    writer: &mut (impl AsyncWrite + Unpin),
-    verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
-) -> io::Result<Option<Enrollment>> {
-    while let Some(frame) = read_frame(reader, FRAME_BYTES).await? {
-        let request = decode_frame(&frame)?;
-        if request == cancel_request(&request["cancel_request_id"]) {
-            continue;
-        }
-        let id = request["id"].clone();
-        let Some(deadline) = broker_deadline(&request) else {
-            timeout(
-                FRAME_WRITE_BUDGET,
-                write_frame(writer, &request_timeout(id, requested_write_id(&request))),
-            )
-            .await??;
-            continue;
-        };
-        let params = &request["params"];
-        let status = json!({"connected":false,"state":"project_setup_required","native_context_verified":true});
-        let success = |result| json!({"jsonrpc":"2.0","id":id,"result":result});
-        let mut enrolled = None;
-        let response = match (request["method"].as_str(), params["name"].as_str()) {
-            (Some("tools/list"), _) => success(setup_tools()),
-            (Some("resources/list"), _) => success(json!({"resources":[{
-                "uri":"checklist://service/status","name":"Checklist connection status","mimeType":"application/json"
-            }]})),
-            (Some("resources/read"), _) if params["uri"] == "checklist://service/status" => {
-                success(
-                    json!({"contents":[{"uri":params["uri"],"mimeType":"application/json","text":status.to_string()}]}),
-                )
-            }
-            (Some("tools/call"), Some("service_info")) => success(setup_result(status)),
-            (Some("tools/call"), Some("project_create")) => {
-                let arguments = &params["arguments"];
-                if let Some(root) = arguments.get("root_path")
-                    && root.as_str() != Some(setup.workspace_path.as_str())
-                {
-                    tool_error(
-                        id.clone(),
-                        "WORKSPACE_MISMATCH",
-                        "Use this conversation's verified workspace.",
-                        None,
-                    )
-                } else if let Some(command) = arguments["command_id"]
-                    .as_str()
-                    .and_then(|id| Uuid::parse_str(id).ok())
-                    .filter(|id| !id.is_nil())
-                {
-                    timeout_at(
-                        deadline,
-                        write_frame(writer, &json!({"id":id,"dispatch_command_id":command})),
-                    )
-                    .await??;
-                    let control = match timeout_at(deadline, read_frame(reader, FRAME_BYTES)).await
-                    {
-                        Ok(Ok(Some(frame))) => decode_frame(&frame)?,
-                        Ok(Err(error)) => return Err(error),
-                        _ => return Ok(None),
-                    };
-                    if control == cancel_request(&id) {
-                        rpc_error(id.clone(), -32800, "Checklist request cancelled.")
-                    } else if control != dispatch_acknowledgment(&id, Some(command)) {
-                        return Err(io::Error::other("invalid Checklist setup acknowledgment"));
-                    } else {
-                        timeout_at(deadline, verify(false)).await??;
-                        match timeout_at(
-                            deadline,
-                            machine.create_first_project(setup, arguments, command),
-                        )
-                        .await
-                        {
-                            Ok(Ok((project, enrollment))) => {
-                                enrolled = Some(enrollment);
-                                success(setup_result(
-                                    json!({"data":project,"command_id":command,"connected":true}),
-                                ))
-                            }
-                            Ok(Err(Error::Http(StatusCode::BAD_REQUEST) | Error::Invalid(_))) => {
-                                tool_error(
-                                    id.clone(),
-                                    "INVALID_INPUT",
-                                    "Invalid first-project arguments.",
-                                    None,
-                                )
-                            }
-                            Ok(Err(Error::Http(
-                                StatusCode::FORBIDDEN
-                                | StatusCode::UNAUTHORIZED
-                                | StatusCode::CONFLICT,
-                            ))) => tool_error(
-                                id.clone(),
-                                "PROJECT_SETUP_REFUSED",
-                                "Checklist refused this workspace setup.",
-                                None,
-                            ),
-                            _ => unknown_outcome(id.clone(), command),
+    async fn read(
+        &mut self,
+        mcp: &mut Mcp,
+        renewal: &mut Renewal<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let mut next = pin!(read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer));
+        loop {
+            tokio::select! {
+                biased;
+                _ = sleep_until(*renewal.at) => {
+                    if let Err(error) = renewal.refresh(mcp).await {
+                        eprintln!("Checklist conversation credential refresh failed: {error}");
+                        if let Some(frame) = next.await? {
+                            let request = decode_frame(&frame)?;
+                            let response = refresh_failure(&request);
+                            timeout(FRAME_WRITE_BUDGET, write_frame(self.writer, &response)).await??;
                         }
+                        return Ok(None);
                     }
-                } else {
-                    tool_error(
-                        id.clone(),
-                        "INVALID_INPUT",
-                        "Project setup requires a command_id UUID.",
-                        None,
-                    )
                 }
+                _frame = &mut next => return _frame,
             }
-            (Some("tools/call"), _) => tool_error(
-                id.clone(),
-                "PROJECT_SETUP_REQUIRED",
-                "Create this verified workspace's project first.",
-                None,
-            ),
-            _ => rpc_error(id.clone(), -32002, SETUP_STATUS),
-        };
-        timeout(FRAME_WRITE_BUDGET, write_frame(writer, &response)).await??;
-        if enrolled.is_some() {
-            return Ok(enrolled);
         }
     }
-    Ok(None)
+
+    async fn reply(&mut self, response: &Value) -> io::Result<()> {
+        timeout(FRAME_WRITE_BUDGET, write_frame(self.writer, response)).await?
+    }
+
+    async fn exchange(
+        &mut self,
+        mcp: &mut Mcp,
+        binding: &BrokerBinding,
+        source: Option<&Arc<dyn SourceCapture>>,
+        request: Value,
+        window: RequestWindow,
+    ) -> io::Result<Option<BrokerReply>> {
+        let (announce, notice) = oneshot::channel();
+        let (acknowledge, acknowledged) = oneshot::channel();
+        let dispatch = async move |command| {
+            announce.send(command).map_err(|_| Error::Network)?;
+            acknowledged.await.map_err(|_| Error::Network)
+        };
+        let exchange = broker_exchange(mcp, binding, source, request, window.deadline, dispatch);
+        let mut dispatch = DispatchExchange {
+            window,
+            notice,
+            acknowledge: Some(acknowledge),
+            announced: None,
+        };
+        let mut exchange = pin!(exchange);
+        loop {
+            tokio::select! {
+                biased;
+                _ = sleep_until(dispatch.window.deadline) => return Ok(Some(dispatch.timed_out())),
+                _control = read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer), if dispatch.acknowledge.is_some() => {
+                    let Some(frame) = _control? else { return Ok(None); };
+                    if let Some(reply) = dispatch.control(decode_frame(&frame)?)? {
+                        return Ok(Some(reply));
+                    }
+                }
+                _response = &mut exchange => return Ok(Some((_response, false))),
+                _command = &mut dispatch.notice, if dispatch.announced.is_none() => {
+                    let command = _command.map_err(io::Error::other)?;
+                    let frame = json!({"id":dispatch.window.id,"dispatch_command_id":command});
+                    timeout_at(dispatch.window.deadline, write_frame(self.writer, &frame)).await??;
+                    dispatch.announced = Some(command);
+                }
+            }
+        }
+    }
+}
+
+struct RequestWindow {
+    id: Value,
+    replay: Option<Uuid>,
+    deadline: Instant,
+}
+
+type BrokerReply = (Value, bool);
+
+struct DispatchExchange {
+    window: RequestWindow,
+    notice: oneshot::Receiver<Option<Uuid>>,
+    acknowledge: Option<oneshot::Sender<()>>,
+    announced: Option<Option<Uuid>>,
+}
+
+impl DispatchExchange {
+    fn timed_out(&self) -> BrokerReply {
+        let confirmed = self.acknowledge.is_none();
+        let command = if confirmed {
+            self.announced.flatten()
+        } else {
+            None
+        };
+        let response = request_timeout(self.window.id.clone(), command.or(self.window.replay));
+        (response, self.announced.is_some() && !confirmed)
+    }
+
+    fn control(&mut self, control: Value) -> io::Result<Option<BrokerReply>> {
+        let id = &self.window.id;
+        if control == cancel_request(id) {
+            return Ok(Some((
+                rpc_error(id.clone(), -32800, "Checklist request cancelled."),
+                false,
+            )));
+        }
+        let Some(command) = self.announced else {
+            return Err(io::Error::other(
+                "unexpected Checklist broker control frame",
+            ));
+        };
+        if control != dispatch_acknowledgment(id, command) {
+            return Err(io::Error::other("invalid Checklist broker acknowledgment"));
+        }
+        if Instant::now() >= self.window.deadline {
+            return Ok(Some((
+                request_timeout(id.clone(), self.window.replay),
+                true,
+            )));
+        }
+        // A socket write alone does not prove the shim saw the notice.
+        let _ = self
+            .acknowledge
+            .take()
+            .expect("acknowledgment still pending")
+            .send(());
+        Ok(None)
+    }
 }
 
 fn setup_result(value: Value) -> Value {
@@ -858,61 +465,4 @@ pub fn dispatched_command(frame: &Value, id: &Value) -> io::Result<Option<Option
         .and_then(|value| Uuid::parse_str(value).ok())
         .map(|command| Some(Some(command)))
         .ok_or_else(|| io::Error::other("invalid Checklist broker command ID"))
-}
-
-pub async fn read_frame(
-    input: &mut (impl AsyncBufRead + Unpin),
-    limit: usize,
-) -> io::Result<Option<Vec<u8>>> {
-    read_frame_into(input, limit, &mut Vec::new()).await
-}
-
-/// The caller owns the partial frame so a select branch can stop and resume.
-pub async fn read_frame_into(
-    input: &mut (impl AsyncBufRead + Unpin),
-    limit: usize,
-    frame: &mut Vec<u8>,
-) -> io::Result<Option<Vec<u8>>> {
-    loop {
-        let chunk = input.fill_buf().await?;
-        if chunk.is_empty() {
-            return if frame.is_empty() {
-                Ok(None)
-            } else {
-                Err(io::Error::other("incomplete Checklist JSON frame"))
-            };
-        }
-        let newline = chunk.iter().position(|byte| *byte == b'\n');
-        let count = newline.unwrap_or(chunk.len());
-        if count > limit - frame.len() {
-            return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
-        }
-        frame.extend_from_slice(&chunk[..count]);
-        input.consume(count + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some(std::mem::take(frame)));
-        }
-    }
-}
-
-pub async fn read_value(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Value> {
-    let bytes = read_frame(input, FRAME_BYTES)
-        .await?
-        .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Checklist channel closed"))?;
-    decode_frame(&bytes)
-}
-
-pub fn decode_frame(bytes: &[u8]) -> io::Result<Value> {
-    serde_json::from_slice(bytes).map_err(|_| io::Error::other("invalid Checklist JSON frame"))
-}
-
-pub async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) -> io::Result<()> {
-    let mut frame =
-        serde_json::to_vec(value).map_err(|_| io::Error::other("invalid Checklist JSON"))?;
-    if frame.len() > FRAME_BYTES {
-        return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
-    }
-    frame.push(b'\n');
-    output.write_all(&frame).await?;
-    output.flush().await
 }

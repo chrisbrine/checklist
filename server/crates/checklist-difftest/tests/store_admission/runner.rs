@@ -5,7 +5,7 @@ use std::{
     process::Command,
 };
 
-pub fn verify() {
+pub(super) fn verify() {
     let Some(url) = env::var_os("CHECKLIST_TEST_DATABASE_URL") else {
         let _ = writeln!(
             io::stderr(),

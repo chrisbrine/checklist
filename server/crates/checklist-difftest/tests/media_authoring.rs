@@ -1,13 +1,15 @@
 //! Package 3Ga: signed HTTP and PostgreSQL, plus the opt-in in-process Swift reference.
-#![allow(dead_code)]
 
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[cfg(target_os = "macos")]
 #[path = "media_authoring/reference.rs"]
 mod reference;
 #[path = "media_authoring/scenarios.rs"]
 mod scenarios;
+#[cfg(target_os = "macos")]
+#[path = "scenario_support/swift_reference.rs"]
+mod swift_reference;
 
 const SCOPED: &str = include_str!("../fixtures/3Ga/scoped-authoring.json");
 

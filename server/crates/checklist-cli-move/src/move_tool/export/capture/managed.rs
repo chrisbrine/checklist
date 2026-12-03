@@ -1,0 +1,309 @@
+use super::super::{Result, refusal, sha256};
+use super::super::{
+    inventory::{self, Object},
+    paths::{Directory, c_name, hash_stream, parts},
+    sqlite::{Database, Row, Rows},
+};
+use super::{
+    Capture, MAX_MANIFEST, ManagedReference,
+    authority::{capture_absent_path, reference},
+    coverage::{Coverage, exists, verify_managed_coverage},
+    is_digest,
+};
+use serde::Serialize;
+use std::{
+    collections::BTreeSet,
+    io::{self, BufReader, Read, Seek},
+};
+
+impl Capture {
+    pub(in super::super) fn managed(
+        &self,
+        db: &Database<'_>,
+        index: &Database<'_>,
+        out: &Directory,
+    ) -> Result<()> {
+        let mut input = &self.manifest_file.file;
+        let manifest_len = input.metadata()?.len();
+        if manifest_len > MAX_MANIFEST {
+            return Err(refusal("capture manifest exceeds its bound"));
+        }
+        self.manifest_file.check()?;
+        input.rewind()?;
+        inventory::stage(
+            index,
+            BufReader::new(input.take(manifest_len)),
+            self.manifest.format,
+        )?;
+        self.manifest_file.check()?;
+        let coverage = Coverage(index);
+        verify_managed_coverage(db, &coverage)?;
+        let managed = out.subdir(c"managed")?;
+        index.execute(c"BEGIN")?;
+        let mut inventory = index.query("INSERT INTO inventory(body) VALUES (?1)")?;
+        let mut objects = index.query("SELECT item.descriptor,item.digest,item.size,
+            item.path=(SELECT first.path FROM objects first WHERE first.digest=item.digest ORDER BY first.path LIMIT 1)
+            FROM objects item ORDER BY item.path")?;
+        record_missing_paths(db, index)?;
+        while let Some(row) = objects.next()? {
+            self.write_object(db, index, &managed, &mut inventory, &row)?;
+        }
+        write_unavailable(db, index, &mut inventory)?;
+        index.execute(c"COMMIT")?;
+        managed.sync()
+    }
+
+    fn write_object(
+        &self,
+        db: &Database<'_>,
+        index: &Database<'_>,
+        managed: &Directory,
+        inventory: &mut Rows<'_>,
+        row: &Row<'_>,
+    ) -> Result<()> {
+        let object = object_row(row)?;
+        validate_object(&object, index)?;
+        let descriptor = &object.descriptor;
+        let path = &descriptor.relative_path;
+        let mut authorities =
+            index.query("SELECT authority FROM authorities WHERE path=?1 ORDER BY ordinal")?;
+        authorities.bind(1, path)?;
+        let source = format!("managed/{path}");
+        let destination = (row.integer(3)? == 1)
+            .then(|| managed.create(&c_name(&object.sha256)?))
+            .transpose()?;
+        let digest = if let Some(link) = &descriptor.link_target {
+            let bytes = self.root.link(&source, link.as_bytes())?;
+            copy_managed(bytes.as_slice(), destination.as_ref(), object.size)?
+        } else {
+            let input = self.root.regular(&source)?;
+            let digest = copy_managed(&input.file, destination.as_ref(), object.size)?;
+            input.check()?;
+            digest
+        };
+        if digest != object.sha256 {
+            let authority = authorities
+                .next()?
+                .ok_or_else(|| refusal("missing managed descriptor authority"))?;
+            return Err(refusal(format!(
+                "managed content digest differs for reference {}",
+                serde_json::to_string(&reference(db, authority.text(0)?)?.source_ref)?
+            )));
+        }
+        if let Some(destination) = destination {
+            destination.sync_all()?;
+        }
+        let locator = format!("managed/{}", object.sha256);
+        let bytes = object.size.to_string();
+        while let Some(authority) = authorities.next()? {
+            write_inventory(
+                inventory,
+                &Captured {
+                    source: reference(db, authority.text(0)?)?,
+                    state: "captured",
+                    source_locator: path,
+                    kind: &descriptor.kind,
+                    executable: descriptor.executable,
+                    bytes: &bytes,
+                    sha256: &object.sha256,
+                    locator: &locator,
+                },
+            )?;
+        }
+        Ok(())
+    }
+}
+
+fn record_missing_paths(db: &Database<'_>, index: &Database<'_>) -> Result<()> {
+    let mut absences = index.query("SELECT authority,reason FROM absences ORDER BY id")?;
+    let mut missing = index.query("INSERT OR IGNORE INTO missing_paths VALUES (?1)")?;
+    while let Some(row) = absences.next()? {
+        if matches!(row.text(1)?, "managed_file_loss" | "evidence_cleaned")
+            && let Some(path) = capture_absent_path(db, row.text(0)?)?
+        {
+            missing.bind(1, &path)?;
+            missing.run()?;
+        }
+    }
+    Ok(())
+}
+
+fn write_unavailable(
+    db: &Database<'_>,
+    index: &Database<'_>,
+    inventory: &mut Rows<'_>,
+) -> Result<()> {
+    let mut absences = index.query("SELECT authority,reason FROM absences ORDER BY id")?;
+    while let Some(row) = absences.next()? {
+        let reason = row.text(1)?;
+        write_inventory(
+            inventory,
+            &Unavailable {
+                source: reference(db, row.text(0)?)?,
+                state: absence_state(reason)?,
+                reason: Some(reason),
+                locator: (),
+                bytes: (),
+                sha256: (),
+            },
+        )?;
+    }
+    let mut external = index.query("SELECT authority FROM external ORDER BY id")?;
+    while let Some(row) = external.next()? {
+        write_inventory(
+            inventory,
+            &Unavailable {
+                source: reference(db, row.text(0)?)?,
+                state: "external_reference",
+                reason: None,
+                locator: (),
+                bytes: (),
+                sha256: (),
+            },
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct Captured<'a> {
+    source: ManagedReference,
+    state: &'static str,
+    source_locator: &'a str,
+    kind: &'a str,
+    executable: bool,
+    bytes: &'a str,
+    sha256: &'a str,
+    locator: &'a str,
+}
+
+#[derive(Serialize)]
+struct Unavailable<'a> {
+    source: ManagedReference,
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+    locator: (),
+    bytes: (),
+    sha256: (),
+}
+
+fn write_inventory(insert: &mut Rows<'_>, value: &impl Serialize) -> Result<()> {
+    insert.bind(1, &serde_jcs::to_string(value)?)?;
+    insert.run()
+}
+
+fn copy_managed(
+    input: impl Read,
+    destination: Option<&std::fs::File>,
+    size: u64,
+) -> Result<String> {
+    match destination {
+        Some(file) => hash_stream(input, file, size),
+        None => hash_stream(input, io::sink(), size),
+    }
+}
+
+pub(super) fn object_row(row: &Row<'_>) -> Result<Object> {
+    Ok(Object {
+        descriptor: serde_json::from_str(row.text(0)?)?,
+        sha256: row.text(1)?.into(),
+        size: row.text(2)?.parse()?,
+    })
+}
+
+fn absence_state(reason: &str) -> Result<&'static str> {
+    match reason {
+        "captured_deleted" | "evidence_cleaned" | "original_cleaned" => Ok("cleaned"),
+        "managed_file_loss"
+        | "original_missing"
+        | "unavailable"
+        | "damaged"
+        | "original_cleanup_pending"
+        | "deletion_object_absent" => Ok("settled_missing"),
+        "outside_store_root"
+        | "output_not_recorded"
+        | "rebuildable_source_build_cache"
+        | "uncommitted_media_capture_staging_excluded"
+        | "pending_not_materialized" => Ok("excluded"),
+        _ => Err(refusal("unknown managed absence reason")),
+    }
+}
+
+fn validate_object(object: &Object, index: &Database<'_>) -> Result<()> {
+    let d = &object.descriptor;
+    if !is_digest(&object.sha256)
+        || d.expected_sha256
+            .as_ref()
+            .is_some_and(|sha| *sha != object.sha256)
+        || d.expected_size.is_some_and(|n| n != object.size)
+    {
+        return Err(refusal("managed descriptor and content inventory disagree"));
+    }
+    match (d.kind.as_str(), &d.link_target) {
+        ("file", None) => Ok(()),
+        ("symlink", Some(_)) if !d.executable => validate_link(&d.relative_path, index),
+        _ => Err(refusal("unexpected managed descriptor type")),
+    }
+}
+
+fn validate_link(initial: &str, index: &Database<'_>) -> Result<()> {
+    let base: Vec<_> = initial.split('/').take(4).collect();
+    if !matches!(base.as_slice(), ["source-captures", _, _, "source"]) {
+        return Err(refusal("captured links must stay within a source capture"));
+    }
+    let mut path = initial.to_owned();
+    let mut visited = BTreeSet::new();
+    for _ in 0..=32 {
+        if !visited.insert(path.clone()) {
+            return Err(refusal("captured link cycle"));
+        }
+        let mut item = index.query("SELECT descriptor,digest,size FROM objects WHERE path=?1")?;
+        item.bind(1, &path)?;
+        let Some(item) = item.next()? else {
+            if exists(index, "SELECT 1 FROM missing_paths WHERE path=?1", &path)? {
+                return Ok(());
+            }
+            return Err(refusal(
+                "captured link target is not in the verified inventory",
+            ));
+        };
+        let item = object_row(&item)?;
+        if item.descriptor.kind == "file" {
+            return Ok(());
+        }
+        let target = item
+            .descriptor
+            .link_target
+            .as_deref()
+            .ok_or_else(|| refusal("missing captured link text"))?;
+        if target.is_empty()
+            || target.starts_with('/')
+            || target.contains('\0')
+            || target.len() > 4096
+            || target.len() as u64 != item.size
+            || item.descriptor.expected_sha256.as_deref() != Some(&item.sha256)
+            || sha256(target.as_bytes()) != item.sha256
+        {
+            return Err(refusal("unsafe captured link text"));
+        }
+        let mut components: Vec<_> = path.split('/').collect();
+        components.pop();
+        for component in target.split('/') {
+            match component {
+                "" | "." => {}
+                ".." if components.len() > base.len() => {
+                    components.pop();
+                }
+                ".." => return Err(refusal("captured link escapes its capture")),
+                other => components.push(other),
+            }
+        }
+        if components.len() <= base.len() || !components.starts_with(&base) {
+            return Err(refusal("captured link escapes its capture"));
+        }
+        path = components.join("/");
+        parts(&path)?;
+    }
+    Err(refusal("captured link chain exceeds 32 hops"))
+}

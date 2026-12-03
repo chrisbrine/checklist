@@ -259,3 +259,48 @@ fn serde_default_path_counts_as_a_production_call() {
     )]);
     assert!(findings.is_empty(), "{findings:?}");
 }
+
+#[test]
+fn serde_derived_fields_count_as_production_uses() {
+    for derive in ["serde::Serialize", "Deserialize"] {
+        let source = format!(
+            "#[derive({derive})] pub struct Wire {{ pub payload: u32 }} fn send(_: Wire) {{}}"
+        );
+        let findings = issues(&[
+            ("wire.rs", &source, false),
+            (
+                "tests.rs",
+                "fn check(wire: Wire) { let _ = wire.payload; }",
+                true,
+            ),
+        ]);
+        assert!(findings.is_empty(), "{derive}: {findings:?}");
+    }
+}
+
+#[test]
+fn serde_derives_leave_other_symbol_findings_intact() {
+    let findings = issues(&[
+        (
+            "wire.rs",
+            r#"#[derive(Serialize)]
+               pub struct Wire { pub payload: u32, pub unread: u32 }
+               impl Wire { pub fn check_value(&self) {} }
+               pub struct Plain { pub payload: u32 }
+               fn send(_: Wire, _: Plain) {}"#,
+            false,
+        ),
+        (
+            "tests.rs",
+            "fn check(wire: Wire, plain: Plain) { wire.check_value(); let _ = (wire.payload, plain.payload); }",
+            true,
+        ),
+    ]);
+    let expected = [
+        ("rust-unused-public", "wire.rs::Wire::unread"),
+        ("rust-production-test-only", "wire.rs::Wire::check_value"),
+        ("rust-production-test-only", "wire.rs::Plain::payload"),
+    ]
+    .map(|(rule, subject)| (rule.to_owned(), subject.to_owned()));
+    assert_eq!(findings, expected);
+}

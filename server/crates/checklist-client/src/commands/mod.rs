@@ -1,6 +1,8 @@
 //! Origin-bound HTTPS requests and explicit command admission.
 
+mod http;
 mod identity;
+mod projection;
 
 #[path = "../events/mod.rs"]
 pub mod events;
@@ -9,14 +11,19 @@ pub mod mcp;
 
 pub use checklist_domain::identity::{Digest, encode_secret};
 pub use identity::{Attestor, BrokerBinding, Enrollment, Installation, Machine};
+pub use projection::Projection;
 
 use checklist_domain::identity::Origin;
+use http::read_command_reply;
+pub(crate) use http::{
+    check_encoding, media_type, read_json, read_reply, read_success, send, with_json,
+};
 use reqwest::{
-    Certificate, Client, Method, RequestBuilder, Response, StatusCode, Url,
+    Certificate, Client, Method, RequestBuilder, StatusCode, Url,
     header::{self, HeaderValue},
     redirect::Policy,
 };
-use serde::{Deserialize, de::DeserializeOwned};
+use serde::Deserialize;
 use serde_json::Value;
 use std::{
     fmt,
@@ -227,8 +234,11 @@ impl Session {
     /// Prepare a new intent. Keep the returned value before sending, and reuse
     /// it for any replay. Status lookup by ID requires no admission proof.
     pub async fn prepare(&self, name: &str, args: Value) -> Result<PendingCommand<'_>, Error> {
-        self.prepare_command(name, args, name == "message_send")
-            .await
+        if name == "message_send" {
+            self.prepare_with_body_id(name, args).await
+        } else {
+            self.prepare_command(name, args, false).await
+        }
     }
 
     /// Prepare a typed route whose request schema defines a `command_id` field.
@@ -295,107 +305,6 @@ impl Session {
         validate_name(name)?;
         read_reply(self.request_with_query(Method::GET, &["v1", "queries", name], query)).await
     }
-
-    /// Keep one representation and its validator within the original session and query.
-    pub fn projection<'a>(
-        &'a self,
-        name: &'a str,
-        query: &'a [(String, String)],
-    ) -> Result<Projection<'a>, Error> {
-        validate_name(name)?;
-        Ok(Projection {
-            session: self,
-            name,
-            query,
-            snapshot: None,
-        })
-    }
-}
-
-pub struct Projection<'a> {
-    session: &'a Session,
-    name: &'a str,
-    query: &'a [(String, String)],
-    snapshot: Option<(HeaderValue, Value)>,
-}
-
-impl Projection<'_> {
-    pub fn invalidate(&mut self) {
-        self.snapshot = None;
-    }
-
-    /// Returns the current representation. Only a private revalidatable response
-    /// with a strong opaque ETag can be saved for the next conditional request.
-    pub async fn refresh(&mut self) -> Result<Value, Error> {
-        let mut request = self
-            .session
-            .request_with_query(Method::GET, &["v1", "queries", self.name], self.query)
-            .timeout(REQUEST_TIME);
-        if let Some((tag, _)) = &self.snapshot {
-            request = request.header(header::IF_NONE_MATCH, tag);
-        }
-        let response = send(request).await?;
-        if response.status() == StatusCode::NOT_MODIFIED {
-            let (tag, value) = self
-                .snapshot
-                .take()
-                .ok_or(Error::Protocol("304 without an authorized snapshot"))?;
-            if !cacheable(&response) || response.headers().get(header::ETAG) != Some(&tag) {
-                return Err(Error::Protocol("304 validator or cache policy changed"));
-            }
-            self.snapshot = Some((tag, value.clone()));
-            return Ok(value);
-        }
-        if !response.status().is_success() {
-            if !response.status().is_server_error() {
-                self.invalidate();
-            }
-            return Err(Error::Http(response.status()));
-        }
-        self.invalidate();
-        let tag = response
-            .headers()
-            .get(header::ETAG)
-            .filter(|tag| strong_tag(tag) && cacheable(&response))
-            .cloned();
-        let value = read_json(response).await?;
-        if let Some(tag) = tag {
-            self.snapshot = Some((tag, value.clone()));
-        }
-        Ok(value)
-    }
-}
-
-fn strong_tag(tag: &HeaderValue) -> bool {
-    let bytes = tag.as_bytes();
-    bytes.len() > 2
-        && bytes.len() <= 1024
-        && bytes[0] == b'"'
-        && bytes[bytes.len() - 1] == b'"'
-        && bytes[1..bytes.len() - 1]
-            .iter()
-            .all(|&b| b.is_ascii_graphic() && b != b'"')
-        && bytes[1..bytes.len() - 1]
-            .iter()
-            .any(|b| !b.is_ascii_digit())
-}
-
-fn cacheable(response: &Response) -> bool {
-    let mut private = false;
-    let mut revalidate = false;
-    for header in response.headers().get_all(header::CACHE_CONTROL) {
-        let Ok(directives) = header.to_str() else {
-            return false;
-        };
-        for directive in directives.split(',').map(str::trim) {
-            if directive.eq_ignore_ascii_case("no-store") {
-                return false;
-            }
-            private |= directive.eq_ignore_ascii_case("private");
-            revalidate |= directive.eq_ignore_ascii_case("no-cache");
-        }
-    }
-    private && revalidate
 }
 
 #[derive(Deserialize)]
@@ -499,106 +408,4 @@ pub(super) fn safe_segment(segment: &str) -> Result<(), Error> {
         return Err(Error::Invalid("invalid route identifier"));
     }
     Ok(())
-}
-
-pub(crate) fn with_json(request: RequestBuilder, value: &Value) -> Result<RequestBuilder, Error> {
-    let bytes = serde_json::to_vec(value).map_err(|_| Error::Invalid("invalid JSON request"))?;
-    if bytes.len() > FRAME_BYTES {
-        return Err(Error::Invalid("JSON request exceeds the frame limit"));
-    }
-    Ok(request
-        .header(header::CONTENT_TYPE, "application/json")
-        .body(bytes))
-}
-
-pub(crate) async fn send(request: RequestBuilder) -> Result<Response, Error> {
-    let (client, request) = request.build_split();
-    let request = request.map_err(|_| Error::Invalid("invalid HTTPS request"))?;
-    if request.url().as_str().len() > 16 * 1024 {
-        return Err(Error::Invalid("request URL exceeds the limit"));
-    }
-    client.execute(request).await.map_err(|_| Error::Network)
-}
-
-pub(crate) fn media_type(response: &Response, expected: &str) -> bool {
-    response
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|value| value.trim().eq_ignore_ascii_case(expected))
-}
-
-pub(crate) fn check_encoding(response: &Response) -> Result<(), Error> {
-    if response
-        .headers()
-        .get_all(header::CONTENT_ENCODING)
-        .iter()
-        .any(|value| value != "identity")
-    {
-        return Err(Error::Protocol("compressed Checklist response refused"));
-    }
-    Ok(())
-}
-
-pub(crate) async fn read_json(mut response: Response) -> Result<Value, Error> {
-    check_encoding(&response)?;
-    if !media_type(&response, "application/json") {
-        return Err(Error::Protocol("expected a JSON response"));
-    }
-    if response
-        .content_length()
-        .is_some_and(|len| len > FRAME_BYTES as u64)
-    {
-        return Err(Error::Protocol("response exceeds the frame limit"));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| Error::Network)? {
-        if chunk.len() > FRAME_BYTES - bytes.len() {
-            return Err(Error::Protocol("response exceeds the frame limit"));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    serde_json::from_slice(&bytes).map_err(|_| Error::Protocol("invalid JSON response"))
-}
-
-async fn read_command_reply(request: RequestBuilder) -> Result<Value, Error> {
-    let response = send(request.timeout(REQUEST_TIME)).await?;
-    let status = response.status();
-    if status.is_server_error()
-        || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-    {
-        return Err(Error::Http(status));
-    }
-    reply_value(response).await
-}
-
-pub(crate) async fn read_reply(request: RequestBuilder) -> Result<Value, Error> {
-    reply_value(send(request.timeout(REQUEST_TIME)).await?).await
-}
-
-async fn reply_value(response: Response) -> Result<Value, Error> {
-    let status = response.status();
-    if status.is_success() {
-        return read_json(response).await;
-    }
-    if status.is_redirection() || !media_type(&response, "application/json") {
-        return Err(Error::Http(status));
-    }
-    // Preserve typed outcomes for callers, including refusal receipts.
-    let value = read_json(response).await?;
-    if value.get("error").is_none() {
-        return Err(Error::Http(status));
-    }
-    Ok(value)
-}
-
-pub(crate) async fn read_success<T: DeserializeOwned>(request: RequestBuilder) -> Result<T, Error> {
-    let response = send(request.timeout(REQUEST_TIME)).await?;
-    if !response.status().is_success() {
-        return Err(Error::Http(response.status()));
-    }
-    let mut value = read_json(response).await?;
-    let data = value.get_mut("data").map(Value::take).unwrap_or(value);
-    serde_json::from_value(data).map_err(|_| Error::Protocol("invalid Checklist success envelope"))
 }

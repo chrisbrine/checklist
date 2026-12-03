@@ -215,10 +215,16 @@ run_gate_groups() {
     local lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
     local group
     local -a groups=() workers=()
-    if (( limit > 1 && $# > 1 )); then
+    local exact_parity=false
+    # Publish the selected binaries together so exact cases can be resolved
+    # from all their libtest inventories before any case starts.
+    if [[ -n ${CHECKLIST_3I_CASES:-} && $1 == parity_* ]]; then
+        exact_parity=true
+        groups=("$*")
+    elif (( limit > 1 && $# > 1 )); then
         while IFS= read -r group; do groups+=("$group"); done < <(gate_groups "$limit" "$@")
     fi
-    if [[ -z ${groups[1]:-} ]]; then
+    if ! $exact_parity && [[ -z ${groups[1]:-} ]]; then
         exec bash -c "$worker_source" -- "$root" "$parent_run" "$shared" single "$@" --
     fi
 
@@ -263,8 +269,11 @@ if [[ -z $selection ]]; then
     echo 'No affected service gates.'
     exit 0
 fi
-gates=()
-while IFS= read -r gate; do gates+=("$gate"); done <<< "$selection"
+parity_targets=(parity_communication parity_media parity_storage parity_workflow)
+parity_only=false
+case $selection in
+    parity|parity_communication|parity_media|parity_storage|parity_workflow) parity_only=true ;;
+esac
 parity_scope=${CHECKLIST_3I_PARITY_SCOPE:-}
 assembly_cases=${CHECKLIST_3I_CASES:-}
 reference_dir=${CHECKLIST_3I_REFERENCE_DIR:-}
@@ -279,7 +288,7 @@ if [[ ! $lease_wait =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( lease_wait > 900 )); then
     echo 'The service gate lease wait must be between 0 and 900 seconds.' >&2
     exit 2
 fi
-if [[ -n $parity_scope && ( $selection != parity || ( $parity_scope != core && $parity_scope != media-storage ) ) ]]; then
+if [[ -n $parity_scope ]] && { ! $parity_only || [[ $parity_scope != core && $parity_scope != media-storage ]]; }; then
     echo 'CHECKLIST_3I_PARITY_SCOPE requires a parity-only run and a value of core or media-storage.' >&2
     exit 2
 fi
@@ -292,8 +301,8 @@ if [[ -n $candidate && ! $candidate =~ ^[0-9a-f]{64}$ ]]; then
     exit 2
 fi
 if [[ -n $reference_dir || -n ${CHECKLIST_3I_REQUIRE_REFERENCE:-} ]]; then
-    if [[ ! $candidate =~ ^[0-9a-f]{64}$ || ! -f $reference_dir/manifest.json || ( $selection != catalog && $selection != parity ) ]]; then
-        echo 'A paired 3I run needs one catalog or parity gate, a SHA-256 candidate and a reference manifest.' >&2
+    if [[ ! $candidate =~ ^[0-9a-f]{64}$ || ! -f $reference_dir/manifest.json ]] || { [[ $selection != catalog ]] && ! $parity_only; }; then
+        echo 'A paired 3I run needs catalog or a parity selector, a SHA-256 candidate and a reference manifest.' >&2
         exit 2
     fi
     artifact=3A-result.json
@@ -303,6 +312,18 @@ if [[ -n $reference_dir || -n ${CHECKLIST_3I_REQUIRE_REFERENCE:-} ]]; then
         exit 2
     fi
 fi
+
+gates=()
+seen=' '
+while IFS= read -r gate; do
+    candidates=("$gate")
+    if [[ $gate == parity ]]; then candidates=("${parity_targets[@]}"); fi
+    for target in "${candidates[@]}"; do
+        if [[ $seen == *" $target "* ]]; then continue; fi
+        seen+="$target "
+        gates+=("$target")
+    done
+done <<< "$selection"
 
 started=$SECONDS
 root=/srv/scratch/checklist-gates

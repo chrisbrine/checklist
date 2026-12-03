@@ -2,20 +2,16 @@
 
 pub mod channel;
 
-use crate::{
-    commands::events::Sse,
-    commands::{
-        Admission, Digest, Error, FRAME_BYTES, REQUEST_TIME, Session, known_outcome, media_type,
-        read_json, send, validate_name, with_json,
-    },
+mod catalog;
+mod http;
+
+use crate::commands::{
+    Admission, Digest, Error, REQUEST_TIME, Session, known_outcome, validate_name,
 };
-use base64::{Engine, engine::general_purpose::STANDARD};
-use reqwest::{Method, StatusCode};
-use serde_json::{Value, json};
-use std::{
-    collections::{HashMap, HashSet},
-    time::Duration,
-};
+use http::post;
+use reqwest::StatusCode;
+use serde_json::{Map, Value, json};
+use std::{collections::HashMap, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -24,8 +20,6 @@ const COMMAND_ID: &str = "checklist/command-id";
 const COMMAND_ADMISSION: &str = "checklist/command-admission";
 const WRITE_ATTEMPT: Duration = Duration::from_secs(22);
 const MAX_PENDING: usize = 32;
-const MAX_TOOLS: usize = 512;
-const MAX_PAGES: usize = 16;
 
 pub fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
@@ -64,6 +58,50 @@ struct Pending {
     id_in_arguments: bool,
     intent: Digest,
     admission: Admission,
+}
+
+struct ToolIntent {
+    name: String,
+    logical_args: Map<String, Value>,
+    arg_field: Option<Value>,
+    prior_id: Option<Uuid>,
+}
+
+impl ToolIntent {
+    fn parse(params: &mut Value) -> Result<Self, Error> {
+        let name = params["name"]
+            .as_str()
+            .ok_or(Error::Invalid("missing tool name"))?
+            .to_owned();
+        validate_name(&name)?;
+        if params.get("arguments").is_none() {
+            params["arguments"] = json!({});
+        }
+        let mut logical_args = params["arguments"]
+            .as_object()
+            .ok_or(Error::Invalid("expected tool arguments object"))?
+            .clone();
+        if params["_meta"].get(COMMAND_ADMISSION).is_some() {
+            return Err(Error::Invalid(
+                "the trusted broker supplies command admission",
+            ));
+        }
+        let arg_field = logical_args.remove("command_id");
+        let meta_field = params["_meta"].get(COMMAND_ID);
+        let arg_id = existing_id(arg_field.as_ref())?;
+        let meta_id = existing_id(meta_field)?;
+        if let (Some(argument), Some(meta)) = (arg_id, meta_id)
+            && argument != meta
+        {
+            return Err(Error::Invalid("command ID fields disagree"));
+        }
+        Ok(Self {
+            name,
+            logical_args,
+            arg_field,
+            prior_id: arg_id.or(meta_id),
+        })
+    }
 }
 
 /// Owned by the trusted broker. It keeps the credential and each uncertain
@@ -135,33 +173,12 @@ impl Mcp {
         deadline: Option<Instant>,
         dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
     ) -> Result<Value, Error> {
-        let name = params["name"]
-            .as_str()
-            .ok_or(Error::Invalid("missing tool name"))?
-            .to_owned();
-        validate_name(&name)?;
-        if params.get("arguments").is_none() {
-            params["arguments"] = json!({});
-        }
-        let mut logical_args = params["arguments"]
-            .as_object()
-            .ok_or(Error::Invalid("expected tool arguments object"))?
-            .clone();
-        if params["_meta"].get(COMMAND_ADMISSION).is_some() {
-            return Err(Error::Invalid(
-                "the trusted broker supplies command admission",
-            ));
-        }
-        let arg_field = logical_args.remove("command_id");
-        let meta_field = params["_meta"].get(COMMAND_ID);
-        let arg_id = existing_id(arg_field.as_ref())?;
-        let meta_id = existing_id(meta_field)?;
-        if let (Some(argument), Some(meta)) = (arg_id, meta_id)
-            && argument != meta
-        {
-            return Err(Error::Invalid("command ID fields disagree"));
-        }
-        let prior_id = arg_id.or(meta_id);
+        let ToolIntent {
+            name,
+            logical_args,
+            arg_field,
+            prior_id,
+        } = ToolIntent::parse(params)?;
         let explicit_write = prior_id.filter(|_| !channel::receipt_read(&name));
         let prior = prior_id.and_then(|command| self.pending.get(&command));
         let tool = match prior.filter(|pending| pending.name == name) {
@@ -198,41 +215,7 @@ impl Mcp {
 
         let intent = Digest::canonical(&json!([name, logical_args]))
             .map_err(|_| Error::Invalid("invalid intent arguments"))?;
-        let (command, new_pending) = if let Some(command) = prior_id {
-            if self.pending[&command].intent != intent {
-                return Err(Error::Invalid(
-                    "retry must use the original tool and arguments",
-                ));
-            }
-            (command, None)
-        } else {
-            if let Some((command, _)) = self
-                .pending
-                .iter()
-                .find(|(_, pending)| pending.intent == intent)
-            {
-                return Err(Error::Unknown(*command));
-            }
-            if self.pending.len() == MAX_PENDING {
-                return Err(Error::Invalid(
-                    "recover an unresolved command before submitting more",
-                ));
-            }
-            let admission = self.session.admit().await?;
-            let command = admission.command_id;
-            if self.pending.contains_key(&command) {
-                return Err(Error::Protocol("duplicate server command admission"));
-            }
-            (
-                command,
-                Some(Pending {
-                    name,
-                    id_in_arguments: tool.id_in_arguments,
-                    intent,
-                    admission,
-                }),
-            )
-        };
+        let (command, new_pending) = self.admission(prior_id, name, intent, tool).await?;
 
         place_id(params, tool, arg_field, command);
         let pending = new_pending
@@ -247,6 +230,61 @@ impl Mcp {
             self.pending.insert(command, pending);
         }
 
+        self.finish_write(id, params, command, deadline, prior_id.is_some())
+            .await
+    }
+
+    async fn admission(
+        &self,
+        prior_id: Option<Uuid>,
+        name: String,
+        intent: Digest,
+        tool: Tool,
+    ) -> Result<(Uuid, Option<Pending>), Error> {
+        if let Some(command) = prior_id {
+            if self.pending[&command].intent != intent {
+                return Err(Error::Invalid(
+                    "retry must use the original tool and arguments",
+                ));
+            }
+            return Ok((command, None));
+        }
+        if let Some((command, _)) = self
+            .pending
+            .iter()
+            .find(|(_, pending)| pending.intent == intent)
+        {
+            return Err(Error::Unknown(*command));
+        }
+        if self.pending.len() == MAX_PENDING {
+            return Err(Error::Invalid(
+                "recover an unresolved command before submitting more",
+            ));
+        }
+        let admission = self.session.admit().await?;
+        let command = admission.command_id;
+        if self.pending.contains_key(&command) {
+            return Err(Error::Protocol("duplicate server command admission"));
+        }
+        Ok((
+            command,
+            Some(Pending {
+                name,
+                id_in_arguments: tool.id_in_arguments,
+                intent,
+                admission,
+            }),
+        ))
+    }
+
+    async fn finish_write(
+        &mut self,
+        id: &Value,
+        params: &Value,
+        command: Uuid,
+        deadline: Option<Instant>,
+        replay: bool,
+    ) -> Result<Value, Error> {
         let first = self.pending_reply(id, params, command, deadline).await;
         let lost = first.as_ref().is_err_and(Error::uncertain);
         let reply = if lost {
@@ -254,7 +292,7 @@ impl Mcp {
         } else {
             first
         };
-        let reply = if lost || prior_id.is_some() {
+        let reply = if lost || replay {
             proven_reply(reply, command)
         } else {
             match reply {
@@ -309,87 +347,6 @@ impl Mcp {
         Ok(reply)
     }
 
-    async fn tool_spec(
-        &mut self,
-        name: &str,
-        deadline: Option<Instant>,
-    ) -> Result<Option<Tool>, Error> {
-        if let Some(read) = self.catalog.get(name) {
-            return Ok(Some(*read));
-        }
-        let mut params = json!({});
-        let mut cursors = HashSet::new();
-        for _ in 0..MAX_PAGES {
-            let reply = self
-                .catalog_page(&json!("checklist-catalog"), &params, deadline)
-                .await?;
-            if let Some(read) = self.catalog.get(name) {
-                return Ok(Some(*read));
-            }
-            if reply.get("error").is_some() {
-                return Err(Error::Protocol("server did not supply a tool catalog"));
-            }
-            let Some(cursor) = reply["result"]["nextCursor"].as_str() else {
-                return Ok(None);
-            };
-            if cursor.is_empty() || cursor.len() > 4096 || !cursors.insert(cursor.to_owned()) {
-                break;
-            }
-            params["cursor"] = json!(cursor);
-        }
-        Err(Error::Protocol("invalid tool catalog pagination"))
-    }
-
-    async fn catalog_page(
-        &mut self,
-        id: &Value,
-        params: &Value,
-        deadline: Option<Instant>,
-    ) -> Result<Value, Error> {
-        let mut reply = self.http(id, "tools/list", params, deadline).await?;
-        if let Some(tools) = reply["result"]["tools"].as_array_mut() {
-            if tools.len() > MAX_TOOLS {
-                return Err(Error::Protocol("tool catalog exceeds the limit"));
-            }
-            if params.get("cursor").is_none() {
-                self.catalog.clear();
-            }
-            for tool in tools {
-                let name = tool["name"]
-                    .as_str()
-                    .ok_or(Error::Protocol("invalid catalog entry"))?;
-                validate_name(name)?;
-                if self.catalog.len() == MAX_TOOLS && !self.catalog.contains_key(name) {
-                    return Err(Error::Protocol("tool catalog exceeds the limit"));
-                }
-                let read_only = tool["annotations"]["readOnlyHint"] == true;
-                let id_in_arguments = tool["inputSchema"]["properties"]
-                    .get("command_id")
-                    .is_some();
-                self.catalog.insert(
-                    name.to_owned(),
-                    Tool {
-                        read_only,
-                        id_in_arguments,
-                    },
-                );
-                if id_in_arguments && !read_only {
-                    let schema = &mut tool["inputSchema"];
-                    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut)
-                    {
-                        required.retain(|field| field != "command_id");
-                    }
-                    if let Some(field) = schema["properties"]["command_id"].as_object_mut() {
-                        field.insert("description".into(), json!(
-                            "Omit for a new command so the broker can obtain a server-issued ID. Reuse the original ID with the same input to recover a prior command."
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(reply)
-    }
-
     async fn http(
         &self,
         id: &Value,
@@ -434,98 +391,4 @@ fn existing_id(id: Option<&Value>) -> Result<Option<Uuid>, Error> {
             .ok_or(Error::Invalid("invalid command UUID"))
     })
     .transpose()
-}
-
-async fn post(
-    session: &Session,
-    id: &Value,
-    method: &str,
-    params: &Value,
-    budget: Duration,
-    deadline: Option<Instant>,
-) -> Result<Value, Error> {
-    let mut params = params.clone();
-    let meta = &mut params["_meta"];
-    if !meta.is_null() && !meta.is_object() {
-        return Err(Error::Invalid("invalid request metadata"));
-    }
-    // Provider thread IDs are corroboration for the local supervisor only.
-    // They do not select an issuer on the server.
-    if let Some(meta) = meta.as_object_mut() {
-        meta.remove("threadId");
-    }
-    meta["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
-    meta["io.modelcontextprotocol/clientInfo"] =
-        json!({"name":"Checklist","version":env!("CARGO_PKG_VERSION")});
-    meta["io.modelcontextprotocol/clientCapabilities"] = json!({});
-    let mut request = session
-        .request(Method::POST, &["mcp"])
-        .timeout(budget)
-        .header("accept", "application/json, text/event-stream")
-        .header("mcp-protocol-version", PROTOCOL)
-        .header("mcp-method", method);
-
-    let name = match method {
-        "tools/call" | "prompts/get" => Some("name"),
-        "resources/read" => Some("uri"),
-        _ => None,
-    };
-    if let Some(field) = name {
-        let value = params[field]
-            .as_str()
-            .filter(|s| !s.is_empty() && s.len() <= 4096)
-            .ok_or(Error::Invalid("missing MCP name or resource URI"))?;
-        request = request.header("mcp-name", header_value(value));
-    }
-    let body = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
-    let request = with_json(request, &body)?;
-    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
-        return Err(Error::Network);
-    }
-    let response = send(request).await?;
-    let status = response.status();
-    if status.is_redirection()
-        || status.is_server_error()
-        || matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
-    {
-        return Err(Error::Http(status));
-    }
-    if status.is_success() && media_type(&response, "text/event-stream") {
-        let mut stream = Sse::new(response, FRAME_BYTES)?;
-        while let Some(frame) = stream.next().await? {
-            let response: Value = serde_json::from_str(&frame.data)
-                .map_err(|_| Error::Protocol("invalid MCP event"))?;
-            if response.get("id").is_none() && response["method"].as_str().is_some() {
-                continue;
-            }
-            return validate_response(id, response);
-        }
-        return Err(Error::Network);
-    }
-    if !media_type(&response, "application/json") {
-        return Err(Error::Http(status));
-    }
-    validate_response(id, read_json(response).await?)
-}
-
-fn validate_response(id: &Value, response: Value) -> Result<Value, Error> {
-    let result = response.get("result").is_some();
-    let error = response["error"].is_object();
-    if response["jsonrpc"] != "2.0" || &response["id"] != id || result == error {
-        return Err(Error::Protocol(
-            "invalid MCP response or request ID mismatch",
-        ));
-    }
-    Ok(response)
-}
-
-fn header_value(value: &str) -> String {
-    if value.trim_matches([' ', '\t']) == value
-        && value.bytes().all(|b| matches!(b, b'\t' | b' '..=b'~'))
-        && !(value.starts_with("=?base64?") && value.ends_with("?="))
-    {
-        value.to_owned()
-    } else {
-        format!("=?base64?{}?=", STANDARD.encode(value))
-    }
 }

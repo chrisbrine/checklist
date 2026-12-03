@@ -1,7 +1,7 @@
 use std::{fmt, time::Duration};
 
 #[derive(Default)]
-pub struct Usage {
+pub(super) struct Usage {
     pub rss_kib: u64,
     high_water_kib: Option<u64>,
     pss_kib: Option<u64>,
@@ -20,7 +20,7 @@ impl fmt::Display for Usage {
     }
 }
 
-pub async fn sample(pid: u32) -> Usage {
+pub(super) async fn sample(pid: u32) -> Usage {
     let mut max = Usage::default();
     for _ in 0..3 {
         let usage = read_usage(pid);

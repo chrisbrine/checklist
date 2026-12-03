@@ -4,7 +4,8 @@ use crate::{
     identity_fixture::{Fixture, PROJECT, native_binding},
 };
 use checklist_domain::identity::{
-    Audience, Digest, EnrollmentTarget, KeyPurpose, PublicKey, Signature, encode_secret,
+    Audience, BrokerBinding, Digest, EnrollmentTarget, KeyPurpose, PublicKey, Signature,
+    encode_secret,
 };
 use checklist_store::identity::{Credentials, PairFinish, PairStart};
 use ring::{
@@ -12,7 +13,12 @@ use ring::{
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
 };
 use serde_json::{Value, json};
-use std::{os::unix::fs::MetadataExt, path::PathBuf, process::Stdio, time::Duration};
+use std::{
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    process::{Output, Stdio},
+    time::Duration,
+};
 use tokio::{io::AsyncWriteExt, process::Command, time::timeout};
 use uuid::Uuid;
 
@@ -49,6 +55,22 @@ async fn qualify(provider: &str, shared: bool) {
     let fixture = Fixture::new().await;
     seed_project(&fixture).await;
     let service = TestService::start(&fixture).await;
+    let binding = isolated_binding(provider, &workspace);
+    let (key, machine) = paired_material(&fixture, &binding).await;
+    let ticket = seed_ticket(&fixture).await;
+    let identity = fixture.store.identity();
+    let input = json!({
+        "provider": provider, "root": root, "origin": service.origin, "ca_pem": service.ca,
+        "shim": shim.to_str().unwrap(), "attestor_pkcs8": key, "binding": binding,
+        "machine_credentials": machine,
+        "installation": {"server_id":identity.server_id,"incarnation":identity.incarnation},
+        "project_id": PROJECT, "task_id": ticket, "shared": shared,
+    });
+    let output = run_supervisor(input).await;
+    assert_supervisor_result(&fixture, provider, &ticket, shared, &output).await;
+}
+
+fn isolated_binding(provider: &str, workspace: &Path) -> BrokerBinding {
     let mut binding = native_binding();
     binding.provider = provider.to_owned();
     binding.binding_scope = format!("{provider}_cli");
@@ -65,17 +87,16 @@ async fn qualify(provider: &str, shared: bool) {
     ))
     .unwrap();
 
-    let (key, machine) = paired_material(&fixture, &binding).await;
-    let ticket = seed_ticket(&fixture).await;
-    let identity = fixture.store.identity();
-    let input = json!({
-        "provider": provider, "root": root, "origin": service.origin, "ca_pem": service.ca,
-        "shim": shim.to_str().unwrap(), "attestor_pkcs8": key, "binding": binding,
-        "machine_credentials": machine,
-        "installation": {"server_id":identity.server_id,"incarnation":identity.incarnation},
-        "project_id": PROJECT, "task_id": ticket, "shared": shared,
-    });
-    let output = run_supervisor(input).await;
+    binding
+}
+
+async fn assert_supervisor_result(
+    fixture: &Fixture,
+    provider: &str,
+    ticket: &str,
+    shared: bool,
+    output: &Output,
+) {
     if shared || !output.status.success() {
         let (enrollments, claims): (i64, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM checklist.sessions WHERE provider=$1),
@@ -83,7 +104,7 @@ async fn qualify(provider: &str, shared: bool) {
         )
         .bind(provider)
         .bind(PROJECT)
-        .bind(&ticket)
+        .bind(ticket)
         .fetch_one(&fixture.pool)
         .await
         .expect("scoped diagnostic counts");

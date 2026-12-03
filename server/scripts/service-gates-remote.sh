@@ -74,6 +74,45 @@ workspace=/scratch/server
 target=$workspace/target
 cd "$workspace/crates/checklist-difftest"
 export LD_LIBRARY_PATH="$target/debug/deps:$target/debug:$(rustc --print target-libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+resolve_parity_cases() {
+    local gate binary source listing line case_name matches arg
+    local found=' '
+    local -a requested=() scope_args=()
+    IFS=, read -ra requested <<< "$CHECKLIST_3I_CASES"
+    # Libtest applies --exact to --skip too, so list by scope first.
+    for arg; do
+        if [[ $arg == --exact ]]; then break; fi
+        scope_args+=("$arg")
+    done
+    selected=()
+    for gate in "${gates[@]}"; do
+        IFS=$'\t' read -r binary source < "/gate-tests/$gate"
+        listing=$("$target/$binary" --list --format terse "${scope_args[@]}") || return
+        matches=false
+        while IFS= read -r line; do
+            [[ $line == *": test" ]] || continue
+            case_name=${line%: test}
+            [[ ,$CHECKLIST_3I_CASES, == *",$case_name,"* ]] || continue
+            if [[ $found == *" $case_name "* ]]; then
+                echo "Duplicate exact parity case: $case_name" >&2
+                return 2
+            fi
+            found+="$case_name "
+            matches=true
+        done <<< "$listing"
+        if $matches; then selected+=("$gate"); fi
+    done
+    for case_name in "${requested[@]}"; do
+        if [[ $found != *" $case_name "* ]]; then
+            echo "No exact parity case matches: $case_name" >&2
+            return 2
+        fi
+    done
+}
+if [[ -n ${CHECKLIST_3I_CASES:-} && ${gates[0]} == parity_* ]]; then
+    resolve_parity_cases "$@"
+    gates=("${selected[@]}")
+fi
 failed=()
 for gate in "${gates[@]}"; do
     IFS=$'\t' read -r binary source < "/gate-tests/$gate"
@@ -588,9 +627,9 @@ test_flags=()
 for gate; do
     case $gate in
         catalog) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
-        parity) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
+        parity_communication|parity_media|parity_storage|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend|object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true; has_edge=true ;;
-        activity|authority|communication|identity|media_authoring|media_decisions|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages) has_db=true ;;
+        activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages) has_db=true ;;
         native_cli) has_db=true; has_client=true; has_native_cli=true; has_native_component=true ;;
         native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;
         native_desktop)
@@ -603,7 +642,7 @@ for gate; do
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac
     case $gate in
-        parity|object_retention) has_pg_tools=true ;;
+        parity_communication|parity_media|parity_storage|parity_workflow|object_retention) has_pg_tools=true ;;
     esac
     test_flags+=(--test "$gate")
 done
@@ -828,7 +867,7 @@ create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns priv
             features=(--features assembled-3i)
         fi
         if [[ -v CHECKLIST_6D_SCRATCH ]]; then
-            time cargo test --locked -p checklist-cli \
+            time cargo test --locked -p checklist-cli-capture --lib \
                 source_capture::snapshot::tests::linux_native_git_fixture -- --exact --nocapture
         fi
         test_threads=(--test-threads=1)

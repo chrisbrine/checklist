@@ -9,14 +9,10 @@ name = "checklist"
 path = "src/main.rs"
 
 [dependencies]
+checklist-cli-host = { path = "../checklist-cli-host" }
+checklist-cli-move = { path = "../checklist-cli-move" }
+checklist-cli-native = { path = "../checklist-cli-native" }
 checklist-client = { path = "../checklist-client" }
 clap.workspace = true
-libc = "0.2"
-libsqlite3-sys = { version = "=0.40.0", features = ["bundled"] }
-ring.workspace = true
-serde.workspace = true
-serde_jcs = "=0.4.0"
-serde_json = { workspace = true, features = ["raw_value"] }
-time = { workspace = true, features = ["parsing"] }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
-uuid.workspace = true

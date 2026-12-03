@@ -83,32 +83,7 @@ async fn seed_manifest(pool: &PgPool) -> usize {
             "target_revision":1,"review_basis_signature":"a".repeat(64)})
         })
         .collect();
-    let mut body = serde_json::to_vec(&json!({
-        "id":"inbox-manifest","project_id":PROJECT,"round_id":"inbox-round","revision":1,
-        "created_at":"2026-12-02T00:00:00Z","items":members
-    }))
-    .unwrap();
-    // Equal part sizes make the PostgreSQL tuple-read counter an exact byte measurement.
-    body.resize(body.len().next_multiple_of(PART_BYTES), b' ');
-    let payload = Uuid::new_v4();
-    let hash = ring::digest::digest(&ring::digest::SHA256, &body);
-    sqlx::query("INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)")
-        .bind(payload)
-        .bind(body.len() as i64)
-        .bind(hash.as_ref())
-        .bind((body.len() / PART_BYTES) as i32)
-        .execute(pool)
-        .await
-        .unwrap();
-    for (index, part) in body.chunks(PART_BYTES).enumerate() {
-        sqlx::query("INSERT INTO checklist.payload_parts VALUES($1,$2,$3)")
-            .bind(payload)
-            .bind(index as i32)
-            .bind(part)
-            .execute(pool)
-            .await
-            .unwrap();
-    }
+    let (payload, len) = seed_manifest_payload(pool, &members).await;
     sqlx::query(
         "INSERT INTO checklist.media_records (id,project_id,revision,family,round_id,state,details,payload_id,authored_at)
          VALUES ('inbox-round',$1,1,'media_round',NULL,'open',
@@ -137,5 +112,35 @@ async fn seed_manifest(pool: &PgPool) -> usize {
     .execute(pool)
     .await
     .unwrap();
-    body.len()
+    len
+}
+
+async fn seed_manifest_payload(pool: &PgPool, members: &[Value]) -> (Uuid, usize) {
+    let mut body = serde_json::to_vec(&json!({
+        "id":"inbox-manifest","project_id":PROJECT,"round_id":"inbox-round","revision":1,
+        "created_at":"2026-12-02T00:00:00Z","items":members
+    }))
+    .unwrap();
+    // Equal part sizes make the PostgreSQL tuple-read counter an exact byte measurement.
+    body.resize(body.len().next_multiple_of(PART_BYTES), b' ');
+    let payload = Uuid::new_v4();
+    let hash = ring::digest::digest(&ring::digest::SHA256, &body);
+    sqlx::query("INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)")
+        .bind(payload)
+        .bind(body.len() as i64)
+        .bind(hash.as_ref())
+        .bind((body.len() / PART_BYTES) as i32)
+        .execute(pool)
+        .await
+        .unwrap();
+    for (index, part) in body.chunks(PART_BYTES).enumerate() {
+        sqlx::query("INSERT INTO checklist.payload_parts VALUES($1,$2,$3)")
+            .bind(payload)
+            .bind(index as i32)
+            .bind(part)
+            .execute(pool)
+            .await
+            .unwrap();
+    }
+    (payload, body.len())
 }

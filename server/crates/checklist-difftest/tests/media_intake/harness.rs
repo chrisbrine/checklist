@@ -1,15 +1,13 @@
 use crate::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, OWNER_PRINCIPAL, PROJECT, RECOVERY_TEST_KEY, machine_approval,
-    native_binding, pair, sign_command,
+    native_binding, sign_command,
 };
 use axum::{
     Json,
     http::Extensions,
     response::{IntoResponse, Response},
 };
-use checklist_domain::identity::{
-    Audience, EnrollmentPurpose, KeyPurpose, Permission, encode_secret,
-};
+use checklist_domain::identity::{Audience, Permission, encode_secret};
 use checklist_store::{
     Error,
     admission::{
@@ -25,7 +23,7 @@ use sqlx::PgConnection;
 use std::{sync::Arc, time::Duration};
 use uuid::Uuid;
 
-pub struct Harness {
+pub(crate) struct Harness {
     pub fixture: Fixture,
     pub intake: MediaIntake,
     worker: Credentials,
@@ -42,7 +40,9 @@ impl Drop for Harness {
 }
 
 impl Harness {
-    pub async fn new(object_service: impl FnOnce(&Fixture) -> Option<Arc<MediaObjects>>) -> Self {
+    pub(crate) async fn new(
+        object_service: impl FnOnce(&Fixture) -> Option<Arc<MediaObjects>>,
+    ) -> Self {
         let fixture = Fixture::new().await;
         let objects = object_service(&fixture);
         fixture.store.prepare_event_window().await.unwrap();
@@ -61,35 +61,11 @@ impl Harness {
             .chain(["media_round_get".into()])
             .collect();
         let key = Key::new();
-        let target = key.target("fixture-3gb-machine", KeyPurpose::MachineAttestation);
         let mut approval = machine_approval(Permission::Write);
         approval.workspaces[0].capabilities = caps.clone();
-        let purpose = EnrollmentPurpose::MachineEnroll;
-        let signed = sign_command(
-            &fixture,
-            "POST /v1/auth/machines/enrollments",
-            None,
-            &json!({"purpose":purpose,"target":target,"machine":approval}),
-        )
-        .await;
-        let (_, approved) = fixture
-            .service
-            .approve_enrollment(
-                &fixture.owner.access_token,
-                signed.mutation(),
-                target,
-                Some(approval),
-                purpose,
-            )
-            .await
-            .unwrap();
-        let machine = pair(
-            &fixture.service,
-            Audience::Machine,
-            &approved.unwrap(),
-            &key,
-        )
-        .await;
+        let machine = fixture
+            .enroll_approved_machine("fixture-3gb-machine", &key, approval)
+            .await;
         let mut binding = native_binding();
         binding.capabilities = caps;
         let worker = fixture.agent(&key, &machine, &binding).await;
@@ -103,26 +79,7 @@ impl Harness {
             1,
             objects,
         );
-        fn reply(_: &Extensions, value: &Value) -> Response {
-            Json(value).into_response()
-        }
-        let routes = checklist_api::media_intake::router(intake.clone(), reply)
-            .merge(checklist_api::media_intake::document_router(
-                intake.clone(),
-                reply,
-            ))
-            .merge(checklist_api::media_authoring::router(
-                fixture.service.clone(),
-                reply,
-            ));
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let base = format!("http://{}", listener.local_addr().unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(10))
-            .build()
-            .unwrap();
+        let (base, client, server) = serve_intake(&fixture, &intake).await;
         Self {
             fixture,
             intake,
@@ -142,7 +99,7 @@ impl Harness {
         }
     }
 
-    pub async fn create_round(&self, title: &str) -> Value {
+    pub(crate) async fn create_round(&self, title: &str) -> Value {
         use checklist_store::media_authoring::Method as A;
         let mut db = self.fixture.pool.begin().await.unwrap();
         // Bootstrap just the authored definition for this package. The normal authoring
@@ -198,11 +155,16 @@ impl Harness {
         success(receipt)
     }
 
-    pub async fn get(&self, user: User, project: &str, args: &Value) -> Result<Value, String> {
+    pub(crate) async fn get(
+        &self,
+        user: User,
+        project: &str,
+        args: &Value,
+    ) -> Result<Value, String> {
         data(self.get_response(user, project, args, None).await).await
     }
 
-    pub async fn get_response(
+    pub(crate) async fn get_response(
         &self,
         user: User,
         project: &str,
@@ -231,11 +193,11 @@ impl Harness {
         request.send().await.unwrap()
     }
 
-    pub async fn preview(&self, user: User, round: &str) -> Result<Value, String> {
+    pub(crate) async fn preview(&self, user: User, round: &str) -> Result<Value, String> {
         self.preview_args(user, &json!({"round_id":round})).await
     }
 
-    pub async fn preview_args(&self, user: User, args: &Value) -> Result<Value, String> {
+    pub(crate) async fn preview_args(&self, user: User, args: &Value) -> Result<Value, String> {
         let (credential, _) = self.credentials(user);
         let url = format!("{}/v1/commands/media_publication_preview", self.base);
         let mut body = args.clone();
@@ -252,7 +214,7 @@ impl Harness {
         data(response).await
     }
 
-    pub async fn worker_round(&self, user: User, round: &str) -> Value {
+    pub(crate) async fn worker_round(&self, user: User, round: &str) -> Value {
         self.read_authoring(
             user,
             checklist_store::media_authoring::Method::RoundGet,
@@ -261,7 +223,7 @@ impl Harness {
         .await
     }
 
-    pub async fn read_authoring(
+    pub(crate) async fn read_authoring(
         &self,
         user: User,
         method: checklist_store::media_authoring::Method,
@@ -276,7 +238,12 @@ impl Harness {
             .data
     }
 
-    pub async fn command(&self, user: User, method: Method, args: &Value) -> Result<Value, String> {
+    pub(crate) async fn command(
+        &self,
+        user: User,
+        method: Method,
+        args: &Value,
+    ) -> Result<Value, String> {
         let signed = self.sign(user, method, args).await;
         let result = self.send(user, method, args, &signed).await?;
         if result["command_outcome"] == "accepted" {
@@ -291,7 +258,7 @@ impl Harness {
         }
     }
 
-    pub async fn sign(&self, user: User, method: Method, args: &Value) -> Signed {
+    pub(crate) async fn sign(&self, user: User, method: Method, args: &Value) -> Signed {
         if user == User::Owner {
             return Signed::Owner(
                 sign_command(&self.fixture, method.name(), Some(PROJECT), args).await,
@@ -307,7 +274,7 @@ impl Harness {
         Signed::Agent(proof)
     }
 
-    pub async fn send(
+    pub(crate) async fn send(
         &self,
         user: User,
         method: Method,
@@ -318,7 +285,7 @@ impl Harness {
             .await
     }
 
-    pub async fn send_with_owner_headers(
+    pub(crate) async fn send_with_owner_headers(
         &self,
         user: User,
         method: Method,
@@ -372,7 +339,7 @@ impl Harness {
         }
     }
 
-    pub async fn start(&self, user: User, method: Method, accepted: &Value) -> Pending {
+    pub(crate) async fn start(&self, user: User, method: Method, accepted: &Value) -> Pending {
         let id: Uuid = serde_json::from_value(accepted["operation_id"].clone()).unwrap();
         let args = WorkerLane {
             kind: "operation",
@@ -399,33 +366,10 @@ impl Harness {
             .await
             .unwrap();
         let command_id = accepted["command_id"].as_str().unwrap().to_owned();
-        let intent =
-            match &run.intent {
-                ReceiptBody::Inline(data) => data.clone(),
-                ReceiptBody::Payload(id) => {
-                    let parts: Vec<Vec<u8>> = sqlx::query_scalar(
-                    "SELECT data FROM checklist.payload_parts WHERE payload_id=$1 ORDER BY ordinal",
-                ).bind(id).fetch_all(&self.fixture.pool).await.unwrap();
-                    serde_json::from_slice(&parts.concat()).unwrap()
-                }
-            };
-        let proof =
-            serde_json::from_value::<Option<Uuid>>(intent["owner_proof_id"].clone()).unwrap();
-        if let Some(proof) = proof {
-            let exists: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT FROM checklist.owner_proofs WHERE challenge_id=$1
-                AND device_id=$2 AND command_id=$3 AND project_id=$4 AND action=$5)",
-            )
-            .bind(proof)
-            .bind(&identity.issuer)
-            .bind(command_id.parse::<Uuid>().unwrap())
-            .bind(PROJECT)
-            .bind(method.name())
-            .fetch_one(&self.fixture.pool)
-            .await
-            .unwrap();
-            assert!(exists);
-        }
+        let intent = self.operation_intent(&run.intent).await;
+        let proof = self
+            .check_owner_proof(method, &intent, &command_id, &identity.issuer)
+            .await;
         let work = OperationInput {
             method,
             scope: identity.scope(),
@@ -447,7 +391,50 @@ impl Harness {
         }
     }
 
-    pub async fn finish(&self, method: Method, pending: Pending) -> Result<(), Error> {
+    async fn operation_intent(&self, body: &ReceiptBody) -> Value {
+        match body {
+            ReceiptBody::Inline(data) => data.clone(),
+            ReceiptBody::Payload(id) => {
+                let parts: Vec<Vec<u8>> = sqlx::query_scalar(
+                    "SELECT data FROM checklist.payload_parts WHERE payload_id=$1 ORDER BY ordinal",
+                )
+                .bind(id)
+                .fetch_all(&self.fixture.pool)
+                .await
+                .unwrap();
+                serde_json::from_slice(&parts.concat()).unwrap()
+            }
+        }
+    }
+
+    async fn check_owner_proof(
+        &self,
+        method: Method,
+        intent: &Value,
+        command_id: &str,
+        issuer: &str,
+    ) -> Option<Uuid> {
+        let proof =
+            serde_json::from_value::<Option<Uuid>>(intent["owner_proof_id"].clone()).unwrap();
+        if let Some(proof) = proof {
+            let exists: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT FROM checklist.owner_proofs WHERE challenge_id=$1
+                AND device_id=$2 AND command_id=$3 AND project_id=$4 AND action=$5)",
+            )
+            .bind(proof)
+            .bind(issuer)
+            .bind(command_id.parse::<Uuid>().unwrap())
+            .bind(PROJECT)
+            .bind(method.name())
+            .fetch_one(&self.fixture.pool)
+            .await
+            .unwrap();
+            assert!(exists);
+        }
+        proof
+    }
+
+    pub(crate) async fn finish(&self, method: Method, pending: Pending) -> Result<(), Error> {
         let identity = &pending.identity;
         let policy = Runner {
             issuer: identity.issuer.clone(),
@@ -507,6 +494,33 @@ impl Harness {
     }
 }
 
+async fn serve_intake(
+    fixture: &Fixture,
+    intake: &MediaIntake,
+) -> (String, reqwest::Client, tokio::task::JoinHandle<()>) {
+    fn reply(_: &Extensions, value: &Value) -> Response {
+        Json(value).into_response()
+    }
+    let routes = checklist_api::media_intake::router(intake.clone(), reply)
+        .merge(checklist_api::media_intake::document_router(
+            intake.clone(),
+            reply,
+        ))
+        .merge(checklist_api::media_authoring::router(
+            fixture.service.clone(),
+            reply,
+        ));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(10))
+        .build()
+        .unwrap();
+    (base, client, server)
+}
+
 async fn data(response: reqwest::Response) -> Result<Value, String> {
     let success = response.status().is_success();
     let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
@@ -517,18 +531,18 @@ async fn data(response: reqwest::Response) -> Result<Value, String> {
     }
 }
 
-pub enum Signed {
+pub(crate) enum Signed {
     Owner(crate::identity_fixture::Signed),
     Agent(checklist_store::admission::Admission),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum User {
+pub(crate) enum User {
     Owner,
     Worker,
     Peer,
 }
 
-pub struct Pending {
+pub(crate) struct Pending {
     identity: Stamp,
     lease: Lease,
     run: OperationRun,

@@ -1,0 +1,95 @@
+use super::{Mcp, Tool};
+use crate::commands::{Error, validate_name};
+use serde_json::{Value, json};
+use std::collections::HashSet;
+use tokio::time::Instant;
+
+const MAX_TOOLS: usize = 512;
+const MAX_PAGES: usize = 16;
+
+impl Mcp {
+    pub(super) async fn tool_spec(
+        &mut self,
+        name: &str,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Tool>, Error> {
+        if let Some(read) = self.catalog.get(name) {
+            return Ok(Some(*read));
+        }
+        let mut params = json!({});
+        let mut cursors = HashSet::new();
+        for _ in 0..MAX_PAGES {
+            let reply = self
+                .catalog_page(&json!("checklist-catalog"), &params, deadline)
+                .await?;
+            if let Some(read) = self.catalog.get(name) {
+                return Ok(Some(*read));
+            }
+            if reply.get("error").is_some() {
+                return Err(Error::Protocol("server did not supply a tool catalog"));
+            }
+            let Some(cursor) = reply["result"]["nextCursor"].as_str() else {
+                return Ok(None);
+            };
+            if cursor.is_empty() || cursor.len() > 4096 || !cursors.insert(cursor.to_owned()) {
+                break;
+            }
+            params["cursor"] = json!(cursor);
+        }
+        Err(Error::Protocol("invalid tool catalog pagination"))
+    }
+
+    pub(super) async fn catalog_page(
+        &mut self,
+        id: &Value,
+        params: &Value,
+        deadline: Option<Instant>,
+    ) -> Result<Value, Error> {
+        let mut reply = self.http(id, "tools/list", params, deadline).await?;
+        let Some(tools) = reply["result"]["tools"].as_array_mut() else {
+            return Ok(reply);
+        };
+        if tools.len() > MAX_TOOLS {
+            return Err(Error::Protocol("tool catalog exceeds the limit"));
+        }
+        if params.get("cursor").is_none() {
+            self.catalog.clear();
+        }
+        for tool in tools {
+            let name = tool["name"]
+                .as_str()
+                .ok_or(Error::Protocol("invalid catalog entry"))?;
+            validate_name(name)?;
+            if self.catalog.len() == MAX_TOOLS && !self.catalog.contains_key(name) {
+                return Err(Error::Protocol("tool catalog exceeds the limit"));
+            }
+            let read_only = tool["annotations"]["readOnlyHint"] == true;
+            let id_in_arguments = tool["inputSchema"]["properties"]
+                .get("command_id")
+                .is_some();
+            self.catalog.insert(
+                name.to_owned(),
+                Tool {
+                    read_only,
+                    id_in_arguments,
+                },
+            );
+            if id_in_arguments && !read_only {
+                describe_command_id(tool);
+            }
+        }
+        Ok(reply)
+    }
+}
+
+fn describe_command_id(tool: &mut Value) {
+    let schema = &mut tool["inputSchema"];
+    if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
+        required.retain(|field| field != "command_id");
+    }
+    if let Some(field) = schema["properties"]["command_id"].as_object_mut() {
+        field.insert("description".into(), json!(
+            "Omit for a new command so the broker can obtain a server-issued ID. Reuse the original ID with the same input to recover a prior command."
+        ));
+    }
+}

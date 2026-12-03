@@ -88,34 +88,3 @@ pub fn fixture(name: &str, fallback: &str) -> Value {
     paired(name)
         .unwrap_or_else(|| serde_json::from_str(fallback).expect("checked-in paired fixture"))
 }
-
-pub fn swift_catalog() -> Option<Value> {
-    read("catalog.json").map(|receipt| {
-        let candidate = env::var("CHECKLIST_3I_CANDIDATE").expect("catalog candidate");
-        assert_eq!(
-            receipt["candidate"], candidate,
-            "Swift shim capture candidate"
-        );
-        assert_eq!(
-            receipt["transport"], "swift-mcp-bridge-in-process",
-            "catalog must come from the legacy Swift Bridge"
-        );
-        let states = receipt["states"]
-            .as_object()
-            .expect("recorded Swift catalog states");
-        for state in ["disconnected", "setup", "enrolled", "reviewer"] {
-            let capture = states
-                .get(state)
-                .unwrap_or_else(|| panic!("Swift shim did not capture {state}"));
-            assert_eq!(
-                capture["connection_state"], state,
-                "verified Swift shim state"
-            );
-            assert!(
-                capture["tools_list"]["result"]["tools"].is_array(),
-                "{state} Swift tools/list reply"
-            );
-        }
-        receipt["states"].clone()
-    })
-}

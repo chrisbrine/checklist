@@ -2,6 +2,7 @@ use super::fixture::Tls;
 use axum::{
     Json, Router,
     body::Body,
+    extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -103,91 +104,117 @@ fn args(ticket: bool) -> Value {
 async fn mcp_fixture(ledger: Arc<Ledger>, expected: Value) -> Tls {
     Tls::spawn(|_| {
         Router::new()
-            .route(
-                "/v1/command-admissions",
-                post({
-                    let ledger = ledger.clone();
-                    move || async move { Json(ledger.mint()) }
-                }),
-            )
-            .route(
-                "/mcp",
-                post(
-                    move |headers: HeaderMap, Json(request): Json<Value>| async move {
-                        if request["method"] == "tools/list" {
-                            if ledger.refuse_catalog.load(Ordering::Relaxed) > 0 {
-                                return StatusCode::FORBIDDEN.into_response();
-                            }
-                            return Json(
-                                json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[
-                                    {"name":"message_send", "annotations":{"readOnlyHint":false},
-                                        "inputSchema":{"type":"object","additionalProperties":false,
-                                            "required":["command_id","project_id","body"],
-                                            "properties":{
-                                                "command_id":{"type":"string","format":"uuid"},
-                                                "project_id":{"type":"string"},"task_id":{"type":"string"},
-                                                "kind":{"type":"string","enum":["note"]},"body":{"type":"string"},
-                                                "recipient":{"type":"object","additionalProperties":false,
-                                                    "required":["kind","session_id"],"properties":{
-                                                        "kind":{"const":"session"},"session_id":{"type":"string"}
-                                                    }}
-                                            }}},
-                                    {"name":"command_status", "annotations":{"readOnlyHint":true}}
-                                ]}}),
-                            )
-                            .into_response();
-                        }
-                        let params = &request["params"];
-                        let meta = &params["_meta"];
-                        assert!(meta.get("threadId").is_none());
-                        let id = &request["id"];
-                        if params["name"] == "command_status" {
-                            assert!(meta.get("checklist/command-admission").is_none());
-                            let command = params["arguments"]["command_id"]
-                                .as_str()
-                                .unwrap()
-                                .parse()
-                                .unwrap();
-                            let data = ledger.receipts.lock().unwrap()[&command].1.clone();
-                            return Json(tool_reply(id, data, false)).into_response();
-                        }
-                        assert_eq!(headers["mcp-method"], "tools/call");
-                        assert_eq!(headers["mcp-name"], "message_send");
-                        let mut args = params["arguments"].clone();
-                        let field_id = args.as_object_mut().unwrap().remove("command_id");
-                        assert_eq!(args, expected);
-                        if !ledger.legacy_meta_allowed && (field_id.is_none() || meta.get("checklist/command-id").is_some()) {
-                            return Json(tool_reply(id, json!({"error":{"code":"BAD_WIRE_ID"}}), true)).into_response();
-                        }
-                        *ledger.last_wire_id.lock().unwrap() = field_id.clone();
-                        let command: Uuid = field_id.as_ref().unwrap_or(&meta["checklist/command-id"])
-                            .as_str().unwrap().parse().unwrap();
-                        if meta.get("checklist/command-admission").is_none() {
-                            let receipts = ledger.receipts.lock().unwrap();
-                            return match receipts.get(&command) {
-                                Some((_, receipt)) => Json(tool_reply(id, receipt.clone(), false)).into_response(),
-                                None => Json(tool_reply(id, json!({
-                                    "error":{"code":"COMMAND_ADMISSION_REQUIRED"},
-                                    "command_id":command,"command_outcome":"unknown"
-                                }), true)).into_response(),
-                            };
-                        }
-                        assert!(meta["checklist/command-admission"] == proof(command));
-                        if let Some(status) = ledger.refuse_replay
-                            && ledger.receipts.lock().unwrap().contains_key(&command)
-                        {
-                            return status.into_response();
-                        }
-                        let receipt = ledger.commit(command, &args);
-                        if ledger.drop_reply() {
-                            return lost_reply();
-                        }
-                        Json(tool_reply(id, receipt, false)).into_response()
-                    },
-                ),
-            )
+            .route("/v1/command-admissions", post(mint))
+            .with_state(ledger.clone())
+            .route("/mcp", post(mcp_request))
+            .with_state((ledger, expected))
     })
     .await
+}
+
+async fn mint(State(ledger): State<Arc<Ledger>>) -> Json<Value> {
+    Json(ledger.mint())
+}
+
+async fn mcp_request(
+    State((ledger, expected)): State<(Arc<Ledger>, Value)>,
+    headers: HeaderMap,
+    Json(request): Json<Value>,
+) -> Response {
+    if request["method"] == "tools/list" {
+        return mcp_catalog(&ledger, &request);
+    }
+    let params = &request["params"];
+    let meta = &params["_meta"];
+    assert!(meta.get("threadId").is_none());
+    let id = &request["id"];
+    if params["name"] == "command_status" {
+        assert!(meta.get("checklist/command-admission").is_none());
+        let command = params["arguments"]["command_id"]
+            .as_str()
+            .unwrap()
+            .parse()
+            .unwrap();
+        let data = ledger.receipts.lock().unwrap()[&command].1.clone();
+        return Json(tool_reply(id, data, false)).into_response();
+    }
+    assert_eq!(headers["mcp-method"], "tools/call");
+    assert_eq!(headers["mcp-name"], "message_send");
+    let mut args = params["arguments"].clone();
+    let field_id = args.as_object_mut().unwrap().remove("command_id");
+    assert_eq!(args, expected);
+    if !ledger.legacy_meta_allowed
+        && (field_id.is_none() || meta.get("checklist/command-id").is_some())
+    {
+        return Json(tool_reply(
+            id,
+            json!({"error":{"code":"BAD_WIRE_ID"}}),
+            true,
+        ))
+        .into_response();
+    }
+    *ledger.last_wire_id.lock().unwrap() = field_id.clone();
+    let command: Uuid = field_id
+        .as_ref()
+        .unwrap_or(&meta["checklist/command-id"])
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    commit_mcp(&ledger, id, meta, command, &args)
+}
+
+fn mcp_catalog(ledger: &Ledger, request: &Value) -> Response {
+    if ledger.refuse_catalog.load(Ordering::Relaxed) > 0 {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    Json(
+        json!({"jsonrpc":"2.0","id":request["id"],"result":{"tools":[
+            {"name":"message_send", "annotations":{"readOnlyHint":false},
+                "inputSchema":{"type":"object","additionalProperties":false,
+                    "required":["command_id","project_id","body"],
+                    "properties":{
+                        "command_id":{"type":"string","format":"uuid"},
+                        "project_id":{"type":"string"},"task_id":{"type":"string"},
+                        "kind":{"type":"string","enum":["note"]},"body":{"type":"string"},
+                        "recipient":{"type":"object","additionalProperties":false,
+                            "required":["kind","session_id"],"properties":{
+                                "kind":{"const":"session"},"session_id":{"type":"string"}
+                            }}
+                    }}},
+            {"name":"command_status", "annotations":{"readOnlyHint":true}}
+        ]}}),
+    )
+    .into_response()
+}
+
+fn commit_mcp(ledger: &Ledger, id: &Value, meta: &Value, command: Uuid, args: &Value) -> Response {
+    if meta.get("checklist/command-admission").is_none() {
+        let receipts = ledger.receipts.lock().unwrap();
+        return match receipts.get(&command) {
+            Some((_, receipt)) => Json(tool_reply(id, receipt.clone(), false)).into_response(),
+            None => Json(tool_reply(
+                id,
+                json!({
+                    "error":{"code":"COMMAND_ADMISSION_REQUIRED"},
+                    "command_id":command,"command_outcome":"unknown"
+                }),
+                true,
+            ))
+            .into_response(),
+        };
+    }
+    assert!(meta["checklist/command-admission"] == proof(command));
+    if let Some(status) = ledger.refuse_replay
+        && ledger.receipts.lock().unwrap().contains_key(&command)
+    {
+        return status.into_response();
+    }
+    let receipt = ledger.commit(command, args);
+    if ledger.drop_reply() {
+        return lost_reply();
+    }
+    Json(tool_reply(id, receipt, false)).into_response()
 }
 
 #[tokio::test]
@@ -354,64 +381,13 @@ async fn message_send_uses_the_schema_id_for_first_send_and_exact_caller_id_for_
 async fn direct_http_recovers_with_status_and_reuses_the_original_admission_if_sent_again() {
     let ledger = Arc::new(Ledger::default());
     ledger.lost.store(1, Ordering::Relaxed);
-    let submissions = Arc::new(AtomicUsize::new(0));
     let fixture = Tls::spawn(|_| {
         Router::new()
-            .route(
-                "/v1/command-admissions",
-                post({
-                    let ledger = ledger.clone();
-                    move || async move { Json(ledger.mint()) }
-                }),
-            )
-            .route(
-                "/v1/commands/message_send",
-                post({
-                    let ledger = ledger.clone();
-                    let submissions = submissions.clone();
-                    move |headers: HeaderMap, Json(args): Json<Value>| async move {
-                        assert!(headers.get("checklist-command-id").is_none());
-                        let id: Uuid = args["command_id"].as_str().unwrap().parse().unwrap();
-                        if submissions.fetch_add(1, Ordering::Relaxed) == 1 {
-                            return (
-                                StatusCode::FORBIDDEN,
-                                Json(json!({"error":{"code":"FORBIDDEN"}})),
-                            )
-                                .into_response();
-                        }
-                        assert!(headers["checklist-command-admission"] == proof(id).as_str());
-                        assert_eq!(
-                            args["recipient"],
-                            json!({"kind":"session","session_id":"intended-recipient"})
-                        );
-                        assert!(args.get("task_id").is_none());
-                        let receipt = ledger.commit(id, &args);
-                        if ledger.drop_reply() {
-                            lost_reply()
-                        } else {
-                            Json(receipt).into_response()
-                        }
-                    }
-                }),
-            )
-            .route(
-                "/v1/commands/{id}",
-                get({
-                    let ledger = ledger.clone();
-                    move |axum::extract::Path(id): axum::extract::Path<Uuid>| async move {
-                        ledger
-                            .receipts
-                            .lock()
-                            .unwrap()
-                            .get(&id)
-                            .cloned()
-                            .map_or_else(
-                                || StatusCode::NOT_FOUND.into_response(),
-                                |(_, value)| Json(value).into_response(),
-                            )
-                    }
-                }),
-            )
+            .route("/v1/command-admissions", post(mint))
+            .route("/v1/commands/{id}", get(command_status))
+            .with_state(ledger.clone())
+            .route("/v1/commands/message_send", post(direct_send))
+            .with_state((ledger.clone(), Arc::new(AtomicUsize::new(0))))
     })
     .await;
     let session = fixture.session();
@@ -429,37 +405,55 @@ async fn direct_http_recovers_with_status_and_reuses_the_original_admission_if_s
     assert_eq!(ledger.receipts.lock().unwrap().len(), 1);
 }
 
+async fn direct_send(
+    State((ledger, submissions)): State<(Arc<Ledger>, Arc<AtomicUsize>)>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Response {
+    assert!(headers.get("checklist-command-id").is_none());
+    let id: Uuid = args["command_id"].as_str().unwrap().parse().unwrap();
+    if submissions.fetch_add(1, Ordering::Relaxed) == 1 {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"FORBIDDEN"}})),
+        )
+            .into_response();
+    }
+    assert!(headers["checklist-command-admission"] == proof(id).as_str());
+    assert_eq!(
+        args["recipient"],
+        json!({"kind":"session","session_id":"intended-recipient"})
+    );
+    assert!(args.get("task_id").is_none());
+    let receipt = ledger.commit(id, &args);
+    if ledger.drop_reply() {
+        lost_reply()
+    } else {
+        Json(receipt).into_response()
+    }
+}
+
+async fn command_status(State(ledger): State<Arc<Ledger>>, Path(id): Path<Uuid>) -> Response {
+    ledger
+        .receipts
+        .lock()
+        .unwrap()
+        .get(&id)
+        .cloned()
+        .map_or_else(
+            || StatusCode::NOT_FOUND.into_response(),
+            |(_, value)| Json(value).into_response(),
+        )
+}
+
 #[tokio::test]
 async fn direct_http_supports_the_existing_typed_field_and_header_only_routes() {
     let ledger = Arc::new(Ledger::default());
     let fixture = Tls::spawn(|_| {
         Router::new()
-            .route(
-                "/v1/command-admissions",
-                post({
-                    let ledger = ledger.clone();
-                    move || async move { Json(ledger.mint()) }
-                }),
-            )
-            .route(
-                "/v1/commands/{name}",
-                post(
-                    |axum::extract::Path(name): axum::extract::Path<String>,
-                     headers: HeaderMap,
-                     Json(args): Json<Value>| async move {
-                        let id = if name == "typed_fixture_write" {
-                            assert!(headers.get("checklist-command-id").is_none());
-                            args["command_id"].as_str().unwrap()
-                        } else {
-                            assert!(args.get("command_id").is_none());
-                            headers["checklist-command-id"].to_str().unwrap()
-                        };
-                        let id = Uuid::parse_str(id).unwrap();
-                        assert!(headers["checklist-command-admission"] == proof(id).as_str());
-                        Json(json!({"data":{},"command_id":id,"command_outcome":"succeeded"}))
-                    },
-                ),
-            )
+            .route("/v1/command-admissions", post(mint))
+            .with_state(ledger.clone())
+            .route("/v1/commands/{name}", post(typed_or_header_route))
     })
     .await;
     let session = fixture.session();
@@ -477,4 +471,21 @@ async fn direct_http_supports_the_existing_typed_field_and_header_only_routes() 
         json!(header.id())
     );
     assert_eq!(ledger.mints.load(Ordering::Relaxed), 2);
+}
+
+async fn typed_or_header_route(
+    Path(name): Path<String>,
+    headers: HeaderMap,
+    Json(args): Json<Value>,
+) -> Json<Value> {
+    let id = if name == "typed_fixture_write" {
+        assert!(headers.get("checklist-command-id").is_none());
+        args["command_id"].as_str().unwrap()
+    } else {
+        assert!(args.get("command_id").is_none());
+        headers["checklist-command-id"].to_str().unwrap()
+    };
+    let id = Uuid::parse_str(id).unwrap();
+    assert!(headers["checklist-command-admission"] == proof(id).as_str());
+    Json(json!({"data":{},"command_id":id,"command_outcome":"succeeded"}))
 }

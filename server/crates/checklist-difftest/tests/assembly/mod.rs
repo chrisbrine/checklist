@@ -1,32 +1,21 @@
+mod launch;
 pub mod reference;
 
-use crate::identity_fixture::{
-    Fixture, Key, RECOVERY_TEST_KEY, command_digest, machine_approval, native_binding, pair,
-    sign_command,
-};
-use axum_server::tls_rustls::RustlsConfig;
+use crate::identity_fixture::{Fixture, Key, command_digest, machine_approval, native_binding};
 use checklist_client::{commands, transport::Trust};
 use checklist_domain::identity::{
-    Audience, BrokerBinding, Digest, EnrollmentPurpose, Envelope, KeyPurpose, MachineApproval, Permission,
-    encode_secret,
-};
-use checklist_objects::{
-    backend::BucketNames,
-    transfer_edge::{Authority, Edge},
+    Audience, BrokerBinding, Digest, Envelope, MachineApproval, Permission,
 };
 use checklist_store::identity::Credentials;
-use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde_json::{Value, json};
 use std::{
     env, fs,
     io::{Read, Write},
-    net::{SocketAddr, TcpListener},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
-    sync::{Arc, Once},
-    time::Duration,
+    process::{Child, Command},
+    sync::Once,
 };
 use uuid::Uuid;
 
@@ -46,262 +35,6 @@ pub struct Assembly {
 }
 
 impl Assembly {
-    pub async fn start() -> Self {
-        let binary = required_path("CHECKLIST_3I_SERVER");
-        report_binary(&binary);
-        let scratch = required_path("CHECKLIST_3I_SCRATCH");
-        assert!(
-            env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-            "3I requires a disposable PostgreSQL fixture"
-        );
-        let garage: SocketAddr = env::var("CHECKLIST_TEST_S3_ADDR")
-            .expect("3I requires a disposable Garage fixture")
-            .parse()
-            .expect("Garage fixture address");
-        assert!(garage.ip().is_loopback());
-        assert!(scratch.is_dir(), "3I scratch directory must already exist");
-
-        let db = Fixture::new().await;
-        let directory = scratch.join(format!("3i-{}", Uuid::new_v4()));
-        fs::create_dir(&directory).expect("create a disposable 3I directory");
-
-        let mut params = CertificateParams::default();
-        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let certificate_authority =
-            CertifiedIssuer::self_signed(params, KeyPair::generate().unwrap())
-                .expect("create synthetic TLS root");
-        let key = KeyPair::generate().expect("create synthetic server key");
-        let cert = CertificateParams::new(vec!["127.0.0.1".into()])
-            .unwrap()
-            .signed_by(&key, &certificate_authority)
-            .expect("sign disposable server certificate");
-        let ca = certificate_authority.pem();
-        let cert_file = put(&directory, "tls-cert.pem", cert.pem());
-        let key_file = put(&directory, "tls-key.pem", key.serialize_pem());
-
-        let client = TcpListener::bind("127.0.0.1:0").expect("reserve a loopback client port");
-        let operator = TcpListener::bind("127.0.0.1:0").expect("reserve a loopback operator port");
-        let client_addr = client.local_addr().expect("loopback client address");
-        let operator_addr = operator.local_addr().expect("loopback operator address");
-        let origin = format!("https://{client_addr}");
-        let edge_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-            .await
-            .expect("reserve a separate disposable transfer listener");
-        let transfer_origin = format!("https://{}", edge_listener.local_addr().unwrap());
-
-        let mut dsn = Url::parse(&env::var("CHECKLIST_TEST_DATABASE_URL").expect("fixture DSN"))
-            .expect("parse fixture DSN");
-        assert_eq!(dsn.host_str(), Some("127.0.0.1"));
-        let name: String = sqlx::query_scalar("SELECT current_database()")
-            .fetch_one(&db.pool)
-            .await
-            .expect("fixture database name");
-        assert!(name.starts_with("identity_"));
-        // The disposable PostgreSQL listener uses trust. The production config
-        // still requires the password slot to be populated.
-        dsn.set_password(Some("synthetic-fixture")).unwrap();
-        dsn.set_path(&name);
-        dsn.set_query(None);
-        let identity = db.store.identity();
-        let authority =
-            Authority::connect(dsn.as_str(), identity.server_id, identity.incarnation, None)
-                .await
-                .expect("production edge authority in the disposable database");
-        let config = RustlsConfig::from_pem_file(&cert_file, &key_file)
-            .await
-            .expect("fixture edge TLS");
-        let buckets = BucketNames::new("checklist-managed", "checklist-exports").unwrap();
-        let edge = Arc::new(
-            Edge::new(
-                authority,
-                garage,
-                &transfer_origin,
-                buckets,
-                config.get_inner().as_ref().clone(),
-            )
-            .expect("production transfer edge"),
-        );
-        let edge_task = EdgeTask(tokio::spawn(async move {
-            while let Ok((socket, _)) = edge_listener.accept().await {
-                edge.accept(socket);
-            }
-        }));
-
-        let mut command = Command::new(binary);
-        command
-            .env_clear()
-            .env("CHECKLIST_SERVER_PROFILE", "tls")
-            .env("CHECKLIST_SERVER_LISTEN_ADDR", client_addr.to_string())
-            .env(
-                "CHECKLIST_SERVER_OPERATOR_LISTEN_ADDR",
-                operator_addr.to_string(),
-            )
-            .env("CHECKLIST_SERVER_AUTHORITY", client_addr.to_string())
-            .env("CHECKLIST_SERVER_ORIGIN", &origin)
-            .env("CHECKLIST_SERVER_SERVER_ID", identity.server_id.to_string())
-            .env(
-                "CHECKLIST_SERVER_STORE_INCARNATION",
-                identity.incarnation.to_string(),
-            )
-            .env("CHECKLIST_SERVER_TRANSFER_ORIGIN", &transfer_origin)
-            .env("CHECKLIST_SERVER_TLS_CERTIFICATE_FILE", cert_file)
-            .env("CHECKLIST_SERVER_TLS_KEY_FILE", key_file)
-            .env(
-                "CHECKLIST_SERVER_DATABASE_URL_FILE",
-                put(&directory, "postgres", dsn.as_str()),
-            )
-            .env("CHECKLIST_SERVER_S3_ENDPOINT", format!("http://{garage}"))
-            .env("CHECKLIST_SERVER_S3_BUCKET", "checklist-managed")
-            .env(
-                "CHECKLIST_SERVER_S3_ACCESS_KEY_FILE",
-                required_path("CHECKLIST_3I_S3_ACCESS_FILE"),
-            )
-            .env(
-                "CHECKLIST_SERVER_S3_SECRET_KEY_FILE",
-                required_path("CHECKLIST_3I_S3_SECRET_FILE"),
-            )
-            .env(
-                "CHECKLIST_SERVER_IDENTITY_KEY_FILE",
-                put(
-                    &directory,
-                    "fixture-identity",
-                    encode_secret(RECOVERY_TEST_KEY),
-                ),
-            )
-            .env(
-                "CHECKLIST_SERVER_ADMISSION_KEY_FILE",
-                put(&directory, "fixture-admission", encode_secret(&[53; 32])),
-            )
-            .env(
-                "CHECKLIST_SERVER_CURSOR_KEY_FILE",
-                put(&directory, "fixture-cursor", encode_secret(&[18; 32])),
-            )
-            .env("CHECKLIST_SERVER_WORK_DIR", &directory)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // The production binary binds the ports. On the warm runner the gate
-        // serializes port reservation to avoid a race with its own test cases.
-        drop((client, operator));
-        let client = Client::builder()
-            .tls_certs_only([reqwest::Certificate::from_pem(ca.as_bytes()).expect("fixture CA")])
-            .https_only(true)
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
-            .connect_timeout(Duration::from_secs(2))
-            .read_timeout(Duration::from_secs(25))
-            .build()
-            .expect("create trusted test HTTPS client");
-        let operator_origin = format!("http://{operator_addr}");
-        let child = Self::start_http(&mut command, &client, &origin, &operator_origin).await;
-        Self {
-            db,
-            directory,
-            origin,
-            transfer_origin,
-            client,
-            ca,
-            server_command: command,
-            operator_origin,
-            child,
-            _edge: edge_task,
-        }
-    }
-
-    pub async fn restart_http_in_place(&mut self) {
-        self.stop_http();
-        self.child = Self::start_http(
-            &mut self.server_command,
-            &self.client,
-            &self.origin,
-            &self.operator_origin,
-        )
-        .await;
-    }
-
-    pub fn stop_http(&mut self) {
-        self.child.stop().expect("stop the exact assembled server");
-    }
-
-    pub async fn start_http_on_recovered_primary(&mut self, mut dsn: Url, key: &[u8; 32]) {
-        assert!(
-            self.child.0.try_wait().unwrap().is_some(),
-            "old issuer is still running"
-        );
-        assert_eq!(dsn.host_str(), Some("127.0.0.1"));
-        dsn.set_password(Some("synthetic-fixture")).unwrap();
-        dsn.set_query(None);
-        let identity = self.db.store.identity();
-        self.server_command
-            .env(
-                "CHECKLIST_SERVER_STORE_INCARNATION",
-                identity.incarnation.to_string(),
-            )
-            .env(
-                "CHECKLIST_SERVER_DATABASE_URL_FILE",
-                put(&self.directory, "postgres-recovered", dsn.as_str()),
-            )
-            .env(
-                "CHECKLIST_SERVER_ADMISSION_KEY_FILE",
-                put(
-                    &self.directory,
-                    "fixture-admission-recovered",
-                    encode_secret(key),
-                ),
-            );
-        self.child = Self::start_http(
-            &mut self.server_command,
-            &self.client,
-            &self.origin,
-            &self.operator_origin,
-        )
-        .await;
-    }
-
-    async fn start_http(
-        command: &mut Command,
-        client: &Client,
-        origin: &str,
-        operator_origin: &str,
-    ) -> ServerProcess {
-        let mut child = ServerProcess(command.spawn().expect("launch the assembled server"));
-        let readiness = Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .expect("local operator readiness client");
-        tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                assert!(
-                    child
-                        .0
-                        .try_wait()
-                        .expect("assembled process status")
-                        .is_none(),
-                    "assembled server exited before becoming ready"
-                );
-                let client_ready = client
-                    .get(format!("{origin}/healthz"))
-                    .send()
-                    .await
-                    .is_ok_and(|reply| reply.status() == StatusCode::OK);
-                let operator_ready = readiness
-                    .get(format!("{operator_origin}/readyz"))
-                    .send()
-                    .await
-                    .is_ok_and(|reply| reply.status() == StatusCode::OK);
-                if client_ready && operator_ready {
-                    break;
-                }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        })
-        .await
-        .expect("assembled server readiness deadline");
-        child
-    }
-
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         assert!(path.starts_with('/') && !path.starts_with("//"));
         self.client
@@ -400,33 +133,7 @@ impl Assembly {
         machine: MachineApproval,
     ) -> (Key, Credentials) {
         let key = Key::new();
-        let target = key.target(key_id, KeyPurpose::MachineAttestation);
-        let purpose = EnrollmentPurpose::MachineEnroll;
-        let method = "POST /v1/auth/machines/enrollments";
-        let signed = sign_command(
-            &self.db,
-            method,
-            None,
-            &json!({
-                "purpose":purpose, "target":target, "machine":machine,
-            }),
-        )
-        .await;
-        let approval = self
-            .db
-            .service
-            .approve_enrollment(
-                &self.db.owner.access_token,
-                signed.mutation(),
-                target,
-                Some(machine),
-                purpose,
-            )
-            .await
-            .expect("approve synthetic machine binding")
-            .1
-            .expect("machine enrollment receipt");
-        let credentials = pair(&self.db.service, Audience::Machine, &approval, &key).await;
+        let credentials = self.db.enroll_approved_machine(key_id, &key, machine).await;
         (key, credentials)
     }
 
@@ -649,8 +356,7 @@ impl Assembly {
             project,
             args,
             caller,
-            admission.id,
-            Some(&admission.proof),
+            (admission.id, Some(&admission.proof)),
         )
     }
 
@@ -660,9 +366,9 @@ impl Assembly {
         project: Option<&str>,
         args: &Value,
         caller: &Credentials,
-        id: Uuid,
-        proof: Option<&str>,
+        admission: (Uuid, Option<&str>),
     ) -> RequestBuilder {
+        let (id, proof) = admission;
         let mut body = args.clone();
         assert!(body.is_object());
         let validator = body.as_object_mut().unwrap().remove("if_match");

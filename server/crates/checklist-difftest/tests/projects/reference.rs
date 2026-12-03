@@ -1,31 +1,12 @@
+use crate::swift_reference::{bounded, build};
 use serde_json::{Value, json};
-use std::{fs, os::unix::fs::DirBuilderExt, path::Path, process::Command, time::Instant};
+use std::{fs, os::unix::fs::DirBuilderExt, time::Instant};
 
-pub fn run(cases: &[(&str, &str)]) -> Value {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(3)
-        .unwrap();
-    let fixed = checkout.join(".local/swift-ws/wSRV/src");
-    let start = Instant::now();
-    let built = bounded(960)
-        .args([
-            "/usr/bin/nice",
-            "-n",
-            "15",
-            "/usr/bin/swift",
-            "build",
-            "--scratch-path",
-            "../.build",
-            "--target",
-            "ChecklistDifferentialReferenceTests",
-            "--disable-automatic-resolution",
-        ])
-        .current_dir(&fixed)
-        .status()
-        .expect("start targeted Swift reference build");
-    assert!(built.success(), "targeted Swift reference build failed");
-    let build = start.elapsed();
+pub(crate) fn run(cases: &[(&str, &str)]) -> Value {
+    let (fixed, build) = build(
+        "start targeted Swift reference build",
+        "targeted Swift reference build failed",
+    );
     let scratch = fixed.join("../.build");
     let basename = format!("checklist-3a-{}", uuid::Uuid::new_v4());
     let directory = scratch.join(&basename);
@@ -71,14 +52,4 @@ pub fn run(cases: &[(&str, &str)]) -> Value {
     })();
     fs::rename(&directory, &trash).expect("move owned Swift reference test stores to Trash");
     serde_json::from_slice(&execution.expect("actual Swift trace")).expect("valid Swift trace")
-}
-
-fn bounded(seconds: u16) -> Command {
-    let mut c = Command::new("/usr/bin/perl");
-    c.args([
-        "-e",
-        "alarm shift; exec @ARGV or die $!",
-        &seconds.to_string(),
-    ]);
-    c
 }

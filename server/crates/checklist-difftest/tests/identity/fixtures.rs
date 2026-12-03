@@ -52,65 +52,9 @@ pub struct Fixture {
 
 impl Fixture {
     pub async fn new() -> Self {
-        let test_dsn = env::var_os("CHECKLIST_TEST_DATABASE_URL").unwrap_or_else(|| {
-            // Every case in identity and owner_slice opens this fixture. End the
-            // gate once, before connecting, including under parallel libtest.
-            static SKIP: std::sync::Once = std::sync::Once::new();
-            SKIP.call_once(|| {
-                let gate = module_path!().split("::").next().expect("gate name");
-                // Write directly to the stream to bypass libtest's capture.
-                let _ = writeln!(
-                    io::stderr(),
-                    "{gate} skipped: CHECKLIST_TEST_DATABASE_URL unset"
-                );
-                process::exit(0);
-            });
-            unreachable!();
-        });
-        let test_dsn = test_dsn
-            .into_string()
-            .expect("fixture database URL must be UTF-8");
-        let endpoint = PgConnectOptions::from_str(&test_dsn).expect("fixture database URL");
-        assert_eq!(
-            endpoint.get_host(),
-            "127.0.0.1",
-            "use the disposable loopback tunnel"
-        );
-        let control = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(1)
-            .connect_with(endpoint.clone())
-            .await
-            .expect("disposable database connection");
-        let version: String = sqlx::query_scalar("SHOW server_version_num")
-            .fetch_one(&control)
-            .await
-            .expect("PostgreSQL version");
-        assert!(
-            (190000..200000).contains(&version.parse::<u32>().expect("numeric server version"))
-        );
-        let database = format!("identity_{}", Uuid::new_v4().simple());
-        // Both the prefix and the UUID hexadecimal suffix are generated here.
-        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
-            .execute(&control)
-            .await
-            .expect("create synthetic database");
-        control.close().await;
-        let checkouts = Arc::new(AtomicUsize::new(0));
-        let new_connections = checkouts.clone();
-        let reused_connections = checkouts.clone();
-        let pool = sqlx::postgres::PgPoolOptions::new()
-            .max_connections(12)
-            .after_connect(move |_, _| {
-                new_connections.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async { Ok(()) })
-            })
-            .before_acquire(move |_, _| {
-                reused_connections.fetch_add(1, Ordering::Relaxed);
-                Box::pin(async { Ok(true) })
-            })
-            .connect_with(endpoint.database(&database))
-            .await
-            .expect("synthetic database connection");
+        let endpoint = disposable_endpoint();
+        let database = create_disposable_database(&endpoint).await;
+        let (pool, checkouts) = counted_pool(endpoint.database(&database)).await;
         Store::migrate(&pool).await.expect("identity migrations");
         let identity = Identity {
             server_id: Uuid::new_v4(),
@@ -137,28 +81,7 @@ impl Fixture {
             .await
             .expect("restricted first owner approval");
         let owner = pair(&service, Audience::Owner, &approved, &owner_key).await;
-        for id in [PROJECT, OTHER_PROJECT] {
-            sqlx::query(
-                "INSERT INTO checklist.projects
-                 (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,settings_revision,
-                  context_revision,closed_days,next_ticket_number,next_epic_number,next_triage_number)
-                 VALUES ($1,1,$1,'ID','owner_only',1,1,1,1,30,1,1,1)"
-            ).bind(id).execute(&pool).await.expect("synthetic project");
-            sqlx::query("INSERT INTO checklist.project_removal_fences (project_id) VALUES ($1)")
-                .bind(id)
-                .execute(&pool)
-                .await
-                .expect("synthetic removal fence");
-            sqlx::query(
-                "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
-                 VALUES ($1,$2,1,'[]')"
-            ).bind(id).bind(OWNER_ID).execute(&pool).await.expect("fixture owner scope");
-        }
-        sqlx::query(
-            "INSERT INTO checklist.human_requests
-             (project_id,id,revision,requester_kind,requester_label,form_revision,blocking,state,created_at,updated_at,form)
-             VALUES ($1,'request',1,'system','fixture',1,true,'open',clock_timestamp(),clock_timestamp(),'{}')",
-        ).bind(PROJECT).execute(&pool).await.expect("synthetic human request");
+        seed_owner_scope(&pool).await;
         Self {
             pool,
             store,
@@ -182,22 +105,8 @@ impl Fixture {
         permission: Permission,
     ) -> ApprovedEnrollment {
         let target = key.target(id, KeyPurpose::MachineAttestation);
-        let machine = machine_approval(permission);
-        let purpose = EnrollmentPurpose::MachineEnroll;
-        let args = json!({"purpose":purpose,"target":target,"machine":machine});
-        let signed = sign_command(self, "POST /v1/auth/machines/enrollments", None, &args).await;
-        self.service
-            .approve_enrollment(
-                &self.owner.access_token,
-                signed.mutation(),
-                target,
-                Some(machine),
-                purpose,
-            )
+        self.approve_machine(target, machine_approval(permission))
             .await
-            .expect("signed machine approval")
-            .1
-            .expect("fresh enrollment code")
     }
 
     pub async fn machine(&self, permission: Permission) -> (Key, Credentials) {
@@ -205,6 +114,53 @@ impl Fixture {
         let approved = self.machine_approval(MACHINE_ID, &key, permission).await;
         let credentials = pair(&self.service, Audience::Machine, &approved, &key).await;
         (key, credentials)
+    }
+
+    pub async fn enroll_approved_machine(
+        &self,
+        id: &str,
+        key: &Key,
+        approval: MachineApproval,
+    ) -> Credentials {
+        let target = key.target(id, KeyPurpose::MachineAttestation);
+        self.enroll_machine_target(key, target, approval).await
+    }
+
+    pub async fn enroll_machine_target(
+        &self,
+        key: &Key,
+        target: EnrollmentTarget,
+        approval: MachineApproval,
+    ) -> Credentials {
+        let approved = self.approve_machine(target, approval).await;
+        pair(&self.service, Audience::Machine, &approved, key).await
+    }
+
+    async fn approve_machine(
+        &self,
+        target: EnrollmentTarget,
+        approval: MachineApproval,
+    ) -> ApprovedEnrollment {
+        let purpose = EnrollmentPurpose::MachineEnroll;
+        let signed = sign_command(
+            self,
+            "POST /v1/auth/machines/enrollments",
+            None,
+            &json!({"purpose":purpose,"target":target,"machine":approval}),
+        )
+        .await;
+        self.service
+            .approve_enrollment(
+                &self.owner.access_token,
+                signed.mutation(),
+                target,
+                Some(approval),
+                purpose,
+            )
+            .await
+            .expect("signed machine approval")
+            .1
+            .expect("fresh enrollment code")
     }
 
     pub async fn agent(
@@ -251,6 +207,105 @@ impl Fixture {
     }
 }
 
+fn disposable_endpoint() -> PgConnectOptions {
+    let test_dsn = env::var_os("CHECKLIST_TEST_DATABASE_URL").unwrap_or_else(|| {
+        // Every case in identity and owner_slice opens this fixture. End the
+        // gate once, before connecting, including under parallel libtest.
+        static SKIP: std::sync::Once = std::sync::Once::new();
+        SKIP.call_once(|| {
+            let gate = module_path!().split("::").next().expect("gate name");
+            // Write directly to the stream to bypass libtest's capture.
+            let _ = writeln!(
+                io::stderr(),
+                "{gate} skipped: CHECKLIST_TEST_DATABASE_URL unset"
+            );
+            process::exit(0);
+        });
+        unreachable!();
+    });
+    let test_dsn = test_dsn
+        .into_string()
+        .expect("fixture database URL must be UTF-8");
+    let endpoint = PgConnectOptions::from_str(&test_dsn).expect("fixture database URL");
+    assert_eq!(
+        endpoint.get_host(),
+        "127.0.0.1",
+        "use the disposable loopback tunnel"
+    );
+    endpoint
+}
+
+async fn create_disposable_database(endpoint: &PgConnectOptions) -> String {
+    let control = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(endpoint.clone())
+        .await
+        .expect("disposable database connection");
+    let version: String = sqlx::query_scalar("SHOW server_version_num")
+        .fetch_one(&control)
+        .await
+        .expect("PostgreSQL version");
+    assert!((190000..200000).contains(&version.parse::<u32>().expect("numeric server version")));
+    let database = format!("identity_{}", Uuid::new_v4().simple());
+    // Both the prefix and the UUID hexadecimal suffix are generated here.
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {database}")))
+        .execute(&control)
+        .await
+        .expect("create synthetic database");
+    control.close().await;
+    database
+}
+
+async fn counted_pool(endpoint: PgConnectOptions) -> (PgPool, Arc<AtomicUsize>) {
+    let checkouts = Arc::new(AtomicUsize::new(0));
+    let new_connections = checkouts.clone();
+    let reused_connections = checkouts.clone();
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(12)
+        .after_connect(move |_, _| {
+            new_connections.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(()) })
+        })
+        .before_acquire(move |_, _| {
+            reused_connections.fetch_add(1, Ordering::Relaxed);
+            Box::pin(async { Ok(true) })
+        })
+        .connect_with(endpoint)
+        .await
+        .expect("synthetic database connection");
+    (pool, checkouts)
+}
+
+async fn seed_owner_scope(pool: &PgPool) {
+    for id in [PROJECT, OTHER_PROJECT] {
+        sqlx::query(
+            "INSERT INTO checklist.projects
+             (id,revision,name,key_prefix,agent_rule_changes,policy_revision,taxonomy_revision,settings_revision,
+              context_revision,closed_days,next_ticket_number,next_epic_number,next_triage_number)
+             VALUES ($1,1,$1,'ID','owner_only',1,1,1,1,30,1,1,1)"
+        ).bind(id).execute(pool).await.expect("synthetic project");
+        sqlx::query("INSERT INTO checklist.project_removal_fences (project_id) VALUES ($1)")
+            .bind(id)
+            .execute(pool)
+            .await
+            .expect("synthetic removal fence");
+        sqlx::query(
+            "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
+             VALUES ($1,$2,1,'[]')",
+        )
+        .bind(id)
+        .bind(OWNER_ID)
+        .execute(pool)
+        .await
+        .expect("fixture owner scope");
+    }
+    sqlx::query(
+        "INSERT INTO checklist.human_requests
+         (project_id,id,revision,requester_kind,requester_label,form_revision,blocking,state,created_at,updated_at,form)
+         VALUES ($1,'request',1,'system','fixture',1,true,'open',clock_timestamp(),clock_timestamp(),'{}')",
+    ).bind(PROJECT).execute(pool).await.expect("synthetic human request");
+}
+
 pub fn service(pool: &PgPool, identity: Identity) -> (IdentityService, OperatorAuthority) {
     identity_service(Arc::new(Store::for_verified_primary(
         pool.clone(),
@@ -272,6 +327,12 @@ fn identity_service(store: Arc<Store>) -> (IdentityService, OperatorAuthority) {
 
 pub struct Key(EcdsaKeyPair);
 
+impl Default for Key {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Key {
     pub fn new() -> Self {
         let rng = SystemRandom::new();
@@ -282,8 +343,12 @@ impl Key {
 
     pub fn from_pkcs8(bytes: &[u8]) -> Self {
         Self(
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, bytes, &SystemRandom::new())
-                .expect("test keypair"),
+            EcdsaKeyPair::from_pkcs8(
+                &ECDSA_P256_SHA256_FIXED_SIGNING,
+                bytes,
+                &SystemRandom::new(),
+            )
+            .expect("test keypair"),
         )
     }
 
@@ -308,7 +373,7 @@ impl Key {
         self.sign_bytes(&envelope.message().expect("canonical message"))
     }
 
-    pub fn sign_bytes(&self, bytes: &[u8]) -> String {
+    fn sign_bytes(&self, bytes: &[u8]) -> String {
         encode_secret(
             self.0
                 .sign(&SystemRandom::new(), bytes)

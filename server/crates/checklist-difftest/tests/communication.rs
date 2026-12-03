@@ -1,11 +1,7 @@
 //! Package 3E's PostgreSQL and signed admission gate.
 
-#[allow(
-    dead_code,
-    reason = "The shared identity fixture serves multiple gates."
-)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "communication/scenarios.rs"]
 mod scenarios;
 

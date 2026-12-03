@@ -1,10 +1,11 @@
-use crate::shim::{Channel, write_frame};
+use checklist_cli_host::shim::{self, Channel};
+use checklist_client::commands::mcp::channel::write_frame;
 use clap::Subcommand;
 use serde_json::{Value, json};
 use std::{io, process::ExitCode};
 
 #[derive(Subcommand)]
-pub enum Command {
+pub(crate) enum Command {
     /// Inspect a Checklist server.
     Server {
         #[command(subcommand)]
@@ -41,7 +42,7 @@ pub enum Command {
     /// Serve MCP over standard input and output.
     Mcp {
         /// Match the MCP caller's per-tool timeout, in seconds.
-        #[arg(long, default_value_t = crate::shim::DEFAULT_TIMEOUT, value_parser = clap::value_parser!(u32).range(2..))]
+        #[arg(long, default_value_t = shim::DEFAULT_TIMEOUT, value_parser = clap::value_parser!(u32).range(2..))]
         tool_timeout_secs: u32,
     },
     /// Run a provisioned machine host under its trusted supervisor.
@@ -49,7 +50,7 @@ pub enum Command {
 }
 
 #[derive(Subcommand)]
-pub enum ServerCommand {
+pub(crate) enum ServerCommand {
     /// Check whether the server process is up.
     Health {
         /// The server's base URL.
@@ -58,7 +59,10 @@ pub enum ServerCommand {
     },
 }
 
-pub async fn run(server: &str, command: Command) -> Result<ExitCode, Box<dyn std::error::Error>> {
+pub(crate) async fn run(
+    server: &str,
+    command: Command,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
     match command {
         Command::Server {
             command: ServerCommand::Health { url },
@@ -74,9 +78,9 @@ pub async fn run(server: &str, command: Command) -> Result<ExitCode, Box<dyn std
                     None
                 }
             };
-            crate::shim::run(channel, tool_timeout_secs).await?;
+            shim::run(channel, tool_timeout_secs).await?;
         }
-        Command::Host => crate::host::run(server).await?,
+        Command::Host => checklist_cli_native::run_machine_host(server).await?,
         command => {
             let mut channel = Channel::discover(server)?.ok_or_else(|| {
                 io::Error::other(

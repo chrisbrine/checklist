@@ -1,12 +1,14 @@
 //! Package 3B's service and differential gates.
-#![allow(dead_code)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[cfg(target_os = "macos")]
 #[path = "triages/reference.rs"]
 mod reference;
 #[path = "triages/scenarios.rs"]
 mod scenarios;
+#[cfg(target_os = "macos")]
+#[path = "scenario_support/swift_reference.rs"]
+mod swift_reference;
 
 const EXPECTED: &str = include_str!("../fixtures/3B/scenarios.json");
 

@@ -1,7 +1,6 @@
 //! PostgreSQL component gate for the authority fragment.
-#![allow(dead_code)]
 #[path = "identity/fixtures.rs"]
-mod identity_fixture;
+pub mod identity_fixture;
 #[path = "authority/scenarios.rs"]
 mod scenarios;
 

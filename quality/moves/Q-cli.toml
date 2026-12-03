@@ -1,0 +1,1917 @@
+# Former baseline subjects moved by Q-cli.
+# Resolved findings do not require entries in the regenerated baseline.
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::operation_evidence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::operation_evidence"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/mod.rs::tests::early_callback"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/tests.rs::early_callback"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/macos/processes.rs::observe"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos/processes.rs::observe"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::run"
+to = "server/crates/checklist-cli-native/src/machine_host.rs::run"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Coverage::source_capture"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::Coverage::source_capture"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::resolve"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/authority.rs::resolve"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::<PlainDescriptor as Visitor>::visit_map"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::<PlainDescriptor as Visitor>::visit_map"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::MediaGate::record"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::MediaGate::record"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::media_receipt"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::media_receipt"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::verify_bases"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::verify_bases"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/mod.rs::tests::<Service as OutcomeSink>::result"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/mod.rs::tests::<Service as OutcomeSink>::result"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/macos/processes.rs::observe"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos/processes.rs::observe"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::exchange_until"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::exchange_until"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::listen"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::listen"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-client/src/mcp/mod.rs::Mcp::catalog_page"
+to = "server/crates/checklist-client/src/mcp/catalog.rs::Mcp::catalog_page"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::registration_args"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::registration_args"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::run"
+to = "server/crates/checklist-cli-native/src/desktop.rs::run"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::run"
+to = "server/crates/checklist-cli-native/src/machine_host.rs::run"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::managed"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::Capture::managed"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::open"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::open"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::verify_schema"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/schema.rs::verify_schema"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::Section::read_field"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::Section::read_field"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::MediaGate::record"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::MediaGate::record"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::media_receipt"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::media_receipt"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::metadata_family"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs::metadata_family"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::operation_evidence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::operation_evidence"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::validate_descriptor_extent"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/pages.rs::validate_descriptor_extent"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::capability"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/redaction.rs::capability"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::event_action"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/event.rs::event_action"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::filter"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::filter"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/mod.rs::tests::early_callback"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/tests.rs::early_callback"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/macos/processes.rs::observe"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos/processes.rs::observe"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/macos/registry.rs::Registry::read"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos/registry.rs::Registry::read"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/mod.rs::dispatch"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/mod.rs::dispatch"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/mod.rs::followup"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/mod.rs::followup"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/t3/process.rs::run"
+to = "server/crates/checklist-cli-native/src/providers/tests/t3/process.rs::run"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::exchange_until"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::exchange_until"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::handle"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::handle"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-client/src/mcp/channel.rs::broker_exchange"
+to = "server/crates/checklist-client/src/mcp/channel/source.rs::broker_exchange"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-client/src/mcp/channel.rs::serve_setup"
+to = "server/crates/checklist-client/src/mcp/channel/setup.rs::serve_setup"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-client/src/mcp/mod.rs::post"
+to = "server/crates/checklist-client/src/mcp/http.rs::post"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::CONTROL_BYTES"
+to = "server/crates/checklist-cli-native/src/desktop.rs::CONTROL_BYTES"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::ClaudeRegistration"
+to = "server/crates/checklist-cli-native/src/desktop.rs::ClaudeRegistration"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::Command"
+to = "server/crates/checklist-cli-native/src/desktop.rs::Command"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::Lifecycle"
+to = "server/crates/checklist-cli-native/src/desktop.rs::Lifecycle"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::NativeHost"
+to = "server/crates/checklist-cli-native/src/desktop.rs::NativeHost"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::Registration"
+to = "server/crates/checklist-cli-native/src/desktop.rs::Registration"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::Registration::target"
+to = "server/crates/checklist-cli-native/src/desktop.rs::Registration::target"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::claude_loop"
+to = "server/crates/checklist-cli-native/src/desktop.rs::claude_loop"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::codex_loop"
+to = "server/crates/checklist-cli-native/src/desktop.rs::codex_loop"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::command"
+to = "server/crates/checklist-cli-native/src/desktop.rs::command"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::dispatch"
+to = "server/crates/checklist-cli-native/src/desktop.rs::dispatch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::dispatch_error"
+to = "server/crates/checklist-cli-native/src/desktop.rs::dispatch_error"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::no_handoff"
+to = "server/crates/checklist-cli-native/src/desktop.rs::no_handoff"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::refresh"
+to = "server/crates/checklist-cli-native/src/desktop.rs::refresh"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::reply_result"
+to = "server/crates/checklist-cli-native/src/desktop.rs::reply_result"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::run"
+to = "server/crates/checklist-cli-native/src/desktop.rs::run"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::Action"
+to = "server/crates/checklist-cli-native/src/machine_host.rs::Action"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::Enrollment"
+to = "server/crates/checklist-cli-host/src/machine.rs::Enrollment"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::PROVISION_BYTES"
+to = "server/crates/checklist-cli-host/src/machine.rs::PROVISION_BYTES"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::Provisioning"
+to = "server/crates/checklist-cli-host/src/machine.rs::Provisioning"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::restrict_core_dumps"
+to = "server/crates/checklist-cli-host/src/machine.rs::restrict_core_dumps"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::run"
+to = "server/crates/checklist-cli-native/src/machine_host.rs::run"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::capture_time"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::capture_time"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::check"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::check"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::family_counts"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::family_counts"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::fence_id"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::fence_id"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::incarnation"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::incarnation"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::managed"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::Capture::managed"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::open"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::open"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::schema"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::schema"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::scope"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::scope"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::table_counts"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::table_counts"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Capture::verify_identity"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Capture::verify_identity"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Captured"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::Captured"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Coverage"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::Coverage"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Coverage::absence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::Coverage::absence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Coverage::require"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::Coverage::require"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Coverage::source_capture"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::Coverage::source_capture"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Fence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Fence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Identity"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::Identity"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::MAX_MANIFEST"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::MAX_MANIFEST"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::ManagedReference"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::ManagedReference"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::RawManifest"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::RawManifest"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::SCHEMA"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::SCHEMA"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::Unavailable"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::Unavailable"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::absence_state"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::absence_state"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::capture_absent_path"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/authority.rs::capture_absent_path"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::check_attachment"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::check_attachment"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::copy_managed"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::copy_managed"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::exists"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::exists"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::is_digest"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::is_digest"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::metadata"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::metadata"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::object_row"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::object_row"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::parse_time"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::parse_time"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::record"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/authority.rs::record"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::reference"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/authority.rs::reference"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::req_text"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::req_text"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::require_no_journals"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs::require_no_journals"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::resolve"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/authority.rs::resolve"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::validate_link"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::validate_link"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::validate_object"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::validate_object"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::verify_managed_coverage"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/coverage.rs::verify_managed_coverage"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::verify_schema"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/schema.rs::verify_schema"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs::write_inventory"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture/managed.rs::write_inventory"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::Absence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::Absence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::Kind"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::Kind"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::MAX_ENTRIES"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::MAX_ENTRIES"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::ObjectRows"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory/object_input.rs::ObjectRows"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::Section"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::Section"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::Section::read_field"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::Section::read_field"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::decode_objects"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory/decode.rs::decode_objects"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::expand"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::expand"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::index_authorities"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory/decode.rs::index_authorities"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::insert_absence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory/decode.rs::insert_absence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::insert_object"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory/decode.rs::insert_object"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::stage"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::stage"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs::text_table"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs::text_table"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::BackupEvent"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::BackupEvent"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::FirstReply"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::FirstReply"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::KEPT"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs::KEPT"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::MediaGate"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::MediaGate"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::MediaGate::kept"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::MediaGate::kept"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::MediaGate::record"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::MediaGate::record"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::Metadata"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs::Metadata"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::OperationEvidence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::OperationEvidence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::Page"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/pages.rs::Page"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::Page::read"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/pages.rs::Page::read"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::backup_event"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::backup_event"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::command_digest"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::command_digest"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::command_receipt"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::command_receipt"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::count"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::count"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::descriptor_objects"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::descriptor_objects"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::inline_first_reply"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::inline_first_reply"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::is_initial_cleanup_state"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::is_initial_cleanup_state"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::kept_count"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::kept_count"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::kept_page"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::kept_page"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::media_receipt"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::media_receipt"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::metadata_family"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs::metadata_family"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::metadata_value"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs::metadata_value"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::operation_evidence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::operation_evidence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::operation_id"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/operations.rs::operation_id"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::prefix"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/pages.rs::prefix"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::representation"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::representation"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::required"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs::required"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::same_descriptor_order"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::same_descriptor_order"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::storage_job"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::storage_job"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::validate_descriptor_extent"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/pages.rs::validate_descriptor_extent"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::validate_first_reply_files"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media/receipt.rs::validate_first_reply_files"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::validate_kept_extent"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::validate_kept_extent"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs::validate_path"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals/media.rs::validate_path"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ArrayWriter"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ArrayWriter"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ArrayWriter::finish"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ArrayWriter::finish"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ArrayWriter::item"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ArrayWriter::item"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ArrayWriter::raw_item"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ArrayWriter::raw_item"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ArrayWriter::separator"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ArrayWriter::separator"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::Bundle"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::Bundle"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::Bundle::families"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::Bundle::families"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::Bundle::files"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::Bundle::files"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::Bundle::managed"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::Bundle::managed"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::DigestWriter"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::DigestWriter"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ManagedFile"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ManagedFile"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ObjectWriter"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ObjectWriter"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ObjectWriter::array"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ObjectWriter::array"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ObjectWriter::field"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ObjectWriter::field"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ObjectWriter::finish"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ObjectWriter::finish"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ObjectWriter::key"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ObjectWriter::key"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::ObjectWriter::new"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::ObjectWriter::new"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::reuse_pending_file"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::reuse_pending_file"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/manifest.rs::write"
+to = "server/crates/checklist-cli-move/src/move_tool/export/manifest.rs::write"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::Move"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::Move"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::MoveCommand"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::MoveCommand"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::MoveCommand::Export::capture"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::MoveCommand::Export::capture"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::MoveCommand::Export::exporter_build"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::MoveCommand::Export::exporter_build"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::MoveCommand::Export::fence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::MoveCommand::Export::fence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::MoveCommand::Export::fence_sha256"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::MoveCommand::Export::fence_sha256"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::MoveCommand::Export::output"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::MoveCommand::Export::output"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::dispatch"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::dispatch_export"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::export"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::export"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::public_error"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::public_error"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/mod.rs::scoped"
+to = "server/crates/checklist-cli-move/src/move_tool/export/mod.rs::scoped"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::absent"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::absent"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::create"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::create"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::distinct_file"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::distinct_file"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::inside"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::inside"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::link"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::link"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::mkdir"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::mkdir"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::new_output"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::new_output"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::publish_manifest"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::publish_manifest"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::subdir"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::subdir"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Directory::sync"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Directory::sync"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Pinned::bounded"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Pinned::bounded"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::Pinned::lock"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::Pinned::lock"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::c_name"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::c_name"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::call"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::call"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::link_bytes"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::link_bytes"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/paths.rs::separate"
+to = "server/crates/checklist-cli-move/src/move_tool/export/paths.rs::separate"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::EPIC_LIMIT"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/input.rs::EPIC_LIMIT"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::Fields"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::Fields"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::MAX_EXACT"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::MAX_EXACT"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::ORCHESTRATION_FIELDS"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::ORCHESTRATION_FIELDS"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::Projection"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::Projection"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::Unique"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/input.rs::Unique"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::UniqueVisitor"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/input.rs::UniqueVisitor"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::allowed"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::allowed"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::capability"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/redaction.rs::capability"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::command_body"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::command_body"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::command_shape"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::command_shape"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::common_fields"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::common_fields"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::contains_swift_capability"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/redaction.rs::contains_swift_capability"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::convert_wide_integer"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::convert_wide_integer"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::decode_base64"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/basis.rs::decode_base64"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::envelope"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/input.rs::envelope"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::epic_status"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/input.rs::epic_status"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::event"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/event.rs::event"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::event_action"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/event.rs::event_action"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::filter"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::filter"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::is_data_map"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::is_data_map"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::is_media_target"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::is_media_target"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::is_pruned"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::is_pruned"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::live_locator"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/redaction.rs::live_locator"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::media_record_shape"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::media_record_shape"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::media_scalar_field"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::media_scalar_field"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::media_scalar_map"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::media_scalar_map"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::normalize_key"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/redaction.rs::normalize_key"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::parse"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/input.rs::parse"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::project"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::project"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::record"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::record"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::unsafe_locator"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/redaction.rs::unsafe_locator"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::verify_bases"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/basis.rs::verify_bases"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::verify_immutable_bases"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection/basis.rs::verify_immutable_bases"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs::verify_ready_media_fields"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs::verify_ready_media_fields"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Database::execute"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Database::execute"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Database::open"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Database::open"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Database::open_file"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Database::open_file"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Database::query"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Database::query"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Database::scratch"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Database::scratch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::PinnedFile"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::PinnedFile"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::READ_ONLY"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::READ_ONLY"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Row"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Row"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Row::integer"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Row::integer"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Row::kind"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Row::kind"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Row::maybe_text"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Row::maybe_text"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Row::text"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Row::text"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::Rows::bind_optional"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::Rows::bind_optional"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::SCRATCH"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::SCRATCH"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::close"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::close"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::compare"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::compare"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::current_time"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::current_time"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::file_size"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::file_size"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::full_path"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::full_path"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::immutable"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::immutable"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::mutable"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::mutable"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_access"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_access"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_control"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_control"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_delete"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_delete"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_lock"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_lock"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_sidecar"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_sidecar"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_sync"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_sync"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_truncate"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_truncate"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::no_write"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::no_write"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::open_capture"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::open_capture"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::open_scratch"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::open_scratch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::randomness"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs::randomness"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::read"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::read"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::reserved"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::reserved"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::sector_size"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::sector_size"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::sleep"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::sleep"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::sync_scratch"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::sync_scratch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::truncate_scratch"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::truncate_scratch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs::write_scratch"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite/vfs.rs::write_scratch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::ExportRows"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::ExportRows"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Line"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Line"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Line::new"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Line::new"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::RECORDS"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::RECORDS"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Stream"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Stream"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Stream::excluded_count"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Stream::excluded_count"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Stream::finish"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Stream::finish"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Stream::new"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Stream::new"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::Stream::write"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::Stream::write"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::assert_sorted"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::assert_sorted"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::check_scope"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::check_scope"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::command_streams"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::command_streams"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::cursors"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::cursors"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::events"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::events"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::export"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::export"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::integer"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::integer"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::metadata_streams"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::metadata_streams"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::record_streams"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::record_streams"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/streams.rs::sequence"
+to = "server/crates/checklist-cli-move/src/move_tool/export/streams.rs::sequence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Arguments::bundle"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Arguments::bundle"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Arguments::capture_manifest"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Arguments::capture_manifest"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Arguments::manifest_sha256"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Arguments::manifest_sha256"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Arguments::operator_config"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Arguments::operator_config"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Arguments::source_fence"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Arguments::source_fence"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Arguments::source_fence_sha256"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Arguments::source_fence_sha256"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Operation::LinkIdentity::link_receipt"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Operation::LinkIdentity::link_receipt"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Operation::LinkIdentity::present_authority_signature"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Operation::LinkIdentity::present_authority_signature"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Operation::Promote::owner_approval"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Operation::Promote::owner_approval"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/import/mod.rs::Operation::Promote::verification"
+to = "server/crates/checklist-cli-move/src/move_tool/import/mod.rs::Operation::Promote::verification"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_cli/mod.rs::dispatch"
+to = "server/crates/checklist-cli-native/src/providers/codex_cli/mod.rs::dispatch"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::discover"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::discover"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::exchange"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::exchange"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::exchange_until"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::exchange_until"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::read"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::read"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::DISCONNECTED"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::DISCONNECTED"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::INSTRUCTIONS"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::INSTRUCTIONS"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::MAX_QUEUED"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::MAX_QUEUED"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::REPLY_MARGIN"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::REPLY_MARGIN"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Request"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Request"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::STDOUT_MARGIN"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::STDOUT_MARGIN"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::StdioInput"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::StdioInput"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::StdioInput::read"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::StdioInput::read"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::disconnected"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::disconnected"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::handle"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::handle"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::listen"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::listen"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::run"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::run"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::timed_out"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::timed_out"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::unavailable"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::unavailable"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/mod.rs::run"
+to = "server/crates/checklist-cli-native/src/machine_host.rs::run"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/peer.rs::Frame"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/peer.rs::Frame"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/peer.rs::Peer"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/peer.rs::Peer"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/peer.rs::decode"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/peer.rs::decode"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/peer.rs::envelope"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/peer.rs::envelope"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::ENABLED"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::ENABLED"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::HostIdentity"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::HostIdentity"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::HostIdentity::has_bundle_path"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::HostIdentity::has_bundle_path"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::Inspection"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::Inspection"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::Load"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::Load"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::MAX_FUTURE_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::MAX_FUTURE_SECONDS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::MAX_NOTE_AGE_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::MAX_NOTE_AGE_SECONDS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::OPEN_COOLDOWN_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::OPEN_COOLDOWN_SECONDS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::OPEN_UNLOADED_THREADS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::OPEN_UNLOADED_THREADS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::POLL_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::POLL_SECONDS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::Process"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::Process"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::ProcessRole"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::ProcessRole"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::ProcessScan"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::ProcessScan"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::QUIET_ROLLOUT_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::QUIET_ROLLOUT_SECONDS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::Queue"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::Queue"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::Refusal"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::Refusal"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::Thread"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::Thread"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::WAIT_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::WAIT_SECONDS"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::exec_observed"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::exec_observed"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::freshness"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::freshness"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::may_open"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::may_open"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::observed_item"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::observed_item"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::preflight"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::preflight"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::thread_load"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::thread_load"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::discover"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::discover"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::DEFAULT_TIMEOUT"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::DEFAULT_TIMEOUT"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::run"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::run"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::MachineProof"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::MachineProof"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::SourceSigner"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::SourceSigner"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::SourceSigner::new"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::SourceSigner::new"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::SourceSigner::registration"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::SourceSigner::registration"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::registration_args"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::registration_args"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-cli/src/host/desktop.rs::claude_loop"
+to = "server/crates/checklist-cli-native/src/desktop.rs::claude_loop"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::Channel::exchange_until"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::Channel::exchange_until"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::OPEN_COOLDOWN_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::OPEN_COOLDOWN_SECONDS"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::freshness"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::freshness"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/t3/mod.rs::RELAY_UNAVAILABLE"
+to = "server/crates/checklist-cli-native/src/providers/tests/t3/verification.rs::RELAY_UNAVAILABLE"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::MAX_FUTURE_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::MAX_FUTURE_SECONDS"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::MAX_NOTE_AGE_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::MAX_NOTE_AGE_SECONDS"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/policy.rs::QUIET_ROLLOUT_SECONDS"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs::QUIET_ROLLOUT_SECONDS"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/t3/supervisor.rs::ProviderExec"
+to = "server/crates/checklist-cli-native/src/providers/tests/t3/supervisor.rs::ProviderExec"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/t3/supervisor.rs::ProviderExec::mcp_pid"
+to = "server/crates/checklist-cli-native/src/providers/tests/t3/supervisor.rs::ProviderExec::mcp_pid"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/shim/mod.rs::DEFAULT_TIMEOUT"
+to = "server/crates/checklist-cli-host/src/shim/mod.rs::DEFAULT_TIMEOUT"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/registration.rs::registration_args"
+to = "server/crates/checklist-cli-capture/src/source_capture/registration.rs::registration_args"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/snapshot.rs::CapturedSource::base_revision"
+to = "server/crates/checklist-cli-capture/src/source_capture/snapshot.rs::CapturedSource::base_revision"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/snapshot.rs::CapturedSource::git_path"
+to = "server/crates/checklist-cli-capture/src/source_capture/snapshot.rs::CapturedSource::git_path"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/snapshot.rs::CapturedSource::git_version"
+to = "server/crates/checklist-cli-capture/src/source_capture/snapshot.rs::CapturedSource::git_version"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/capture.rs"
+to = "server/crates/checklist-cli-move/src/move_tool/export/capture.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/inventory.rs"
+to = "server/crates/checklist-cli-move/src/move_tool/export/inventory.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/journals.rs"
+to = "server/crates/checklist-cli-move/src/move_tool/export/journals.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/projection.rs"
+to = "server/crates/checklist-cli-move/src/move_tool/export/projection.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/move_tool/export/sqlite.rs"
+to = "server/crates/checklist-cli-move/src/move_tool/export/sqlite.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/claude_desktop/mod.rs"
+to = "server/crates/checklist-cli-native/src/providers/claude_desktop/mod.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/codex_desktop/macos/registry.rs"
+to = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos/registry.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/providers/t3/mod.rs"
+to = "server/crates/checklist-cli-native/src/providers/tests/t3/mod.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-cli/src/source_capture/snapshot.rs"
+to = "server/crates/checklist-cli-capture/src/source_capture/snapshot.rs"
+rule = "source-file-lines"

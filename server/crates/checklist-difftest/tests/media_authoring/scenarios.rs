@@ -1,14 +1,12 @@
 use crate::identity_fixture::{
-    Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding, pair, sign_command,
+    Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding, sign_command,
 };
 use axum::{
     Json,
     http::Extensions,
     response::{IntoResponse, Response},
 };
-use checklist_domain::identity::{
-    Audience, EnrollmentPurpose, KeyPurpose, Permission, encode_secret,
-};
+use checklist_domain::identity::{Audience, Permission, encode_secret};
 use checklist_domain::media_authoring::canonical_query_filter;
 use checklist_store::{
     identity::Credentials,
@@ -54,83 +52,17 @@ impl Harness {
             .map(|method| method.name().to_owned())
             .collect();
         let key = Key::new();
-        let target = key.target("fixture-3ga-machine", KeyPurpose::MachineAttestation);
         let mut approval = machine_approval(Permission::Write);
         approval.workspaces[0].capabilities = caps;
-        let purpose = EnrollmentPurpose::MachineEnroll;
-        let signed = sign_command(
-            &fixture,
-            "POST /v1/auth/machines/enrollments",
-            None,
-            &json!({"purpose":purpose,"target":target,"machine":approval}),
-        )
-        .await;
-        let (_, approved) = fixture
-            .service
-            .approve_enrollment(
-                &fixture.owner.access_token,
-                signed.mutation(),
-                target,
-                Some(approval),
-                purpose,
-            )
-            .await
-            .unwrap();
-        let machine = pair(
-            &fixture.service,
-            Audience::Machine,
-            &approved.unwrap(),
-            &key,
-        )
-        .await;
+        let machine = fixture
+            .enroll_approved_machine("fixture-3ga-machine", &key, approval)
+            .await;
         let mut binding = native_binding();
         binding.capabilities = METHODS.iter().map(|m| m.name().to_owned()).collect();
         let worker = fixture.agent(&key, &machine, &binding).await;
         binding.conversation = "conversation-peer".into();
         let peer = fixture.agent(&key, &machine, &binding).await;
-        fn reply(_: &Extensions, value: &Value) -> Response {
-            Json(value).into_response()
-        }
-        use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
-        let mut ca = CertificateParams::default();
-        ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-        let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
-        let key = KeyPair::generate().unwrap();
-        let cert = CertificateParams::new(vec!["127.0.0.1".into()])
-            .unwrap()
-            .signed_by(&key, &ca)
-            .unwrap();
-        let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
-            cert.pem().into_bytes(),
-            key.serialize_pem().into_bytes(),
-        )
-        .await
-        .unwrap();
-        let router = checklist_api::media_authoring::router(fixture.service.clone(), reply)
-            .merge(checklist_api::media_authoring::document_router(
-                fixture.service.clone(),
-                reply,
-            ))
-            .merge(checklist_api::projects::router(
-                fixture.service.clone(),
-                reply,
-            ));
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let base = format!("https://{}", listener.local_addr().unwrap());
-        let task = tokio::spawn(async move {
-            axum_server::from_tcp_rustls(listener, tls)
-                .unwrap()
-                .serve(router.into_make_service())
-                .await
-                .unwrap();
-        });
-        let client = Client::builder()
-            .no_proxy()
-            .add_root_certificate(reqwest::Certificate::from_pem(ca.pem().as_bytes()).unwrap())
-            .timeout(Duration::from_secs(30))
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .unwrap();
+        let (client, base, task) = authoring_server(&fixture).await;
         Self {
             fixture,
             client,
@@ -171,15 +103,17 @@ impl Harness {
             let wire = encode_secret(&canonical_query_filter(&compound).unwrap());
             url.query_pairs_mut().append_pair("filter", &wire);
         }
+        Self::append_reader_args(&mut url, args);
+        self.client
+            .get(url)
+            .bearer_auth(&self.access(role).0.access_token)
+    }
+
+    fn append_reader_args(url: &mut reqwest::Url, args: &Value) {
         for (key, value) in args.as_object().unwrap() {
             match value {
                 _ if matches!(key.as_str(), "filter" | "list") => (),
-                Value::Array(values) => {
-                    for value in values {
-                        url.query_pairs_mut()
-                            .append_pair(key, value.as_str().unwrap());
-                    }
-                }
+                Value::Array(values) => Self::append_repeated(url, key, values),
                 Value::String(value) => {
                     url.query_pairs_mut().append_pair(key, value);
                 }
@@ -188,9 +122,13 @@ impl Harness {
                 }
             }
         }
-        self.client
-            .get(url)
-            .bearer_auth(&self.access(role).0.access_token)
+    }
+
+    fn append_repeated(url: &mut reqwest::Url, key: &str, values: &[Value]) {
+        for value in values {
+            url.query_pairs_mut()
+                .append_pair(key, value.as_str().unwrap());
+        }
     }
 
     async fn writer(
@@ -252,131 +190,12 @@ impl Harness {
     }
 
     async fn invoke(&self, method: &str, role: &str, project: &str, args: &Value) -> Value {
-        if method == "fixture_policy" {
-            sqlx::query("UPDATE checklist.projects SET agent_rule_changes=$2 WHERE id=$1")
-                .bind(project)
-                .bind(args["mode"].as_str().unwrap())
-                .execute(&self.fixture.pool)
-                .await
-                .unwrap();
-            return json!({"data":{}});
-        }
-        if method == "fixture_round_times" {
-            for (key, date) in [
-                ("first", "2026-02-01T00:00:01Z"),
-                ("second", "2026-02-01T00:00:02Z"),
-            ] {
-                sqlx::query("UPDATE checklist.media_records SET authored_at=$3::text::timestamptz,
-                   details=jsonb_set(details::jsonb,'{created_at}',to_jsonb($3::text)) WHERE project_id=$1 AND id=$2")
-                    .bind(project).bind(args[key].as_str().unwrap()).bind(date).execute(&self.fixture.pool).await.unwrap();
-            }
-            return json!({"data":{}});
-        }
-        if method == "fixture_record" {
-            let family = match args["family"].as_str().unwrap() {
-                DEFINITION => DEFINITION,
-                CANDIDATE => CANDIDATE,
-                TARGET => TARGET,
-                MANIFEST => MANIFEST,
-                _ => panic!("unsupported fixture evidence family"),
-            };
-            let mut db = self.fixture.pool.acquire().await.unwrap();
-            let record = media::get_record(&mut db, project, family, args["id"].as_str().unwrap())
-                .await
-                .unwrap();
-            return json!({"data":record.body});
-        }
-        if method == "fixture_publish_text" {
-            let entry = &args["items"][0];
-            let read_head = || {
-                Self::send(self.reader(
-                    "media_round_header",
-                    "owner",
-                    project,
-                    &json!({"round_id":args["round_id"]}),
-                ))
-            };
-            let (_, head) = read_head().await;
-            assert!(
-                head["data"]["observed_context_token"] == args["observed_context_token"],
-                "text publication requires the current owner round token"
-            );
-            let mut db = self.fixture.pool.begin().await.unwrap();
-            let mut round =
-                media::get_record(&mut db, project, ROUND, args["round_id"].as_str().unwrap())
-                    .await
-                    .unwrap();
-            let mut item =
-                media::get_record(&mut db, project, ITEM, entry["item_id"].as_str().unwrap())
-                    .await
-                    .unwrap();
-            let definition = media::get_record(
-                &mut db,
-                project,
-                DEFINITION,
-                round.body["type_revision_id"].as_str().unwrap(),
-            )
-            .await
-            .unwrap();
-            let context = media::get_record(
-                &mut db,
-                project,
-                CONTEXT,
-                round.body["context_id"].as_str().unwrap(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(round.body["revision"], args["expected_revision"]);
-            assert_eq!(item.body["revision"], entry["expected_revision"]);
-            assert_eq!(item.body["draft_target_id"], entry["target_id"]);
-            let mut target = media::get_record(
-                &mut db,
-                project,
-                TARGET,
-                entry["target_id"].as_str().unwrap(),
-            )
-            .await
-            .unwrap();
-            assert_eq!(
-                target.body["review_basis_signature"],
-                entry["review_basis_signature"]
-            );
-            let draft = target.reference();
-            target.body["published_from_target_id"] = json!(target.id());
-            target.body["id"] = json!(uuid::Uuid::new_v4());
-            target.body["record_references"]
-                .as_array_mut()
-                .unwrap()
-                .push(draft);
-            media::insert_record(&mut db, &target, None).await.unwrap();
-            item.body["draft_target_id"] = json!(target.id());
-            item.append_reference(&target).unwrap();
-            media::replace_head(&mut db, &mut item).await.unwrap();
-            let mut body =
-                media::build_manifest(&round, &definition, &context, &[(&item, &target)]).unwrap();
-            body["id"] = json!(uuid::Uuid::new_v4());
-            body["project_id"] = json!(project);
-            body["revision"] = json!(1);
-            body["origin"] = json!("agent");
-            body["created_at"] = round.body["created_at"].clone();
-            let manifest = media::Record {
-                family: MANIFEST,
-                body,
-            };
-            media::insert_record(&mut db, &manifest, None)
-                .await
-                .unwrap();
-            round.body["manifest_id"] = json!(manifest.id());
-            round.body["state"] = json!("open");
-            round.append_reference(&manifest).unwrap();
-            media::replace_head(&mut db, &mut round).await.unwrap();
-            db.commit().await.unwrap();
-            let (_, opened) = read_head().await;
-            assert_eq!(
-                opened["data"]["revision"],
-                args["expected_revision"].as_i64().unwrap() + 1
-            );
-            return opened;
+        match method {
+            "fixture_policy" => return self.fixture_policy(project, args).await,
+            "fixture_round_times" => return self.fixture_round_times(project, args).await,
+            "fixture_record" => return self.fixture_record(project, args).await,
+            "fixture_publish_text" => return self.fixture_publish_text(project, args).await,
+            _ => (),
         }
         let kind = METHODS.iter().find(|m| m.name() == method).unwrap();
         let request = if kind.read() {
@@ -396,6 +215,158 @@ impl Harness {
         Self::decode(response).await.1
     }
 
+    async fn fixture_policy(&self, project: &str, args: &Value) -> Value {
+        sqlx::query("UPDATE checklist.projects SET agent_rule_changes=$2 WHERE id=$1")
+            .bind(project)
+            .bind(args["mode"].as_str().unwrap())
+            .execute(&self.fixture.pool)
+            .await
+            .unwrap();
+        json!({"data":{}})
+    }
+
+    async fn fixture_round_times(&self, project: &str, args: &Value) -> Value {
+        for (key, date) in [
+            ("first", "2026-02-01T00:00:01Z"),
+            ("second", "2026-02-01T00:00:02Z"),
+        ] {
+            sqlx::query("UPDATE checklist.media_records SET authored_at=$3::text::timestamptz,
+               details=jsonb_set(details::jsonb,'{created_at}',to_jsonb($3::text)) WHERE project_id=$1 AND id=$2")
+                .bind(project).bind(args[key].as_str().unwrap()).bind(date).execute(&self.fixture.pool).await.unwrap();
+        }
+        json!({"data":{}})
+    }
+
+    async fn fixture_record(&self, project: &str, args: &Value) -> Value {
+        let family = match args["family"].as_str().unwrap() {
+            DEFINITION => DEFINITION,
+            CANDIDATE => CANDIDATE,
+            TARGET => TARGET,
+            MANIFEST => MANIFEST,
+            _ => panic!("unsupported fixture evidence family"),
+        };
+        let mut db = self.fixture.pool.acquire().await.unwrap();
+        let record = media::get_record(&mut db, project, family, args["id"].as_str().unwrap())
+            .await
+            .unwrap();
+        json!({"data":record.body})
+    }
+
+    async fn store_text_manifest(&self, project: &str, args: &Value, entry: &Value) {
+        let mut db = self.fixture.pool.begin().await.unwrap();
+        let mut round =
+            media::get_record(&mut db, project, ROUND, args["round_id"].as_str().unwrap())
+                .await
+                .unwrap();
+        let mut item =
+            media::get_record(&mut db, project, ITEM, entry["item_id"].as_str().unwrap())
+                .await
+                .unwrap();
+        let definition = media::get_record(
+            &mut db,
+            project,
+            DEFINITION,
+            round.body["type_revision_id"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        let context = media::get_record(
+            &mut db,
+            project,
+            CONTEXT,
+            round.body["context_id"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(round.body["revision"], args["expected_revision"]);
+        assert_eq!(item.body["revision"], entry["expected_revision"]);
+        assert_eq!(item.body["draft_target_id"], entry["target_id"]);
+        let target = media::get_record(
+            &mut db,
+            project,
+            TARGET,
+            entry["target_id"].as_str().unwrap(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            target.body["review_basis_signature"],
+            entry["review_basis_signature"]
+        );
+        Self::publish_text_target(
+            &mut db,
+            project,
+            &mut round,
+            &mut item,
+            target,
+            (&definition, &context),
+        )
+        .await;
+        db.commit().await.unwrap();
+    }
+
+    async fn publish_text_target(
+        db: &mut sqlx::PgConnection,
+        project: &str,
+        round: &mut media::Record,
+        item: &mut media::Record,
+        mut target: media::Record,
+        context: (&media::Record, &media::Record),
+    ) {
+        let (definition, context) = context;
+        let draft = target.reference();
+        target.body["published_from_target_id"] = json!(target.id());
+        target.body["id"] = json!(uuid::Uuid::new_v4());
+        target.body["record_references"]
+            .as_array_mut()
+            .unwrap()
+            .push(draft);
+        media::insert_record(db, &target, None).await.unwrap();
+        item.body["draft_target_id"] = json!(target.id());
+        item.append_reference(&target).unwrap();
+        media::replace_head(db, item).await.unwrap();
+        let mut body =
+            media::build_manifest(round, definition, context, &[(item, &target)]).unwrap();
+        body["id"] = json!(uuid::Uuid::new_v4());
+        body["project_id"] = json!(project);
+        body["revision"] = json!(1);
+        body["origin"] = json!("agent");
+        body["created_at"] = round.body["created_at"].clone();
+        let manifest = media::Record {
+            family: MANIFEST,
+            body,
+        };
+        media::insert_record(db, &manifest, None).await.unwrap();
+        round.body["manifest_id"] = json!(manifest.id());
+        round.body["state"] = json!("open");
+        round.append_reference(&manifest).unwrap();
+        media::replace_head(db, round).await.unwrap();
+    }
+
+    async fn fixture_publish_text(&self, project: &str, args: &Value) -> Value {
+        let entry = &args["items"][0];
+        let read_head = || {
+            Self::send(self.reader(
+                "media_round_header",
+                "owner",
+                project,
+                &json!({"round_id":args["round_id"]}),
+            ))
+        };
+        let (_, head) = read_head().await;
+        assert!(
+            head["data"]["observed_context_token"] == args["observed_context_token"],
+            "text publication requires the current owner round token"
+        );
+        self.store_text_manifest(project, args, entry).await;
+        let (_, opened) = read_head().await;
+        assert_eq!(
+            opened["data"]["revision"],
+            args["expected_revision"].as_i64().unwrap() + 1
+        );
+        opened
+    }
+
     async fn ok(&self, method: &str, role: &str, args: Value) -> Value {
         let response = self.invoke(method, role, PROJECT, &args).await;
         assert!(
@@ -405,6 +376,53 @@ impl Harness {
         );
         response["data"].clone()
     }
+}
+
+async fn authoring_server(fixture: &Fixture) -> (Client, String, tokio::task::JoinHandle<()>) {
+    fn reply(_: &Extensions, value: &Value) -> Response {
+        Json(value).into_response()
+    }
+    use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
+    let mut ca = CertificateParams::default();
+    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = CertifiedIssuer::self_signed(ca, KeyPair::generate().unwrap()).unwrap();
+    let key = KeyPair::generate().unwrap();
+    let cert = CertificateParams::new(vec!["127.0.0.1".into()])
+        .unwrap()
+        .signed_by(&key, &ca)
+        .unwrap();
+    let tls = axum_server::tls_rustls::RustlsConfig::from_pem(
+        cert.pem().into_bytes(),
+        key.serialize_pem().into_bytes(),
+    )
+    .await
+    .unwrap();
+    let router = checklist_api::media_authoring::router(fixture.service.clone(), reply)
+        .merge(checklist_api::media_authoring::document_router(
+            fixture.service.clone(),
+            reply,
+        ))
+        .merge(checklist_api::projects::router(
+            fixture.service.clone(),
+            reply,
+        ));
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let base = format!("https://{}", listener.local_addr().unwrap());
+    let task = tokio::spawn(async move {
+        axum_server::from_tcp_rustls(listener, tls)
+            .unwrap()
+            .serve(router.into_make_service())
+            .await
+            .unwrap();
+    });
+    let client = Client::builder()
+        .no_proxy()
+        .add_root_certificate(reqwest::Certificate::from_pem(ca.pem().as_bytes()).unwrap())
+        .timeout(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    (client, base, task)
 }
 
 fn expand(value: &Value, bindings: &Map<String, Value>) -> Value {
@@ -433,7 +451,7 @@ fn select<'a>(mut data: &'a Value, path: &str) -> Option<&'a Value> {
     Some(data)
 }
 
-pub async fn run(raw: &str) -> Value {
+pub(crate) async fn run(raw: &str) -> Value {
     let fixture: Value = serde_json::from_str(raw).unwrap();
     assert_eq!(fixture["version"], 1);
     let h = Harness::new().await;
@@ -464,288 +482,49 @@ pub async fn run(raw: &str) -> Value {
             "{name}: {:?}",
             result["error"]
         );
-        let data = &result["data"];
-        if let Some(bind) = step["bind"].as_object() {
-            for (key, path) in bind {
-                let value = select(data, path.as_str().unwrap())
-                    .unwrap_or_else(|| panic!("{name} binding {key}"))
-                    .clone();
-                assert!(!value.is_null(), "{name} binding {key}");
-                assert!(bindings.insert(key.clone(), value).is_none());
-            }
-        }
-        if let Some(excluded) = step["omit"].as_array() {
-            for path in excluded {
-                assert!(
-                    select(data, path.as_str().unwrap()).is_none(),
-                    "{name} exposed {path}"
-                );
-            }
-        }
-        let mut checked = Map::new();
-        if let Some(expected) = step["expect"].as_object() {
-            for (path, template) in expected {
-                assert_eq!(
-                    select(data, path),
-                    Some(&expand(template, &bindings)),
-                    "{name}, {path}"
-                );
-                checked.insert(path.clone(), template.clone());
-            }
-        }
+        let checked = check_observation(step, name, &result["data"], &mut bindings);
         output.insert(name.into(), json!({"check":checked,"omit":step["omit"]}));
     }
     Value::Object(output)
 }
 
-pub async fn manifest_and_authority() {
-    let h = Harness::new().await;
-    let kind = h
-        .ok(
-            "media_type_create",
-            "owner",
-            json!({"title":"Exact media","schema":{"schema_version":1,"name":"Exact media",
-        "slots":[{"id":"text","kind":"text","required":true}]}}),
-        )
-        .await;
-    let adopted=h.ok("media_type_adopt","owner",json!({"type_id":kind["id"],"expected_revision":1,
-        "type_revision_id":kind["draft_revision_id"],"observed_type_token":kind["observed_type_token"]})).await;
-    let round = h
-        .ok(
-            "media_round_create",
-            "owner",
-            json!({"type_id":kind["id"],"title":"Stored heads"}),
-        )
-        .await;
-    let input = json!({"round_id":round["id"],"title":"Exact body","candidates":[{"slots":[{"slot_id":"text","text":"first\r\n\u{0}é"}]}]});
-    let request = h
-        .writer("media_item_create", "owner", PROJECT, &input)
-        .await;
-    let once = request.try_clone().unwrap();
-    let original = Harness::send(request).await;
-    assert_eq!(original.0, StatusCode::OK);
-    assert_eq!(original, Harness::send(once).await);
-    let item = &original.1["data"];
-    let read = |r: &Value, i: &Value| json!({"round_id":r["id"],"item_id":i["id"]});
-    let exact = h.ok("media_item_get", "owner", read(&round, item)).await;
-    assert_eq!(
-        exact["candidates"][0]["slots"][0]["text"],
-        "first\r\n\u{0}é"
-    );
-
-    let mut db = h.fixture.pool.begin().await.unwrap();
-    let project = PROJECT;
-    let mut rd = media::get_record(&mut db, project, ROUND, round["id"].as_str().unwrap())
-        .await
-        .unwrap();
-    let d = media::get_record(
-        &mut db,
-        project,
-        DEFINITION,
-        adopted["adopted_revision_id"].as_str().unwrap(),
-    )
-    .await
-    .unwrap();
-    let c = media::get_record(
-        &mut db,
-        project,
-        CONTEXT,
-        rd.body["context_id"].as_str().unwrap(),
-    )
-    .await
-    .unwrap();
-    let i = media::get_record(&mut db, project, ITEM, item["id"].as_str().unwrap())
-        .await
-        .unwrap();
-    let t = media::get_record(
-        &mut db,
-        project,
-        TARGET,
-        i.body["draft_target_id"].as_str().unwrap(),
-    )
-    .await
-    .unwrap();
-    let body = media::build_manifest(&rd, &d, &c, &[(&i, &t)]).unwrap();
-    assert!(media::build_manifest(&rd, &d, &c, &[(&i, &t), (&i, &t)]).is_err());
-    let mut forged = t.clone();
-    forged.body["context_id"] = json!("foreign-context");
-    assert!(media::build_manifest(&rd, &d, &c, &[(&i, &forged)]).is_err());
-    let manifest_id = uuid::Uuid::new_v4().to_string();
-    let mut body = body;
-    body["id"] = json!(manifest_id);
-    body["project_id"] = json!(project);
-    body["revision"] = json!(1);
-    body["origin"] = json!("agent");
-    body["created_at"] = round["created_at"].clone();
-    media::insert_record(
-        &mut db,
-        &media::Record {
-            family: MANIFEST,
-            body: body.clone(),
-        },
-        None,
-    )
-    .await
-    .unwrap();
-    rd.body["manifest_id"] = json!(manifest_id);
-    rd.body["state"] = json!("open");
-    media::replace_head(&mut db, &mut rd).await.unwrap();
-    db.commit().await.unwrap();
-
-    let next = h
-        .ok(
-            "media_item_update",
-            "owner",
-            json!({"item_id":item["id"],"expected_revision":1,"title":"Next draft"}),
-        )
-        .await;
-    assert_ne!(item["draft_target_id"], next["draft_target_id"]);
-    assert_eq!(
-        next["draft_target"]["review_basis_signature"],
-        item["draft_target"]["review_basis_signature"]
-    );
-    let old = h.ok("media_item_get", "owner", read(&round, item)).await;
-    assert_eq!(old["published"], true);
-    assert_eq!(old["target"]["id"], t.id());
-    let worker = h
-        .ok("media_round_get", "worker", json!({"round_id":round["id"]}))
-        .await;
-    assert_eq!(
-        worker["manifest"],
-        json!({"id":manifest_id,"digest":body["digest"]})
-    );
-    assert_eq!(worker["items"][0]["target_id"], t.id());
-    assert_eq!(
-        worker["items"][0]["publication_preview"]["target_id"],
-        next["draft_target_id"]
-    );
-    assert!(worker.get("context").is_none());
-
-    for evidence in [
-        &manifest_id,
-        t.id(),
-        d.id(),
-        c.id(),
-        old["candidates"][0]["id"].as_str().unwrap(),
-    ] {
-        let failed = sqlx::query(
-            "UPDATE checklist.media_records SET revision=revision+1 WHERE project_id=$1 AND id=$2",
-        )
-        .bind(project)
-        .bind(evidence)
-        .execute(&h.fixture.pool)
-        .await
-        .unwrap_err();
-        assert_eq!(failed.as_database_error().unwrap().code().unwrap(), "P0001");
+fn check_observation(
+    step: &Value,
+    name: &str,
+    data: &Value,
+    bindings: &mut Map<String, Value>,
+) -> Map<String, Value> {
+    if let Some(bind) = step["bind"].as_object() {
+        for (key, path) in bind {
+            let value = select(data, path.as_str().unwrap())
+                .unwrap_or_else(|| panic!("{name} binding {key}"))
+                .clone();
+            assert!(!value.is_null(), "{name} binding {key}");
+            assert!(bindings.insert(key.clone(), value).is_none());
+        }
     }
-    let count: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM checklist.events WHERE project_id=$1
-        AND kind='media_item_create' AND entity_id=$2 AND owner_proof_id IS NOT NULL",
-    )
-    .bind(project)
-    .bind(i.id())
-    .fetch_one(&h.fixture.pool)
-    .await
-    .unwrap();
-    assert_eq!(count, 1, "replay writes one event");
-
-    let read_kind = h
-        .reader(
-            "media_type_get",
-            "owner",
-            PROJECT,
-            &json!({"type_id":kind["id"]}),
-        )
-        .send()
-        .await
-        .unwrap();
-    let etag = read_kind.headers()["etag"].to_str().unwrap().to_owned();
-    let other_issuer = h
-        .reader(
-            "media_type_get",
-            "worker",
-            PROJECT,
-            &json!({"type_id":kind["id"]}),
-        )
-        .header("if-none-match", &etag)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(other_issuer.status(), StatusCode::OK);
-    assert_ne!(other_issuer.headers()["etag"], etag);
-    let unchanged = h
-        .reader(
-            "media_type_get",
-            "owner",
-            PROJECT,
-            &json!({"type_id":kind["id"]}),
-        )
-        .header("if-none-match", &etag)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(unchanged.status(), StatusCode::NOT_MODIFIED);
-    let deny = h
-        .reader(
-            "media_type_get",
-            "worker",
-            OTHER_PROJECT,
-            &json!({"type_id":kind["id"]}),
-        )
-        .header("if-none-match", &etag)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(deny.status(), StatusCode::FORBIDDEN);
-    let guarded = h
-        .writer(
-            "media_type_revise",
-            "owner",
-            PROJECT,
-            &json!({"type_id":kind["id"],"expected_revision":2,
-        "if_match":etag,"title":"Same definition label"}),
-        )
-        .await;
-    let (status, body) = Harness::send(guarded).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "signed exact ETag: {:?}",
-        body["error"]
-    );
-    let updated = h
-        .reader(
-            "media_type_get",
-            "owner",
-            PROJECT,
-            &json!({"type_id":kind["id"]}),
-        )
-        .header("if-none-match", "*")
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(updated.status(), StatusCode::OK);
-    assert_ne!(updated.headers()["etag"], etag);
-    let stale = h
-        .writer(
-            "media_type_revise",
-            "owner",
-            PROJECT,
-            &json!({"type_id":kind["id"],"expected_revision":2,
-        "if_match":etag,"title":"Stale label"}),
-        )
-        .await;
-    assert_eq!(
-        Harness::send(stale).await.0,
-        StatusCode::PRECONDITION_FAILED
-    );
-    let open = sqlx::query_scalar::<_, i64>(
-        "SELECT count(*) FROM checklist.media_records WHERE project_id=$1 AND family=$2",
-    )
-    .bind(project)
-    .bind(TYPE)
-    .fetch_one(&h.fixture.pool)
-    .await
-    .unwrap();
-    assert_eq!(open, 1);
+    if let Some(excluded) = step["omit"].as_array() {
+        for path in excluded {
+            assert!(
+                select(data, path.as_str().unwrap()).is_none(),
+                "{name} exposed {path}"
+            );
+        }
+    }
+    let mut checked = Map::new();
+    if let Some(expected) = step["expect"].as_object() {
+        for (path, template) in expected {
+            assert_eq!(
+                select(data, path),
+                Some(&expand(template, bindings)),
+                "{name}, {path}"
+            );
+            checked.insert(path.clone(), template.clone());
+        }
+    }
+    checked
 }
+
+#[path = "authority.rs"]
+mod authority;
+pub(crate) use authority::manifest_and_authority;

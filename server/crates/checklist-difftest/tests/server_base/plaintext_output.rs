@@ -1,7 +1,10 @@
 use super::{ServerTestChild, memory};
 use axum::{body::Bytes, http::StatusCode};
 use checklist_api::base::limits::{KIB, MIB, ORDINARY_REQUESTS, TRANSIENT_BYTES};
-use std::{net::TcpListener, time::Duration};
+use std::{
+    net::{SocketAddr, TcpListener},
+    time::Duration,
+};
 use tokio::{
     io::AsyncWriteExt,
     net::{TcpSocket, TcpStream},
@@ -29,6 +32,28 @@ async fn check_slow_readers() {
     let pid = server.0.id();
     let idle = memory::sample(pid).await;
 
+    let stalled = hold_output_sockets(addr).await;
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let (loaded, disconnected) = check_output_recovery(&client, &url, stalled, pid).await;
+    println!("plaintext server: idle {idle}; stalled {loaded}; disconnected {disconnected}");
+    let rss_limit = idle.rss_kib + (TRANSIENT_BYTES / KIB) as u64;
+    assert!(
+        loaded.rss_kib < rss_limit,
+        "stalled output RSS exceeded {rss_limit} KiB"
+    );
+    assert!(
+        disconnected.rss_kib < rss_limit,
+        "post-disconnect RSS exceeded {rss_limit} KiB"
+    );
+    server.stop().await;
+}
+
+async fn hold_output_sockets(addr: SocketAddr) -> Vec<TcpStream> {
     // Pipeline enough responses to fill the kernel send queue on each connection.
     // The receiver window is fixed before connect and these clients never read.
     let requests = format!("POST /fixture/project HTTP/1.1\r\nHost: {addr}\r\n\r\n").repeat(32);
@@ -41,11 +66,15 @@ async fn check_slow_readers() {
         stalled.push(peer);
     }
 
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(2))
-        .build()
-        .unwrap();
+    stalled
+}
+
+async fn check_output_recovery(
+    client: &reqwest::Client,
+    url: &str,
+    stalled: Vec<TcpStream>,
+    pid: u32,
+) -> (memory::Usage, memory::Usage) {
     let ordinary = || async {
         client
             .post(format!("{url}/fixture/empty"))
@@ -92,15 +121,5 @@ async fn check_slow_readers() {
     let disconnected = memory::sample(pid).await;
     assert_eq!(document_status().await, StatusCode::NO_CONTENT);
 
-    println!("plaintext server: idle {idle}; stalled {loaded}; disconnected {disconnected}");
-    let rss_limit = idle.rss_kib + (TRANSIENT_BYTES / KIB) as u64;
-    assert!(
-        loaded.rss_kib < rss_limit,
-        "stalled output RSS exceeded {rss_limit} KiB"
-    );
-    assert!(
-        disconnected.rss_kib < rss_limit,
-        "post-disconnect RSS exceeded {rss_limit} KiB"
-    );
-    server.stop().await;
+    (loaded, disconnected)
 }
