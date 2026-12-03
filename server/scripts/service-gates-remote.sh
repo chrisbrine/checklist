@@ -2,21 +2,157 @@
 # Executed on Nalgrove by service-gates.sh.
 set -euo pipefail
 umask 077
+build_selected_gates() {
+    local -a helpers=() features=()
+    local status=0 builder=$name-build
+    if $has_client; then helpers+=(checklist); fi
+    if $has_edge; then helpers+=(checklist-transfer-edge); fi
+    if $has_assembly; then helpers+=(checklist-server); fi
+    if $has_assembly || $has_native_component; then features=(--features assembled-3i); fi
+
+    create_container 6g --name "$builder" --network "$network" --cgroupns private \
+        -v "$lane/server:/scratch/server" -v "$lane/cargo:/scratch/cargo" \
+        -v "$work:/build-run" -w /scratch/server --user "$(id -u):$(id -g)" \
+        -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
+        -e SQLX_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.96.0 "$rust_image" bash -euc '
+            record_build_peak() {
+                local peak
+                if read -r peak < /sys/fs/cgroup/memory.peak; then
+                    printf "%s\n" "$peak" > /build-run/build-memory-peak
+                fi
+            }
+            trap record_build_peak EXIT
+            while [[ $1 != -- ]]; do
+                case $1 in
+                    checklist) time cargo build --locked -p checklist-cli --bin checklist ;;
+                    checklist-transfer-edge) time cargo build --locked -p checklist-objects --bin checklist-transfer-edge ;;
+                    checklist-server) time cargo build --locked -p checklist-server --bin checklist-server ;;
+                esac
+                shift
+            done
+            shift
+            time cargo test --locked -p checklist-difftest --no-run --message-format=json "$@" \
+                > /build-run/cargo-messages.json
+        ' -- "${helpers[@]}" -- "${features[@]}" "${test_flags[@]}"
+    builder_started=true
+    timeout -k 5 1050 docker start --attach "$builder" </dev/null &
+    wait "$!" || status=$?
+    if [[ -f $work/cargo-messages.json ]]; then
+        stage_gate_artifacts "$status" "${#helpers[@]}" "${helpers[@]}" "${all_gates[@]}"
+    elif (( status == 0 )); then
+        echo 'The service-gate build produced no Cargo artifact messages.' >&2
+        return 1
+    fi
+    if (( status != 0 )); then return "$status"; fi
+    write_gate_runner
+    mv "$work/cargo-messages.json" "$root/.Trash/$run/cargo-messages.json"
+    touch "$shared/ready"
+}
+
+write_gate_runner() {
+    cat > "$shared/artifacts/tests/run" <<'SCRIPT'
+set -euo pipefail
+gates=()
+while [[ $1 == --test ]]; do
+    gates+=("$2")
+    shift 2
+done
+[[ $1 == -- ]]
+shift
+workspace=/scratch/server
+target=$workspace/target
+cd "$workspace/crates/checklist-difftest"
+export LD_LIBRARY_PATH="$target/debug/deps:$target/debug:$(rustc --print target-libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+failed=()
+for gate in "${gates[@]}"; do
+    IFS=$'\t' read -r binary source < "/gate-tests/$gate"
+    printf '     Running %s (target/%s)\n' "$source" "$binary" >&2
+    "$target/$binary" "$@" || failed+=("$gate")
+done
+if (( ${#failed[@]} )); then
+    if (( ${#gates[@]} == 1 )); then
+        printf 'error: test failed, to rerun pass `-p checklist-difftest --test %s`\n' "${failed[0]}" >&2
+    else
+        printf 'error: %s target(s) failed:\n' "${#failed[@]}" >&2
+        printf '    `-p checklist-difftest --test %s`\n' "${failed[@]}" >&2
+    fi
+    exit 101
+fi
+SCRIPT
+}
+
+stage_gate_artifacts() {
+    python3 - "$lane/server/target" "$shared/artifacts" "$work/cargo-messages.json" "$@" <<'PY'
+import json
+from pathlib import Path
+import shutil
+import sys
+
+target, artifacts, messages = map(Path, sys.argv[1:4])
+status, helper_count = map(int, sys.argv[4:6])
+helpers = sys.argv[6:6 + helper_count]
+selected = set(sys.argv[6 + helper_count:])
+container_target = Path("/scratch/server/target")
+package = Path("/scratch/server/crates/checklist-difftest")
+tests = {}
+binaries = {Path("debug") / name for name in helpers}
+with messages.open() as stream:
+    for line in stream:
+        message = json.loads(line)
+        if message["reason"] == "compiler-message":
+            print(message["message"].get("rendered") or "", end="", file=sys.stderr)
+        if status or message["reason"] != "compiler-artifact" or not message.get("executable"):
+            continue
+        artifact = message["target"]
+        if artifact["kind"] == ["test"] and artifact["name"] in selected:
+            binary = Path(message["executable"]).relative_to(container_target)
+            source = Path(artifact["src_path"]).relative_to(package)
+            if artifact["name"] in tests:
+                sys.exit(f"Duplicate executable for service gate {artifact['name']}")
+            tests[artifact["name"]] = binary, source
+            binaries.add(binary)
+        elif artifact["kind"] == ["bin"] and artifact["name"] == "checklist-difftest":
+            binaries.add(Path(message["executable"]).relative_to(container_target))
+if status:
+    sys.exit(0)
+if tests.keys() != selected:
+    sys.exit(f"Missing service gate executables: {', '.join(sorted(selected - tests.keys()))}")
+for binary in binaries:
+    destination = artifacts / "target" / binary
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(target / binary, destination)
+(artifacts / "tests").mkdir()
+for name, (binary, source) in tests.items():
+    (artifacts / "tests" / name).write_text(f"{binary}\t{source}\n")
+PY
+}
+
 root=$1
 run=$2
-shift 2
+shared=$3
+role=$4
+shift 4
 work=$root/runs/$run
+gates=()
+while [[ $1 != -- ]]; do gates+=("$1"); shift; done
+shift
+all_gates=("$@")
+set -- "${gates[@]}"
 name=checklist-gates-$run
 pg=$name-pg
 garage=$name-garage
 cargo=$name-cargo
-
-# One caller at a time can update the source and use the warm build path.
-exec 9>"$root/lease"
-flock -w 10 9 || { echo 'Another service-gate run owns the warm workspace.' >&2; exit 1; }
+network=$name-net
+slots=${CHECKLIST_SERVICE_GATE_SLOTS:-3}
+lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
+slot=0
 
 started=$SECONDS
-creating=false
+creating=
+pg_tools=
+memory_services=()
+cargo_started=false
+builder_started=false
 until_ready() {
     local end=$((SECONDS + $1))
     shift
@@ -25,14 +161,27 @@ until_ready() {
         sleep 1
     done
 }
-create_container() {
-    creating=true
+create_resource() {
+    creating=$1
+    shift
     # timeout runs the Docker client in a separate process group. A terminal
-    # interrupt can reach our wait without interrupting the create request.
-    timeout -k 2 30 docker create --rm --pull never \
-        --label "checklist.service-gates.run=$name" "$@" </dev/null >/dev/null &
-    wait "$!"
-    creating=false
+    # interrupt can reach our wait without interrupting a create request.
+    timeout -k 2 30 docker "$@" </dev/null >/dev/null &
+    wait "$!" || return
+    creating=
+}
+create_container() {
+    local memory=$1
+    shift
+    create_resource container create --rm --pull never \
+        --memory "$memory" --memory-swap "$memory" \
+        --label "checklist.service-gates.run=$name" \
+        --label "checklist.service-gates.slot=$slot" "$@"
+}
+remove_containers() {
+    timeout -k 1 4 docker stop -t 2 "$@" >/dev/null 2>&1 || true
+    # Auto-remove handles started containers. Remove any that never started.
+    timeout -k 1 3 docker container rm "$@" >/dev/null 2>&1 || true
 }
 containers_removed() {
     local remaining
@@ -41,28 +190,84 @@ containers_removed() {
         --filter "label=checklist.service-gates.run=$name") || return 1
     [[ -n $remaining ]] || return 0
     read -r -a containers <<< "${remaining//$'\n'/ }"
-    timeout -k 1 4 docker stop -t 2 "${containers[@]}" >/dev/null 2>&1 || true
-    # Auto-remove handles started containers. Remove any that never started.
-    timeout -k 1 3 docker container rm "${containers[@]}" >/dev/null 2>&1 || true
+    remove_containers "${containers[@]}"
     return 1
+}
+network_removed() {
+    local remaining
+    local -a networks
+    remaining=$(timeout -k 1 3 docker network ls -q --no-trunc \
+        --filter "label=checklist.service-gates.run=$name") || return 1
+    [[ -n $remaining ]] || return 0
+    read -r -a networks <<< "${remaining//$'\n'/ }"
+    timeout -k 1 3 docker network rm "${networks[@]}" >/dev/null 2>&1 || true
+    return 1
+}
+container_peak() {
+    local pid group
+    pid=$(timeout -k 1 3 docker inspect --type container --format '{{.State.Pid}}' "$1") || return 1
+    [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+    # Nalgrove uses cgroup v2. Read Docker's cgroup without changing host settings.
+    IFS=: read -r _ _ group < "/proc/$pid/cgroup" || return 1
+    cat "/sys/fs/cgroup$group/memory.peak"
+}
+report_memory() {
+    local service bytes total=0 missing=0
+    for service in ${memory_services[@]+"${memory_services[@]}"}; do
+        if bytes=$(container_peak "$service" 2>/dev/null) && [[ $bytes =~ ^[0-9]+$ ]]; then
+            total=$((total + bytes))
+        else
+            missing=$((missing + 1))
+        fi
+    done
+    if $cargo_started; then
+        if { read -r bytes < "$work/cargo-memory-peak" ||
+            bytes=$(container_peak "$cargo"); } 2>/dev/null && [[ $bytes =~ ^[0-9]+$ ]]; then
+            total=$((total + bytes))
+        else
+            missing=$((missing + 1))
+        fi
+    fi
+    if ${builder_started:-false}; then
+        if { read -r bytes < "$work/build-memory-peak" ||
+            bytes=$(container_peak "$name-build"); } 2>/dev/null && [[ $bytes =~ ^[0-9]+$ ]]; then
+            if (( bytes > total )); then total=$bytes; fi
+        else
+            missing=$((missing + 1))
+        fi
+    fi
+    echo "Service gate slot $slot peak memory: $total bytes (sum of container peaks; $missing unavailable)."
+    (( missing == 0 ))
 }
 cleanup() {
     local status=$? pending launch_verified=true
     trap - EXIT
     trap '' HUP INT TERM
-    if $creating; then
+    if [[ -n $creating ]]; then
         # Read Bash's job PID even if the trap ran before the main wait. It
         # can be unset if the signal arrived before the first create forked.
         set +u
         pending=$!
         set -u
         if [[ -n $pending ]] && ! wait "$pending"; then
-            echo "Could not verify container creation for $name." >&2
+            echo "Could not verify $creating creation for $name." >&2
             launch_verified=false
         fi
     fi
+    if ! report_memory && (( status == 0 )); then status=1; fi
     if until_ready 10 containers_removed && $launch_verified; then
+        if [[ -n $pg_tools && -d $pg_tools ]] &&
+            ! mv "$pg_tools" "$root/.Trash/$run/pg19"; then
+            echo 'Could not retire the disposable PostgreSQL tool directory.' >&2
+            status=1
+        fi
         echo 'Disposable containers removed.'
+        if until_ready 10 network_removed; then
+            echo 'Disposable network removed.'
+        else
+            echo "Could not verify network cleanup for $name." >&2
+            status=1
+        fi
     else
         echo "Could not verify container cleanup for $name." >&2
         status=1
@@ -75,22 +280,231 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
 
-mkdir -p "$root/server" "$root/cargo" "$root/.Trash/$run"
+# Use one subnet from the benchmark range per slot. Recover old gate resources
+# under the lease. Use mounts, subnets and namespace sharing to check for
+# conflicts, and labels to determine what can be removed.
+slot_resources() {
+    python3 - "$slot" "$lane" "$subnet" <<'PY'
+import json
+import subprocess
+import sys
+
+slot, lane, subnet = sys.argv[1:]
+run_label = "checklist.service-gates.run"
+slot_label = "checklist.service-gates.slot"
+labels = f'{{{{json (index .Labels "{run_label}")}}}},{{{{json (index .Labels "{slot_label}")}}}}'
+
+
+def docker(*args):
+    return subprocess.check_output(["timeout", "-k", "1", "3", "docker", *args], text=True).splitlines()
+
+
+def inspect(kind, ids, fields):
+    if not ids:
+        return []
+    rows = [json.loads(row) for row in docker(kind, "inspect", "--format", f"[{fields}]", *sorted(ids))]
+    if sorted(row[0] for row in rows) != sorted(ids):
+        raise ValueError(f"incomplete {kind} inspection")
+    # Docker need not return objects, mounts or bridge endpoints in a stable order.
+    return sorted([sorted(set(value) - {None}) if isinstance(value, list) else value
+                   for value in row] for row in rows)
+
+
+def stable_inventory():
+    queries = (
+        ("network", ("network", "ls", "-q", "--no-trunc"),
+         '{{json .Id}},{{json .Name}},' + labels +
+         ',[{{range .IPAM.Config}}{{json .Subnet}},{{end}}null]'),
+        ("container", ("ps", "-aq", "--no-trunc"),
+         '{{json .Id}},{{json .Name}},' + labels.replace(".Labels", ".Config.Labels") +
+         ',{{json .HostConfig.NetworkMode}},'
+         '[{{range .Mounts}}{{if eq .Type "bind"}}{{json .Source}},{{end}}{{end}}null],'
+         '[{{range $name, $_ := .NetworkSettings.Networks}}{{json $name}},{{end}}null]'),
+    )
+    previous = None
+    failed = {}
+    for _ in range(4):
+        listings = {kind: set(docker(*listing)) for kind, listing, _ in queries}
+        for kind, ids in failed.items():
+            if not ids - listings[kind]:
+                raise ValueError(f"{kind} inspection failed without a listed ID disappearing")
+
+        inventory = []
+        failed = {}
+        for kind, _, fields in queries:
+            try:
+                inventory.append(inspect(kind, listings[kind], fields))
+            except subprocess.CalledProcessError:
+                failed[kind] = listings[kind]
+        if failed:
+            previous = None
+        elif inventory == previous:
+            return inventory
+        else:
+            previous = inventory
+    raise ValueError("inventory did not stabilize after 4 rounds")
+
+
+try:
+    networks, containers = stable_inventory()
+except (subprocess.CalledProcessError, ValueError) as error:
+    print(f"Skipping service gate slot {slot}: {error}.", file=sys.stderr)
+    sys.exit(2)
+
+stale_networks = [(nid, bridge, run) for nid, bridge, run, label, subnets in networks
+                  if label == slot or (run and not label and subnet in subnets)]
+bridge_names = {bridge for _, bridge, _ in stale_networks}
+stale_runs = {run for _, _, run in stale_networks if run}
+
+def warm_mount(source):
+    source = source.rstrip("/") + "/"
+    return any(source.startswith(path) or path.startswith(source)
+               for path in (lane + "/server/", lane + "/cargo/"))
+
+
+users = {cid for cid, _, run, label, mode, mounts, bridges in containers
+         if label == slot or run in stale_runs or
+         any(warm_mount(source) for source in mounts if source) or
+         mode in bridge_names or bridge_names.intersection(bridges)}
+stale_runs.update(run for cid, _, run, _, _, _, _ in containers if cid in users and run)
+users.update(cid for cid, _, run, _, _, _, _ in containers if run in stale_runs)
+for _ in containers:
+    owners = [c for c in containers if c[0] in users]
+    dependents = {cid for cid, _, _, _, mode, _, _ in containers if mode.startswith("container:")
+                  and any(mode[10:] and (owner[0].startswith(mode[10:]) or owner[1][1:] == mode[10:])
+                          for owner in owners)}
+    if dependents <= users:
+        break
+    users.update(dependents)
+
+# Never remove a foreign container or a container labeled for another slot.
+if any(cid in users and (label != slot and (label or not run))
+       for cid, _, run, label, _, _, _ in containers):
+    sys.exit(1)
+for cid in sorted(users):
+    print("container", cid)
+for nid, _, _ in stale_networks:
+    print("network", nid)
+PY
+}
+slot_reclaimed() {
+    local resources kind id
+    local -a containers=() networks=()
+    resources=$(slot_resources) || return "$?"
+    [[ -n $resources ]] || return 0
+    while read -r kind id; do
+        case $kind in
+            container) containers+=("$id") ;;
+            network) networks+=("$id") ;;
+        esac
+    done <<< "$resources"
+    if (( ${#containers[@]} )); then
+        remove_containers "${containers[@]}"
+    elif (( ${#networks[@]} )); then
+        timeout -k 1 3 docker network rm "${networks[@]}" >/dev/null 2>&1 || true
+    fi
+    return 1
+}
+reserve_slot() {
+    local deadline=$((SECONDS + 10)) status
+    subnet=198.19.255.$((8 * (slot - 1)))/29
+    until slot_reclaimed; do
+        status=$?
+        if (( status == 2 )); then return 1; fi
+        if (( SECONDS >= deadline )); then
+            echo "Could not verify stale resource cleanup for service gate slot $slot." >&2
+            return 1
+        fi
+        sleep 1
+    done
+    if create_resource network network create --driver bridge --subnet "$subnet" \
+        --label "checklist.service-gates.run=$name" \
+        --label "checklist.service-gates.slot=$slot" "$network"; then
+        return 0
+    fi
+    echo "Could not reserve the bridge for service gate slot $slot." >&2
+    if ! { until_ready 10 containers_removed && until_ready 10 network_removed; }; then
+        echo "Could not verify network cleanup after allocation failed for $name." >&2
+    fi
+    creating=
+    return 1
+}
+
+# Keep slot 1 on the original workspace and lease, including during rollout.
+acquire_slot() {
+    local deadline=$((SECONDS + lease_wait)) status busy waiting=false
+    local -a unusable=()
+    while :; do
+        busy=false
+        for ((slot=1; slot<=slots; slot++)); do
+            [[ -z ${unusable[slot]:-} ]] || continue
+            lane=$root
+            if (( slot > 1 )); then
+                lane=$root/slots/$slot
+                mkdir -p "$lane" || return
+            fi
+            exec 9<>"$lane/lease" || return
+            if flock -n -E 75 9; then
+                if reserve_slot; then return 0; fi
+                unusable[slot]=1
+            else
+                status=$?
+                if (( status != 75 )); then return "$status"; fi
+                busy=true
+            fi
+            exec 9>&-
+        done
+        if ! $busy; then
+            echo 'No usable service-gate slot.' >&2
+            return 1
+        fi
+        if (( SECONDS >= deadline )); then
+            if [[ ${role:-single} == test ]]; then return 75; fi
+            echo 'Another service-gate run owns the warm workspace.' >&2
+            return 1
+        fi
+        if ! $waiting; then
+            if (( ${#unusable[@]} )); then
+                echo "The remaining service-gate slots are busy; waiting up to ${lease_wait}s."
+            else
+                echo "All $slots service-gate slots are busy; waiting up to ${lease_wait}s."
+            fi
+            waiting=true
+        fi
+        sleep 1
+    done
+}
+lease_started=$SECONDS
+acquire_slot || {
+    status=$?
+    trap - EXIT
+    exit "$status"
+}
+echo "Service gate slot $slot acquired after $((SECONDS - lease_started))s (run $run)."
+started=$SECONDS
+
+mkdir -p "$lane/server" "$lane/cargo" "$root/.Trash/$run"
 # Preserve unchanged source mtimes and move obsolete files out of the snapshot
 # without deleting them. Cargo always sees this checkout at /scratch/server.
-python3 - "$root" "$work/source.tar" "$run" <<'PY'
+python3 - "$lane" "$shared/source.tar" "$work" "$root/.Trash/$run" <<'PY'
 from pathlib import Path, PurePosixPath
 import os
 import sys
 import tarfile
 
-root, archive = map(Path, sys.argv[1:3])
-trash = root / ".Trash" / sys.argv[3]
+root, archive, work, trash = map(Path, sys.argv[1:])
 manifest = root / "source-files"
 incoming = set()
+references = {"reference/manifest.json", "reference/3A-result.json", "reference/catalog.json"}
 
 with tarfile.open(archive) as snapshot:
     for member in snapshot:
+        if member.name in references and member.isfile():
+            destination = work / member.name
+            destination.parent.mkdir(exist_ok=True)
+            with destination.open("xb") as output:
+                output.write(snapshot.extractfile(member).read())
+            continue
         path = PurePosixPath(member.name)
         if not member.isfile() or len(path.parts) < 2 or path.parts[0] != "server" or ".." in path.parts:
             raise ValueError("unexpected service-gate source entry")
@@ -112,22 +526,48 @@ if manifest.exists():
         destination.parent.mkdir(parents=True, exist_ok=True)
         (root / old).rename(destination)
 manifest.write_text("".join(f"{name}\n" for name in sorted(incoming)))
-archive.rename(trash / archive.name)
+if work == archive.parent:
+    archive.rename(trash / archive.name)
 PY
 
+configure_gates() {
 has_s3=false
 has_db=false
 has_client=false
+has_assembly=false
+has_edge=false
+has_pg_tools=false
+has_recovery_probe=false
+has_move_import=false
+has_server_base=false
+has_native_cli=false
+has_native_capture=false
+has_native_component=false
 test_flags=()
 for gate; do
     case $gate in
-        s3_backend|object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true ;;
-        activity|authority|communication|identity|media_authoring|media_decisions|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages) has_db=true ;;
-        client_protocol) has_client=true ;;
+        catalog) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
+        parity) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
+        s3_backend|object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true; has_edge=true ;;
+        activity|authority|communication|identity|media_authoring|media_decisions|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages) has_db=true ;;
+        native_cli) has_db=true; has_client=true; has_native_cli=true; has_native_component=true ;;
+        native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;
+        native_desktop)
+            has_db=true; has_native_component=true
+            if [[ $role != single ]]; then has_client=true; fi ;;
+        native_handoff|native_t3) has_db=true; has_native_component=true ;;
+        client_protocol|move_export) has_client=true ;;
+        server_base) has_server_base=true ;;
+        move_import) has_s3=true; has_db=true; has_client=true; has_move_import=true ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
+    esac
+    case $gate in
+        parity|object_retention) has_pg_tools=true ;;
     esac
     test_flags+=(--test "$gate")
 done
+}
+configure_gates "$@"
 
 # These images are already cached on Nalgrove. Pull only a missing image.
 ensure_image() {
@@ -137,31 +577,64 @@ ensure_image() {
 pg_image=postgres:19.0-alpine
 garage_image=dxflrs/garage:v2.6.0
 rust_image=rust:1.96.0-bookworm
+if [[ $role == build ]]; then
+    ensure_image "$rust_image"
+    configure_gates "${all_gates[@]}"
+    build_selected_gates
+    configure_gates "$@"
+fi
 if $has_db; then ensure_image "$pg_image"; fi
 ensure_image "$rust_image"
 if $has_s3; then ensure_image "$garage_image"; fi
 
-# Host networking lets the Linux-native fixture reach both loopback services.
-read -r pg_port s3_port rpc_port <<< "$(python3 - <<'PY'
-import socket
-
-with socket.socket() as pg, socket.socket() as s3, socket.socket() as rpc:
-    for listener in (pg, s3, rpc):
-        listener.bind(("127.0.0.1", 0))
-    print(pg.getsockname()[1], s3.getsockname()[1], rpc.getsockname()[1])
-PY
-)"
+# The test processes and both services share private loopback. Cargo can
+# reach the crate registry over the bridge, but no fixture port is published.
+fixture_network=$network
+pg_port=$((20000 + 3 * (slot - 1)))
+s3_port=$((pg_port + 1))
+rpc_port=$((pg_port + 2))
+echo "Service gate slot $slot loopback ports: PostgreSQL $pg_port, S3 $s3_port, Garage RPC $rpc_port."
 
 cargo_env=(
     -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never
     -e SQLX_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.96.0
 )
+if [[ -n ${CHECKLIST_3I_PARITY_SCOPE:-} ]]; then
+    cargo_env+=(-e "CHECKLIST_3I_PARITY_SCOPE=$CHECKLIST_3I_PARITY_SCOPE")
+fi
+if [[ -n ${CHECKLIST_3I_CASES:-} ]]; then
+    cargo_env+=(-e "CHECKLIST_3I_CASES=$CHECKLIST_3I_CASES")
+fi
+if [[ -f $work/reference/manifest.json ]]; then
+    cargo_env+=(
+        -e "CHECKLIST_3I_CANDIDATE=$CHECKLIST_3I_CANDIDATE"
+        -e "CHECKLIST_3I_REFERENCE_DIR=/scratch/runs/$run/reference"
+        -e CHECKLIST_3I_REQUIRE_REFERENCE=1
+    )
+fi
+cargo_mounts=()
+if [[ $role != single ]]; then
+    cargo_env+=(-e CHECKLIST_GATE_PREBUILT=1)
+    cargo_mounts+=(-v "$shared/artifacts/tests:/gate-tests:ro")
+fi
+if [[ $role == test ]]; then
+    # Keep copied files out of the slot's warm Cargo target directory.
+    cargo_mounts+=(-v "$shared/artifacts/target:/scratch/server/target:ro")
+    if $has_server_base; then
+        cargo_env+=(-e CHECKLIST_SERVER_BASE_WORK=/gate-run/server-base-fixtures)
+    fi
+fi
+if $has_recovery_probe; then
+    cargo_mounts+=(--tmpfs "/run/checklist-recovery:mode=0700,uid=$(id -u),gid=$(id -g)")
+fi
 
 if $has_db; then
-    create_container --name "$pg" --network host \
+    create_container 4096m --name "$pg" --network "$network" \
         --tmpfs /fixture-pg:mode=1777 -e PGDATA=/fixture-pg/data -e POSTGRES_HOST_AUTH_METHOD=trust \
         -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port"
     timeout -k 2 30 docker start "$pg" >/dev/null
+    memory_services+=("$pg")
+    fixture_network=container:$pg
 
     # Check the final PostgreSQL listener from inside its own container, after the
     # entrypoint's socket-only initialization server has stopped.
@@ -174,8 +647,46 @@ if $has_db; then
     cargo_env+=(-e "CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:$pg_port/checklist_2b?sslmode=disable")
 fi
 
+if $has_pg_tools; then
+    # Use the same PostgreSQL build as the disposable database. Give its
+    # Alpine binaries their own loader and libraries inside the Debian runner.
+    pg_tools="$work/pg19"
+    mkdir -p "$pg_tools/bin"
+    timeout -k 2 15 docker exec "$pg" sh -ec '
+        dump=$(command -v pg_dump)
+        restore=$(command -v pg_restore)
+        { printf "%s\n" "$dump" "$restore"; ldd "$dump"; ldd "$restore"; } |
+            awk '"'"'$1 ~ /^\// { print substr($1,2) }
+                $2 == "=>" && $3 ~ /^\// { print substr($3,2) }'"'"' |
+            sort -u | tar -C / -chf - -T -
+    ' | tar -xf - -C "$pg_tools"
+    loaders=("$pg_tools"/lib/ld-musl-*.so.1)
+    [[ ${#loaders[@]} == 1 && -f ${loaders[0]} ]]
+    loader=${loaders[0]##*/}
+    for utility in pg_dump pg_restore; do
+        tool=$(timeout 5 docker exec "$pg" sh -c 'command -v "$1"' -- "$utility")
+        [[ $tool == /* && -f $pg_tools$tool ]]
+        cat > "$pg_tools/bin/$utility" <<SCRIPT
+#!/bin/sh
+exec /pg19/lib/$loader --library-path /pg19/lib:/pg19/usr/lib:/pg19/usr/local/lib /pg19$tool "\$@"
+SCRIPT
+        chmod 700 "$pg_tools/bin/$utility"
+    done
+    cargo_mounts+=(-v "$pg_tools:/pg19:ro")
+    cargo_env+=(-e CHECKLIST_4B_PG_TOOLS=/pg19/bin)
+fi
+
 if $has_client; then
     cargo_env+=(-e CHECKLIST_5B_SHIM=/scratch/server/target/debug/checklist)
+fi
+
+if $has_assembly; then
+    cargo_env+=(
+        -e CHECKLIST_3I_SERVER=/scratch/server/target/debug/checklist-server
+        -e CHECKLIST_3I_SCRATCH=/gate-run
+        -e CHECKLIST_3I_S3_ACCESS_FILE=/gate-run/s3-access
+        -e CHECKLIST_3I_S3_SECRET_FILE=/gate-run/s3-secret
+    )
 fi
 
 if $has_s3; then
@@ -193,10 +704,11 @@ CONFIG
     # Use a public synthetic RPC value and the existing suite's public S3
     # fixture values. Keep all three out of command output.
     GARAGE_RPC_SECRET=$(printf '%064x' 1) create_container \
-        --name "$garage" --network host --tmpfs /var/lib/garage \
+        512m --name "$garage" --network "$fixture_network" --tmpfs /var/lib/garage \
         -e GARAGE_RPC_SECRET -e RUST_LOG=off \
         -v "$work/garage.toml:/etc/garage.toml:ro" "$garage_image" /garage server
     timeout -k 2 30 docker start "$garage" >/dev/null
+    memory_services+=("$garage")
     garage_cli() { timeout 10 docker exec "$garage" /garage "$@"; }
     until_ready 30 timeout 3 docker exec "$garage" /garage status >/dev/null 2>&1 ||
         { echo 'Garage readiness timed out.' >&2; exit 1; }
@@ -204,7 +716,7 @@ CONFIG
     garage_cli layout assign -z test -c 1G "${node%%@*}" >/dev/null 2>&1
     garage_cli layout apply --version 1 >/dev/null 2>&1
 
-    suite="$root/server/crates/checklist-objects/src/transfer_edge/qualification/mod.rs"
+    suite="$lane/server/crates/checklist-objects/src/transfer_edge/qualification/mod.rs"
     fixture_constant() {
         sed -n "s/^const $1: &str = \"\\([^\"]*\\)\";$/\\1/p" "$suite"
     }
@@ -222,26 +734,105 @@ CONFIG
     echo 'Garage 2.6.0 initialized.'
     cargo_env+=(
         -e "CHECKLIST_TEST_S3_ADDR=127.0.0.1:$s3_port"
-        -e CHECKLIST_TEST_S3_EDGE_BIN=/scratch/server/target/debug/checklist-transfer-edge
         -e CHECKLIST_TEST_S3_SCRATCH_DIR=/gate-run
     )
+    if $has_move_import; then
+        cargo_env+=(
+            -e "CHECKLIST_7AB_S3_ACCESS=$key"
+            -e "CHECKLIST_7AB_S3_SECRET=$secret"
+            -e "CHECKLIST_7AB_S3_BUCKET=$(fixture_constant MANAGED)"
+        )
+    fi
+fi
+if $has_native_cli; then
+    cargo_env+=(-e CHECKLIST_6A_SCRATCH=/gate-run)
+fi
+if $has_native_capture; then
+    cargo_env+=(-e CHECKLIST_6D_SCRATCH=/gate-run)
+fi
+if $has_native_component; then
+    cargo_env+=(-e CHECKLIST_3I_NATIVE_COMPONENT=1)
+fi
+if $has_edge; then
+    cargo_env+=(-e CHECKLIST_TEST_S3_EDGE_BIN=/scratch/server/target/debug/checklist-transfer-edge)
 fi
 
-create_container --name "$cargo" --network host \
-    --tmpfs /gate-run -v "$root:/scratch" -w /scratch/server \
+create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns private \
+    --tmpfs /gate-run -v "$lane/server:/scratch/server" -v "$lane/cargo:/scratch/cargo" \
+    -v "$work:/scratch/runs/$run" "${cargo_mounts[@]}" -w /scratch/server \
+    -e "CHECKLIST_GATE_RUN_DIR=/scratch/runs/$run" \
     --user "$(id -u):$(id -g)" "${cargo_env[@]}" "$rust_image" \
     bash -euc '
-        if [[ -v CHECKLIST_5B_SHIM ]]; then
+        record_cargo_peak() {
+            local peak
+            if read -r peak < /sys/fs/cgroup/memory.peak; then
+                printf "%s\n" "$peak" > "$CHECKLIST_GATE_RUN_DIR/cargo-memory-peak"
+            fi
+        }
+        trap record_cargo_peak EXIT
+        if [[ -v CHECKLIST_4B_PG_TOOLS ]]; then
+            "${CHECKLIST_4B_PG_TOOLS}/pg_dump" --version
+            "${CHECKLIST_4B_PG_TOOLS}/pg_restore" --version
+        fi
+        if [[ -v CHECKLIST_5B_SHIM && ! -v CHECKLIST_GATE_PREBUILT ]]; then
             time cargo build --locked -p checklist-cli --bin checklist
         fi
-        if [[ -v CHECKLIST_TEST_S3_ADDR ]]; then
+        if [[ -v CHECKLIST_TEST_S3_EDGE_BIN && ! -v CHECKLIST_GATE_PREBUILT ]]; then
             time cargo build --locked -p checklist-objects --bin checklist-transfer-edge
         fi
-        time cargo test --locked --no-fail-fast -p checklist-difftest "$@" -- --nocapture
+        features=()
+        if [[ -v CHECKLIST_3I_NATIVE_COMPONENT ]]; then
+            features=(--features assembled-3i)
+        fi
+        if [[ -v CHECKLIST_6D_SCRATCH ]]; then
+            time cargo test --locked -p checklist-cli \
+                source_capture::snapshot::tests::linux_native_git_fixture -- --exact --nocapture
+        fi
+        test_threads=(--test-threads=1)
+        case_filters=()
+        case ${CHECKLIST_3I_PARITY_SCOPE:-} in
+            core) case_filters=(--skip parity::media:: --skip parity::storage::) ;;
+            media-storage)
+                case_filters=(--skip parity::communication:: --skip parity::projects::
+                    --skip parity::streams:: --skip parity::work::)
+                ;;
+        esac
+        if [[ -v CHECKLIST_3I_CASES ]]; then
+            IFS=, read -ra exact <<< "$CHECKLIST_3I_CASES"
+            case_filters+=(--exact "${exact[@]}")
+        fi
+        if [[ -v CHECKLIST_3I_SERVER ]]; then
+            if [[ ! -v CHECKLIST_GATE_PREBUILT ]]; then
+                time cargo build --locked -p checklist-server --bin checklist-server
+            fi
+            fixture=crates/checklist-objects/src/transfer_edge/qualification/mod.rs
+            umask 077
+            sed -n "s/^const KEY: &str = \"\([^\"]*\)\";$/\1/p" "$fixture" > "$CHECKLIST_3I_S3_ACCESS_FILE"
+            sed -n "s/^const SECRET: &str = \"\([^\"]*\)\";$/\1/p" "$fixture" > "$CHECKLIST_3I_S3_SECRET_FILE"
+            [[ -s $CHECKLIST_3I_S3_ACCESS_FILE && -s $CHECKLIST_3I_S3_SECRET_FILE ]]
+            features=(--features assembled-3i)
+            test_threads=(--test-threads=1)
+            if [[ -v CHECKLIST_3I_REQUIRE_REFERENCE ]]; then
+                echo "3I service leg with Swift reference on candidate $CHECKLIST_3I_CANDIDATE."
+            else
+                echo "3I Rust service leg. The macOS Swift receipt is required separately."
+            fi
+        fi
+        if [[ -v CHECKLIST_GATE_PREBUILT ]]; then
+            time bash /gate-tests/run "$@" -- --nocapture "${test_threads[@]}" "${case_filters[@]}"
+            exit 0
+        fi
+        time cargo test --locked --no-fail-fast -p checklist-difftest "${features[@]}" "$@" -- --nocapture "${test_threads[@]}" "${case_filters[@]}"
     ' -- "${test_flags[@]}"
 runner=(timeout -k 5 1050 docker start --attach "$cargo")
+if [[ $role != single ]]; then
+    # Libtest writes part of each case line before it has a result. Forward
+    # complete lines so concurrent groups cannot splice parsed output together.
+    runner=(bash -o pipefail -c '"$@" 2>&1 | awk "{ print; fflush() }"' -- "${runner[@]}")
+fi
+cargo_started=true
 if $has_s3; then
-    bash "$root/server/crates/checklist-difftest/tests/s3_backend/run-with-garage-log-check.sh" \
+    bash "$lane/server/crates/checklist-difftest/tests/s3_backend/run-with-garage-log-check.sh" \
         "$garage" "${runner[@]}" </dev/null &
 else
     "${runner[@]}" </dev/null &

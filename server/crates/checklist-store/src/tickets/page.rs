@@ -16,10 +16,12 @@ use std::collections::{BTreeSet, HashSet};
 
 type Unit = (String, Option<String>, Option<String>, i64);
 
+#[derive(sqlx::FromRow)]
 struct Window {
     scoped: i64,
     matched: i64,
     window: Value,
+    search_fits: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -250,20 +252,21 @@ pub(crate) async fn page(
         scoped,
         matched,
         window,
-    } = sqlx::query_file_as!(
-        Window,
-        "src/tickets/window.sql",
-        &ids as &[&str],
-        query_input,
-        pattern,
-        locale,
-        owner_view,
-        include_triages,
-        offset,
-        limit + 1
-    )
+        search_fits,
+    } = sqlx::query_as(include_str!("window.sql"))
+    .bind(&ids)
+    .bind(query_input)
+    .bind(&pattern)
+    .bind(locale)
+    .bind(owner_view)
+    .bind(include_triages)
+    .bind(offset)
+    .bind(limit + 1)
     .fetch_one(&mut *db)
     .await?;
+    if !search_fits {
+        return Err(Fault::code("RESULT_TOO_LARGE"));
+    }
     let mut units: Vec<Unit> = serde_json::from_value(window).map_err(|_| Error::Conflict)?;
     let more = units.len() > limit as usize;
     units.truncate(limit as usize);
@@ -309,10 +312,13 @@ pub(crate) async fn page(
     let epics = facet_groups(db, &ids, "epics").await?;
     let triages = facet_groups(db, &ids, "triages").await?;
     let (outstanding,human):(i64,i64)=sqlx::query_as("SELECT
-        (SELECT count(*) FROM checklist.human_requests WHERE state NOT IN ('answered','canceled','cancelled','superseded','resolved')),
+        (SELECT count(*) FROM checklist.human_requests
+          WHERE project_id=ANY($1::text[]) AND state NOT IN ('answered','canceled','cancelled','superseded','resolved')),
         (SELECT count(*) FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-          WHERE NOT t.archived AND NOT t.trashed AND NOT t.purged AND COALESCE(s.category,'') NOT IN ('done','completed','canceled','cancelled')
+          WHERE t.project_id=ANY($1::text[]) AND NOT t.archived AND NOT t.trashed AND NOT t.purged
+            AND COALESCE(s.category,'') NOT IN ('done','completed','canceled','cancelled')
             AND (t.assigned_owner OR t.details->>'planned_assignee'='human' OR t.details->'planned_assignee'->>'kind'='human' OR t.details->>'assignee'='human'))")
+        .bind(&ids)
         .fetch_one(&mut *db).await?;
     let (request_count, requests) = if surface == "overview" {
         overview(db, &ids, query, &pattern, locale).await?

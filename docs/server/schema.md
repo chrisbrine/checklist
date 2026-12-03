@@ -9,6 +9,18 @@ owner-proof validation.
 
 ## Rows and constraints
 
+Keep one bounded audit event per changed ticket and the operation's summary event.
+The allocator reserves an ordered range once per transaction and inserts it in
+bounded pages. That lets an exact compound status remap cross the old 199-ticket
+limit. An audit event carries the stable IDs, revision and small typed change.
+The protected command journal owns detailed results that exceed an event row.
+
+For a reviewer report submitted as exact inline bytes, an authorized review
+claim binds the original command to one 4A upload. The copy fence recognizes the
+reviewer role for `review_evidence_add`. Both publication and review attachment
+recheck the original authority. Command rows retain the upload identity and
+digest. Report bytes stay in object storage and the upload capability is transient.
+
 - `project_id` is always part of a project lookup or update. IDs are byte-exact in
   the database. The repository honors prior UUID normalization when resolving an ID and
   rejects ambiguous aliases. Display keys are project scoped. The source importer validates
@@ -76,7 +88,7 @@ allocator lock stays last. Hold only the relevant fences. Do no network I/O unde
 |---|---|
 | Required prerequisite graph and availability | Lock the same `project_work_fences` row for claim, batch claim, pickup that grants authority, eligibility recovery, submit/completion, individual or bulk transitions including reopen, review verdicts that complete/return, relation add/change/remove, duplicate/supersede, archive/trash/restore/purge and status retirement/remaps. Take it before reading dependencies, target statuses and ticket liveness. Ready and Queue stay independent of required blockers. |
 | Triage membership and orchestration | Use the same project row for atomic Triage transition, group add/move/remove, orchestration start/rebind/finish/takeover, claims and helper handling, handoff acceptance, submit/return, close/cancel and all bulk, retention or closure writers affecting those inputs. Under the fence reread canonical membership, revisions, applicable policy, return Triage and every member's transition predicate. |
-| Exact active work/review | The shared project row and locked ticket/attempt/request/manifest rows cover claim/replacement, contributor evidence, verdict, review return and completion. Validate the current exact target and all gates after gaining the fence. Preserve the source mismatch and no-partial-effect behavior. |
+| Exact active work/review | The shared project row and locked ticket/attempt/request/manifest rows cover claim/replacement, contributor evidence, verdict, review return and completion. Owner changes to ticket cleanup or work health take the project work fence before issuer, grant and journal locks. An exact committed settings replay skips the work fence. Validate the current exact target and all gates after gaining the fence. Preserve the source mismatch and no-partial-effect behavior. |
 | Read holds, retention and backup | Use the capture/admission order and exact object/ticket fences in [objects](objects.md#backup-and-migration). |
 | Permanent visibility removal | Use [removal fences](#removal-fences) for operation publications, ticket purge and media deletion before the relevant content or receipt rows. |
 | Epic history and incoming references | Use the shared/exclusive row in [Epic deletion](#epic-deletion) before affected records or events. |
@@ -303,8 +315,10 @@ a matcher profile with a proved no-false-negative fold and a complete published
 index for the exact authorized source text. Verify all candidate hits with the
 original predicate. Short, locale-ambiguous, incomplete or otherwise unsupported
 folds use the scoped fallback. Perform projection and counting in one snapshot with
-bounded scan/stream pages. Confirm ICU behavior against the Swift locale fixtures,
-including normalization, punctuation, composed accents and internal substrings.
+bounded scan/stream pages. Before aggregating note bodies, measure the eligible candidate
+rows for a nonempty owner search. Refuse with `RESULT_TOO_LARGE` above 10,000 notes
+or 16 MiB of note text including separators. Confirm ICU behavior against the Swift locale
+fixtures, including normalization, punctuation, composed accents and internal substrings.
 Version the matcher and order with the cursor.
 [ICU string search](https://unicode-org.github.io/icu/userguide/collation/string-search.html)
 checked 1 December 2026.

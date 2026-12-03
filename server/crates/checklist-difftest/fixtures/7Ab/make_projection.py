@@ -1,0 +1,397 @@
+"""Generate a type-complete fictional move for isolated destination checks."""
+import hashlib
+import json
+from pathlib import Path
+import sys
+import uuid
+
+root = Path(sys.argv[1])
+case = sys.argv[2]
+root.mkdir()
+bundle = root / "bundle"
+(bundle / "records").mkdir(parents=True)
+(bundle / "managed").mkdir()
+source = "00000000-0000-4000-8000-00000000007b"
+fence_id = "00000000-0000-4000-8000-00000000007f"
+at = "2026-12-01T20:00:00Z"
+project = "fictional-project"
+worker = "fictional-worker"
+owner = "legacy-owner"
+event_high_water = "9007199254740993"
+registry = Path(__file__).parents[3] / "checklist-store/src/importer/families.txt"
+
+
+def seal(value):
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+
+
+def digest(value):
+    return hashlib.sha256(value).hexdigest()
+
+
+def row(key, body, kind="retained", revision=None, ordinal=None, proof=None):
+    return dict(key=key, body=body, disposition=kind, revision=revision,
+                source_ordinal=ordinal, source_epic_payload=proof)
+
+
+def record(identity, order=None, revision=1, **fields):
+    return row([identity], dict(project_id=project,
+                                data=dict(id=identity, project_id=project, revision=revision, **fields)),
+               revision=revision, ordinal=None if order is None else str(order), proof="valid")
+
+
+def command(alias, ident, result, state="retained"):
+    return row([alias, ident], dict(legacy_digest=digest(ident.encode()), result=result), state)
+
+
+def operation_id(alias, command):
+    return str(uuid.UUID(digest(f"{alias}\0{command}".encode())[:32]))
+
+
+def metadata(key, value, **evidence):
+    return row([key], dict(value=value, **evidence))
+
+
+def event(seq, ident, kind, payload, entity=None):
+    return row([seq, ident], dict(project_id=project, entity_id=entity, actor=owner, kind=kind,
+                                  occurred_at=at, data=payload), proof="valid")
+
+
+status = "fictional-status"
+epic = "fictional-epic"
+ticket = "fictional-ticket"
+attachment = "fictional-attachment"
+attachment_bytes = b"7Ab fictional file bytes\n"
+if case == "exportable-budget":
+    attachment_bytes = b"B" * (8 * 1024 * 1024 + 1024)
+file_hash = digest(attachment_bytes)
+file_path = f"managed/{file_hash}"
+(bundle / file_path).write_bytes(attachment_bytes)
+specified = {
+    "project": [record(project, -4, name="Fictional project", key_prefix="FIC",
+                       next_number=2, next_epic_number=2, next_triage_number=1, policy_revision=1,
+                       taxonomy_revision=1, settings_revision=1, context_revision=1)],
+    "status": [record(status, 2, name="Ready", category="ready", sort_order=1)],
+    "group": [record(epic, 3, key="FIC-E1", name="Fictional Epic", kind="epic")],
+    "session": [record(worker, provider="codex", installation="fictional-install",
+                       native_conversation_id="fictional-conversation", project_ids=[project])],
+    "task": [record(ticket, 6, key="FIC-1", title="Fictional ticket",
+                    epic_id=epic, status_id=status, readiness="ready")],
+    "message": [record("fictional-message", 7, task_id=ticket, author="human_ui", origin="human_ui",
+                       kind="note", body="Synthetic historical note", created_at=at)],
+    "request": [record("fictional-request", 8, task_id=ticket, requester="human_ui", created_at=at,
+                       owner_snoozed=False, responses=[dict(id="fictional-answer", origin="human_ui",
+                                                           created_at=at, answers=["historical"])])],
+    "delivery": [record("fictional-delivery", 11, message_id="fictional-message",
+                        recipient_session_id=worker, state="queued", created_at=at)],
+    "attachment": [record(attachment, task_id=ticket, name="test.txt",
+                          mode="managed", availability="available", size=len(attachment_bytes), sha256=file_hash)],
+}
+if case.startswith("exportable"):
+    import sqlite3
+
+    capture = root / "capture"
+    managed = capture / "managed/objects"
+    managed.mkdir(parents=True)
+    (managed / "test.txt").write_bytes(attachment_bytes)
+    db_file = capture / "database.sqlite"
+    db = sqlite3.connect(db_file)
+    external = []
+    db.create_collation("checklist_storage_v2", lambda a, b: (a.encode() > b.encode()) - (a.encode() < b.encode()))
+    schema = Path(__file__).parent.parent / "7Aa/schema.sql"
+    db.executescript(schema.read_text())
+    fixture_store = "00000000-0000-4000-8000-00000000006a"
+    fixture_capture = "00000000-0000-4000-8000-00000000006b"
+    identity = dict(format_version=1, logical_store_id=fixture_store, incarnation=source,
+                    database_generation=1, schema_revision=6, state="ready")
+    db.executemany("INSERT INTO metadata VALUES (?,?)", [
+        ("store_identity", seal(identity).decode()),
+        ("incarnation", source),
+    ])
+    if case == "exportable-backup-event":
+        db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
+            (1, "fictional-scoped-backup", project, None, "legacy-agent", "backup_created", at,
+             seal(dict(origin="agent", session_id=worker, reason="Synthetic backup",
+                 command_id="00000000-0000-4000-8000-0000000000c1",
+                 operation_id="00000000-0000-4000-8000-0000000000c2",
+                 manifest_sha256=digest(b"scoped backup manifest"),
+                 captured_at=at, verified_at=at, project_ids=[project])).decode()))
+    if case == "exportable-project-activity":
+        db.executemany("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)", [
+            (1, "fictional-bulk-edit", project, None, owner, "task_bulk_edit", at,
+             seal(dict(affected_count=1)).decode()),
+            (2, "fictional-bulk-undo", project, None, owner, "task_bulk_undo", at,
+             seal(dict(affected_count=1)).decode()),
+            (3, "fictional-release-set", project, None, owner, "release_set_completed", at,
+             seal(dict(release_set="Synthetic release", task_ids=[ticket])).decode()),
+            (4, "fictional-unknown-activity", project, None, owner, "future_event_variant", at,
+             seal(dict(task_ids=[ticket])).decode()),
+            (5, "fictional-global-restore", None, None, owner, "restore_copy_created", at,
+             seal(dict(origin="human_ui")).decode()),
+        ])
+    if case == "exportable-backup-pins":
+        manifest = digest(b"settings-only backup pin")
+        operation = "00000000-0000-4000-8000-0000000000c3"
+        path = "/fictional/swift/backups/snapshot-" + operation
+        db.executemany("INSERT INTO metadata VALUES (?,?)", [
+            ("backup-retention-settings", seal(dict(newest_count=8, daily_days=13, daily_timezone="UTC",
+                owner_confirmed=True, automatic_prune=True,
+                pins=[dict(path=path, manifest_sha256=manifest)])).decode()),
+            ("backup-generation:" + operation, seal(dict(operation_id=operation, state="complete",
+                manifest_sha256=manifest, summary=dict(path=path, captured_at=at, verified_at=at))).decode()),
+        ])
+    if case == "exportable-backup-protection":
+        def protection(suffix, purpose):
+            operation = "00000000-0000-4000-8000-0000000000" + suffix
+            return dict(operation_id=operation, path="/fictional/swift/backups/snapshot-" + operation,
+                protected=True, manifest_sha256=digest(purpose),
+                source_fingerprint=digest(b"synthetic source"),
+                target_migration_checksum=digest(b"synthetic schema"))
+
+        db.executemany("INSERT INTO metadata VALUES (?,?)", [
+            ("preupgrade_snapshot", seal(protection("c4", b"current upgrade backup")).decode()),
+            ("backup-protected-history", seal([protection("c5", b"previous upgrade backup")]).decode()),
+        ])
+    if case == "exportable-history":
+        triage = "fictional-triage"
+        prior = dict(id="prior-orchestration", session_id=worker, state="active", started_at=at,
+                     revision=1, session_authorization_generation="fixture-generation")
+        ended = dict(prior, state="taken_over", finished_at="2026-12-01T20:01:00Z", revision=2)
+        current = dict(id="next-orchestration", session_id=worker, state="finished", started_at=at,
+                       finished_at="2026-12-01T20:02:00Z", previous_orchestration_id=prior["id"],
+                       revision=2, session_authorization_generation="fixture-generation")
+        specified["group"].append(record(triage, 4, key="FIC-T1", name="Historical triage",
+                                         kind="triage", task_ids=[], orchestration=current))
+        db.executemany("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)", [
+            (1, "fictional-started", project, triage, owner, "triage_orchestration_start", at,
+             seal({"orchestration": prior}).decode()),
+            (2, "fictional-taken-over", project, triage, owner, "triage_orchestration_taken_over", at,
+             seal({"orchestration": ended}).decode()),
+            (3, "fictional-finished", project, triage, owner, "triage_orchestration_finish", at,
+             seal({"orchestration": current}).decode()),
+        ])
+        db.executemany("INSERT INTO metadata VALUES (?,?)", [
+            ("checklist-orchestrator-designation", seal(dict(revision=12,
+                grantID="00000000-0000-4000-8000-0000000000af", incarnation=source,
+                registration=None, ownerAnswer=None, confirmationSequence=1, lastRevocationSequence=3)).decode()),
+            ("backup-retention-settings", seal(dict(newest_count=8, daily_days=13, daily_timezone="UTC",
+                owner_confirmed=True, automatic_prune=True)).decode()),
+            ("restore_receipt", seal(dict(format=1, state="complete",
+                command_id="00000000-0000-4000-8000-0000000000b0", principal=owner,
+                intent_digest=digest(b"synthetic restore command"), manifest_sha256=digest(b"prior backup"),
+                source_store_id=fixture_store, incarnation=source, restored_at=at, dispatch="quarantined")).decode()),
+        ])
+    if case in ("exportable-graph", "exportable-graph-single", "exportable-kept-pages"):
+        receipt, round_id = "fictional-delete-receipt", "fictional-deleted-round"
+        command_id = "00000000-0000-4000-8000-0000000000da"
+        generation = "00000000-0000-4000-8000-0000000000db"
+        prefix = f"ticket-byte-page:{digest(receipt.encode())}:{generation}:"
+        count = 129 if case == "exportable-graph" else 1
+        kept = [dict(attachment_id=attachment, task_id=ticket)]
+        if case == "exportable-kept-pages":
+            specified["status"][0]["body"]["data"].update(name="Done", category="done")
+            kept = []
+            for n in reversed(range(65)):
+                ident = f"fictional-kept-{n:02}"
+                name = f"reference-{n:02}.txt"
+                specified["attachment"].append(record(ident, task_id=ticket, artifact_id=ident,
+                    name=name, mode="external_reference", path=f"/fictional/workspace/{name}",
+                    availability="available", size=len(attachment_bytes), sha256=file_hash))
+                external.append(f"attachment:{ident}")
+                kept.append(dict(attachment_id=ident, task_id=ticket, task_key="FIC-1",
+                                 status="kept", reason="kept_with_ticket"))
+        audit = dict(project_id=project, round_id=round_id, deleted=True, reason="Synthetic deletion",
+            kept_attachment_count=len(kept), kept_attachments=[])
+        command_digest = digest(command_id.encode())
+        header = record(receipt, kind="ticket_object_delete", cause="media_round_delete", state="completed",
+            round_id=round_id, task_id=round_id, parent_principal=owner, parent_command_id=command_id,
+            intent_digest=command_digest, descriptor_page_generation=generation, descriptor_page_prefix=prefix,
+            descriptor_count=count, media_graph_cleanup_state="pending", objects=[], deletion=audit)
+        pages = []
+        for offset in range(0, count, 128):
+            descriptor = [dict(relative_path=f"objects/old-{n}.bin", representation="original")
+                          for n in range(offset, min(offset + 128, count))]
+            pages.append(record(f"{prefix}{offset:016x}", kind="ticket_object_delete", cause="descriptor_page",
+                state="descriptor_page", page_parent=receipt, page_generation=generation, page_offset=offset,
+                page_state="completed", objects=[dict(file, state="removed") for file in descriptor],
+                media_initial_files=[dict(file, status="held", reason="reader_lease",
+                                          reasons=["reader_lease", "backup_required"]) for file in descriptor]))
+        specified["storage_job"] = [header, *pages]
+        db.executemany("INSERT INTO metadata VALUES (?,?)", [
+            (f"media-round-deletion-kept:{receipt}:{offset:08}", seal(kept[offset:offset + 64]).decode())
+            for offset in range(0, len(kept), 64)
+        ])
+        db.execute("INSERT INTO commands VALUES (?,?,?,?)",
+            (owner, command_id, command_digest, seal(dict(_media_deletion_receipt=receipt,
+                                                        project_id=project, round_id=round_id)).decode()))
+    export_records = ["project", "status", "group", "task", "attachment", "session", "storage_job"]
+    for name in export_records:
+        for line in specified.get(name, []):
+            data = line["body"]["data"]
+            if name == "attachment" and data["mode"] == "managed":
+                data["path"] = "objects/test.txt"
+            db.execute("INSERT INTO records(rowid,id,project_id,type,revision,data) VALUES (?,?,?,?,?,?)",
+                       (line["source_ordinal"], line["key"][0], project, name, line["revision"], seal(data).decode()))
+    db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
+               (9, "fictional-unknown-event", project, ticket, owner, "future_event_variant", at,
+                seal(dict(key="FIC-1")).decode()))
+    db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
+               (10, "fictional-export-event", project, ticket, owner, "task_created", at,
+                seal(dict(key="FIC-1")).decode()))
+    db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='events'", (int(event_high_water),))
+    db.commit()
+    counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+              for table in ("metadata", "records", "commands", "events", "cursors")}
+    record_families = dict(db.execute("SELECT type,count(*) FROM records GROUP BY type"))
+    db.close()
+    asset = dict(descriptor=dict(relativePath="objects/test.txt", executable=False, kind="file",
+                                 expectedSHA256=file_hash, expectedSize=len(attachment_bytes),
+                                 authorities=[f"attachment:{attachment}:original"]),
+                 sha256=file_hash, size=len(attachment_bytes))
+    snapshot = dict(format=1, kind="checklist-store-snapshot", operationID=fixture_capture,
+                    storeID=fixture_store, sourceRoot="/fictional/swift/exportable-source", schema=6,
+                    databaseSize=db_file.stat().st_size, databaseSHA256=digest(db_file.read_bytes()),
+                    objects=[asset], unavailable=[], externalReferences=sorted(external), tableRows=counts,
+                    recordFamilies=record_families, capturedAt=at, managedLossProtocol=1)
+    encoded = seal(snapshot)
+    (capture / "manifest.json").write_bytes(encoded)
+    (capture / "intent.json").write_bytes(seal(dict(format="1", kind=snapshot["kind"],
+        operation_id=fixture_capture, store_id=fixture_store, source_root=snapshot["sourceRoot"])))
+    marker = dict(format="checklist-source-fence", version=1, fence_id=fence_id, source_incarnation=source,
+                  source_manifest_sha256=digest(encoded), captured_at=at)
+    (root / "fence.json").write_bytes(seal(marker))
+    sys.exit(0)
+
+retained = "00000000-0000-4000-8000-00000000007c"
+overlap = "00000000-0000-4000-8000-00000000007e"
+worker_command = "00000000-0000-4000-8000-00000000007a"
+interrupted = "00000000-0000-4000-8000-00000000007d"
+operation = operation_id(owner, interrupted)
+intent = digest(interrupted.encode())
+op = dict(operation_id=operation, principal=owner, command_id=interrupted,
+          method="backup_create", digest=intent, project_id=project,
+          state="failed", finished_at=at, incarnation=source,
+          error={"code": "OPERATION_INTERRUPTED", "details": {"reason": "service_restarted"}})
+anchor = dict(operation_id=operation, principal=owner, command_id=interrupted,
+              method="backup_create", intent_digest=intent, project_id=project,
+              source_incarnation=source, semantic_commit=False)
+if case == "bad-anchor":
+    anchor["intent_digest"] = "0" * 64
+
+files = [dict(path=file_path, bytes=str(len(attachment_bytes)), sha256=file_hash, record_count=0)]
+families = []
+
+
+def family(table, label, rows, excluded=0):
+    content = b"".join(seal(line) + b"\n" for line in rows)
+    path = None
+    sha = digest(content)
+    counts = {}
+    if excluded:
+        counts["excluded"] = excluded
+    if rows:
+        path = f"records/{table}--{label.rstrip(':')}.ndjson"
+        (bundle / path).write_bytes(content)
+        files.append(dict(path=path, bytes=str(len(content)), sha256=sha, record_count=len(rows)))
+        for item in rows:
+            state = item["disposition"]
+            counts[state] = counts.get(state, 0) + 1
+    families.append(dict(table=table, label=label, counts=counts, sha256=sha, path=path))
+
+
+commands = [
+    command(owner, retained, {"project_id": project, "method": "ticket_get", "data": {"id": ticket}}),
+    command(owner, overlap, {"project_id": project, "method": "ticket_get", "data": {"id": ticket}}),
+    command("legacy-owner-alias", overlap, {"project_id": project, "method": "ticket_get", "data": {"id": "other"}}),
+    command(worker, worker_command, {"project_id": project, "method": "ticket_get", "data": {"id": ticket}}),
+]
+events = [event(10, "historical-event", "task_created", {"task_id": ticket}, ticket)]
+metas = [("command-operation:", [metadata(f"command-operation:{operation}", op, command_anchor=anchor)])]
+retired = []
+if case in ("committed-backup", "foreign-backup"):
+    backup = "00000000-0000-4000-8000-00000000001b"
+    manifest = digest(b"synthetic backup manifest")
+    reply = {"command_id": interrupted, "data": {"format": "checklist-store-snapshot",
+        "status": "complete", "operation_id": backup, "manifest_sha256": manifest}}
+    commands.append(command(owner, interrupted, reply))
+    original_error_slot = operation_id(owner, f"error:{operation}")
+    op["error_result_command_id"] = original_error_slot
+    retired.append(row([owner, original_error_slot], {"legacy_digest": digest(f"operation-error:{intent}".encode()),
+                   "result": {"pruned": True}}, "tombstoned"))
+    proof = dict(source_incarnation=source, principal=owner, command_id=interrupted,
+                 intent_digest=intent, method="backup_create", project_id=project, semantic_commit=True,
+                 command_disposition="retained", backup_id=backup, manifest_sha256=manifest,
+                 event_id="fictional-backup-event", receipt=reply)
+    metas = [("command-operation:", [metadata(f"command-operation:{operation}", op, backup_commit_proof=proof)]),
+             ("backup-generation:", [metadata(f"backup-generation:{backup}",
+                 dict(operation_id=backup, manifest_sha256=manifest, state="complete"))])]
+    events.insert(0, event(9, "fictional-backup-event", "backup_created",
+                           {"command_id": interrupted, "operation_id": backup, "manifest_sha256": manifest}))
+    if case == "foreign-backup":
+        proof["source_incarnation"] = "00000000-0000-4000-8000-00000000002b"
+if case == "settled-deletion":
+    receipt = "fictional-deletion"
+    round_id = "fictional-deleted-round"
+    page_generation = "fictional-page-generation"
+    page_prefix = "fictional-page:"
+    page_id = f"{page_prefix}{0:016}"
+    delete_command = "00000000-0000-4000-8000-0000000000da"
+    descriptor = dict(relative_path="objects/fictional-old", representation="original", state="removed")
+    initial = dict(descriptor, status="held", reason="pending_cleanup", reasons=["pending_cleanup"])
+    commands.append(command(owner, delete_command, {"_media_deletion_receipt": receipt,
+                                  "project_id": project, "round_id": round_id}))
+    rows = [
+        record(receipt, 12, kind="ticket_object_delete", cause="media_round_delete", state="completed",
+               round_id=round_id, task_id=round_id, parent_principal=owner, parent_command_id=delete_command,
+               intent_digest=digest(delete_command.encode()), descriptor_page_generation=page_generation,
+               descriptor_page_prefix=page_prefix, descriptor_count=1, media_graph_cleanup_state="pending",
+               objects=[], deletion={"project_id": project, "round_id": round_id, "deleted": True,
+                                     "kept_attachment_count": 1}),
+        record(page_id, kind="ticket_object_delete", cause="descriptor_page", state="descriptor_page",
+               page_parent=receipt, page_generation=page_generation, page_offset=0,
+               objects=[descriptor], media_initial_files=[initial]),
+    ]
+    specified["storage_job"] = sorted(rows, key=lambda line: line["key"])
+    metas.extend([
+        ("media-round-deletion-kept:", [metadata(f"media-round-deletion-kept:{receipt}:00000000",
+                                                [{"attachment_id": attachment}])]),
+        ("ticket-cleanup-backup-seen:", [metadata(f"ticket-cleanup-backup-seen:{receipt}", "82")]),
+        ("ticket-cleanup-copy-retry-seen:", [metadata(f"ticket-cleanup-copy-retry-seen:{page_id}", True)]),
+    ])
+
+family("commands", "retained", sorted(commands, key=lambda line: line["key"]))
+if retired:
+    family("commands", "tombstoned", retired)
+if case == "conflicting-receipt":
+    family("commands", "redacted", [command(owner, retained, {"data": {}}, "redacted")])
+family("cursors", "excluded", [], 1)
+family("events", "events", events)
+for label, rows in metas:
+    family("metadata", label, rows)
+for name in sorted(registry.read_text().split()):
+    family("records", name, specified.get(name, []))
+family("sqlite_sequence", "events", [row(["events"], {"seq": event_high_water})])
+
+inventory = [dict(state="captured", source_locator="objects/test.txt", executable=False,
+                  kind="file", bytes=str(len(attachment_bytes)), sha256=file_hash, locator=file_path,
+                  source=dict(family="attachment", source_ref=attachment, representation="original",
+                              project_id=project, ticket_id=ticket))]
+capture = root / "capture"
+capture.mkdir()
+capture_manifest = dict(storeID="00000000-0000-4000-8000-00000000006a",
+                        operationID="00000000-0000-4000-8000-00000000006b",
+                        databaseSHA256=digest(b"fictional SQLite"), databaseSize=42)
+encoded = seal(capture_manifest)
+(capture / "manifest.json").write_bytes(encoded)
+fingerprint = digest(seal(dict(store_id=capture_manifest["storeID"],
+    capture_operation_id=capture_manifest["operationID"], capture_manifest_sha256=digest(encoded),
+    sqlite_sha256=capture_manifest["databaseSHA256"], sqlite_bytes=str(capture_manifest["databaseSize"]))))
+lines = dict(families=families, files=sorted(files, key=lambda f: f["path"]), managed_inventory=inventory,
+             source_fence_id=fence_id, source_fingerprint=fingerprint, source_incarnation=source)
+manifest = dict(lines, format="checklist-move", version=1, schema_version=6, captured_at=at,
+                exporter_build="7Ab-fictional-fixture", event_head="10", sqlite_event_high_water=event_high_water,
+                source_snapshot_id=digest(seal(lines)))
+(bundle / "manifest.json").write_bytes(seal(manifest) + b"\n")
+marker = dict(format="checklist-source-fence", version=1, fence_id=fence_id,
+              source_incarnation=source, source_manifest_sha256=digest(encoded), captured_at=at)
+(root / "fence.json").write_bytes(seal(marker))

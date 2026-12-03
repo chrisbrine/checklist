@@ -86,6 +86,7 @@ impl Presented {
     }
 }
 
+#[derive(Clone)]
 pub struct Subject {
     pub(crate) audience: Audience,
     pub(crate) id: String,
@@ -101,6 +102,10 @@ impl Subject {
 
     pub fn issuer_id(&self) -> &str {
         &self.id
+    }
+
+    pub fn generation(&self) -> i64 {
+        self.generation
     }
 
     pub(super) fn caller(&self) -> Caller<'_> {
@@ -157,7 +162,7 @@ impl IdentityService {
         Ok(subject)
     }
 
-    pub(super) async fn check_access(
+    pub(crate) async fn check_access(
         &self,
         db: &mut PgConnection,
         access: &str,

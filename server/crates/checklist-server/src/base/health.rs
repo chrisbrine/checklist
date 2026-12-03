@@ -32,6 +32,7 @@ pub struct Probes {
     starting: Arc<AtomicBool>,
     quiescing: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
+    store: Option<Arc<checklist_store::Store>>,
 }
 
 #[derive(Default)]
@@ -50,7 +51,12 @@ impl Probes {
             starting: Arc::new(AtomicBool::new(starting)),
             quiescing: Arc::new(AtomicBool::new(false)),
             metrics: Arc::new(Metrics::default()),
+            store: None,
         }
+    }
+
+    pub(super) fn attach_store(&mut self, store: Arc<checklist_store::Store>) {
+        self.store = Some(store);
     }
 
     pub fn start_quiescing(&self) {
@@ -98,7 +104,12 @@ impl Probes {
         let results = tokio::spawn(async move {
             let _permit = permit;
             tokio::join!(
-                timeout(PROBE_TIMEOUT, database_readiness(&probes.postgres)),
+                timeout(PROBE_TIMEOUT, async {
+                    if let Some(store) = &probes.store && store.public_authority_epoch().await.is_err() {
+                        return DatabaseReadiness::Unavailable;
+                    }
+                    database_readiness(&probes.postgres).await
+                }),
                 timeout(PROBE_TIMEOUT, object_readiness(&probes.objects)),
             )
         })
@@ -157,6 +168,28 @@ async fn readiness(State(probes): State<Probes>) -> impl IntoResponse {
 }
 
 async fn metrics(State(probes): State<Probes>) -> impl IntoResponse {
+    let mut body = format!(
+        "# TYPE checklist_health_requests_total counter\n\
+         checklist_health_requests_total{{probe=\"live\",outcome=\"ok\"}} {}\n\
+         checklist_health_requests_total{{probe=\"ready\",outcome=\"ok\"}} {}\n\
+         checklist_health_requests_total{{probe=\"ready\",outcome=\"unavailable\"}} {}\n",
+        probes.metrics.live_ok.load(Ordering::Relaxed),
+        probes.metrics.ready_ok.load(Ordering::Relaxed),
+        probes.metrics.ready_unavailable.load(Ordering::Relaxed),
+    );
+    if let Some(store) = &probes.store {
+        use std::fmt::Write;
+        let stats = store.cache_stats();
+        let (pool_count, pool_total, pool_max) = store.pool_begin_metrics();
+        let _ = write!(body,
+            "# TYPE checklist_cache_hits_total counter\nchecklist_cache_hits_total {}\n\
+             # TYPE checklist_cache_misses_total counter\nchecklist_cache_misses_total {}\n\
+             # TYPE checklist_cache_retained_bytes gauge\nchecklist_cache_retained_bytes {}\n\
+             # TYPE checklist_pool_begin_count_total counter\nchecklist_pool_begin_count_total {pool_count}\n\
+             # TYPE checklist_pool_begin_microseconds_total counter\nchecklist_pool_begin_microseconds_total {pool_total}\n\
+             # TYPE checklist_pool_begin_microseconds_max gauge\nchecklist_pool_begin_microseconds_max {pool_max}\n",
+            stats.hits, stats.misses, stats.retained_bytes);
+    }
     (
         [
             (
@@ -165,14 +198,6 @@ async fn metrics(State(probes): State<Probes>) -> impl IntoResponse {
             ),
             (header::CACHE_CONTROL, "no-store"),
         ],
-        format!(
-            "# TYPE checklist_health_requests_total counter\n\
-             checklist_health_requests_total{{probe=\"live\",outcome=\"ok\"}} {}\n\
-             checklist_health_requests_total{{probe=\"ready\",outcome=\"ok\"}} {}\n\
-             checklist_health_requests_total{{probe=\"ready\",outcome=\"unavailable\"}} {}\n",
-            probes.metrics.live_ok.load(Ordering::Relaxed),
-            probes.metrics.ready_ok.load(Ordering::Relaxed),
-            probes.metrics.ready_unavailable.load(Ordering::Relaxed),
-        ),
+        body,
     )
 }

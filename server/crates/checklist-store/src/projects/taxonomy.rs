@@ -248,6 +248,12 @@ async fn retire_status(
             sqlx::query("UPDATE checklist.tickets SET status_id=$3,revision=revision+1,
                 updated_at=statement_timestamp() WHERE project_id=$1 AND status_id=$2 AND id=ANY($4::text[])")
                 .bind(p).bind(status).bind(target).bind(&ids).execute(&mut *db).await?;
+            if checklist_domain::tickets::closing(category) {
+                for id in &ids {
+                    crate::retention_records::ticket_status_changed(db, p, id).await?;
+                    crate::tickets::finish_terminal_transition(db, p, id, actor, events).await?;
+                }
+            }
             if affected.len() < 200 {
                 break;
             }

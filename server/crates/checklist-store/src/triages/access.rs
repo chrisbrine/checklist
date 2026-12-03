@@ -41,7 +41,9 @@ pub async fn command(
         actor: &actor,
         events: Vec::new(),
     };
-    let value = commands::apply(db, method, args, binding, &mut work, &discovered, None).await?;
+    let value = commands::apply(
+        db, method, args, commands::ConditionScope::Fragment(binding), &mut work, &discovered, None,
+    ).await?;
     let mut result = TransactionWork::new(value);
     result.events = work.events;
     Ok(result)

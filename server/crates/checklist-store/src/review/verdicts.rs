@@ -498,6 +498,7 @@ pub(super) async fn complete_release_set(
     args: &Value,
     subject: &Subject<'_>,
     store: Option<&crate::Store>,
+    archives: &super::Archives,
 ) -> Result<TransactionWork<Value>> {
     if tasks.is_empty() {
         return Err(Fault::code("NOT_FOUND"));
@@ -516,6 +517,7 @@ pub(super) async fn complete_release_set(
         super::lock_ticket(db, p, task).await?;
         let mut work = Review::load(db, p, task, actor(subject)).await?;
         work.store = store;
+        work.archives = archives.clone();
         work.write = true;
         let input = args["direction_cursors"]
             .get(task)
@@ -819,6 +821,7 @@ pub(super) async fn save_draft(
     let mut dry_work =
         Review::load(&mut rehearsal, work.project, work.task, work.actor.clone()).await?;
     dry_work.store = work.store;
+    dry_work.archives = work.archives.clone();
     dry_work.write = true;
     let result = record(&mut rehearsal, &mut dry_work, args, None).await;
     rehearsal.rollback().await?;

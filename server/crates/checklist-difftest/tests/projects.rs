@@ -58,10 +58,6 @@ macro_rules! postgres_case {
     ($test:ident,$n:literal) => {
         #[tokio::test]
         async fn $test() {
-            assert!(
-                std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-                "use a disposable PostgreSQL 19 database"
-            );
             let (name, script) = CASES[$n];
             let start = std::time::Instant::now();
             scenarios::run(name, script).await;
@@ -121,7 +117,6 @@ async fn paired_3a() {
 
 #[tokio::test]
 async fn authority_and_conditionals() {
-    assert!(std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some());
     scenarios::authority_and_conditionals().await;
 }
 
@@ -133,7 +128,6 @@ async fn measure_project_writes() {
 
 #[tokio::test]
 async fn epic_delete_resets_event_cursor() {
-    assert!(std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some());
     scenarios::epic_delete_resets_event_cursor().await;
 }
 

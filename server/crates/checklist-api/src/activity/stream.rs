@@ -8,16 +8,34 @@ use checklist_store::{
     Error, Store,
     activity::{AuthorizeActivity, CursorKey, EventPage, Start},
 };
-use futures_util::stream;
+use futures_util::{future::BoxFuture, stream};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, watch},
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout},
 };
 
-const HEARTBEAT: Duration = Duration::from_secs(15);
-const SEND_BUDGET: Duration = Duration::from_secs(5);
+pub const HEARTBEAT: Duration = Duration::from_secs(15);
+pub const SEND_BUDGET: Duration = Duration::from_secs(5);
+const SEND_BYTES: usize = 96 * 1024;
 const CONNECTIONS: usize = 64;
+
+#[derive(Clone)]
+pub struct StreamAuthority(Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>);
+
+impl StreamAuthority {
+    pub fn new<F, Check>(check: F) -> Self
+    where
+        F: Fn() -> Check + Send + Sync + 'static,
+        Check: Future<Output = bool> + Send + 'static,
+    {
+        Self(Arc::new(move || Box::pin(check())))
+    }
+
+    pub fn check(&self) -> BoxFuture<'static, bool> {
+        (self.0)()
+    }
+}
 
 #[derive(Clone)]
 pub struct Events {
@@ -63,12 +81,23 @@ impl Events {
             Ok(page) => page,
             Err(error) => return refused(error),
         };
+        let auth = Arc::new(auth);
+        let check = {
+            let store = self.store.clone();
+            let auth = auth.clone();
+            let expected = page.authority;
+            StreamAuthority::new(move || {
+                let (store, auth) = (store.clone(), auth.clone());
+                async move { store.check_activity_transport(auth.as_ref(), expected).await.is_ok() }
+            })
+        };
         let state = Stream {
             events: self.clone(),
             auth,
             _permit: permit,
             wake: Some(wakes),
             page: Some(page),
+            pending: Bytes::new(),
             cursor: String::new(),
             replaying,
             caught_up: false,
@@ -83,6 +112,7 @@ impl Events {
                 .map(|bytes| (Ok::<_, Infallible>(bytes), state))
         }));
         let mut response = Response::new(body);
+        response.extensions_mut().insert(check);
         let headers = response.headers_mut();
         headers.insert(
             header::CONTENT_TYPE,
@@ -116,10 +146,11 @@ fn start<'a>(headers: &'a HeaderMap, bootstrap: Option<&'a str>) -> Result<Start
 
 struct Stream<A> {
     events: Events,
-    auth: A,
+    auth: Arc<A>,
     _permit: OwnedSemaphorePermit,
     wake: Option<watch::Receiver<()>>,
     page: Option<EventPage>,
+    pending: Bytes,
     cursor: String,
     replaying: bool,
     caught_up: bool,
@@ -138,6 +169,25 @@ impl<A: AuthorizeActivity> Stream<A> {
             return None;
         }
         loop {
+            if !self.pending.is_empty() {
+                let result = timeout(SEND_BUDGET, self.events.store.check_activity_output(
+                    self.auth.as_ref(), &self.events.key, &self.cursor,
+                )).await.ok()?;
+                match result {
+                    Ok(()) => {
+                        let last = self.pending.len().min(SEND_BYTES);
+                        let Some(end) = self.pending[..last]
+                            .windows(2)
+                            .rposition(|pair| pair == b"\n\n")
+                        else {
+                            return self.stop(Error::CursorReset);
+                        };
+                        self.yielded_at = Some(Instant::now());
+                        return Some(self.pending.split_to(end + 2));
+                    }
+                    Err(error) => return self.stop(error),
+                }
+            }
             let mut heartbeat = Instant::now() >= self.heartbeat_at;
             if self.page.is_none() && self.caught_up && !heartbeat {
                 if let Some(wake) = &mut self.wake {
@@ -162,39 +212,42 @@ impl<A: AuthorizeActivity> Stream<A> {
                     } else {
                         Start::Live(&self.cursor)
                     };
-                    self.events
-                        .store
-                        .activity_events(&self.auth, &self.events.key, start)
-                        .await
+                    timeout(SEND_BUDGET, self.events.store.activity_events(
+                        self.auth.as_ref(), &self.events.key, start,
+                    )).await.ok()?
                 }
             };
             let EventPage {
                 body,
                 cursor,
                 caught_up,
+                ..
             } = match page {
                 Ok(page) => page,
-                Err(Error::CursorReset) => {
-                    self.closed = true;
-                    return Some(Bytes::from(format!(
-                        "event: reset\ndata: {{\"reason\":\"{RESET}\"}}\n\n"
-                    )));
-                }
-                Err(_) => return None,
+                Err(error) => return self.stop(error),
             };
             self.cursor = cursor;
             self.caught_up = caught_up;
             self.replaying &= !caught_up;
             if !body.is_empty() {
-                self.yielded_at = Some(Instant::now());
                 self.heartbeat_at = Instant::now() + HEARTBEAT;
-                return Some(body.into());
-            }
-            if heartbeat {
-                self.yielded_at = Some(Instant::now());
+                self.pending = body.into();
+            } else if heartbeat {
                 self.heartbeat_at = Instant::now() + HEARTBEAT;
+                // The empty page just revalidated the heartbeat boundary.
+                self.yielded_at = Some(Instant::now());
                 return Some(Bytes::from_static(b": heartbeat\n\n"));
             }
         }
+    }
+
+    fn stop(&mut self, error: Error) -> Option<Bytes> {
+        self.pending = Bytes::new();
+        self.closed = true;
+        matches!(error, Error::CursorReset).then(|| {
+            Bytes::from(format!(
+                "event: reset\ndata: {{\"reason\":\"{RESET}\"}}\n\n"
+            ))
+        })
     }
 }

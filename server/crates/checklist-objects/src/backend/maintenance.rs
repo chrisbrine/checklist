@@ -16,6 +16,7 @@ pub struct ObjectProof {
     pub sha256: [u8; 32],
 }
 
+#[derive(Clone)]
 pub struct Maintenance {
     client: Client,
     buckets: BucketNames,
@@ -91,6 +92,35 @@ impl Maintenance {
 
     pub async fn verify(&self, locator: &Locator, expected: &ObjectProof) -> Result<(), Error> {
         self.verified(locator, expected).await.map(|_| ())
+    }
+
+    /// Bind subsequent conditional metadata reads to the bytes that were just verified.
+    pub async fn verified_etag(&self, locator: &Locator, expected: &ObjectProof) -> Result<String, Error> {
+        self.verified(locator, expected).await
+    }
+
+    pub(crate) async fn put_report_staging(
+        &self, locator: &Locator, proof: &ObjectProof, bytes: &[u8],
+    ) -> Result<(), Error> {
+        if locator.bucket() != self.buckets.managed() || locator.staging_upload().is_none()
+            || bytes.len() as u64 != proof.bytes || proof.bytes > 64_000
+            || digest::digest(&digest::SHA256, bytes).as_ref() != proof.sha256
+        {
+            return Err(Error::Unverified);
+        }
+        match self.verify(locator, proof).await {
+            Ok(()) => return Ok(()),
+            Err(Error::Missing) => (),
+            Err(error) => return Err(error),
+        }
+        let _reply = self.client.put_object()
+            .bucket(locator.bucket())
+            .key(locator.key())
+            .if_none_match("*")
+            .checksum_sha256(super::checksum(&proof.sha256))
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()))
+            .send().await;
+        self.verify(locator, proof).await
     }
 
     /// Dispatch one final copy for the durably claimed upload. Package 4A owns authorization,

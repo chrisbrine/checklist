@@ -151,6 +151,9 @@ async fn route(routes: Routes, method: Method, request: Request) -> Response {
     let (status, wire, location) = match result {
         Ok(result) => result,
         Err(fault) => {
+            if let Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) = &fault {
+                return crate::registry::receipt_unavailable_response(command_id);
+            }
             let (code, details) = match fault {
                 Fault::Rule(code, details) => (code, details),
                 Fault::Auth(AuthError::Unauthenticated) => ("UNAUTHENTICATED", json!({})),
@@ -289,7 +292,7 @@ fn status(code: &str) -> StatusCode {
     match code {
         "INVALID_INPUT" => StatusCode::BAD_REQUEST,
         "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
-        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" => StatusCode::FORBIDDEN,
+        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" => StatusCode::FORBIDDEN,
         "NOT_FOUND" => StatusCode::NOT_FOUND,
         "COMMAND_RESULT_EXPIRED" => StatusCode::GONE,
         "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
@@ -306,7 +309,7 @@ fn status(code: &str) -> StatusCode {
 fn error(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {
     let mut result =
         json!({"error":{"code":code,"message":code,"details":details},"request_id":Uuid::new_v4()});
-    if let Some(id) = id {
+    if let Some(id) = id.filter(|_| code != "OWNER_PROOF_REFUSED") {
         result["command_id"] = json!(id.as_uuid());
         result["command_outcome"] = json!(outcome);
     }

@@ -15,7 +15,7 @@ sizes below count only `data`, so their sum is lower than the table's measured t
 |---|---:|---:|---:|---|
 | metadata | 36,677 | 37,440,833 | 61,846 | Classify every row by source key contract. Preserve canonical state/receipts via the mapping below, recreate ephemeral state. |
 | commands | 87,239 | 1,093,689,045 | 2,659,897 | `commands(principal,command_id,legacy_digest,result,payload_id,state,replay_until)`. Decode known envelopes with the durable allowlist. Reserve each original accepted UUID and retain its source principal and digest. Use verified legacy bindings on replay. Strip live handles and retired contents. Preserve scoped digest tombstones and eligible status-only receipts. |
-| events | 545,522 | 150,250,214 | 30,477 | `event_ids(id,seq,occurred_at)`, `events` with same seq/ID, project/entity, actor/kind and UTC time. Classify visibility from scoped source semantics. Apply original scrub/redaction and recursively strip live capabilities before retaining event bodies. |
+| events | 545,522 | 150,250,214 | 30,477 | `event_ids(id,seq,occurred_at)`, `events` with same seq/ID, project/entity, actor/kind and UTC time. A known event with an exact project ID and no entity ID has project visibility. Apply original scrub/redaction and recursively strip live capabilities before retaining event bodies. |
 | cursors | 0 | 0 | 0 | No target. All old cursors bind the old incarnation; return `CURSOR_RESET`. |
 | records | 126,816 | 1,779,284,846 | 4,992,101 | Convert by type below. Preserve `id,project_id,revision` as shared columns or exact historical metadata. |
 | sqlite_sequence | 1 | 6 | 6 | Read the allocated event high-water separately. Set the head to the greater of this value and the greatest retained sequence. Reserve original event IDs; preserve gaps and deleted tails. The schema allocator stays internal. |
@@ -29,6 +29,9 @@ Both group kinds use the same source order.
 Keep cross-project order where the projection uses it and keep the original order
 within each project for inbox delivery. Begin shared live allocation above the
 greatest imported ordinal. Publish neither source row IDs nor target ordinals.
+Known events on a scoped project, ticket, Epic or Triage keep project history
+visibility. Conversation events retain the participant boundary. The exporter's
+unknown event variant and events without a proved visible scope stay owner-only.
 
 ## Record types
 
@@ -129,6 +132,14 @@ Classify exact keys and recognized namespaces from the supported Swift schema ve
 The import must fail closed on an unknown family/key until it has reviewed rules.
 Never round-trip all source metadata into a live untyped map.
 
+The move preserves Swift's backup retention settings and restore receipt as typed
+historical workflow records. Those records do not supply destination consent or
+change its count-only backup policy. The orchestrator head keeps the grant ID,
+revision and both event frontiers. A historical registration has no current grant.
+Triage history uses the latest retained revision of each orchestration ID from the
+group row or its scoped events. Finished, resumed and taken-over rows keep the
+original end time and predecessor. A source-active row is fenced at capture.
+
 | Swift metadata family | Target and transform |
 |---|---|
 | `checklist-orchestrator-designation` | Map exact revision and grantID to orchestrator_head, retaining confirmationSequence and lastRevocationSequence even when registration is null. Copy home project/session/generation and separate answer project, request/response, text and time as legacy history. Resolve the answer from its exact persisted pair and corroborating event; ambiguous authority stays fenced. |
@@ -141,6 +152,8 @@ Never round-trip all source metadata into a live untyped map.
 | `command-operation-purge-epoch`, `command-operation-purge-epoch:<project>` | Initialize fresh monotone store/project fences while retaining recognized historical lineage. An imported pre-cutover epoch can never authorize a changed result publication. |
 | `command-operation:<operation-id>` | Map original UUID, method, scope, digest, state/uncertainty, canonical result, immutable historical error-slot link and original removal scope, and parent authority. Map safe inline interruptions to the current typed code and independent deadline, including when no private slot exists. Keep any superseded private slot and retirement. Reconcile failed backup metadata only when both rows match the verified enclosing source incarnation and exact semantic receipt. Preserve result, expiry and ID with no redispatch. Keep a terminal backup error unchanged without proof. Incarnation change fences readmission. Keep result and error tombstones. |
 | `restore_receipt` | Preserve exact restore generation, captured source boundary and verified fence as historical recovery evidence. It does not renew an owner answer or grant. |
+| `backup-retention-settings` | Preserve the rule, confirmation history and ordered pin manifest SHA-256 values in `legacy_backup_retention`. A settings pin can exist without a pinned generation row. |
+| `preupgrade_snapshot`, `backup-protected-history` | Preserve current and earlier upgrade protection receipts in `legacy_backup_retention` with their source operation, manifest and migration evidence. Omit source filesystem paths. |
 | Store identity, incarnation, schema/backup upgrade ledgers | Record the source ID, incarnation fingerprint and supported schema as historical migration receipt. Start a fresh server ID/incarnation, migration ledger and verifier keys. No raw secret. |
 | Command operations, accepted backup writes, attachment/source intent journals | Reconcile against consistent captured state and original command ID/digest. Populate operations and canonical result references. Convert unmatched or legitimately uncertain records to fenced terminal observations. Re-admit a pending file intent only after current object/revision/authority proof. |
 | Routine command result marks, purge/deletion barriers and projected results | Use existing retirement and completed marks, then recompute replay deadlines. When original time cannot be established from trusted marks/associated receipts, keep a safe result for 30 days from cutover unless already explicitly retired. Preserve content-free deletion guards. Never turn retired results into a new operation. |

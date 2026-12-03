@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 const LEASE_LIMIT: u8 = 16;
-const MAX_ATTEMPTS: i32 = 4;
+pub(crate) const MAX_ATTEMPTS: i32 = 4;
 
 pub struct Job<'a> {
     pub kind: &'a str,
@@ -27,14 +27,20 @@ pub struct WorkerLane<'a> {
     pub owner: Uuid,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Lease {
-    identity: Identity,
-    id: Uuid,
-    owner: Uuid,
+    pub(crate) identity: Identity,
+    pub(crate) id: Uuid,
+    pub(crate) owner: Uuid,
     pub(crate) epoch: i64,
     pub target_id: String,
     pub deadline: OffsetDateTime,
+}
+
+impl Lease {
+    pub fn worker_permit(&self) -> checklist_objects::cleanup::WorkerPermit {
+        checklist_objects::cleanup::WorkerPermit { job_id:self.id, owner:self.owner, epoch:self.epoch }
+    }
 }
 
 pub(crate) struct LockedJob {
@@ -122,14 +128,46 @@ impl Store {
     /// Claim at most 16 jobs. Expired or uncertain external work still needs
     /// exact effect reconciliation before another send can be admitted.
     pub async fn claim_jobs(&self, lane: &WorkerLane<'_>, limit: u8) -> Result<Vec<Lease>, Error> {
+        self.claim_selected_jobs(lane, limit, None, None).await
+    }
+
+    pub(crate) async fn claim_operation_jobs(&self, owner: Uuid, methods: &[&str], limit: u8) -> Result<Vec<Lease>, Error> {
+        self.claim_selected_jobs(&WorkerLane {kind:"operation", machine_id:None, owner}, limit, Some(methods), None).await
+    }
+
+    pub(crate) async fn claim_exact_operation_job(
+        &self, operation: Uuid, method: &'static str,
+    ) -> Result<Option<Lease>, Error> {
+        let lane = WorkerLane {kind:"operation", machine_id:None, owner:Uuid::new_v4()};
+        Ok(self.claim_selected_jobs(&lane, 1, Some(&[method]), Some(operation))
+            .await?.into_iter().next())
+    }
+
+    async fn claim_selected_jobs(
+        &self, lane: &WorkerLane<'_>, limit: u8, methods: Option<&[&str]>, target: Option<Uuid>,
+    ) -> Result<Vec<Lease>, Error> {
+        #[derive(sqlx::FromRow)]
+        struct JobLease {
+            id: Uuid, lease_epoch: i64, lease_until: Option<OffsetDateTime>, target_id: String,
+        }
         if !(1..=LEASE_LIMIT).contains(&limit) {
             return Err(Error::InvalidInput);
         }
         let (mut tx, _) = self.begin(Lane::Write).await?;
-        let rows = sqlx::query!(
-            r#"WITH due AS (
+        let rows: Vec<JobLease> = sqlx::query_as(
+            "WITH due AS (
                  SELECT id FROM checklist.worker_jobs
                  WHERE kind = $1 AND machine_id IS NOT DISTINCT FROM $2
+                   AND ($7::uuid IS NULL OR target_id=$7::uuid::text)
+                   AND ($6::text[] IS NULL OR EXISTS (
+                     SELECT FROM checklist.operations o
+                     WHERE o.id::text=worker_jobs.target_id AND o.method=ANY($6)
+                       AND (o.method<>'media_round_delete' OR NOT EXISTS (
+                          SELECT FROM checklist.operations h WHERE h.project_id=o.project_id
+                            AND h.method='media_round_delete' AND h.state IN ('queued','running')
+                            AND (h.created_at,h.id)<(o.created_at,o.id)
+                       ))
+                   ))
                    AND (state = 'ready' AND available_at <= statement_timestamp()
                      OR state = 'leased' AND lease_until <= statement_timestamp())
                  ORDER BY CASE WHEN state = 'leased' THEN lease_until ELSE available_at END, id
@@ -144,14 +182,10 @@ impl Store {
                                       ELSE clock_timestamp() + interval '30 seconds' END,
                    lease_epoch = lease_epoch + 1, attempt_count = LEAST(attempt_count + 1, $5)
                FROM due WHERE j.id = due.id
-               RETURNING j.id AS "id!", lease_epoch AS "lease_epoch!", lease_until AS "lease_until?",
-                         target_id::text AS "target_id!""#,
-            lane.kind,
-            lane.machine_id,
-            i64::from(limit),
-            lane.owner,
-            MAX_ATTEMPTS
+               RETURNING j.id, lease_epoch, lease_until,target_id::text"
         )
+        .bind(lane.kind).bind(lane.machine_id).bind(i64::from(limit)).bind(lane.owner)
+        .bind(MAX_ATTEMPTS).bind(methods).bind(target)
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -197,6 +231,19 @@ impl Store {
         }
         finish_lease(&mut tx, lease).await?;
         tx.commit().await?;
+        Ok(())
+    }
+
+    /// Yield a bounded worker pass while retaining the original durable job.
+    pub async fn defer_job(&self, lease: &Lease) -> Result<(), Error> {
+        let (mut db, _) = self.begin(Lane::Write).await?;
+        lock_lease(&mut db, self.identity, lease).await?;
+        sqlx::query(
+            "UPDATE checklist.worker_jobs SET state='ready',lease_owner=NULL,lease_until=NULL,
+                available_at=clock_timestamp()+interval '2 seconds',
+                attempt_count=GREATEST(attempt_count-1,0) WHERE id=$1 AND lease_epoch=$2",
+        ).bind(lease.id).bind(lease.epoch).execute(&mut *db).await?;
+        db.commit().await?;
         Ok(())
     }
 

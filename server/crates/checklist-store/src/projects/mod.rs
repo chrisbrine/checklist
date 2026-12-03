@@ -11,7 +11,7 @@ use crate::{
     tickets,
 };
 use checklist_domain::{
-    identity::{Digest, InvalidIdentity, identifier_valid},
+    identity::{Digest, InvalidIdentity, Origin, identifier_valid},
     projects::{DEFAULT_STATUSES, key_prefix},
 };
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ pub enum Read<'a> {
     Taxonomy(&'a str),
     Policy(&'a str),
     Epics(&'a str),
+    Triages(&'a str),
     Tickets(Option<&'a str>),
     Ticket(&'a str, &'a str),
     Relations(&'a str, Option<&'a str>),
@@ -52,6 +53,7 @@ impl<'a> Read<'a> {
             Self::Taxonomy(p)
             | Self::Policy(p)
             | Self::Epics(p)
+            | Self::Triages(p)
             | Self::Ticket(p, _)
             | Self::Relations(p, _) => Some(p),
         }
@@ -64,6 +66,7 @@ impl<'a> Read<'a> {
             Self::Taxonomy(_) => "taxonomy_get",
             Self::Policy(_) => "policy_get",
             Self::Epics(_) => "epic_list",
+            Self::Triages(_) => "triage_list",
             Self::Tickets(_) => "task_list",
             Self::Ticket(_, _) => "task_get",
             Self::Relations(_, _) => "relation_list",
@@ -264,9 +267,8 @@ pub(crate) async fn project_list(
         .collect::<Vec<_>>();
     Ok(sqlx::query_scalar(concat!(
         sql_project!(),
-        " WHERE $1 OR id=ANY($2::text[]) ORDER BY storage_order LIMIT 10001"
+        " WHERE id=ANY($1::text[]) ORDER BY storage_order LIMIT 10001"
     ))
-    .bind(state.owner)
     .bind(&ids)
     .fetch_all(db)
     .await?)
@@ -331,7 +333,7 @@ pub(crate) async fn read(
             Ok(json!({"policy":policy,"revision":version}))
         }
         Read::Epics(p) => epics::list(db, p, args, state).await,
-        Read::Tickets(_) => unreachable!("ticket pages supply a content validator"),
+        Read::Tickets(_) | Read::Triages(_) => unreachable!("route supplies a content validator"),
         Read::Ticket(p, t) => Ok(tickets::get(db, p, t).await?),
         Read::Relations(p, t) => Ok(tickets::relation_list(db, p, t).await?),
     }
@@ -419,6 +421,17 @@ pub(crate) async fn write(
     args: &Value,
     actor: &Actor,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
+    write_with_origin(db, method, pid, args, actor, None).await
+}
+
+pub(crate) async fn write_with_origin(
+    db: &mut PgConnection,
+    method: &str,
+    pid: Option<&str>,
+    args: &Value,
+    actor: &Actor,
+    t3_origin: Option<&Origin>,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
     if operation_method(method).is_some() {
         let data = json!({"args":args,"owner_proof_id":actor.proof});
         let fits: bool = sqlx::query_scalar("SELECT octet_length($1::jsonb::text) <= 262144")
@@ -437,7 +450,7 @@ pub(crate) async fn write(
             intent: ReceiptBody::Inline(data),
         }));
     }
-    let work = execute(db, method, pid, args, actor).await?;
+    let work = execute_with_origin(db, method, pid, args, actor, t3_origin).await?;
     Ok(TransactionWork {
         outcome: CommandOutcome::Complete(work.outcome),
         events: work.events,
@@ -453,8 +466,19 @@ pub(crate) async fn execute(
     args: &Value,
     actor: &Actor,
 ) -> Result<TransactionWork<Terminal>, Error> {
+    execute_with_origin(db, method, pid, args, actor, None).await
+}
+
+async fn execute_with_origin(
+    db: &mut PgConnection,
+    method: &str,
+    pid: Option<&str>,
+    args: &Value,
+    actor: &Actor,
+    t3_origin: Option<&Origin>,
+) -> Result<TransactionWork<Terminal>, Error> {
     let mut events = Vec::new();
-    let result = apply(db, method, pid, args, actor, &mut events).await;
+    let result = apply_with_origin(db, method, pid, args, actor, &mut events, t3_origin).await;
     match result {
         Ok(value) => {
             let body = receipt_payload(db, value).await?;
@@ -478,13 +502,25 @@ pub(crate) async fn execute(
     }
 }
 
-async fn apply(
+pub(crate) async fn apply(
     db: &mut PgConnection,
     method: &str,
     pid: Option<&str>,
     args: &Value,
     actor: &Actor,
     events: &mut Vec<EventDraft>,
+) -> CommandResult {
+    apply_with_origin(db, method, pid, args, actor, events, None).await
+}
+
+async fn apply_with_origin(
+    db: &mut PgConnection,
+    method: &str,
+    pid: Option<&str>,
+    args: &Value,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
+    t3_origin: Option<&Origin>,
 ) -> CommandResult {
     let reference_lock = if matches!(method, "epic_delete" | "relation_import") {
         "SELECT index_ready FROM checklist.epic_reference_fence WHERE singleton FOR UPDATE"
@@ -519,7 +555,7 @@ async fn apply(
         return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
     }
     if let Some(validator) = args["if_match"].as_str() {
-        require_current_tag(db, pid, method, args, actor, validator).await?;
+        require_current_tag(db, pid, method, args, actor, validator, t3_origin).await?;
     }
     match method {
         "project_edit" | "project_archive" => {
@@ -538,9 +574,26 @@ async fn apply(
 
 /// Project workflow writers share this row, including future claim and Triage fragments.
 pub async fn lock_project_work(db: &mut PgConnection, project: &str) -> Result<(), Error> {
-    sqlx::query_scalar::<_, String>(
-        "SELECT project_id::text FROM checklist.project_work_fences WHERE project_id=$1 FOR UPDATE",
+    const LOCK: &str =
+        "SELECT project_id::text FROM checklist.project_work_fences WHERE project_id=$1 FOR UPDATE";
+    if sqlx::query_scalar::<_, String>(LOCK)
+        .bind(project)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    // A historical project can predate the current fence producers. Install
+    // the same stable lock row lazily, under the write transaction.
+    sqlx::query(
+        "INSERT INTO checklist.project_work_fences(project_id)
+         SELECT id FROM checklist.projects WHERE id=$1 ON CONFLICT DO NOTHING",
     )
+    .bind(project)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query_scalar::<_, String>(LOCK)
     .bind(project)
     .fetch_optional(db)
     .await?
@@ -548,7 +601,7 @@ pub async fn lock_project_work(db: &mut PgConnection, project: &str) -> Result<(
     Ok(())
 }
 
-async fn create(
+pub(crate) async fn create(
     db: &mut PgConnection,
     args: &Value,
     actor: &Actor,
@@ -731,9 +784,12 @@ async fn edit(
         validate_capture_defaults(defaults)?;
         patch["capture_defaults"] = defaults.clone();
     }
+    let settings = crate::owner_settings_slice::SettingsPatch::from_arguments(args)?;
+    let settings_changed = settings.ticket_cleanup.is_some() || settings.work_health_settings.is_some();
     let rev: i64 = sqlx::query_scalar(
         "UPDATE checklist.projects SET revision=revision+1, name=$2,
-        key_prefix=$3, archived=$4, updated_at=statement_timestamp(), details=details || $5
+        key_prefix=$3, archived=$4, updated_at=statement_timestamp(), details=details || $5,
+        settings_revision=settings_revision+CASE WHEN $6 THEN 1 ELSE 0 END
         WHERE id=$1 RETURNING revision::bigint",
     )
     .bind(pid)
@@ -741,8 +797,10 @@ async fn edit(
     .bind(prefix)
     .bind(archived)
     .bind(patch)
+    .bind(settings_changed)
     .fetch_one(&mut *db)
     .await?;
+    crate::owner_settings_slice::apply_settings_patch(db, pid, &settings).await?;
     let updated = project(db, pid).await?;
     let mut data = json!({"origin":actor.origin()});
     if let Some(reason) = args.get("reason") {
@@ -843,33 +901,19 @@ async fn receipt_payload(db: &mut PgConnection, value: Value) -> Result<ReceiptB
     if bytes.len() < PART_BYTES / 2 {
         return Ok(ReceiptBody::Inline(value));
     }
-    if bytes.len() > MAX_RECEIPT_BYTES {
-        return Err(Error::InvalidInput);
-    }
-    let id = Uuid::new_v4();
-    let parts = bytes.len().div_ceil(PART_BYTES);
-    let digest = ring::digest::digest(&ring::digest::SHA256, &bytes);
-    sqlx::query("INSERT INTO checklist.payloads (id,bytes,sha256,part_count) VALUES ($1,$2,$3,$4)")
-        .bind(id)
-        .bind(bytes.len() as i64)
-        .bind(digest.as_ref())
-        .bind(parts as i32)
-        .execute(&mut *db)
-        .await?;
-    for (ordinal, part) in bytes.chunks(PART_BYTES).enumerate() {
-        sqlx::query(
-            "INSERT INTO checklist.payload_parts (payload_id,ordinal,data) VALUES ($1,$2,$3)",
-        )
-        .bind(id)
-        .bind(ordinal as i32)
-        .bind(part)
-        .execute(&mut *db)
-        .await?;
-    }
-    Ok(ReceiptBody::Payload(id))
+    Ok(ReceiptBody::Payload(
+        crate::media_authoring::records::save_payload(db, &bytes).await?,
+    ))
 }
 
 pub(crate) async fn read_receipt_payload(db: &mut PgConnection, id: Uuid) -> Result<Value, Error> {
+    let raw = read_raw_receipt_payload(db, id).await?;
+    serde_json::from_str(raw.get()).map_err(|_| Error::Conflict)
+}
+
+pub(crate) async fn read_raw_receipt_payload(
+    db: &mut PgConnection, id: Uuid,
+) -> Result<Box<serde_json::value::RawValue>, Error> {
     let (size, digest, count): (i64, Vec<u8>, i32) = sqlx::query_as(
         "SELECT bytes::bigint,sha256::bytea,part_count FROM checklist.payloads WHERE id=$1",
     )
@@ -877,23 +921,36 @@ pub(crate) async fn read_receipt_payload(db: &mut PgConnection, id: Uuid) -> Res
     .fetch_optional(&mut *db)
     .await?
     .ok_or(Error::ResultExpired)?;
-    let rows: Vec<(i32, Vec<u8>)> = sqlx::query_as(
-        "SELECT ordinal,data FROM checklist.payload_parts
-        WHERE payload_id=$1 ORDER BY ordinal",
-    )
-    .bind(id)
-    .fetch_all(db)
-    .await?;
-    if rows.len() != count as usize || rows.iter().enumerate().any(|(i, (n, _))| i as i32 != *n) {
+    if !(1..=MAX_RECEIPT_BYTES as i64).contains(&size) || !(1..=64).contains(&count) {
         return Err(Error::Conflict);
     }
-    let bytes: Vec<u8> = rows.into_iter().flat_map(|(_, part)| part).collect();
+    use futures_util::TryStreamExt;
+    let mut rows = sqlx::query_as::<_, (i32, Vec<u8>)>(
+        "SELECT ordinal,data FROM checklist.payload_parts
+        WHERE payload_id=$1 ORDER BY ordinal LIMIT $2",
+    )
+    .bind(id)
+    .bind(i64::from(count) + 1)
+    .fetch(db);
+    let mut ordinal = 0;
+    let mut bytes = Vec::with_capacity(size as usize);
+    while let Some((position, part)) = rows.try_next().await? {
+        if position != ordinal || bytes.len().saturating_add(part.len()) > size as usize {
+            return Err(Error::Conflict);
+        }
+        bytes.extend_from_slice(&part);
+        ordinal += 1;
+    }
+    if ordinal != count {
+        return Err(Error::Conflict);
+    }
     if bytes.len() != size as usize
         || ring::digest::digest(&ring::digest::SHA256, &bytes).as_ref() != digest
     {
         return Err(Error::Conflict);
     }
-    serde_json::from_slice(&bytes).map_err(|_| Error::Conflict)
+    serde_json::value::RawValue::from_string(String::from_utf8(bytes).map_err(|_| Error::Conflict)?)
+        .map_err(|_| Error::Conflict)
 }
 
 pub(crate) fn resource_etag(
@@ -922,6 +979,24 @@ pub(crate) fn resource_etag(
     Ok(format!("\"{rev}-{digest}\""))
 }
 
+pub(crate) async fn project_ticket(
+    db: &mut PgConnection,
+    project: &str,
+    ticket: &mut Value,
+    owner: bool,
+    t3_origin: Option<&Origin>,
+) -> Result<(), Fault> {
+    crate::native_handoff::project_ticket(db, project, ticket).await?;
+    if owner {
+        let task = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+        ticket["owner_note_destination"] = crate::communication::owner_note_destination(
+            db, project, &task, true,
+        ).await?;
+        ticket["t3"] = crate::agents::t3::ticket_hint(db, t3_origin, project, &task).await?;
+    }
+    Ok(())
+}
+
 async fn require_current_tag(
     db: &mut PgConnection,
     project: &str,
@@ -929,6 +1004,7 @@ async fn require_current_tag(
     args: &Value,
     actor: &Actor,
     validator: &str,
+    t3_origin: Option<&Origin>,
 ) -> Result<(), Fault> {
     if !matches!(
         method,
@@ -941,7 +1017,8 @@ async fn require_current_tag(
     } else {
         string(&args["key"], 4000, false)?
     };
-    let task = tickets::get(db, project, reference).await?;
+    let mut task = tickets::get(db, project, reference).await?;
+    project_ticket(db, project, &mut task, actor.proof.is_some(), t3_origin).await?;
     let (incarnation, epoch, generation): (Uuid, i64, i64) = sqlx::query_as(
         "SELECT i.incarnation,i.authority_epoch::bigint,g.generation::bigint
         FROM checklist.installation i JOIN checklist.project_grants g ON g.project_id=$1

@@ -1,7 +1,7 @@
-use super::{reads, rich_content, routing, *};
+use super::{mentions, reads, rich_content, routing, *};
+use crate::media_decisions::{self, Fault as MediaFault, TerminalMediaNotes};
 use checklist_domain::communication::{Audience, ProtectedNotice, Recipient};
-use checklist_domain::identity::Digest;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -16,7 +16,10 @@ struct Send {
     audience: Option<Audience>,
     expected_recipient_generation: Option<String>,
     expected_attempt_id: Option<String>,
+    #[serde(default, deserialize_with = "content_field")]
+    expected_destination: Option<String>,
     reply_to: Option<String>,
+    mention_target: Option<String>,
     correction_of: Option<String>,
     owner_request_ref: Option<Value>,
     #[serde(default)]
@@ -108,6 +111,18 @@ pub(super) async fn send(
     }
 
     let project = work.project;
+    if let Some(expected) = input.expected_destination.as_deref() {
+        if work.actor.proof.is_none() || explicit.is_some() || input.epic_id.is_some()
+            || input.task_id.is_some() == input.triage_id.is_some()
+        {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+        let subject = input.task_id.as_ref().or(input.triage_id.as_ref()).expect("one subject");
+        let current = super::owner_note_destination(db, project, subject, input.task_id.is_some()).await?;
+        if current["writable"] != true || current["token"] != expected {
+            return Err(Fault::code("RECIPIENT_CHANGED"));
+        }
+    }
     let mut route = routing::Route::default();
     let reply = if let Some(original) = note.reply_to {
         Some(lock_original(db, project, original).await?)
@@ -135,8 +150,20 @@ pub(super) async fn send(
     let composer = work.actor.proof.is_some()
         && explicit.is_some()
         && input.expected_recipient_generation.is_some();
+    let ordinary = !protected && !bounded_reply && explicit.is_none() && note.task.is_some();
+    if input.mention_target.is_some()
+        && (!ordinary || note.audience.is_some() || input.triage_id.is_some() || input.epic_id.is_some())
+    {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    if ordinary && input.mention_target.is_none() {
+        mentions::require_unmentioned(body)?;
+    }
     if let Some(task) = note.task {
         let ticket = ticket(db, project, task).await?;
+        if input.mention_target.is_some() && ticket["trashed"] == true {
+            return Err(Fault::code("RECIPIENT_CHANGED"));
+        }
         let attempt = ticket["active_attempt_id"].as_str().unwrap_or("");
         if input
             .expected_attempt_id
@@ -207,7 +234,13 @@ pub(super) async fn send(
         note.details["content_digest"] = json!(envelope.digest);
         note.content_source = Some(content.clone());
     }
-    if let Some(original) = reply.as_ref().filter(|_| bounded_reply) {
+    if let Some(token) = input.mention_target.as_deref() {
+        let task = note.task.ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+        let prepared = mentions::consume(db, work, task, note.reply_to, body, token).await?;
+        note.details["mentions"] = prepared.references;
+        note.details["ordinary_routing"] = json!(if note.reply_to.is_some() { "tagged_reply" } else { "tagged_top_level" });
+        route = prepared.route;
+    } else if let Some(original) = reply.as_ref().filter(|_| bounded_reply) {
         route = reply_route(db, work, original, explicit.as_deref(), input.expects_reply).await?;
     } else if let Some(session) = explicit.as_deref() {
         let expected = input
@@ -372,6 +405,24 @@ async fn lock_original(
     .ok_or_else(|| Fault::code("NOT_FOUND"))
 }
 
+pub(super) async fn ordinary_reply_scope(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+    reply_to: Option<&str>,
+) -> Result<(), Fault> {
+    if let Some(reply) = reply_to {
+        let original = lock_original(db, project, reply).await?;
+        if original.task.as_deref() != Some(task)
+            || original.conversation.is_some()
+            || original.details["reply_allowed"] == true
+        {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+    }
+    Ok(())
+}
+
 async fn reply_route(
     db: &mut PgConnection,
     work: &mut Write<'_>,
@@ -478,6 +529,180 @@ pub async fn append_protected(
     Ok(write.done(value))
 }
 
+pub(crate) async fn append_verdict(
+    db: &mut PgConnection,
+    input: ProtectedMessage<'_>,
+    actor: &crate::projects::Actor,
+    details: Value,
+    requires_pickup: bool,
+) -> Result<Option<TransactionWork<Value>>, Fault> {
+    let mut route = routing::handlers(
+        db, input.project, Some(input.task), None, Audience::All, Some(&actor.issuer),
+    ).await?;
+    route.targets.retain(|_, target| matches!(target.role, "handler" | "triage_orchestrator"));
+    if !requires_pickup && route.targets.is_empty() {
+        return Ok(None);
+    }
+    route.pickup = route.targets.is_empty();
+    let mut write = Write {
+        project: input.project,
+        actor: Actor {
+            principal: actor.principal.clone(),
+            session: actor.proof.is_none().then(|| actor.issuer.clone()),
+            generation: actor.proof.is_none().then_some(actor.generation),
+            proof: actor.proof,
+            grant: None,
+            kind: if actor.proof.is_some() { "owner" } else { "worker" },
+        },
+        events: Vec::new(),
+    };
+    let mut details = details;
+    details["protected_notice"] = json!(input.kind.wire());
+    let value = append(db, &mut write, Note {
+        body: input.body,
+        task: Some(input.task),
+        triage: None,
+        epic: None,
+        kind: "note",
+        audience: None,
+        direction: false,
+        reply_to: None,
+        conversation: None,
+        details,
+        content_source: None,
+    }, route).await?;
+    Ok(Some(write.done(value)))
+}
+
+pub(crate) async fn terminate_ticket_media(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+) -> Result<Vec<EventDraft>, Fault> {
+    media_decisions::ticket_terminated(db, project, task, &TerminalNotes)
+        .await
+        .map_err(|fault| match fault {
+            MediaFault::Auth(error) => Fault::Store(error.into()),
+            MediaFault::Rule(code, details) => Fault::Rule(code, details),
+        })
+}
+
+pub(crate) struct TerminalNotes;
+
+#[derive(Deserialize, Serialize)]
+struct TerminalNoteFence {
+    project: String,
+    task: String,
+    session: String,
+    generation: i64,
+    grant: routing::ReplyGrant,
+    triage: String,
+}
+
+impl TerminalMediaNotes for TerminalNotes {
+    async fn current(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        task: &str,
+    ) -> Result<Option<Value>, MediaFault> {
+        let route =
+            match routing::handlers(db, project, Some(task), None, Audience::Orchestrator, None)
+                .await
+            {
+                Ok(route) => route,
+                Err(Fault::Rule("TRIAGE_ORCHESTRATOR_REQUIRED" | "RECIPIENT_CHANGED", _)) => {
+                    return Ok(None);
+                }
+                Err(fault) => return Err(media_fault(fault)),
+            };
+        let Some(target) = route
+            .targets
+            .into_values()
+            .find(|target| target.role == "triage_orchestrator")
+        else {
+            return Ok(None);
+        };
+        let fence = TerminalNoteFence {
+            project: project.to_owned(),
+            task: task.to_owned(),
+            session: target.session,
+            generation: target.generation,
+            grant: target.grant,
+            triage: target.triage.ok_or(Error::Conflict)?,
+        };
+        let value = serde_json::to_value(fence).map_err(|_| Error::Conflict)?;
+        Ok(Some(value))
+    }
+
+    async fn append(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        task: &str,
+        body: &str,
+        fence: Option<&Value>,
+    ) -> Result<TransactionWork<String>, MediaFault> {
+        let mut route = routing::Route::default();
+        // A former orchestrator can receive the warning while its original receiving grant remains current.
+        if let Some(fence) = fence.and_then(|value| TerminalNoteFence::deserialize(value).ok())
+            && fence.project == project
+            && fence.task == task
+            && routing::check_delivery_recipient(
+                db,
+                project,
+                &fence.session,
+                fence.generation,
+                fence.grant,
+            )
+            .await?
+        {
+            route.add(routing::Target {
+                session: fence.session,
+                display: String::new(),
+                generation: fence.generation,
+                role: "triage_orchestrator",
+                attempt: None,
+                grant: fence.grant,
+                label: None,
+                triage: Some(fence.triage),
+                orchestration: None,
+            });
+        }
+        route.pickup = route.targets.is_empty();
+        let mut write = Write {
+            project,
+            actor: Actor::system(),
+            events: Vec::new(),
+        };
+        let note = Note {
+            body,
+            task: Some(task),
+            triage: None,
+            epic: None,
+            kind: "note",
+            audience: Some(Audience::Orchestrator),
+            direction: false,
+            reply_to: None,
+            conversation: None,
+            details: json!({}),
+            content_source: None,
+        };
+        let result = append(db, &mut write, note, route)
+            .await
+            .map_err(media_fault)?;
+        let message = result["id"].as_str().ok_or(Error::Conflict)?.to_owned();
+        Ok(write.done(message))
+    }
+}
+
+fn media_fault(fault: Fault) -> MediaFault {
+    match fault {
+        Fault::Store(error) => MediaFault::Auth(error.into()),
+        Fault::Rule(code, details) => MediaFault::Rule(code, details),
+    }
+}
+
 pub(super) async fn protected_note(
     db: &mut PgConnection,
     work: &mut Write<'_>,
@@ -531,7 +756,7 @@ async fn append(
     mut note: Note<'_>,
     route: routing::Route,
 ) -> Result<Value, Fault> {
-    let message = Uuid::new_v4().to_string();
+    let message = route.message_id.unwrap_or_else(|| Uuid::new_v4().to_string());
     if let Some(mut stale) = route.stale {
         stale["message_id"] = json!(message);
         note.details["delivery_omissions"] = json!([stale]);
@@ -581,27 +806,7 @@ pub(super) async fn rich_receipt(
     // Inline receipts go through Value and JSONB. The existing payload format
     // keeps the canonical number tokens intact on receipt replay.
     let raw = reads::raw_message(message, Some(content))?;
-    let bytes = raw.get().as_bytes();
-    const PART_BYTES: usize = 256 * 1024;
-    let payload = Uuid::new_v4();
-    let digest = Digest::hash(bytes);
-    sqlx::query("INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,$3,$4)")
-        .bind(payload)
-        .bind(bytes.len() as i64)
-        .bind(digest.as_bytes())
-        .bind(bytes.len().div_ceil(PART_BYTES) as i32)
-        .execute(&mut *db)
-        .await?;
-    for (ordinal, part) in bytes.chunks(PART_BYTES).enumerate() {
-        sqlx::query(
-            "INSERT INTO checklist.payload_parts(payload_id,ordinal,data) VALUES($1,$2,$3)",
-        )
-        .bind(payload)
-        .bind(ordinal as i32)
-        .bind(part)
-        .execute(&mut *db)
-        .await?;
-    }
+    let payload = crate::media_authoring::records::save_payload(db, raw.get().as_bytes()).await?;
     Ok(ReceiptBody::Payload(payload))
 }
 
@@ -618,12 +823,14 @@ async fn queue(
               recipient_attempt_id,recipient_role,state,push_state,created_at,external_outcome,details)
          VALUES ($1,$2,1,$3,$4,$5,$6,$7,'queued','unavailable',clock_timestamp(),'never_dispatched',
                  jsonb_strip_nulls(jsonb_build_object('live_copy',true,'recipient_designation_id',$8::uuid,
-                                               'label',$9::text,'triage_id',$10::text)))
+                                               'label',$9::text,'triage_id',$10::text,
+                                               'recipient_grant',$11::jsonb)))
          ON CONFLICT (project_id,message_id,recipient_session_id,recipient_generation)
            WHERE details @> '{\"live_copy\":true}' DO NOTHING",
     ).bind(work.project).bind(&delivery).bind(message).bind(&target.session).bind(target.generation)
         .bind(target.attempt).bind(target.role).bind(target.grant.designation.map(|fence| fence.id))
-        .bind(target.label).bind(target.triage).execute(&mut *db).await?.rows_affected();
+        .bind(target.label).bind(target.triage).bind(sqlx::types::Json(target.grant))
+        .execute(&mut *db).await?.rows_affected();
     if inserted == 0 {
         return Ok(None);
     }
@@ -663,9 +870,11 @@ pub(super) async fn ack(
     let row: (String, String, Value) = sqlx::query_as(
         "SELECT d.message_id::text,d.state,d.details FROM checklist.deliveries d
          JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
+         LEFT JOIN checklist.tickets t ON t.project_id=m.project_id AND t.id=m.task_id
          WHERE d.project_id=$1 AND d.id=$2 AND d.recipient_session_id=$3 AND d.recipient_generation=$4
            AND d.details->>'recipient_designation_id' IS NOT DISTINCT FROM $5::uuid::text
-           AND d.state IN ('queued','acknowledged','addressed') AND
+           AND (NOT(d.details ? 'recipient_grant') OR d.details->'recipient_grant'=jsonb_strip_nulls($6::jsonb))
+           AND NOT COALESCE(t.purged,false) AND d.state IN ('queued','acknowledged','addressed') AND
              (m.conversation_id IS NULL OR EXISTS (SELECT 1 FROM checklist.conversation_participants c
                 WHERE c.project_id=m.project_id AND c.conversation_id=m.conversation_id
                  AND c.session_id=$3 AND c.generation=$4)) FOR UPDATE OF d",
@@ -675,6 +884,7 @@ pub(super) async fn ack(
     .bind(session)
     .bind(generation)
     .bind(recipient.designation.map(|fence| fence.id))
+    .bind(json!(recipient.grant()))
     .fetch_optional(&mut *db)
     .await?
     .ok_or_else(|| Fault::code("FORBIDDEN"))?;

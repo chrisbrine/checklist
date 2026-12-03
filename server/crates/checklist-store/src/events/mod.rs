@@ -314,6 +314,19 @@ pub(crate) async fn finish_transaction(
 ) -> Result<(), Error> {
     let wake_changes = !events.is_empty();
     if wake_changes {
+        let health_targets: std::collections::BTreeSet<_> = events.iter().filter_map(|event| {
+            (event.entity_kind.as_deref() == Some("task") && matches!(event.kind.as_str(),
+                "work_claimed" | "work_checkpoint" | "work_takeover" | "work_submitted"
+                | "task_transitioned" | "review_recorded" | "task_completed"))
+                .then(|| Some((event.project_id.as_deref()?, event.entity_id.as_deref()?)))
+                .flatten()
+        }).collect();
+        for (project, task) in health_targets {
+            sqlx::query(
+                "UPDATE checklist.tickets SET health_due_at=LEAST(health_due_at,statement_timestamp())
+                 WHERE project_id=$1 AND id=$2 AND NOT archived AND NOT purged AND NOT trashed"
+            ).bind(project).bind(task).execute(&mut *tx).await?;
+        }
         prelock_event_references(&mut tx, &events).await?;
         let count = i64::try_from(events.len()).map_err(|_| Error::InvalidInput)?;
         // Epic deletion drops retained event rows, leaving the floor in place.
@@ -442,10 +455,19 @@ pub enum Wake {
 pub struct WakeListener(PgListener);
 
 impl WakeListener {
+    pub async fn connect_pool(pool: &sqlx::PgPool) -> Result<Self, Error> {
+        let listener = PgListener::connect_with(pool).await?;
+        Self::subscribe(listener).await
+    }
+
     /// Use a separate connection to the already verified primary. Subscribe
     /// before sampling the window; after Reconnected, flush and resample.
     pub async fn connect(verified_primary_url: &str) -> Result<Self, Error> {
-        let mut listener = PgListener::connect(verified_primary_url).await?;
+        let listener = PgListener::connect(verified_primary_url).await?;
+        Self::subscribe(listener).await
+    }
+
+    async fn subscribe(mut listener: PgListener) -> Result<Self, Error> {
         listener
             .listen_all(["checklist_changes", "checklist_jobs"])
             .await?;

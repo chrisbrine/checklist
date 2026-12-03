@@ -2,10 +2,219 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+
+# Hash the exact file names and bytes sent to the fixed Rust build lane.
+source_snapshot() {
+    git -C .. ls-files -z --cached --others --exclude-standard -- server |
+        python3 -c '
+from hashlib import file_digest, sha256
+import io
+import json
+import os
+from pathlib import Path, PurePosixPath
+import sys
+import tarfile
+
+mode, references, expected = sys.argv[1:]
+names = sorted(set(sys.stdin.buffer.read().split(b"\0")) - {b""})
+digest = sha256()
+archive = tarfile.open(fileobj=sys.stdout.buffer, mode="w|") if mode == "pack" else None
+
+def emit(name, payload, member=None):
+    digest.update(len(name).to_bytes(8, "big"))
+    digest.update(name)
+    digest.update(sha256(payload).digest())
+    if archive:
+        member.size = len(payload)
+        archive.addfile(member, io.BytesIO(payload))
+
+captured = Path(references) / "candidate.tar" if mode == "pack" and references else None
+if captured and captured.is_file() and not captured.is_symlink():
+    # Keep the pair on the exact Rust bytes observed by the fixed Swift lane
+    # even when another package updates the shared checkout after capture.
+    manifest = json.loads((captured.parent / "manifest.json").read_bytes())
+    with captured.open("rb") as candidate_file:
+        if file_digest(candidate_file, "sha256").hexdigest() != manifest["candidate_archive_sha256"]:
+            sys.exit("Captured 3I source archive checksum mismatch")
+    with tarfile.open(captured, "r") as source:
+        prior = b""
+        for member in source:
+            name = os.fsencode(member.name)
+            path = PurePosixPath(member.name)
+            if not member.isfile() or name <= prior or len(path.parts) < 2 or (
+                path.parts[0] != "server" or path.parts[1] == "target"
+                or ".." in path.parts or path.as_posix() != member.name
+            ):
+                sys.exit("Invalid captured 3I source archive")
+            prior = name
+            with source.extractfile(member) as file:
+                emit(name, file.read(), member)
+else:
+    for name in names:
+        path = Path("..") / os.fsdecode(name)
+        if not path.is_file() or path.is_symlink():
+            continue
+        member = archive.gettarinfo(path, arcname=os.fsdecode(name)) if archive else None
+        emit(name, path.read_bytes(), member)
+candidate = digest.hexdigest()
+if mode == "digest":
+    print(candidate)
+elif expected and candidate != expected:
+    sys.exit(f"3I source changed: sent {candidate}, expected {expected}")
+elif archive:
+    if references:
+        for name in ("manifest.json", "3A-result.json", "catalog.json"):
+            path = Path(references) / name
+            if path.is_file() and not path.is_symlink():
+                archive.add(path, arcname=f"reference/{name}", recursive=False)
+    archive.close()
+' "$1" "${2:-}" "${3:-}"
+}
+
+# These functions run together in the remote SSH shell. The worker script is
+# passed as an argument so every group runs the same runner on the same upload.
+gate_groups() {
+    local limit=$1 gate group=0
+    shift
+    local -a groups=() portable=()
+    for gate; do
+        case $gate in
+            # These gates invoke Cargo from inside the test or run a CLI unit
+            # case first. Keep those commands on the same warm build lane.
+            s3_backend|object_lifecycle|media_intake|store_admission|native_capture)
+                groups[0]="${groups[0]:-} $gate" ;;
+            *) portable+=("$gate") ;;
+        esac
+    done
+    if [[ -n ${groups[0]:-} ]]; then group=1; fi
+    for gate in ${portable[@]+"${portable[@]}"}; do
+        groups[group]="${groups[group]:-} $gate"
+        group=$(((group + 1) % limit))
+    done
+    printf '%s\n' "${groups[@]}"
+}
+
+start_gate_group() {
+    local worker_run=$1 role=$2 group=$3
+    shift 3
+    local -a selected
+    read -ra selected <<< "$group"
+    mkdir -p "$root/runs/$worker_run"
+    launching_worker=true
+    bash -c "$worker_source" -- "$root" "$worker_run" "$shared" "$role" "${selected[@]}" -- "$@" </dev/null &
+    active_workers[$!]=1
+    launching_worker=false
+    if (( stop_requested != 0 )); then exit "$stop_requested"; fi
+}
+
+wait_for_gate_build() {
+    local worker=$1 ready=$2 deadline=$((SECONDS + $3))
+    while [[ ! -f $ready ]]; do
+        if ! kill -0 "$worker" 2>/dev/null; then
+            wait "$worker" || return "$?"
+            echo 'The service-gate build exited without publishing its executables.' >&2
+            return 1
+        fi
+        if (( SECONDS >= deadline )); then
+            echo 'The service-gate build did not publish executables before the deadline.' >&2
+            return 1
+        fi
+        sleep 1
+    done
+}
+
+wait_for_gate_groups() {
+    local group worker status=0 result
+    local -a retry=()
+    for group in "${!workers[@]}"; do
+        worker=${workers[group]}
+        result=0
+        wait "$worker" || result=$?
+        unset "active_workers[$worker]"
+        if (( group > 0 && result == 75 )); then
+            retry+=("$group")
+        elif (( status == 0 )); then
+            status=$result
+        fi
+    done
+    # If fewer slots were free, reuse a released slot for the groups that
+    # could not acquire a lease. Each retry still uses the published build.
+    for group in ${retry[@]+"${retry[@]}"}; do
+        start_gate_group "$parent_run-$((group + 1))-retry" test "${groups[group]}"
+        worker=$!
+        result=0
+        wait "$worker" || result=$?
+        unset "active_workers[$worker]"
+        if (( result == 75 )); then
+            echo 'Another service-gate run owns the warm workspace.' >&2
+            result=1
+        fi
+        if (( status == 0 )); then status=$result; fi
+    done
+    return "$status"
+}
+
+stop_gate_run() {
+    if $launching_worker; then stop_requested=$1; else exit "$1"; fi
+}
+
+retire_gate_run() {
+    local status=$? root=$1 run=$2 shared=$1/runs/$2 child
+    trap - EXIT
+    trap '' HUP INT TERM
+    for child in "${!active_workers[@]}"; do kill -TERM "$child" 2>/dev/null || true; done
+    wait || true
+    mkdir -p "$root/.Trash/$run"
+    if [[ -d $shared/artifacts ]]; then
+        mv "$shared/artifacts" "$root/.Trash/$run/artifacts"
+    fi
+    if [[ -f $shared/source.tar ]]; then
+        mv "$shared/source.tar" "$root/.Trash/$run/source.tar"
+    fi
+    exit "$status"
+}
+
+run_gate_groups() {
+    root=$1 parent_run=$2 worker_source=$3 shared=$1/runs/$2
+    shift 3
+    local limit=${CHECKLIST_SERVICE_GATE_SLOTS:-3}
+    local lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
+    local group
+    local -a groups=() workers=()
+    if (( limit > 1 && $# > 1 )); then
+        while IFS= read -r group; do groups+=("$group"); done < <(gate_groups "$limit" "$@")
+    fi
+    if [[ -z ${groups[1]:-} ]]; then
+        exec bash -c "$worker_source" -- "$root" "$parent_run" "$shared" single "$@" --
+    fi
+
+    active_workers=()
+    launching_worker=false
+    stop_requested=0
+    trap 'retire_gate_run "$root" "$parent_run"' EXIT
+    trap 'stop_gate_run 130' INT
+    trap 'stop_gate_run 143' TERM
+    trap 'stop_gate_run 129' HUP
+    start_gate_group "$parent_run-1" build "${groups[0]}" "$@"
+    workers+=("$!")
+    wait_for_gate_build "${workers[0]}" "$shared/ready" "$((lease_wait + 1110))"
+    for ((group=1; group<${#groups[@]}; group++)); do
+        start_gate_group "$parent_run-$((group + 1))" test "${groups[group]}"
+        workers+=("$!")
+    done
+    wait_for_gate_groups
+}
+
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--all | --base COMMIT]"
+    echo "Usage: $0 [--all | --base COMMIT | --candidate]"
     echo 'Run the affected PostgreSQL and Garage gates on Nalgrove.'
+    echo 'CHECKLIST_SERVICE_GATE_SLOTS sets the number of slots (1 to 4, default 3).'
+    echo 'Multiple gate targets share one build and run in parallel when slots are available.'
     exit 0
+fi
+if [[ $# == 1 && $1 == --candidate ]]; then
+    source_snapshot digest
+    exit
 fi
 case $#:${1:-} in
     0:|1:--all|2:--base) ;;
@@ -18,6 +227,44 @@ if [[ -z $selection ]]; then
 fi
 gates=()
 while IFS= read -r gate; do gates+=("$gate"); done <<< "$selection"
+parity_scope=${CHECKLIST_3I_PARITY_SCOPE:-}
+assembly_cases=${CHECKLIST_3I_CASES:-}
+reference_dir=${CHECKLIST_3I_REFERENCE_DIR:-}
+candidate=${CHECKLIST_3I_CANDIDATE:-}
+slots=${CHECKLIST_SERVICE_GATE_SLOTS:-3}
+lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
+if [[ ! $slots =~ ^[1-4]$ ]]; then
+    echo 'The number of service gate slots must be between 1 and 4.' >&2
+    exit 2
+fi
+if [[ ! $lease_wait =~ ^(0|[1-9][0-9]{0,2})$ ]] || (( lease_wait > 900 )); then
+    echo 'The service gate lease wait must be between 0 and 900 seconds.' >&2
+    exit 2
+fi
+if [[ -n $parity_scope && ( $selection != parity || ( $parity_scope != core && $parity_scope != media-storage ) ) ]]; then
+    echo 'CHECKLIST_3I_PARITY_SCOPE requires a parity-only run and a value of core or media-storage.' >&2
+    exit 2
+fi
+if [[ -n $assembly_cases && ( ! $selection =~ ^[[:alnum:]_]+$ || ! $assembly_cases =~ ^[[:alnum:]_:]+(,[[:alnum:]_:]+)*$ ) ]]; then
+    echo 'CHECKLIST_3I_CASES requires one supported gate and comma-separated exact case names.' >&2
+    exit 2
+fi
+if [[ -n $candidate && ! $candidate =~ ^[0-9a-f]{64}$ ]]; then
+    echo 'The service gate candidate must be a lowercase SHA-256 digest.' >&2
+    exit 2
+fi
+if [[ -n $reference_dir || -n ${CHECKLIST_3I_REQUIRE_REFERENCE:-} ]]; then
+    if [[ ! $candidate =~ ^[0-9a-f]{64}$ || ! -f $reference_dir/manifest.json || ( $selection != catalog && $selection != parity ) ]]; then
+        echo 'A paired 3I run needs one catalog or parity gate, a SHA-256 candidate and a reference manifest.' >&2
+        exit 2
+    fi
+    artifact=3A-result.json
+    [[ $selection != catalog ]] || artifact=catalog.json
+    if [[ ! -f $reference_dir/$artifact || -L $reference_dir/$artifact || -L $reference_dir/manifest.json ]]; then
+        echo "A paired $selection run requires a regular $artifact." >&2
+        exit 2
+    fi
+fi
 
 started=$SECONDS
 root=/srv/scratch/checklist-gates
@@ -26,29 +273,25 @@ remote=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10 -o Se
 bounded() { perl -e 'alarm shift; exec @ARGV or die $!' "$@"; }
 
 echo "Nalgrove service gates: ${gates[*]}"
+if [[ -n $candidate ]]; then
+    echo "Source snapshot: $candidate"
+fi
 # Ship working-tree sources, including untracked inputs from pending packages.
 # Exclude ignored build outputs and omit locally deleted paths.
-git -C .. ls-files -z --cached --others --exclude-standard -- server |
-    python3 -c '
-from pathlib import Path
-import os
-import sys
-import tarfile
-
-with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
-    for name in dict.fromkeys(sys.stdin.buffer.read().split(b"\0")):
-        path = Path("..") / os.fsdecode(name)
-        if name and path.is_file() and not path.is_symlink():
-            archive.add(path, arcname=os.fsdecode(name), recursive=False)
-' |
+source_snapshot pack "$reference_dir" "$candidate" |
     bounded 60 "${remote[@]}" -T Nalgrove \
         "umask 077; mkdir -p '$root/runs/$run' && cat > '$root/runs/$run/source.tar'"
 
 # A remote terminal sends Ctrl-C to the remote process group and hangs it up
 # if the SSH connection drops. The remote EXIT trap owns container cleanup.
-printf -v remote_command 'bash -c %q -- %q %q' "$(cat scripts/service-gates-remote.sh)" "$root" "$run"
+dispatcher=$(declare -f gate_groups start_gate_group wait_for_gate_build wait_for_gate_groups stop_gate_run retire_gate_run run_gate_groups)
+dispatcher+=$'\nset -euo pipefail\numask 077\nrun_gate_groups "$@"'
+printf -v remote_command 'CHECKLIST_3I_PARITY_SCOPE=%q CHECKLIST_3I_CASES=%q CHECKLIST_3I_CANDIDATE=%q CHECKLIST_SERVICE_GATE_SLOTS=%q CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS=%q bash -c %q -- %q %q %q' \
+    "$parity_scope" "$assembly_cases" "$candidate" "$slots" "$lease_wait" "$dispatcher" "$root" "$run" "$(cat scripts/service-gates-remote.sh)"
 for gate in "${gates[@]}"; do printf -v remote_command '%s %q' "$remote_command" "$gate"; done
 status=0
-bounded 1440 "${remote[@]}" -tt Nalgrove "$remote_command" || status=$?
+budget=$((1440 + lease_wait))
+if (( slots > 1 && ${#gates[@]} > 1 )); then budget=$((budget + 1050)); fi
+bounded "$budget" "${remote[@]}" -tt Nalgrove "$remote_command" || status=$?
 echo "Service gates wall time (including upload): $((SECONDS - started))s"
 exit "$status"

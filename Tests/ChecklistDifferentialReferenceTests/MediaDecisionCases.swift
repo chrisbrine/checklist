@@ -4,6 +4,32 @@ import XCTest
 @testable import ChecklistCore
 
 final class MediaDecisionCases: XCTestCase {
+    func testLinkedResults() throws {
+        guard let path = ProcessInfo.processInfo.environment["CHECKLIST_3GC_RUN"] else {
+            throw XCTSkip("Run through the 3I Swift reference")
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let fixture = try MediaDecisionReference(directory: root)
+        defer { try? fixture.router.closeStore() }
+        try JSONSerialization.data(withJSONObject: fixture.linkedResults(), options: [.sortedKeys])
+            .write(to: root.appendingPathComponent("3Gc-linked-results.json"), options: .withoutOverwriting)
+    }
+
+    func testTerminalWarningRouting() throws {
+        guard let path = ProcessInfo.processInfo.environment["CHECKLIST_3GC_RUN"] else {
+            throw XCTSkip("Run through the 3I Swift reference")
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        var trace: JSON = [:]
+        for transition in ["canceled", "superseded", "historical-canceled", "last-done"] {
+            let fixture = try MediaDecisionReference(directory: root)
+            defer { try? fixture.router.closeStore() }
+            trace[transition] = try fixture.terminalWarning(transition)
+        }
+        try JSONSerialization.data(withJSONObject: trace, options: [.sortedKeys])
+            .write(to: root.appendingPathComponent("3Gc-terminal.json"), options: .withoutOverwriting)
+    }
+
     func test3Gc() throws {
         guard let path = ProcessInfo.processInfo.environment["CHECKLIST_3GC_RUN"] else {
             throw XCTSkip("Run through the 3Gc differential reference")
@@ -200,6 +226,230 @@ private final class MediaDecisionReference {
         trace["round_absent"] = try refused {try media("media_decision_list",["round_id":roundID],worker:true)}
         trace["keep_original"] = try protectedTake()
         return trace
+    }
+
+    private func call(_ method: String, _ args: JSON, _ caller: Caller? = nil) throws -> JSON {
+        var payload = args
+        payload["project_id"] = project
+        if !CommandRouter.readMethods.contains(method) { payload["command_id"] = uuid() }
+        let reply = try router.handle(method: method, params: payload, caller: caller ?? owner)
+        return try XCTUnwrap(reply["data"] as? JSON, method)
+    }
+
+    private func agent(_ name: String) throws -> Caller {
+        let session = uuid(), domain = "fixture-\(name)"
+        _ = try call("session_register", ["session_id": session, "installation": domain,
+            "execution_domain": domain, "provider": "codex", "role": "worker",
+            "label": name, "workspace": workspace.path])
+        return Caller(role: "worker", installation: domain, projectIDs: [project],
+            sessionID: session, workspace: workspace.path, executionDomain: domain)
+    }
+
+    func linkedResults() throws -> JSON {
+        let epic = try call("epic_create", ["name": "Linked results"])
+        let firstTask = try call("task_create", ["title": "Round destination", "brief": "Synthetic results", "epic_id": epic["id"]!])
+        let secondTask = try call("task_create", ["title": "Item destination", "brief": "Synthetic results", "epic_id": epic["id"]!])
+        let firstID = try XCTUnwrap(firstTask["id"] as? String)
+        let secondID = try XCTUnwrap(secondTask["id"] as? String)
+        let holder = try agent("result holder")
+        let ready = try call("task_edit", ["task_id": firstID, "expected_revision": firstTask["revision"]!,
+                                           "patch": ["readiness": "ready"]])
+        _ = try call("work_claim", ["task_id": firstID, "expected_revision": ready["revision"]!], holder)
+        let type = try makeType(slot: "text", layout: "text_compare")
+        let round = try media("media_round_create", ["type_id": type["id"]!, "task_id": firstID,
+                                                    "title": "Linked results"])
+        let roundID = try XCTUnwrap(round["id"] as? String)
+        let items = try ["First selection", "Second selection"].map { title in
+            try media("media_item_create", ["round_id": roundID, "title": title,
+                "candidates": [["slots": [["slot_id": "text", "text": "Synthetic candidate"]]]]])
+        }
+        let second = try XCTUnwrap(items[1]["id"] as? String)
+        _ = try media("media_item_link_task", ["round_id": roundID, "item_id": second,
+            "expected_revision": items[1]["revision"]!, "task_id": secondID])
+        _ = try media("media_round_publish", publication(round))
+        var decisions = try observed(round)
+        decisions["disposition"] = "accepted"
+        decisions["items"] = try items.map { item in
+            let itemID = try XCTUnwrap(item["id"] as? String)
+            let current = try publishedItem(itemID, round: round)
+            let target = try XCTUnwrap(current["target"] as? JSON)
+            let candidates = try XCTUnwrap(target["candidate_ids"] as? [String])
+            return ["item_id": itemID, "expected_revision": current["revision"]!, "target_id": target["id"]!,
+                    "review_basis_signature": target["review_basis_signature"]!, "winner_id": try XCTUnwrap(candidates.first)]
+        }
+        let accepted = try media("media_decide", decisions)
+        func sendResult() throws -> JSON {
+            let current = try media("media_round_header", ["round_id": roundID])
+            return try media("media_round_send_result", ["round_id": roundID, "expected_revision": current["revision"]!])
+        }
+        let sent = try sendResult()
+        let rows = try XCTUnwrap(sent["sends"] as? [JSON])
+        XCTAssertEqual(rows.count, 2)
+        let initial = try router.dbQueue.read { db in
+            try [(firstID, "First selection", "Second selection"), (secondID, "Second selection", "First selection")]
+                .map { id, own, other -> JSON in
+                    let row = try XCTUnwrap(rows.first { $0["task_id"] as? String == id })
+                    let message = try router.record(db, XCTUnwrap(row["message_id"] as? String), type: "message")
+                    let body = try XCTUnwrap(message["body"] as? String)
+                    let recipients = try XCTUnwrap(row["recipients"] as? [JSON])
+                    XCTAssertEqual(recipients.compactMap { $0["session_id"] as? String },
+                                   id == firstID ? [holder.sessionID!] : [])
+                    return ["state": row["delivery_state"]!, "items": row["item_count"]!,
+                            "own_only": body.contains(own) && !body.contains(other),
+                            "owner_origin": message["origin"] as? String == "human_ui"]
+                }
+        }
+        let repeated = try refused { try sendResult() }
+        let current = try publishedItem(second, round: round)
+        _ = try media("media_item_link_task", ["round_id": roundID, "item_id": second,
+            "expected_revision": current["revision"]!, "task_id": NSNull()])
+        let decision = try XCTUnwrap((accepted["decisions"] as? [JSON])?.first { $0["item_id"] as? String == second })
+        var withdraw = try observed(round)
+        withdraw["items"] = [["item_id": second, "expected_revision": try publishedItem(second, round: round)["revision"]!,
+                              "decision_id": decision["id"]!]]
+        _ = try media("media_decision_withdraw", withdraw)
+        let update = try sendResult()
+        let changes = try XCTUnwrap(update["sends"] as? [JSON])
+        let changed = try XCTUnwrap(changes.first)
+        XCTAssertEqual(changes.count, 1)
+        XCTAssertEqual(changed["task_id"] as? String, secondID)
+        let changedBody = try router.dbQueue.read { db in
+            let message = try router.record(db, XCTUnwrap(changed["message_id"] as? String), type: "message")
+            return try XCTUnwrap(message["body"] as? String)
+        }
+        return ["initial": initial, "changed_only_initial": sent["changed_only"]!, "repeat": repeated,
+                "changed_only_after_withdrawal": update["changed_only"]!,
+                "withdrawn_text": changedBody.contains("Second selection: Pending — decision withdrawn")]
+    }
+
+    func terminalWarning(_ transition: String) throws -> JSON {
+        router.configureCommandOperations(on: DispatchQueue(label: "checklist.3i.terminal"))
+        func assign(_ task: String, to lead: Caller, as name: String) throws {
+            let group = try call("triage_orchestrate", ["action": "start", "name": name], lead)
+            _ = try call("group_membership", ["action": "add", "group_id": group["id"]!, "task_id": task,
+                                               "expected_revision": group["revision"]!], lead)
+        }
+        func status(_ category: String) throws -> JSON {
+            try router.dbQueue.read { try router.status($0, project, category) }
+        }
+        func remap(_ tasks: [String], from name: String, to category: String) throws {
+            let source = try call("status_create", ["name": name, "category": category])
+            let target = try status(category)
+            var revisions: [String: Int] = [:]
+            try router.dbQueue.writeWithoutTransaction { db in
+                try router.withValidatedDomainTransaction(db) {
+                    for task in tasks {
+                        var row = try router.record(db, task, type: "task")
+                        row["status_id"] = source["id"]
+                        try router.save(db, row, type: "task")
+                        revisions[task] = try XCTUnwrap(row["revision"] as? Int)
+                    }
+                    return .commit
+                }
+            }
+            let accepted = try call("status_retire", ["status_id": source["id"]!,
+                "expected_revision": source["revision"]!, "remap_target_status_id": target["id"]!,
+                "expected_task_revisions": revisions])
+            let operation = try XCTUnwrap(accepted["operation_id"] as? String)
+            let deadline = ProcessInfo.processInfo.systemUptime + 10
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                let result = try call("operation_get", ["operation_id": operation])
+                if result["state"] as? String == "succeeded" { return }
+                if result["state"] as? String == "failed" {
+                    throw CoreError("FIXTURE_REMAP", "Swift status remap failed")
+                }
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            throw CoreError("FIXTURE_TIMEOUT", "Swift status remap did not finish")
+        }
+        let type = try makeType(slot: "text", layout: "text_compare")
+        let epic = try call("epic_create", ["name": "Terminal warnings"])
+        func createTicket(_ title: String) throws -> JSON {
+            try call("task_create", ["title": title, "epic_id": epic["id"]!])
+        }
+        let task = try createTicket("Terminal case")
+        let taskID = try XCTUnwrap(task["id"] as? String)
+        let round = try media("media_round_create", ["type_id": type["id"]!, "task_id": taskID,
+                                                    "title": "Synthetic linked media"])
+        let roundID = try XCTUnwrap(round["id"] as? String)
+        var targets = [taskID]
+        var recipients: [String: String] = [:]
+        func linkedItem(_ title: String) throws -> String {
+            let other = try createTicket(title)
+            let otherID = try XCTUnwrap(other["id"] as? String)
+            targets.append(otherID)
+            let item = try media("media_item_create", ["round_id": roundID, "title": "Linked item",
+                "candidates": [["slots": [["slot_id": "text", "text": "Synthetic candidate"]]]]])
+            _ = try media("media_item_link_task", ["round_id": roundID, "item_id": item["id"]!,
+                                                   "task_id": otherID, "expected_revision": item["revision"]!])
+            return otherID
+        }
+        let fragment: String
+        switch transition {
+        case "canceled":
+            _ = try linkedItem("Unorchestrated linked task")
+            let current = try agent("current lead")
+            try assign(taskID, to: current, as: "Synthetic lead")
+            recipients[taskID] = current.sessionID
+            let status = try status("canceled")
+            let currentTask = try router.dbQueue.read { try router.record($0, taskID, type: "task") }
+            let changed = try call("task_transition", ["task_id": taskID, "target_status_id": status["id"]!,
+                "reason": "Synthetic cancellation", "expected_revision": currentTask["revision"]!])
+            XCTAssertEqual(changed["status_id"] as? String, status["id"] as? String)
+            fragment = "is canceled; change its ticket links"
+        case "superseded":
+            let canonical = try createTicket("Canonical case")
+            let changed = try call("task_link", ["task_id": taskID, "target_task_id": canonical["id"]!,
+                "action": "add", "relation": "duplicate_of", "expected_revision": task["revision"]!])
+            XCTAssertEqual((changed["task"] as? JSON)?["disposition"] as? String, "superseded")
+            fragment = "is superseded; change its ticket links"
+        case "historical-canceled":
+            try remap([taskID], from: "Former canceled", to: "canceled")
+            fragment = "is canceled; change its ticket links"
+        default:
+            let stale = try linkedItem("Former orchestrator with a new generation")
+            let last = try linkedItem("Last done")
+            let current = try agent("current lead")
+            let staleLead = try agent("former lead")
+            let staleSession = try XCTUnwrap(staleLead.sessionID)
+            try assign(taskID, to: current, as: "Current generation lead")
+            try assign(stale, to: staleLead, as: "Former generation lead")
+            recipients[taskID] = current.sessionID
+            try remap([taskID, stale], from: "Earlier done", to: "done")
+            try router.dbQueue.writeWithoutTransaction { db in
+                try router.withValidatedDomainTransaction(db) {
+                    XCTAssertTrue(try router.records(db, type: "message", project: project).isEmpty)
+                    var row = try router.record(db, staleSession, type: "session")
+                    row["authorization_generation"] = uuid()
+                    try router.save(db, router.revised(row), type: "session")
+                    return .commit
+                }
+            }
+            try remap([last], from: "Last done", to: "done")
+            fragment = "has 2 undecided items; it stays open"
+        }
+        return try router.dbQueue.read { db in
+            let stored = try router.record(db, roundID, type: "media_round")
+            let messages = try router.records(db, type: "message", project: project)
+            let deliveries = try router.records(db, type: "delivery", project: project)
+            let routed = try targets.map { task in
+                let notes = messages.filter { $0["task_id"] as? String == task }
+                XCTAssertEqual(notes.count, 1)
+                let note = try XCTUnwrap(notes.first)
+                let copies = deliveries.filter { $0["message_id"] as? String == note["id"] as? String }
+                return [
+                    "notice": (note["body"] as? String)?.contains(fragment) == true,
+                    "system": note["origin"] as? String == "system", "pickup": note["pickup_pending"] as? Bool == true,
+                    "roles": try copies.map { copy in
+                        XCTAssertEqual(copy["recipient_session_id"] as? String, recipients[task])
+                        XCTAssertEqual(copy["state"] as? String, "queued")
+                        return try XCTUnwrap(copy["recipient_role"] as? String)
+                    },
+                ] as JSON
+            }
+            XCTAssertEqual(deliveries.count, routed.reduce(0) { $0 + (($1["roles"] as? [String])?.count ?? 0) })
+            return ["round": try XCTUnwrap(stored["state"]), "warnings": routed]
+        }
     }
 
     func runBulk() throws -> JSON {

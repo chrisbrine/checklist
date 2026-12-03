@@ -16,7 +16,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use checklist_domain::identity::identifier_valid;
+use checklist_domain::{
+    identity::identifier_valid,
+    media_authoring::{canonical_query_filter, decode_query_filter},
+};
 use checklist_store::{
     Error,
     admission::{
@@ -37,6 +40,17 @@ pub(crate) struct Routes {
 }
 
 pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router {
+    register(service, project, false)
+}
+
+pub(crate) fn application_router(
+    service: Arc<IdentityService>,
+    project: ProjectResponse,
+) -> Router {
+    register(service, project, true)
+}
+
+fn register(service: Arc<IdentityService>, project: ProjectResponse, composed: bool) -> Router {
     let mut routes = Router::new()
         .route(
             "/v1/projects",
@@ -45,17 +59,19 @@ pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router
             }),
         )
         .route(
+            "/v1/queries/project_resolve",
+            get(|State(s): State<Routes>, request| async { read(s, Read::Resolve, request).await }),
+        );
+    if !composed {
+        routes = routes.route(
             "/v1/operations/{operation_id}",
             get(
                 |State(s): State<Routes>, Path(id): Path<Uuid>, request| async move {
                     operation(s, id, request).await
                 },
             ),
-        )
-        .route(
-            "/v1/queries/project_resolve",
-            get(|State(s): State<Routes>, request| async { read(s, Read::Resolve, request).await }),
         );
+    }
     for (path, method) in [
         ("/v1/projects/{project_id}/taxonomy", "taxonomy_get"),
         ("/v1/projects/{project_id}/policy", "policy_get"),
@@ -90,9 +106,11 @@ pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router
         "tag_edit",
         "tag_retire",
     ] {
-        routes = command_route(routes, method);
+        if !composed || method != "group_membership" {
+            routes = command_route(routes, method);
+        }
     }
-    crate::tickets::register(routes).with_state(Routes { service, project })
+    crate::tickets::register(routes, composed).with_state(Routes { service, project })
 }
 
 pub(crate) fn command_route(routes: Router<Routes>, method: &'static str) -> Router<Routes> {
@@ -104,23 +122,26 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
     let (parts, _) = request.into_parts();
     let result = async {
         let token = bearer(&parts.headers)?;
-        let args = query(&parts)?;
+        let args = query(&parts, matches!(read, Read::Tickets(_)))?;
         let ResourceView { data, etag } = routes
             .service
             .read_project_resource(token, read, &args)
             .await?;
-        let conditional = field(&parts.headers, "if-none-match")?;
-        let unchanged = conditional.is_some_and(|tags| {
-            tags.split(',')
-                .map(str::trim)
-                .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
-        });
+        let no_store = cursor_bearing(&data) || data.get("tickets_page").is_some();
+        let unchanged = !no_store
+            && field(&parts.headers, "if-none-match")?.is_some_and(|tags| {
+                tags.split(',')
+                    .map(str::trim)
+                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
+            });
         let mut response = if unchanged {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
             (routes.project)(&parts.extensions, &json!({"data":data}))
         };
-        if response.status().is_success() || unchanged {
+        if no_store {
+            cache(&mut response, "no-store");
+        } else if response.status().is_success() || unchanged {
             response.headers_mut().insert(
                 header::ETAG,
                 HeaderValue::from_str(&etag).map_err(|_| Error::Conflict)?,
@@ -144,15 +165,57 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
     })
 }
 
-fn query(parts: &axum::http::request::Parts) -> Result<Value, Error> {
-    let Query(raw): Query<Vec<(String, String)>> =
+pub(crate) fn cursor_bearing(data: &Value) -> bool {
+    data.as_object().is_some_and(|fields| {
+        fields.iter().any(|(key, value)| {
+            (key == "cursor" || key.ends_with("_cursor")) && value.is_string()
+        })
+    })
+}
+
+fn query(parts: &axum::http::request::Parts, tickets: bool) -> Result<Value, Error> {
+    // Foundation sends a literal plus in URL query items. Form decoding would
+    // otherwise treat it as a space. Keep form decoding for the legacy view.
+    let Query(mut raw): Query<Vec<(String, String)>> =
         Query::try_from_uri(&parts.uri).map_err(|_| Error::InvalidInput)?;
+    let legacy_view =
+        raw.iter().any(|(key, _)| key == "view") && !raw.iter().any(|(key, _)| key == "filter");
+    if let Some(query) = parts
+        .uri
+        .query()
+        .filter(|query| tickets && !legacy_view && query.contains('+'))
+    {
+        let escaped = format!("/?{}", query.replace('+', "%2B"))
+            .parse()
+            .map_err(|_| Error::InvalidInput)?;
+        raw = Query::try_from_uri(&escaped)
+            .map_err(|_| Error::InvalidInput)?
+            .0;
+    }
     let mut result = BTreeMap::new();
     for (key, value) in raw {
         if value.len() > 64 * 1024 || value.contains('\0') {
             return Err(Error::InvalidInput);
         }
         let projected = match key.as_str() {
+            "filter" if tickets => {
+                let bytes = decode_query_filter(&value).ok_or(Error::InvalidInput)?;
+                let StrictJson(filter) =
+                    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
+                if canonical_query_filter(&filter).as_deref() != Some(bytes.as_slice()) {
+                    return Err(Error::InvalidInput);
+                }
+                let view = filter
+                    .as_object()
+                    .filter(|fields| fields.len() == 1)
+                    .and_then(|fields| fields.get("view"))
+                    .filter(|view| view.is_object())
+                    .ok_or(Error::InvalidInput)?;
+                if result.insert("view".into(), view.clone()).is_some() {
+                    return Err(Error::InvalidInput);
+                }
+                continue;
+            }
             "view" | "fields" | "keys" | "status_ids" => {
                 serde_json::from_str::<StrictJson>(&value)
                     .map_err(|_| Error::InvalidInput)?
@@ -172,7 +235,7 @@ fn query(parts: &axum::http::request::Parts) -> Result<Value, Error> {
         field(&parts.headers, "accept-language")?.and_then(|raw| raw.split([',', ';']).next())
         && locale.trim() != "*"
         && !locale.trim().is_empty()
-        && parts.uri.path().ends_with("/tickets")
+        && tickets
     {
         result
             .entry("locale".into())
@@ -353,7 +416,7 @@ fn project_receipt(
                     } else {
                         "rejected"
                     };
-                    return Ok(refuse(
+                    let response = refuse(
                         routes,
                         ext,
                         StatusCode::CONFLICT,
@@ -362,24 +425,32 @@ fn project_receipt(
                         "recoverable":operation.recoverable}),
                         Some(command_id),
                         outcome,
-                    ));
+                    );
+                    return Ok(if response.status() == StatusCode::CONFLICT {
+                        response
+                    } else {
+                        crate::registry::receipt_unavailable_response(&receipt.command_id)
+                    });
                 }
             };
             let data = json!({"command_id":receipt.command_id,"command_outcome":"accepted","operation_id":operation.id,
                 "data":{"id":operation.id,"state":state,"revision":operation.revision}});
             let mut response = (routes.project)(ext, &data);
-            if admission && response.status().is_success() {
+            if !response.status().is_success() {
+                return Ok(crate::registry::receipt_unavailable_response(&receipt.command_id));
+            }
+            if admission {
                 *response.status_mut() = StatusCode::ACCEPTED;
                 response.headers_mut().insert(
                     header::LOCATION,
                     HeaderValue::from_str(&format!("/v1/operations/{}", operation.id))
-                        .map_err(|_| Error::Conflict)?,
+                        .map_err(|_| Error::receipt_unavailable(&receipt.command_id, Error::Conflict))?,
                 );
             }
             cache(&mut response, "no-store");
             return Ok(response);
         }
-        _ => return Err(Error::Conflict.into()),
+        _ => return Err(Error::receipt_unavailable(&receipt.command_id, Error::Conflict).into()),
     };
     terminal_response(routes, ext, command_id, operation_id, terminal)
 }
@@ -398,6 +469,9 @@ fn terminal_response(
                 wire["operation_id"] = json!(operation_id);
             }
             let mut response = (routes.project)(ext, &wire);
+            if !response.status().is_success() {
+                return Ok(crate::registry::receipt_unavailable_response(&command_id.to_string()));
+            }
             cache(&mut response, "no-store");
             Ok(response)
         }
@@ -411,9 +485,15 @@ fn terminal_response(
             if let Some(operation_id) = operation_id {
                 wire["operation_id"] = json!(operation_id);
             }
-            Ok(error_response(routes, ext, rule_status(&code), &wire))
+            let mut response = (routes.project)(ext, &wire);
+            if !response.status().is_success() {
+                return Ok(crate::registry::receipt_unavailable_response(&command_id.to_string()));
+            }
+            *response.status_mut() = rule_status(&code);
+            cache(&mut response, "no-store");
+            Ok(response)
         }
-        _ => Err(Error::Conflict.into()),
+        _ => Err(Error::receipt_unavailable(&command_id.to_string(), Error::Conflict).into()),
     }
 }
 
@@ -459,9 +539,14 @@ fn reject_auth(
     error: AuthError,
     id: Option<CommandId>,
 ) -> Response {
+    if let AuthError::Store(Error::ReceiptUnavailable { command_id, .. }) = &error {
+        return crate::registry::receipt_unavailable_response(command_id);
+    }
     let (status, details) = match &error {
         AuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, json!({})),
-        AuthError::Store(Error::Unauthorized) => (StatusCode::FORBIDDEN, json!({})),
+        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => {
+            (StatusCode::FORBIDDEN, json!({}))
+        }
         AuthError::Store(Error::NotFound) => (StatusCode::NOT_FOUND, json!({})),
         AuthError::Store(Error::InvalidInput) => (StatusCode::BAD_REQUEST, json!({})),
         AuthError::Store(Error::ResultExpired) => (StatusCode::GONE, json!({})),
@@ -474,6 +559,7 @@ fn reject_auth(
         ) => (StatusCode::CONFLICT, json!({})),
         _ => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
     };
+    let id = id.filter(|_| matches!(error, AuthError::Store(Error::AdmissionRequired)));
     refuse(routes, ext, status, error.code(), details, id, "unknown")
 }
 
@@ -514,4 +600,3 @@ fn cache(response: &mut Response, value: &'static str) {
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
 }
-

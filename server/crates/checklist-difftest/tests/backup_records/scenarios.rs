@@ -317,7 +317,7 @@ async fn stage_backup(f: &Fixture, service: &BackupRecords, age: i64) -> Capture
     let digest = Digest::hash(id.as_bytes());
     sqlx::query("INSERT INTO checklist.objects(id,object_series_id,kind,revision,object_version,bucket,bucket_role,
         object_key,display_name,size,sha256,state,created_at,updated_at)
-        VALUES($1,$1,'backup_manifest',1,1,'fixture-recovery','operator_recovery',$2,'Synthetic manifest',64,$3,
+        VALUES($1,$1,'backup_manifest',1,1,'checklist-recovery','operator_recovery',$2,'Synthetic manifest',64,$3,
            'available',clock_timestamp(),clock_timestamp())")
         .bind(manifest).bind(format!("system/backups/{id}/manifest/{manifest}")).bind(digest.as_bytes())
         .execute(&f.pool).await.unwrap();
@@ -611,11 +611,11 @@ async fn replay_after_interruption(
     method: Method,
     reclaim: bool,
 ) {
-    let args = json!({"staged_upload_id":Uuid::new_v4(),"manifest_sha256":Digest::hash(b"staged")});
+    let (backup_id, digest) = backup(f, service, 50).await;
     let args = if method == Method::RestorePreview {
-        json!({"staged_upload_id":Uuid::new_v4()})
+        json!({"backup_id":backup_id})
     } else {
-        args
+        json!({"backup_id":backup_id,"manifest_sha256":digest})
     };
     let signed = sign_command(f, method.name(), None, &args).await;
     let envelope = f
@@ -987,13 +987,14 @@ pub async fn retention_protects_the_pre_upgrade_backup() {
 
 pub async fn large_restore_preview_preserves_the_owner_projection() {
     let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
     let service = BackupRecords::new(f.store.clone(), f.service.clone());
-    let upload = Uuid::new_v4();
+    let (backup_id, digest) = backup(&f, &service, 50).await;
     let outcome = submit(
         &f,
         &service,
         Method::RestorePreview,
-        json!({"staged_upload_id":upload}),
+        json!({"backup_id":backup_id}),
     )
     .await;
     let (id, lease, run) = start(&f, outcome).await;
@@ -1006,8 +1007,8 @@ pub async fn large_restore_preview_preserves_the_owner_projection() {
         })
         .collect();
     let verified = VerifiedRestore {
-        source: RestoreSource::StagedUploadId(upload),
-        manifest_sha256: Digest::hash(b"verified preview fixture"),
+        source: RestoreSource::BackupId(backup_id.clone()),
+        manifest_sha256: digest,
         result: RestoreResult::Preview(PreviewSummary {
             schema: 5,
             store_id: f.store.identity().server_id,
@@ -1051,7 +1052,7 @@ pub async fn large_restore_preview_preserves_the_owner_projection() {
         body["projects"][199],
         json!({"id":"fixture-199","name":name,"archived":false})
     );
-    assert_eq!(body["staged_upload_id"], json!(upload));
+    assert_eq!(body["backup_id"], json!(backup_id));
 }
 
 async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, Value) {
@@ -1139,7 +1140,7 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
             signed.mutation(),
         )
         .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     error_code(
         api::submit(
@@ -1368,9 +1369,9 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
             signed.mutation(),
         )
         .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
-    let outcome = api::submit(
+    let refusal = api::submit(
         service,
         &f.owner.access_token,
         None,
@@ -1381,6 +1382,17 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
     .await
     .unwrap()
     .outcome;
+    assert!(
+        matches!(refusal, ReceiptOutcome::Terminal(Terminal::Failure { code, .. })
+        if code == "RESTORE_SOURCE_UNSUPPORTED")
+    );
+    let outcome = submit(
+        f,
+        service,
+        Method::RestoreCreate,
+        json!({"backup_id":newest,"manifest_sha256":newest_digest}),
+    )
+    .await;
     let (id, lease, run) = start(f, outcome).await;
     let mut tx = f.pool.begin().await.unwrap();
     let selected = records::begin_restore(&mut tx, &run, &lease)
@@ -1388,10 +1400,7 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
         .unwrap()
         .ok()
         .unwrap();
-    assert_eq!(
-        selected.source,
-        RestoreSource::StagedUploadId(staged_upload_id)
-    );
+    assert_eq!(selected.source, RestoreSource::BackupId(newest.clone()));
     tx.commit().await.unwrap();
     f.store
         .finish_operation(
@@ -1406,8 +1415,8 @@ async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, 
                     &run,
                     &lease,
                     &VerifiedRestore {
-                        source: RestoreSource::StagedUploadId(Uuid::new_v4()),
-                        manifest_sha256: digest,
+                        source: RestoreSource::BackupId(old.clone()),
+                        manifest_sha256: newest_digest,
                         result: RestoreResult::Created {
                             restore_id: Uuid::new_v4(),
                             store_incarnation: Uuid::new_v4(),

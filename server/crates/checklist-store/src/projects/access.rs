@@ -51,31 +51,10 @@ impl IdentityService {
                 .await?;
             }
             grants.push((project.to_owned(), generation));
-        } else if !owner {
-            let candidates = sqlx::query_as::<_, (String, i64)>(
-                "SELECT project_id::text,generation::bigint FROM checklist.project_grants
-                 WHERE issuer_id=$1 AND revoked_at IS NULL ORDER BY project_id",
-            )
-            .bind(&subject.id)
-            .fetch_all(&mut *tx)
-            .await?;
-            for (project, generation) in candidates {
-                match check_agent_project(
-                    &mut tx,
-                    &subject,
-                    Scope::Project {
-                        id: &project,
-                        grant_generation: generation,
-                    },
-                    action(read.method(), Permission::Read),
-                )
-                .await
-                {
-                    Ok(()) => grants.push((project, generation)),
-                    Err(Error::Unauthorized) => (),
-                    Err(error) => return Err(error.into()),
-                }
-            }
+        } else {
+            grants = crate::identity::assembly::grants(
+                &mut tx, &subject, None, Some(action(read.method(), Permission::Read)),
+            ).await?;
         }
         // Derive a separate key from the installation's identity verifier key.
         // This binds all replicas sharing that configured key and store.
@@ -94,7 +73,25 @@ impl IdentityService {
             ]),
             key: signed.as_ref(),
         };
+        if let Read::Triages(project) = read {
+            let mut view = crate::triages::list(&mut tx, project, args, &read_state.binding).await?;
+            if owner && let Some(triage) = view.data["groups"][0]["id"].as_str()
+                .filter(|_| args["triage_id"].is_string()).map(str::to_owned)
+            {
+                view.data["owner_note_destination"] = crate::communication::owner_note_destination(
+                    &mut tx, project, &triage, false,
+                ).await?;
+                view.etag = crate::triages::etag(&read_state.binding, project, args, &view.data)?;
+            }
+            tx.commit().await?;
+            return Ok(view);
+        }
         let (result, content) = match read {
+            Read::Ticket(project, task) => {
+                let mut data = self.store.cached_ticket(&mut tx, project, task).await?;
+                projects::project_ticket(&mut tx, project, &mut data, owner, self.t3_origin()).await?;
+                (data, None)
+            }
             Read::Tickets(project) => {
                 let (page, content) =
                     crate::tickets::page(&mut tx, project, args, &read_state).await?;
@@ -194,14 +191,19 @@ impl IdentityService {
             project: project.map(str::to_owned),
             args: args.clone(),
             actor,
+            t3_origin: self.t3_origin().cloned(),
         };
+        let prepare_work = method == "project_edit"
+            && (args.get("ticket_cleanup").is_some() || args.get("work_health_settings").is_some());
         let receipt = self
-            .submit_owner(access, command, move |db, proof| {
+            .submit_owner_with_work_fence(access, command, prepare_work, move |db, proof| {
                 Box::pin(apply_owner(db, input.clone(), proof))
             })
             .await?;
+        let command_id = receipt.command_id.clone();
         self.inline_project_receipt(access, Audience::Owner, project, receipt)
             .await
+            .map_err(|error| Error::receipt_unavailable(&command_id, error.into()).into())
     }
 
     async fn submit_project_agent<F>(
@@ -224,6 +226,7 @@ impl IdentityService {
             service: self,
             access,
             authority: super::Authority::Agent(Some(action(method, Permission::Write))),
+            preparation: None,
         };
         let stored = crate::admission::Command {
             caller: subject.caller(),
@@ -256,43 +259,57 @@ impl IdentityService {
         .await?
         .ok_or(Error::NotFound)?;
         let method = projects::operation_method(&method).ok_or(Error::NotFound)?;
-        let scope = Scope::Project {
-            id: &project,
-            grant_generation: project_generation(&mut tx, &subject, &project).await?,
-        };
-        tx.commit().await?;
-        let authority = if audience == Audience::Owner {
-            super::Authority::Owner {
-                attempt: None,
-                receipt: Some(command_id.parse()?),
+        let result = async {
+            let scope = Scope::Project {
+                id: &project,
+                grant_generation: project_generation(&mut tx, &subject, &project).await?,
+            };
+            tx.commit().await?;
+            let authority = if audience == Audience::Owner {
+                super::Authority::Owner {
+                    attempt: None,
+                    receipt: Some(command_id.parse()?),
+                }
+            } else {
+                super::Authority::Agent(Some(action(method, Permission::Write)))
+            };
+            let policy = super::Policy {
+                service: self,
+                access,
+                authority,
+                preparation: None,
+            };
+            self.store.operation_get(subject.caller(), scope, id, &policy).await
+        }
+        .await;
+        let operation = match result {
+            Err(error) if audience == Audience::Owner => {
+                return Err(self.owner_recovery_error(
+                    access, command_id.parse()?, Some(&project), None, error.into(),
+                ).await);
             }
-        } else {
-            super::Authority::Agent(Some(action(method, Permission::Write)))
+            result => result?,
         };
-        let policy = super::Policy {
-            service: self,
-            access,
-            authority,
+        let receipt = Receipt {
+            command_id: command_id.clone(),
+            outcome: ReceiptOutcome::Operation(operation),
         };
-        let operation = self
-            .store
-            .operation_get(subject.caller(), scope, id, &policy)
-            .await?;
-        self.inline_project_receipt(
-            access,
-            audience,
-            Some(&project),
-            Receipt {
-                command_id,
-                outcome: ReceiptOutcome::Operation(operation),
-            },
-        )
-        .await
+        self.inline_project_receipt(access, audience, Some(&project), receipt)
+            .await
+            .map_err(|error| if audience == Audience::Owner {
+                Error::receipt_unavailable(&command_id, error.into()).into()
+            } else { error })
     }
 
     /// Execute one job from the operation worker lane using the exact issuer
     /// captured at admission. A worker holds a lease, never a client token.
     pub async fn run_project_operation(&self, lease: &Lease) -> Result<(), Error> {
+        self.run_bound_operation(&mut lease.clone(), None).await
+    }
+
+    pub(crate) async fn run_bound_operation(
+        &self, lease: &mut Lease, services: Option<&crate::production::OperationServices>,
+    ) -> Result<(), Error> {
         let id = Uuid::parse_str(&lease.target_id).map_err(|_| Error::InvalidInput)?;
         let (mut tx, _) = self.store.begin(Lane::Read).await?;
         let queued: OperationBinding = sqlx::query_as(
@@ -312,7 +329,9 @@ impl IdentityService {
         .await?
         .ok_or(Error::NotFound)?;
         tx.commit().await?;
-        let method = projects::operation_method(&queued.method).ok_or(Error::NotFound)?;
+        let method = projects::operation_method(&queued.method)
+            .or_else(|| services.and_then(|_| crate::production::production_method(&queued.method)))
+            .ok_or(Error::NotFound)?;
         let audience = match queued.kind.as_str() {
             "owner_device" => Audience::Owner,
             "agent_session" => Audience::Agent,
@@ -332,11 +351,77 @@ impl IdentityService {
         let policy = OperationWorkerPolicy {
             subject: &subject,
             method,
+            action: crate::production::transfer_method(method)
+                .map(crate::project_transfer::action)
+                .unwrap_or_else(|| action(method, Permission::Write)),
         };
-        let run = self
-            .store
-            .start_operation(subject.caller(), scope, id, lease, &policy)
-            .await?;
+        let run = if services.is_some() && method == "media_round_delete" {
+            self.store.start_resumable_operation(subject.caller(), scope, id, lease, &policy).await?
+        } else {
+            self.store.start_operation(subject.caller(), scope, id, lease, &policy).await?
+        };
+        if let Some(services) = services {
+            if let Some(method) = crate::production::retention_method(method) {
+                return services.retention.finish_queued(method, subject.caller(), scope, &run, lease, &policy).await;
+            }
+            if let Some(method) = crate::production::transfer_method(method) {
+                let stages = services.stages.as_ref().ok_or(Error::Fenced)?;
+                return services.transfer.finish(method, subject.caller(), scope, &run, lease, &policy, stages).await;
+            }
+            if method == "media_round_successor" {
+                return services.decisions.finish_successor(subject.caller(), scope, &run, lease, &policy).await;
+            }
+            if method == "media_round_delete" {
+                use crate::media_decisions::DeletionProgress;
+                let mut prepared = services.decisions.prepare_deletion(subject.caller(), scope, &run).await?;
+                for _ in 0..4 {
+                    self.store.renew_job(lease).await?;
+                    match services.decisions.advance_deletion(subject.caller(), scope, &run, lease, &policy, &mut prepared).await? {
+                        DeletionProgress::Finished => return Ok(()),
+                        DeletionProgress::Waiting("media_import_recovery") => {
+                            if self.store.park_media_import(&queued.project, lease, &prepared.import_blockers()).await? {
+                                return Ok(());
+                            }
+                            break;
+                        }
+                        DeletionProgress::Waiting(_) => break,
+                        DeletionProgress::Committed => (),
+                    }
+                }
+                return self.store.defer_job(lease).await;
+            }
+            if let Some(method) = crate::media_intake::Method::operation(method) {
+                use crate::media_intake::{Fault, OperationInput};
+                let loaded;
+                let intent = match &run.intent {
+                    ReceiptBody::Inline(value) => value,
+                    ReceiptBody::Payload(id) => {
+                        let (mut tx, _) = self.store.begin(Lane::Snapshot).await?;
+                        loaded = projects::read_receipt_payload(&mut tx, *id).await?;
+                        tx.commit().await?;
+                        &loaded
+                    }
+                };
+                let proof = serde_json::from_value(intent["owner_proof_id"].clone()).map_err(|_| Error::Conflict)?;
+                let input = || OperationInput { method, scope, caller:subject.caller(),
+                    args:&intent["args"], command_id:&queued.command_id, proof, selection:None };
+                let prepared = services.intake.prepare_selected(&input()).await;
+                self.store.renew_job(lease).await?;
+                return self.store.finish_operation(subject.caller(), scope, &run, lease, &policy, async |db| {
+                    match &prepared {
+                        Ok(selection) => {
+                            let mut input = input();
+                            input.selection = selection.as_ref();
+                            services.intake.apply_operation(db, input).await
+                        }
+                        Err(Fault::Rule(code, details)) => Ok(crate::admission::TransactionWork::new(Terminal::Failure {
+                            code:(*code).into(), body:Some(ReceiptBody::Inline(details.clone())),
+                        })),
+                        Err(Fault::Auth(_)) => Err(Error::Fenced),
+                    }
+                }).await;
+            }
+        }
         let work = &run.intent;
         self.store
             .finish_operation(subject.caller(), scope, &run, lease, &policy, async |db| {
@@ -444,6 +529,7 @@ struct OperationBinding {
 struct OperationWorkerPolicy<'a> {
     subject: &'a Subject,
     method: &'static str,
+    action: AgentAction,
 }
 
 impl Authorize for OperationWorkerPolicy<'_> {
@@ -466,7 +552,7 @@ impl Authorize for OperationWorkerPolicy<'_> {
                 db,
                 self.subject,
                 scope,
-                action(self.method, Permission::Write),
+                self.action,
             )
             .await?;
         }
@@ -522,6 +608,7 @@ struct OwnerWrite {
     project: Option<String>,
     args: Value,
     actor: Actor,
+    t3_origin: Option<checklist_domain::identity::Origin>,
 }
 
 async fn apply_owner(
@@ -531,12 +618,13 @@ async fn apply_owner(
 ) -> Result<crate::admission::TransactionWork<crate::admission::CommandOutcome>, Error> {
     input.actor.proof = Some(proof.proof_id());
     input.actor.principal = proof.principal().to_owned();
-    projects::write(
+    projects::write_with_origin(
         db,
         input.method,
         input.project.as_deref(),
         &input.args,
         &input.actor,
+        input.t3_origin.as_ref(),
     )
     .await
 }

@@ -3,6 +3,7 @@
 pub(crate) mod canonical;
 pub(crate) mod lists;
 pub(crate) mod manifest;
+pub(crate) mod project_context;
 pub(crate) mod reads;
 pub(crate) mod records;
 pub(crate) mod rounds;

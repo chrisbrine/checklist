@@ -263,7 +263,7 @@ fn shape(input: ShapeInput<'_>, historical: bool) -> Result<Value, Fault> {
         "review_basis_base64":STANDARD.encode(basis),"publication_ready":ready}))
 }
 
-pub(super) async fn save_target(
+pub(crate) async fn save_target(
     db: &mut PgConnection,
     item: &Record,
     mut shape: Value,

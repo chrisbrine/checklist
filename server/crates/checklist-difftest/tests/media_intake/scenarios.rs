@@ -4,8 +4,146 @@ use super::{
     harness::{Harness, User},
 };
 use crate::identity_fixture::{OTHER_PROJECT, PROJECT, command_digest};
+use checklist_domain::media_authoring::sha256;
+use checklist_store::media_authoring::Method as Authoring;
 use checklist_store::media_intake::Method::*;
 use serde_json::{Map, Value, json};
+
+async fn mixed_draft_page(h: &Harness, args: Value) -> Value {
+    if std::env::var("CHECKLIST_CAPTURE_MIXED_DRAFT").as_deref() != Ok("1") {
+        return h.preview_args(User::Owner, &args).await.unwrap();
+    }
+
+    // Use the same owner preview request, retaining the HTTP body before decoding it.
+    let mut body = args;
+    body["project_id"] = json!(PROJECT);
+    let response = h
+        .client
+        .post(format!("{}/v1/commands/media_publication_preview", h.base))
+        .bearer_auth(&h.fixture.owner.access_token)
+        .header("content-type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let bytes = response.bytes().await.unwrap();
+    println!("MIXED_DRAFT_PAGE {}", std::str::from_utf8(&bytes).unwrap());
+    let envelope: Value = serde_json::from_slice(&bytes).unwrap();
+    envelope["data"].clone()
+}
+
+pub async fn mixed_draft() {
+    let h = Harness::new(|_| None).await;
+    let owner = User::Owner;
+    let round = h.create_round("Mixed Draft").await;
+    let round_id = round["id"].as_str().unwrap();
+    let b = add_unselected_item(&h, round_id).await;
+    let seed = b"checklist.media.publication.selection.v1";
+    let unready = h.preview(owner, round_id).await.unwrap();
+    assert_eq!(unready["items"][0]["publication_ready"], false);
+    assert_eq!(unready["selection"]["item_count"], 0);
+    assert_eq!(unready["selection"]["digest"], sha256(seed));
+    assert!(
+        unready["selection"]["window"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+
+    let a = create_item(
+        &h,
+        &json!({"round_id":round_id,"title":"A",
+        "candidates":[{"slots":[{"slot_id":"text","text":"Ready inline A"}]}]}),
+    )
+    .await;
+    let mut pages = Vec::new();
+    let first = mixed_draft_page(&h, json!({"round_id":round_id,"limit":1})).await;
+    assert_eq!(first["has_more"], true);
+    assert!(first["selection"].is_null());
+    let last = mixed_draft_page(
+        &h,
+        json!({"round_id":round_id,"limit":1,"cursor":first["next_cursor"]}),
+    )
+    .await;
+    assert_eq!(last["has_more"], false);
+    assert!(last["next_cursor"].is_null());
+    assert!(
+        last["round"] == first["round"],
+        "preview round header changed across pages"
+    );
+    assert_eq!(last["round"]["state"], "draft");
+    assert_eq!(last["round"]["id"], round_id);
+    assert_eq!(last["round"]["project_id"], PROJECT);
+    for page in [&first, &last] {
+        let [row] = page["items"].as_array().unwrap().as_slice() else {
+            panic!("expected one preview row per page");
+        };
+        pages.push(row);
+    }
+    assert!(pages[0]["item_id"].as_str().unwrap() < pages[1]["item_id"].as_str().unwrap());
+    let ready: Vec<_> = pages
+        .iter()
+        .filter(|row| row["publication_ready"] == true)
+        .collect();
+    assert_eq!(ready.len(), 1);
+    let row = ready[0];
+    assert_eq!(row["item_id"], a["id"]);
+    assert_eq!(row["expected_revision"], a["revision"]);
+    assert_eq!(row["target_id"], a["draft_target"]["id"]);
+    assert_eq!(
+        row["review_basis_signature"],
+        a["draft_target"]["review_basis_signature"]
+    );
+    assert!(
+        pages
+            .iter()
+            .any(|row| row["publication_ready"] == false && row["item_id"] == b["id"])
+    );
+
+    let terminal = &last["selection"];
+    assert_eq!(terminal["item_count"].as_u64(), Some(ready.len() as u64));
+    let mut frame = ring::digest::digest(&ring::digest::SHA256, seed)
+        .as_ref()
+        .to_vec();
+    for value in [
+        row["item_id"].as_str().unwrap(),
+        &row["expected_revision"].to_string(),
+        row["target_id"].as_str().unwrap(),
+        row["review_basis_signature"].as_str().unwrap(),
+    ] {
+        checklist_domain::media_authoring::atom(&mut frame, value);
+    }
+    assert_eq!(terminal["digest"], sha256(&frame));
+    assert!(terminal["window"].as_str().is_some_and(|s| !s.is_empty()));
+
+    let published = h
+        .command(
+            owner,
+            Publish,
+            &json!({"round_id":round_id,
+        "expected_revision":last["round"]["revision"],
+        "observed_context_token":last["round"]["observed_context_token"],"selection":terminal}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(published["state"], "open");
+    assert_eq!(published["manifest"]["item_count"], 1);
+    for (item, is_published) in [(&a, true), (&b, false)] {
+        let read = h
+            .read_authoring(
+                owner,
+                Authoring::ItemGet,
+                &json!({"round_id":round_id,"item_id":item["id"]}),
+            )
+            .await;
+        assert_eq!(read["published"], is_published);
+        assert_eq!(
+            read["revision"].as_i64().unwrap(),
+            item["revision"].as_i64().unwrap() + i64::from(is_published)
+        );
+    }
+}
 
 pub async fn frozen() {
     let h = Harness::new(|_| None).await;
@@ -407,7 +545,7 @@ pub async fn large_round(count: usize, paged: bool) {
         query["cursor"] = page["next_cursor"].clone();
     };
     assert_eq!(observed.len(), count);
-    assert_eq!(last["selection"]["item_count"], count + usize::from(paged));
+    assert_eq!(last["selection"]["item_count"], count);
     let selection = if paged {
         json!({"staged":staged})
     } else {
@@ -641,11 +779,17 @@ async fn assert_paged_authoring_reads(
 }
 
 async fn add_unselected_item(h: &Harness, round_id: &str) -> Value {
-    let method = checklist_store::media_authoring::Method::ItemCreate;
-    let args = json!({"round_id":round_id,"title":"An unrelated Draft"});
+    create_item(
+        h,
+        &json!({"round_id":round_id,"title":"An unrelated Draft"}),
+    )
+    .await
+}
+
+async fn create_item(h: &Harness, args: &Value) -> Value {
+    let method = Authoring::ItemCreate;
     let signed =
-        crate::identity_fixture::sign_command(&h.fixture, method.name(), Some(PROJECT), &args)
-            .await;
+        crate::identity_fixture::sign_command(&h.fixture, method.name(), Some(PROJECT), args).await;
     let receipt = h
         .fixture
         .service
@@ -653,7 +797,7 @@ async fn add_unselected_item(h: &Harness, round_id: &str) -> Value {
             &h.fixture.owner.access_token,
             method,
             PROJECT,
-            &args,
+            args,
             signed.mutation(),
         )
         .await
@@ -661,7 +805,7 @@ async fn add_unselected_item(h: &Harness, round_id: &str) -> Value {
     use checklist_store::admission::{ReceiptBody, ReceiptOutcome, Terminal};
     let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))) = receipt.outcome
     else {
-        panic!("unselected Draft creation failed")
+        panic!("Draft item creation failed")
     };
     data
 }
@@ -690,6 +834,11 @@ pub async fn intake_etag() {
     assert_eq!(body["data"]["rows"].as_array().unwrap().len(), 51);
     let conditional = h.get_response(worker, PROJECT, &query, Some(&tag)).await;
     assert_eq!(conditional.status(), reqwest::StatusCode::NOT_MODIFIED);
+    let other_issuer = h
+        .get_response(User::Owner, PROJECT, &query, Some(&tag))
+        .await;
+    assert_eq!(other_issuer.status(), reqwest::StatusCode::OK);
+    assert_ne!(other_issuer.headers()["etag"], tag);
     let partial = h
         .get_response(
             worker,
@@ -712,6 +861,9 @@ pub async fn intake_etag() {
     let updated = h.get_response(worker, PROJECT, &query, Some(&tag)).await;
     assert_eq!(updated.status(), reqwest::StatusCode::OK);
     assert_ne!(updated.headers()["etag"].to_str().unwrap(), tag);
+    let wildcard = h.get_response(worker, PROJECT, &query, Some("*")).await;
+    assert_eq!(wildcard.status(), reqwest::StatusCode::OK);
+    assert_eq!(wildcard.headers()["etag"], updated.headers()["etag"]);
     let mut stale_basis = confirm(&confirmed);
     stale_basis["if_match"] = json!(format!(
         "\"{}-{}",

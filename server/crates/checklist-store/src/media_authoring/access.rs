@@ -108,10 +108,32 @@ impl IdentityService {
             &data,
             Some("media:v1"),
         )?;
+        let pending = if let Some(snapshot) = pending {
+            let epoch: i64 = sqlx::query_scalar(
+                "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1",
+            )
+            .bind(project)
+            .fetch_one(&mut *db)
+            .await?;
+            Some((snapshot, epoch))
+        } else {
+            None
+        };
         db.commit().await?;
-        if let Some(snapshot) = pending {
+        if let Some((snapshot, observed_removal)) = pending {
             let (mut db, current) = self.store.begin(Lane::Write).await?;
             if current.authority_epoch != installation.authority_epoch {
+                return Err(Fault::rule("CURSOR_RESET"));
+            }
+            // Purge fences this project's snapshot pages before it retires
+            // their exact references. The lock also covers the insert below.
+            let removal: Option<i64> = sqlx::query_scalar(
+                "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE",
+            )
+            .bind(project)
+            .fetch_optional(&mut *db)
+            .await?;
+            if removal != Some(observed_removal) {
                 return Err(Fault::rule("CURSOR_RESET"));
             }
             snapshot.save(&mut db).await?;

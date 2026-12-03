@@ -119,7 +119,7 @@ async fn append_pages(
     Ok(())
 }
 
-pub(super) async fn member(
+pub(crate) async fn member(
     db: &mut PgConnection,
     manifest: &Record,
     item_id: &str,

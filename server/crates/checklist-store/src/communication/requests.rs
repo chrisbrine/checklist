@@ -1,32 +1,13 @@
 use super::{messages, *};
 use crate::projects::ReadError;
 use checklist_domain::{communication::ProtectedNotice, identity::Digest};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    future::Future,
-    pin::Pin,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-type ReviewFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ReadError>> + Send + 'a>>;
-
-type DecideReview = for<'db> fn(
-    &'db mut PgConnection,
-    &'db str,
-    &'db str,
-    &'db str,
-    &'db VerifiedOwner,
-    &'db crate::Store,
-    &'db Value,
-) -> ReviewFuture<'db, TransactionWork<Value>>;
-
-/// Transaction hooks supplied by the review registry for exact approval targets.
-pub struct ApprovalHooks<'a> {
-    pub bind:
-        for<'db> fn(&'db mut PgConnection, &'db str, &'db str, &'db str) -> ReviewFuture<'db, ()>,
-    pub cancel: for<'db> fn(&'db mut PgConnection, &'db str, &'db str) -> ReviewFuture<'db, ()>,
-    pub decide: DecideReview,
+/// Prepared evidence for the exact approval target.
+pub(crate) struct ApprovalContext<'a> {
     pub store: &'a crate::Store,
     pub inspected: Option<InspectedAttachment<'a>>,
+    pub archives: crate::review::Archives,
 }
 
 /// Internal proof from the trusted exact-object preparation path.
@@ -58,11 +39,11 @@ impl Target {
         db: &mut PgConnection,
         project: &str,
         request: &str,
-        hooks: Option<&ApprovalHooks<'_>>,
+        approval: Option<&ApprovalContext<'_>>,
     ) -> Result<(), Fault> {
         if let Some(review) = &self.review {
-            let hooks = hooks.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-            (hooks.bind)(db, project, request, review)
+            let approval = approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
+            crate::review::bind_human_gate_with_archives(db, project, request, review, &approval.archives)
                 .await
                 .map_err(review_fault)?;
         }
@@ -74,11 +55,11 @@ async fn release(
     db: &mut PgConnection,
     project: &str,
     request: &Request,
-    hooks: Option<&ApprovalHooks<'_>>,
+    approval: Option<&ApprovalContext<'_>>,
 ) -> Result<(), Fault> {
     if request.details["review_request_id"].is_string() {
-        let hooks = hooks.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-        (hooks.cancel)(db, project, &request.id)
+        approval.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
+        crate::review::cancel_human_gate(db, project, &request.id)
             .await
             .map_err(review_fault)?;
     }
@@ -159,7 +140,7 @@ pub(super) async fn apply(
     method: &str,
     args: &Value,
     owner: Option<&VerifiedOwner>,
-    hooks: Option<&ApprovalHooks<'_>>,
+    hooks: Option<&ApprovalContext<'_>>,
 ) -> Result<Value, Fault> {
     if method == "human_request_create" {
         return create(db, work, args, hooks).await;
@@ -168,6 +149,9 @@ pub(super) async fn apply(
     crate::projects::revision(args, request.revision)?;
     if request.state != "pending" {
         return Err(Fault::code("REQUEST_CHANGED"));
+    }
+    if owner.is_some() && matches!(method, "human_request_answer" | "human_request_snooze" | "human_request_cancel") {
+        crate::owner_inbox::validate_form(db, work.project, &request.id, args).await.map_err(review_fault)?;
     }
     if method == "human_request_answer" {
         return answer(db, work, &request, args, owner, hooks).await;
@@ -284,7 +268,7 @@ async fn create(
     db: &mut PgConnection,
     work: &mut Write<'_>,
     args: &Value,
-    hooks: Option<&ApprovalHooks<'_>>,
+    hooks: Option<&ApprovalContext<'_>>,
 ) -> Result<Value, Fault> {
     let (session, generation) = work.actor.worker()?;
     let task = required_id(args, "task_id")?;
@@ -750,7 +734,7 @@ async fn answer(
     request: &Request,
     args: &Value,
     owner: Option<&VerifiedOwner>,
-    hooks: Option<&ApprovalHooks<'_>>,
+    hooks: Option<&ApprovalContext<'_>>,
 ) -> Result<Value, Fault> {
     let owner = owner.ok_or_else(|| Fault::code("HUMAN_CHANNEL_REQUIRED"))?;
     let proof = owner.proof_id();
@@ -767,57 +751,62 @@ async fn answer(
     if optional_text(args, "form_identity", 128)?.is_some_and(|s| s != current_identity) {
         return Err(Fault::code("REQUEST_CHANGED"));
     }
-    let complete = matches!(action, "answered" | "send");
-    let explanation = answer_text(args, &["explanation"], 16000)?;
-    if !complete && explanation.trim().is_empty() {
+    let is_answer = matches!(action, "answered" | "send");
+    let partial = flag(args, "partial", false)?;
+    if partial && !is_answer {
         return Err(Fault::code("INVALID_INPUT"));
     }
-    let answers = validated_answers(&request.form, args, complete)?;
-    let files = entry_array(args, "files", "file_request_id", 30)?;
-    let file_requests = entry_array(&request.form, "file_requests", "id", 30)?;
-    if files.iter().any(|file| {
-        !file_requests
-            .iter()
-            .any(|spec| spec["id"] == file["file_request_id"])
-    }) {
-        return Err(Fault::code("REQUEST_CHANGED"));
+    let requires_complete = is_answer && !partial;
+    let explanation = answer_text(args, &["explanation"], 16000)?;
+    if !is_answer && explanation.trim().is_empty() {
+        return Err(Fault::code("INVALID_INPUT"));
     }
-    if !files.is_empty() {
-        return Err(Fault::code("FILE_ACCESS_REQUIRED"));
-    }
-    if complete && file_requests.iter().any(|spec| spec["required"] != false) {
+    let answers = validated_answers(&request.form, args, requires_complete)?;
+    let not_checked = answers.iter().any(|a| a["result"] == "not_checked");
+    if is_answer && not_checked && explanation.trim().is_empty() {
         return Err(Fault::code("ANSWER_INCOMPLETE"));
     }
-    let complete = complete && !answers.iter().any(|a| a["result"] == "not_checked");
+    let complete = requires_complete && !not_checked;
     let task = request
         .task
         .as_deref()
         .ok_or_else(|| Fault::code("NOT_FOUND"))?;
     let ticket = messages::ticket(db, work.project, task).await?;
+    let files = validated_files(db, work, task, &request.form, args, requires_complete).await?;
+    if partial && answers.is_empty() && files.is_empty() && explanation.trim().is_empty() {
+        return Err(Fault::code("ANSWER_INCOMPLETE"));
+    }
     let mut verified_digest = None;
     if complete && let Some(attachment) = request.form["target_attachment_id"].as_str() {
         let expected: Option<Vec<u8>> = sqlx::query_scalar(
             "SELECT target_digest::bytea FROM checklist.human_requests WHERE project_id=$1 AND id=$2",
         ).bind(work.project).bind(&request.id).fetch_one(&mut *db).await?;
-        if expected.is_none()
-            || expected != attachment_digest(db, work.project, task, attachment).await?
+        let expected = expected.ok_or_else(|| Fault::code("TARGET_CHANGED"))?;
+        let digest = Digest::from_slice(&expected)?.to_string();
+        if args["target_sha256"].as_str() != Some(digest.as_str())
+            || attachment_digest(db, work.project, task, attachment).await?.as_deref()
+                != Some(expected.as_slice())
         {
             return Err(Fault::code("TARGET_CHANGED"));
         }
-        let inspected = hooks
+        hooks
             .and_then(|hooks| hooks.inspected.as_ref())
             .filter(|proof| {
                 proof.project == work.project
                     && proof.task == task
                     && proof.attachment == attachment
-                    && expected.as_deref() == Some(proof.digest)
+                    && expected == proof.digest
             })
             .ok_or_else(|| Fault::code("EVIDENCE_STALE"))?;
-        verified_digest = Some(Digest::from_slice(inspected.digest)?.to_string());
+        verified_digest = Some(digest);
+    }
+    if complete {
+        crate::owner_inbox::validate_review_answer(db, work.project, &request.id, args)
+            .await.map_err(review_fault)?;
     }
     let response = Uuid::new_v4().to_string();
     let payload = json!({"source_session_id":"human","source_authorization_generation":"human","author_display":"You",
-        "form_identity":current_identity,"answers":answers,"files":[],"explanation":explanation,
+        "form_identity":current_identity,"answers":answers,"files":files,"explanation":explanation,
         "action":action,"complete":complete,"target_sha256":verified_digest});
     sqlx::query(
         "INSERT INTO checklist.request_responses(project_id,id,request_id,revision,form_revision,
@@ -844,14 +833,17 @@ async fn answer(
         request.session.as_deref().zip(request.generation)).await?;
     let gate = if complete && request.details["review_request_id"].is_string() {
         let hooks = hooks.ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-        let decision = (hooks.decide)(
+        let decision = crate::review::apply_human_answer_with_context(
             db,
             work.project,
             &request.id,
             &response,
             owner,
-            hooks.store,
-            args,
+            crate::review::HumanAnswerContext {
+                store: hooks.store,
+                args,
+                archives: &hooks.archives,
+            },
         )
         .await
         .map_err(review_fault)?;
@@ -890,4 +882,85 @@ async fn answer(
     let mut result = view(db, work.project, &request.id).await?;
     result["message"] = note;
     Ok(result)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SelectedObject {
+    object_id: Uuid,
+    object_version: i64,
+    sha256: Digest,
+}
+
+async fn validated_files(
+    db: &mut PgConnection,
+    work: &Write<'_>,
+    task: &str,
+    form: &Value,
+    args: &Value,
+    requires_complete: bool,
+) -> Result<Vec<Value>, Fault> {
+    let files = entry_array(args, "files", "file_request_id", 30)?;
+    let specs = entry_array(form, "file_requests", "id", 30)?;
+    if requires_complete
+        && let Some(missing) = specs.iter().find(|spec| {
+            spec["required"] != false && !files.iter().any(|file| file["file_request_id"] == spec["id"])
+        })
+    {
+        return Err(Fault::Rule("ANSWER_INCOMPLETE", json!({"file_request_id":missing["id"]})));
+    }
+    let mut selected_objects = BTreeMap::new();
+    for file in &files {
+        let spec = specs.iter().find(|spec| spec["id"] == file["file_request_id"])
+            .ok_or_else(|| Fault::code("REQUEST_CHANGED"))?;
+        let kind = spec["kind"].as_str().or_else(|| spec["selection"].as_str());
+        if kind == Some("directory") || file.get("object_refs").is_none() {
+            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+        if file.as_object().is_none_or(|fields| fields.len() != 2) {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+        let limit = if spec["multiple"] == true { 100 } else { 1 };
+        let refs = file["object_refs"].as_array().filter(|refs| (1..=limit).contains(&refs.len()))
+            .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+        let mut seen = BTreeSet::new();
+        for selected in refs {
+            let selected: SelectedObject = serde_json::from_value(selected.clone())
+                .map_err(|_| Fault::code("INVALID_INPUT"))?;
+            if selected.object_version <= 0 || !seen.insert(selected.object_id) {
+                return Err(Fault::code("INVALID_INPUT"));
+            }
+            let expected = (selected.object_version, selected.sha256);
+            if selected_objects.insert(selected.object_id, expected).is_some_and(|prior| prior != expected) {
+                return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+            }
+        }
+    }
+    if !selected_objects.is_empty() {
+        let mut ids = Vec::with_capacity(selected_objects.len());
+        let mut versions = Vec::with_capacity(selected_objects.len());
+        let mut digests = Vec::with_capacity(selected_objects.len());
+        for (id, (version, digest)) in selected_objects {
+            ids.push(id);
+            versions.push(version);
+            digests.push(digest.as_bytes().to_vec());
+        }
+        let current: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT id) FROM (
+               SELECT o.id FROM unnest($1::uuid[],$2::bigint[],$3::bytea[]) selected(id,version,digest)
+               JOIN checklist.objects o ON (o.id,o.object_version,o.sha256)=(selected.id,selected.version,selected.digest)
+               JOIN checklist.uploads u ON u.object_id=o.id
+               JOIN checklist.object_references r ON r.object_id=o.id AND r.project_id=o.project_id
+                 AND r.ticket_id=o.ticket_id AND r.ref_kind='attachment' AND r.representation='original'
+               WHERE o.project_id=$4 AND o.ticket_id=$5 AND u.principal=$6 AND u.state='published'
+                 AND r.active AND o.kind='attachment' AND o.bucket_role='managed' AND o.state='available'
+               ORDER BY o.id,u.id,r.ref_id FOR SHARE OF o,u,r
+             ) matched",
+        ).bind(&ids).bind(versions).bind(digests).bind(work.project).bind(task).bind(&work.actor.principal)
+            .fetch_one(&mut *db).await?;
+        if current != ids.len() as i64 {
+            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+    }
+    Ok(files.into_iter().cloned().collect())
 }

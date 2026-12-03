@@ -382,5 +382,6 @@ pub async fn recheck_archive_item(
     object: Uuid,
     own_intent: Option<Uuid>,
 ) -> Result<bytes::CleanupTarget, Error> {
-    bytes::recheck(db, project, job, object, own_intent, true).await
+    bytes::recheck(db, project, job, object, own_intent, true)
+        .await.map_err(bytes::compatibility_recheck_error)
 }

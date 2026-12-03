@@ -169,7 +169,7 @@ pub(crate) async fn body_for_storage(
     Ok(ReceiptBody::Payload(save_payload(db, &bytes).await?))
 }
 
-pub(super) async fn save_payload(db: &mut PgConnection, bytes: &[u8]) -> Result<Uuid, Error> {
+pub(crate) async fn save_payload(db: &mut PgConnection, bytes: &[u8]) -> Result<Uuid, Error> {
     if bytes.len() > 16 * 1024 * 1024 {
         return Err(Error::InvalidInput);
     }
@@ -207,9 +207,12 @@ async fn divide(db: &mut PgConnection, record: &Record) -> Result<(Value, Option
                     "enabled",
                     "starter_id",
                     "kind",
+                    "type_revision_id",
+                    "publication_ready",
                     "instruction_id",
                     "draft_target_id",
                     "manifest_id",
+                    "page_count",
                     "last_decision_id",
                     "stale_predecessor_decision_id",
                     "order",

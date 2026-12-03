@@ -266,7 +266,16 @@ pub async fn apply(
 ) -> Result<(), Error> {
     let scope = owner_scope(db, issuer, project).await?;
     let digest = hash_bytes(&request.digest).map_err(|_| Error::Changed)?;
-    pin(db, project, request.schedule_id, &scope, &digest, job).await
+    pin(
+        db,
+        project,
+        request.schedule_id,
+        &scope,
+        &digest,
+        job,
+        Some(issuer.id),
+    )
+    .await
 }
 
 /// Automatic callers take a fresh bounded set and go through the same pin and
@@ -280,8 +289,33 @@ pub async fn automatic(
     let scope = fingerprint(&("automatic", project))?;
     let summary = freeze(db, project, &scope, filter).await?;
     let digest = hash_bytes(&summary.digest).map_err(|_| Error::Unproved)?;
-    pin(db, project, summary.id, &scope, &digest, job).await?;
+    pin(db, project, summary.id, &scope, &digest, job, None).await?;
     Ok(summary)
+}
+
+/// The caller holds a verified-primary write and enqueues the frozen job in
+/// the same transaction. A keyset advances even when the candidate changes.
+pub async fn automatic_candidate(
+    db: &mut PgConnection,
+    after: Option<(&str, &str)>,
+) -> Result<Option<(String, String, OffsetDateTime)>, Error> {
+    super::lock(db).await?;
+    let (project, ticket) = after.unzip();
+    Ok(sqlx::query_as(
+        "SELECT t.project_id::text,t.id::text,statement_timestamp()
+         FROM checklist.tickets t JOIN checklist.statuses s
+           ON (s.project_id,s.id)=(t.project_id,t.status_id)
+         JOIN checklist.projects p ON p.id=t.project_id AND NOT p.archived
+         WHERE ($1::text IS NULL OR (t.project_id,t.id)>($1,$2)) AND t.closed_at IS NOT NULL
+           AND (t.purged OR s.category IN ('done','completed','canceled','cancelled'))
+           AND EXISTS(SELECT FROM checklist.objects o WHERE (o.project_id,o.ticket_id)=(t.project_id,t.id)
+                AND o.bucket_role='managed' AND o.state='available' AND o.retain_until<=statement_timestamp()
+                AND checklist.clear_object_reason(o,statement_timestamp()) IS NULL)
+           AND NOT EXISTS(SELECT FROM checklist.storage_jobs j WHERE j.project_id=t.project_id
+                AND j.state IN ('queued','running') AND (j.task_id=t.id
+                  OR (j.kind='object_clear_schedule' AND j.details->>'automatic_ticket_id'=t.id)))
+         ORDER BY t.project_id,t.id LIMIT 1",
+    ).bind(project).bind(ticket).fetch_optional(db).await?)
 }
 
 async fn freeze(
@@ -311,6 +345,7 @@ async fn pin(
     scope: &[u8; 32],
     digest: &[u8; 32],
     job: Uuid,
+    owner_device_id: Option<&str>,
 ) -> Result<(), Error> {
     let count: i32 = sqlx::query_scalar(
         "SELECT item_count FROM checklist.clear_schedules
@@ -328,9 +363,11 @@ async fn pin(
         "INSERT INTO checklist.storage_jobs
           (id,project_id,revision,kind,state,created_at,updated_at,item_count,processed_count,cleared_bytes,details)
          SELECT $1,$2,1,'object_clear_schedule','queued',clock_timestamp(),clock_timestamp(),$3,0,0,
-                jsonb_build_object('incarnation',incarnation,'schedule_id',$4::uuid)
+                jsonb_build_object('incarnation',incarnation,'schedule_id',$4::uuid,
+                                   'owner_device_id',$5::text)
          FROM checklist.installation WHERE singleton AND admission_mode='writable'",
-    ).bind(job.to_string()).bind(project).bind(i64::from(count)).bind(schedule).execute(&mut *db).await?;
+    ).bind(job.to_string()).bind(project).bind(i64::from(count)).bind(schedule).bind(owner_device_id)
+        .execute(&mut *db).await?;
     sqlx::query("UPDATE checklist.clear_schedules SET applied_job_id=$2 WHERE id=$1")
         .bind(schedule)
         .bind(job.to_string())
@@ -387,6 +424,45 @@ async fn owner_scope(
         incarnation,
         project,
     ))
+}
+
+/// Reuse the reviewed digest, which already binds the device and both grant
+/// generations. Take the identity locks before the retention and job locks.
+pub(crate) async fn worker_authorized(
+    db: &mut PgConnection,
+    worker_job: Uuid,
+    incarnation: Uuid,
+) -> Result<bool, Error> {
+    let (project, owner, scope): (String, Option<String>, Option<Vec<u8>>) = sqlx::query_as(
+        "SELECT j.project_id::text,j.details->>'owner_device_id',s.scope_digest::bytea
+         FROM checklist.worker_jobs w JOIN checklist.storage_jobs j ON j.id=w.target_id
+         LEFT JOIN checklist.clear_schedules s ON s.applied_job_id=j.id AND s.project_id=j.project_id
+           AND j.details->>'schedule_id'=s.id::text
+         WHERE w.id=$1 AND w.kind='object_clear_schedule' AND j.kind=w.kind
+           AND j.details->>'incarnation'=$2",
+    )
+    .bind(worker_job)
+    .bind(incarnation.to_string())
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Error::Forbidden)?;
+    let Some(scope) = scope else { return Ok(false) };
+    let current = if let Some(owner) = owner.as_deref() {
+        let issuer = Issuer {
+            id: owner,
+            owner: true,
+            capability: "owner",
+            write: true,
+        };
+        match owner_scope(db, &issuer, &project).await {
+            Ok(current) => current,
+            Err(Error::Forbidden) => return Ok(false),
+            Err(error) => return Err(error),
+        }
+    } else {
+        fingerprint(&("automatic", &project))?
+    };
+    Ok(current.as_slice() == scope)
 }
 
 pub(crate) fn fingerprint(value: &impl Serialize) -> Result<[u8; 32], Error> {

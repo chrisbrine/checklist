@@ -45,6 +45,10 @@ pub struct Coverage {
 }
 
 impl Coverage {
+    pub(crate) fn project_ids(&self) -> Vec<&str> {
+        self.projects.iter().map(|(id, _)| id.as_str()).collect()
+    }
+
     pub fn new(
         subject: Subject,
         mut projects: Vec<(String, i64)>,
@@ -87,7 +91,7 @@ impl Coverage {
         }
     }
 
-    fn binding(&self, identity: Identity) -> Value {
+    pub(crate) fn binding(&self, identity: Identity) -> Value {
         json!([
             identity.server_id,
             identity.incarnation,

@@ -133,6 +133,9 @@ impl IdentityService {
         approving_owner: Option<ApprovalOwner>,
     ) -> Result<ApprovedEnrollment, Error> {
         target.validate(purpose)?;
+        if purpose.audience() == Audience::Machine && target.issuer_id == "unknown" {
+            return Err(Error::InvalidInput);
+        }
         if approving_owner.is_none() != (purpose == Purpose::FirstOwner) {
             return Err(Error::Unauthorized);
         }

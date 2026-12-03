@@ -110,7 +110,9 @@ impl Request {
                 "range",
                 "content-length",
                 "connection",
+                "cache-control",
                 "accept",
+                "accept-language",
                 "accept-encoding",
                 "user-agent",
             ]
@@ -123,7 +125,9 @@ impl Request {
         // A single HTTP/1.1 request per connection. Reject upgrade and any declared extension.
         if single(req.headers, "connection")?.is_some_and(|value| {
             !value.eq_ignore_ascii_case("close") && !value.eq_ignore_ascii_case("keep-alive")
-        }) {
+        }) || single(req.headers, "cache-control")?.is_some_and(|value| value != "no-store")
+            || single(req.headers, "accept-encoding")?.is_some_and(|value| value != "identity")
+        {
             return Err(Error::BadRequest);
         }
         let id = single(req.headers, GRANT_HEADER)?.ok_or(Error::Forbidden)?;
@@ -287,5 +291,56 @@ pub(super) fn client_response(error: Error) -> &'static [u8] {
         Error::Backend => b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         Error::Unavailable => b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
         _ => b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOST: &str = "objects.test";
+    const APP_FIELDS: &str = "Cache-Control: no-store\r\nAccept-Encoding: identity\r\nAccept: */*\r\nAccept-Language: en-CA,en;q=0.9\r\nUser-Agent: ChecklistApp/fixture\r\nConnection: keep-alive\r\n";
+    const GRANT: &str = "X-Checklist-Grant: 01234567-89ab-4cde-8f01-23456789abcd\r\n";
+
+    #[test]
+    fn app_metadata_is_consumed_and_the_signed_fields_stay_closed() {
+        for (method, signed) in [
+            ("GET", "Range: bytes=2-4\r\n"),
+            (
+                "PUT",
+                "Content-Length: 3\r\nx-amz-checksum-sha256: fixture\r\n",
+            ),
+        ] {
+            let head = format!(
+                "{method} /exact?query=literal HTTP/1.1\r\nHost: {HOST}\r\n{GRANT}{signed}"
+            );
+            let parse = |text: &str| Request::parse(text.as_bytes(), HOST);
+            let accepted = format!("{head}{APP_FIELDS}\r\n");
+            let request = parse(&accepted).expect("app-shaped transfer request");
+            let upstream = request.to_garage(HOST);
+            assert!(upstream.starts_with(&format!("{method} /exact?query=literal HTTP/1.1\r\n")));
+            assert!(upstream.contains(signed));
+            assert_eq!(upstream.matches("Cache-Control: no-store\r\n").count(), 1);
+            for stripped in [
+                "Accept-Encoding",
+                "Accept-Language",
+                "Accept",
+                "User-Agent",
+                "keep-alive",
+            ] {
+                assert!(!upstream.contains(stripped));
+            }
+            for invalid in [
+                format!("{head}{APP_FIELDS}Cache-Control: no-store\r\n\r\n"),
+                format!("{head}{APP_FIELDS}Authorization: unknown\r\n\r\n"),
+                accepted.replace("no-store", "max-age=600"),
+                accepted.replace("identity", "gzip"),
+                accepted.replace(GRANT, &GRANT.repeat(2)),
+                accepted.replace(&format!("Host: {HOST}"), "Host: changed.test"),
+                accepted.replace(GRANT, ""),
+            ] {
+                assert!(parse(&invalid).is_err());
+            }
+        }
     }
 }

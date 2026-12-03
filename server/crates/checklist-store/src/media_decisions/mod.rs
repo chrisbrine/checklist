@@ -5,16 +5,21 @@ mod context;
 mod decisions;
 mod deletion;
 mod examples;
+mod results;
 mod rework;
 mod service;
 mod successor;
+mod terminal;
 
 pub use checklist_domain::media_decisions::{METHODS, Method};
 pub use deletion::{check_deletion_projection, project_deletion_result, recheck_round_item};
 pub use service::{DeletionProgress, MediaDecisions, PreparedDeletion};
 pub use successor::target_candidates;
+pub use terminal::{TerminalMediaNotes, ticket_terminated};
+mod warning_dispatch;
 
 pub use crate::media_authoring::Fault;
+pub(crate) use bulk::reserved_chunk_command;
 use crate::media_authoring::{self as media, Admission, Record, get_record};
 use checklist_domain::media_decisions::{entity, revision};
 use serde_json::{Value, json};

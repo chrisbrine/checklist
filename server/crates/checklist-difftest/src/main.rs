@@ -1,17 +1,22 @@
-use checklist_difftest::invocation::Comparison;
+use checklist_difftest::invocation::{Comparison, paired_tests};
 use std::{
     env,
+    fs::OpenOptions,
+    io::Write,
     process::{Command, ExitCode},
 };
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = env::args().skip(1).collect();
-    if let Err(error) = Comparison::parse(args.clone()) {
-        eprintln!("{error}");
-        eprintln!(
-            "Usage: checklist-difftest compare --suite PACKAGE [--case CASE] --rust-url http://127.0.0.1:PORT --evidence FILE|-"
-        );
-        return ExitCode::FAILURE;
+    let comparison = match Comparison::parse(args.clone()) {
+        Ok(comparison) => comparison,
+        Err(error) => return fail(error),
+    };
+    if comparison.suite == "3I" {
+        return assembled(comparison).map_or_else(|error| fail(&error), |()| ExitCode::SUCCESS);
+    }
+    if comparison.suite != "2D" {
+        return fail("comparison suites are 2D and 3I");
     }
     let evidence_flag = args
         .iter()
@@ -61,4 +66,90 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+fn fail(error: &str) -> ExitCode {
+    eprintln!("{error}");
+    ExitCode::FAILURE
+}
+
+fn assembled(comparison: Comparison) -> Result<(), String> {
+    if comparison.rust_listener.port() != 0 {
+        return Err(
+            "3I owns its disposable listeners and requires --rust-url http://127.0.0.1:0".into(),
+        );
+    }
+    let tests: Vec<_> = paired_tests(comparison.case.as_deref()).collect();
+    if tests.is_empty() {
+        return Err("no registered Swift equivalent for the requested 3I case".into());
+    }
+    let candidate =
+        env::var("CHECKLIST_3I_CANDIDATE").map_err(|_| "missing CHECKLIST_3I_CANDIDATE")?;
+    if candidate.len() != 64
+        || !candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return Err("expected a lowercase SHA-256 3I candidate".into());
+    }
+    if env::var_os("CHECKLIST_3I_REFERENCE_DIR").is_none() {
+        return Err("missing CHECKLIST_3I_REFERENCE_DIR".into());
+    }
+    let mut receipt = format!("3I Swift comparison candidate {candidate}\n");
+    for (target, is_parity) in [("catalog", false), ("parity", true)] {
+        let selected: Vec<_> = tests
+            .iter()
+            .filter(|test| test.starts_with("parity::") == is_parity)
+            .collect();
+        if selected.is_empty() {
+            continue;
+        }
+        let mut invocation = Command::new(env!("CARGO"));
+        invocation
+            .args([
+                "test",
+                "--locked",
+                "-p",
+                "checklist-difftest",
+                "--features",
+                "assembled-3i",
+                "--test",
+                target,
+                "--",
+                "--exact",
+                "--test-threads=1",
+                "--show-output",
+            ])
+            .args(selected.iter().copied())
+            .env("CHECKLIST_3I_REQUIRE_REFERENCE", "1")
+            .env("NO_COLOR", "1");
+        let output = invocation
+            .output()
+            .map_err(|error| format!("start 3I {target}: {error}"))?;
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        eprint!("{}", String::from_utf8_lossy(&output.stderr));
+        if !output.status.success() {
+            eprint!("{stdout}");
+            return Err(format!("3I {target} exited {}", output.status));
+        }
+        for test in selected {
+            let passed = format!("test {test} ... ok");
+            if !stdout.lines().any(|line| line == passed) {
+                return Err(format!("3I {target} did not pass registered case {test}"));
+            }
+            receipt.push_str(&format!("passed {target} {test}\n"));
+        }
+        receipt.push_str(&stdout);
+    }
+    if comparison.evidence.as_os_str() == "-" {
+        print!("{receipt}");
+    } else {
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&comparison.evidence)
+            .and_then(|mut file| file.write_all(receipt.as_bytes()))
+            .map_err(|error| format!("write 3I comparison evidence: {error}"))?;
+    }
+    Ok(())
 }

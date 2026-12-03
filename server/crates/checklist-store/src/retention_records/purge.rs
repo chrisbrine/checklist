@@ -255,6 +255,7 @@ pub(super) async fn apply(
     let task = &plan.ticket.id;
     let expired = receipts::retire(db, &plan.receipts, &plan.projections, &plan.snapshots).await?;
     receipts::advance_removal(db, project).await?;
+    crate::project_transfer::retire_for_purged_ticket(db, project, task).await?;
     let removed_ids: Vec<_> = plan.removed.iter().map(|entry| entry.id.clone()).collect();
     // The original ownership proof is in exact object descriptors. A large
     // inventory of removed record IDs is unnecessary after leaving that graph.

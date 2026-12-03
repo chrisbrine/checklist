@@ -6,7 +6,8 @@ use super::pairing::{ApprovalOwner, current_key, live_issuer, revoke_keys_and_fa
 use super::{ApprovedEnrollment, AuthError, Challenge, IdentityService, Subject, now};
 use crate::admission::{
     Access, Admission, Authorize, Caller, Command, CommandDigest, CommandId, CommandOutcome,
-    Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal, TransactionWork,
+    CommandScope, DesignatedProject, Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope,
+    Terminal, TransactionWork, designated_request_method,
 };
 use crate::base::{Error, Lane, check_identity};
 use checklist_domain::identity::{
@@ -77,6 +78,39 @@ pub struct AgentAction {
     pub permission: Permission,
 }
 
+pub struct AgentCommand<'a> {
+    pub project: &'a str,
+    pub action: AgentAction,
+    pub mutation: Mutation<'a>,
+    pub args: &'a Value,
+}
+
+pub(super) enum AgentScope {
+    Project(i64),
+    Designated(crate::communication::Designation, i64),
+}
+
+impl AgentScope {
+    pub(super) fn bind<'a>(&'a self, project: &'a str, method: &'static str) -> CommandScope<'a> {
+        match self {
+            Self::Project(grant_generation) => CommandScope::Ordinary(Scope::Project {
+                id: project,
+                grant_generation: *grant_generation,
+            }),
+            Self::Designated(designation, home_grant_generation) => {
+                CommandScope::Designated(DesignatedProject {
+                    id: project,
+                    home: &designation.home_project,
+                    home_grant_generation: *home_grant_generation,
+                    designation_id: designation.id,
+                    designation_generation: designation.generation,
+                    method,
+                })
+            }
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Authority<'a> {
     Owner {
@@ -90,6 +124,14 @@ struct Policy<'a> {
     service: &'a IdentityService,
     access: &'a str,
     authority: Authority<'a>,
+    preparation: Option<Preparation<'a>>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Preparation<'a> {
+    ProjectWork(&'a str),
+    Workflow(&'a super::workflow::Preparation),
+    RevokeIssuer(&'a str, &'a Mutex<Option<crate::triages::SessionWorkFences>>),
 }
 
 struct OwnerAttempt<'a> {
@@ -98,6 +140,7 @@ struct OwnerAttempt<'a> {
     id: CommandId,
     digest: Digest,
     signature: Option<&'a OwnerHeaders>,
+    args: &'a Value,
 }
 
 impl IdentityService {
@@ -118,6 +161,7 @@ impl IdentityService {
                     service: self,
                     access,
                     authority,
+                    preparation: None,
                 },
             )
             .await
@@ -176,15 +220,44 @@ impl IdentityService {
         &self,
         access: &str,
         command: OwnerCommand<'_>,
+        apply: F,
+    ) -> Result<Receipt, AuthError>
+    where
+        F: for<'db> FnMut(&'db mut PgConnection, VerifiedOwner) -> CommandFuture<'db> + Send,
+    {
+        self.submit_owner_with_preparation(access, command, None, apply).await
+    }
+
+    pub(crate) async fn submit_owner_with_work_fence<F>(
+        &self,
+        access: &str,
+        command: OwnerCommand<'_>,
+        prepare_work: bool,
+        apply: F,
+    ) -> Result<Receipt, AuthError>
+    where
+        F: for<'db> FnMut(&'db mut PgConnection, VerifiedOwner) -> CommandFuture<'db> + Send,
+    {
+        let preparation = if prepare_work {
+            Some(Preparation::ProjectWork(command.project.ok_or(Error::InvalidInput)?))
+        } else {
+            None
+        };
+        self.submit_owner_with_preparation(access, command, preparation, apply)
+            .await
+    }
+
+    pub(super) async fn submit_owner_with_preparation<F>(
+        &self,
+        access: &str,
+        command: OwnerCommand<'_>,
+        preparation: Option<Preparation<'_>>,
         mut apply: F,
     ) -> Result<Receipt, AuthError>
     where
         F: for<'db> FnMut(&'db mut PgConnection, VerifiedOwner) -> CommandFuture<'db> + Send,
     {
         validate_args(command.args)?;
-        let (subject, scope) = self
-            .subject_scope(access, Audience::Owner, command.project)
-            .await?;
         let digest = CommandDigest::from_normalized(command.method, command.project, command.args)?;
         let attempt = OwnerAttempt {
             method: command.method,
@@ -192,52 +265,77 @@ impl IdentityService {
             id: command.command_id.parse()?,
             digest: Digest::from_slice(digest.bytes()).map_err(Error::from)?,
             signature: command.signature,
+            args: command.args,
         };
-        let policy = Policy {
-            service: self,
-            access,
-            authority: Authority::Owner {
-                attempt: Some(&attempt),
-                receipt: None,
-            },
-        };
-        let stored = Command {
-            caller: subject.caller(),
-            scope,
-            method: command.method,
-            wire_id: command.command_id,
-            proof: command.admission,
-            digest,
-            legacy_digest: command.legacy_digest,
-            removal_scope: command.removal_scope,
-            removes_content: command.removes_content,
-        };
-        let verified = command.signature.map(|headers| VerifiedOwner {
-            proof_id: headers.challenge_id,
-            principal: subject.principal.clone(),
-            device: ApprovalOwner {
-                issuer_id: subject.id.clone(),
-                generation: subject.generation,
-            },
-        });
-        self.store
-            .submit(&stored, &policy, async move |db| {
-                let proof = verified.clone().ok_or(Error::Unauthorized)?;
-                apply(db, proof).await
-            })
-            .await
-            .map_err(AuthError::from)
+        let result = async {
+            let (subject, scope) = self
+                .subject_scope(access, Audience::Owner, command.project)
+                .await?;
+            let policy = Policy {
+                service: self,
+                access,
+                authority: Authority::Owner {
+                    attempt: Some(&attempt),
+                    receipt: None,
+                },
+                preparation,
+            };
+            let stored = Command {
+                caller: subject.caller(),
+                scope,
+                method: command.method,
+                wire_id: command.command_id,
+                proof: command.admission,
+                digest,
+                legacy_digest: command.legacy_digest,
+                removal_scope: command.removal_scope,
+                removes_content: command.removes_content,
+            };
+            let verified = command.signature.map(|headers| VerifiedOwner {
+                proof_id: headers.challenge_id,
+                principal: subject.principal.clone(),
+                device: ApprovalOwner {
+                    issuer_id: subject.id.clone(),
+                    generation: subject.generation,
+                },
+            });
+            Ok(self.store
+                .submit(&stored, &policy, async move |db| {
+                    let proof = verified.clone().ok_or(Error::Unauthorized)?;
+                    apply(db, proof).await
+                })
+                .await?)
+        }
+        .await;
+        match result {
+            Err(error)
+                if !matches!(
+                    error,
+                    AuthError::Unauthenticated
+                        | AuthError::Store(
+                            Error::OwnerProofRefused
+                                | Error::IdempotencyConflict
+                                | Error::AdmissionRequired
+                        )
+                ) =>
+            {
+                Err(self.owner_recovery_error(
+                    access, attempt.id, command.project, Some((command.method, &digest)), error,
+                ).await)
+            }
+            result => result,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub async fn submit_agent<F>(
-        &self,
-        access: &str,
-        project: &str,
+    pub async fn submit_agent<'a, F>(
+        &'a self,
+        access: &'a str,
+        project: &'a str,
         action: AgentAction,
-        command_id: &str,
-        admission: Option<&str>,
-        args: &Value,
+        command_id: &'a str,
+        admission: Option<&'a str>,
+        args: &'a Value,
         apply: F,
     ) -> Result<Receipt, Error>
     where
@@ -245,27 +343,162 @@ impl IdentityService {
             &'db mut PgConnection,
         ) -> Result<TransactionWork<CommandOutcome>, Error>,
     {
-        validate_args(args)?;
+        self.submit_agent_with_preparation(
+            access,
+            AgentCommand {
+                project,
+                action,
+                mutation: Mutation {
+                    command_id,
+                    admission,
+                    signature: None,
+                },
+                args,
+            },
+            None,
+            apply,
+        )
+        .await
+    }
+
+    pub fn submit_agent_boxed<'a, C, F>(
+        &'a self,
+        access: &'a str,
+        command: AgentCommand<'a>,
+        context: C,
+        apply: F,
+    ) -> futures_util::future::BoxFuture<'a, Result<Receipt, Error>>
+    where
+        C: Send + 'static,
+        F: for<'db> FnMut(&'db mut PgConnection, &'db mut C) -> CommandFuture<'db> + Send + 'static,
+    {
+        self.submit_prepared_agent_boxed(access, command, None, context, apply)
+    }
+
+    /// The communication callback receives the exact authority chosen for admission.
+    pub fn submit_agent_communication<'a, C, F>(
+        &'a self,
+        access: &'a str,
+        command: AgentCommand<'a>,
+        mut context: C,
+        mut apply: F,
+    ) -> futures_util::future::BoxFuture<'a, Result<Receipt, AuthError>>
+    where
+        C: Send + 'static,
+        F: for<'db> FnMut(
+                &'db mut PgConnection,
+                &'db mut C,
+                &'db Subject,
+                bool,
+            ) -> CommandFuture<'db>
+            + Send
+            + 'static,
+    {
+        Box::pin(async move {
+            validate_args(command.args)?;
+            let (subject, observed) = self
+                .agent_command_scope(access, command.project, command.action)
+                .await?;
+            let scope = observed.bind(command.project, command.action.method);
+            let designated = scope.designated_method().is_some();
+            let actor = subject.clone();
+            self.submit_agent_scoped(access, command, None, (&subject, scope), async move |db| {
+                apply(db, &mut context, &actor, designated).await
+            })
+            .await
+            .map_err(AuthError::from)
+        })
+    }
+
+    pub(super) fn submit_prepared_agent_boxed<'a, C, F>(
+        &'a self,
+        access: &'a str,
+        command: AgentCommand<'a>,
+        preparation: Option<&'a super::workflow::Preparation>,
+        mut context: C,
+        mut apply: F,
+    ) -> futures_util::future::BoxFuture<'a, Result<Receipt, Error>>
+    where
+        C: Send + 'static,
+        F: for<'db> FnMut(&'db mut PgConnection, &'db mut C) -> CommandFuture<'db> + Send + 'static,
+    {
+        Box::pin(self.submit_agent_with_preparation(
+            access,
+            command,
+            preparation,
+            async move |db| apply(db, &mut context).await,
+        ))
+    }
+
+    pub(super) async fn submit_agent_with_preparation<'a, F>(
+        &'a self,
+        access: &'a str,
+        command: AgentCommand<'a>,
+        preparation: Option<&'a super::workflow::Preparation>,
+        apply: F,
+    ) -> Result<Receipt, Error>
+    where
+        F: for<'db> AsyncFnMut(
+            &'db mut PgConnection,
+        ) -> Result<TransactionWork<CommandOutcome>, Error>,
+    {
+        validate_args(command.args)?;
         let (subject, scope) = self
-            .subject_scope(access, Audience::Agent, Some(project))
+            .subject_scope(access, Audience::Agent, Some(command.project))
             .await?;
+        self.submit_agent_scoped(
+            access,
+            command,
+            preparation,
+            (&subject, CommandScope::Ordinary(scope)),
+            apply,
+        )
+        .await
+    }
+
+    async fn submit_agent_scoped<F>(
+        &self,
+        access: &str,
+        command: AgentCommand<'_>,
+        preparation: Option<&super::workflow::Preparation>,
+        (subject, scope): (&Subject, CommandScope<'_>),
+        apply: F,
+    ) -> Result<Receipt, Error>
+    where
+        F: for<'db> AsyncFnMut(
+            &'db mut PgConnection,
+        ) -> Result<TransactionWork<CommandOutcome>, Error>,
+    {
+        let AgentCommand {
+            project,
+            action,
+            mutation,
+            args,
+        } = command;
         let policy = Policy {
             service: self,
             access,
             authority: Authority::Agent(Some(action)),
+            preparation: preparation.map(Preparation::Workflow).or_else(|| {
+                (action.method == crate::source_capture::METHOD
+                    || crate::native_handoff::WORKER_COMMANDS.contains(&action.method))
+                    .then_some(Preparation::ProjectWork(project))
+            }),
         };
         let stored = Command {
             caller: subject.caller(),
-            scope,
+            scope: scope.grant_scope(),
             method: action.method,
-            wire_id: command_id,
-            proof: admission,
+            wire_id: mutation.command_id,
+            proof: mutation.admission,
             digest: CommandDigest::from_normalized(action.method, Some(project), args)?,
             legacy_digest: None,
             removal_scope: RemovalScope::Project,
             removes_content: false,
         };
-        self.store.submit(&stored, &policy, apply).await
+        self.store
+            .submit_in_scope(&stored, scope, &policy, apply)
+            .await
     }
 
     pub async fn owner_receipt(
@@ -274,18 +507,70 @@ impl IdentityService {
         project: Option<&str>,
         id: &str,
     ) -> Result<Receipt, Error> {
-        let (subject, scope) = self.subject_scope(access, Audience::Owner, project).await?;
-        let policy = Policy {
-            service: self,
-            access,
-            authority: Authority::Owner {
-                attempt: None,
-                receipt: Some(id.parse()?),
-            },
+        let command_id = id.parse()?;
+        let result = async {
+            let (subject, scope) = self.subject_scope(access, Audience::Owner, project).await?;
+            let policy = Policy {
+                service: self,
+                access,
+                authority: Authority::Owner {
+                    attempt: None,
+                    receipt: Some(command_id),
+                },
+                preparation: None,
+            };
+            self.store.command_status(subject.caller(), scope, id, &policy).await
+        }
+        .await;
+        match result {
+            Ok(receipt) => Ok(receipt),
+            Err(error) => Err(self
+                .owner_recovery_error(access, command_id, project, None, error.into())
+                .await.into()),
+        }
+    }
+
+    // Recover only the ID after authenticating the original device and proving
+    // that its exact command is already durable. This never authorizes projection.
+    async fn owner_recovery_error(
+        &self,
+        access: &str,
+        id: CommandId,
+        project: Option<&str>,
+        intent: Option<(&str, &CommandDigest)>,
+        error: AuthError,
+    ) -> AuthError {
+        if matches!(error, AuthError::Store(Error::ReceiptUnavailable { .. } | Error::ResultExpired)) {
+            return error;
+        }
+        let canonical = id.to_string();
+        let proved = async {
+            let (mut tx, subject) = self.scoped_snapshot(access, Audience::Owner).await?;
+            let found: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM checklist.commands c
+                 WHERE c.principal=$1 AND c.command_id=$2 AND c.project_id IS NOT DISTINCT FROM $3
+                   AND ($4::text IS NULL OR (c.method=$4 AND c.digest=$5))
+                   AND $6=(SELECT p.device_id FROM checklist.owner_proofs p
+                           WHERE p.principal=c.principal AND p.command_id=$7 AND p.incarnation=$8
+                           ORDER BY p.admitted_at LIMIT 1))",
+            )
+            .bind(&subject.principal)
+            .bind(&canonical)
+            .bind(project)
+            .bind(intent.map(|(method, _)| method))
+            .bind(intent.map(|(_, digest)| digest.bytes()))
+            .bind(&subject.id)
+            .bind(id.as_uuid())
+            .bind(self.store.identity().incarnation)
+            .fetch_one(&mut *tx).await?;
+            tx.commit().await?;
+            Ok::<_, AuthError>(found)
         };
-        self.store
-            .command_status(subject.caller(), scope, id, &policy)
-            .await
+        if matches!(proved.await, Ok(true)) {
+            Error::receipt_unavailable(&canonical, error.into()).into()
+        } else {
+            error
+        }
     }
 
     pub async fn agent_receipt(
@@ -295,17 +580,32 @@ impl IdentityService {
         action: AgentAction,
         id: &str,
     ) -> Result<Receipt, Error> {
-        let (subject, scope) = self
-            .subject_scope(access, Audience::Agent, Some(project))
-            .await?;
+        let (subject, observed) = self.agent_command_scope(access, project, action).await?;
+        let scope = observed.bind(project, action.method);
         let policy = Policy {
             service: self,
             access,
             authority: Authority::Agent(Some(action)),
+            preparation: None,
         };
         self.store
-            .command_status(subject.caller(), scope, id, &policy)
+            .command_status_in_scope(subject.caller(), scope, id, &policy)
             .await
+    }
+
+    async fn agent_command_scope(
+        &self,
+        access: &str,
+        project: &str,
+        action: AgentAction,
+    ) -> Result<(Subject, AgentScope), AuthError> {
+        let (mut tx, installation) = self.store.begin(Lane::Read).await?;
+        let subject = self
+            .check_access(&mut tx, access, Audience::Agent, installation.authority_epoch)
+            .await?;
+        let scope = agent_scope(&mut tx, &subject, project, action).await?;
+        tx.commit().await.map_err(Error::from)?;
+        Ok((subject, scope))
     }
 
     pub async fn with_agent_authority<T, F>(
@@ -405,29 +705,32 @@ impl IdentityService {
             }
             // A terminal or still-queued replay cannot create a new owner proof.
             // Recoverable operations need fresh owner presence to admit more work.
+            let canonical = attempt.id.to_string();
+            let unavailable = |error| Error::receipt_unavailable(&canonical, error);
             let recoverable = sqlx::query_scalar!(
                 r#"SELECT (state='failed' AND recoverable AND incarnation=$3) AS "recoverable!"
                    FROM checklist.operations WHERE principal=$1 AND command_id=$2 FOR UPDATE"#,
                 &subject.principal,
-                attempt.id.to_string(),
+                canonical,
                 self.store.identity().incarnation,
             )
             .fetch_optional(&mut *db)
-            .await?;
+            .await.map_err(Error::from).map_err(unavailable)?;
             if recoverable != Some(true) {
                 return Ok(());
             }
             let (envelope, _) = self
                 .verify_owner(db, subject, attempt, grant_generation)
-                .await?;
-            return consume(db, envelope.challenge_id).await;
+                .await.map_err(unavailable)?;
+            return consume(db, envelope.challenge_id).await.map_err(unavailable);
         }
 
+        let headers = attempt.signature.ok_or(Error::Unauthorized)?;
         let (envelope, key) = self
             .verify_owner(db, subject, attempt, grant_generation)
-            .await?;
-        consume(db, envelope.challenge_id).await?;
-        let headers = attempt.signature.ok_or(Error::Unauthorized)?;
+            .await
+            .map_err(fresh_proof_error)?;
+        consume(db, envelope.challenge_id).await.map_err(fresh_proof_error)?;
         let fingerprint = key.fingerprint();
         sqlx::query!(
             "INSERT INTO checklist.owner_proofs
@@ -495,7 +798,7 @@ impl IdentityService {
         Ok((envelope, key))
     }
 
-    async fn check_original_device(
+    pub(super) async fn check_original_device(
         &self,
         db: &mut PgConnection,
         subject: &Subject,
@@ -567,7 +870,9 @@ impl IdentityService {
                 },
             )
             .await?;
-        let mut issued = issued.lock().map_err(|_| Error::Conflict)?.take();
+        let mut issued = issued.lock().map_err(|_| {
+            Error::receipt_unavailable(&receipt.command_id, Error::Conflict)
+        })?.take();
         // A cancelled transaction attempt can have generated an unused code.
         // Publish a code only when its exact non-secret locator committed.
         if let Some(approved) = &issued
@@ -587,9 +892,16 @@ impl IdentityService {
     ) -> Result<Receipt, AuthError> {
         let args = json!({"issuer_id": issuer});
         let issuer = issuer.to_owned();
-        self.submit_owner(access, signed.owner_command("POST /v1/auth/issuers/{id}/revoke", &args), move |db, _| {
+        let target = issuer.clone();
+        let fences = Arc::new(Mutex::new(None));
+        let apply_fences = fences.clone();
+        self.submit_owner_with_preparation(
+            access, signed.owner_command("POST /v1/auth/issuers/{id}/revoke", &args),
+            Some(Preparation::RevokeIssuer(&target, &fences)), move |db, owner| {
             let issuer = issuer.clone();
+            let fences = apply_fences.clone();
             Box::pin(async move {
+            let fences = fences.lock().map_err(|_| Error::Conflict)?.take().ok_or(Error::Conflict)?;
             let target = live_issuer(db, &issuer, true).await?;
             let changed = sqlx::query!(
                 "UPDATE checklist.issuer_bindings SET generation=generation+1,revoked_at=clock_timestamp()
@@ -600,6 +912,7 @@ impl IdentityService {
                 return Err(Error::Unauthorized);
             }
             revoke_keys_and_families(db, &issuer).await?;
+            let mut work = success(json!({"issuer_id": issuer}));
             if target.kind == Audience::Agent.issuer_kind() {
                 sqlx::query!(
                     "UPDATE checklist.sessions
@@ -607,14 +920,15 @@ impl IdentityService {
                      WHERE id=$1",
                     &issuer,
                 ).execute(&mut *db).await?;
-                sqlx::query!(
-                    "UPDATE checklist.triage_orchestrations
-                     SET state='fenced',ended_at=clock_timestamp(),revision=revision+1
-                     WHERE session_id=$1 AND ended_at IS NULL",
-                    &issuer,
-                ).execute(&mut *db).await?;
+                work.events = crate::triages::reconcile_session_authority(
+                    db, &fences,
+                    crate::triages::WorkAttribution {
+                        principal: owner.principal(), session: None, owner_proof: Some(owner.proof_id()),
+                    },
+                    crate::triages::SessionAuthorityChange::IssuerRevoked,
+                ).await?;
             }
-            Ok(success(json!({"issuer_id": issuer})))
+            Ok(work)
             })
         }).await
     }
@@ -652,6 +966,13 @@ impl IdentityService {
     }
 }
 
+fn fresh_proof_error(error: Error) -> Error {
+    match error {
+        Error::Unauthorized => Error::OwnerProofRefused,
+        error => error,
+    }
+}
+
 pub struct Mutation<'a> {
     pub command_id: &'a str,
     pub admission: Option<&'a str>,
@@ -680,7 +1001,58 @@ fn success(data: Value) -> TransactionWork<CommandOutcome> {
     )))
 }
 
+fn owner_work_project<'a>(authority: &Authority<'a>) -> Option<&'a str> {
+    match authority {
+        Authority::Owner { attempt: Some(attempt), .. }
+            if attempt.method == crate::agents::t3::METHOD
+                || (attempt.method == "message_send" && attempt.args.get("expected_destination").is_some()) =>
+        {
+            attempt.project
+        }
+        _ => None,
+    }
+}
+
 impl Authorize for Policy<'_> {
+    fn prepares_new(&self) -> bool {
+        self.preparation.is_some()
+            || owner_work_project(&self.authority).is_some()
+    }
+
+    async fn prepare_new(&self, db: &mut PgConnection) -> Result<(), Error> {
+        if let Some(project) = owner_work_project(&self.authority) {
+            crate::projects::lock_project_work(db, project).await?;
+        }
+        match self.preparation {
+            Some(Preparation::ProjectWork(project)) => {
+                crate::projects::lock_project_work(db, project).await?;
+            }
+            Some(Preparation::Workflow(preparation)) => preparation.prepare(db).await?,
+            Some(Preparation::RevokeIssuer(issuer, prepared)) => {
+                let fences = crate::triages::lock_session_work(db, issuer, None).await?;
+                *prepared.lock().map_err(|_| Error::Conflict)? = Some(fences);
+            }
+            None => (),
+        }
+        Ok(())
+    }
+
+    async fn reserved_command_id(&self, db: &mut PgConnection) -> Result<bool, Error> {
+        let Authority::Owner { attempt: Some(attempt), .. } = self.authority else {
+            return Ok(false);
+        };
+        if attempt.method != crate::media_decisions::Method::BulkApply.name() {
+            return Ok(false);
+        }
+        crate::media_decisions::reserved_chunk_command(
+            db,
+            attempt.project.ok_or(Error::InvalidInput)?,
+            attempt.args,
+            &attempt.id.to_string(),
+        )
+        .await
+    }
+
     async fn authorize(
         &self,
         db: &mut PgConnection,
@@ -731,7 +1103,12 @@ impl Authorize for Policy<'_> {
             (
                 Authority::Agent(Some(action)),
                 Access::Command { method } | Access::Receipt { method },
-            ) if action.method == method => check_agent_project(db, &subject, scope, action).await,
+            ) if action.method == method => {
+                if let Some(Preparation::Workflow(preparation)) = self.preparation {
+                    preparation.check_role(db, action.role).await?;
+                }
+                check_agent_project(db, &subject, scope, action).await
+            }
             _ => Err(Error::Unauthorized),
         }
     }
@@ -797,7 +1174,43 @@ pub(super) async fn project_generation(
     .ok_or(Error::Unauthorized)
 }
 
-pub(super) async fn check_agent_project(
+pub(super) async fn agent_scope(
+    db: &mut PgConnection,
+    subject: &Subject,
+    project: &str,
+    action: AgentAction,
+) -> Result<AgentScope, Error> {
+    match project_generation(db, subject, project).await {
+        Ok(generation) => return Ok(AgentScope::Project(generation)),
+        Err(Error::Unauthorized) => (),
+        Err(error) => return Err(error),
+    }
+    let capability = designated_action_capability(action).ok_or(Error::Unauthorized)?;
+    let (designation, grant) = crate::communication::request_designation(
+        db,
+        &subject.id,
+        subject.generation,
+        capability,
+        false,
+    )
+    .await?
+    .filter(|(designation, _)| designation.home_project != project)
+    .ok_or(Error::Unauthorized)?;
+    Ok(AgentScope::Designated(designation, grant))
+}
+
+fn designated_action_capability(action: AgentAction) -> Option<&'static str> {
+    (designated_request_method(action.method)
+        && action.role == "worker"
+        && action.capability == action.method
+        && action.permission == Permission::Write)
+        .then_some(match action.method {
+            "message_ack" => "session_inbox",
+            method => method,
+        })
+}
+
+pub(crate) async fn check_agent_project(
     db: &mut PgConnection,
     subject: &Subject,
     scope: Scope<'_>,
@@ -843,3 +1256,39 @@ pub(super) async fn check_agent_project(
 #[path = "../projects/access.rs"]
 mod projects_access;
 
+#[cfg(test)]
+mod designated_ack_tests {
+    use super::*;
+
+    #[test]
+    fn designated_ack_requires_the_exact_worker_action_and_inbox_capability() {
+        let ack = AgentAction {
+            method: "message_ack",
+            capability: "message_ack",
+            role: "worker",
+            permission: Permission::Write,
+        };
+        for action in [
+            AgentAction {
+                role: "orchestrator",
+                ..ack
+            },
+            AgentAction {
+                capability: "session_inbox",
+                ..ack
+            },
+            AgentAction {
+                permission: Permission::Read,
+                ..ack
+            },
+            AgentAction {
+                method: "message_send",
+                capability: "message_send",
+                ..ack
+            },
+        ] {
+            assert_eq!(designated_action_capability(action), None);
+        }
+        assert_eq!(designated_action_capability(ack), Some("session_inbox"));
+    }
+}

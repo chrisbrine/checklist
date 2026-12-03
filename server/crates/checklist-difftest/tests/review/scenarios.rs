@@ -43,6 +43,20 @@ fn receipt_body(receipt: Receipt) -> Value {
     }
 }
 
+fn review_fixture_methods() -> impl Iterator<Item = &'static &'static str> + Clone {
+    checklist_api::review::WORKER_COMMANDS
+        .iter()
+        .chain(checklist_api::review::REVIEWER_COMMANDS)
+        .chain(&["work_claim", "session_inbox"])
+}
+
+#[test]
+fn review_fixture_enrolls_the_inbox_capability() {
+    let mut methods = review_fixture_methods().copied();
+    assert!(methods.clone().any(|method| method == "work_claim"));
+    assert!(methods.any(|method| method == "session_inbox"));
+}
+
 impl Case {
     pub(super) async fn new() -> Self {
         // Each fixture runs all migrations. Bound concurrent migration locks in the gate's PostgreSQL.
@@ -53,10 +67,7 @@ impl Case {
         };
         let key = Key::new();
         let mut approval = machine_approval(Permission::Write);
-        let methods = checklist_api::review::WORKER_COMMANDS
-            .iter()
-            .chain(checklist_api::review::REVIEWER_COMMANDS)
-            .chain(&["work_claim"]);
+        let methods = review_fixture_methods();
         approval.workspaces[0]
             .capabilities
             .extend(methods.clone().map(|m| (*m).to_owned()));

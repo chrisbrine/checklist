@@ -1,4 +1,4 @@
-use super::{Fault, Method, bulk, context, decisions, deletion, examples, rework, rule};
+use super::{Fault, Method, bulk, context, decisions, deletion, examples, results, rework, rule};
 use crate::{
     Error, Store,
     admission::{
@@ -87,7 +87,7 @@ impl MediaDecisions {
             };
             self.identity
                 .submit_owner(access, command, move |db, proof| {
-                    work.clone().run(db, Some(proof.proof_id()))
+                    work.clone().run(db, Some(proof))
                 })
                 .await?
         } else {
@@ -498,6 +498,15 @@ pub struct PreparedDeletion {
     elapsed: f64,
 }
 
+impl PreparedDeletion {
+    pub(crate) fn import_blockers(&self) -> Vec<&str> {
+        self.plan
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map_or_else(Vec::new, deletion::import_blockers)
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum DeletionProgress {
     Committed,
@@ -599,7 +608,11 @@ struct Work {
 }
 
 impl Work {
-    fn run(self, db: &mut PgConnection, proof: Option<Uuid>) -> crate::identity::CommandFuture<'_> {
+    fn run(
+        self,
+        db: &mut PgConnection,
+        owner: Option<crate::identity::VerifiedOwner>,
+    ) -> crate::identity::CommandFuture<'_> {
         Box::pin(async move {
             let Self {
                 service,
@@ -611,6 +624,7 @@ impl Work {
             } = self;
             let caller = caller(&subject);
             let scope = live_scope(db, caller, &project).await?;
+            let proof = owner.as_ref().map(crate::identity::VerifiedOwner::proof_id);
             let auth = service.binding(caller, scope, proof)?;
             if matches!(method, Method::RoundDelete | Method::RoundSuccessor) {
                 return Ok(TransactionWork::new(CommandOutcome::Queue {
@@ -643,6 +657,11 @@ impl Work {
                     Method::FollowUp | Method::ReworkCreate | Method::RoundFinish => {
                         rework::apply(db, &project, method, &args, &auth, &command_id, &mut events)
                             .await
+                    }
+                    Method::RoundSendResult => {
+                        let owner = owner.as_ref().ok_or(Error::Unauthorized)?;
+                        // Keep the message writer's future out of ordinary decision frames.
+                        Box::pin(results::send(db, &project, &args, owner, &mut events)).await
                     }
                     Method::ContextApprove | Method::ContextReconcile => {
                         context::apply(db, &project, method, &args, &auth).await

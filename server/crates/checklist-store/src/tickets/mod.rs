@@ -860,6 +860,12 @@ async fn transition(
         details=CASE WHEN $5 THEN (details-'completed_at'-'release_hold') || jsonb_build_object('reopened_at',statement_timestamp())
                      ELSE details END WHERE project_id=$1 AND id=$2 RETURNING revision::bigint")
         .bind(p).bind(task_id).bind(target["id"].as_str()).bind(terminal).bind(reopening).fetch_one(&mut *db).await?;
+    if terminal || reopening {
+        crate::retention_records::ticket_status_changed(db, p, task_id).await?;
+    }
+    if terminal {
+        finish_terminal_transition(db, p, task_id, actor, events).await?;
+    }
     let display = actor.display(db, p).await?;
     events.push(actor.event(
         p,
@@ -871,6 +877,33 @@ async fn transition(
         "from_status_id":task["status_id"],"to_status_id":target["id"]}),
     ));
     Ok(rev)
+}
+
+pub(crate) async fn finish_terminal_transition(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
+) -> Result<(), Fault> {
+    events.extend(crate::communication::terminate_ticket_media(db, project, task).await?);
+    let (_, membership_events) = crate::triages::reconcile_work(
+        db,
+        project,
+        task,
+        checklist_domain::triages::WorkEvent::Status,
+        crate::triages::WorkAttribution {
+            principal: &actor.principal,
+            session: actor
+                .proof
+                .is_none()
+                .then_some((&actor.issuer, actor.generation)),
+            owner_proof: actor.proof,
+        },
+    )
+    .await?;
+    events.extend(membership_events);
+    Ok(())
 }
 
 async fn archive(
@@ -896,6 +929,9 @@ async fn archive(
     };
     if action == "unarchive" && args["undo"] == true && cleaned_originals(db, p, id).await? != 0 {
         return Err(Fault::code("UNDO_UNAVAILABLE"));
+    }
+    if action == "unarchive" {
+        crate::retention_records::cancel_for_unarchive(db, p, id).await?;
     }
     let reason = args
         .get("reason")

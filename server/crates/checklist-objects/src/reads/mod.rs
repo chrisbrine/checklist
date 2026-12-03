@@ -12,7 +12,7 @@ use sqlx::{PgConnection, Row};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Representation {
     #[default]
@@ -21,12 +21,24 @@ pub enum Representation {
     Preview,
 }
 
+impl Representation {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Metadata => "metadata",
+            Self::Original => "original",
+            Self::Preview => "preview",
+        }
+    }
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
     pub attachment_id: String,
     #[serde(default)]
     pub representation: Representation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub object_version: Option<i64>,
     pub offset: Option<u64>,
     pub length: Option<u64>,
 }
@@ -56,6 +68,8 @@ pub struct Attachment {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Lease {
     pub attachment: Attachment,
+    #[serde(default)]
+    pub representation: Representation,
     pub object_id: Uuid,
     pub object_version: i64,
     pub sha256: String,
@@ -80,11 +94,18 @@ struct Basis {
     grant_generation: i64,
     capability: String,
     range: Option<(u64, u64)>,
+    #[serde(default)]
+    exact_version: bool,
     closed: bool,
 }
 
 impl Basis {
-    fn new(authority: &Authority, issuer: &Issuer<'_>, range: Option<ReadRange>) -> Self {
+    fn new(
+        authority: &Authority,
+        issuer: &Issuer<'_>,
+        range: Option<ReadRange>,
+        exact_version: bool,
+    ) -> Self {
         Self {
             incarnation: authority.incarnation,
             epoch: authority.epoch,
@@ -93,6 +114,7 @@ impl Basis {
             grant_generation: authority.grant_generation,
             capability: issuer.capability.to_owned(),
             range: range.map(|range| (range.start(), range.end())),
+            exact_version,
             closed: false,
         }
     }
@@ -155,6 +177,7 @@ impl Objects {
         if args.representation == Representation::Metadata
             || (args.offset.is_some() != args.length.is_some())
             || (args.offset.is_some() && args.representation != Representation::Original)
+            || args.object_version.is_some_and(|version| version <= 0)
         {
             return Err(Error::InvalidInput);
         }
@@ -164,18 +187,33 @@ impl Objects {
         if attachment.unlinked || attachment.mode != "managed" {
             return Err(Error::OriginalUnavailable(attachment.availability));
         }
-        let mut object = None;
-        if args.representation == Representation::Preview {
-            object = selected(db, &attachment, "preview").await?;
-        }
-        let object = match object {
-            Some(object) => object,
-            None if attachment.availability != "available" => {
+        let preview = if args.representation == Representation::Preview {
+            selected(
+                db,
+                &attachment,
+                Representation::Preview,
+                args.object_version,
+            )
+            .await?
+        } else {
+            None
+        };
+        let (object, representation) = match preview {
+            Some(object) => (object, Representation::Preview),
+            None if args.object_version.is_none() && attachment.availability != "available" => {
                 return Err(Error::OriginalUnavailable(attachment.availability));
             }
-            None => selected(db, &attachment, "original")
+            None => (
+                selected(
+                    db,
+                    &attachment,
+                    Representation::Original,
+                    args.object_version,
+                )
                 .await?
                 .ok_or_else(|| Error::OriginalUnavailable(attachment.availability.clone()))?,
+                Representation::Original,
+            ),
         };
         if removing(db, object.id).await? {
             return Err(Error::OriginalUnavailable(attachment.availability));
@@ -187,8 +225,13 @@ impl Objects {
         }
 
         let id = Uuid::new_v4().to_string();
-        let details = serde_json::to_value(Basis::new(&authority, issuer, range))
-            .expect("serializable basis");
+        let details = serde_json::to_value(Basis::new(
+            &authority,
+            issuer,
+            range,
+            args.object_version.is_some(),
+        ))
+        .expect("serializable basis");
         let expires: OffsetDateTime = sqlx::query_scalar(
             "INSERT INTO checklist.storage_holds
              (id,project_id,object_id,attachment_id,revision,owner_reference_id,kind,state,expires_at,details)
@@ -198,6 +241,7 @@ impl Objects {
         .bind(HOLD_SECONDS as f64).bind(details).fetch_one(db).await?;
         Ok(Lease {
             attachment,
+            representation,
             object_id: object.id,
             object_version: object.version,
             sha256: object.digest.clone(),
@@ -212,8 +256,44 @@ impl Objects {
         })
     }
 
-    /// Mint only the original range and version. Calls after release, expiry
-    /// or loss of the exact attachment link keep the safe lease receipt.
+    /// Recover the label of a lease saved before representations were returned.
+    /// The historical reference identifies the bytes even if the head moved.
+    pub async fn label_legacy_lease(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        requested: Representation,
+        lease: &mut Lease,
+    ) -> Result<(), Error> {
+        if lease.representation != Representation::Metadata {
+            return Ok(());
+        }
+        let representations: Vec<String> = sqlx::query_scalar(
+            "SELECT r.representation FROM checklist.object_references r
+             JOIN checklist.objects o ON o.id=r.object_id
+             WHERE r.project_id=$1 AND r.ticket_id=$2 AND r.ref_kind='attachment' AND r.ref_id=$3
+               AND r.object_id=$4 AND o.object_version=$5
+               AND (r.representation='original' OR (r.representation='preview' AND $6='preview'))
+             LIMIT 2",
+        )
+        .bind(project)
+        .bind(&lease.attachment.task_id)
+        .bind(&lease.attachment.id)
+        .bind(lease.object_id)
+        .bind(lease.object_version)
+        .bind(requested.name())
+        .fetch_all(db)
+        .await?;
+        lease.representation = match representations.as_slice() {
+            [representation] if representation == "original" => Representation::Original,
+            [representation] if representation == "preview" => Representation::Preview,
+            _ => return Err(Error::OriginalUnavailable("reference_removed".into())),
+        };
+        Ok(())
+    }
+
+    /// Mint only the leased range and version. Calls after release, expiry
+    /// or loss of the retained attachment link keep the safe lease receipt.
     pub async fn read_handle(
         &self,
         db: &mut PgConnection,
@@ -228,7 +308,7 @@ impl Objects {
                 result?;
             }
         }
-        let Some(object) = exact(db, project, lease).await? else {
+        let Some((object, active_link)) = exact(db, project, lease).await? else {
             return Ok(None);
         };
         if removing(db, object.id).await? {
@@ -244,7 +324,10 @@ impl Objects {
         let Some(row) = row else { return Ok(None) };
         let basis: Basis =
             serde_json::from_value(row.try_get("details")?).map_err(|_| Error::Conflict)?;
-        if basis.closed || !basis.matches(&authority, issuer) {
+        if basis.closed
+            || !basis.matches(&authority, issuer)
+            || !(active_link || basis.exact_version)
+        {
             return Ok(None);
         }
         let range = basis
@@ -375,34 +458,45 @@ async fn attachment(db: &mut PgConnection, project: &str, id: &str) -> Result<At
 async fn selected(
     db: &mut PgConnection,
     attachment: &Attachment,
-    repr: &str,
+    representation: Representation,
+    version: Option<i64>,
 ) -> Result<Option<Object>, Error> {
-    let id = sqlx::query_scalar(
-        "SELECT object_id FROM checklist.object_references
-         WHERE project_id=$1 AND ticket_id=$2 AND ref_kind='attachment' AND ref_id=$3
-           AND representation=$4 AND active",
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT r.object_id FROM checklist.object_references r
+         JOIN checklist.objects o ON o.id=r.object_id
+         WHERE r.project_id=$1 AND r.ticket_id=$2 AND r.ref_kind='attachment' AND r.ref_id=$3
+           AND r.representation=$4
+           AND (CASE WHEN $5::bigint IS NULL THEN r.active ELSE o.object_version=$5 END)
+         LIMIT 2",
     )
     .bind(&attachment.project_id)
     .bind(&attachment.task_id)
     .bind(&attachment.id)
-    .bind(repr)
-    .fetch_optional(&mut *db)
+    .bind(representation.name())
+    .bind(version)
+    .fetch_all(&mut *db)
     .await?;
-    let Some(id) = id else { return Ok(None) };
+    let id = match ids.as_slice() {
+        [id] => *id,
+        [] => return Ok(None),
+        _ => return Err(Error::Conflict),
+    };
     // A present but unavailable preview never silently serves different bytes.
     let Some(object) = lock_object(db, &attachment.project_id, &attachment.task_id, id).await?
     else {
         return Err(Error::OriginalUnavailable(attachment.availability.clone()));
     };
-    if !visible_link(
+    if visible_link(
         db,
         &attachment.project_id,
         &attachment.task_id,
         &attachment.id,
         id,
-        Some(repr),
+        representation,
+        version.is_some(),
     )
     .await?
+    .is_none()
     {
         return Err(Error::Conflict);
     }
@@ -413,21 +507,25 @@ async fn exact(
     db: &mut PgConnection,
     project: &str,
     lease: &Lease,
-) -> Result<Option<Object>, Error> {
+) -> Result<Option<(Object, bool)>, Error> {
     let Some(object) = lock_object(db, project, &lease.attachment.task_id, lease.object_id).await?
     else {
         return Ok(None);
     };
-    let visible = visible_link(
+    if object.version != lease.object_version {
+        return Ok(None);
+    }
+    let link = visible_link(
         db,
         project,
         &lease.attachment.task_id,
         &lease.attachment.id,
         lease.object_id,
-        None,
+        lease.representation,
+        true,
     )
     .await?;
-    Ok((visible && object.version == lease.object_version).then_some(object))
+    Ok(link.map(|active| (object, active)))
 }
 
 async fn visible_link(
@@ -436,18 +534,19 @@ async fn visible_link(
     ticket: &str,
     attachment: &str,
     object: Uuid,
-    repr: Option<&str>,
-) -> Result<bool, Error> {
-    let visible: Vec<i32> = sqlx::query_scalar(
-        "SELECT 1 FROM checklist.object_references r
+    representation: Representation,
+    historical: bool,
+) -> Result<Option<bool>, Error> {
+    let active = sqlx::query_scalar(
+        "SELECT r.active FROM checklist.object_references r
          JOIN checklist.attachments a ON a.project_id=r.project_id AND a.id=r.ref_id AND a.task_id=r.ticket_id
          WHERE r.project_id=$1 AND r.ticket_id=$2 AND r.ref_kind='attachment' AND r.ref_id=$3
-           AND r.object_id=$4 AND r.active AND NOT a.unlinked AND a.mode='managed'
-           AND ($5::text IS NULL OR r.representation=$5)
-           AND (r.representation='preview' OR (r.representation='original' AND a.availability='available'))
+           AND r.object_id=$4 AND NOT a.unlinked AND a.mode='managed' AND r.representation=$5
+           AND (CASE WHEN r.active THEN r.representation='preview' OR a.availability='available' ELSE $6 END)
          FOR SHARE OF a,r",
-    ).bind(project).bind(ticket).bind(attachment).bind(object).bind(repr).fetch_all(db).await?;
-    Ok(!visible.is_empty())
+    ).bind(project).bind(ticket).bind(attachment).bind(object).bind(representation.name())
+        .bind(historical).fetch_optional(db).await?;
+    Ok(active)
 }
 
 async fn lock_object(

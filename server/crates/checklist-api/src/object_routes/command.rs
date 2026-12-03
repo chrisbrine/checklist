@@ -1,4 +1,7 @@
-use super::{Caller, Failure, Routes, append_transfer, scalar_header, strict_json::StrictJson};
+use super::{
+    AttachmentCommandFailure, Caller, Failure, ObjectCommands, Routes, append_transfer,
+    scalar_header, strict_json::StrictJson,
+};
 use crate::identity::owner_headers;
 use axum::{
     body::{Body, to_bytes},
@@ -18,7 +21,7 @@ use checklist_store::{
         CommandId, CommandOutcome, OperationState, Receipt, ReceiptBody, ReceiptOutcome,
         RemovalScope, Terminal, TransactionWork,
     },
-    identity::{AgentAction, IdentityService, OwnerCommand},
+    identity::{AgentAction, IdentityService, Mutation, OwnerCommand},
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -36,7 +39,7 @@ pub(super) enum Action {
 #[derive(Clone)]
 enum Intent {
     Reserve(Reserve),
-    Commit(Uuid, Uuid),
+    Commit(Uuid, Uuid, &'static str),
     Lease(Read),
     Release(Release),
 }
@@ -59,13 +62,77 @@ impl Intent {
 
     fn capability(&self) -> &'static str {
         match self {
-            Self::Reserve(_) | Self::Commit(..) => "attachment_add",
+            Self::Reserve(reservation)
+                if reservation.kind == checklist_objects::versions::Kind::ProjectImport =>
+            {
+                "import_preview"
+            }
+            Self::Reserve(_) => "attachment_add",
+            Self::Commit(_, _, capability) => capability,
             _ => self.method(),
         }
     }
 
     fn writes(&self) -> bool {
         !matches!(self, Self::Lease(_))
+    }
+}
+
+/// A validated attachment intent with its original command digest input.
+pub struct AttachmentCommand {
+    intent: Intent,
+    args: Value,
+}
+
+impl AttachmentCommand {
+    pub fn read(args: Value) -> Result<Self, AttachmentCommandFailure> {
+        let request: Read = serde_json::from_value(args.clone()).map_err(|_| Failure::invalid())?;
+        if args.get("object_version").is_some()
+            && request.object_version.is_none_or(|version| version <= 0)
+        {
+            return Err(Failure::invalid());
+        }
+        Ok(Self {
+            intent: Intent::Lease(request),
+            args,
+        })
+    }
+
+    pub fn release(args: Value) -> Result<Self, AttachmentCommandFailure> {
+        let release: Release =
+            serde_json::from_value(args.clone()).map_err(|_| Failure::invalid())?;
+        Ok(Self {
+            intent: Intent::Release(release),
+            args,
+        })
+    }
+}
+
+impl ObjectCommands {
+    /// Submit an attachment tool through the same authority, admission and
+    /// live transfer projection as the HTTP object route.
+    pub async fn attachment(
+        &self,
+        access: &str,
+        project: &str,
+        command: AttachmentCommand,
+        mutation: Mutation<'_>,
+    ) -> Result<Value, AttachmentCommandFailure> {
+        let caller = Caller::from_access(&self.identity, access).await?;
+        let proof_digest = mutation.admission.and_then(commit_proof_digest);
+        let (receipt, _) = submit(Submission {
+            caller: &caller,
+            identity: &self.identity,
+            objects: &self.objects,
+            project,
+            intent: &command.intent,
+            args: &command.args,
+            mutation,
+            proof_digest,
+        })
+        .await?;
+        let issuer = caller.issuer(command.intent.capability(), command.intent.writes());
+        project_result(self, &caller, &issuer, project, &command.intent, receipt).await
     }
 }
 
@@ -79,18 +146,25 @@ pub(super) async fn handle(routes: Routes, action: Action, request: Request) -> 
             proof_digest,
             agent_action,
             receipt,
-        } = admit(&routes.identity, &routes.objects, action, &parts, body).await?;
+        } = admit(
+            &routes.commands.identity,
+            &routes.commands.objects,
+            action,
+            &parts,
+            body,
+        )
+        .await?;
         let project = project.as_str();
         let issuer = caller.issuer(intent.capability(), intent.writes());
         let receipt = match (&intent, &receipt.outcome) {
-            (Intent::Commit(upload, command), ReceiptOutcome::Operation(operation))
+            (Intent::Commit(upload, command, _), ReceiptOutcome::Operation(operation))
                 if matches!(
                     operation.state,
                     OperationState::Queued | OperationState::Running
                 ) =>
             {
                 drive_upload_commit(
-                    &routes,
+                    &routes.commands,
                     &caller,
                     &issuer,
                     project,
@@ -105,11 +179,13 @@ pub(super) async fn handle(routes: Routes, action: Action, request: Request) -> 
                 .map_err(|failure| failure.with_command(receipt.command_id.clone(), "unknown"))?;
                 if issuer.owner {
                     routes
+                        .commands
                         .identity
                         .owner_receipt(caller.access, Some(project), &receipt.command_id)
                         .await?
                 } else {
                     routes
+                        .commands
                         .identity
                         .agent_receipt(caller.access, project, agent_action, &receipt.command_id)
                         .await?
@@ -117,7 +193,15 @@ pub(super) async fn handle(routes: Routes, action: Action, request: Request) -> 
             }
             _ => receipt,
         };
-        project_result(&routes, &caller, &issuer, project, &intent, receipt).await
+        project_result(
+            &routes.commands,
+            &caller,
+            &issuer,
+            project,
+            &intent,
+            receipt,
+        )
+        .await
     }
     .await;
     routes.respond(&parts.extensions, result)
@@ -200,18 +284,75 @@ async fn admit<'a>(
         Action::Reserve(_) => Intent::Reserve(
             serde_json::from_value(normalized.clone()).map_err(|_| Failure::invalid())?,
         ),
-        Action::Commit(_, upload) => Intent::Commit(upload, command.as_uuid()),
-        Action::Read => Intent::Lease(
-            serde_json::from_value(normalized.clone()).map_err(|_| Failure::invalid())?,
-        ),
-        Action::Release => Intent::Release(
-            serde_json::from_value(normalized.clone()).map_err(|_| Failure::invalid())?,
-        ),
+        Action::Commit(_, upload) => {
+            let issuer = caller.issuer("attachment_add", true);
+            let capability = identity
+                .upload_commit_capability(project, issuer.id, upload)
+                .await?;
+            Intent::Commit(upload, command.as_uuid(), capability)
+        }
+        Action::Read => AttachmentCommand::read(normalized.clone())?.intent,
+        Action::Release => AttachmentCommand::release(normalized.clone())?.intent,
     };
-    let issuer = caller.issuer(intent.capability(), intent.writes());
     let admission = scalar_header(&parts.headers, "checklist-command-admission")?;
     let proof_digest = admission.and_then(commit_proof_digest);
     let signature = owner_headers(&parts.headers)?;
+    let (receipt, agent_action) = submit(Submission {
+        caller: &caller,
+        identity,
+        objects,
+        project,
+        intent: &intent,
+        args: &normalized,
+        mutation: Mutation {
+            command_id: command_wire,
+            admission,
+            signature: signature.as_ref(),
+        },
+        proof_digest: proof_digest.clone(),
+    })
+    .await?;
+    Ok(Admitted {
+        caller,
+        project: project.to_owned(),
+        intent,
+        proof_digest,
+        agent_action,
+        receipt,
+    })
+}
+
+struct Submission<'a> {
+    caller: &'a Caller<'a>,
+    identity: &'a IdentityService,
+    objects: &'a Arc<Objects>,
+    project: &'a str,
+    intent: &'a Intent,
+    args: &'a Value,
+    mutation: Mutation<'a>,
+    proof_digest: Option<String>,
+}
+
+async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentAction), Failure> {
+    let Submission {
+        caller,
+        identity,
+        objects,
+        project,
+        intent,
+        args,
+        mutation,
+        proof_digest,
+    } = input;
+    let Mutation {
+        command_id,
+        admission,
+        signature,
+    } = mutation;
+    if !identifier_valid(project) {
+        return Err(Failure::invalid());
+    }
+    let issuer = caller.issuer(intent.capability(), intent.writes());
     let agent_action = AgentAction {
         method: intent.method(),
         capability: intent.capability(),
@@ -228,7 +369,7 @@ async fn admit<'a>(
         issuer: issuer.id.to_owned(),
         owner: issuer.owner,
         intent: intent.clone(),
-        proof_digest: proof_digest.clone(),
+        proof_digest,
     };
     let receipt = if issuer.owner {
         identity
@@ -237,17 +378,17 @@ async fn admit<'a>(
                 OwnerCommand {
                     method: intent.method(),
                     project: Some(project),
-                    command_id: command_wire,
+                    command_id,
                     admission,
-                    signature: signature.as_ref(),
-                    args: &normalized,
+                    signature,
+                    args,
                     legacy_digest: None,
                     removal_scope: RemovalScope::Project,
                     removes_content: false,
                 },
                 move |db, _| Box::pin(work.clone().apply(db)),
             )
-            .await?
+            .await.map_err(Failure::from)
     } else {
         if signature.is_some() {
             return Err(Failure::invalid());
@@ -257,24 +398,24 @@ async fn admit<'a>(
                 caller.access,
                 project,
                 agent_action,
-                command_wire,
+                command_id,
                 admission,
-                &normalized,
+                args,
                 async move |db| work.clone().apply(db).await,
             )
-            .await?
-    };
-    Ok(Admitted {
-        caller,
-        project: project.to_owned(),
-        intent,
-        proof_digest,
-        agent_action,
-        receipt,
-    })
+            .await.map_err(Failure::from)
+    }.map_err(|failure| {
+        if failure.code == "COMMAND_ADMISSION_REQUIRED" {
+            failure.with_command(command_id.to_owned(), "unknown")
+        } else {
+            failure
+        }
+    })?;
+    Ok((receipt, agent_action))
 }
 
 #[cfg(test)]
+#[allow(dead_code, reason = "used by the isolated 4A integration fixture")]
 pub(crate) async fn admit_upload(
     identity: &IdentityService,
     objects: &Arc<Objects>,
@@ -327,7 +468,7 @@ impl Write {
                 .reserve(db, project, &issuer, args)
                 .await
                 .map(|upload| json!(upload)),
-            Intent::Commit(upload, command) => {
+            Intent::Commit(upload, command, _) => {
                 match objects
                     .check_commit(db, project, &issuer, *upload, *command)
                     .await
@@ -376,7 +517,7 @@ impl Write {
 }
 
 async fn drive_upload_commit(
-    routes: &Routes,
+    routes: &ObjectCommands,
     caller: &Caller<'_>,
     issuer: &Issuer<'_>,
     project: &str,
@@ -408,7 +549,7 @@ async fn drive_upload_commit(
 }
 
 async fn project_result(
-    routes: &Routes,
+    routes: &ObjectCommands,
     caller: &Caller<'_>,
     issuer: &Issuer<'_>,
     project: &str,
@@ -465,40 +606,54 @@ async fn project_result(
         }
         _ => return Err(Error::Conflict.into()),
     };
-    match intent {
-        Intent::Reserve(_) => {
-            let upload: Upload =
-                serde_json::from_value(data.clone()).map_err(|_| Error::Conflict)?;
-            let mut db = routes.begin(caller, issuer, project).await?;
-            let grant = routes
-                .objects
-                .upload_handle(&mut db, project, issuer, upload.upload_id)
-                .await?;
-            db.commit().await.map_err(Error::from)?;
-            append_transfer(&mut data, grant);
+    let projected = async {
+        match intent {
+            Intent::Reserve(_) => {
+                let upload: Upload =
+                    serde_json::from_value(data.clone()).map_err(|_| Error::Conflict)?;
+                let mut db = routes.begin(caller, issuer, project).await?;
+                let grant = routes
+                    .objects
+                    .upload_handle(&mut db, project, issuer, upload.upload_id)
+                    .await?;
+                db.commit().await.map_err(Error::from)?;
+                append_transfer(&mut data, grant);
+            }
+            Intent::Lease(args) => {
+                let mut lease: Lease = serde_json::from_value(data).map_err(|_| Error::Conflict)?;
+                let mut db = routes.begin(caller, issuer, project).await?;
+                routes
+                    .objects
+                    .label_legacy_lease(&mut db, project, args.representation, &mut lease)
+                    .await?;
+                let grant = routes
+                    .objects
+                    .read_handle(&mut db, project, issuer, &lease)
+                    .await?;
+                db.commit().await.map_err(Error::from)?;
+                data = serde_json::to_value(lease).map_err(|_| Error::Conflict)?;
+                let mut fields = data
+                    .as_object_mut()
+                    .expect("serialized lease object")
+                    .remove("attachment")
+                    .and_then(|value| value.as_object().cloned())
+                    .ok_or(Error::Conflict)?;
+                fields.extend(data.as_object().expect("serialized lease object").clone());
+                data = Value::Object(fields);
+                append_transfer(&mut data, grant);
+            }
+            Intent::Commit(..) if data["state"] != "published" => {
+                return Err(Error::Conflict.into());
+            }
+            Intent::Commit(..) | Intent::Release(_) => (),
         }
-        Intent::Lease(_) => {
-            let lease: Lease = serde_json::from_value(data).map_err(|_| Error::Conflict)?;
-            let mut db = routes.begin(caller, issuer, project).await?;
-            let grant = routes
-                .objects
-                .read_handle(&mut db, project, issuer, &lease)
-                .await?;
-            db.commit().await.map_err(Error::from)?;
-            data = serde_json::to_value(lease).map_err(|_| Error::Conflict)?;
-            let mut fields = data
-                .as_object_mut()
-                .expect("serialized lease object")
-                .remove("attachment")
-                .and_then(|value| value.as_object().cloned())
-                .ok_or(Error::Conflict)?;
-            fields.extend(data.as_object().expect("serialized lease object").clone());
-            data = Value::Object(fields);
-            append_transfer(&mut data, grant);
-        }
-        Intent::Commit(..) if data["state"] != "published" => return Err(Error::Conflict.into()),
-        Intent::Commit(..) | Intent::Release(_) => (),
+        Ok(data)
     }
+    .await;
+    let data = projected.map_err(|failure: Failure| {
+        Failure::new(failure.status, "RECEIPT_UNAVAILABLE")
+            .with_command(receipt.command_id.clone(), "succeeded")
+    })?;
     Ok(json!({ "data": data, "command_id": receipt.command_id, "command_outcome": "succeeded" }))
 }
 
@@ -511,4 +666,42 @@ fn optional_string(args: &mut Map<String, Value>, field: &str) -> Result<Option<
                 .ok_or_else(Failure::invalid)
         })
         .transpose()
+}
+
+#[cfg(test)]
+mod attachment_command_tests {
+    use super::Intent;
+    use crate::object_routes::AttachmentCommand;
+    use serde_json::json;
+
+    #[test]
+    fn attachment_facade_preserves_the_normalized_admission_intent() {
+        let args = json!({"attachment_id":"fixture","object_version":2,"offset":7,"length":5});
+        let command = AttachmentCommand::read(args.clone()).unwrap();
+        assert_eq!(command.args, args);
+        let Intent::Lease(read) = command.intent else {
+            panic!("attachment read intent");
+        };
+        assert_eq!(
+            (read.object_version, read.offset, read.length),
+            (Some(2), Some(7), Some(5))
+        );
+        assert!(AttachmentCommand::read(json!({"attachment_id":"fixture"})).is_ok());
+        for version in [json!(null), json!(0), json!(-1), json!(1.25), json!("2")] {
+            assert!(
+                AttachmentCommand::read(
+                    json!({"attachment_id":"fixture","object_version":version})
+                )
+                .is_err()
+            );
+        }
+        let args = json!({"read_hold_id":"fixture-hold"});
+        let release = AttachmentCommand::release(args.clone()).unwrap();
+        assert_eq!(release.args, args);
+        assert_eq!(release.intent.method(), "attachment_read_release");
+        assert!(
+            AttachmentCommand::release(json!({"read_hold_id":"fixture-hold","project_id":"other"}))
+                .is_err()
+        );
+    }
 }

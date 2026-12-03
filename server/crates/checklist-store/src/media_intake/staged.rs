@@ -13,6 +13,7 @@ pub(super) struct Staged {
     pub(super) pages: u32,
     pub(super) item_count: u64,
     issued_at: i64,
+    pub(super) observed: String,
 }
 
 pub(super) struct Window<'a> {
@@ -26,16 +27,16 @@ impl<'a> Window<'a> {
         key: &'a aead::LessSafeKey,
         auth: &Admission,
         round: &Record,
-        token: &Value,
+        context: &str,
     ) -> Self {
         Self {
             key,
             scope: json!([
-                "publication-staged-v1",
+                "publication-staged-v2",
                 auth.binding,
                 round.id(),
                 round.revision(),
-                token
+                context
             ]),
             issuer: digest::digest(&digest::SHA256, &super::canonical(&auth.binding)),
         }
@@ -114,24 +115,15 @@ impl<'a> Window<'a> {
     pub(super) async fn append(
         &self,
         db: &mut PgConnection,
-        preceding: Option<&str>,
+        mut state: Staged,
         items: Vec<Selection>,
     ) -> Result<String, Fault> {
-        let mut state = if let Some(token) = preceding {
-            let state = self.open(token)?;
+        if state.pages > 0 {
             let last = self.load(db, &state, state.pages - 1).await?;
             if last.last().expect("nonempty page").item_id >= items[0].item_id {
                 return Err(rule("INVALID_INPUT"));
             }
-            state
-        } else {
-            Staged {
-                nonce: Uuid::new_v4(),
-                pages: 0,
-                item_count: 0,
-                issued_at: time::OffsetDateTime::now_utc().unix_timestamp(),
-            }
-        };
+        }
         let (id, query) = self.id(&state, state.pages);
         let bytes = serde_json::to_vec(&items).map_err(|_| crate::Error::InvalidInput)?;
         let hash = digest::digest(&digest::SHA256, &bytes);
@@ -186,5 +178,17 @@ impl<'a> Window<'a> {
             .ok_or_else(|| rule("CAPACITY_EXCEEDED"))?;
         state.item_count += items.len() as u64;
         page::seal(self.key, &self.scope, &state)
+    }
+}
+
+impl Staged {
+    pub(super) fn first(observed: String) -> Self {
+        Self {
+            nonce: Uuid::new_v4(),
+            pages: 0,
+            item_count: 0,
+            issued_at: time::OffsetDateTime::now_utc().unix_timestamp(),
+            observed,
+        }
     }
 }

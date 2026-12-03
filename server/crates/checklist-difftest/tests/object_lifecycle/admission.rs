@@ -19,7 +19,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 pub(super) struct Owner {
-    identity: IdentityService,
+    identity: Arc<IdentityService>,
     credentials: Credentials,
     key: Key,
 }
@@ -46,7 +46,7 @@ impl Owner {
             .expect("approve synthetic owner");
         let credentials = pair(&identity, Audience::Owner, &approval, &key).await;
         Self {
-            identity,
+            identity: Arc::new(identity),
             credentials,
             key,
         }
@@ -54,6 +54,14 @@ impl Owner {
 
     pub(super) fn id(&self) -> &str {
         &self.credentials.issuer_id
+    }
+
+    pub(super) fn access(&self) -> &str {
+        &self.credentials.access_token
+    }
+
+    pub(super) fn identity(&self) -> Arc<IdentityService> {
+        self.identity.clone()
     }
 
     pub(super) async fn sign_commit<'a>(

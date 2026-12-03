@@ -305,6 +305,7 @@ impl Fixture {
                 &Read {
                     attachment_id: upload.object_series_id.to_string(),
                     representation: Representation::Original,
+                    object_version: None,
                     offset: Some(offset),
                     length: Some(length),
                 },
@@ -763,10 +764,79 @@ async fn run() {
         CommitOutcome::Rejected(Rejection::Expired)
     ));
     assert_cleanup(&fixture, &expiry, expiry_id, "OBJECT_UNAVAILABLE").await;
+    attachment_conditionals(&fixture, &identity_owner, &first).await;
     println!(
         "4A wrong bytes and verified copy after expiry stay quarantined; lifecycle {:.2}s",
         started.elapsed().as_secs_f64()
     );
+}
+
+async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, upload: &Upload) {
+    use crate::object_routes::{ATTACHMENT_METADATA_PATH, router};
+    use axum::{Json, response::IntoResponse as _};
+
+    let app = router(
+        owner.identity(),
+        fixture.pool.clone(),
+        fixture.service.clone(),
+        |_, body| Json(body.clone()).into_response(),
+    );
+    let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .await
+        .unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let client = reqwest::Client::new();
+    let id = upload.object_series_id.to_string();
+    let mut url = Url::parse(&format!("http://{address}{ATTACHMENT_METADATA_PATH}")).unwrap();
+    url.query_pairs_mut()
+        .append_pair("project_id", &fixture.project)
+        .append_pair("attachment_id", &id);
+    let send = async |validator: Option<&str>| {
+        let mut request = client.get(url.clone()).bearer_auth(owner.access());
+        if let Some(validator) = validator {
+            request = request.header("if-none-match", validator);
+        }
+        request.send().await.unwrap()
+    };
+    let response = send(None).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let etag = response.headers()["etag"].to_str().unwrap();
+    assert_eq!(send(Some(etag)).await.status(), StatusCode::NOT_MODIFIED);
+    sqlx::query(
+        "UPDATE checklist.attachments SET revision=revision+1
+         WHERE project_id=$1 AND id=$2",
+    )
+    .bind(&fixture.project)
+    .bind(&id)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let changed = send(Some("*")).await;
+    assert_eq!(changed.status(), StatusCode::OK);
+    assert_ne!(changed.headers()["etag"], etag);
+    assert_eq!(send(Some(etag)).await.status(), StatusCode::OK);
+    let current = changed.headers()["etag"].to_str().unwrap();
+    assert_eq!(send(Some(current)).await.status(), StatusCode::NOT_MODIFIED);
+    sqlx::query(
+        "UPDATE checklist.project_grants SET generation=generation+1
+         WHERE project_id=$1 AND issuer_id=$2",
+    )
+    .bind(&fixture.project)
+    .bind(owner.id())
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    let new_scope = send(Some(current)).await;
+    assert_eq!(new_scope.status(), StatusCode::OK);
+    let new_tag = new_scope.headers()["etag"].to_str().unwrap();
+    assert_ne!(new_tag, current);
+    assert_eq!(
+        new_tag.split_once('-').unwrap().0,
+        current.split_once('-').unwrap().0
+    );
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
 }
 
 async fn start_operation(
@@ -1001,6 +1071,7 @@ async fn compare_range(
                     &Read {
                         attachment_id: upload.object_series_id.to_string(),
                         representation: Representation::Original,
+                        object_version: None,
                         offset: Some(offset),
                         length: Some(length),
                     },
@@ -1031,6 +1102,7 @@ async fn agent_range(fixture: &Fixture, gateway: &Gateway, upload: &Upload, byte
             &Read {
                 attachment_id: upload.object_series_id.to_string(),
                 representation: Representation::Original,
+                object_version: None,
                 offset: None,
                 length: None,
             },

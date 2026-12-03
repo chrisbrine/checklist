@@ -5,6 +5,7 @@ pub(super) async fn inputs(
     project: &str,
     args: &Value,
     subject: &Subject<'_>,
+    archives: &crate::review::Archives,
 ) -> Result<Value> {
     let triage = id(&args["triage_id"])?;
     let group: Value = sqlx::query_scalar(
@@ -47,7 +48,8 @@ pub(super) async fn inputs(
             not_ready.push(unavailable("no open review request".into()));
             continue;
         }
-        let work = super::super::Review::load(db, project, &member, actor(subject)).await?;
+        let mut work = super::super::Review::load(db, project, &member, actor(subject)).await?;
+        work.archives = archives.clone();
         let mut selected: Option<String> = None;
         for request in open {
             if let Some(selected) = &selected {

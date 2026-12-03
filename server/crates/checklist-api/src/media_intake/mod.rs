@@ -229,7 +229,7 @@ async fn handle(routes: Routes, method: Method, request: Request) -> Response {
                 && singleton(&parts.headers, "if-none-match")?.is_some_and(|tags| {
                     tags.split(',')
                         .map(str::trim)
-                        .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
+                        .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
                 });
             let mut response = if unchanged {
                 StatusCode::NOT_MODIFIED.into_response()
@@ -304,6 +304,9 @@ async fn handle(routes: Routes, method: Method, request: Request) -> Response {
     .await;
 
     result.unwrap_or_else(|fault| {
+        if let Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) = &fault {
+            return crate::registry::receipt_unavailable_response(command_id);
+        }
         let (code, status, details) = fault_status(fault);
         error(
             &routes,
@@ -435,7 +438,7 @@ fn status(code: &str) -> StatusCode {
         "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
         "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
         "NOT_FOUND" => StatusCode::NOT_FOUND,
-        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" => StatusCode::FORBIDDEN,
+        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" => StatusCode::FORBIDDEN,
         "COMMAND_RESULT_EXPIRED" | "ORIGINAL_CLEANED" => StatusCode::GONE,
         "RESULT_TOO_LARGE" | "CAPACITY_EXCEEDED" => StatusCode::PAYLOAD_TOO_LARGE,
         "STORE_UNAVAILABLE"
@@ -449,7 +452,7 @@ fn status(code: &str) -> StatusCode {
 fn error_wire(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {
     let mut wire =
         json!({"error":{"code":code,"message":code,"details":details},"request_id":Uuid::new_v4()});
-    if let Some(id) = id {
+    if let Some(id) = id.filter(|_| code != "OWNER_PROOF_REFUSED") {
         wire["command_id"] = json!(id.as_uuid());
         wire["command_outcome"] = json!(outcome);
     }

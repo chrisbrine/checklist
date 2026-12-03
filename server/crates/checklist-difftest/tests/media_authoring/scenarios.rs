@@ -288,6 +288,19 @@ impl Harness {
         }
         if method == "fixture_publish_text" {
             let entry = &args["items"][0];
+            let read_head = || {
+                Self::send(self.reader(
+                    "media_round_header",
+                    "owner",
+                    project,
+                    &json!({"round_id":args["round_id"]}),
+                ))
+            };
+            let (_, head) = read_head().await;
+            assert!(
+                head["data"]["observed_context_token"] == args["observed_context_token"],
+                "text publication requires the current owner round token"
+            );
             let mut db = self.fixture.pool.begin().await.unwrap();
             let mut round =
                 media::get_record(&mut db, project, ROUND, args["round_id"].as_str().unwrap())
@@ -358,14 +371,12 @@ impl Harness {
             round.append_reference(&manifest).unwrap();
             media::replace_head(&mut db, &mut round).await.unwrap();
             db.commit().await.unwrap();
-            return Self::send(self.reader(
-                "media_round_header",
-                "owner",
-                project,
-                &json!({"round_id":round.id()}),
-            ))
-            .await
-            .1;
+            let (_, opened) = read_head().await;
+            assert_eq!(
+                opened["data"]["revision"],
+                args["expected_revision"].as_i64().unwrap() + 1
+            );
+            return opened;
         }
         let kind = METHODS.iter().find(|m| m.name() == method).unwrap();
         let request = if kind.read() {
@@ -649,6 +660,19 @@ pub async fn manifest_and_authority() {
         .await
         .unwrap();
     let etag = read_kind.headers()["etag"].to_str().unwrap().to_owned();
+    let other_issuer = h
+        .reader(
+            "media_type_get",
+            "worker",
+            PROJECT,
+            &json!({"type_id":kind["id"]}),
+        )
+        .header("if-none-match", &etag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(other_issuer.status(), StatusCode::OK);
+    assert_ne!(other_issuer.headers()["etag"], etag);
     let unchanged = h
         .reader(
             "media_type_get",
@@ -689,6 +713,19 @@ pub async fn manifest_and_authority() {
         "signed exact ETag: {:?}",
         body["error"]
     );
+    let updated = h
+        .reader(
+            "media_type_get",
+            "owner",
+            PROJECT,
+            &json!({"type_id":kind["id"]}),
+        )
+        .header("if-none-match", "*")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_ne!(updated.headers()["etag"], etag);
     let stale = h
         .writer(
             "media_type_revise",

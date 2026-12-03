@@ -25,6 +25,13 @@ pub struct Prepared {
     input: Value,
     tasks: Vec<String>,
     authority: Vec<authority::Prepared>,
+    archives: super::Archives,
+}
+impl Prepared {
+    pub fn with_archives(mut self, archives: super::Archives) -> Self {
+        self.archives = archives;
+        self
+    }
 }
 
 pub async fn prepare(
@@ -119,6 +126,7 @@ async fn prepare_inner(
         input: args.clone(),
         tasks,
         authority,
+        archives: super::Archives::default(),
     })
 }
 
@@ -219,9 +227,40 @@ pub async fn read(
     args: &Value,
     subject: Subject<'_>,
 ) -> std::result::Result<Value, ReadError> {
+    read_with_archives(
+        db,
+        project,
+        method,
+        args,
+        subject,
+        &super::Archives::default(),
+    )
+    .await
+}
+
+pub(crate) async fn read_with_archives(
+    db: &mut PgConnection,
+    project: &str,
+    method: &str,
+    args: &Value,
+    subject: Subject<'_>,
+    archives: &super::Archives,
+) -> std::result::Result<Value, ReadError> {
     super::authorize(db, project, &subject).await?;
     if method == "review_batch_inputs" {
-        return Ok(projection::inputs(db, project, args, &subject).await?);
+        return Ok(projection::inputs(db, project, args, &subject, archives).await?);
+    }
+    Ok(projection::read(db, project, method, args).await?)
+}
+
+pub(crate) async fn owner_projection(
+    db: &mut PgConnection,
+    project: &str,
+    method: &str,
+    args: &Value,
+) -> std::result::Result<Value, ReadError> {
+    if !matches!(method, "batch_list" | "batch_get") {
+        return Err(Error::Unauthorized.into());
     }
     Ok(projection::read(db, project, method, args).await?)
 }
@@ -252,24 +291,36 @@ pub async fn replay_claims(
         .await
         .map_err(ReadError::from)?;
     let dispatch = related(db, &batch, "batch_claim").await?;
-    if let Some(claims) = result["claims"].as_array_mut() {
-        for claim in claims {
-            let attempt = id(&claim["id"]).map_err(ReadError::from)?;
-            let task = id(&claim["task_id"]).map_err(ReadError::from)?;
-            if dispatch.as_ref().is_none_or(|dispatch| {
-                dispatch["batch_digest"] != batch["digest"]
-                    || dispatch["attempt_ids"][task].as_str() != Some(attempt)
-            }) {
-                continue;
-            }
-            if let Some(token) =
-                authority::rotate_replayed_claim(db, project, attempt, subject).await?
-            {
-                claim["claim_token"] = json!(token);
-            }
+    let selected = replayable_members(&result, &batch, dispatch.as_ref())?;
+    for (index, attempt) in selected {
+        if let Some(token) =
+            authority::rotate_replayed_claim(db, project, &attempt, subject).await?
+        {
+            result["claims"][index]["claim_token"] = json!(token);
         }
     }
     Ok(result)
+}
+
+fn replayable_members(
+    result: &Value,
+    batch: &Value,
+    dispatch: Option<&Value>,
+) -> std::result::Result<Vec<(usize, String)>, ReadError> {
+    let mut selected = Vec::new();
+    if let Some(claims) = result["claims"].as_array() {
+        for (index, claim) in claims.iter().enumerate() {
+            let attempt = id(&claim["id"])?;
+            let task = id(&claim["task_id"])?;
+            if dispatch.is_some_and(|dispatch| {
+                dispatch["batch_digest"] == batch["digest"]
+                    && dispatch["attempt_ids"][task].as_str() == Some(attempt)
+            }) {
+                selected.push((index, attempt.to_owned()));
+            }
+        }
+    }
+    Ok(selected)
 }
 
 async fn load(db: &mut PgConnection, project: &str, batch: &str) -> Result<Value> {
@@ -306,6 +357,22 @@ async fn not_discarded(db: &mut PgConnection, batch: &Value) -> Result<()> {
         return Err(Fault::Rule("BATCH_DISCARDED", disposition));
     }
     Ok(())
+}
+
+pub(super) async fn completion_manifests(
+    db: &mut PgConnection,
+    project: &str,
+    batch_id: &Value,
+) -> Result<Vec<String>> {
+    let batch = load(db, project, id(batch_id)?).await?;
+    not_discarded(db, &batch).await?;
+    let outcomes = projection::outcomes(db, &batch).await?;
+    if continuation::holds_passing(&batch, &outcomes) {
+        return Ok(Vec::new());
+    }
+    continuation::completion_candidates(&outcomes)
+        .map(|outcome| Ok(id(&outcome["target_manifest_id"])?.to_owned()))
+        .collect()
 }
 
 fn members(value: &Value) -> Result<&Vec<Value>> {

@@ -6,7 +6,7 @@ mod promotion;
 use crate::admission::AdmissionKey;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use uuid::Uuid;
 
 pub use promotion::{CutoverProof, RecoveryFence, RollbackDecision};
@@ -20,6 +20,11 @@ const ADMISSION_LOCK: i64 = 0x434c_4144_4d49_5401;
 pub enum Error {
     InvalidInput,
     Unauthorized,
+    OwnerProofRefused,
+    ReceiptUnavailable {
+        command_id: String,
+        cause: Box<Error>,
+    },
     NotFound,
     AdmissionRequired,
     IdempotencyConflict,
@@ -28,6 +33,7 @@ pub enum Error {
     ContinuityUnproved,
     CursorReset,
     RetentionUnproved,
+    CleanupBackupRequired,
     LeaseLost,
     EffectRequiresReconciliation,
     Conflict,
@@ -64,6 +70,8 @@ impl Error {
         match self {
             Self::InvalidInput => "INVALID_INPUT",
             Self::Unauthorized => "FORBIDDEN",
+            Self::OwnerProofRefused => "OWNER_PROOF_REFUSED",
+            Self::ReceiptUnavailable { .. } => "RECEIPT_UNAVAILABLE",
             Self::NotFound => "NOT_FOUND",
             Self::AdmissionRequired => "COMMAND_ADMISSION_REQUIRED",
             Self::IdempotencyConflict => "IDEMPOTENCY_CONFLICT",
@@ -72,6 +80,7 @@ impl Error {
             Self::ContinuityUnproved => "STORE_CONTINUITY_UNPROVED",
             Self::CursorReset => "CURSOR_RESET",
             Self::RetentionUnproved => "RETENTION_UNPROVED",
+            Self::CleanupBackupRequired => "BACKUP_PROOF_REQUIRED",
             Self::LeaseLost => "LEASE_LOST",
             Self::EffectRequiresReconciliation => "EFFECT_REQUIRES_RECONCILIATION",
             Self::Conflict => "CONFLICT",
@@ -82,7 +91,15 @@ impl Error {
     pub fn sqlstate(&self) -> Option<&str> {
         match self {
             Self::Database(state) | Self::Migration(state) => state.as_ref().map(SqlState::as_str),
+            Self::ReceiptUnavailable { cause, .. } => cause.sqlstate(),
             _ => None,
+        }
+    }
+
+    pub fn receipt_unavailable(command_id: &str, cause: Self) -> Self {
+        Self::ReceiptUnavailable {
+            command_id: command_id.to_owned(),
+            cause: Box::new(cause),
         }
     }
 }
@@ -149,7 +166,11 @@ pub struct Store {
     pub(crate) pool: PgPool,
     pub(crate) identity: Identity,
     pub(crate) admission_key: AdmissionKey,
+    pub(crate) cache: crate::cache::Cache,
     blocked: AtomicBool,
+    pool_begin_count: AtomicU64,
+    pool_begin_micros: AtomicU64,
+    pool_begin_max_micros: AtomicU64,
 }
 
 impl Store {
@@ -164,7 +185,11 @@ impl Store {
             pool,
             identity,
             admission_key,
+            cache: crate::cache::Cache::default(),
             blocked: AtomicBool::new(false),
+            pool_begin_count: AtomicU64::new(0),
+            pool_begin_micros: AtomicU64::new(0),
+            pool_begin_max_micros: AtomicU64::new(0),
         }
     }
 
@@ -219,6 +244,7 @@ impl Store {
     /// whether the previous database can still be reached to persist a fence.
     pub fn block_primary(&self) {
         self.blocked.store(true, Ordering::Release);
+        self.flush_cache();
     }
 
     pub(crate) async fn begin(
@@ -226,7 +252,7 @@ impl Store {
         lane: Lane,
     ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
         self.require_primary()?;
-        let mut tx = begin_bounded(&self.pool, matches!(lane, Lane::Snapshot)).await?;
+        let mut tx = begin_bounded(&self.pool, matches!(lane, Lane::Snapshot), Some(self)).await?;
         sqlx::query!("SELECT pg_advisory_xact_lock_shared($1)", ADMISSION_LOCK)
             .execute(&mut *tx)
             .await?;
@@ -263,18 +289,36 @@ impl Store {
         }
         Ok(())
     }
+
+    /// Includes SQL BEGIN round-trip as well as checkout from the primary pool.
+    pub fn pool_begin_metrics(&self) -> (u64, u64, u64) {
+        (
+            self.pool_begin_count.load(Ordering::Relaxed),
+            self.pool_begin_micros.load(Ordering::Relaxed),
+            self.pool_begin_max_micros.load(Ordering::Relaxed),
+        )
+    }
 }
 
 async fn begin_bounded(
     pool: &PgPool,
     snapshot: bool,
+    metrics: Option<&Store>,
 ) -> Result<Transaction<'static, Postgres>, Error> {
     let begin = if snapshot {
         "BEGIN ISOLATION LEVEL REPEATABLE READ"
     } else {
         "BEGIN ISOLATION LEVEL READ COMMITTED"
     };
-    let mut tx = pool.begin_with(begin).await?;
+    let started = std::time::Instant::now();
+    let result = pool.begin_with(begin).await;
+    if let Some(metrics) = metrics {
+        let micros = started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
+        metrics.pool_begin_micros.fetch_add(micros, Ordering::Relaxed);
+        metrics.pool_begin_max_micros.fetch_max(micros, Ordering::Relaxed);
+        metrics.pool_begin_count.fetch_add(1, Ordering::Relaxed);
+    }
+    let mut tx = result?;
     sqlx::query!("SET LOCAL TIME ZONE 'UTC'")
         .execute(&mut *tx)
         .await?;
@@ -293,7 +337,7 @@ async fn begin_bounded(
 pub(crate) async fn begin_exclusive(
     pool: &PgPool,
 ) -> Result<Transaction<'static, Postgres>, Error> {
-    let mut tx = begin_bounded(pool, false).await?;
+    let mut tx = begin_bounded(pool, false, None).await?;
     sqlx::query!("SELECT pg_advisory_xact_lock($1)", ADMISSION_LOCK)
         .execute(&mut *tx)
         .await?;

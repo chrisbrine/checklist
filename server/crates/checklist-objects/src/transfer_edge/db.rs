@@ -269,26 +269,101 @@ async fn lock_grant(
          FROM checklist.issuer_bindings i JOIN checklist.transfer_grants g ON g.issuer_id=i.id
          WHERE g.id=$1 AND i.revoked_at IS NULL AND i.generation=g.issuer_generation FOR SHARE OF i",
     ).bind(id).fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
-    let row = sqlx::query(
-        "SELECT o.id AS object_id, o.project_id::text AS project, o.bucket, o.object_key, o.bucket_role,
+    let issuer_is_owner = issuer_kind == "owner_device";
+    if !issuer_is_owner && issuer_kind != "agent_session" {
+        return Err(Error::Forbidden);
+    }
+    let issuer = (issuer, principal, issuer_generation);
+    let (grant, discovered_bucket, discovered_key) = read_grant(tx, id, &issuer, false).await?;
+    if grant.binding.authority_epoch != epoch
+        || grant.binding.locator.bucket() != discovered_bucket
+        || (issuer_is_owner && grant.binding.agent_scope.is_some())
+    {
+        return Err(Error::Forbidden);
+    }
+    match &grant.project {
+        Some(project) if grant.bucket_role == "managed" => {
+            grant.lock_managed_authority(tx, project, issuer_is_owner, epoch, incarnation).await?;
+        }
+        None if grant.bucket_role == "portable_export"
+            && issuer_is_owner
+            && grant.generation == epoch
+            && !grant.put =>
+        {
+            let live = sqlx::query_scalar::<_, bool>("SELECT checklist.lock_portable_transfer($1,$2,$3,$4)")
+                .bind(id).bind(incarnation).bind(&grant.principal).bind(epoch)
+                .fetch_one(&mut **tx).await?;
+            if !live {
+                return Err(Error::Forbidden);
+            }
+        }
+        _ => return Err(Error::Forbidden),
+    }
+    // Authority is pinned. Now lock the transfer and object, then recheck
+    // discovery without accepting a changed locator or grant.
+    let (current, bucket, key) = read_grant(tx, id, &issuer, true).await?;
+    if !current.same_transfer(&grant) || bucket != discovered_bucket || key != discovered_key {
+        return Err(Error::Forbidden);
+    }
+    if !grant.put {
+        let removing: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM checklist.object_removal_intents
+             WHERE object_id=$1 AND state='admitted')",
+        )
+        .bind(grant.object_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if removing {
+            return Err(Error::Forbidden);
+        }
+    }
+    if grant.put {
+        if grant.binding.locator.staging_upload() != grant.upload
+            || grant.bytes != grant.object_bytes
+        {
+            return Err(Error::Forbidden);
+        }
+    } else if grant.binding.locator.key() != key
+        || match grant.range {
+            Some(range) => {
+                range.end() >= grant.object_bytes || range.end() - range.start() + 1 != grant.bytes
+            }
+            None => !issuer_is_owner || grant.bytes != grant.object_bytes,
+        }
+    {
+        return Err(Error::Forbidden);
+    }
+    Ok(grant)
+}
+
+const GRANT_FIELDS: &str = "SELECT o.id AS object_id, o.project_id::text AS project, o.bucket, o.object_key, o.bucket_role,
                 o.size::bigint AS object_bytes, o.sha256::bytea AS sha256,
                 g.generation::bigint, g.method, g.locator,
                 g.expected_bytes::bigint, g.range_from::bigint, g.range_to::bigint,
                 g.hold_id::text, g.upload_id, g.source_scope::bytea AS source_scope
          FROM checklist.transfer_grants g JOIN checklist.objects o ON o.id=g.object_id
          WHERE g.id=$1 AND g.issuer_id=$2 AND g.issuer_generation=$3 AND o.provider_version IS NULL AND
-               ((g.method='GET' AND o.state='available') OR (g.method='PUT' AND o.state='reserved'))
-         FOR SHARE OF g,o",
-    ).bind(id).bind(&issuer).bind(issuer_generation).fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
+               ((g.method='GET' AND o.state='available') OR (g.method='PUT' AND o.state='reserved'))";
+
+async fn read_grant(
+    tx: &mut Transaction<'_, Postgres>,
+    id: Uuid,
+    issuer: &(String, String, i64),
+    lock: bool,
+) -> Result<(Grant, String, String), Error> {
+    let lock = if lock { " FOR SHARE OF g,o" } else { "" };
+    let row = sqlx::query(
+        sqlx::AssertSqlSafe(format!("{GRANT_FIELDS}{lock}")),
+    ).bind(id).bind(&issuer.0).bind(issuer.2).fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
     let binding: GrantBinding = serde_json::from_value(row.try_get::<Value, _>("locator")?)
         .map_err(|_| Error::Forbidden)?;
     let grant = Grant {
         id,
-        issuer,
-        principal,
+        issuer: issuer.0.clone(),
+        principal: issuer.1.clone(),
         project: row.try_get("project")?,
         generation: row.try_get("generation")?,
-        issuer_generation,
+        issuer_generation: issuer.2,
         bucket_role: row.try_get("bucket_role")?,
         hold: row.try_get("hold_id")?,
         upload: row.try_get("upload_id")?,
@@ -322,78 +397,7 @@ async fn lock_grant(
         },
         put: row.try_get::<&str, _>("method")? == "PUT",
     };
-    if grant.binding.authority_epoch != epoch
-        || grant.binding.locator.bucket() != row.try_get::<&str, _>("bucket")?
-    {
-        return Err(Error::Forbidden);
-    }
-    let issuer_is_owner = issuer_kind == "owner_device";
-    if (issuer_is_owner && grant.binding.agent_scope.is_some())
-        || (!issuer_is_owner && issuer_kind != "agent_session")
-    {
-        return Err(Error::Forbidden);
-    }
-    match &grant.project {
-        Some(project) if grant.bucket_role == "managed" => {
-            let workspace = sqlx::query_scalar::<_, Option<String>>(
-                "SELECT workspace_id::text FROM checklist.project_grants
-                 WHERE project_id=$1 AND issuer_id=$2 AND generation=$3 AND revoked_at IS NULL FOR SHARE",
-            ).bind(project).bind(&grant.issuer).bind(grant.generation)
-                .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
-            match (issuer_is_owner, workspace) {
-                (true, None) => {}
-                (false, Some(workspace)) => {
-                    grant.lock_agent_authority(tx, project, &workspace).await?
-                }
-                _ => return Err(Error::Forbidden),
-            }
-        }
-        None if grant.bucket_role == "portable_export"
-            && issuer_is_owner
-            && grant.generation == epoch
-            && !grant.put =>
-        {
-            sqlx::query_scalar::<_, i32>(
-                "SELECT 1 FROM checklist.transfer_grants g
-                 JOIN checklist.portable_exports e ON e.id=g.portable_export_id
-                 JOIN checklist.objects m ON m.id=e.manifest_object
-                 WHERE g.id=$1 AND e.incarnation=$2 AND e.principal=$3 AND e.scope_digest=g.source_scope
-                   AND m.state='available' AND m.provider_version IS NULL AND m.sha256=e.manifest_digest
-                 FOR SHARE OF e,m",
-            ).bind(id).bind(incarnation).bind(&grant.principal)
-                .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
-        }
-        _ => return Err(Error::Forbidden),
-    }
-    if !grant.put {
-        let removing: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM checklist.object_removal_intents
-             WHERE object_id=$1 AND state='admitted')",
-        )
-        .bind(grant.object_id)
-        .fetch_one(&mut **tx)
-        .await?;
-        if removing {
-            return Err(Error::Forbidden);
-        }
-    }
-    if grant.put {
-        if grant.binding.locator.staging_upload() != grant.upload
-            || grant.bytes != grant.object_bytes
-        {
-            return Err(Error::Forbidden);
-        }
-    } else if grant.binding.locator.key() != row.try_get::<&str, _>("object_key")?
-        || match grant.range {
-            Some(range) => {
-                range.end() >= grant.object_bytes || range.end() - range.start() + 1 != grant.bytes
-            }
-            None => !issuer_is_owner || grant.bytes != grant.object_bytes,
-        }
-    {
-        return Err(Error::Forbidden);
-    }
-    Ok(grant)
+    Ok((grant, row.try_get("bucket")?, row.try_get("object_key")?))
 }
 
 impl Grant {
@@ -445,47 +449,31 @@ impl Grant {
             && self.binding.agent_scope == prior.binding.agent_scope
     }
 
-    async fn lock_agent_authority(
+    async fn lock_managed_authority(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         project: &str,
-        workspace: &str,
+        owner: bool,
+        epoch: i64,
+        incarnation: Uuid,
     ) -> Result<(), Error> {
-        let action = self.binding.agent_scope.as_ref().ok_or(Error::Forbidden)?;
-        if [&action.role, &action.capability]
+        let (role, capability) = match (&self.binding.agent_scope, owner) {
+            (Some(action), false) => (action.role.as_str(), action.capability.as_str()),
+            (None, true) => ("worker", "owner"),
+            _ => return Err(Error::Forbidden),
+        };
+        if [role, capability]
             .iter()
             .any(|value| value.is_empty() || value.len() > 128)
         {
             return Err(Error::Forbidden);
         }
-        // Identity owns these broker records. Use the same live rows as the
-        // 5A command authorizer, including revocation of the agent's machine.
         sqlx::query_scalar::<_, i32>(
-            "SELECT 1 FROM checklist.sessions s
-             JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-             JOIN checklist.workspace_grants w ON w.id=b.workspace_id AND w.machine_id=s.machine_id
-             JOIN checklist.issuer_bindings m ON m.id=w.machine_id
-             JOIN checklist.identity_machines im ON im.issuer_id=m.id
-             JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
-             JOIN checklist.project_grants mg ON mg.project_id=w.project_id AND mg.issuer_id=m.id
-             JOIN checklist.project_grants ag ON ag.project_id=w.project_id AND ag.issuer_id=s.id
-             WHERE s.id=$1 AND s.authorization_generation=$2 AND s.state='active' AND s.ended_at IS NULL
-               AND w.project_id=$3 AND w.id=$4 AND w.revision=b.workspace_revision AND w.revoked_at IS NULL
-               AND b.attestation->>'workspace_id'=w.id
-               AND b.attestation->>'root_ref'=w.root_ref
-               AND b.attestation->>'root_fingerprint'=encode(w.root_fingerprint, 'hex')
-               AND b.attestation->>'binding_scope'=w.binding_scope
-               AND im.providers ? (b.attestation->>'provider')
-               AND m.kind='machine' AND m.revoked_at IS NULL AND m.generation=b.machine_generation
-               AND mg.generation=b.machine_grant_generation AND mg.revoked_at IS NULL
-               AND (mg.workspace_id IS NULL OR mg.workspace_id=w.id)
-               AND (NOT $5 OR w.permission='write')
-               AND (b.attestation->'roles') ? $6::text
-               AND (b.attestation->'capabilities') ? $7::text
-               AND ag.capabilities ? $7::text AND mg.capabilities ? $7::text AND wc.capabilities ? $7::text
-             FOR SHARE OF s,b,w,m,im,wc,mg,ag",
-        ).bind(&self.issuer).bind(self.issuer_generation).bind(project).bind(workspace)
-            .bind(self.put).bind(&action.role).bind(&action.capability)
+            "SELECT 1 FROM checklist.object_authority($1,$2,$3,$4,$5,$6) a
+             WHERE a.principal=$7 AND a.issuer_generation=$8 AND a.grant_generation=$9
+               AND a.epoch=$10 AND a.incarnation=$11",
+        ).bind(&self.issuer).bind(project).bind(owner).bind(role).bind(capability).bind(self.put)
+            .bind(&self.principal).bind(self.issuer_generation).bind(self.generation).bind(epoch).bind(incarnation)
             .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
         Ok(())
     }

@@ -1,17 +1,91 @@
 from pathlib import Path
+from shlex import quote
+import json
 import subprocess
 import unittest
 
 
 REMOTE = Path(__file__).with_name("service-gates-remote.sh").read_text()
+LOCAL = Path(__file__).with_name("service-gates.sh").read_text()
 # Run the real launch, traps and cleanup with no Docker or workspace writes.
-LIFECYCLE = REMOTE[REMOTE.index("started=$SECONDS"):REMOTE.index('\nmkdir -p "$root/server"')]
+LIFECYCLE = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index("\n# Use one subnet")]
+ACQUISITION = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index('\nmkdir -p "$lane/server"')]
+INVENTORY_SHIM = r"""
+import json
+import subprocess
+import sys
+from unittest.mock import patch
+
+scenario = sys.argv.pop(1)
+slot, lane, _ = sys.argv[1:]
+round_number = 0
+
+def docker(command, text):
+    global round_number
+    args = command[5:]
+    if args == ['network', 'ls', '-q', '--no-trunc']:
+        round_number += 1
+        print(f'slot {slot} round {round_number}', file=sys.stderr)
+        return f'bridge-{round_number}\n' if slot == '1' and scenario == 'networks' else ''
+    if args == ['ps', '-aq', '--no-trunc']:
+        if slot != '1':
+            return ''
+        if scenario == 'replacement':
+            return 'vanishing\n' if round_number == 1 else 'new-holder\n'
+        if scenario == 'inspect failure':
+            return 'kept\n' if round_number == 1 else 'kept\nadded\n'
+        if scenario == 'order':
+            return 'first\nsecond\n' if round_number == 1 else 'second\nfirst\n'
+        return 'kept\n'
+    kind, verb, flag, _, *ids = args
+    assert (verb, flag) == ('inspect', '--format'), args
+    print(f'slot {slot} inspected {kind} {ids}', file=sys.stderr)
+    if kind == 'network':
+        return json.dumps([ids[0], 'foreign', None, None, ['198.51.100.0/24']])
+    if ids == ['vanishing'] or scenario == 'inspect failure':
+        raise subprocess.CalledProcessError(1, command)
+    if scenario == 'incomplete':
+        return ''
+    mounts = {
+        'mounts': [f'/unrelated/{round_number}'],
+        'order': ['/unrelated/first', '/unrelated/second'],
+        'replacement': [lane + '/server'],
+    }.get(scenario, [])
+    if scenario == 'order' and round_number == 2:
+        ids.reverse()
+        mounts.reverse()
+    return '\n'.join(json.dumps([cid, '/holder', None, None, 'none', mounts, []]) for cid in ids)
+
+with patch.object(subprocess, 'check_output', docker):
+    exec(sys.stdin.read(), {})
+"""
+ACQUISITION_STUB = r"""
+set -euo pipefail
+root=/srv/scratch/checklist-gates
+slots=3
+slot=0
+lease_wait=10
+run=inventory-fixture
+name=checklist-gates-$run
+network=$name-net
+scenario=$1
+mkdir() { :; }
+flock() { return 0; }
+sleep() { SECONDS=$((SECONDS + 10)); }
+python3() { shift; command python3 -B -c "$inventory_shim" "$scenario" "$@"; }
+timeout() {
+    [[ $* == *'docker network create'* ]] || return 99
+    printf 'bridge allocated for slot %s\n' "$slot" >&2
+}
+"""
 DOCKER_STUB = r"""
 set -euo pipefail
 name=checklist-gates-control-flow
+slot=1
 runner_pid=$$
 scenario=$1
 owned=true
+owned_network=false
 stop_attempts=0
 
 timeout() {
@@ -45,6 +119,20 @@ timeout() {
             if [[ $scenario == interrupt ]]; then owned=false; fi
             return 1
             ;;
+        network)
+            case $2 in
+                ls)
+                    [[ $* == *"label=checklist.service-gates.run=$name"* ]]
+                    if $owned_network; then echo owned-network; fi
+                    ;;
+                rm)
+                    [[ $* == 'network rm owned-network' ]]
+                    echo 'network rm owned-network' >&3
+                    owned_network=false
+                    ;;
+                *) return 99 ;;
+            esac
+            ;;
         *) return 99 ;;
     esac
 }
@@ -60,25 +148,276 @@ class ServiceGateCleanupTests(unittest.TestCase):
         )
 
     def test_interrupt_waits_for_registration_before_listing(self):
-        result = self.run_lifecycle("interrupt", "create_container --name cargo")
+        result = self.run_lifecycle("interrupt", "create_container 6g --name cargo")
         self.assertEqual(result.returncode, 130, result.stdout)
-        self.assertEqual(result.stdout.splitlines()[:5], [
-            "registered", "listed", "stop 1", "listed", "Disposable containers removed.",
-        ])
+        self.assertIn("registered\nService gate slot 1 peak memory:", result.stdout)
+        self.assertIn("listed\nstop 1\nlisted\nDisposable containers removed.", result.stdout)
 
     def test_failed_stop_is_retried_while_an_owned_container_remains(self):
         result = self.run_lifecycle("retry", "exit 42")
         self.assertEqual(result.returncode, 42, result.stdout)
-        self.assertEqual(result.stdout.splitlines()[:6], [
-            "listed", "stop 1", "listed", "stop 2", "listed", "Disposable containers removed.",
-        ])
+        self.assertIn("listed\nstop 1\nlisted\nstop 2\nlisted\nDisposable containers removed.", result.stdout)
 
     def test_timed_out_creation_cannot_confirm_cleanup_from_empty_listing(self):
-        result = self.run_lifecycle("timeout", "owned=false; create_container --name cargo")
+        result = self.run_lifecycle("timeout", "owned=false; create_container 6g --name cargo")
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn("listed", result.stdout)
         self.assertIn("Could not verify container creation", result.stdout)
         self.assertNotIn("Disposable containers removed.", result.stdout)
+
+    def test_only_the_run_network_is_removed_after_its_containers(self):
+        result = self.run_lifecycle("retry", "owned_network=true")
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn(
+            "Disposable containers removed.\nnetwork rm owned-network\nDisposable network removed.",
+            result.stdout,
+        )
+
+
+class ServiceGateInventoryTests(unittest.TestCase):
+    def run_acquisition(self, scenario):
+        runner = ACQUISITION.replace('<>"$lane/lease"', '<>/dev/null')
+        result = subprocess.run(
+            ["bash", "-c", f"inventory_shim={quote(INVENTORY_SHIM)}\n{ACQUISITION_STUB}"
+             f"\n{runner}\ntrap - EXIT", "--", scenario],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        return result.stdout
+
+    def assert_acquired_slot(self, output, slot):
+        self.assertIn(f"Service gate slot {slot} acquired", output)
+        self.assertEqual(
+            [line for line in output.splitlines() if line.startswith("bridge allocated")],
+            [f"bridge allocated for slot {slot}"],
+        )
+
+    def test_replacement_holder_is_inspected_and_blocks_slot(self):
+        output = self.run_acquisition("replacement")
+        self.assertIn(
+            "slot 1 round 1\nslot 1 inspected container ['vanishing']\n"
+            "slot 1 round 2\nslot 1 inspected container ['new-holder']\n"
+            "slot 1 round 3\nslot 1 inspected container ['new-holder']",
+            output,
+        )
+        self.assert_acquired_slot(output, 2)
+
+    def test_changing_inventory_skips_slot_after_four_rounds(self):
+        for scenario in ("networks", "mounts"):
+            with self.subTest(scenario=scenario):
+                output = self.run_acquisition(scenario)
+                self.assertIn("Skipping service gate slot 1: inventory did not stabilize after 4 rounds.", output)
+                self.assertEqual(output.count("slot 1 round "), 4)
+                self.assert_acquired_slot(output, 2)
+
+    def test_inventory_order_does_not_affect_stability(self):
+        output = self.run_acquisition("order")
+        self.assertEqual(output.count("slot 1 round "), 2)
+        self.assert_acquired_slot(output, 1)
+
+    def test_unverified_inspection_skips_slot(self):
+        for scenario, message in (
+            ("inspect failure", "container inspection failed without a listed ID disappearing"),
+            ("incomplete", "incomplete container inspection"),
+        ):
+            with self.subTest(scenario=scenario):
+                output = self.run_acquisition(scenario)
+                self.assertIn(f"Skipping service gate slot 1: {message}.", output)
+                self.assert_acquired_slot(output, 2)
+
+
+class ServiceGateParallelTests(unittest.TestCase):
+    def run_selection(self, scenario, *gates):
+        self.assertTrue("\nrun_gate_groups() {" in LOCAL, "missing parallel dispatcher")
+        dispatcher = LOCAL[LOCAL.index("\ngate_groups() {"):LOCAL.index('\nif [[ ${1:-} == --help')]
+        # Exercise the dispatcher with simulated artifact publication and no
+        # filesystem or Docker dependencies.
+        dispatcher = dispatcher.replace('[[ ! -f $ready ]]', '[[ $scenario == build-fails || $scenario == cancel ]]')
+        stub = r'''
+set -euo pipefail
+scenario=$1
+shift
+dispatcher_pid=$$
+export scenario dispatcher_pid
+mkdir() { :; }
+sleep() { command sleep 0.01; }
+'''
+        worker = r'''
+set -euo pipefail
+run() {
+    local role=$4 run_id=$2 attempt
+    shift 4
+    local -a selected=()
+    while [[ $1 != -- ]]; do selected+=("$1"); shift; done
+    shift
+    if [[ $role == build ]]; then printf 'compile: %s\n' "$*"; fi
+    if [[ $role == test && $scenario == slot-busy && $run_id != *-retry ]]; then
+        printf 'busy: %s\n' "${selected[*]}"
+        return 75
+    fi
+    printf '%s: %s\n' "$role" "${selected[*]}"
+    if [[ $role == build && $scenario == build-fails ]]; then return 42; fi
+    if [[ $role == test && $scenario == test-fails && ${selected[0]} == activity ]]; then return 101; fi
+    if [[ $role == build && $scenario == cancel ]]; then
+        trap 'echo worker-cancelled; exit 143' TERM
+        kill -TERM "$dispatcher_pid"
+        for ((attempt=0; attempt<80; attempt++)); do command sleep 0.05; done
+    fi
+}
+run "$@"
+'''
+        return subprocess.run(
+            ["bash", "-c", stub + dispatcher + '\nrun_gate_groups "$@"', "--", scenario,
+             "/nonexistent", "fixture", worker, *gates],
+            capture_output=True, text=True, timeout=12,
+        )
+
+    def test_one_compiling_slot_and_two_portable_groups(self):
+        result = self.run_selection("success", "activity", "object_lifecycle", "projects")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(result.stdout.splitlines(), [
+            "compile: activity object_lifecycle projects", "build: object_lifecycle", "test: activity", "test: projects",
+        ])
+
+    def test_existing_single_slot_path(self):
+        result = self.run_selection("success", "activity")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "single: activity\n")
+
+    def test_build_failure_starts_no_consumers(self):
+        result = self.run_selection("build-fails", "activity", "object_lifecycle", "projects")
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(result.stdout, "compile: activity object_lifecycle projects\nbuild: object_lifecycle\n")
+
+    def test_failed_group_does_not_cancel_other_groups(self):
+        result = self.run_selection("test-fails", "activity", "object_lifecycle", "projects")
+        self.assertEqual(result.returncode, 101, result.stderr)
+        self.assertIn("test: projects\n", result.stdout)
+
+    def test_busy_slots_fall_back_to_the_published_build(self):
+        result = self.run_selection("slot-busy", "activity", "object_lifecycle", "projects")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(result.stdout.splitlines(), [
+            "compile: activity object_lifecycle projects", "build: object_lifecycle",
+            "busy: activity", "busy: projects", "test: activity", "test: projects",
+        ])
+
+    def test_dispatcher_cancellation_reaches_the_compiling_worker(self):
+        result = self.run_selection("cancel", "activity", "object_lifecycle", "projects")
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertIn("worker-cancelled\n", result.stdout)
+        self.assertNotIn("test:", result.stdout)
+
+
+class ServiceGateArtifactTests(unittest.TestCase):
+    def stage(self, *names):
+        self.assertTrue("\nstage_gate_artifacts() {" in REMOTE, "missing Cargo artifact staging")
+        function = REMOTE[REMOTE.index("\nstage_gate_artifacts() {"):REMOTE.index("\nroot=$1")]
+        messages = [
+            {
+                "reason": "compiler-artifact",
+                "target": {"kind": ["test"], "name": name, "src_path": f"/scratch/server/crates/checklist-difftest/tests/{name}.rs"},
+                "executable": f"/scratch/server/target/debug/deps/{name}-exact",
+            }
+            for name in names
+        ]
+        shim = r'''
+import io
+from pathlib import Path
+import shutil
+import sys
+from unittest.mock import patch
+
+messages = sys.argv.pop(1)
+with patch.object(Path, "open", return_value=io.StringIO(messages)), \
+        patch.object(Path, "mkdir"), \
+        patch.object(Path, "write_text", autospec=True, side_effect=lambda path, text: print(path, text.strip())), \
+        patch.object(shutil, "copy2", side_effect=lambda src, dst: print(src, dst)):
+    exec(sys.stdin.read(), {})
+'''
+        payload = "\n".join(map(json.dumps, messages))
+        stub = f"python3() {{ shift; command python3 -B -c {quote(shim)} {quote(payload)} \"$@\"; }}\n"
+        return subprocess.run(
+            ["bash", "-ec", stub + function + '\nlane=/fixed; shared=/run; work=/leader\n'
+             'stage_gate_artifacts 0 1 checklist-server activity projects'],
+            capture_output=True, text=True, timeout=12,
+        )
+
+    def test_only_exact_selected_executables_and_runtime_helper_are_copied(self):
+        result = self.stage("projects", "unrelated", "activity")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(result.stdout.splitlines(), [
+            "/fixed/server/target/debug/checklist-server /run/artifacts/target/debug/checklist-server",
+            "/fixed/server/target/debug/deps/activity-exact /run/artifacts/target/debug/deps/activity-exact",
+            "/fixed/server/target/debug/deps/projects-exact /run/artifacts/target/debug/deps/projects-exact",
+            "/run/artifacts/tests/activity debug/deps/activity-exact\ttests/activity.rs",
+            "/run/artifacts/tests/projects debug/deps/projects-exact\ttests/projects.rs",
+        ])
+
+    def test_missing_or_duplicate_executable_prevents_publication(self):
+        for names, message in (
+            (("activity",), "Missing service gate executables: projects"),
+            (("activity", "activity", "projects"), "Duplicate executable for service gate activity"),
+        ):
+            with self.subTest(names=names):
+                result = self.stage(*names)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(message, result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_prebuilt_tests_keep_case_filters_and_continue_after_failure(self):
+        marker = "cat > \"$shared/artifacts/tests/run\" <<'SCRIPT'\n"
+        self.assertTrue(marker in REMOTE, "missing copied binary runner")
+        runner = REMOTE.split(marker, 1)[1].split("\nSCRIPT\n", 1)[0]
+        runner = runner.replace('< "/gate-tests/$gate"', '< <(manifest "$gate")')
+        runner = runner.replace('"$target/$binary" "$@"', 'run_case "$target/$binary" "$@"')
+        stub = r'''
+cd() { [[ $1 == /scratch/server/crates/checklist-difftest ]]; }
+rustc() { printf '%s\n' /rust/lib; }
+manifest() { printf 'debug/deps/%s-exact\ttests/%s.rs\n' "$1" "$1"; }
+run_case() {
+    printf '%s\n' "$*"
+    [[ $1 != */activity-exact ]]
+}
+'''
+        filters = ["--nocapture", "--test-threads=1", "--exact", "module::selected"]
+        result = subprocess.run(
+            ["bash", "-c", stub + runner, "--", "--test", "activity", "--test", "projects", "--", *filters],
+            capture_output=True, text=True, timeout=12,
+        )
+        self.assertEqual(result.returncode, 101, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            " ".join([f"/scratch/server/target/debug/deps/{name}-exact", *filters])
+            for name in ("activity", "projects")
+        ])
+        self.assertIn("    `-p checklist-difftest --test activity`\n", result.stderr)
+
+    def test_partial_case_output_cannot_interrupt_another_slot_line(self):
+        start = REMOTE.index('\nrunner=(timeout -k 5 1050 docker start')
+        runner = REMOTE[start:REMOTE.index("\ncargo_started=true", start)]
+        stub = r'''
+role=test
+cargo=fixture
+timeout() {
+    printf 'test fixture ... '
+    command sleep 0.3
+    printf 'ok\n'
+    return 42
+}
+export -f timeout
+'''
+        command = r'''
+"${runner[@]}" &
+worker=$!
+command sleep 0.1
+echo 'Disposable containers removed.'
+wait "$worker"
+'''
+        result = subprocess.run(
+            ["bash", "-c", stub + runner + command], capture_output=True, text=True, timeout=12,
+        )
+        self.assertEqual(result.returncode, 42, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["Disposable containers removed.", "test fixture ... ok"])
 
 
 if __name__ == "__main__":

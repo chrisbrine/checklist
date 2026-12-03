@@ -306,7 +306,7 @@ async fn recovery_requires_operator_and_offline_proof_and_retires_old_epoch() {
                 write_owner_response,
             )
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     error_code(
         f.service
@@ -585,7 +585,7 @@ async fn agent_machine_and_replay_cannot_create_owner_origin() {
                 write_owner_response,
             )
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     let signed = sign_command(&f, ANSWER, Some(PROJECT), &payload).await;
     for token in [&agent.access_token, &machine.access_token] {
@@ -632,7 +632,7 @@ async fn agent_machine_and_replay_cannot_create_owner_origin() {
                 write_owner_response,
             )
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     error_code(
         f.service
@@ -642,7 +642,7 @@ async fn agent_machine_and_replay_cannot_create_owner_origin() {
                 write_owner_response,
             )
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     assert_eq!(f.count_owner_proofs().await, baseline);
     assert_eq!(f.count_responses().await, 0);
@@ -711,7 +711,7 @@ async fn agent_machine_and_replay_cannot_create_owner_origin() {
         f.service
             .submit_owner(&f.owner.access_token, replay, write_owner_response)
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     assert_eq!(f.count_owner_proofs().await, baseline + 1);
     assert_eq!(f.count_responses().await, 1);

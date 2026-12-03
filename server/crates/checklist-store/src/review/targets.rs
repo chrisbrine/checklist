@@ -170,6 +170,12 @@ pub async fn validate_claim_target(
     args: &Value,
     subject: &Subject<'_>,
 ) -> std::result::Result<(), ReadError> {
+    validate_claim_target_with_archives(db, p, args, subject, &super::Archives::default()).await
+}
+
+pub(crate) async fn validate_claim_target_with_archives(
+    db: &mut PgConnection, p: &str, args: &Value, subject: &Subject<'_>, archives: &super::Archives,
+) -> std::result::Result<(), ReadError> {
     let fallback;
     let task = if let Some(task) = args.get("task_id") {
         id(task)?
@@ -179,6 +185,7 @@ pub async fn validate_claim_target(
     };
     let mut work = Review::load(db, p, task, actor(subject)).await?;
     work.write = true;
+    work.archives = archives.clone();
     let request = load_request(db, p, id(&args["review_request_id"])?).await?;
     if request.task != task
         || request.manifest != args["target_manifest_id"]
@@ -194,6 +201,35 @@ pub async fn validate_claim_target(
     Ok(())
 }
 
+pub(crate) async fn validate_takeover_target(
+    db: &mut PgConnection,
+    project: &str,
+    attempt: &str,
+    subject: &Subject<'_>,
+    archives: &super::Archives,
+) -> std::result::Result<(), ReadError> {
+    let attempt = attempts::load(db, project, attempt).await?;
+    let mut work = Review::load(db, project, &attempt.task, actor(subject)).await?;
+    work.write = true;
+    work.archives = archives.clone();
+    attempt.live_top(&work, "review")?;
+    let request = load_request(
+        db,
+        project,
+        attempt.request.as_deref().ok_or(Error::Conflict)?,
+    )
+    .await?;
+    if request.task != attempt.task
+        || Some(request.manifest.as_str()) != attempt.manifest.as_deref()
+        || Some(request.gate.as_str()) != attempt.gate.as_deref()
+        || request.state != "active"
+    {
+        return Err(Fault::code("REVIEW_TARGET_MISMATCH").into());
+    }
+    load_manifest(db, &work, &request.manifest).await?;
+    Ok(())
+}
+
 /// Produce scoped review inputs with fresh evidence and policy. Preparation
 /// never enrolls a reviewer or takes a claim.
 pub async fn prepare_review(
@@ -202,10 +238,16 @@ pub async fn prepare_review(
     args: &Value,
     subject: &Subject<'_>,
 ) -> std::result::Result<Value, ReadError> {
+    prepare_review_with_archives(db, p, args, subject, &super::Archives::default()).await
+}
+
+pub(crate) async fn prepare_review_with_archives(
+    db: &mut PgConnection, p: &str, args: &Value, subject: &Subject<'_>, archives: &super::Archives,
+) -> std::result::Result<Value, ReadError> {
     let request = id(&args["review_request_id"])?;
     let task = id(&args["task_id"])?;
     let provider = text(args, "provider", 40)?;
-    let mut prepared = context_for(db, p, request, args, subject).await?;
+    let mut prepared = context_with_archives(db, p, request, args, subject, archives).await?;
     let work = Review::load(db, p, task, actor(subject)).await?;
     let policy = policy_for(&work.ticket, &work.settings["policy"]);
     let supported = policy["roles"]["reviewer"]["providers"]
@@ -523,19 +565,54 @@ pub async fn context(
     args: &Value,
     subject: &Subject<'_>,
 ) -> std::result::Result<Value, ReadError> {
-    Ok(context_for(db, project_id, request, args, subject).await?)
+    context_with_archives(db, project_id, request, args, subject, &super::Archives::default()).await
 }
 
-async fn context_for(
+pub(crate) async fn context_with_archives(
     db: &mut PgConnection,
     p: &str,
     request: &str,
     args: &Value,
     subject: &Subject<'_>,
+    archives: &super::Archives,
+) -> std::result::Result<Value, ReadError> {
+    Ok(context_for_actor(db, p, request, args, actor(subject), false, archives).await?)
+}
+
+pub(crate) async fn owner_context_with_archives(
+    db: &mut PgConnection,
+    p: &str,
+    request: &str,
+    args: &Value,
+    principal: &str,
+    archives: &super::Archives,
+) -> std::result::Result<Value, ReadError> {
+    let actor = crate::projects::Actor {
+        principal: principal.into(),
+        issuer: String::new(),
+        generation: 0,
+        key_version: 0,
+        proof: None,
+        command_id: String::new(),
+    };
+    Ok(context_for_actor(db, p, request, args, actor, true, archives).await?)
+}
+
+async fn context_for_actor(
+    db: &mut PgConnection,
+    p: &str,
+    request: &str,
+    args: &Value,
+    actor: crate::projects::Actor,
+    verified_owner_read: bool,
+    archives: &super::Archives,
 ) -> Result<Value> {
     let request = load_request(db, p, request).await?;
-    let work = Review::load(db, p, &request.task, actor(subject)).await?;
-    attempts::validate_actor(db, &work).await?;
+    let mut work = Review::load(db, p, &request.task, actor).await?;
+    work.archives = archives.clone();
+    if !verified_owner_read {
+        attempts::validate_actor(db, &work).await?;
+    }
     if !matches!(request.state.as_str(), "queued" | "active" | "blocked")
         || args["task_id"] != request.task
         || args["target_manifest_id"] != request.manifest

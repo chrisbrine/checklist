@@ -402,20 +402,36 @@ impl Harness {
             (receipt, id)
         } else {
             let signed = sign_command(&self.fixture, method.name(), Some(PROJECT), args).await;
-            let receipt = self
-                .intake
-                .write(
-                    &self.fixture.owner.access_token,
-                    method,
-                    PROJECT,
-                    args,
-                    signed.mutation(),
-                )
-                .await
-                .map_err(fault)
-                .unwrap();
+            let receipt = self.admit_signed_publication(args, &signed).await;
             (receipt, signed.mutation().command_id.to_owned())
         };
+        self.finish_publication(receipt, command, worker).await
+    }
+
+    pub async fn admit_signed_publication(
+        &self,
+        args: &Value,
+        signed: &crate::identity_fixture::Signed,
+    ) -> Receipt {
+        self.intake
+            .write(
+                &self.fixture.owner.access_token,
+                media_intake::Method::Publish,
+                PROJECT,
+                args,
+                signed.mutation(),
+            )
+            .await
+            .map_err(fault)
+            .unwrap()
+    }
+
+    pub async fn finish_publication(
+        &self,
+        receipt: Receipt,
+        command: String,
+        worker: bool,
+    ) -> (Option<Receipt>, String) {
         let ReceiptOutcome::Operation(op) = receipt.outcome else {
             return (Some(receipt), command);
         };
@@ -424,6 +440,7 @@ impl Harness {
             panic!("small fixture intent");
         };
         let proof = serde_json::from_value(intent["owner_proof_id"].clone()).unwrap();
+        let method = media_intake::Method::Publish;
         self.fixture
             .store
             .finish_operation(

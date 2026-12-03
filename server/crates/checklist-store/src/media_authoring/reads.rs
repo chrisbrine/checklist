@@ -297,10 +297,26 @@ pub(super) async fn owner_header(
         )
         .await?;
         attention.push(record.body);
-        sources.push(source.body);
+        let mut source = source.body;
+        if source["kind"] == "project_approval" {
+            source["body"] = json!(super::project_context::display(&source["approved_context"]));
+        }
+        sources.push(source);
     }
     result["attention"] = json!(attention);
     result["attention_sources"] = json!(sources);
+    result["context_attention"] = json!(!array(&result["attention"]).is_empty());
+    let approval_required = if round.body["state"] == "draft" {
+        let project = super::project_context::ProjectContext::read(db, round.project()).await?;
+        let required = project.approval_required();
+        if required {
+            result["project_context_approval"] = project.approval_target(round.project());
+        }
+        required
+    } else {
+        false
+    };
+    result["project_context_approval_required"] = json!(approval_required);
     result["manifest"] = manifest(db, round)
         .await?
         .map(|r| r.body)
@@ -337,9 +353,41 @@ pub(super) async fn owner_item(
         None => "pending",
     });
     result["originals"] = json!(originals(db, &target, &candidates).await?);
-    result["target"] = target.body;
+    result["inline_evidence"] = json!(inline_evidence(&target, &candidates));
+    result["owner_dispositions"] = if published || round.body["state"] == "draft" {
+        json!(["accepted", "changes_requested", "needs_look", "excluded"])
+    } else {
+        json!([])
+    };
     if let Some(decision) = decision {
+        if let Some(link) = current_rework(db, item, &target, &decision).await? {
+            result["rework_link"] = link;
+        }
         result["decision"] = decision.body;
+    }
+    let prospective = if round.body["state"] == "draft"
+        && (target.body["context_id"] != round.body["context_id"]
+            || target.body["type_revision_id"] != round.body["type_revision_id"])
+    {
+        let (definition, context) = parts(db, round).await?;
+        Some(preview(db, item, &target, &definition, &context).await?)
+    } else {
+        None
+    };
+    result["target"] = target.body;
+    if let Some(shape) = prospective {
+        // The Draft identity and originals are retained. The owner inspects
+        // the basis that the current round would actually publish.
+        result["target"]["stored_review_basis_signature"] =
+            result["target"]["review_basis_signature"].clone();
+        for (field, value) in shape
+            .as_object()
+            .ok_or_else(|| Fault::rule("CANONICAL_RECORD_INVALID"))?
+        {
+            result["target"][field] = value.clone();
+        }
+    } else if published {
+        result["target"]["manifest_id"] = round.body["manifest_id"].clone();
     }
     Ok(result)
 }
@@ -391,6 +439,32 @@ async fn decision(db: &mut PgConnection, item: &Record) -> Result<Option<Record>
     }
 }
 
+async fn current_rework(
+    db: &mut PgConnection,
+    item: &Record,
+    target: &Record,
+    decision: &Record,
+) -> Result<Option<Value>, Fault> {
+    if decision.body["review_basis_signature"] != target.body["review_basis_signature"]
+        || !matches!(
+            decision.body["disposition"].as_str(),
+            Some("changes_requested" | "needs_look")
+        )
+    {
+        return Ok(None);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_strip_nulls(jsonb_build_object('link_id',r.id,
+            'kind',CASE WHEN t.id IS NULL THEN 'worker_reason' ELSE 'ticket' END,
+            'task_id',t.id,'task_key',t.key,'reason',CASE WHEN t.id IS NULL THEN r.details->>'follow_up_reason' END))
+         FROM checklist.media_records r LEFT JOIN checklist.tickets t
+           ON (t.project_id,t.id)=(r.project_id,r.task_id) AND NOT t.trashed AND NOT t.purged
+         WHERE r.project_id=$1 AND r.item_id=$2 AND r.family='media_rework_link' AND r.details->>'decision_id'=$3
+           AND (t.id IS NOT NULL OR (r.task_id IS NULL AND r.state='worker_reason'))
+         ORDER BY (t.id IS NOT NULL) DESC,r.storage_order LIMIT 1",
+    ).bind(item.project()).bind(item.id()).bind(decision.id()).fetch_optional(db).await?)
+}
+
 async fn originals(
     db: &mut PgConnection,
     target: &Record,
@@ -399,17 +473,25 @@ async fn originals(
     let mut result = Vec::new();
     for value in array(&target.body["attachment_reference_ids"]) {
         let reference = id(value)?;
-        let original:Option<Value> = sqlx::query_scalar(
+        let original: Option<Value> = sqlx::query_scalar(
             "SELECT jsonb_build_object('reference_id',$2::text,'attachment_id',h.attachment_id,
                 'name',o.display_name,'size',o.size,'sha256',encode(o.sha256,'hex'),
-                'availability',CASE WHEN o.state='available' THEN 'available' ELSE 'unavailable' END)
+                'object_version',o.object_version,
+                'availability',CASE WHEN o.state='available' AND o.provider_version IS NULL
+                    AND NOT EXISTS (SELECT FROM checklist.object_removal_intents d
+                                    WHERE d.object_id=o.id AND d.state='admitted')
+                    THEN 'available' ELSE 'unavailable' END)
              FROM checklist.storage_holds h
              JOIN checklist.objects o ON o.id=h.object_id AND o.project_id=h.project_id
              WHERE h.project_id=$1 AND h.id=$2 AND h.owner_reference_id=$3
                AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>clock_timestamp())
-               AND o.bucket_role='managed' AND h.attachment_id IS NOT NULL")
-            .bind(target.project()).bind(reference).bind(target.body["attachment_owner_id"].as_str())
-            .fetch_optional(&mut *db).await?;
+               AND o.bucket_role='managed' AND h.attachment_id IS NOT NULL",
+        )
+        .bind(target.project())
+        .bind(reference)
+        .bind(target.body["attachment_owner_id"].as_str())
+        .fetch_optional(&mut *db)
+        .await?;
         result.push(original.unwrap_or_else(|| {
             json!({"reference_id":reference,
             "availability":"unavailable","unavailable_reason":"missing"})
@@ -431,6 +513,22 @@ async fn originals(
         });
     }
     Ok(result)
+}
+
+fn inline_evidence(target: &Record, candidates: &[Record]) -> Vec<Value> {
+    candidates
+        .iter()
+        .flat_map(|candidate| {
+            array(&candidate.body["slots"]).iter().filter_map(|slot| {
+                let text = slot["text"].as_str()?;
+                Some(json!({
+                    "kind":"inline","candidate_id":candidate.id(),"slot_id":slot["slot_id"],
+                    "target_id":target.id(),"target_revision":target.revision(),
+                    "size":text.len(),"sha256":checklist_domain::media_authoring::sha256(text.as_bytes())
+                }))
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn managed_slots(candidates: &[Record]) -> impl Iterator<Item = &Value> {
@@ -507,7 +605,14 @@ pub(super) async fn worker_round(
     if let Some(closure) = round.body.get("closure") {
         result["closure"] = pick(
             closure,
-            &["counts", "total", "closed_at", "follow_ups", "outcomes"],
+            &[
+                "counts",
+                "total",
+                "closed_at",
+                "follow_ups",
+                "outcomes",
+                "needs_look_item_ids",
+            ],
         );
     }
     if let Some(sent) = round.body.get("last_result_sent") {
@@ -575,6 +680,9 @@ pub(super) async fn worker_round(
         }
         if let Some(id) = row["decision_id"].as_str().filter(|v| !v.is_empty()) {
             let decision = child(db, item.project(), DECISION, id, "item_id", item.id()).await?;
+            if active && let Some(link) = current_rework(db, &item, &target, &decision).await? {
+                value["rework_link"] = link;
+            }
             let mut safe = pick(
                 &decision.body,
                 &[

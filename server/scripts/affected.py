@@ -12,22 +12,51 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}
 DIFFTEST = "checklist-difftest"
 DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", "crates/checklist-difftest/fixtures")
+ASSEMBLED_PACKAGES = {
+    "checklist-api", "checklist-cli", "checklist-client", "checklist-domain",
+    "checklist-objects", "checklist-server", "checklist-store",
+}
+ASSEMBLED_INPUTS = (
+    "crates/checklist-difftest/tests/assembly",
+    "crates/checklist-difftest/tests/identity/fixtures.rs",
+    "docs/server/api.md", "docs/server/architecture.md", "docs/server/auth.md", "docs/server/difftest.md",
+    "Sources/ChecklistMCPServer", "scripts/mcp-smoke.py",
+)
+PARITY_EXTERNAL = (
+    "docs/server/cache.md", "docs/server/objects.md", "docs/server/schema.md",
+    "Sources/ChecklistCore", "Tests/ChecklistDifferentialReferenceTests",
+    "apps/macos/Sources/ChecklistApp/Transport",
+)
+ASSEMBLED_EXTERNAL = tuple(
+    path for path in ASSEMBLED_INPUTS if not path.startswith("crates/")
+) + PARITY_EXTERNAL
 
 # Keep gate ownership in sync with docs/server/work-breakdown.md. A new gate
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
+    "catalog": ASSEMBLED_PACKAGES,
+    "parity": ASSEMBLED_PACKAGES,
     "backup_records": {"checklist-api", "checklist-domain", "checklist-store"},
     "activity": {"checklist-api", "checklist-domain", "checklist-store"},
     "retention_records": {"checklist-api", "checklist-domain", "checklist-store"},
     "communication": {"checklist-api", "checklist-domain", "checklist-store"},
     "authority": {"checklist-api", "checklist-domain", "checklist-store"},
     "client_protocol": {"checklist-cli", "checklist-client"},
+    "move_export": {"checklist-cli", "checklist-client"},
+    "move_import": {"checklist-store", "checklist-objects", "checklist-cli"},
+    "native_capture": ASSEMBLED_PACKAGES,
+    "native_cli": ASSEMBLED_PACKAGES,
+    "native_desktop": {"checklist-cli", "checklist-store", "checklist-api"},
+    "native_handoff": {"checklist-cli", "checklist-store", "checklist-api"},
+    "native_t3": ASSEMBLED_PACKAGES,
     "server_base": {"checklist-api", "checklist-client", "checklist-server"},
     "store_admission": {"checklist-store"},
     "identity": {"checklist-api", "checklist-store"},
     "media_authoring": {"checklist-api", "checklist-domain", "checklist-store"},
     "media_decisions": {"checklist-api", "checklist-domain", "checklist-store"},
     "media_intake": {"checklist-api", "checklist-domain", "checklist-objects", "checklist-store"},
+    "owner_inbox": {"checklist-api", "checklist-domain", "checklist-store"},
+    "owner_agents": {"checklist-api", "checklist-domain", "checklist-store"},
     "owner_slice": {"checklist-api", "checklist-store"},
     "project_transfer": {"checklist-api", "checklist-domain", "checklist-store"},
     "projects": {"checklist-api", "checklist-store"},
@@ -38,6 +67,8 @@ GATE_PACKAGES = {
     "triages": {"checklist-api", "checklist-store"},
 }
 GATE_PATHS = {
+    "catalog": ASSEMBLED_INPUTS,
+    "parity": ASSEMBLED_INPUTS + PARITY_EXTERNAL + ("edge",),
     "backup_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "activity": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
@@ -46,28 +77,59 @@ GATE_PATHS = {
     "media_authoring": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "media_decisions": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "media_intake": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "owner_inbox": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "owner_agents": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "owner_slice": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "project_transfer": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "projects": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "review": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "s3_backend": ("edge",),
+    "move_export": ("crates/checklist-difftest/fixtures/7Aa",),
+    "move_import": ("crates/checklist-difftest/fixtures/7Ab",),
+    "native_capture": ASSEMBLED_INPUTS + (
+        "crates/checklist-objects/src/transfer_edge/qualification/mod.rs",
+    ),
+    "native_cli": ASSEMBLED_INPUTS,
+    "native_desktop": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "native_handoff": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "native_t3": (
+        "crates/checklist-difftest/tests/identity/fixtures.rs",
+        "crates/checklist-cli/src/providers/t3",
+    ),
     "object_lifecycle": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "object_retention": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "triages": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
 }
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
+ASSEMBLED_SERVICE_GATES = {"catalog", "parity"}
+ASSEMBLED_ENV = (
+    DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_3I_SERVER", "CHECKLIST_3I_SCRATCH",
+    "CHECKLIST_3I_S3_ACCESS_FILE", "CHECKLIST_3I_S3_SECRET_FILE",
+)
 SERVICE_GATES = {
+    "catalog": (*ASSEMBLED_ENV, "CHECKLIST_5B_SHIM"),
+    "parity": (*ASSEMBLED_ENV, "CHECKLIST_4B_PG_TOOLS"),
     "backup_records": (DATABASE_URL,),
     "activity": (DATABASE_URL,),
     "retention_records": (DATABASE_URL,),
     "communication": (DATABASE_URL,),
     "authority": (DATABASE_URL,),
     "client_protocol": (),
+    "move_export": (),
+    "move_import": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
+    "server_base": (),
+    "native_capture": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR", "CHECKLIST_6D_SCRATCH"),
+    "native_cli": (DATABASE_URL, "CHECKLIST_5B_SHIM", "CHECKLIST_6A_SCRATCH"),
+    "native_desktop": (DATABASE_URL,),
+    "native_handoff": (DATABASE_URL,),
+    "native_t3": (DATABASE_URL,),
     "store_admission": (DATABASE_URL,),
     "identity": (DATABASE_URL,),
     "media_authoring": (DATABASE_URL,),
     "media_decisions": (DATABASE_URL,),
     "media_intake": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
+    "owner_inbox": (DATABASE_URL,),
+    "owner_agents": (DATABASE_URL,),
     "owner_slice": (DATABASE_URL,),
     "project_transfer": (DATABASE_URL,),
     "projects": (DATABASE_URL,),
@@ -83,14 +145,15 @@ def git_changed_paths(root, base):
     commit = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"], cwd=root
     ).strip().decode("ascii")
+    inputs = [root.name, *ASSEMBLED_EXTERNAL]
     commands = (
-        ["git", "diff", "--name-only", "--no-renames", "--relative", "-z", commit, "--", "."],
-        ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", "."],
+        ["git", "diff", "--name-only", "--no-renames", "--relative", "-z", commit, "--", *inputs],
+        ["git", "ls-files", "--others", "--exclude-standard", "-z", "--", *inputs],
     )
     return {
-        os.fsdecode(path)
+        os.fsdecode(path).removeprefix(f"{root.name}/")
         for command in commands
-        for path in subprocess.check_output(command, cwd=root).split(b"\0")
+        for path in subprocess.check_output(command, cwd=root.parent).split(b"\0")
         if path
     }
 
@@ -143,25 +206,28 @@ def affected_sets(root, paths, packages, build_only):
     changed = set()
     gates = set()
     for path in paths:
-        gates.update(name for name, prefixes in GATE_PATHS.items() if name in targets
-                     and any(within(path, prefix) for prefix in prefixes))
+        declared = {name for name, prefixes in GATE_PATHS.items() if name in targets
+                    and any(within(path, prefix) for prefix in prefixes)}
+        gates.update(declared)
         if diff_tests and (within(path, diff_tests) or any(
             path == Path(t["src_path"]).relative_to(root).as_posix() for t in targets.values()
         )):
             owned = {name for name, target in targets.items()
                      if owns_test_path(path, target, root, diff_tests)}
             # A helper outside a named target directory can be shared by all gates.
-            gates.update(owned or targets)
+            gates.update(owned or declared or targets)
             continue
 
+        if diff_root and within(path, (diff_root.relative_to(root) / "fixtures").as_posix()):
+            gates.update(declared or targets)
+            if declared:
+                continue
         for parent in (root / path).parents:
             if parent in roots:
                 changed.add(roots[parent])
                 break
         if within(path, ".sqlx") and "checklist-store" in dependencies:
             changed.add("checklist-store")
-        if diff_root and within(path, (diff_root.relative_to(root) / "fixtures").as_posix()):
-            gates.update(targets)
 
     affected = reverse_dependents(changed, dependencies)
     if not build_only:
@@ -178,18 +244,36 @@ def cargo_command(command, flags):
     return args
 
 
+def missing_service_input(gate):
+    return next((name for name in SERVICE_GATES[gate] if not os.environ.get(name)), None)
+
+
+def assembled_test_flags(gates):
+    selected = gates & ASSEMBLED_SERVICE_GATES
+    if selected and all(missing_service_input(gate) is None for gate in selected):
+        return ["--features", "assembled-3i"]
+    return []
+
+
 def plan(root, paths, mode, all_requested=False):
     operations = ("clippy", "test") if mode == "check" else (mode,)
+    move_binary = cargo_command("build", ["-p", "checklist-cli", "--bin", "checklist"])
     exemptions = sorted(paths & WORKSPACE_INPUTS)
     if all_requested or exemptions:
         reason = "--all requested" if all_requested else f"changed {', '.join(exemptions)}"
-        commands = [cargo_command(op, ["--workspace", "--all-targets"]
-                                  if op == "clippy" else ["--workspace"]) for op in operations]
+        commands = []
+        for op in operations:
+            if op == "test":
+                commands.append(move_binary)
+            flags = ["--workspace", "--all-targets"] if op == "clippy" else ["--workspace"]
+            if op == "test":
+                flags.extend(assembled_test_flags(set(SERVICE_GATES)))
+            commands.append(cargo_command(op, flags))
         return f"Whole workspace ({reason}).", commands, set(SERVICE_GATES)
 
     source_paths = {
         path for path in paths
-        if any(within(path, prefix) for prefix in DIFFTEST_INPUTS)
+        if any(within(path, prefix) for prefix in (*DIFFTEST_INPUTS, *ASSEMBLED_EXTERNAL))
         or (not path.startswith("docs/")
             and PurePosixPath(path).suffix.lower() not in {".md", ".rst", ".adoc"})
     }
@@ -206,6 +290,8 @@ def plan(root, paths, mode, all_requested=False):
     gate_flags = [arg for name in sorted(gates) for arg in ("--test", name)]
     commands = []
     for op in operations:
+        if op == "test" and {"move_export", "move_import"} & gates:
+            commands.append(move_binary)
         if package_flags:
             flags = [*package_flags, "--all-targets"] if op == "clippy" else package_flags
             commands.append(cargo_command(op, flags))
@@ -213,7 +299,8 @@ def plan(root, paths, mode, all_requested=False):
             commands.append(cargo_command("test", ["-p", DIFFTEST, *gate_flags, "--no-run"]))
         elif op != "build" and (difftest_lib or gates):
             lib_flags = ["--lib"] if difftest_lib else []
-            commands.append(cargo_command(op, ["-p", DIFFTEST, *lib_flags, *gate_flags]))
+            features = assembled_test_flags(gates) if op == "test" else []
+            commands.append(cargo_command(op, ["-p", DIFFTEST, *lib_flags, *gate_flags, *features]))
     return "Affected Cargo commands:", commands, gates & SERVICE_GATES.keys()
 
 
@@ -233,23 +320,32 @@ def main():
         if args.service_gates:
             requested = os.environ.get("CHECKLIST_SERVICE_GATE")
             if requested:
-                if requested not in gates:
-                    parser.error(f"{requested} is not an affected service gate")
-                gates = {requested}
+                selected = set(requested.split(","))
+                unavailable = selected - gates
+                if unavailable:
+                    parser.error(f"not affected service gates: {', '.join(sorted(unavailable))}")
+                gates = selected
             for gate in sorted(gates):
                 print(gate)
             return 0
         print(reason, flush=True)
         for command in commands:
             print(shlex.join(command), flush=True)
+        delegated = set()
         if args.mode != "build":
             missing = {
-                gate: next((name for name in SERVICE_GATES[gate] if name not in os.environ), None)
+                gate: missing_service_input(gate)
                 for gate in sorted(gates)
             }
+            assembled = gates & ASSEMBLED_SERVICE_GATES
+            if any(missing[gate] for gate in assembled):
+                delegated = assembled
+                for gate in sorted(delegated):
+                    detail = f" ({missing[gate]} unset)" if missing[gate] else ""
+                    print(f"{gate} assembled cases delegated to service-gates.sh{detail}", flush=True)
             if not args.run:
                 for gate, variable in missing.items():
-                    if variable:
+                    if variable and gate not in delegated:
                         print(f"{gate} skipped: {variable} unset", flush=True)
             if any(missing.values()):
                 replay = ["./scripts/service-gates.sh"]
@@ -261,6 +357,9 @@ def main():
         if args.run:
             for command in commands:
                 subprocess.run(command, cwd=ROOT, check=True)
+            if delegated:
+                print("Local checks finished. Delegated assembled cases are still pending.", flush=True)
+                return 2
     except subprocess.CalledProcessError as error:
         return error.returncode
     return 0

@@ -10,6 +10,8 @@ use super::{
 };
 use super::{canonical::signature, schema::Definition};
 use crate::Error;
+use checklist_domain::identity::Digest;
+use ring::digest::{Context, SHA256};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -231,6 +233,7 @@ pub(super) fn safe_send(sent: &Value) -> Value {
             "id",
             "task_id",
             "decision_ids",
+            "at",
             "created_at",
             "sent_at",
             "count",
@@ -242,7 +245,7 @@ pub(super) fn safe_send(sent: &Value) -> Value {
         result["sends"] = json!(
             array(&sent["sends"])
                 .iter()
-                .map(|s| pick(s, &["task_id", "decision_ids", "message_id"]))
+                .map(|s| pick(s, &["task_id", "task_key", "decision_ids", "message_id"]))
                 .collect::<Vec<_>>()
         );
     }
@@ -256,7 +259,7 @@ async fn edit_item(
     args: &Value,
     auth: &Admission,
 ) -> Result<Value, Fault> {
-    let (mut item, round, previous) = if method == Method::ItemCreate {
+    let (mut item, mut round, previous) = if method == Method::ItemCreate {
         let round = visible_round(db, project, &args["round_id"]).await?;
         let item = new_record(
             ITEM,
@@ -316,11 +319,14 @@ async fn edit_item(
     } else {
         insert_record(db, &item, auth.proof).await?;
     }
+    if reviews_in_draft(&round, &definition) {
+        replace_head(db, &mut round).await?;
+    }
     item.body["draft_target"] = target.body;
     Ok(item.body)
 }
 
-pub(super) async fn parts(
+pub(crate) async fn parts(
     db: &mut PgConnection,
     round: &Record,
 ) -> Result<(Record, Record), Fault> {
@@ -348,7 +354,7 @@ pub(super) async fn parts(
     Ok((definition, context))
 }
 
-pub(super) async fn draft_target(db: &mut PgConnection, item: &Record) -> Result<Record, Fault> {
+pub(crate) async fn draft_target(db: &mut PgConnection, item: &Record) -> Result<Record, Fault> {
     child(
         db,
         item.project(),
@@ -372,7 +378,7 @@ pub(super) async fn manifest(
     Ok(Some(record))
 }
 
-pub(super) async fn preview(
+pub(crate) async fn preview(
     db: &mut PgConnection,
     item: &Record,
     target: &Record,
@@ -398,17 +404,154 @@ pub(crate) async fn token(
     round: &Record,
     auth: &Admission,
 ) -> Result<String, Fault> {
+    Ok(token_and_ready_set(db, round, auth).await?.0)
+}
+
+pub(crate) async fn token_and_ready_set(
+    db: &mut PgConnection,
+    round: &Record,
+    auth: &Admission,
+) -> Result<(String, Option<ReadySet>), Fault> {
+    let observed = token_basis(db, round).await?;
+    let mut ready = None;
+    if auth.owner && round.body["state"] == "draft" && observed.last().is_some_and(Value::is_string)
+    {
+        let (definition, context) = parts(db, round).await?;
+        if reviews_in_draft(round, &definition) {
+            ready = Some(ready_set(db, round, &definition, &context).await?);
+        }
+    }
+    let token = context_token(auth, round, observed, ready.as_ref());
+    Ok((token, ready))
+}
+
+pub(crate) async fn token_basis(
+    db: &mut PgConnection,
+    round: &Record,
+) -> Result<Vec<Value>, Fault> {
     let type_record =
         get_record(db, round.project(), TYPE, required(&round.body, "type_id")?).await?;
-    let observed = json!([
-        round.id(),
-        round.body["context_id"],
-        round.body["manifest_id"],
-        array(&round.body["attention_ids"]),
-        round.body["type_revision_id"],
-        type_record.body["adopted_revision_id"]
-    ]);
-    Ok(auth.token("mc1", round.project(), &observed))
+    Ok(vec![
+        json!(round.id()),
+        round.body["context_id"].clone(),
+        round.body["manifest_id"].clone(),
+        json!(array(&round.body["attention_ids"])),
+        round.body["type_revision_id"].clone(),
+        type_record.body["adopted_revision_id"].clone(),
+    ])
+}
+
+pub(crate) fn context_token(
+    auth: &Admission,
+    round: &Record,
+    mut observed: Vec<Value>,
+    ready: Option<&ReadySet>,
+) -> String {
+    if let Some(ready) = ready {
+        observed.push(json!(["draft-ready-v1", ready.count, ready.digest]));
+    }
+    auth.token("mc1", round.project(), &json!(observed))
+}
+
+fn reviews_in_draft(round: &Record, definition: &Record) -> bool {
+    round.body["state"] == "draft" && definition.body["schema"]["layout"]["review_in_draft"] == true
+}
+
+#[derive(sqlx::FromRow)]
+struct ReadyMember {
+    item_id: String,
+    item_revision: i64,
+    target_id: String,
+    target_revision: i64,
+    ready: Option<bool>,
+}
+
+pub(crate) struct ReadySet {
+    pub(crate) count: u64,
+    pub(crate) digest: Digest,
+}
+
+pub(crate) struct ReadySetHash(Context);
+
+impl ReadySetHash {
+    pub(crate) fn new() -> Self {
+        Self(Context::new(&SHA256))
+    }
+
+    pub(crate) fn push(
+        &mut self,
+        item: &str,
+        item_revision: i64,
+        target: &str,
+        target_revision: i64,
+    ) -> Result<(), Error> {
+        let tuple = Digest::canonical(&(item, item_revision, target, target_revision))?;
+        self.0.update(tuple.as_bytes());
+        Ok(())
+    }
+
+    pub(crate) fn finish(self) -> Result<Digest, Error> {
+        Ok(Digest::from_slice(self.0.finish().as_ref())?)
+    }
+}
+
+async fn ready_set(
+    db: &mut PgConnection,
+    round: &Record,
+    definition: &Record,
+    context: &Record,
+) -> Result<ReadySet, Fault> {
+    let mut count = 0;
+    let mut digest = ReadySetHash::new();
+    let mut after = String::new();
+    loop {
+        let members = sqlx::query_as::<_, ReadyMember>(
+            "SELECT item.id::text AS item_id,item.revision::bigint AS item_revision,
+                    target.id::text AS target_id,target.revision::bigint AS target_revision,
+                    CASE WHEN target.details->>'type_revision_id'=$3
+                         THEN (target.details->>'publication_ready')::boolean END AS ready
+             FROM checklist.media_records item
+             JOIN checklist.media_records target ON (target.project_id,target.item_id,target.id)=
+                  (item.project_id,item.id,item.details->>'draft_target_id')
+                  AND target.family='media_item_target'
+             WHERE item.project_id=$1 AND item.round_id=$2 AND item.family='media_item'
+               AND COALESCE(item.state,'') NOT IN ('deleting','deleted','tombstone')
+               AND item.id COLLATE \"C\" > $4
+             ORDER BY item.id COLLATE \"C\" LIMIT 128",
+        )
+        .bind(round.project())
+        .bind(round.id())
+        .bind(definition.id())
+        .bind(&after)
+        .fetch_all(&mut *db)
+        .await?;
+        if members.is_empty() {
+            break;
+        }
+        for member in members {
+            let ready = if let Some(ready) = member.ready {
+                ready
+            } else {
+                let item = get_record(db, round.project(), ITEM, &member.item_id).await?;
+                let target = draft_target(db, &item).await?;
+                preview(db, &item, &target, definition, context).await?["publication_ready"] == true
+            };
+            if ready {
+                digest.push(
+                    &member.item_id,
+                    member.item_revision,
+                    &member.target_id,
+                    member.target_revision,
+                )?;
+                count += 1;
+            }
+            after = member.item_id;
+        }
+    }
+    Ok(ReadySet {
+        count,
+        digest: digest.finish()?,
+    })
 }
 
 async fn round_view(

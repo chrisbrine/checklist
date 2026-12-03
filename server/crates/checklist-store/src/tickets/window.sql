@@ -52,16 +52,29 @@ WITH input AS (
       AND (q->>'view_epic'='all' OR (q->>'view_epic'='none' AND f.epic_id IS NULL) OR f.epic_id=q->>'view_epic')
       AND (q->>'view_triage'='all' OR (q->>'view_triage'='none' AND f.triage_id IS NULL) OR f.triage_id=q->>'view_triage')
     END
+), search_notes AS MATERIALIZED (
+    SELECT m.project_id,m.task_id,m.id,m.storage_order,octet_length(m.body)::bigint + 1 AS bytes
+    FROM facets f CROSS JOIN input
+    JOIN checklist.messages m ON m.project_id=f.project_id AND m.task_id=f.id
+    LEFT JOIN checklist.conversations c ON c.project_id=m.project_id AND c.id=m.conversation_id
+    WHERE owner_view AND q->>'text'<>'' AND m.triage_id IS NULL AND m.epic_id IS NULL
+      AND (m.conversation_id IS NULL OR c.owner_participant)
+    LIMIT 10001
+), search_budget AS MATERIALIZED (
+    SELECT count(*)<=10000 AND COALESCE(sum(bytes),0)<=16*1024*1024 AS fits FROM search_notes
+), search_bodies AS MATERIALIZED (
+    SELECT n.project_id,n.task_id,string_agg(m.body,' ' ORDER BY n.storage_order) AS bodies
+    FROM search_budget b CROSS JOIN search_notes n
+    JOIN checklist.messages m ON m.project_id=n.project_id AND m.id=n.id
+    WHERE b.fits GROUP BY n.project_id,n.task_id
 ), matching AS MATERIALIZED (
     SELECT f.* FROM facets f CROSS JOIN input
     LEFT JOIN triages g ON include_triages AND g.project_id=f.project_id AND g.id=f.triage_id
+    LEFT JOIN search_bodies n ON n.project_id=f.project_id AND n.task_id=f.id
     WHERE q->>'text'='' OR CASE WHEN NOT owner_view THEN
         checklist.ticket_contains(COALESCE(f.title,'') || ' ' || COALESCE(f.brief,'') || ' ' || COALESCE(f.key,''), pattern, locale)
         ELSE checklist.ticket_contains(COALESCE(f.title,'') || ' ' || COALESCE(f.key,'') || ' ' || COALESCE(f.brief,'') ||
-          ' ' || f.project_name || COALESCE((SELECT ' ' || string_agg(m.body,' ' ORDER BY m.storage_order)
-           FROM checklist.messages m LEFT JOIN checklist.conversations c ON c.project_id=m.project_id AND c.id=m.conversation_id
-           WHERE m.project_id=f.project_id AND m.task_id=f.id AND m.triage_id IS NULL AND m.epic_id IS NULL
-              AND (m.conversation_id IS NULL OR c.owner_participant)),''),pattern,locale)
+          ' ' || f.project_name || COALESCE(' ' || n.bodies,''),pattern,locale)
         OR (g.id IS NOT NULL AND (q->>'surface'='archived' OR NOT g.archived) AND
             checklist.ticket_contains(g.key || ' ' || g.name || ' ' || COALESCE(g.details->>'purpose','') || ' ' || f.project_name, pattern,locale))
         END
@@ -121,7 +134,8 @@ WITH input AS (
         id,project_id) AS position
     FROM ranked CROSS JOIN input
 )
-SELECT (SELECT count(*) FROM surface) AS "scoped!",(SELECT count(*) FROM matching) AS "matched!",
+SELECT (SELECT count(*) FROM surface) AS scoped,(SELECT count(*) FROM matching) AS matched,
        COALESCE((SELECT jsonb_agg(jsonb_build_array(chosen.project_id,chosen.id,chosen.group_id,COALESCE(g.matched,0)) ORDER BY position)
            FROM (SELECT * FROM ordered ORDER BY position OFFSET $7 LIMIT $8) chosen
-           LEFT JOIN group_matches g ON g.project_id=chosen.project_id AND g.triage_id=chosen.group_id),'[]'::jsonb) AS "window!"
+           LEFT JOIN group_matches g ON g.project_id=chosen.project_id AND g.triage_id=chosen.group_id),'[]'::jsonb) AS window,
+       (SELECT fits FROM search_budget) AS search_fits

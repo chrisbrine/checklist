@@ -7,6 +7,23 @@ use time::{Month, OffsetDateTime};
 
 #[tokio::test]
 #[ignore = "requires disposable PostgreSQL 19"]
+async fn rollback_stays_fenced_for_a_legacy_quarantined_delivery() {
+    let fixture = Fixture::open(identity(), &fresh_key(), InitialMode::Importing).await;
+    sqlx::query("INSERT INTO checklist.deliveries
+        (project_id,id,revision,message_id,recipient_session_id,recipient_generation,state,created_at,external_outcome)
+        VALUES('test-project','legacy-delivery',1,'legacy-message','legacy-session',1,
+               'quarantined',clock_timestamp(),'unknown')")
+        .execute(&fixture.pool).await.unwrap();
+    let cutover = fixture.stage().await;
+    fixture.store.promote(cutover).await.unwrap();
+    let native_attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.delivery_effect_attempts")
+        .fetch_one(&fixture.pool).await.unwrap();
+    assert_eq!(native_attempts, 0);
+    assert_eq!(fixture.store.fence_for_rollback(cutover).await.unwrap(), RollbackDecision::KeepBothFenced);
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
 async fn committed_events_wake_once_and_nonprefix_retirement_resets_the_window() {
     let fixture = Fixture::open(identity(), &fresh_key(), InitialMode::Importing).await;
     let store = &fixture.store;
@@ -177,15 +194,31 @@ async fn external_admission_checks_live_lease_and_quarantines_a_lost_reply() {
     store.promote(cutover).await.unwrap();
     sqlx::raw_sql(
         "INSERT INTO checklist.issuer_bindings (id,principal,kind,generation,created_at)
-             VALUES ('fixture-machine','machine-principal','machine',1,clock_timestamp());
-         INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
-             VALUES ('test-project','fixture-machine',1,'{}');
-         INSERT INTO checklist.sessions (id,revision,machine_id,provider,authorization_generation,state)
-             VALUES ('recipient-session',1,'fixture-machine','codex',1,'active');
+             VALUES ('fixture-machine','machine-principal','machine',1,clock_timestamp()),
+                    ('recipient-session','recipient-principal','agent_session',1,clock_timestamp());
+         INSERT INTO checklist.workspace_grants
+             (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission)
+             VALUES ('fixture-workspace','test-project','fixture-machine',1,'fixture-root',
+                     decode(repeat('00',32),'hex'),'fixture-scope','write');
+         INSERT INTO checklist.project_grants (project_id,issuer_id,generation,workspace_id,capabilities)
+             VALUES ('test-project','fixture-machine',1,NULL,'[\"session_inbox\"]'),
+                    ('test-project','recipient-session',1,'fixture-workspace','[\"session_inbox\"]');
+         INSERT INTO checklist.sessions (id,revision,principal,machine_id,provider,authorization_generation,state)
+             VALUES ('recipient-session',1,'recipient-principal','fixture-machine','codex',1,'active');
+         INSERT INTO checklist.session_projects
+             (project_id,session_id,workspace_id,generation,status,inbox_ordinal)
+             VALUES ('test-project','recipient-session','fixture-workspace',1,'active',0);
+         INSERT INTO checklist.identity_broker_sessions
+             (session_id,machine_generation,workspace_id,workspace_revision,machine_grant_generation,attestation)
+             VALUES ('recipient-session',1,'fixture-workspace',1,1,'{\"roles\":[\"worker\"],\"capabilities\":[\"session_inbox\"]}');
+         INSERT INTO checklist.identity_workspace_capabilities (workspace_id,capabilities)
+             VALUES ('fixture-workspace','[\"session_inbox\"]');
          INSERT INTO checklist.deliveries
-             (project_id,id,revision,message_id,recipient_session_id,recipient_generation,state,created_at,external_outcome)
+             (project_id,id,revision,message_id,recipient_session_id,recipient_generation,state,created_at,
+              external_outcome,details)
              VALUES ('test-project','fixture-delivery',1,'fixture-message','recipient-session',1,'queued',
-                     clock_timestamp(),'never_dispatched');",
+                     clock_timestamp(),'never_dispatched',
+                     '{\"recipient_grant\":{\"project_grant_generation\":1,\"designation\":null}}');",
     ).execute(&fixture.pool).await.unwrap();
     let machine = Caller::Issuer {
         principal: "machine-principal",
@@ -268,6 +301,55 @@ async fn external_admission_checks_live_lease_and_quarantines_a_lost_reply() {
     .execute(&fixture.pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE checklist.project_grants SET revoked_at = clock_timestamp()
+         WHERE issuer_id = 'recipient-session'",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    error(
+        store
+            .admit_delivery(machine, PROJECT_SCOPE, &live, &Policy)
+            .await,
+        "LEASE_LOST",
+    );
+    sqlx::query(
+        "UPDATE checklist.project_grants SET generation = 2, revoked_at = NULL
+         WHERE issuer_id = 'recipient-session'",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    error(
+        store
+            .admit_delivery(machine, PROJECT_SCOPE, &live, &Policy)
+            .await,
+        "LEASE_LOST",
+    );
+    sqlx::query(
+        "UPDATE checklist.sessions SET state = 'disconnected' WHERE id = 'recipient-session'",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE checklist.deliveries SET details = jsonb_set(details,
+         '{recipient_grant,project_grant_generation}', '2')",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    error(
+        store
+            .admit_delivery(machine, PROJECT_SCOPE, &live, &Policy)
+            .await,
+        "LEASE_LOST",
+    );
+    sqlx::query("UPDATE checklist.sessions SET state = 'active' WHERE id = 'recipient-session'")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
     let permit = store
         .admit_delivery(machine, PROJECT_SCOPE, &live, &Policy)
         .await
@@ -282,6 +364,13 @@ async fn external_admission_checks_live_lease_and_quarantines_a_lost_reply() {
     .unwrap();
     assert_eq!(proof, (permit.intent_id(), "unknown".into(), true, false));
     // Treat the external result as lost and let the lease be replaced.
+    sqlx::query(
+        "UPDATE checklist.project_grants SET revoked_at = clock_timestamp()
+         WHERE issuer_id = 'recipient-session'",
+    )
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
     sqlx::query(
         "UPDATE checklist.worker_jobs SET lease_until = clock_timestamp() WHERE kind = 'delivery'",
     )

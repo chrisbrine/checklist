@@ -22,6 +22,68 @@ pub enum Step {
     Finished,
 }
 
+#[derive(sqlx::FromRow)]
+pub struct ExactItem {
+    pub project_id: String,
+    pub cause: String,
+    pub object_id: Uuid,
+    ticket_id: Option<String>,
+    section: String,
+    ordinal: i64,
+    revision: i64,
+    size: i64,
+    sha256: Vec<u8>,
+}
+
+/// Component-specific proof runs on the same connection as the irreversible
+/// admission. The result is a typed reason to retain the exact frozen version.
+pub type RecheckExact =
+    for<'db> fn(
+        &'db mut PgConnection,
+        &'db str,
+        &'db ExactItem,
+        Option<Uuid>,
+    ) -> futures_util::future::BoxFuture<'db, Result<Option<&'static str>, Error>>;
+
+enum Item {
+    Scheduled(ScheduledObject),
+    Exact(ExactItem),
+}
+
+impl Item {
+    fn id(&self) -> Uuid {
+        match self {
+            Self::Scheduled(item) => item.id,
+            Self::Exact(item) => item.object_id,
+        }
+    }
+
+    fn scope(&self) -> (&str, Option<&str>) {
+        match self {
+            Self::Scheduled(item) => (&item.project_id, Some(&item.ticket_id)),
+            Self::Exact(item) => (&item.project_id, item.ticket_id.as_deref()),
+        }
+    }
+
+    fn difference(&self, current: Option<&ObjectRow>) -> Option<(&'static str, &'static str)> {
+        let Some(object) = current else {
+            return Some(("changed", "object_missing"));
+        };
+        match self {
+            Self::Scheduled(item) => object.difference(item),
+            Self::Exact(item)
+                if item.revision != object.revision
+                    || item.size != object.size
+                    || item.sha256 != object.sha256
+                    || object.state != "available" =>
+            {
+                Some(("changed", "reviewed_state_changed"))
+            }
+            Self::Exact(_) => None,
+        }
+    }
+}
+
 pub struct Cleanup {
     pool: PgPool,
     incarnation: Uuid,
@@ -29,16 +91,24 @@ pub struct Cleanup {
     recovery: ExactStorage,
 }
 
+/// Independent keysets let held Trash and failed abandoned copies wait for the
+/// next cycle without keeping a later eligible item from being checked.
+#[derive(Default)]
+pub struct Sweep {
+    trash: Option<(OffsetDateTime, Uuid)>,
+    abandoned: Option<(OffsetDateTime, Uuid)>,
+}
+
 #[derive(sqlx::FromRow)]
 struct ObjectRow {
     id: Uuid,
     project_id: String,
-    ticket_id: String,
+    ticket_id: Option<String>,
     revision: i64,
     object_version: i64,
     policy_revision: i64,
     settings_revision: i64,
-    ticket_revision: i64,
+    ticket_revision: Option<i64>,
     size: i64,
     sha256: Vec<u8>,
     bucket: String,
@@ -111,7 +181,7 @@ impl ObjectRow {
         if (
             self.id,
             self.project_id.as_str(),
-            self.ticket_id.as_str(),
+            self.ticket_id.as_deref(),
             self.revision,
             self.object_version,
             self.policy_revision,
@@ -122,12 +192,12 @@ impl ObjectRow {
         ) != (
             item.id,
             item.project_id.as_str(),
-            item.ticket_id.as_str(),
+            Some(item.ticket_id.as_str()),
             item.object_revision,
             item.object_version,
             item.policy_revision,
             item.settings_revision,
-            item.ticket_revision,
+            Some(item.ticket_revision),
             item.size,
             Some(item.due_at),
         ) || crate::versions::hash_bytes(&item.sha256)
@@ -162,6 +232,37 @@ struct Release {
 }
 
 impl Cleanup {
+    pub async fn sweep(&self, sweep: &mut Sweep) -> Result<(), Error> {
+        let mut tx = self.pool.begin().await?;
+        primary(&mut tx, self.incarnation).await?;
+        schedule::retire_expired(&mut tx).await?;
+        tx.commit().await?;
+
+        for (after, trash) in [(&mut sweep.trash, true), (&mut sweep.abandoned, false)] {
+            let page = if trash {
+                self.due_trash(*after).await?
+            } else {
+                self.due_abandoned(*after).await?
+            };
+            for &(at, id) in page.iter().take(4) {
+                let result = if trash {
+                    self.release(id).await
+                } else {
+                    self.retire_abandoned(id).await
+                };
+                *after = Some((at, id));
+                match result {
+                    Ok(()) | Err(Error::Changed | Error::CaptureBlocked | Error::Busy) => (),
+                    Err(error) => return Err(error),
+                }
+            }
+            if page.len() <= 4 {
+                *after = None;
+            }
+        }
+        Ok(())
+    }
+
     pub fn new(
         pool: PgPool,
         incarnation: Uuid,
@@ -182,20 +283,58 @@ impl Cleanup {
     /// Advance one item or reconcile one admitted effect. A return after
     /// admission leaves a durable restart point, with the source and proof fenced.
     pub async fn step(&self, permit: WorkerPermit) -> Result<Step, Error> {
+        self.drive(permit, None).await
+    }
+
+    pub async fn step_exact(
+        &self,
+        permit: WorkerPermit,
+        recheck: RecheckExact,
+    ) -> Result<Step, Error> {
+        self.drive(permit, Some(recheck)).await
+    }
+
+    async fn drive(
+        &self,
+        permit: WorkerPermit,
+        recheck: Option<RecheckExact>,
+    ) -> Result<Step, Error> {
+        let kind = if recheck.is_some() {
+            "retention_bytes"
+        } else {
+            "object_clear_schedule"
+        };
         let mut db = exclusive_effect(&self.pool, permit.job_id).await?;
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
+        let exact = if recheck.is_some() {
+            exact_scope(&mut tx, permit).await?
+        } else {
+            None
+        };
+        let authorized = recheck.is_some()
+            || schedule::worker_authorized(&mut tx, permit.job_id, self.incarnation).await?;
         lock(&mut tx).await?;
-        let job = live_worker(&mut tx, permit, "object_clear_schedule").await?;
-        let current: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT FROM checklist.storage_jobs WHERE id=$1 AND kind='object_clear_schedule'
-                            AND details->>'incarnation'=$2)",
-        ).bind(&job).bind(self.incarnation.to_string()).fetch_one(&mut *tx).await?;
-        if !current {
-            return Err(Error::Forbidden);
-        }
-
-        let Some((ordinal, Json(item))) = schedule::next(&mut tx, &job).await? else {
+        let job = match exact {
+            Some(job) => job,
+            None if recheck.is_none() => live_worker(&mut tx, permit, kind).await?,
+            None => return Err(Error::Forbidden),
+        };
+        let next = if recheck.is_some() {
+            exact_next(&mut tx, &job, permit.job_id)
+                .await?
+                .map(|item| (item.ordinal, Item::Exact(item)))
+        } else {
+            schedule::next(&mut tx, &job)
+                .await?
+                .map(|(ordinal, Json(item))| (ordinal, Item::Scheduled(item)))
+        };
+        let Some((ordinal, item)) = next else {
+            live_worker(&mut tx, permit, kind).await?;
+            if recheck.is_some() {
+                tx.commit().await?;
+                return Ok(Step::Finished);
+            }
             sqlx::query(
                 "UPDATE checklist.storage_jobs SET state='complete',completed_at=clock_timestamp()
                          WHERE id=$1 AND item_count=0 AND state='queued'",
@@ -206,22 +345,28 @@ impl Cleanup {
             tx.commit().await?;
             return Ok(Step::Finished);
         };
-        let existing = intent_for(&mut tx, item.id).await?;
+        let existing = intent_for(&mut tx, item.id()).await?;
         if let Some(i) = &existing
             && i.cleanup_worker_id == Some(permit.job_id)
             && i.state == "admitted"
         {
+            if recheck.is_some() {
+                lock_exact_receipt(&mut tx, &job).await?;
+            }
+            live_worker(&mut tx, permit, kind).await?;
             tx.commit().await?;
-            self.reconcile(&mut db, permit, &job, ordinal, &item, i.id)
+            self.reconcile(&mut db, permit, &job, (ordinal, &item), i.id, kind)
                 .await?;
             return Ok(Step::Recorded);
         }
-        if item.state != "eligible" {
+        if let Item::Scheduled(item) = &item
+            && item.state != "eligible"
+        {
             schedule::record(
                 &mut tx,
                 &job,
                 ordinal,
-                &item,
+                item,
                 "skipped",
                 item.reason.as_deref(),
             )
@@ -229,15 +374,28 @@ impl Cleanup {
             tx.commit().await?;
             return Ok(Step::Recorded);
         }
+        if !authorized {
+            abandon(&mut tx, existing.as_ref(), permit).await?;
+            record(
+                &mut tx,
+                &job,
+                ordinal,
+                &item,
+                "skipped",
+                Some("authority_changed"),
+            )
+            .await?;
+            tx.commit().await?;
+            return Ok(Step::Recorded);
+        }
+        let domain =
+            exact_recheck(&mut tx, &job, &item, existing.as_ref(), permit, recheck).await?;
+        live_worker(&mut tx, permit, kind).await?;
         let current = lock_object(&mut tx, &item).await?;
-        let decision = current
-            .as_ref()
-            .map_or(Some(("changed", "object_missing")), |object| {
-                object.difference(&item)
-            });
+        let decision = domain.or_else(|| item.difference(current.as_ref()));
         if let Some((state, reason)) = decision {
             abandon(&mut tx, existing.as_ref(), permit).await?;
-            schedule::record(&mut tx, &job, ordinal, &item, state, Some(reason)).await?;
+            record(&mut tx, &job, ordinal, &item, state, Some(reason)).await?;
             tx.commit().await?;
             return Ok(Step::Recorded);
         }
@@ -245,7 +403,7 @@ impl Cleanup {
             .as_ref()
             .is_some_and(|i| i.cleanup_worker_id != Some(permit.job_id))
         {
-            schedule::record(
+            record(
                 &mut tx,
                 &job,
                 ordinal,
@@ -257,7 +415,7 @@ impl Cleanup {
             tx.commit().await?;
             return Ok(Step::Recorded);
         }
-        if blocked(&mut tx, item.id).await? {
+        if blocked(&mut tx, item.id()).await? {
             return Err(Error::CaptureBlocked);
         }
         let object = current.ok_or(Error::Changed)?;
@@ -267,7 +425,7 @@ impl Cleanup {
         }
         let Some(backup) = proof_for(&mut tx, &object, None).await? else {
             abandon(&mut tx, existing.as_ref(), permit).await?;
-            schedule::record(
+            record(
                 &mut tx,
                 &job,
                 ordinal,
@@ -317,22 +475,50 @@ impl Cleanup {
 
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
+        if recheck.is_some() {
+            exact_scope(&mut tx, permit)
+                .await?
+                .ok_or(Error::Forbidden)?;
+        }
+        let authorized = recheck.is_some()
+            || schedule::worker_authorized(&mut tx, permit.job_id, self.incarnation).await?;
         lock(&mut tx).await?;
-        live_worker(&mut tx, permit, "object_clear_schedule").await?;
-        let target = lock_object(&mut tx, &item).await?;
-        let decision = target
-            .as_ref()
-            .map_or(Some(("changed", "object_missing")), |object| {
-                object.difference(&item)
-            });
-        if let Some((state, reason)) = decision {
-            let i = intent_for(&mut tx, item.id).await?;
-            abandon(&mut tx, i.as_ref(), permit).await?;
-            schedule::record(&mut tx, &job, ordinal, &item, state, Some(reason)).await?;
+        let current_intent = intent_for(&mut tx, item.id()).await?;
+        if !authorized {
+            live_worker(&mut tx, permit, kind).await?;
+            abandon(&mut tx, current_intent.as_ref(), permit).await?;
+            record(
+                &mut tx,
+                &job,
+                ordinal,
+                &item,
+                "skipped",
+                Some("authority_changed"),
+            )
+            .await?;
             tx.commit().await?;
             return Ok(Step::Recorded);
         }
-        if blocked(&mut tx, item.id).await? {
+        let domain = exact_recheck(
+            &mut tx,
+            &job,
+            &item,
+            current_intent.as_ref(),
+            permit,
+            recheck,
+        )
+        .await?;
+        live_worker(&mut tx, permit, kind).await?;
+        let target = lock_object(&mut tx, &item).await?;
+        let decision = domain.or_else(|| item.difference(target.as_ref()));
+        if let Some((state, reason)) = decision {
+            let i = intent_for(&mut tx, item.id()).await?;
+            abandon(&mut tx, i.as_ref(), permit).await?;
+            record(&mut tx, &job, ordinal, &item, state, Some(reason)).await?;
+            tx.commit().await?;
+            return Ok(Step::Recorded);
+        }
+        if blocked(&mut tx, item.id()).await? {
             return Err(Error::CaptureBlocked);
         }
         let target = target.ok_or(Error::Changed)?;
@@ -366,10 +552,10 @@ impl Cleanup {
         sqlx::query(
             "INSERT INTO checklist.backup_object_pins(backup_id,object_id,cleanup_job_id,created_at)
              VALUES ($1,$2,$3,clock_timestamp())",
-        ).bind(&backup.backup_id).bind(item.id).bind(permit.job_id).execute(&mut *tx).await?;
+        ).bind(&backup.backup_id).bind(item.id()).bind(permit.job_id).execute(&mut *tx).await?;
         sqlx::query(
             "UPDATE checklist.objects SET state='trash_pending',trash_key=$2,updated_at=clock_timestamp() WHERE id=$1",
-        ).bind(item.id).bind(trash.key()).execute(&mut *tx).await?;
+        ).bind(item.id()).bind(trash.key()).execute(&mut *tx).await?;
         sqlx::query(
             "UPDATE checklist.promotion_boundary SET external_effect_admitted=true
                      WHERE promoted_at IS NOT NULL AND NOT external_effect_admitted",
@@ -385,15 +571,23 @@ impl Cleanup {
         db: &mut PgConnection,
         permit: WorkerPermit,
         job: &str,
-        ordinal: i64,
-        item: &ScheduledObject,
+        (ordinal, item): (i64, &Item),
         intent_id: Uuid,
+        kind: &str,
     ) -> Result<(), Error> {
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
+        if matches!(item, Item::Exact(_)) {
+            exact_scope(&mut tx, permit)
+                .await?
+                .ok_or(Error::Forbidden)?;
+        }
         lock(&mut tx).await?;
-        live_worker(&mut tx, permit, "object_clear_schedule").await?;
-        let intent = intent_for(&mut tx, item.id)
+        if matches!(item, Item::Exact(_)) {
+            lock_exact_receipt(&mut tx, job).await?;
+        }
+        live_worker(&mut tx, permit, kind).await?;
+        let intent = intent_for(&mut tx, item.id())
             .await?
             .filter(|i| i.id == intent_id && i.state == "admitted")
             .ok_or(Error::Changed)?;
@@ -416,7 +610,7 @@ impl Cleanup {
         let pinned:bool=sqlx::query_scalar(
             "SELECT EXISTS(SELECT FROM checklist.backup_object_pins
                            WHERE backup_id=$1 AND object_id=$2 AND cleanup_job_id=$3 AND released_at IS NULL)",
-        ).bind(backup_id).bind(item.id).bind(permit.job_id).fetch_one(&mut *tx).await?;
+        ).bind(backup_id).bind(item.id()).bind(permit.job_id).fetch_one(&mut *tx).await?;
         if !pinned {
             return Err(Error::BackupRequired);
         }
@@ -434,8 +628,16 @@ impl Cleanup {
 
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
+        if matches!(item, Item::Exact(_)) {
+            exact_scope(&mut tx, permit)
+                .await?
+                .ok_or(Error::Forbidden)?;
+        }
         lock(&mut tx).await?;
-        live_worker(&mut tx, permit, "object_clear_schedule").await?;
+        if matches!(item, Item::Exact(_)) {
+            lock_exact_receipt(&mut tx, job).await?;
+        }
+        live_worker(&mut tx, permit, kind).await?;
         let changed=sqlx::query(
             "UPDATE checklist.object_removal_intents SET state='reconciled',finished_at=clock_timestamp()
              WHERE id=$1 AND state='admitted' AND backup_id=$2",
@@ -451,17 +653,17 @@ impl Cleanup {
         sqlx::query(
             "UPDATE checklist.object_references SET active=false
              WHERE object_id=$1 AND ref_kind='object_series' AND representation='current' AND active",
-        ).bind(item.id).execute(&mut *tx).await?;
+        ).bind(item.id()).execute(&mut *tx).await?;
         sqlx::query(
             "UPDATE checklist.backup_object_pins SET released_at=clock_timestamp()
              WHERE backup_id=$1 AND object_id=$2 AND cleanup_job_id=$3 AND released_at IS NULL",
         )
         .bind(backup_id)
-        .bind(item.id)
+        .bind(item.id())
         .bind(permit.job_id)
         .execute(&mut *tx)
         .await?;
-        schedule::record(&mut tx, job, ordinal, item, "removed", None).await?;
+        record(&mut tx, job, ordinal, item, "removed", None).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -728,17 +930,144 @@ async fn blocked(db: &mut PgConnection, object: Uuid) -> Result<bool, Error> {
     .await?)
 }
 
-async fn lock_object(
+async fn exact_scope(db: &mut PgConnection, permit: WorkerPermit) -> Result<Option<String>, Error> {
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT w.target_id::text,w.project_id::text FROM checklist.worker_jobs w
+         JOIN checklist.storage_jobs j ON (j.project_id,j.id)=(w.project_id,w.target_id)
+         WHERE w.id=$1 AND w.lease_owner=$2 AND w.lease_epoch=$3 AND w.kind='retention_bytes'
+           AND w.state='leased' AND w.lease_until>clock_timestamp() AND w.dedupe_key=w.target_id
+           AND (j.kind IN ('archive_cleanup','ticket_object_delete') OR j.cause='media_round_delete')",
+    ).bind(permit.job_id).bind(permit.owner).bind(permit.epoch).fetch_optional(&mut *db).await?;
+    let Some((job, project)) = row else {
+        return Ok(None);
+    };
+    sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR SHARE")
+        .execute(&mut *db)
+        .await?;
+    sqlx::query_scalar::<_, i64>(
+        "SELECT epoch FROM checklist.project_removal_fences WHERE project_id=$1 FOR SHARE",
+    )
+    .bind(project)
+    .fetch_one(db)
+    .await?;
+    Ok(Some(job))
+}
+
+async fn exact_next(
     db: &mut PgConnection,
-    item: &ScheduledObject,
-) -> Result<Option<ObjectRow>, Error> {
+    job: &str,
+    worker: Uuid,
+) -> Result<Option<ExactItem>, Error> {
+    Ok(sqlx::query_as(
+        "SELECT j.project_id::text,j.task_id::text AS ticket_id,COALESCE(j.cause,j.kind) AS cause,i.section,i.ordinal,i.object_id,
+                (i.descriptor->>'revision')::bigint AS revision,i.size::bigint,i.sha256::bytea
+         FROM checklist.storage_jobs j JOIN checklist.storage_job_items i ON i.job_id=j.id
+         LEFT JOIN checklist.object_removal_intents admitted ON admitted.object_id=i.object_id
+            AND admitted.cleanup_worker_id=$2 AND admitted.state='admitted'
+         WHERE j.id=$1 AND i.section IN ('files','originals') AND i.state='pending'
+           AND (admitted.id IS NOT NULL OR (j.state IN ('queued','running')
+             AND COALESCE((j.details->>'not_before')::timestamptz <= clock_timestamp(),true)))
+         ORDER BY (admitted.id IS NULL),i.section,i.ordinal LIMIT 1",
+    ).bind(job).bind(worker).fetch_optional(db).await?)
+}
+
+async fn lock_exact_receipt(db: &mut PgConnection, job: &str) -> Result<(), Error> {
+    sqlx::query_scalar::<_, String>(
+        "SELECT id::text FROM checklist.storage_jobs WHERE id=$1 FOR UPDATE",
+    )
+    .bind(job)
+    .fetch_one(db)
+    .await?;
+    Ok(())
+}
+
+async fn exact_recheck(
+    db: &mut PgConnection,
+    job: &str,
+    item: &Item,
+    existing: Option<&Intent>,
+    permit: WorkerPermit,
+    recheck: Option<RecheckExact>,
+) -> Result<Option<(&'static str, &'static str)>, Error> {
+    let (Item::Exact(item), Some(recheck)) = (item, recheck) else {
+        return Ok(None);
+    };
+    let own = existing
+        .filter(|prior| prior.cleanup_worker_id == Some(permit.job_id))
+        .map(|prior| prior.id);
+    let reader: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.transfer_grants g WHERE g.object_id=$1 AND g.method='GET'
+             AND (g.expires_at>clock_timestamp() OR EXISTS(SELECT FROM checklist.transfer_admissions a
+                     WHERE a.grant_id=g.id AND a.finished_at IS NULL AND a.deadline>clock_timestamp())))",
+    ).bind(item.object_id).fetch_one(&mut *db).await?;
+    if reader {
+        return Err(Error::Busy);
+    }
+    let capture: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers WHERE state IN ('draining','capturing'))",
+    ).fetch_one(&mut *db).await?;
+    if capture {
+        return Err(Error::CaptureBlocked);
+    }
+    let reason = recheck(db, job, item, own).await?;
+    lock_exact_receipt(db, job).await?;
+    Ok(reason.map(|reason| ("newly_held", reason)))
+}
+
+async fn record(
+    db: &mut PgConnection,
+    job: &str,
+    ordinal: i64,
+    item: &Item,
+    state: &str,
+    reason: Option<&str>,
+) -> Result<(), Error> {
+    let item = match item {
+        Item::Scheduled(item) => {
+            return schedule::record(db, job, ordinal, item, state, reason).await;
+        }
+        Item::Exact(item) => item,
+    };
+    let moved = state == "removed";
+    let state = if moved { "moved" } else { "retained" };
+    let changed = sqlx::query(
+        "WITH settled AS (
+           UPDATE checklist.storage_job_items
+           SET state=$5,reason=$6 WHERE job_id=$1 AND section=$2 AND ordinal=$3 AND object_id=$4 AND state='pending'
+           RETURNING size::bigint AS size
+         ) UPDATE checklist.storage_jobs j SET processed_count=processed_count+1,revision=revision+1,
+             cleared_bytes=COALESCE(cleared_bytes,0)+CASE WHEN $7 THEN settled.size ELSE 0 END,
+             retained_bytes=COALESCE(retained_bytes,0)+CASE WHEN $7 THEN 0 ELSE settled.size END,
+             state=CASE WHEN j.state='canceled' THEN j.state WHEN processed_count+1=item_count THEN 'completed' ELSE 'running' END,
+             completed_at=CASE WHEN j.state='canceled' THEN completed_at WHEN processed_count+1=item_count THEN clock_timestamp() END,
+             updated_at=clock_timestamp(),summary=summary || jsonb_build_object(
+               'pending_count',greatest(COALESCE((summary->>'pending_count')::bigint,0)-1,0),
+               'pending_bytes',greatest(COALESCE((summary->>'pending_bytes')::bigint,0)-settled.size,0),
+               'retained_count',COALESCE((summary->>'retained_count')::bigint,0)+CASE WHEN $7 THEN 0 ELSE 1 END,
+               'retained_bytes',COALESCE(retained_bytes,0)+CASE WHEN $7 THEN 0 ELSE settled.size END,
+               'retained_reasons',COALESCE(summary->'retained_reasons','{}'::jsonb) || CASE WHEN $6::text IS NULL
+                 THEN '{}'::jsonb ELSE jsonb_build_object($6::text,jsonb_build_object(
+                    'count',COALESCE((summary->'retained_reasons'->$6::text->>'count')::bigint,0)+1,
+                    'bytes',COALESCE((summary->'retained_reasons'->$6::text->>'bytes')::bigint,0)+settled.size)) END)
+         FROM settled WHERE j.id=$1 AND j.project_id=$8",
+    ).bind(job).bind(&item.section).bind(ordinal).bind(item.object_id).bind(state).bind(reason)
+        .bind(moved).bind(&item.project_id).execute(db).await?.rows_affected();
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(Error::Changed)
+    }
+}
+
+async fn lock_object(db: &mut PgConnection, item: &Item) -> Result<Option<ObjectRow>, Error> {
+    let (project, ticket) = item.scope();
     sqlx::query("SELECT 1 FROM checklist.projects WHERE id=$1 FOR SHARE")
-        .bind(&item.project_id)
+        .bind(project)
         .execute(&mut *db)
         .await?;
     sqlx::query("SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND id=$2 FOR SHARE")
-        .bind(&item.project_id)
-        .bind(&item.ticket_id)
+        .bind(project)
+        .bind(ticket)
         .execute(&mut *db)
         .await?;
     Ok(sqlx::query_as(
@@ -747,12 +1076,12 @@ async fn lock_object(
                 o.size::bigint,o.sha256::bytea,o.bucket,o.object_key,o.provider_version,o.state,o.retain_until,
                 t.closed_at IS NOT NULL AND (t.purged OR coalesce(s.category IN ('done','completed','canceled','cancelled'),false)) AS closed,
                 checklist.clear_object_reason(o,clock_timestamp()) AS reason
-         FROM checklist.objects o JOIN checklist.tickets t ON (o.project_id,o.ticket_id)=(t.project_id,t.id)
-         JOIN checklist.projects p ON p.id=t.project_id
+         FROM checklist.objects o LEFT JOIN checklist.tickets t ON (o.project_id,o.ticket_id)=(t.project_id,t.id)
+         JOIN checklist.projects p ON p.id=o.project_id
          LEFT JOIN checklist.statuses s ON (s.project_id,s.id)=(t.project_id,t.status_id)
-         WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id=$3 AND o.bucket_role='managed'
+         WHERE o.id=$1 AND o.project_id=$2 AND o.ticket_id IS NOT DISTINCT FROM $3::text AND o.bucket_role='managed'
          FOR UPDATE OF o NOWAIT",
-    ).bind(item.id).bind(&item.project_id).bind(&item.ticket_id).fetch_optional(db).await?)
+    ).bind(item.id()).bind(project).bind(ticket).fetch_optional(db).await?)
 }
 
 async fn intent_for(db: &mut PgConnection, id: Uuid) -> Result<Option<Intent>, Error> {

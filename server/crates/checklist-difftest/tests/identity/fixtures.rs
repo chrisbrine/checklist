@@ -277,8 +277,12 @@ impl Key {
         let rng = SystemRandom::new();
         let document =
             EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).expect("test key");
+        Self::from_pkcs8(document.as_ref())
+    }
+
+    pub fn from_pkcs8(bytes: &[u8]) -> Self {
         Self(
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, document.as_ref(), &rng)
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, bytes, &SystemRandom::new())
                 .expect("test keypair"),
         )
     }

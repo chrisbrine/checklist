@@ -240,12 +240,13 @@
       }
     },
     "observe": [
-      "/kind",
-      "/starter_fields"
+      "/kind"
     ],
     "expect": [
-      "work",
-      null
+      "work"
+    ],
+    "absent": [
+      "/starter_fields"
     ]
   },
   {

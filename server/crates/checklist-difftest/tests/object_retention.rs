@@ -37,6 +37,27 @@ async fn restart_before_protected_copy() {
 }
 
 #[tokio::test]
+async fn clear_schedule_revocation_before_copy_refuses_new_effect() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::clear_revoked(cases::RevokeAt::BeforeCopy).await;
+    }
+}
+
+#[tokio::test]
+async fn clear_schedule_revocation_during_copy_refuses_removal() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::clear_revoked(cases::RevokeAt::DuringCopy).await;
+    }
+}
+
+#[tokio::test]
+async fn clear_schedule_revocation_after_admission_reconciles_removal() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_some() {
+        cases::clear_revoked(cases::RevokeAt::AfterAdmission).await;
+    }
+}
+
+#[tokio::test]
 async fn restart_after_interrupted_dump() {
     if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
         return;
@@ -85,7 +106,16 @@ async fn schedule_pages_fit_the_byte_budget() {
 }
 
 #[tokio::test]
-#[ignore = "requires PostgreSQL 19 on a disposable loopback tunnel and local PostgreSQL 19 client tools"]
 async fn pg_dump_and_isolated_restore_use_the_exported_snapshot() {
+    if std::env::var_os("CHECKLIST_4B_PG_TOOLS").is_none() {
+        return;
+    }
     cases::real_pg_dump().await;
+}
+
+#[tokio::test]
+async fn successful_and_aborted_private_worker_leave_no_plaintext_backup() {
+    if std::env::var_os("CHECKLIST_4B_PG_TOOLS").is_some() {
+        cases::private_worker_keeps_capture_ciphertext_only().await;
+    }
 }

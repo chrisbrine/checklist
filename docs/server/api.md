@@ -21,19 +21,28 @@ for arrays of scalars. For compound fields only, encode the JSON object in `filt
 unpadded base64url of its canonical UTF-8. Reject duplicate scalar fields, unknown fields,
 a mismatch between path and query/body, and URLs over 16 KiB. A POST query listed below is
 used when a typed request needs a body, a lease or admission to durable work.
+On both ticket list routes, pass the compound ticket view as `filter={"view": …}`
+encoded as above. Percent-encode spaces in ticket search text as `%20`. A plus
+in the query is literal. The legacy raw `view` parameter still accepts form-encoded
+query values, including `+` for spaces.
 
 | HTTP surface | Class | Access and result |
 |---|---|---|
 | `GET /health/live`, `GET /healthz` | Client | Process liveness. |
 | `GET /health/ready`, `GET /readyz`, `GET /metrics` | Operator | Dependency readiness and private metrics. |
+| `GET /v1/service` | Client | Pre-pairing installation identity, authority epoch, version and enabled capabilities. |
+| `GET /v1/workspace/bootstrap` | Client | Authenticated project projection and its event cursor. |
+| `GET /v1/workspace` | Client | Owner-device request and Needs You projection with `surface=requests`. |
 | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Client | A scoped resource. The manifest lists other typed resources. |
 | `GET /v1/queries/{name}`, `POST /v1/commands/{name}` | Manifest | These are route families. Forward only concrete names assigned a class by the manifest. |
 | `POST /v1/command-admissions` | Client | Mint a new command UUID and its admission proof for an authenticated logical principal. Empty request body. |
 | `GET /v1/commands/{command_id}`, `GET /v1/operations/{operation_id}` | Client | The issued principal's scoped command and durable operation. Command paths require a valid command UUID. |
 | `GET /v1/operations/{operation_id}/wait` | Client | Same terminal result or present state with `wait.finished=false`. It starts no new operation. Requires same principal and original scope. |
 | `GET /v1/projects/{project_id}/objects/clear-schedule`, `POST /v1/projects/{project_id}/objects/clear-schedule/{schedule_id}/apply` | Client | Read an immutable schedule by ordinal. Apply the reviewed identity with a signed owner command. See [objects](objects.md#ticket-closure-and-trash). |
+| `GET /v1/projects/{project_id}/objects/clear-schedule/results/{job_id}` | Client | Owner's scoped clear job result, paged by ordinal. |
 | `POST /v1/projects/{project_id}/uploads`, `POST /v1/projects/{project_id}/uploads/{upload_id}/commit` | Client | Authorize and finalize exact staged bytes. A commit can return an operation. Leased downloads come from the resource's read command. |
 | `GET /v1/backups/{backup_id}`, `POST /v1/backups/{backup_id}/export` | Client | Scoped receipt or signed owner's portable manifest and exact-version handles. Recovery artifacts are restore-channel only. |
+| `GET /v1/projects/{project_id}/exports/{export_id}/parts/{part_id}` | Client | The current owner grant and `manifest_sha256` authorize a short-lived URL for this exact portable part. |
 | `POST /v1/host/observations`, `POST /v1/host/deliveries/lease`, `POST /v1/host/deliveries/{delivery_id}/result` | Client | Machine-only native evidence, bounded lease and exact fenced result. The [T3 adapter](#t3-code-host-adapter) reuses these routes. |
 | `GET /v1/events`, `POST /mcp` | Client | Application SSE and MCP Streamable HTTP, respectively. |
 | `GET /mcp`, `DELETE /mcp` | Client, legacy MCP only | Enabled and negotiated compatibility profile with valid session headers and current enrolled authority. |
@@ -45,6 +54,8 @@ and evaluate authorization, revision, representation and tag in the same primary
 snapshot. A legacy numeric tag is a miss. Same-revision resources across recovery or
 different authorized representations cannot return 304. The response includes the
 current revision for existing write preconditions. A 304 preserves the covered snapshot.
+`If-None-Match: *` supplies no scoped validator for a 304. Attachment metadata,
+media reads and complete intake reads require an exact current scoped tag.
 
 Require `Cache-Control: no-store` on every response with a live capability, claim token,
 challenge, credential, authorized file URL or cursor. Other scoped reads may use
@@ -61,6 +72,50 @@ Refuse an absent required precondition with HTTP 428; refuse stale state with HT
 `REVISION_CONFLICT`. Include only the current revision and scoped reconciliation details safe
 for that caller. Never overwrite a client's stale draft.
 
+### Owner inbox
+
+`GET /v1/workspace?surface=requests&owner_inbox_status=open&limit=50` returns
+`data.owner_inbox` with `version: 1`, `status`, `actionable_count`, `rows`,
+`has_more` and `next_cursor`. A page has at most 50 rows. Worker and machine
+credentials cannot read it. The open count and list use the same eligibility
+rules and primary snapshot. Snoozed and answered pages contain Human Requests
+and carry the current open count. The cursor binds the project grants, owner
+device, status, limit, keyset position and row snapshot. It expires after 24
+hours. A relevant change returns `CURSOR_RESET`.
+Responses use `Cache-Control: no-store`. Omitting the owner inbox selector
+uses the request-only projection. Workspace bootstrap remains the route for
+project and event-stream bootstrap.
+
+Rows carry `kind`, `id`, `project_id`, `project_name`, `title`, `status` and
+available ticket metadata. A linked owner review uses the review request ID as
+`id` and gives the Human Request as `request_id`. Media rows carry `round_id`,
+`round_state` and `target_id`. The inbox includes items pending an owner
+decision on a published target and ready Draft items whose adopted media
+definition enables `layout.review_in_draft`. An open or snoozed Human Request
+with an explicit media item link owns that attention.
+
+For the first signed owner publication of a Draft with `layout.review_in_draft`,
+the round's `observed_context_token` also commits to the ready set ordered by
+item ID. The digest covers each item ID and revision and its Draft target ID
+and revision. Under the project work fence, publication verifies the current
+set and rejects a selection that omits ready items or includes unready items.
+The preview still lists all Draft rows and marks individual readiness.
+
+The owner `media_item_get` response puts object-backed evidence in `originals`.
+It also includes an `inline_evidence` array. Each entry has `kind: "inline"`,
+`candidate_id`, `slot_id`, `target_id`, `target_revision`, `size` in UTF-8 bytes
+and the lowercase hex `sha256` of those bytes. Inspect the matching
+`candidates[].slots[].text` as returned, including its whitespace and Unicode,
+against that size and digest before signing for the target. Inline entries
+do not need an object-read lease.
+
+The owner request detail adds `owner_actions` and `inspection_targets`.
+An owner context read without agent selectors resolves the Human Request's
+exact review target and returns `task`, `review_request`, `target_manifest`
+and `direction_cursor`. A key or machine grant approval still uses the existing
+typed signed route. Enrollment rows record approvals already made by the owner.
+The pending approval selector is reserved for an actual pending proposal.
+
 ### Deployment route set
 
 Generate the client Caddy allowlist from only the **Client** method/path pairs in the
@@ -73,6 +128,7 @@ the legacy MCP condition. A prefix glob grants no forwarding. Each auth path bel
 has class **Client** and allows only POST.
 
 - `/v1/auth/owner/pair/challenge`, `/v1/auth/owner/pair/finish`, `/v1/auth/owner/challenges`, `/v1/auth/owner/enrollments`
+- `/v1/auth/owner/reauth/challenge`, `/v1/auth/owner/reauth/finish`
 - `/v1/auth/machines/enrollments`, `/v1/auth/machines/pair/challenge`, `/v1/auth/machines/pair`
 - `/v1/auth/agents/challenge`, `/v1/auth/agents/enroll`
 - `/v1/auth/token/challenge`, `/v1/auth/token/refresh`
@@ -83,6 +139,14 @@ pair/approval commands and exact approved key/purpose. Offline recovery stays on
 the restricted admin socket (class **Operator**, no HTTP forward). See the
 [deployment boundary](architecture.md#network-route-and-log-boundary) for the private
 shim ingress, operator listener and transfer origin.
+
+The owner reauthentication challenge route admits up to eight requests at once per API
+process and returns 429 when those slots are busy. It issues up to four challenges for
+one device in a 120-second window. At the limit it returns a current, unused
+challenge for that device without issuing a new one. It returns 409 if all four
+slots are occupied and none has a current, unused challenge. Finishing requires
+the registered presence key and consumes the challenge once. Challenge and
+credential responses use `no-store`.
 
 ## Errors and command receipts
 
@@ -95,11 +159,18 @@ observations with their existing visibility and delivery semantics. Such observa
 alone never establish that a command committed or that a recipient acknowledged it. Refusals use
 `{"error":{"code":"CODE","message":"...","details":{...}},"request_id":"..."}` plus the
 command ID/outcome when known. Preserve the existing distinctions and reason codes.
-Use 400 invalid input, 401 absent/expired auth, 403 insufficient grant or owner channel,
+Use 400 invalid input, 401 absent/expired auth, 403 insufficient grant, owner channel or
+`OWNER_PROOF_REFUSED`,
 404 absent/hidden resource, 409 domain conflict, 410 retired receipt, 412 revision conflict,
 413 body/output too large, 429 backpressure and 503 dependency/maintenance unavailability.
 Unknown outcomes carry the original command ID. Use `Retry-After` for a timed refusal when
 known. A caller reconciles `unknown` with the original receipt.
+If projection fails after a committed command, return its ID and recorded outcome,
+or `RECEIPT_UNAVAILABLE` with its ID. The client retains recovery under that same ID.
+An authenticated original owner device can recover the ID after losing its
+project grant. A POST replay must match the committed method, scope and intent
+digest. A command or operation lookup must match the original device's journal.
+The ID-only refusal carries no result.
 
 ### Command identity and recovery
 
@@ -145,6 +216,10 @@ the missing admission without an outcome. Reserve no ID and perform no write
 or dispatch on this refusal. A client without mint support can read and recover
 authorized retained terminal results. See [database recovery](cache.md#database-switch-and-recovery)
 for the reopening gate.
+
+For signed `media_bulk_apply`, the stored plan supplies each chunk's command ID.
+The server validates the owner proof, project, exact plan and chunk before
+admitting that ID. The client supplies the reserved ID instead of minting a new one.
 
 Atomically reserve command, intent and operation on long-command admission. Pre-admission
 refusal reserves nothing. An operation moves queued → running → succeeded or failed.
@@ -198,6 +273,18 @@ yields `COMMAND_RESULT_EXPIRED` from `command_status`, `operation_get` and
 `operation_wait`, including canonical error bodies. Retain the digest tombstone for
 the store lifetime. An expired failure cannot readmit work. The transaction that
 publishes a result or selected-file preview obeys the [removal fence](schema.md#removal-fences).
+The original owner device can recover a proved command ID after revocation. A
+revoked grant returns `RECEIPT_UNAVAILABLE` with that ID and no result. An
+authorized lookup of a purged result returns HTTP 410 and
+`COMMAND_RESULT_EXPIRED`.
+
+Exact owner ticket reads, ticket context and exact Triage reads expose
+`owner_note_destination`. The observation includes the project and subject IDs,
+whether the destination is writable, the current recipients and an opaque token.
+A signed `message_send` can pass this token as `expected_destination`. The
+writer checks the unsliced handler and orchestrator route under the project work
+fence before applying the note's audience. A changed token returns
+`RECIPIENT_CHANGED` before delivery. Agent calls cannot use this owner field.
 
 ### Migrated principals
 
@@ -220,6 +307,19 @@ nested bodies and payload parts. Ordinary receipts allow typed business fields a
 safe outcomes only. Upload stores upload ID, target, declared digest/length, binding,
 deadline and state. Read stores exact object/version, allowed range, scope binding,
 deadline and outcome. Export stores manifest identity, scope, deadline and outcome.
+Receipt retrieval resolves the original canonical command UUID under the caller's
+logical principal. An operation ID resolves to the same command and project before
+its method-specific authorization runs. A supplied project must match. Detached
+bodies also match the payload ID and retained state in the command journal. Status and
+wait reads never rotate claim tokens. Same-intent command replay is the claim recovery
+path. An operation wait takes nonnegative `wait_seconds`, capped at 45 seconds.
+The MCP `operation_wait` tool uses `timeout_seconds` for the same bounded read.
+An authorized media deletion status can include `data.waiting_reason` while
+an earlier project deletion or attachment import recovery holds it.
+Batch review publication uses one operation bound to the original admission.
+The caller supplies the exact original command again after a recoverable retry.
+Claim tokens stay in the authenticated request. The gate returns
+`BATCH_REVIEW_RETRY` with `command_outcome: "not_committed"` after a safe rollback.
 Claim receipts store attempt and binding references. Auth receipts store issuance
 metadata and keyed verifiers in auth tables. Operation intents store safe typed
 arguments or staged file IDs, and failure receipts store scoped codes and allowlisted
@@ -280,6 +380,9 @@ generations, normalized query/filter/order/fields, page size, locale and matcher
 version, and maximum relevant project or global content change. Use that exact content
 fence for next and previous. Relevant content/scope/locale changes reset the cursor.
 Other projects do not affect a scoped cursor unless they changed global coverage.
+Owner project lists and global ticket pages use the current device's live project
+grants. A scoped ticket page uses its requested project for project metadata, facets,
+and request and assignment counts. Grant changes invalidate earlier global cursors.
 
 Use the [same substring predicate and visibility](schema.md#ticket-search) for counts and
 pages for tickets. For Overview requests, use the eligible projects and the source
@@ -329,6 +432,14 @@ coverage, parent selector, query and relevant content. To see a session's
 current claims, reuse the Tickets view's `actual_assignee` filter. Use the
 ticket's context and health reads for attempts and progress.
 
+Session links include retained exact routing or delivery evidence under the
+selected project coverage. The roster and Received exclude the same invalid
+messages, invalid delivery copies, and purged or trashed tickets from retained
+evidence. `observed` reports a verified contact time. The
+recorded lifecycle decides whether a session is current. A continuation whose
+covered results changed returns `CURSOR_RESET`. Pages with a next cursor are
+`no-store` so a client does not cache a cursor past its validity window.
+
 ### Agents received
 
 `GET /v1/agents/{session_id}/received` requires a current owner-device grant
@@ -346,7 +457,10 @@ Join by exact project, message and recipient evidence before paging.
 Include recipient generation and delivery ID if recorded, or the stable
 reference to a historical routing entry. Preserve each copy, including
 fenced deliveries. Return the recorded state, safe transport outcome and
-available timestamps. Mere ticket involvement supplies no recipient evidence.
+available timestamps. A queued copy with a recorded native `held`, `refused`
+or `expired` observation uses that state and the delivery update time. Keep the
+separate transport outcome even when the socket write succeeded. Mere ticket
+involvement supplies no recipient evidence.
 General saved-for-pickup messages stay in ticket history until a record
 names this exact session. Only its explicit recorded acknowledgment supports
 Received. Owner reads change no delivery state.
@@ -354,7 +468,8 @@ Received. Owner reads change no delivery state.
 To read a selected full message pass `project_id` and `message_id` on the
 same route, without page parameters. Recheck the same exact recipient
 evidence and return the stored plain-text body as `text/plain; charset=utf-8`
-with `no-store`. Use the existing bounded large-read limits. Keep raw host
+with `no-store`. The limit is 8 MiB. Reserve the exact length against the
+shared response budget before fetching the body in the authorized snapshot. Keep raw host
 data, proofs and credentials out of both representations.
 
 Bind the page cursor and ETag to the exact session, query, eligible project
@@ -364,7 +479,17 @@ visibility. When the list query selects one project, return the current
 `send_target.recipient_generation` when eligible, or `send_target: null`.
 This is a display hint and write precondition. The signed command rechecks it.
 
+Roster and Received read indexed keysets. The server records revisions for
+covered roster selectors and recipient projects in the same transactions as
+their source changes. The page reads those revisions in its authorized snapshot.
+Retained routing omissions are indexed when their source message changes.
+
 ### Application event stream
+
+Bootstrap returns `{"data":{"projects":[…]},"event_cursor":"…"}`. It reads the
+active authorized project summaries and seals the event frontier in the same primary
+snapshot. The response is `no-store`. Send its opaque token as `?cursor=` on the first
+connection, or use `Last-Event-ID` to resume. A request supplies one cursor source.
 
 Use server-sent events because the app and machine readers consume committed changes in
 one direction, and send commands separately. `GET /v1/events` accepts a scoped initial
@@ -383,11 +508,19 @@ its covered resource revision separately. Bootstrap
 records its watermark and projections in the same DB snapshot. The client applies only
 events newer than that covered snapshot, invalidates affected projections and refreshes
 with ETags. Recheck scope at bounded send steps and at heartbeat. Close revoked streams.
-On a broken or obsolete window, send `reset` if headers already went out, then close.
+On a broken or obsolete window, send `reset` if the connection has sent headers
+and the original stream authority still holds, then close.
 Clients stop reconnecting on auth refusal until credentials are refreshed. The server
-limits one backlog page to 200 rows, 256 KiB and 5 s of write time; slow peers reconnect
-using their last applied event ID. Ticket changes invalidate list and detail
-reads. Use the refreshed projection for Triage headers and write preconditions.
+limits one backlog page to 200 rows and 256 KiB. Before handing off each group of
+complete frames, it rechecks the credential and the cursor's scope and window on the
+primary. Each group is at most 96 KiB. Once the socket can write, recheck the
+credential and coverage before handing bytes to it, including data buffered by
+HTTP or TLS. A refused check closes the connection and discards any remaining
+output. A pending or incomplete write has 5 s to finish, including its authority
+check. The stream idle timeout is 30 s so the 15 s heartbeat can complete its
+primary and transport checks. Slow peers reconnect using their last applied event ID. Ticket changes
+invalidate list and detail reads. Use the refreshed projection for Triage headers and write
+preconditions.
 Advance applied coverage only after the affected visible reads reconcile.
 Where a caller lacks visibility, use internal cursor
 advancement and bounded checkpoint frames with sealed tokens. See [cache](cache.md).
@@ -436,8 +569,11 @@ were checked 1 December 2026.
 **Catalog** marks a model-visible source catalog or shim tool, including gated entries.
 **App** marks a literal or resolved app service dispatch. A name can have both labels.
 Host and Shim IPC mark transport-private methods. An empty source column marks an additional documented or handler route. All owner-origin
-commands require the owner proof described in [auth](auth.md). Each exact HTTP pair
-in the manifest has class **Client**, except `POST /v1/host/hooks/codex/confirm`
+commands require the owner proof described in [auth](auth.md). An invalid proof for a fresh
+command receives HTTP 403 with `OWNER_PROOF_REFUSED` and no command receipt. Only this
+owner-proof error establishes refusal before admission.
+
+Each exact HTTP pair in the manifest has class **Client**, except `POST /v1/host/hooks/codex/confirm`
 and `GET /v1/host/hooks/codex/pickup`, which have class **Shim private**. Machine
 observation/lease/result pairs remain **Client** with machine-only auth. Rows with
 no HTTP pair produce no forward. For path resources strip only scope/locator fields already consumed by
@@ -502,7 +638,7 @@ thread under its own gate.
 | `codex_hook_pickup` | `GET /v1/host/hooks/codex/pickup`. Private shim hook scope only. | Shim IPC |
 | `command_status` | `GET /v1/commands/{command_id}` | Catalog, App |
 | `history_list` | `GET /v1/projects/{project_id}/history` | Catalog, App |
-| `human_request_answer` | `POST /v1/commands/human_request_answer` | App |
+| `human_request_answer` | `POST /v1/commands/human_request_answer`. A file answer carries `files: [{file_request_id, object_refs: [{object_id, object_version, sha256}]}]` with exact published owner uploads on the request ticket. `partial: true` keeps the request pending. | App |
 | `human_request_cancel` | `POST /v1/commands/human_request_cancel` | Catalog, App |
 | `human_request_create` | `POST /v1/commands/human_request_create` | Catalog |
 | `human_request_edit` | Docs alias; use human_request_revise. |  |
@@ -511,13 +647,13 @@ thread under its own gate.
 | `human_request_snooze` | `POST /v1/commands/human_request_snooze` | Catalog, App |
 | `message_ack` | `POST /v1/commands/message_ack` | Catalog |
 | `message_delivery_list` | `GET /v1/projects/{project_id}/messages/{message_id}/deliveries` | Catalog, App |
-| `message_mentions_prepare` | `POST /v1/commands/message_mentions_prepare` | Catalog, App |
+| `message_mentions_prepare` | `POST /v1/commands/message_mentions_prepare`. Validate the exact comment and scoped UTF-8 selections. A resolved plan binds the sender, body, reply and live targets for five minutes. Pass its `mention_target` to `message_send` with the same comment. | Catalog, App |
 | `message_send` | `POST /v1/commands/message_send`. Worker MCP keeps its existing arguments. The Agents composer uses the signed owner form above. | Catalog, App |
 | `operation_get` | `GET /v1/operations/{operation_id}` | Catalog, App |
 | `operation_wait` | `GET /v1/operations/{operation_id}/wait` | Catalog |
 | `orchestrator_designation_apply_answer` | `POST /v1/commands/orchestrator_designation_apply_answer` | Catalog |
 | `service_info` | `GET /v1/service` | Catalog, App |
-| `session_attach_task` | `POST /v1/commands/session_attach_task` | Catalog |
+| `session_attach_task` | `POST /v1/commands/session_attach_task`. Attach the enrolled worker's own conversation to an exact open ticket. | Catalog |
 | `session_inbox` | `GET /v1/projects/{project_id}/inbox` or `GET /v1/queries/session_inbox` for current eligible projects | Catalog |
 | `session_list` | `GET /v1/projects/{project_id}/sessions` | Catalog |
 | `session_register` | Use POST /v1/auth/agents/enroll. A signed host proof is required; the MCP compatibility input never supplies authority. Resolve binding first and retain the registration reply. | Catalog |
@@ -535,10 +671,10 @@ thread under its own gate.
 | `attachment_missing_settle` | `POST /v1/commands/attachment_missing_settle` | Catalog |
 | `attachment_original` | Docs representation. Use attachment_read with original. |  |
 | `attachment_preview` | Docs representation. Use attachment_read with preview. |  |
-| `attachment_read` | POST /v1/commands/attachment_read for authorized original/preview lease or GET /v1/queries/attachment_read for metadata. MCP tool selects by representation. | Catalog, App |
+| `attachment_read` | POST /v1/commands/attachment_read for an authorized original or preview lease, or GET /v1/queries/attachment_read for metadata. Each lease names its actual `representation` and exact `object_version`. An optional `object_version` in the lease request selects a retained version of the scoped attachment. A preview fallback declares `representation: "original"`. | Catalog, App |
 | `attachment_read_release` | `POST /v1/commands/attachment_read_release` | Catalog, App |
 | `attachment_update` | `POST /v1/commands/attachment_update` | Catalog, App |
-| `backup_attention_dismiss` | `POST /v1/commands/backup_attention_dismiss` | Catalog, App |
+| `backup_attention_dismiss` | `POST /v1/commands/backup_attention_dismiss`. The trusted owner signs the exact current `failure_id` at installation scope. The backup record and its failure outcome remain available in Storage. | App |
 | `backup_create` | `POST /v1/commands/backup_create` | Catalog, App |
 | `backup_incomplete_preview` | POST /v1/commands/backup_incomplete_preview. Admits a scoped preview operation. | Catalog |
 | `backup_incomplete_retire` | `POST /v1/commands/backup_incomplete_retire` | Catalog |
@@ -561,8 +697,8 @@ thread under its own gate.
 | `import_preview` | POST /v1/commands/import_preview. Preview over staged opaque upload. | Catalog |
 | `import_receipt_get` | `GET /v1/queries/import_receipt_get` | Catalog |
 | `import_rollback` | `POST /v1/commands/import_rollback` | Catalog |
-| `restore_create` | `POST /v1/commands/restore_create` | App |
-| `restore_preview` | POST /v1/commands/restore_preview. Signed owner request over managed backup ID or staged opaque upload. | App |
+| `restore_create` | `POST /v1/commands/restore_create`. Signed owner request over `backup_id` and the preview's `manifest_sha256`. | App |
+| `restore_preview` | `POST /v1/commands/restore_preview`. Signed owner request over `backup_id`. | App |
 | `source_execution_get` | `GET /v1/queries/source_execution_get` | Catalog |
 | `source_review_execute` | Drop execution. Retired Swift executor. Keep historical source evidence and receipts. | Catalog |
 | `storage_missing_list` | `GET /v1/queries/storage_missing_list` | Catalog |
@@ -571,53 +707,191 @@ thread under its own gate.
 | `ticket_cleanup_preview` | Drop. Retired lifecycle command. Use ticket_cleanup_receipts for pass history and the clear schedule resource. |  |
 | `ticket_cleanup_receipts` | `GET /v1/queries/ticket_cleanup_receipts` | Catalog, App |
 
+### Isolated CLI host adapter
+
+The CLI adapters use the existing machine and agent enrollment endpoints.
+For workspace scope `claude_cli` or `codex_cli`, agent challenge, enrollment
+and agent refresh require the matching provider, a canonical nonzero session
+UUID and a root conversation. The trusted machine checks the local provider
+and OS evidence before signing the existing binding. No provider registry or
+process diagnostic is sent to the API. Scoped machine approvals, signature,
+single-use challenge, 60 s expiry and canonical-session fencing remain with
+the existing identity service.
+
+Verified sessions use the existing MCP tool catalog, claim and submit routes.
+Native hosting adds no public observation, hook or model launch endpoint.
+See the [isolated broker contract](auth.md#isolated-linux-cli-broker).
+
+### Mac desktop delivery and closure
+
+The three machine routes take the existing machine access token. Each request
+has a `target` containing `project_id`, `session_id`, `recipient_generation`
+(positive integer), `installation`, the native `conversation` UUID and
+`provider` (`codex` or `claude`). Resolve the active recipient, exact Mac
+broker enrollment and project/workspace grants on the primary. Use the
+`codex_desktop` and `claude_desktop` binding scopes. The desktop routes
+serve root conversations. Scoped children use Checklist pickup.
+The [private Mac broker](auth.md#mac-broker-control) enters these routes on
+the supervisor's dispatch and lifecycle triggers.
+
+| Request | Receipt |
+|---|---|
+| `POST /v1/host/deliveries/lease`, `lease.action=claim` | One eligible queued delivery and a 30 s lease, or null. The first verified Codex dispatch pass records the activation time once per store. |
+| Same path, `lease.action=admit` with `delivery_id` and `lease` | One exact effect intent and the current `reply_allowed` value for Claude. Recheck current authority, the lease and the note. Save the unknown effect before the local provider call. A lost permit reply leaves the effect for reconciliation. |
+| Same path, `lease.action=release` with `delivery_id` and `lease` | Release an unadmitted lease. Another pass can retry after 30 s. |
+| `POST /v1/host/deliveries/{delivery_id}/result`, `effect` with `lease`, `intent` and tagged `result` | Exact outcome. Codex uses `provider_accepted` with optional `item_id`. Claude uses `transport_written`. Either uses `refused` for proved no-effect and `uncertain` when the effect may have happened. Exact result replay is safe. |
+| `POST /v1/host/observations` with tagged `observation` | An exact Codex item observation, open evidence or [ticket handoff result](#codex-ticket-handoff), an exact Claude status or reply, or a closure observation. |
+
+The Codex route checks the original note time again at admission. Eligible notes
+are at most 1 hour old, created at or after activation, and at most 60 s ahead
+of the primary. Work-health requests use MCP pickup. The Mac broker requires
+a recent, unarchived `source=vscode` thread. Every queue and open dispatch
+rechecks the signature and exact registered PID and start time. Check that the
+provider queue is empty and repeat the holder scan before invoking the approved
+executable. An unrecognized queue schema or queue sidecars without the main
+file leave the queue unreadable. A non-app Codex with the thread or
+`--last` in its argv, an exec rollout holder, another rollout holder or an
+unreadable Codex process refuses the route. The prompt includes the original
+note time. The provider can keep that queue item past the note age limit.
+
+After an accepted Codex item, `codex_queue` binds `delivery_id`, `intent` and
+`item_id` to a bounded observation. The host checks over 20 s at 5 s intervals.
+Removal alone supplies no recipient receipt. Observed removal with an exec
+holder leaves the recipient effect uncertain. `codex_reserve_open` binds the
+same item after the wait and reserves one attempt per thread in 300 s. The
+Mac host must still prove that the same item is pending under the host that
+accepted it, the thread is unloaded, and its rollout is quiet for at least
+30 s. Launch exit is recorded with `codex_open_result`. An unknown process
+or queue observation keeps pickup. No observation continues after this
+delivery's bounded continuation.
+
+Claude uses the broker's restricted `prompting` peer class. `claude_status`
+takes the `delivery_id`, `intent`, exact `original_message_id` from
+`orig_msg_id` and one of `held`, `refused` or `expired`. Limit status
+correlation to 300 s from admission. `claude_reply` uses the same exact
+references and a body. The broker pins the enrolled socket path, device and
+inode and verifies the connected kernel peer. It registers correlation before
+the socket write and keeps early observations until the exact result is
+durable. On a later pass the broker can replay a lost result with the original
+lease and intent without writing to the peer again. Each changed host status
+records its own `host_status_at`.
+The server offers and accepts the original one-reply allowance only while the
+recipient has ordinary `message_send` write authority. A different message,
+peer, lease, generation or revoked grant cannot consume it. Codex replies use
+the ordinary Checklist message command. Only an explicit acknowledgment by the intended recipient records
+Received. Host acceptance, a socket write, hold, item removal, pickup and
+reply leave acknowledgment separate.
+
+A `closure` observation supplies separate process and provider registry
+witnesses for the exact enrollment. Both must independently show the original
+identity gone or replaced. Claude registry replacement requires a valid PID,
+a non-nil session UUID and an absolute working directory. Codex desktop has a
+shared host and returns `unknown`, as does incomplete or contradictory Claude
+evidence. A confirmed closure fences the old generation and
+uses the work-authority release path. It does not complete, review or
+acknowledge work.
+
+### Codex ticket handoff
+
+`codex_thread_start` takes the exact `project_id` and `task_id` and uses
+ordinary worker command admission. A verified Codex desktop root gets
+`state=prepared`, `started=false`, an opaque `attempt_id` and a
+`host_request` naming `codex_app.create_thread` and supplying the ticket
+prompt only when its broker attests `codex_handoff_report` and the current
+workspace, machine and session grants permit it. The caller uses its own
+Codex host tool in its enrolled workspace.
+The broker resolves the workspace locally. The response has no local path.
+Call the host tool once for the prepared attempt. A replay of the same
+command recovers its preparation. A fresh command receives
+`CODEX_HANDOFF_PENDING` while that ticket has an unresolved preparation.
+An enrolled worker without the qualified reporter receives `unavailable`
+with the composer fallback. The service writes no native preparation for it.
+
+The trusted desktop broker posts to `/v1/host/observations` with the existing
+enrolled desktop `target` and one of these forms.
+
+| `observation.kind` | Additional fields | Target |
+|---|---|---|
+| `codex_handoff_start` | `task_id`, `attempt_id`, and `outcome`. Use `{"state":"created","thread_id":"<host UUID>"}`, or an outcome containing only `state` set to `unavailable`, `refused` or `failed`. | The exact initiating root and generation. |
+| `codex_handoff_owner_send` | `task_id` and the original `preparation_id`. | The new root and generation attested for the exact owner Send and the preparation's workspace grant and revision. The target's `conversation` is the host-returned UUID. |
+
+A confirmed `created` result returns `state=host_created`, `started=true`,
+the host UUID and `attachment_state=pending_self_attach`. It records the
+same UUID in ticket history. A confirmed `unavailable`, `refused` or `failed`
+result returns its exact state, `started=false` and
+`fallback={kind:"composer_owner_send",owner_send_required:true}`.
+An ambiguous or missing host reply keeps the attempt unresolved. Exact
+observation retries return the original receipt while the target still
+authenticates. A conflicting start result is refused.
+
+The new conversation enrolls with its own binding and calls
+`session_attach_task` using exact `project_id` and `task_id`. The server
+derives the session and generation from that worker's credential. The
+`task_session` context link is idempotent for a ticket, session and
+authorization generation. It returns `state=linked`, `purpose=context`,
+`claim_acquired=false` and `assignment_changed=false`. Creation, fallback
+and attachment leave work authority unchanged. Closing a ticket before
+attachment prevents a new context link.
+
+The exact ticket read exposes `codex_handoff` only for the current eligible
+fallback attempt on an open ticket. It contains `state`, the bytewise
+`attempt_id` and a nullable `owner_send_receipt`. To prepare the draft, the
+app signs `task_handoff_prepare` using the normal owner proof and original
+command ID. The request takes `project_id`, `task_id`, `expected_revision`,
+`provider="codex"` and `attempt_id`. Preparation checks the current open
+ticket and fallback attempt and binds the intended Codex workspace grant and
+its revision. A desktop fallback uses the initiating root's verified workspace.
+A fallback from outside Codex Desktop uses the project's sole approved Codex
+Desktop workspace with inbox access. With zero or several eligible workspaces,
+or a stale initiating workspace, preparation returns
+`CODEX_HANDOFF_WORKSPACE_UNAVAILABLE`. The receipt data contains `project_id`,
+`task_id`, `revision`, `key`, `provider`, `attempt_id`,
+`owner_send_required=true`, `started=false`, `claim_acquired=false`
+and `assignment_changed=false`. Its `command_id` identifies the preparation.
+Preparation leaves the ticket representation and revision unchanged.
+
+An authenticated owner Send observation adds `owner_send_receipt` with
+`state=sent`, `project_id`, `task_id`, `attempt_id`, `preparation_id`,
+a distinct `receipt_id` and the observed `thread_id`. The preparation must
+still match the open ticket's revision, key and current eligible attempt at
+publication. An older opened draft can still reach Codex. Its observation
+fails if the preparation has gone stale or the verified new root belongs to
+a different workspace grant or revision. An independently enrolled worker
+can still attach to the current open ticket through the ordinary context
+command. Receipt publication writes a ticket invalidation event and changes
+the strong ticket ETag at the same ticket revision. Preparation, opening a
+composer and ordinary attachment provide no Send evidence.
+
 ### T3 Code host adapter
 
 6B uses the approved machine broker and T3's CLI in the running `t3code`
-container. Reuse native bindings, worker jobs and receipts. Host commands use
-an argument vector and stdin for message text. Targets come from the verified
+container. Host commands use an argument vector and stdin for message text.
+Targets come from the verified
 project and native bindings. An agent never gets the CLI's administration
 context or container control socket. See [host identity](auth.md#machines-and-sessions).
 
 On Nalgrove, installed `t3 v0.1.14-nightly.20261201.5580` has these CLI
-arguments and fields. Use non-waiting start and send.
+arguments and fields. Use non-waiting send when relay qualifies.
 
 | Host call | Result fields used |
 |---|---|
-| `t3 thread start --json --provider <instance> --model <model> <project> -` | `threadId`, `projectId`, nullable `runId`. |
 | `t3 thread show --json --messages 0 <thread>` | `thread`, `messages`, `error`. Use `thread.threadId`, `thread.projectId`, `thread.providerInstanceId`, `thread.status`, nullable `thread.activeRunId` and optional `thread.link` only as scoped evidence. |
 | `t3 thread send --json <thread> -` | `threadId`, `messageId`, `runId`, `status`, `delivery`. Count only a matching, qualified `started` or `queued` result as a relay handoff. |
 
-**Start in T3** uses the owner-only `POST /v1/commands/t3_thread_start`
-with signed `project_id`, `task_id`, `expected_revision`, `machine_id`,
-`t3_project_id` and `binding_digest`. The preview supplies the approved
-target and its digest from the same verified binding. Compute the digest
-as lowercase hex SHA-256 over a JCS object with `machine_id`,
-`t3_project_id`, `environment_id`, `workspace_identity` (the verified
-canonical workspace identity), `provider` (Codex or Claude),
-`provider_instance_id` and `model` (the exact model ID).
-Use the same owner proof and operation recovery as other external commands.
+**Start in T3** is off for this release under [plan item 16](plan.md).
+The stock T3 CLI sends the first prompt before returning a thread ID.
+The owner-only `POST /v1/commands/t3_thread_start` returns HTTP 409 with
+`T3_START_UNAVAILABLE` before owner command admission. The request creates no
+proof receipt, command journal entry, operation, job, lease or prompt permit.
+The T3 lease branch returns an empty job list. A retained lease cannot
+authorize a launch or be renewed by a launch result. The exact owner ticket
+read returns no start preview (`data.task.t3.start_preview` is absent or null).
 
-At admission, verify the open ticket at the signed revision and compare
-the signed digest with the current approved binding. Carry the same digest
-in the existing machine lease route's typed `t3_thread_start` job. Under the
-launch fence, before invoking T3 or passing the scoped prompt, recheck the
-open ticket at the signed revision and compare the current binding with
-that digest again. Refuse a missing, changed or ambiguous binding. Refuse
-when the host cannot keep the verified target fixed through dispatch. Run
-in the verified environment and workspace and pass the checked provider
-instance and model explicitly. Use the host observations route for the
-result and bind it to the operation, lease and current machine generation.
-Record only the host-returned ID with a matching project. The start and
-self-attachment are separate facts. Neither assigns, claims or changes Triage
-membership. After a lost dispatch reply, keep the original operation unknown
-until reconciled. Replay never starts a second thread for that intent.
-
-**Open in T3** uses the configured T3 HTTPS origin and the pinned web
-client's `/threads/{environmentId}/{threadId}` route, only with host-verified
-IDs. Validate any link against the same approved origin and exact IDs before
-returning it as a display hint on the linked ticket or session. Never put
-credentials or pairing codes in a link. T3 authorizes its own navigation.
+**Open in T3** is off for this release under [plan item 16](plan.md).
+The exact owner ticket read returns no thread link for any ticket
+(`data.task.t3.verified_thread` is absent or null), including when a retained
+launch-derived `t3_verified_thread` receipt exists. The read can still return
+the approved T3 site origin as `data.task.t3.approved_origin`.
 
 **Relay** uses the existing machine delivery lease and result. At dispatch,
 require an ordinary relay-eligible note at most one hour old, created
@@ -657,8 +931,8 @@ provider enrollment can still work when T3-specific identity is unavailable.
 | `batch_retriage_remaining` | `POST /v1/commands/batch_retriage_remaining` | Catalog |
 | `batch_review_record` | `POST /v1/commands/batch_review_record` | Catalog |
 | `batch_submit` | `POST /v1/commands/batch_submit` | Catalog |
-| `codex_thread_start` | `POST /v1/commands/codex_thread_start` | Catalog |
-| T3 thread start | `POST /v1/commands/t3_thread_start`. Signed owner ticket action. | App |
+| `codex_thread_start` | `POST /v1/commands/codex_thread_start`. Exact scoped [native handoff](#codex-ticket-handoff). | Catalog |
+| T3 thread start | `POST /v1/commands/t3_thread_start`. Returns `T3_START_UNAVAILABLE` in this release. | App |
 | `direction_waive` | `POST /v1/commands/direction_waive` | Catalog |
 | `finding_severity_set` | `POST /v1/commands/finding_severity_set` | Catalog |
 | `finding_waive` | `POST /v1/commands/finding_waive` | Catalog, App |
@@ -687,6 +961,49 @@ provider enrollment can still work when T3-specific identity is unavailable.
 | `work_takeover` | `POST /v1/commands/work_takeover` | Catalog |
 | `workspace_page` | `GET /v1/workspace` | Catalog, App |
 
+Batch completion prepares source archive holds only for accepted members that
+are eligible to complete. A stale archive blocks its own member. Healthy
+siblings can complete independently under the batch policy.
+
+#### Machine source evidence
+
+The native broker captures the whole enrolled Git root for a live, top-level
+implementation claim. It uses the normal ticket-scoped upload reservation and
+commit with `kind=source_capture` and a new object series. The archive bytes
+move only through the object transfer edge. The broker then sends
+`POST /v1/commands/source_capture_register` with an agent bearer, command
+admission and the machine's signature. This command uses the worker's
+`work_submit` capability. The public MCP tool catalog does not accept signed
+registration packets or local source paths.
+
+The signed `report` includes `task_id`, `attempt_id`, `ticket_revision`,
+`attempt_revision`, `workspace_id`, `root_fingerprint`, `object_id`,
+`object_version` and `capture`. The last field contains `bytes`,
+`archive_sha256`, `sha256`, `base_revision`, `index_sha256`, `git_path`,
+`git_version` and `instruction_refs`. `base_revision` is null for an unborn
+repository. The archive SHA-256 covers the uploaded bytes. The source SHA-256
+covers the canonical catalog and its file hashes. A receipt returns
+`capture_id`, `sha256`, `archive_attachment_id`, `archive_object_version`
+and `archive_sha256`. A replay of the same admitted command returns its
+receipt. A different attempt, changed revisions, missing publication,
+wrong version or digest, or invalid machine proof cannot publish evidence.
+Registration takes the project work fence before authority and command locks.
+It checks the active attempt and ticket revisions again under that fence.
+
+Submit with `evidence_manifest: {kind:"source",source_capture:{capture_id,sha256}}`.
+The service resolves the capture on the submitting attempt and includes the
+verified record in the immutable target manifest. Review context gives the
+same source fingerprint, the exact archive attachment/version and captured
+instruction link chains. Use `attachment_read` with that version to inspect
+the archive. A source assessment reference uses `{source_capture_id,sha256}`.
+The service verifies the exact archive's length and SHA-256 in the backend
+before the target transaction. The loader checks the same locator, revisions
+and active hold under the workflow fence. A different fingerprint, a missing
+original or a failed byte verification yields `EVIDENCE_STALE`.
+The existing claim, acceptance, directions, independent review and completion
+rules apply. The server evaluates the preserved target and has no access to
+current files on the machine.
+
 ### Project and ticket projections and edits
 
 `epic_delete` runs the [bounded deletion proof](schema.md#epic-deletion) and preserves
@@ -697,7 +1014,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `epic_create` | `POST /v1/commands/epic_create` | Catalog, App |
 | `epic_delete` | `POST /v1/commands/epic_delete` | Catalog |
 | `epic_edit` | `POST /v1/commands/epic_edit` | Catalog, App |
-| `epic_list` | `GET /v1/projects/{project_id}/epics` | Catalog |
+| `epic_list` | `GET /v1/projects/{project_id}/epics`. Pass `epic_id` for one exact project-scoped Epic. An exact lookup returns the usual `groups` array without a cursor. Use at most one of `epic_id`, `key` and `cursor`. | Catalog |
 | `epic_save` | Docs alias. Route create to epic_create and update to epic_edit. |  |
 | `group_membership` | `POST /v1/commands/group_membership` | Catalog, App |
 | `policy_acknowledge` | `POST /v1/commands/policy_acknowledge` | Catalog, App |
@@ -724,14 +1041,14 @@ the source conflict codes. The route requires the current Epic revision.
 | `tag_edit` | `POST /v1/commands/tag_edit` | Catalog, App |
 | `tag_retire` | `POST /v1/commands/tag_retire` | Catalog, App |
 | `task_archive` | `POST /v1/commands/task_archive` | Catalog, App |
-| `task_bulk_edit` | `POST /v1/commands/task_bulk_edit` | Catalog, App |
-| `task_bulk_undo` | `POST /v1/commands/task_bulk_undo` | Catalog, App |
+| `task_bulk_edit` | `POST /v1/commands/task_bulk_edit`. Large responses keep every applied row and revision. When snapshots exceed the transport budget, the journal keeps them for Undo. | Catalog, App |
+| `task_bulk_undo` | `POST /v1/commands/task_bulk_undo` with the same bulk receipt projection. | Catalog, App |
 | `task_complete` | `POST /v1/commands/task_complete` | Catalog, App |
 | `task_context` | `GET /v1/projects/{project_id}/tickets/{task_id}/context`. The app supplies selected project; owner-only unbound lookup by exact global task ID is `GET /v1/queries/task_context` with the inherited UI projection modes. | Catalog, App |
 | `task_create` | `POST /v1/commands/task_create` | Catalog, App |
 | `task_edit` | `POST /v1/commands/task_edit` | Catalog, App |
 | `task_get` | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Catalog, App |
-| `task_handoff_prepare` | POST /v1/commands/task_handoff_prepare. Local app composes using scoped prepared context. |  |
+| `task_handoff_prepare` | `POST /v1/commands/task_handoff_prepare`. Signed owner preparation for the current Codex fallback attempt. | App |
 | `task_link` | `POST /v1/commands/task_link` | Catalog, App |
 | `task_list` | `GET /v1/projects/{project_id}/tickets`; owner global projection at `GET /v1/tickets`. | Catalog, App |
 | `task_purge` | `POST /v1/commands/task_purge` | Catalog |
@@ -805,8 +1122,33 @@ the source conflict codes. The route requires the current Epic revision.
 | `media_type_retire` | `POST /v1/commands/media_type_retire` | Catalog, App |
 | `media_type_revise` | `POST /v1/commands/media_type_revise` | Catalog, App |
 
-`restore_create` stages and verifies an isolated target first. It never replaces a running
-server's writable database through the app. Production promotion is the explicit recovery
-procedure in [migration](migration.md). Historical assistant artifacts, storage families,
+Publication preview and selection cursors carry the first page's ready-set
+basis and bind the current round revision and context. A mixed Draft lists
+both ready and unready rows in item ID order. Each row includes
+`publication_ready`. Intermediate pages return `selection: null`. The last
+page returns `next_cursor: null` and a `selection` with `item_count`, `digest`
+and the opaque `window`. The count and digest cover only the ready rows across
+all pages, in item ID order. The digest binds each ready item's ID and revision,
+Draft target ID and prospective review basis. The last page carries a selection
+even when the ready count is zero. Publishing requires at least one ready item.
+Publication recomputes readiness under the write fence.
+
+Selected-file intake checks the exact object bytes. PNG validation checks chunk framing and CRCs and decodes a bounded pixel stream. Color profiles and text stay in the managed original. Self-contained MP4 and
+QuickTime inputs require local, supported AVC or HEVC video and optional AAC
+audio. Each track needs local sample descriptions and a nonempty sample table
+whose chunks lie within media data. Malformed recognized video or PCM WAV
+inputs and invalid UTF-8 return an `invalid` row with a format-specific code.
+An unsupported movie codec reports `MEDIA_UNSUPPORTED_CODEC`.
+
+The private recovery worker completes both restore commands on their original leased operations.
+It authenticates and decrypts the managed backup and verifies its restored PostgreSQL catalog and
+managed objects. Preview returns a bounded summary. Create returns an isolated copy ID and a fresh
+fenced incarnation with dispatch quarantined. Both commands preserve the running store and keep
+private paths out of the receipt. Staged uploads and unsupported recovery locators return
+`RESTORE_SOURCE_UNSUPPORTED` before queueing. A missing target configuration returns
+`RESTORE_TARGET_UNAVAILABLE`. Failed verification returns `RESTORE_VERIFICATION_FAILED`.
+Failure to retire temporary staging returns `RESTORE_CLEANUP_FAILED`.
+Production promotion follows the explicit procedure in [migration](migration.md).
+Historical assistant artifacts, storage families,
 host exchange frames and status payload fields in the old MCP documentation are data,
 not additional public tools.

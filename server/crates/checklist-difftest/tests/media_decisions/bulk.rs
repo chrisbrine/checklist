@@ -1,14 +1,12 @@
 use crate::{
     harness::{Harness, fault, success},
-    identity_fixture::{OWNER_PRINCIPAL, PROJECT, command_digest, sign_command},
+    identity_fixture::{PROJECT, command_digest, sign_command},
 };
-use checklist_domain::identity::encode_secret;
 use checklist_store::{
     identity::{Mutation, OwnerHeaders},
     media_authoring::Method as A,
     media_decisions::Method as M,
 };
-use ring::hmac;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -58,6 +56,12 @@ pub async fn run(h: &Harness) {
     let operation = &wire["data"];
     let original = &operation["chunks"][0];
     let args = apply_args(operation);
+    let unknown_id = Uuid::new_v4().to_string();
+    let unknown = SignedChunk::with_id(h, &unknown_id, &args).await;
+    assert_eq!(unknown.apply(h, &args).await.unwrap_err(), "COMMAND_ADMISSION_REQUIRED");
+    assert!(!sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT FROM checklist.commands WHERE command_id=$1)",
+    ).bind(unknown_id).fetch_one(&h.fixture.pool).await.unwrap());
     let mut trace = json!({});
     trace["frozen_order"] = json!(
         operation["selection"] == request["items"]
@@ -240,13 +244,15 @@ async fn get(h: &Harness, operation: &Value) -> Value {
 
 struct SignedChunk {
     id: String,
-    proof: String,
     headers: OwnerHeaders,
 }
 
 impl SignedChunk {
     async fn new(h: &Harness, chunk: &Value, args: &Value) -> Self {
-        let id = chunk["command_id"].as_str().unwrap();
+        Self::with_id(h, chunk["command_id"].as_str().unwrap(), args).await
+    }
+
+    async fn with_id(h: &Harness, id: &str, args: &Value) -> Self {
         let command = id.parse::<Uuid>().unwrap();
         let method = M::BulkApply.name();
         let envelope = h
@@ -262,16 +268,6 @@ impl SignedChunk {
             .await
             .unwrap()
             .envelope;
-        // The isolated fixture has a fixed public test key. Production 3I
-        // reissues this transient proof only for an authorized frozen chunk.
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &[53; 32]);
-        let identity = h.fixture.store.identity();
-        let mut message = b"checklist:command-admission:v1\0".to_vec();
-        message.extend(identity.server_id.as_bytes());
-        message.extend(identity.incarnation.as_bytes());
-        message.extend(command.as_bytes());
-        message.extend(OWNER_PRINCIPAL.as_bytes());
-        let proof = format!("v1.{}", encode_secret(hmac::sign(&key, &message).as_ref()));
         let headers = OwnerHeaders {
             device_id: h.fixture.owner.issuer_id.clone(),
             challenge_id: envelope.challenge_id,
@@ -279,7 +275,6 @@ impl SignedChunk {
         };
         Self {
             id: id.into(),
-            proof,
             headers,
         }
     }
@@ -294,7 +289,7 @@ impl SignedChunk {
                     args,
                     Mutation {
                         command_id: &self.id,
-                        admission: Some(&self.proof),
+                        admission: None,
                         signature: Some(&self.headers),
                     },
                 )

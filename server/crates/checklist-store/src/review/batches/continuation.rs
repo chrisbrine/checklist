@@ -118,6 +118,7 @@ pub(super) async fn work(
                 input,
                 subject,
                 store,
+                &prepared.archives,
             )
             .await?
         };
@@ -161,16 +162,10 @@ pub(super) async fn complete(
 ) -> Result<TransactionWork<Value>> {
     not_discarded(db, batch).await?;
     let outcomes = projection::outcomes(db, batch).await?;
-    let policy = batch["policy_snapshot"]["review_batch_policy"]
-        .as_str()
-        .unwrap_or("complete_passing_independently");
+    let policy = completion_policy(batch);
     let mut work = TransactionWork::new(context(batch));
     work.outcome["policy"] = json!(policy);
-    if policy == "hold_passing_for_batch"
-        && outcomes
-            .iter()
-            .any(|outcome| outcome["accepted"] != true && outcome["completed"] != true)
-    {
+    if holds_passing(batch, &outcomes) {
         work.outcome["completed_task_ids"] = json!([]);
         work.outcome["held_task_ids"] = json!(
             outcomes
@@ -182,10 +177,7 @@ pub(super) async fn complete(
         work.outcome["reason"] = json!("project_override_holds_passing");
         return Ok(work);
     }
-    let candidates: Vec<_> = outcomes
-        .iter()
-        .filter(|outcome| outcome["accepted"] == true && outcome["completed"] != true)
-        .collect();
+    let candidates: Vec<_> = completion_candidates(&outcomes).collect();
     let empty_cursors = json!({});
     let cursors = args
         .get("expected_direction_cursors")
@@ -217,6 +209,7 @@ pub(super) async fn complete(
             &input,
             subject,
             store,
+            &prepared.archives,
         )
         .await
         {
@@ -247,6 +240,25 @@ pub(super) async fn complete(
         "completed_task_ids":completed,"blockers":blockers}),
     )?;
     Ok(work)
+}
+
+fn completion_policy(batch: &Value) -> &str {
+    batch["policy_snapshot"]["review_batch_policy"]
+        .as_str()
+        .unwrap_or("complete_passing_independently")
+}
+
+pub(super) fn holds_passing(batch: &Value, outcomes: &[Value]) -> bool {
+    completion_policy(batch) == "hold_passing_for_batch"
+        && outcomes
+            .iter()
+            .any(|outcome| outcome["accepted"] != true && outcome["completed"] != true)
+}
+
+pub(super) fn completion_candidates(outcomes: &[Value]) -> impl Iterator<Item = &Value> {
+    outcomes
+        .iter()
+        .filter(|outcome| outcome["accepted"] == true && outcome["completed"] != true)
 }
 
 pub(super) async fn retriage(

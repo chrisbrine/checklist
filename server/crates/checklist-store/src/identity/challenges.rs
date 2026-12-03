@@ -100,6 +100,17 @@ impl IdentityService {
         )
         .execute(db)
         .await?;
+        self.issued_challenge(&spec, id, &nonce, spec.expires)
+    }
+
+    pub(super) fn issued_challenge(
+        &self,
+        spec: &ChallengeSpec<'_>,
+        id: Uuid,
+        nonce: &[u8],
+        expires: OffsetDateTime,
+    ) -> Result<Challenge, Error> {
+        let identity = self.store.identity();
         Ok(Challenge {
             envelope: Envelope {
                 v: 1,
@@ -110,14 +121,14 @@ impl IdentityService {
                 issuer_id: spec.issuer_id.to_owned(),
                 issuer_generation: spec.generation.to_string(),
                 challenge_id: id,
-                challenge_nonce: encode_secret(&nonce),
-                expires_at: spec.expires.format(&Rfc3339).map_err(|_| Error::Conflict)?,
+                challenge_nonce: encode_secret(nonce),
+                expires_at: expires.format(&Rfc3339).map_err(|_| Error::Conflict)?,
                 method: spec.method.to_owned(),
                 project_id: spec.project.map(str::to_owned),
                 command_id: spec.command_id.unwrap_or(Uuid::nil()),
                 payload_sha256: spec.digest,
             },
-            approval_id,
+            approval_id: spec.enrollment.map(|(id, _)| id),
         })
     }
 

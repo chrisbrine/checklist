@@ -88,11 +88,12 @@ impl Issuer<'_> {
     ) -> Result<Authority, Error> {
         let (principal, issuer_generation, grant_generation, epoch, incarnation) = sqlx::query_as(
             "SELECT principal,issuer_generation,grant_generation,epoch,incarnation
-             FROM checklist.object_authority($1,$2,$3,'worker',$4,$5)",
+             FROM checklist.object_authority($1,$2,$3,$4,$5,$6)",
         )
         .bind(self.id)
         .bind(project)
         .bind(self.owner)
+        .bind(if self.capability == "review_evidence_add" { "reviewer" } else { "worker" })
         .bind(self.capability)
         .bind(self.write)
         .fetch_optional(db)
@@ -141,7 +142,8 @@ impl Kind {
     pub(crate) fn valid_scope(self, ticket: Option<&str>, owner: bool) -> bool {
         match self {
             Self::Attachment | Self::Evidence | Self::SourceCapture => ticket.is_some(),
-            Self::ProjectIcon | Self::ProjectImport => ticket.is_none() && owner,
+            Self::ProjectIcon => ticket.is_none() && owner,
+            Self::ProjectImport => ticket.is_none(),
             Self::Media => true,
         }
     }

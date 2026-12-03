@@ -33,13 +33,22 @@ const MAX_EXACT_JSON_INTEGER: i64 = 9_007_199_254_740_991;
 struct Routes {
     identity: Arc<IdentityService>,
     project: ProjectResponse,
+    extended: bool,
 }
 
 pub fn router(identity: Arc<IdentityService>, project: ProjectResponse) -> Router {
+    settings_router(identity, project, false)
+}
+
+pub(crate) fn application_router(identity: Arc<IdentityService>, project: ProjectResponse) -> Router {
+    settings_router(identity, project, true)
+}
+
+fn settings_router(identity: Arc<IdentityService>, project: ProjectResponse, extended: bool) -> Router {
     Router::new()
         .route(SETTINGS_PATH, get(read))
         .route(SAVE_PATH, post(save))
-        .with_state(Routes { identity, project })
+        .with_state(Routes { identity, project, extended })
 }
 
 #[derive(Deserialize)]
@@ -67,11 +76,12 @@ async fn read(
         let mut response = if conditional.is_some_and(|tags| {
             tags.split(',')
                 .map(str::trim)
-                .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
+                .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
         }) {
             StatusCode::NOT_MODIFIED.into_response()
         } else {
-            (routes.project)(&parts.extensions, &json!({"data":view.data}))
+            let data = if routes.extended { view.projection() } else { json!(view.data) };
+            (routes.project)(&parts.extensions, &json!({"data":data}))
         };
         if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
             response.headers_mut().insert(
@@ -95,6 +105,8 @@ struct SaveArgs {
     policy: Policy,
     mode: Option<ApplyMode>,
     reason: Option<String>,
+    ticket_cleanup: Option<checklist_domain::retention_records::ClosedPolicy>,
+    work_health_settings: Option<Value>,
 }
 
 #[derive(Deserialize)]
@@ -171,7 +183,7 @@ async fn save(State(routes): State<Routes>, request: Request) -> Response {
         }
 
         let signature = owner_headers(&parts.headers)?;
-        let receipt = settings::save(
+        let receipt = settings::save_with_settings(
             &routes.identity,
             access,
             Save {
@@ -189,6 +201,10 @@ async fn save(State(routes): State<Routes>, request: Request) -> Response {
                 reason: args.reason.as_deref(),
                 explicit_mode: args.mode.is_some(),
             },
+            settings::SettingsPatch {
+                ticket_cleanup: args.ticket_cleanup,
+                work_health_settings: args.work_health_settings,
+            },
         )
         .await?;
 
@@ -200,6 +216,9 @@ async fn save(State(routes): State<Routes>, request: Request) -> Response {
                         "data":data,"command_id":receipt.command_id,"command_outcome":"succeeded",
                     }),
                 );
+                if !response.status().is_success() {
+                    return Ok(crate::registry::receipt_unavailable_response(&receipt.command_id));
+                }
                 cache_control(&mut response, "no-store");
                 Ok(response)
             }
@@ -215,7 +234,7 @@ async fn save(State(routes): State<Routes>, request: Request) -> Response {
                 command_id,
                 "rejected",
             )),
-            _ => Err(Error::Conflict.into()),
+            _ => Err(Error::receipt_unavailable(&receipt.command_id, Error::Conflict).into()),
         }
     }
     .await;
@@ -268,10 +287,13 @@ fn auth_error(
     id: Option<CommandId>,
     owner: bool,
 ) -> Response {
+    if let AuthError::Store(Error::ReceiptUnavailable { command_id, .. }) = &error {
+        return crate::registry::receipt_unavailable_response(command_id);
+    }
     let status = match &error {
         AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
         AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
-        AuthError::Store(Error::Unauthorized) => StatusCode::FORBIDDEN,
+        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
         AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
         AuthError::Store(
             Error::AdmissionRequired | Error::Conflict | Error::IdempotencyConflict,
@@ -279,12 +301,13 @@ fn auth_error(
         AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
-    let code = if owner && status == StatusCode::FORBIDDEN {
+    let code = if owner && matches!(error, AuthError::Store(Error::Unauthorized)) {
         "HUMAN_CHANNEL_REQUIRED"
     } else {
         error.code()
     };
     // A pre-admission failure proves nothing about earlier transport attempts.
+    let id = id.filter(|_| !matches!(error, AuthError::Store(Error::OwnerProofRefused)));
     refusal(routes, extensions, status, code, json!({}), id, "unknown")
 }
 
@@ -306,6 +329,10 @@ fn refusal(
     let mut response = (routes.project)(extensions, &reply);
     if response.status().is_success() {
         *response.status_mut() = status;
+    } else if outcome == "rejected" && code == REVISION_CONFLICT
+        && let Some(id) = id
+    {
+        return crate::registry::receipt_unavailable_response(&id.to_string());
     }
     cache_control(&mut response, "no-store");
     response

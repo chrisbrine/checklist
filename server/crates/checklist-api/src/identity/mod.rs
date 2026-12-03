@@ -9,7 +9,7 @@ use axum::{
     body::to_bytes,
     extract::{Path, Request, State},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
-    response::Response,
+    response::{IntoResponse, Response},
     routing::post,
 };
 use checklist_domain::identity::{
@@ -21,17 +21,21 @@ use checklist_store::{
     admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal},
     identity::{
         AgentEnroll, AuthError, IdentityService, Mutation, OwnerHeaders, PairFinish, PairStart,
-        ReauthenticateFinish, RefreshFinish,
+        ReauthenticateFinish, RefreshFinish, SetupChallenge, SetupFinish,
     },
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
 pub(crate) use strict_json::StrictJson;
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 const AUTH_BODY_BYTES: usize = 192 * KIB;
 const AUTH_DECODE_BYTES: usize = 1024 * KIB;
+const REAUTH_ISSUE_SLOTS: usize = 8;
+pub(crate) const OWNER_REAUTH_CHALLENGE: &str = "/v1/auth/owner/reauth/challenge";
+pub(crate) const OWNER_REAUTH_FINISH: &str = "/v1/auth/owner/reauth/finish";
 
 /// The composition root supplies its bounded response projection for the
 /// current request, using the ordinary 2A frame budget.
@@ -41,6 +45,7 @@ pub type ProjectResponse = fn(&Extensions, &Value) -> Response;
 struct Routes {
     service: Arc<IdentityService>,
     project: ProjectResponse,
+    reauth_issue_slots: Arc<Semaphore>,
 }
 
 #[derive(Clone, Copy)]
@@ -63,7 +68,11 @@ enum Route {
 }
 
 pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router {
-    let state = Routes { service, project };
+    let state = Routes {
+        service,
+        project,
+        reauth_issue_slots: Arc::new(Semaphore::new(REAUTH_ISSUE_SLOTS)),
+    };
     let mut router = Router::new();
     for (path, route) in [
         (
@@ -75,11 +84,8 @@ pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router
             Route::PairFinish(Audience::Owner),
         ),
         ("/v1/auth/owner/challenges", Route::OwnerChallenge),
-        (
-            "/v1/auth/owner/reauth/challenge",
-            Route::OwnerReauthChallenge,
-        ),
-        ("/v1/auth/owner/reauth/finish", Route::OwnerReauthFinish),
+        (OWNER_REAUTH_CHALLENGE, Route::OwnerReauthChallenge),
+        (OWNER_REAUTH_FINISH, Route::OwnerReauthFinish),
         ("/v1/auth/owner/enrollments", Route::OwnerEnrollment),
         ("/v1/auth/machines/enrollments", Route::MachineEnrollment),
         (
@@ -149,6 +155,18 @@ async fn handle(
     project: Option<&str>,
     request: Request,
 ) -> Response {
+    let _issue_slot = if matches!(route, Route::OwnerReauthChallenge) {
+        let Ok(slot) = state.reauth_issue_slots.try_acquire() else {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::CACHE_CONTROL, "no-store")],
+            )
+                .into_response();
+        };
+        Some(slot)
+    } else {
+        None
+    };
     let (parts, body) = request.into_parts();
     let result = async {
         if parts.uri.query().is_some() {
@@ -171,6 +189,9 @@ async fn handle(
 
     let (status, value) = match result {
         Ok(value) => (StatusCode::OK, value),
+        Err(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) => {
+            return crate::registry::receipt_unavailable_response(&command_id);
+        }
         Err(error) => {
             let status = status(&error);
             let command_id = field(&parts.headers, "checklist-command-id")
@@ -181,7 +202,9 @@ async fn handle(
                 "error": {"code": error.code(), "message": error.code(), "details": {}},
                 "request_id": Uuid::new_v4(),
             });
-            if let Some(id) = command_id {
+            if let Some(id) = command_id
+                && !matches!(error, AuthError::Store(Error::OwnerProofRefused))
+            {
                 reply["command_id"] = json!(id);
                 reply["command_outcome"] = json!("unknown");
             }
@@ -189,6 +212,11 @@ async fn handle(
         }
     };
     let mut response = (state.project)(&parts.extensions, &value);
+    if status.is_success() && !response.status().is_success()
+        && let Some(id) = value["command_id"].as_str()
+    {
+        return crate::registry::receipt_unavailable_response(id);
+    }
     if response.status().is_success() {
         *response.status_mut() = status;
     }
@@ -241,21 +269,39 @@ async fn dispatch(
                 .await?,
         ),
         Route::AgentChallenge => {
-            let binding: BrokerBinding = typed(body)?;
-            data(service.agent_challenge(bearer(headers)?, &binding).await?)
+            let access = bearer(headers)?;
+            if body.get("setup").is_some() {
+                data(
+                    service
+                        .project_setup_challenge(access, typed::<SetupChallenge>(body)?)
+                        .await?,
+                )
+            } else {
+                let binding: BrokerBinding = typed(body)?;
+                data(crate::host_attestation::challenge(service, access, &binding).await?)
+            }
         }
-        Route::AgentEnroll => data(
-            service
-                .enroll_agent(bearer(headers)?, typed::<AgentEnroll>(body)?)
-                .await?,
-        ),
+        Route::AgentEnroll => {
+            let access = bearer(headers)?;
+            if body.get("setup").is_some() {
+                data(
+                    service
+                        .finish_project_setup(access, typed::<SetupFinish>(body)?)
+                        .await?,
+                )
+            } else {
+                data(
+                    crate::host_attestation::enroll(service, access, typed::<AgentEnroll>(body)?)
+                        .await?,
+                )
+            }
+        }
         Route::RefreshChallenge => {
             empty(&body)?;
             data(service.refresh_challenge(bearer(headers)?).await?)
         }
         Route::RefreshFinish => data(
-            service
-                .finish_refresh(bearer(headers)?, typed::<RefreshFinish>(body)?)
+            crate::host_attestation::refresh(service, bearer(headers)?, typed::<RefreshFinish>(body)?)
                 .await?,
         ),
         Route::Mint => {
@@ -416,7 +462,7 @@ fn data(value: impl Serialize) -> Result<Value, AuthError> {
 fn receipt_json(receipt: Receipt, capability: Option<Value>) -> Result<Value, AuthError> {
     let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(value))) = receipt.outcome
     else {
-        return Err(Error::Conflict.into());
+        return Err(Error::receipt_unavailable(&receipt.command_id, Error::Conflict).into());
     };
     Ok(
         json!({"data":capability.unwrap_or(value),"command_id":receipt.command_id,"command_outcome":"succeeded"}),
@@ -429,7 +475,7 @@ fn status(error: &AuthError) -> StatusCode {
     };
     match error {
         Error::InvalidInput => StatusCode::BAD_REQUEST,
-        Error::Unauthorized => StatusCode::FORBIDDEN,
+        Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
         Error::NotFound => StatusCode::NOT_FOUND,
         Error::Conflict | Error::AdmissionRequired | Error::IdempotencyConflict => {
             StatusCode::CONFLICT

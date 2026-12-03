@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+age = { version = "=0.13.0", default-features = false, features = ["async", "legacy"] }
 base64.workspace = true
 futures-util.workspace = true
 object_store.workspace = true

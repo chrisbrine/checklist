@@ -124,6 +124,56 @@ fn sign(request: RequestBuilder, envelope: &Envelope, key: &Key) -> RequestBuild
         .header("Checklist-Signature", key.wire_signature(envelope))
 }
 
+#[tokio::test]
+async fn extended_settings_take_work_fence_before_grant_and_skip_it_on_replay() {
+    let f = fixture().await;
+    let routes = Routes::new(&f).await;
+    let owner = &f.owner.access_token;
+    let args = json!({
+        "expected_revision":7,
+        "policy":{"agent_rule_changes":"owner_only"},
+        "work_health_settings":{"enabled":true,"inactivity_minutes":24,"response_grace_minutes":20},
+    });
+    let intent = routes.mint(owner).await;
+    let envelope = routes.challenge(owner, &intent, &args).await;
+    let save = || sign(routes.save(owner, &intent, &args), &envelope, &f.owner_key);
+    let mut fence = f.pool.begin().await.unwrap();
+    checklist_store::projects::lock_project_work(&mut fence, PROJECT).await.unwrap();
+    fence.commit().await.unwrap();
+
+    let mut fence = f.pool.begin().await.unwrap();
+    checklist_store::projects::lock_project_work(&mut fence, PROJECT).await.unwrap();
+    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *fence).await.unwrap();
+    let request = tokio::spawn(response(save(), 200));
+    tokio::time::timeout(Duration::from_millis(400), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT FROM pg_stat_activity
+                 WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))
+                   AND query LIKE 'SELECT project_id::text FROM checklist.project_work_fences%')",
+            ).bind(blocker).fetch_one(&f.pool).await.unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }).await.expect("signed save must wait on the project work fence");
+    let grant = sqlx::query(
+        "SELECT 1 FROM checklist.project_grants WHERE project_id=$1 AND issuer_id=$2 FOR UPDATE NOWAIT",
+    ).bind(PROJECT).bind(OWNER_ID).execute(&mut *fence).await;
+    fence.rollback().await.unwrap();
+    grant.expect("waiting for the work fence must leave the grant unlocked");
+    let (_, committed) = request.await.unwrap();
+    assert_eq!(committed["data"]["work_health_settings"]["inactivity_minutes"], 24);
+
+    let mut fence = f.pool.begin().await.unwrap();
+    checklist_store::projects::lock_project_work(&mut fence, PROJECT).await.unwrap();
+    let (_, replay) = response(save(), 200).await;
+    assert_eq!(replay, committed);
+    fence.rollback().await.unwrap();
+}
+
 async fn response(request: RequestBuilder, expected: u16) -> (reqwest::header::HeaderMap, Value) {
     let reply = request.send().await.expect("fixture HTTP response");
     let status = reply.status().as_u16();
@@ -215,33 +265,51 @@ async fn real_routes_follow_swift_switch_and_revision_sequence() {
     let intended = routes.mint(owner).await;
     let envelope = routes.challenge(owner, &intended, disable).await;
     let worker_intent = routes.mint(worker).await;
-    for request in [
-        routes.save(owner, &intended, disable),
-        routes.save(worker, &worker_intent, disable),
-        sign(
-            routes.save(worker, &intended, disable),
-            &envelope,
-            &f.owner_key,
-        ),
-        sign(
+    for (request, code) in [
+        (
             routes.save(owner, &intended, disable),
-            &envelope,
-            &broker_key,
+            "HUMAN_CHANNEL_REQUIRED",
         ),
-        sign(
-            routes.save(
-                owner,
-                &intended,
-                &json!({
-                    "expected_revision":7,"policy":{"agent_rule_changes":"allowed"}
-                }),
+        (
+            routes.save(worker, &worker_intent, disable),
+            "HUMAN_CHANNEL_REQUIRED",
+        ),
+        (
+            sign(
+                routes.save(worker, &intended, disable),
+                &envelope,
+                &f.owner_key,
             ),
-            &envelope,
-            &f.owner_key,
+            "HUMAN_CHANNEL_REQUIRED",
+        ),
+        (
+            sign(
+                routes.save(owner, &intended, disable),
+                &envelope,
+                &broker_key,
+            ),
+            "OWNER_PROOF_REFUSED",
+        ),
+        (
+            sign(
+                routes.save(
+                    owner,
+                    &intended,
+                    &json!({
+                        "expected_revision":7,"policy":{"agent_rule_changes":"allowed"}
+                    }),
+                ),
+                &envelope,
+                &f.owner_key,
+            ),
+            "OWNER_PROOF_REFUSED",
         ),
     ] {
         let (_, denied) = response(request, 403).await;
-        assert_eq!(denied["error"]["code"], "HUMAN_CHANNEL_REQUIRED");
+        assert_eq!(denied["error"]["code"], code);
+        if code == "OWNER_PROOF_REFUSED" {
+            assert!(denied.get("command_id").is_none());
+        }
     }
     let (_, missing) = response(
         routes.save(owner, &intended, &json!({"policy":disable["policy"]})),
@@ -351,7 +419,19 @@ async fn real_routes_follow_swift_switch_and_revision_sequence() {
     .fetch_all(&f.pool)
     .await
     .expect("immutable policy revisions");
-    assert_eq!(json!(history), trace["policy_history"]);
+    let current = &trace["policy_history"][0];
+    let mut disabled_policy = current["policy"].clone();
+    disabled_policy["agent_rule_changes"] = disable["policy"]["agent_rule_changes"].clone();
+    let mut restored_policy = current["policy"].clone();
+    restored_policy["agent_rule_changes"] = restore["policy"]["agent_rule_changes"].clone();
+    assert_eq!(
+        json!(history),
+        json!([
+            current,
+            {"version":steps[1]["expect"]["policy_revision"],"policy":disabled_policy},
+            {"version":steps[3]["expect"]["policy_revision"],"policy":restored_policy}
+        ])
+    );
     let events = sqlx::query_as::<_, (String, i64, Uuid, String)>(
         "SELECT kind, entity_revision::bigint, owner_proof_id, payload->>'origin'
          FROM checklist.events WHERE project_id=$1 ORDER BY seq",
@@ -390,7 +470,6 @@ async fn real_routes_follow_swift_switch_and_revision_sequence() {
         ]
     );
 }
-
 #[tokio::test]
 async fn scoped_if_match_is_signed_and_binds_the_terminal_receipt() {
     let f = fixture().await;

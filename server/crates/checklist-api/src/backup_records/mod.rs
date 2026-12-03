@@ -41,13 +41,13 @@ pub fn decode_arguments(method: Method, body: &[u8]) -> Result<Value, Error> {
     Ok(args)
 }
 
-pub async fn submit(
-    service: &BackupRecords,
-    access: &str,
-    project: Option<&str>,
+pub async fn submit<'a>(
+    service: &'a BackupRecords,
+    access: &'a str,
+    project: Option<&'a str>,
     method: Method,
-    args: &Value,
-    mutation: Mutation<'_>,
+    args: &'a Value,
+    mutation: Mutation<'a>,
 ) -> Result<Receipt, AuthError> {
     service
         .submit(access, project, method, args, mutation)

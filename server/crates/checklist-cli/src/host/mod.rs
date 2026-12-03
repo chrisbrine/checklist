@@ -1,3 +1,6 @@
+#[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
+mod desktop;
+
 use checklist_client::commands::mcp::channel::{read_frame, read_value, serve, write_frame};
 use checklist_client::{
     commands::{Attestor, BrokerBinding, Installation, Machine, Server},
@@ -42,16 +45,11 @@ enum Action {
         peer_uid: u32,
         peer_pid: i32,
         binding: Box<BrokerBinding>,
+        handoff: Option<crate::codex_handoff::Source>,
     },
-    Observations {
-        args: Value,
-    },
-    Lease {
-        args: Value,
-    },
-    DeliveryResult {
-        delivery_id: String,
-        args: Value,
+    #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
+    Desktop {
+        registration: Box<desktop::Registration>,
     },
 }
 
@@ -119,13 +117,16 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
             peer_uid,
             peer_pid,
             binding,
+            handoff,
         } => {
             let socket = inherited_stream(channel_fd)?;
             let peer = socket.peer_cred()?;
             // The provider supervisor verifies start time, executable, lineage
             // and isolation before passing this exact connection to us.
-            if peer_uid == 0
-                || peer_uid == owner
+            let fixture = handoff
+                .as_ref()
+                .is_some_and(|source| source.fixture(origin, &binding));
+            if (!fixture && (peer_uid == 0 || peer_uid == owner))
                 || peer.uid() != peer_uid
                 || peer_pid <= 0
                 || peer.pid() != Some(peer_pid)
@@ -138,6 +139,19 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
             if hello != json!({"origin":origin}) {
                 return Err(io::Error::other("broker channel origin mismatch").into());
             }
+            let mut binding = *binding;
+            binding
+                .capabilities
+                .remove(crate::codex_handoff::CAPABILITY);
+            let protected = match handoff {
+                Some(source) => source.qualify(origin, &binding).await,
+                None => None,
+            };
+            if protected.is_some() {
+                binding
+                    .capabilities
+                    .insert(crate::codex_handoff::CAPABILITY.into());
+            }
             serve(
                 &mut machine,
                 &binding,
@@ -147,7 +161,21 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
                     let request = json!({"verify_binding":true,"reenroll":reenroll});
                     write_frame(&mut control_output, &request).await?;
                     let mut verified = read_value(&mut input).await?;
-                    if verified["verified_binding"] != json!(binding) {
+                    let mut current: BrokerBinding =
+                        serde_json::from_value(verified["verified_binding"].take())
+                            .map_err(io::Error::other)?;
+                    current
+                        .capabilities
+                        .remove(crate::codex_handoff::CAPABILITY);
+                    if let Some(protected) = &protected {
+                        if !protected.is_current() {
+                            return Err(io::Error::other("Codex handoff source changed"));
+                        }
+                        current
+                            .capabilities
+                            .insert(crate::codex_handoff::CAPABILITY.into());
+                    }
+                    if current != binding {
                         return Err(io::Error::other(
                             "supervisor could not confirm the conversation binding",
                         ));
@@ -159,10 +187,10 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
             .await?;
             return Ok(());
         }
-        Action::Observations { args } => machine.observations(args).await?,
-        Action::Lease { args } => machine.lease(args).await?,
-        Action::DeliveryResult { delivery_id, args } => {
-            machine.delivery_result(&delivery_id, args).await?
+        #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
+        Action::Desktop { registration } => {
+            desktop::run(&mut machine, *registration, &mut input, &mut control_output).await?;
+            return Ok(());
         }
     };
     // One-shot machine replies go to the trusted supervisor control channel.

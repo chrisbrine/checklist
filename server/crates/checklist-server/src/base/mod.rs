@@ -1,8 +1,10 @@
+mod application;
 mod dependencies;
 pub mod framing;
 mod health;
 mod listener;
 pub mod parts;
+mod private_backup;
 mod routing;
 mod settings;
 mod tls;
@@ -12,7 +14,7 @@ use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
 use checklist_store::Store;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
-use listener::{LimitedListener, Peer};
+use listener::{LimitedListener, Peer, TransportOutput};
 use settings::Settings;
 use std::{error::Error, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};
@@ -25,7 +27,11 @@ const CLIENT_CONNECTIONS: usize = 96;
 const OPERATOR_CONNECTIONS: usize = 8;
 
 pub async fn run() -> Result<(), Box<dyn Error>> {
-    run_with_client_routes(Router::new()).await
+    serve(Router::new(), Router::new(), true).await
+}
+
+pub async fn run_private_backup_worker(root: Option<std::os::fd::OwnedFd>) -> Result<(), Box<dyn Error>> {
+    private_backup::run(root).await
 }
 
 /// Compose the server infrastructure with ordinary public application routes.
@@ -36,6 +42,14 @@ pub async fn run_with_client_routes(application: Router) -> Result<(), Box<dyn E
 /// Explicit document routes receive the larger ingress limit. Both routers
 /// share the request, decode and queued output budget.
 pub async fn run_with_routes(application: Router, documents: Router) -> Result<(), Box<dyn Error>> {
+    serve(application, documents, false).await
+}
+
+async fn serve(
+    application: Router,
+    documents: Router,
+    composed: bool,
+) -> Result<(), Box<dyn Error>> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::fmt::layer()
@@ -54,7 +68,7 @@ pub async fn run_with_routes(application: Router, documents: Router) -> Result<(
         dependencies::database(&config),
         dependencies::objects(&config)
     )?;
-    let probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
+    let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
     let client = TcpListener::bind(config.listen_addr)
         .await
         .map_err(|_| "could not bind client listener")?;
@@ -62,12 +76,28 @@ pub async fn run_with_routes(application: Router, documents: Router) -> Result<(
         .await
         .map_err(|_| "could not bind operator listener")?;
     let operator_authority = operator.local_addr()?.to_string().parse()?;
-    let client_authority = match config.authority {
-        Some(authority) => authority.0,
+    let client_authority = match &config.authority {
+        Some(authority) => authority.0.clone(),
         None => client.local_addr()?.to_string().parse::<Authority>()?,
     };
 
+    let runtime = if composed {
+        application::Application::open(&config, &postgres, &client_authority).await?
+    } else {
+        None
+    };
     let budget = FrameBudget::default();
+    let (application, documents, streams, mcp) = if let Some(runtime) = &runtime {
+        let routes = runtime.registry.routers();
+        probes.attach_store(runtime.store.clone());
+        probes.finish_starting();
+        let mcp = runtime.registry.protect_mcp(routing::application_ingress(
+            routes.mcp, budget.clone(), FrameKind::Ordinary,
+        ));
+        (application.merge(routes.ordinary), documents.merge(routes.documents), routes.streams, mcp)
+    } else {
+        (application, documents, Router::new(), Router::new())
+    };
     let client_routes = routing::health_ingress(probes.client_routes())
         .merge(routing::application_ingress(
             application,
@@ -76,9 +106,11 @@ pub async fn run_with_routes(application: Router, documents: Router) -> Result<(
         ))
         .merge(routing::application_ingress(
             documents,
-            budget,
+            budget.clone(),
             FrameKind::Document,
-        ));
+        ))
+        .merge(routing::stream_ingress(streams, budget))
+        .merge(mcp);
     let client_routes = routing::authority_ingress(client_routes, client_authority);
     let operator_routes = routing::authority_ingress(
         routing::health_ingress(probes.operator_routes()),
@@ -90,7 +122,7 @@ pub async fn run_with_routes(application: Router, documents: Router) -> Result<(
     let client = bounded_server(client, CLIENT_CONNECTIONS, &control);
     let operator = bounded_server(operator, OPERATOR_CONNECTIONS, &control);
     let client = async move {
-        let routes = client_routes.into_make_service();
+        let routes = client_routes.into_make_service_with_connect_info::<TransportOutput>();
         match tls {
             Some(tls) => {
                 client
@@ -106,7 +138,7 @@ pub async fn run_with_routes(application: Router, documents: Router) -> Result<(
     };
     tokio::pin!(serve);
 
-    if config.migrate_on_start {
+    if config.migrate_on_start && runtime.is_none() {
         let probes = probes.clone();
         tokio::spawn(async move {
             if matches!(

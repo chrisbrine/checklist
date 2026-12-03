@@ -1,7 +1,13 @@
 //! HTTP response types shared by Checklist routes.
 
 pub mod identity;
+pub mod agents;
+pub mod desktop_observations;
+pub mod host_attestation;
+pub mod native_handoff;
+pub mod owner_inbox;
 pub mod owner_settings_slice;
+pub mod source_capture;
 
 pub mod base;
 
@@ -50,3 +56,5 @@ pub mod backup_records;
 pub mod project_transfer;
 
 pub mod object_retention;
+pub mod object_routes;
+pub mod registry;

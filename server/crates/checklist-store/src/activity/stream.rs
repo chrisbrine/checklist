@@ -1,5 +1,6 @@
 use super::{ActivityRequest, AuthorizeActivity, Cursor, CursorKey, PAGE_BYTES, PAGE_ROWS, Window};
 use crate::{Error, Store, base::Lane};
+use checklist_domain::identity::Digest;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -17,6 +18,7 @@ pub struct EventPage {
     pub body: String,
     pub cursor: String,
     pub caught_up: bool,
+    pub authority: Digest,
 }
 
 #[derive(sqlx::FromRow)]
@@ -84,6 +86,7 @@ impl Store {
         let window = Window::read(&mut tx).await?;
         let authority = coverage.binding(self.identity());
         let cursor = Cursor::new(key, window.now, "stream", &authority, &json!(window.epoch))?;
+        let output_authority = Digest::canonical(&authority)?;
         let (resume, replaying) = match start {
             Start::Now => {
                 let token = cursor.seal(window.head)?;
@@ -92,6 +95,7 @@ impl Store {
                     body: frame("ready", &token, "{}"),
                     cursor: token,
                     caught_up: true,
+                    authority: output_authority,
                 });
             }
             Start::Resume(token) => (token, true),
@@ -208,7 +212,55 @@ impl Store {
             body,
             cursor: token,
             caught_up,
+            authority: output_authority,
         })
+    }
+
+    /// Check a prepared output boundary in a fresh primary snapshot.
+    pub async fn check_activity_output(
+        &self,
+        auth: &impl AuthorizeActivity,
+        key: &CursorKey,
+        token: &str,
+    ) -> Result<(), Error> {
+        let (mut tx, installation) = self.begin(Lane::Snapshot).await?;
+        let coverage = auth
+            .authorize(
+                &mut tx,
+                ActivityRequest {
+                    method: "events",
+                    project: None,
+                },
+            )
+            .await?;
+        coverage.check_subject(installation.authority_epoch)?;
+        let window = Window::read(&mut tx).await?;
+        let authority = coverage.binding(self.identity());
+        let cursor = Cursor::new(key, window.now, "stream", &authority, &json!(window.epoch))?;
+        if !(window.floor..=window.head).contains(&cursor.open(token)?) {
+            return Err(Error::CursorReset);
+        }
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Revalidate the scope of bytes already buffered by HTTP or TLS. The
+    /// body checks the cursor window separately so authorized resets can write.
+    pub async fn check_activity_transport(
+        &self,
+        auth: &impl AuthorizeActivity,
+        expected: Digest,
+    ) -> Result<(), Error> {
+        let (mut tx, installation) = self.begin(Lane::Snapshot).await?;
+        let coverage = auth
+            .authorize(&mut tx, ActivityRequest { method: "events", project: None })
+            .await?;
+        coverage.check_subject(installation.authority_epoch)?;
+        if Digest::canonical(&coverage.binding(self.identity()))? != expected {
+            return Err(Error::Unauthorized);
+        }
+        tx.commit().await?;
+        Ok(())
     }
 }
 

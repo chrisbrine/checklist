@@ -149,7 +149,12 @@ pub(super) async fn submission(
             if evidence.get("source_capture").is_none() && evidence.get("decision").is_none() => {}
         "source" if evidence.get("decision").is_none() => {
             let capture = text(&evidence["source_capture"], "capture_id", 512)?;
-            evidence["source_capture"] = capture_record(db, work, &attempt.id, capture).await?;
+            let record = capture_record(db, work, &attempt.id, capture).await?;
+            if record["format"] == crate::source_capture::FORMAT {
+                crate::source_capture::validate_submission(&evidence["source_capture"], &record)
+                    .map_err(source_capture_fault)?;
+            }
+            evidence["source_capture"] = record;
         }
         _ => return Err(Fault::code("INVALID_INPUT")),
     }
@@ -314,21 +319,17 @@ async fn capture_record(
     attempt: &str,
     capture: &str,
 ) -> Result<Value> {
-    let lock = if work.write { " FOR SHARE" } else { "" };
-    let query = format!(
-        "SELECT details || jsonb_build_object('capture_id',id) FROM checklist.workflow_records
-         WHERE project_id=$1 AND task_id=$2 AND id=$3 AND parent_id=$4 AND family='source_capture' AND state='verified'{lock}",
-    );
-    let record: Value = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
-        .bind(work.project)
-        .bind(work.task)
-        .bind(capture)
-        .bind(attempt)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(|| Fault::code("EVIDENCE_STALE"))?;
+    let record = crate::source_capture::load_record(
+        db, work.project, work.task, attempt, capture, &work.archives, work.write,
+    ).await.map_err(source_capture_fault)?;
     exact_sha(&record["sha256"]).map_err(|_| Fault::code("EVIDENCE_STALE"))?;
     Ok(record)
+}
+fn source_capture_fault(error: crate::projects::ReadError) -> Fault {
+    match error {
+        crate::projects::ReadError::Rule(code, details) => Fault::Rule(code, details),
+        crate::projects::ReadError::Auth(error) => Fault::from(Error::from(error)),
+    }
 }
 
 pub(super) async fn check_target(
@@ -393,8 +394,16 @@ pub struct Report<'a> {
 }
 
 pub fn report_input(args: &Value) -> std::result::Result<Report<'_>, crate::projects::ReadError> {
+    Ok(parse_report(args)?)
+}
+
+fn parse_report(args: &Value) -> Result<Report<'_>> {
     let title = text(args, "title", 4_000)?;
-    let bytes = text(args, "body", 64_000)?.as_bytes();
+    let bytes = args["body"]
+        .as_str()
+        .filter(|body| body.len() <= 64_000 && !body.trim().is_empty())
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))?
+        .as_bytes();
     Ok(Report {
         title,
         bytes,
@@ -409,9 +418,11 @@ pub(super) async fn add_report(
     upload: Uuid,
 ) -> Result<Value> {
     let (attempt, request, manifest) = targets::review_claim(db, work, args, false).await?;
-    let title = text(args, "title", 4_000)?;
-    let body = text(args, "body", 64_000)?;
-    let hash = Digest::hash(body.as_bytes());
+    let Report {
+        title,
+        bytes,
+        digest: hash,
+    } = parse_report(args)?;
     let binding = attempts::authorized(db, work.project, &work.actor)
         .await?
         .ok_or_else(|| Fault::code("HUMAN_CHANNEL_REQUIRED"))?;
@@ -430,7 +441,7 @@ pub(super) async fn add_report(
            AND NOT a.unlinked AND a.details->>'author'=$4
          FOR UPDATE OF a FOR SHARE OF u,o,r",
     ).bind(upload).bind(work.project).bind(work.task).bind(&work.actor.principal).bind(&work.actor.issuer)
-      .bind(work.actor.generation).bind(hash.as_bytes()).bind(i64::try_from(body.len()).map_err(|_| Error::InvalidInput)?)
+      .bind(work.actor.generation).bind(hash.as_bytes()).bind(i64::try_from(bytes.len()).map_err(|_| Error::InvalidInput)?)
       .fetch_optional(&mut *db).await?.ok_or_else(|| Fault::code("EVIDENCE_STALE"))?;
     if let Some(previous) = before["review_attempt_id"].as_str()
         && (previous != attempt.id

@@ -9,8 +9,6 @@ use crate::{
 use ring::hmac;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
-use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
 pub(super) struct Attempt {
@@ -477,65 +475,35 @@ fn fallback(code: &'static str) -> Value {
 
 pub(super) async fn notice(
     db: &mut PgConnection,
-    work: &Review<'_>,
+    work: &mut Review<'_>,
     review: &str,
     body: &str,
     returned: Option<&mut Value>,
 ) -> Result<Option<String>> {
-    let mut recipients = BTreeMap::new();
-    if let Some(result) = returned.as_deref()
-        && let (Some(session), Some(generation)) =
-            (result["session_id"].as_str(), result["generation"].as_i64())
-        && session != work.actor.issuer
-    {
-        recipients.insert(
-            session.to_owned(),
-            (generation, "holder", result["attempt_id"].as_str()),
-        );
-    }
-    if let Some((session, generation)) = sqlx::query_as::<_, (String, i64)>(
-        "SELECT o.session_id::text,o.authorization_generation::bigint
-           FROM checklist.triage_memberships m JOIN checklist.triage_orchestrations o
-             ON o.project_id=m.project_id AND o.triage_id=m.triage_id
-          WHERE m.project_id=$1 AND m.task_id=$2 AND m.exited_at IS NULL AND o.ended_at IS NULL AND o.state='active'",
-    ).bind(work.project).bind(work.task).fetch_optional(&mut *db).await?
-        && session != work.actor.issuer
-        && binding(db, work.project, &session).await?.is_some_and(|current| current.generation == generation)
-    {
-        recipients.entry(session).or_insert((generation, "triage_orchestrator", None));
-    }
-    if returned.is_none() && recipients.is_empty() {
+    let notice = crate::communication::ProtectedMessage {
+        project: work.project,
+        task: work.task,
+        body,
+        kind: checklist_domain::communication::ProtectedNotice::Verdict,
+    };
+    let details = json!({"review_id":review,"implementation_return":returned.is_some()});
+    let Some(recorded) = crate::communication::append_verdict(
+        db, notice, &work.actor, details, returned.is_some(),
+    ).await? else {
         return Ok(None);
-    }
-    let message = new_id();
-    crate::base::lock_record_order(db).await?;
-    sqlx::query(
-        "INSERT INTO checklist.messages(project_id,id,revision,task_id,author,author_session_id,author_kind,
-          origin,kind,effective_audience,body,created_at,details,pickup_pending)
-         VALUES ($1,$2,1,$3,$4,$5,'worker','agent','note','all',$6,statement_timestamp(),
-           jsonb_build_object('review_id',$7::text,'implementation_return',$8::boolean),$9)",
-    ).bind(work.project).bind(&message).bind(work.task).bind(&work.actor.principal)
-      .bind(&work.actor.issuer).bind(body).bind(review).bind(returned.is_some()).bind(recipients.is_empty())
-      .execute(&mut *db).await?;
-    let mut deliveries = Vec::with_capacity(recipients.len());
-    for (session, (generation, role, attempt)) in recipients {
-        let delivery = Uuid::new_v4().to_string();
-        sqlx::query(
-            "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
-              recipient_generation,recipient_attempt_id,recipient_role,state,created_at,external_outcome)
-             VALUES ($1,$2,1,$3,$4,$5,$6,$7,'queued',statement_timestamp(),'never_dispatched')",
-        ).bind(work.project).bind(&delivery).bind(&message).bind(&session)
-          .bind(generation).bind(attempt).bind(role).execute(&mut *db).await?;
-        deliveries
-            .push(json!({"delivery_id":delivery,"recipient_session_id":session,"state":"queued"}));
-    }
+    };
+    let message = recorded.outcome["id"]
+        .as_str()
+        .ok_or(Error::Conflict)?
+        .to_owned();
     if let Some(result) = returned {
-        result["deliveries"] = json!(deliveries);
+        result["deliveries"] = recorded.outcome["deliveries"].clone();
         result["message_id"] = json!(message);
         result
             .as_object_mut()
             .ok_or(Error::Conflict)?
             .remove("generation");
     }
+    work.events.extend(recorded.events);
     Ok(Some(message))
 }

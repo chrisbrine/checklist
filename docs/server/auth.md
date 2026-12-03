@@ -43,9 +43,10 @@ registration is enabled.
    The same `owner_command` proof signs an exact-recipient owner note and
    **Start in T3**. For a note it binds the recipient generation and optional
    ticket. For a start it binds the ticket revision, exact machine and T3
-   project, and the displayed binding's digest. That digest commits to the
+   project, the displayed binding's digest and the exact approval receipt
+   version. The binding digest commits to the
    approved environment, verified workspace identity, provider and instance,
-   and model. Compare it at admission and under the launch fence before
+   and model. Compare both at admission and under the launch fence before
    dispatch. See [Start in T3](api.md#t3-code-host-adapter). A host result
    records host provenance. Drafts and navigation use no owner signature.
 
@@ -184,13 +185,202 @@ owner answer under the existing rules and record their own agent origin.
   native scope. A confirmed closure requires proof of both the exact process and
   applicable registry entry being gone. Shared hosts or missing evidence yield
   unknown. Attested rebind never revives a retired claim.
-- Machine delivery leases bind target, machine and native generation. Recheck lease,
-  generation and grant immediately before durably admitting each external effect.
+  Use the already paired machine credential inside the trusted broker.
+  Keep observations on the machine side of the enrolled conversation channel.
+  The server ties the native installation, conversation UUID, workspace scope
+  and canonical session to the current machine, project, recipient generation
+  and grant. Before each dispatch Codex verifies the enrolled PID and start
+  time, its signing identity and the on-disk executable. Claude pins the socket
+  path, device and inode during enrollment and verifies them during dispatch,
+  along with kernel peer UID/PID, process start time, signed executable and
+  registry scope. A registry file or payload identity alone grants no
+  authority. Windows of host uncertainty keep the original note available
+  through its exact scoped inbox.
+- Machine delivery leases bind target, machine and native generation. Recheck the
+  dispatch machine's grant and the live lease before admitting an external effect.
+  Each routed copy records the recipient's effective project grant generation and,
+  for a designated route, the designation ID and generation. Lock and recheck that
+  exact authority and the active recipient generation before recording the effect
+  intent. A copy with missing or stale authority cannot receive a new effect permit.
+  A Claude reply needs the recipient's ordinary `message_send` write authority
+  at invitation and at receipt.
   Only the intended session acknowledges. An expired lease after dispatch admission
   reconciles that attempt. Reissue only after verified no-effect or provider
   idempotency for the same exact intent. A missing result leaves unknown and pickup.
   Re-enrollment alone never clears uncertainty. Native Codex creation requires a
   real supported host result. Preserve prepared/unavailable/refused/failed states.
+
+### Mac broker control
+
+The signed supervisor gives the private `host` process an enrolled root and
+its current canonical session, project and recipient generation. It supplies
+the original host PID and process start time. Claude also receives the
+verified workspace path and the broker-owned callback listener descriptor.
+The broker binds the provider once while the native root can be verified and
+keeps the original registration for later lifecycle observations. The
+supervisor sends `dispatch` on the existing delivery pass and `lifecycle` when
+it observes a lifecycle change. There is no dispatch timer. The broker
+accepts Claude callbacks on the pinned listener, rejects unrelated kernel
+peers before reading and uses the receipts from its own dispatches.
+
+The repository ships a disabled Mac host template. The signed supervisor
+must supply the private control socket, verified enrollment and dispatch
+and lifecycle triggers before the Mac routes can run. The Linux debug
+fixture uses a separate loopback installation and recorded provider facts.
+
+Start the broker with `action.kind=desktop` after native enrollment. Pass
+the `BrokerBinding` from the attested enrollment, project ID, canonical
+session ID and recipient generation with the provider fields. Wait for
+`ready: true` after the broker verifies the original launch. Send one
+`dispatch` or `lifecycle` command and read its reply before sending the
+next command. Keep the same connection for lifecycle observations after
+the original process exits.
+
+### Codex ticket handoff
+
+Use the enrolled worker's existing project, workspace and command grants for
+`codex_thread_start` and `session_attach_task`. A worker may attach only its own
+verified session generation. Attaching creates a context link and leaves
+assignment and claim authority as they were.
+
+The initiating conversation calls its own `codex_app.create_thread` in the
+enrolled workspace. Its desktop enrollment must qualify for the existing
+machine observation edge and attest `codex_handoff_report` under a current
+workspace, machine and session grant. The broker attests this capability only
+after qualifying a protected reply for the specific operation on the installed
+host. Only the trusted desktop broker submits a result.
+Correlate the protected host reply to the exact authorized invocation, request
+reference, source conversation and bound workspace before forwarding the host
+UUID. An agent argument, prompt reference, registry entry or user-writable
+rollout alone cannot prove creation. The server validates the exact machine,
+root installation, conversation, project and current attested generation on the
+existing machine observation route. A provider timeout or malformed success
+leaves the effect unresolved.
+
+`task_handoff_prepare` uses the signed owner-device command proof. Its command
+UUID is a correlation reference. A distinct native observation must prove the
+owner submitted the specific draft through Codex's owner input, in the approved
+workspace grant and revision bound at preparation, and identify the thread
+returned by that operation. A copied
+reference, opened URL or ordinary self-attachment provides no such proof. The
+trusted desktop broker sends the observation after enrolling the new root.
+Recheck the current preparation, attempt and ticket under the project work
+fence before recording the observation. Qualify the protected host evidence
+source for the installed provider version before using it.
+
+The private broker strips the report capability from a supplied enrollment
+and adds it only after a fresh challenge on the protected create-reply
+connection. The connection must belong to the exact signed Codex executable
+and original launch. The broker matches a reply to the authorized request,
+attempt, ticket and workspace. It matches an owner Send to the original
+preparation and the enrolled root that received the native owner input.
+Qualification and event reads each have a five-second limit. After
+preparation, an absent or mismatched event leaves the effect unresolved.
+
+The protected event contract is exercised by fixtures. The checkout contains
+no verified installed Codex emitter for the protected create reply or the
+draft-specific owner input event. The composer remains the available route
+when the broker cannot qualify the source.
+
+The installed supervisor must establish both the enrollment qualification
+connection and the desktop reporting connection for the same provider
+operation and workspace. The reporting connection must carry the native
+result, and the `handoff` control command must supply the independently
+retained request and attempt or preparation reference. A successful
+qualification exchange by itself supplies no handoff receipt.
+
+### Isolated Linux CLI broker
+
+The CLI adapter covers one root conversation per provider process. The trusted
+supervisor owns the launch, native commands and startup JSON stream on its
+protected standard I/O pipes. It assigns a distinct unprivileged UID and a
+root-owned cgroup v2 leaf to each conversation. Keep that allocation exclusive
+until all its processes exit. The supervisor controls the provider configuration,
+launch environment and MCP entry. It reports all root conversations allocated to
+the process, including any sibling already started there. The broker requires
+exactly the one captured conversation. Before issuing any command that could
+start, load or resume a second root, the supervisor must close the control
+connection and wait for the broker to exit. It must close the connection if it
+loses exclusive control of the provider input or cannot account for the roots.
+Shared process hosts and unverified native children operate in diagnostics mode.
+
+The Claude adapter requires the pinned Claude Code 2.1.304 `system/init` frame
+from the actual stream-json launch. Its session ID must match the supervisor's
+`--session-id`. The Codex adapter requires the pinned Codex 0.166.0-alpha.5.1
+app-server reply for the exact root thread and outstanding request. Its path
+must name that thread's rollout within the assigned profile's `sessions`
+directory. Launch Codex app-server with only its standard I/O listener
+(`app-server --listen stdio://`). The broker matches the captured rollout profile
+to the launch's `CODEX_HOME`. For Claude it reads the launch's
+`CLAUDE_CONFIG_DIR`. Workspace logs, provider environment IDs and writable
+indexes cannot supply a conversation binding.
+
+Provision `installation.json` in the parent of the canonical provider profile.
+The file and its ancestors must be root-owned with no group or other write
+permission and no symlinks. Assign the stable `native_installation` label in
+this record and keep it across resumes. Also record `provider`, the absolute
+`profile` and `executable_sha256`. The broker finds this record from the
+verified launch's profile. It refuses a binding whose label, provider, profile
+or executable hash disagrees with the record.
+
+The supervisor starts `checklist provider-host` with a private root peer socket
+on stdin. It gives the broker the provider PID, pinned executable SHA-256,
+workload UID, accepted shim FD, captured native event, the
+`allocated_conversations` array of native root UUIDs and the approved binding.
+The same private frame supplies the pinned installation, HTTPS origin, optional
+CA and the previously paired 5B machine credential and attestor. Keep this
+socket open and silent after the private frame for the channel lifetime.
+Before reading it, the broker sets and verifies Linux dumpability is disabled
+and sets both core size limits to zero. Any failure prevents the read.
+The broker verifies the protected executables, kernel PID/start identity,
+direct launch lineage, exact working directory, UID, privilege state and
+cgroup. The shared Linux broker interface provides these checks and a verified
+channel reader to adapters after they independently establish native identity
+and isolation. Linux `SO_PEERPIDFD` pins the connection peer. Per-read
+`SCM_CREDENTIALS` require the original sender even
+if a conversation passes the descriptor to another process.
+
+Configure the native MCP process as
+`checklist provider-channel <private-socket-path> <canonical-origin>`.
+The root-owned channel socket accepts only the isolated shim allocated to it.
+The bridge waits for the verified broker before entering the ordinary stdio
+shim. Its catalog has only diagnostics if there is no verified channel.
+The broker rechecks peer and launch identity on reads. It rechecks the
+installation record before enrollment and attested refresh. An
+unrecoverable refresh closes the channel for fresh supervisor provisioning.
+
+Use provider names `claude` and `codex` with workspace scopes `claude_cli`
+and `codex_cli` respectively. Approve the workspace fingerprint as SHA-256
+of canonical JSON `["checklist-cli-workspace-v1", root_ref, device, inode]`,
+where device and inode are decimal strings from the canonical root directory.
+The provider, shim and approved root must resolve to that directory identity.
+Replacing the directory requires a new approved workspace binding. This
+fingerprint is workspace identity for enrollment. Exact source capture remains
+the separate machine capture workflow.
+
+For source capture, the Linux broker rechecks the 6A conversation observation
+before and after capture. It pins the approved directory descriptor and opens
+each source file by its full relative path from that descriptor in one
+`openat2` lookup. The lookup refuses symlink traversal and mount crossings.
+The broker reads literal link text from a pinned link descriptor. The workload provides only
+request-relative selections. The Linux host pins the workspace from the verified
+launch observation. The capture helper writes to an anonymous mode-0600 file
+and rewinds it for transfer. Closing its last descriptor releases the stage.
+The broker keeps the attestation signer outside the conversation channel. The Git capture
+requires a standalone repository with an in-root `.git` directory. It refuses
+external Git configuration, escaping or unresolved links, cross-mount paths
+and unsupported entries. Its inventory uses repository ignore rules, including
+`.git/info/exclude`.
+
+Sign the source report digest in the [existing proof envelope](#signed-request-format)
+with purpose `source_capture`, method `source_capture_register`, the command
+admission UUID in both ID fields and the base64url value after `v1.` in the
+admission proof as the nonce. The envelope binds the configured installation
+and origin, current machine key and project. Expiry is a UTC whole-second
+timestamp up to 60 seconds ahead. The server verifies the exact admission
+and checks the live agent, machine, workspace, claim, revisions and published
+object before recording the receipt. The agent bearer alone cannot attest
+capture.
 
 ## Installation-wide orchestrator designation
 
@@ -208,6 +398,12 @@ Reject an answer preceding a revocation or newer conflicting confirmation, inclu
 after import. Keep the designation generation separate from ordinary project grants. An active designation permits worker actions
 in explicitly selected projects, including archived projects, under each project's
 policy. The worker's original root still determines unqualified resolution.
+Server admission for a foreign Human Request is limited to `human_request_create`
+and `orchestrator_designation_apply_answer`. The target project owns the command,
+removal fence and receipt. Admission locks the current home grant, checks the
+worker role and method capability, and rechecks the exact designation ID and
+generation it observed. The answer still requires the original requester and
+the matching signed response. Receipt reads recheck the current scoped authority.
 Revocation fences designation-derived grants, cursors, delivery and claim credentials,
 without dropping ordinary workspace grants or laundering stopped-work evidence.
 Migration or recovery restores prior designations as history; a new owner action
@@ -241,6 +437,10 @@ refresh response requires fresh native enrollment or owner/device reauthenticati
 spent token used again outside that recovery route fences its family. Keep revoked
 verifiers until the maximum associated token lifetime. Issue no acceptance of an expired
 credential because an MCP or SSE stream remains open.
+
+Owner reauthentication issues a short-lived challenge without the lost credential.
+Finishing requires the registered presence key. The two client routes and their issuance
+limits are in the [deployment route set](api.md#deployment-route-set).
 
 Request a refresh challenge from `POST /v1/auth/token/challenge` by presenting the current
 refresh token. The challenge grants no access and binds the issuer, token family and
@@ -281,3 +481,20 @@ authority to an old key.
 
 [Apple Secure Enclave](https://developer.apple.com/documentation/security/protecting-keys-with-the-secure-enclave)
 and [RFC 8785](https://www.rfc-editor.org/rfc/rfc8785), checked 1 December 2026.
+
+### Legacy receipt linkage
+
+A private continuity verifier signs the destination release and incarnation,
+legacy snapshot and incarnation, exact legacy principal, intended destination
+principal and a short expiry. The current owner device or host attestation key
+signs acceptance of the same statement. The importer checks current issuer
+and key generation while holding the admission fence. Worker linkage also
+requires the canonical historical session to match the verified provider,
+native installation, conversation and subagent, with a newer authorization
+generation and a current project and workspace grant. Concurrent or conflicting
+alias bindings require reconciliation when their receipt IDs overlap.
+
+The link grants access to the matched historical command namespace through
+ordinary scoped authorization. It creates no token, grant, claim, provider
+dispatch or verified owner provenance. The original accepted UUID remains
+reserved when proof is absent.

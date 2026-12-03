@@ -5,7 +5,7 @@ pub(crate) mod commands;
 mod membership;
 mod orchestration;
 mod projection;
-mod transition;
+pub(crate) mod transition;
 
 pub use access::{command, list};
 pub use membership::{WorkAttribution, reconcile_work};
@@ -36,7 +36,7 @@ async fn lock_epic_references(db: &mut PgConnection) -> Result<(), Error> {
     Ok(())
 }
 
-async fn retry_discovery(db: &mut PgConnection) -> Error {
+pub(crate) async fn retry_discovery(db: &mut PgConnection) -> Error {
     match sqlx::query(
         "DO $$ BEGIN RAISE EXCEPTION USING ERRCODE = '40001',
              MESSAGE = 'Triage lock set changed before the project work fence'; END $$",

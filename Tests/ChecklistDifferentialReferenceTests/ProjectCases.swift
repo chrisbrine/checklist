@@ -4,6 +4,13 @@ import XCTest
 @testable import ChecklistCore
 
 final class ProjectCases: XCTestCase {
+    func testJSONSelectionDistinguishesNullFromAbsence() {
+        let data: JSON = ["null": NSNull(), "items": [["id": NSNull()], [:]]]
+        XCTAssertTrue(select(data, "/null") is NSNull)
+        XCTAssertNil(select(data, "/missing"))
+        XCTAssertNil(select(data, "/items/*/id"))
+    }
+
     func test3A() throws {
         guard let path = ProcessInfo.processInfo.environment["CHECKLIST_3A_RUN"] else {
             throw XCTSkip("Run through the package 3A differential gate")
@@ -23,6 +30,31 @@ final class ProjectCases: XCTestCase {
         let data = try JSONSerialization.data(withJSONObject: output, options: [.sortedKeys])
         try data.write(to: run.appendingPathComponent("3A-result.json"), options: .withoutOverwriting)
     }
+}
+
+private func select(_ value: Any, _ path: String) -> Any? {
+    func descend(_ value: Any, _ parts: ArraySlice<Substring>) -> Any? {
+        guard let field = parts.first else { return value }
+        let rest = parts.dropFirst()
+        if let array = value as? [Any] {
+            if field == "*" {
+                var selected: [Any] = []
+                for entry in array {
+                    guard let item = descend(entry, rest) else { return nil }
+                    selected.append(item)
+                }
+                return selected
+            }
+            guard let index = Int(field), String(index) == field, array.indices.contains(index) else { return nil }
+            return descend(array[index], rest)
+        }
+        let key = field.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+        guard let entry = (value as? JSON)?[key] else { return nil }
+        return descend(entry, rest)
+    }
+    if path.isEmpty { return value }
+    guard path.first == "/" else { return nil }
+    return descend(value, path.dropFirst().split(separator: "/", omittingEmptySubsequences: false)[...])
 }
 
 private final class ReferenceCase {
@@ -56,20 +88,26 @@ private final class ReferenceCase {
             XCTAssertNil(step["code"], "\(name)/\(id) unexpectedly succeeded")
             for (key, path) in step["bind"] as? [String:String] ?? [:] {
                 XCTAssertNil(bindings[key])
-                let value = select(result, path)
-                XCTAssertFalse(value is NSNull, "\(name)/\(id) binding \(key)")
+                let value = try XCTUnwrap(select(result, path), "\(name)/\(id) missing \(path)")
+                XCTAssertFalse(value is NSNull, "\(name)/\(id) null binding \(key)")
                 bindings[key] = value
             }
             if let paths = step["compare"] as? [String] {
-                results[id] = paths.map { select(result, $0) }
+                results[id] = try paths.map { try XCTUnwrap(select(result, $0), "\(name)/\(id) missing \($0)") }
             }
             if let paths = step["observe"] as? [String] {
                 let wanted = try expand(step["expect"] as Any)
-                let values = paths.map { select(result, $0) }
+                let values = try paths.map { try XCTUnwrap(select(result, $0), "\(name)/\(id) missing \($0)") }
                 XCTAssertEqual(try jsonString(values), try jsonString(wanted), "\(name)/\(id)")
                 // ID references are compared against the exact value observed
                 // on this side, then rendered by their fixture name.
                 results[id] = try normalize(values, template: step["expect"] as Any)
+            }
+            if let paths = step["absent"] as? [String] {
+                for path in paths {
+                    XCTAssertFalse(path.split(separator: "/").contains("*"), "Expected a literal JSON pointer")
+                    XCTAssertNil(select(result, path), "\(name)/\(id) expected \(path) to be absent")
+                }
             }
         }
         return results
@@ -103,20 +141,6 @@ private final class ReferenceCase {
         }
         if let array = value as? [Any] { return try array.map(expand) }
         return value
-    }
-
-    private func select(_ value: Any, _ path: String) -> Any {
-        func select(_ value: Any, _ parts: ArraySlice<Substring>) -> Any {
-            guard let field = parts.first else { return value }
-            let rest = parts.dropFirst()
-            if let array = value as? [Any] {
-                if field == "*" { return array.map { select($0, rest) } }
-                guard let index = Int(field), array.indices.contains(index) else { return NSNull() }
-                return select(array[index], rest)
-            }
-            return select((value as? JSON)?[String(field)] ?? NSNull(), rest)
-        }
-        return select(value, path.split(separator: "/")[...])
     }
 
     private func call(_ method: String, _ args: JSON, asWorker: Bool = false) throws -> JSON {

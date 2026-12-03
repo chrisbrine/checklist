@@ -6,7 +6,7 @@ use aws_sdk_s3::{
 };
 use ring::digest;
 use serde::{Deserialize, Serialize};
-use std::{net::IpAddr, path::Path};
+use std::{net::IpAddr, os::fd::OwnedFd, path::Path};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::{Error, root::BackupRoot};
@@ -45,11 +45,13 @@ pub struct StoredObject {
 }
 
 /// A private, single-namespace store for exact, verified objects.
+#[derive(Clone)]
 pub struct ExactStorage {
     backend: StorageBackend,
     bucket: String,
 }
 
+#[derive(Clone)]
 enum StorageBackend {
     S3(Client),
     BackupRoot(BackupRoot),
@@ -83,10 +85,22 @@ impl ExactStorage {
 
     pub fn backup_root(root: Option<&Path>) -> Result<Self, Error> {
         let root = root.unwrap_or_else(|| Path::new(super::DEFAULT_BACKUP_ROOT));
-        Ok(Self {
-            backend: StorageBackend::BackupRoot(BackupRoot::open(root)?),
+        Self::backup_root_with_identity(root, Path::new(super::DEFAULT_BACKUP_AGE_IDENTITY_FILE))
+    }
+
+    pub fn backup_root_with_identity(root: &Path, identity: &Path) -> Result<Self, Error> {
+        Ok(Self::from_backup_root(BackupRoot::open(root, identity)?))
+    }
+
+    pub fn backup_root_from_fd(root: OwnedFd, identity: &Path) -> Result<Self, Error> {
+        Ok(Self::from_backup_root(BackupRoot::from_fd(root, identity)?))
+    }
+
+    fn from_backup_root(root: BackupRoot) -> Self {
+        Self {
+            backend: StorageBackend::BackupRoot(root),
             bucket: "checklist-recovery".into(),
-        })
+        }
     }
 
     fn s3(&self) -> Result<&Client, Error> {
@@ -100,10 +114,17 @@ impl ExactStorage {
         matches!(self.backend, StorageBackend::BackupRoot(_))
     }
 
+    pub(super) fn recovery_root(&self) -> Result<&BackupRoot, Error> {
+        match &self.backend {
+            StorageBackend::BackupRoot(root) => Ok(root),
+            StorageBackend::S3(_) => Err(Error::Forbidden),
+        }
+    }
+
     pub(super) async fn open_backup_file(
         &self,
         locator: &Locator,
-    ) -> Result<tokio::fs::File, Error> {
+    ) -> Result<impl tokio::io::AsyncRead + Unpin, Error> {
         self.require(locator)?;
         match &self.backend {
             StorageBackend::BackupRoot(root) => root.read(locator).await,

@@ -1,7 +1,9 @@
 //! Registration fragment for 4A's HTTP resource and MCP tool mappings.
 
 mod command;
+pub use command::AttachmentCommand;
 #[cfg(test)]
+#[allow(unused_imports, reason = "used by the isolated 4A integration fixture")]
 pub(crate) use command::admit_upload;
 mod strict_json {
     include!("../identity/strict_json.rs");
@@ -37,11 +39,26 @@ pub const ATTACHMENT_READ_PATH: &str = "/v1/commands/attachment_read";
 pub const ATTACHMENT_RELEASE_PATH: &str = "/v1/commands/attachment_read_release";
 
 #[derive(Clone)]
-struct Routes {
+pub struct ObjectCommands {
     identity: Arc<IdentityService>,
     pool: Pool,
     objects: Arc<Objects>,
+}
+
+#[derive(Clone)]
+struct Routes {
+    commands: ObjectCommands,
     project_response: ProjectResponse,
+}
+
+impl ObjectCommands {
+    pub fn new(identity: Arc<IdentityService>, pool: Pool, objects: Arc<Objects>) -> Self {
+        Self {
+            identity,
+            pool,
+            objects,
+        }
+    }
 }
 
 pub fn router(
@@ -83,9 +100,7 @@ pub fn router(
         )
         .route(ATTACHMENT_METADATA_PATH, get(metadata))
         .with_state(Routes {
-            identity,
-            pool,
-            objects,
+            commands: ObjectCommands::new(identity, pool, objects),
             project_response,
         })
 }
@@ -110,10 +125,14 @@ async fn metadata(State(routes): State<Routes>, request: Request) -> Response {
         {
             return Err(Failure::invalid());
         }
-        let caller = Caller::authenticate(&routes.identity, &parts.headers).await?;
+        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
         let issuer = caller.issuer("attachment_read", false);
-        let mut db = routes.begin(&caller, &issuer, &args.project_id).await?;
+        let mut db = routes
+            .commands
+            .begin(&caller, &issuer, &args.project_id)
+            .await?;
         let (attachment, etag) = routes
+            .commands
             .objects
             .attachment(&mut db, &args.project_id, &issuer, &args.attachment_id)
             .await?;
@@ -123,7 +142,7 @@ async fn metadata(State(routes): State<Routes>, request: Request) -> Response {
                 values
                     .split(',')
                     .map(str::trim)
-                    .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
             });
         let mut response = if unchanged {
             StatusCode::NOT_MODIFIED.into_response()
@@ -161,6 +180,10 @@ impl<'a> Caller<'a> {
             .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && token.len() <= 128)
             .map(|(_, token)| token)
             .ok_or(AuthError::Unauthenticated)?;
+        Self::from_access(identity, access).await
+    }
+
+    async fn from_access(identity: &IdentityService, access: &'a str) -> Result<Self, Failure> {
         let audience = if access.starts_with("owner.access.") {
             Audience::Owner
         } else {
@@ -180,7 +203,7 @@ impl<'a> Caller<'a> {
     }
 }
 
-impl Routes {
+impl ObjectCommands {
     async fn begin(
         &self,
         caller: &Caller<'_>,
@@ -225,7 +248,9 @@ impl Routes {
             .await?;
         Ok(())
     }
+}
 
+impl Routes {
     fn respond(&self, ext: &Extensions, result: Result<Value, Failure>) -> Response {
         let (status, body, location) = match result {
             Ok(body) => {
@@ -243,6 +268,11 @@ impl Routes {
                 (status, body, location)
             }
             Err(fault) => {
+                if fault.code == "RECEIPT_UNAVAILABLE"
+                    && let Some((id, _)) = &fault.command
+                {
+                    return crate::base::receipt_unavailable_response(id);
+                }
                 let mut body = json!({ "error": { "code": fault.code, "message": fault.code, "details": fault.details } });
                 if let Some((id, outcome)) = fault.command {
                     body["command_id"] = json!(id);
@@ -296,12 +326,15 @@ fn scalar_header<'a>(headers: &'a HeaderMap, field: &str) -> Result<Option<&'a s
     Ok(value)
 }
 
-struct Failure {
-    status: StatusCode,
-    code: String,
-    details: Value,
-    command: Option<(String, &'static str)>,
+#[derive(Debug)]
+pub struct AttachmentCommandFailure {
+    pub status: StatusCode,
+    pub code: String,
+    pub details: Value,
+    pub command: Option<(String, &'static str)>,
 }
+
+type Failure = AttachmentCommandFailure;
 
 impl Failure {
     fn new(status: StatusCode, code: impl Into<String>) -> Self {
@@ -353,9 +386,13 @@ impl From<checklist_store::Error> for Failure {
         if matches!(error, Error::LeaseLost) {
             return Self::new(StatusCode::CONFLICT, "OBJECT_TRANSFER_IN_FLIGHT");
         }
+        if let Error::ReceiptUnavailable { command_id, .. } = error {
+            return Self::new(StatusCode::CONFLICT, "RECEIPT_UNAVAILABLE")
+                .with_command(command_id, "unknown");
+        }
         let status = match error {
             Error::InvalidInput => StatusCode::BAD_REQUEST,
-            Error::Unauthorized => StatusCode::FORBIDDEN,
+            Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
             Error::NotFound => StatusCode::NOT_FOUND,
             Error::ResultExpired => StatusCode::GONE,
             Error::Conflict | Error::IdempotencyConflict | Error::AdmissionRequired => {

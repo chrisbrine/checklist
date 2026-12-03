@@ -4,7 +4,7 @@ mod history;
 mod stream;
 
 pub use history::history_response;
-pub use stream::Events;
+pub use stream::{Events, HEARTBEAT, SEND_BUDGET, StreamAuthority};
 
 use axum::{
     Json,
@@ -103,67 +103,80 @@ pub async fn submit_health_response(
     args: &serde_json::Value,
     mutation: checklist_store::identity::Mutation<'_>,
 ) -> Result<checklist_store::admission::Receipt, Error> {
-    use checklist_domain::identity::{Audience, Permission};
-    use checklist_store::{
-        activity::{HealthAnswer, health_respond},
-        admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork},
-        identity::AgentAction,
-        projects::ReadError,
-    };
+    let (normalized, answer) = command_answer(task, args, &mutation)?;
+    let subject = identity.authenticate(access, checklist_domain::identity::Audience::Agent).await?;
+    let action = health_action();
+    identity.submit_agent(
+        access, project, action, mutation.command_id, mutation.admission, &normalized,
+        async |db| apply_answer(db, lookup, &subject, project, task, &answer).await,
+    ).await
+}
+
+pub(crate) async fn submit_registry_health(
+    identity: &checklist_store::identity::IdentityService,
+    access: &str,
+    project: &str,
+    task: &str,
+    args: &serde_json::Value,
+    mutation: checklist_store::identity::Mutation<'_>,
+) -> Result<checklist_store::admission::Receipt, Error> {
+    let (normalized, answer) = command_answer(task, args, &mutation)?;
+    let subject = identity.authenticate(access, checklist_domain::identity::Audience::Agent).await?;
+    identity.submit_agent_boxed(
+        access,
+        checklist_store::identity::AgentCommand {project,action:health_action(),mutation,args:&normalized},
+        (subject, project.to_owned(), task.to_owned(), answer),
+        |db, (subject, project, task, answer)| Box::pin(apply_answer(
+            db, &checklist_store::production::Health, subject, project, task, answer,
+        )),
+    ).await
+}
+
+fn health_action() -> checklist_store::identity::AgentAction {
+    let method = "work_health_respond";
+    checklist_store::identity::AgentAction {
+        method, capability:method, role:"worker", permission:checklist_domain::identity::Permission::Write,
+    }
+}
+
+fn command_answer(
+    task: &str, args: &serde_json::Value, mutation: &checklist_store::identity::Mutation<'_>,
+) -> Result<(serde_json::Value, checklist_store::activity::HealthAnswer), Error> {
     if mutation.signature.is_some() || !checklist_domain::identity::identifier_valid(task) {
         return Err(Error::InvalidInput);
     }
     let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;
-    if fields
-        .remove("task_id")
-        .is_some_and(|id| id.as_str() != Some(task))
-    {
+    if fields.remove("task_id").is_some_and(|id| id.as_str() != Some(task)) {
         return Err(Error::InvalidInput);
     }
-    let answer: HealthAnswer =
-        serde_json::from_value(fields.clone().into()).map_err(|_| Error::InvalidInput)?;
-    // Bind the route's task into the command digest.
+    let answer = serde_json::from_value(fields.clone().into()).map_err(|_| Error::InvalidInput)?;
     fields.insert("task_id".into(), json!(task));
-    let normalized = serde_json::Value::Object(fields);
-    let subject = identity
-        .authenticate(access, Audience::Agent)
-        .await
-        .map_err(Error::from)?;
-    let method = "work_health_respond";
-    let action = AgentAction {
-        method,
-        capability: method,
-        role: "worker",
-        permission: Permission::Write,
+    Ok((serde_json::Value::Object(fields), answer))
+}
+
+async fn apply_answer(
+    db: &mut sqlx::PgConnection,
+    lookup: &impl checklist_store::activity::HealthLookup,
+    subject: &checklist_store::identity::Subject,
+    project: &str,
+    task: &str,
+    answer: &checklist_store::activity::HealthAnswer,
+) -> Result<checklist_store::admission::TransactionWork<checklist_store::admission::CommandOutcome>, Error> {
+    use checklist_store::{
+        activity::health_respond,
+        admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork},
+        projects::ReadError,
     };
-    identity
-        .submit_agent(
-            access,
-            project,
-            action,
-            mutation.command_id,
-            mutation.admission,
-            &normalized,
-            async |db| {
-                let work = match health_respond(db, lookup, &subject, project, task, &answer).await
-                {
-                    Ok(work) => work,
-                    Err(ReadError::Rule(code, details)) => {
-                        return Ok(TransactionWork::new(CommandOutcome::Complete(
-                            Terminal::Failure {
-                                code: code.into(),
-                                body: Some(ReceiptBody::Inline(details)),
-                            },
-                        )));
-                    }
-                    Err(ReadError::Auth(error)) => return Err(error.into()),
-                };
-                let mut receipt = TransactionWork::new(CommandOutcome::Complete(
-                    Terminal::Success(ReceiptBody::Inline(work.outcome)),
-                ));
-                receipt.events = work.events;
-                Ok(receipt)
-            },
-        )
-        .await
+    let work = match health_respond(db, lookup, subject, project, task, answer).await {
+        Ok(work) => work,
+        Err(ReadError::Rule(code, details)) => {
+            return Ok(TransactionWork::new(CommandOutcome::Complete(Terminal::Failure {
+                code:code.into(),body:Some(ReceiptBody::Inline(details)),
+            })));
+        }
+        Err(ReadError::Auth(error)) => return Err(error.into()),
+    };
+    let mut receipt = TransactionWork::new(CommandOutcome::Complete(Terminal::Success(ReceiptBody::Inline(work.outcome))));
+    receipt.events = work.events;
+    Ok(receipt)
 }

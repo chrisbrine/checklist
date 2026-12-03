@@ -16,6 +16,15 @@ pub struct Commit {
     mode: CommitMode,
 }
 
+pub struct ReportStage {
+    upload: Uuid,
+    command: Uuid,
+    locator: Locator,
+    proof: ObjectProof,
+}
+
+pub struct VerifiedReportStage(ReportStage);
+
 enum CommitMode {
     Dispatch,
     ReadBack,
@@ -66,6 +75,47 @@ enum CopyState {
 }
 
 impl Objects {
+    pub async fn prepare_report_stage(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        upload: Uuid,
+        command: Uuid,
+    ) -> Result<Option<ReportStage>, Error> {
+        if issuer.owner || issuer.capability != "review_evidence_add" {
+            return Err(Error::Forbidden);
+        }
+        let row = locked(db, project, issuer, upload).await?;
+        if row.kind != "attachment" || row.previous.is_some() {
+            return Err(Error::Conflict);
+        }
+        if row.command == Some(command) {
+            return Ok(None);
+        }
+        if row.command.is_some() || row.state != "reserved" || row.expired {
+            return Err(Error::Unavailable);
+        }
+        verify_target(db, &row).await?;
+        Ok(Some(ReportStage {
+            upload,
+            command,
+            locator: row.staging,
+            proof: row.proof,
+        }))
+    }
+
+    pub async fn stage_report_bytes(
+        &self,
+        stage: ReportStage,
+        bytes: &[u8],
+    ) -> Result<VerifiedReportStage, Error> {
+        self.maintenance
+            .put_report_staging(&stage.locator, &stage.proof, bytes)
+            .await?;
+        Ok(VerifiedReportStage(stage))
+    }
+
     /// Validate the staging reservation while admitting the command.
     pub async fn check_commit(
         &self,
@@ -75,7 +125,7 @@ impl Objects {
         upload: Uuid,
         command: Uuid,
     ) -> Result<(), Error> {
-        claimable(db, project, issuer, upload, command)
+        claimable(db, project, issuer, upload, command, None)
             .await
             .map(|_| ())
     }
@@ -89,25 +139,26 @@ impl Objects {
         upload: Uuid,
         command: Uuid,
     ) -> Result<Upload, Error> {
-        let row = claimable(db, project, issuer, upload, command).await?;
-        if row.command.is_some() {
-            return Ok(row.receipt(upload));
+        let row = claimable(db, project, issuer, upload, command, None).await?;
+        claim(db, upload, command, row).await
+    }
+
+    /// The private byte writer has a verified read-back of this reservation
+    /// instead of a transfer admission. Regular uploads still require the edge.
+    pub async fn claim_report_commit(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        upload: Uuid,
+        command: Uuid,
+        verified: Option<&VerifiedReportStage>,
+    ) -> Result<Upload, Error> {
+        if issuer.owner || issuer.capability != "review_evidence_add" {
+            return Err(Error::Forbidden);
         }
-        sqlx::query(
-            "UPDATE checklist.objects SET state='verifying',revision=revision+1,updated_at=clock_timestamp()
-             WHERE id=$1 AND state='reserved'",
-        ).bind(row.object).execute(&mut *db).await?;
-        sqlx::query(
-            "UPDATE checklist.uploads SET state='copying',commit_command_id=$2,revision=revision+1
-             WHERE id=$1",
-        )
-        .bind(upload)
-        .bind(command)
-        .execute(db)
-        .await?;
-        let mut receipt = row.receipt(upload);
-        receipt.state = "copying".into();
-        Ok(receipt)
+        let row = claimable(db, project, issuer, upload, command, verified).await?;
+        claim(db, upload, command, row).await
     }
 
     /// The observed state chooses the only allowed resume path. A consumed
@@ -251,12 +302,39 @@ impl Objects {
     }
 }
 
+async fn claim(
+    db: &mut PgConnection,
+    upload: Uuid,
+    command: Uuid,
+    row: Pending,
+) -> Result<Upload, Error> {
+    if row.command.is_some() {
+        return Ok(row.receipt(upload));
+    }
+    sqlx::query(
+        "UPDATE checklist.objects SET state='verifying',revision=revision+1,updated_at=clock_timestamp()
+         WHERE id=$1 AND state='reserved'",
+    ).bind(row.object).execute(&mut *db).await?;
+    sqlx::query(
+        "UPDATE checklist.uploads SET state='copying',commit_command_id=$2,revision=revision+1
+         WHERE id=$1",
+    )
+    .bind(upload)
+    .bind(command)
+    .execute(db)
+    .await?;
+    let mut receipt = row.receipt(upload);
+    receipt.state = "copying".into();
+    Ok(receipt)
+}
+
 async fn claimable(
     db: &mut PgConnection,
     project: &str,
     issuer: &Issuer<'_>,
     upload: Uuid,
     command: Uuid,
+    report: Option<&VerifiedReportStage>,
 ) -> Result<Pending, Error> {
     let row = locked(db, project, issuer, upload).await?;
     if let Some(prior) = row.command {
@@ -278,7 +356,17 @@ async fn claimable(
     .bind(upload)
     .fetch_one(&mut *db)
     .await?;
-    if active || !any_admission(db, upload).await? {
+    let staged = match report {
+        Some(VerifiedReportStage(proof)) => {
+            proof.upload == upload
+                && proof.command == command
+                && proof.locator == row.staging
+                && proof.proof.bytes == row.proof.bytes
+                && proof.proof.sha256 == row.proof.sha256
+        }
+        None => any_admission(db, upload).await?,
+    };
+    if active || !staged {
         return Err(Error::InFlight);
     }
     Ok(row)

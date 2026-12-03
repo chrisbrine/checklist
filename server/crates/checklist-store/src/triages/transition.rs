@@ -14,14 +14,16 @@ const MAX_MEMBERS: usize = 1000;
 
 // The assembled review fragment supplies the same protected task_complete
 // operation used for one ticket. It runs on the caller's savepoint.
-pub(crate) type CompleteMember =
-    for<'db> fn(
-        &'db mut PgConnection,
-        &'db str,
-        &'db Value,
-        &'db Actor,
-        &'db mut Vec<EventDraft>,
+pub(crate) trait CompleteMember: Send + Sync {
+    fn complete<'db>(
+        &self,
+        db: &'db mut PgConnection,
+        project: &'db str,
+        args: &'db Value,
+        actor: &'db Actor,
+        events: &'db mut Vec<EventDraft>,
     ) -> std::pin::Pin<Box<dyn Future<Output = CommandResult> + Send + 'db>>;
+}
 
 #[derive(PartialEq, sqlx::FromRow)]
 pub(crate) struct MemberId {
@@ -52,7 +54,7 @@ impl TriageWrite<'_> {
         db: &mut PgConnection,
         args: &Value,
         discovered: &[MemberId],
-        complete: Option<CompleteMember>,
+        complete: Option<&dyn CompleteMember>,
     ) -> Result<Value, Fault> {
         let triage = group_id(args)?;
         let members = discover(db, self.project, triage).await?;
@@ -231,10 +233,10 @@ async fn apply_member(
     input: &Value,
     actor: &Actor,
     events: &mut Vec<EventDraft>,
-    complete: Option<CompleteMember>,
+    complete: Option<&dyn CompleteMember>,
 ) -> CommandResult {
     if let Some(complete) = complete {
-        complete(db, project, input, actor, events).await
+        complete.complete(db, project, input, actor, events).await
     } else {
         tickets::write(db, project, "task_transition", input, actor, events).await
     }

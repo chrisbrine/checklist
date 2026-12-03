@@ -84,6 +84,13 @@ impl Plan {
     }
 }
 
+pub(super) fn import_blockers(prepared: &Prepared) -> Vec<&str> {
+    match prepared {
+        Prepared::New(plan) => plan.capture.import_ids(),
+        Prepared::Resume => Vec::new(),
+    }
+}
+
 fn history_members<'a>(
     records: &'a [Owned],
     capture: &'a capture::Inventory,

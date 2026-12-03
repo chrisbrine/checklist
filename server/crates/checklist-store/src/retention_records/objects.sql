@@ -8,13 +8,13 @@ WITH candidates AS (
       CROSS JOIN LATERAL (
         SELECT min(a.id::text) FILTER (WHERE exact.original) AS attachment_id,
                (max(a.revision) FILTER (WHERE exact.original))::bigint AS attachment_revision,
-               count(*) FILTER (WHERE r.active) AS link_count,
-               bool_or(r.active AND (
+               count(*) FILTER (WHERE r.active AND NOT exact.series_head) AS link_count,
+               bool_or(r.active AND NOT exact.series_head AND (
                     r.project_id IS DISTINCT FROM $1 OR r.ticket_id IS DISTINCT FROM $2
                     OR ($3 AND r.ref_kind<>'attachment')
                     OR (NOT $3 AND NOT r.ref_id=ANY($4)))) AS foreign_reference,
                count(*) FILTER (WHERE exact.original) = 1 AS original,
-               bool_or(a.keep_original OR a.mode<>'managed'
+               bool_or(r.ref_kind='attachment' AND (a.keep_original OR a.mode<>'managed'
                    OR a.details ? 'media_capture_history'
                    OR EXISTS(SELECT FROM checklist.storage_holds h
                       WHERE h.project_id=a.project_id AND h.attachment_id=a.id AND h.state='active'
@@ -25,15 +25,21 @@ WITH candidates AS (
                             checklist.epic_reference_source_id('attachments','record',to_jsonb(a)),
                             checklist.epic_reference_source_id('tickets','record',jsonb_build_object('id',$2)),
                             checklist.epic_reference_source_id('objects','record',to_jsonb(o)),
+                            checklist.epic_reference_source_id('object_references','record',jsonb_build_object(
+                                'object_id',o.id,'ref_kind','object_series','ref_id',o.object_series_id,'representation','current')),
                             checklist.epic_reference_source_id('object_references','record',to_jsonb(r))
                         ))))
-               ) AS protected_attachment
+               )) AS protected_attachment
         FROM checklist.object_references r
         LEFT JOIN checklist.attachments a ON (a.project_id,a.id)=(r.project_id,r.ref_id)
         CROSS JOIN LATERAL (
             SELECT r.active AND r.ref_kind='attachment' AND r.project_id=$1 AND r.ticket_id=$2
                AND r.representation='original' AND a.task_id=$2 AND a.mode='managed' AND NOT a.unlinked
-               AND a.availability='available' AND (a.size,a.sha256)=(o.size,o.sha256) AS original
+               AND a.availability='available' AND (a.size,a.sha256)=(o.size,o.sha256) AS original,
+               (r.ref_kind='object_series' AND r.representation='current'
+                AND r.ref_id=o.object_series_id::text
+                AND r.project_id IS NOT DISTINCT FROM o.project_id
+                AND r.ticket_id IS NOT DISTINCT FROM o.ticket_id) AS series_head
         ) exact
         WHERE r.object_id=o.id
       ) link
@@ -52,7 +58,9 @@ SELECT o.id AS object_id,o.object_key,o.revision::bigint,o.size::bigint,encode(o
              AND e.source_id<>checklist.epic_reference_source_id('objects','record',jsonb_build_object('id',o.id))
              AND NOT EXISTS (SELECT FROM checklist.object_references own
                WHERE own.object_id=o.id AND own.project_id=$1 AND own.ticket_id=$2
-                 AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4))
+                 AND (NOT own.active OR ($3 AND own.ref_kind='attachment') OR own.ref_id=ANY($4)
+                      OR (own.ref_kind='object_series' AND own.representation='current'
+                          AND own.ref_id=o.object_series_id::text))
                  AND e.source_id=checklist.epic_reference_source_id('object_references','record',to_jsonb(own))))
            THEN 'shared_reference'
          WHEN EXISTS (SELECT FROM checklist.epic_unproven_sources

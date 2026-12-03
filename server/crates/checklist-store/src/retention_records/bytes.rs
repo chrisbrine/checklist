@@ -134,10 +134,20 @@ pub async fn recheck_ticket_item(
     object: Uuid,
     own_intent: Option<Uuid>,
 ) -> Result<CleanupTarget, Error> {
-    recheck(db, project, job, object, own_intent, false).await
+    recheck(db, project, job, object, own_intent, false)
+        .await
+        .map_err(compatibility_recheck_error)
 }
 
-pub(super) async fn recheck(
+pub(super) fn compatibility_recheck_error(error: Error) -> Error {
+    if matches!(error, Error::CleanupBackupRequired) {
+        Error::RetentionUnproved
+    } else {
+        error
+    }
+}
+
+pub(crate) async fn recheck(
     db: &mut PgConnection,
     project: &str,
     job: &str,
@@ -235,9 +245,15 @@ pub(super) async fn recheck(
         || (cause != "task_purge"
             && (current.attachment_id != target.attachment_id
                 || current.attachment_revision != target.attachment_revision))
-        || current.reason.is_some()
     {
         return Err(Error::RetentionUnproved);
+    }
+    if let Some(reason) = current.reason.as_deref() {
+        return Err(if reason == "backup_required" {
+            Error::CleanupBackupRequired
+        } else {
+            Error::RetentionUnproved
+        });
     }
     if archive {
         let has_backup: bool = sqlx::query_scalar(
@@ -245,7 +261,7 @@ pub(super) async fn recheck(
                ON g.id=b.backup_id WHERE b.object_id=$1 AND b.size=$2 AND b.sha256=decode($3,'hex'))",
         ).bind(object).bind(target.size).bind(&target.sha256).fetch_one(db).await?;
         if !has_backup {
-            return Err(Error::RetentionUnproved);
+            return Err(Error::CleanupBackupRequired);
         }
     }
     // 4B checks and pins the exact independently verified backup and Trash
@@ -383,7 +399,7 @@ pub async fn requeue_backup_waiters(
     let rows: Vec<(String,String)> = sqlx::query_as(
         "WITH selected AS (
            SELECT j.id FROM checklist.storage_jobs j
-           WHERE j.kind='ticket_object_delete' AND j.state='completed'
+           WHERE (j.kind='ticket_object_delete' OR j.cause='media_round_delete') AND j.state='completed'
              AND COALESCE(j.last_backup_proof_order,0)<$1 AND EXISTS (
                 SELECT FROM checklist.storage_job_items i JOIN checklist.backup_objects b
                 ON i.object_id=b.object_id AND (i.size,i.sha256)=(b.size,b.sha256)
@@ -397,7 +413,11 @@ pub async fn requeue_backup_waiters(
            FROM selected s,checklist.backup_objects b,checklist.cleanup_backup_generations g
            WHERE i.job_id=s.id AND i.state='retained' AND i.reason='backup_required'
              AND i.object_id=b.object_id AND (i.size,i.sha256)=(b.size,b.sha256)
-             AND b.backup_id=g.id AND g.cleanup_proof_order=$1 RETURNING i.job_id,i.size
+             AND b.backup_id=g.id AND g.cleanup_proof_order=$1 RETURNING i.job_id,i.size,i.ordinal
+         ), pages AS (
+           UPDATE checklist.storage_job_descriptor_pages p SET last_backup_proof_order=$1
+           WHERE EXISTS(SELECT FROM reset r WHERE p.job_id=r.job_id AND r.ordinal>=p.first_item
+                AND r.ordinal < p.first_item+p.item_count)
          ), totals AS (SELECT job_id,count(*) AS items,sum(size) AS bytes FROM reset GROUP BY job_id)
          UPDATE checklist.storage_jobs j SET state='queued',completed_at=NULL,
              updated_at=clock_timestamp(),revision=revision+1,last_backup_proof_order=$1,

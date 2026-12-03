@@ -168,16 +168,28 @@ struct DonePlan {
 /// Run one exact due ticket. Stale/no-longer-eligible and permanently held
 /// tickets return a bounded outcome. No external effect occurs in this turn.
 pub async fn closed_turn(store: &Store, project: &str, task: &str) -> Result<Value, Error> {
+    closed_turn_bound(store, project, task, None).await
+}
+
+pub(crate) async fn closed_turn_bound(
+    store: &Store, project: &str, task: &str, lease: Option<&crate::queues::Lease>,
+) -> Result<Value, Error> {
     let (mut db, _) = store.begin(Lane::Write).await?;
     // Upload publication holds the shared project removal fence.
     lock_removal(&mut db, project).await?;
     let ready = lock_plan_inputs(&mut db, project).await?;
+    if let Some(lease) = lease {
+        let job = crate::queues::lock_lease(&mut db, store.identity(), lease).await?;
+        if job.kind != "closed_evidence" || job.project_id.as_deref() != Some(project) || job.target_id != task {
+            return Err(Error::LeaseLost);
+        }
+    }
     let Some(due) = due_ticket(&mut db, project, task).await? else {
         db.commit().await?;
         return Ok(json!({"state":"skipped"}));
     };
     if !ready {
-        return record_refusal(db, project, task, "fenced_by_concurrent_write").await;
+        return record_refusal(db, project, task, "fenced_by_concurrent_write", lease).await;
     }
     let (action, result, events, wake) = if due.done_evidence {
         let DonePlan {
@@ -186,7 +198,7 @@ pub async fn closed_turn(store: &Store, project: &str, task: &str) -> Result<Val
             objects,
         } = match plan_done_evidence(&mut db, project, task).await {
             Ok(plan) => plan,
-            Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
+            Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code, lease).await,
             Err(Fault::Store(error)) => return Err(error),
         };
         let details = json!({"task_revision":current.revision,"settings_revision":settings_revision,"cleanup_policy_version":2});
@@ -218,7 +230,7 @@ pub async fn closed_turn(store: &Store, project: &str, task: &str) -> Result<Val
         .await
         {
             Ok(plan) => plan,
-            Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code).await,
+            Err(Fault::Rule(code, _)) => return record_refusal(db, project, task, code, lease).await,
             Err(Fault::Store(error)) => return Err(error),
         };
         match purge::apply(&mut db, project, &plan, "system:ticket_cleanup", None).await {
@@ -231,6 +243,9 @@ pub async fn closed_turn(store: &Store, project: &str, task: &str) -> Result<Val
         .await
         .map_err(store_error)?;
     mark_semantic(&mut db).await?;
+    if let Some(lease) = lease {
+        crate::queues::require_live_lease(&mut db, lease).await?;
+    }
     finish_transaction(db, events, wake).await?;
     Ok(result)
 }
@@ -240,11 +255,15 @@ async fn record_refusal(
     project: &str,
     task: &str,
     reason: &str,
+    lease: Option<&crate::queues::Lease>,
 ) -> Result<Value, Error> {
     let outcome = json!({"state":"retained","reason":reason});
     passes::record(&mut tx, project, task, "keep", &outcome)
         .await
         .map_err(store_error)?;
+    if let Some(lease) = lease {
+        crate::queues::require_live_lease(&mut tx, lease).await?;
+    }
     tx.commit().await?;
     Ok(outcome)
 }

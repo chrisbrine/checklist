@@ -19,10 +19,10 @@ pub struct Fixture {
 
 impl Fixture {
     pub fn new(case: &str) -> Self {
-        let binary = binary();
-        let parent = binary.parent().unwrap().join("move-export-fixtures");
-        fs::create_dir_all(&parent).unwrap();
-        let root = parent.join(format!("{case}-{}", uuid::Uuid::new_v4()));
+        let root = std::env::temp_dir().join(format!(
+            "checklist-move-export-{case}-{}",
+            uuid::Uuid::new_v4()
+        ));
         let generator = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/7Aa/make_capture.py");
         let output = Command::new("python3")
             .arg(generator)

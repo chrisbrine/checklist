@@ -2,6 +2,7 @@ use super::{
     Admission, Fault, Method, Record, array, get, item, media, new_record, observe, round, rule,
     string,
 };
+use crate::media_authoring::project_context::ProjectContext;
 use checklist_domain::media_decisions::{entity, text};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -36,42 +37,44 @@ async fn approve(
     let mut affected = BTreeSet::new();
     let mut supersedes = None;
     let mut body = if kind == "project" {
-        let (rev, details): (i64, Value) = sqlx::query_as(
-            "SELECT revision::bigint,details::jsonb FROM checklist.projects WHERE id=$1",
-        )
-        .bind(project)
-        .fetch_one(&mut *db)
-        .await?;
+        sqlx::query("SELECT id FROM checklist.projects WHERE id=$1 FOR SHARE")
+            .bind(project)
+            .fetch_one(&mut *db)
+            .await?;
+        let current = ProjectContext::read(db, project).await?;
+        let rev = current.revision;
         if args["expected_project_revision"] != rev {
             return Err(Fault::Rule(
                 "REVISION_CONFLICT",
                 json!({"current_revision":rev}),
             ));
         }
-        let pins = array(&details["pinned_decisions"])
-            .iter()
-            .filter(|pin| {
-                pin["origin"] == "human_ui"
-                    && array(&pin["task_kinds"]).is_empty()
-                    && array(&pin["tag_ids"]).is_empty()
-            })
-            .collect::<Vec<_>>();
-        let approved = json!({"brief":details["brief"].as_str().unwrap_or(""),
-            "brief_revision":details["brief_revision"].as_u64().unwrap_or_default(),"pinned_decisions":pins});
-        let signature = media::canonical::signature(&approved);
-        let latest: Option<String> = sqlx::query_scalar("SELECT id::text FROM checklist.media_records
-            WHERE project_id=$1 AND family='media_review_context' AND details->>'kind'='project_approval'
-            ORDER BY storage_order DESC LIMIT 1").bind(project).fetch_optional(&mut *db).await?;
-        if let Some(id) = latest {
-            let prior = media::get_record(db, project, media::CONTEXT, &id).await?;
-            if prior.body["signature"] == signature {
-                return Ok(prior.body);
+        if args.get("round_id").is_some() {
+            let selected = round(db, project, args).await?;
+            if args["expected_round_revision"] != selected.revision() {
+                return Err(Fault::Rule(
+                    "REVISION_CONFLICT",
+                    json!({"current_revision":selected.revision()}),
+                ));
             }
-        } else if pins.is_empty() && approved["brief"] == "" {
-            return Ok(json!({"state":"unchanged","approved_context":approved}));
+            if selected.body["state"] != "draft"
+                || args["observed_context_token"]
+                    != media::rounds::token(db, &selected, auth).await?
+                || args["context_id"] != current.target_id()
+                || args["context_sha256"] != current.digest
+            {
+                return Err(rule("MEDIA_CONTEXT_CHANGED"));
+            }
+        }
+        if !current.approval_required() {
+            return Ok(match current.prior {
+                Some(prior) => prior.body,
+                None => json!({"state":"unchanged","approved_context":current.body}),
+            });
         }
         refs.push(json!({"type":"project","id":project}));
-        json!({"kind":"project_approval","project_revision":rev,"approved_context":approved,"signature":signature})
+        json!({"kind":"project_approval","project_revision":rev,"approved_context":current.body,
+            "signature":current.digest})
     } else if matches!(kind, "rubric" | "direction") {
         let mut fields = json!({"kind":"instruction","instruction_kind":kind,
             "body":text(&args["body"], 16000).map_err(rule)?});
@@ -353,7 +356,7 @@ async fn refresh_manifest(
                 .map(|s| string(&s.body["signature"]))
                 .collect::<Result<Vec<_>, _>>()?;
             signatures.sort_unstable();
-            let mut shape = media::target_shape(media::ShapeInput {
+            let shape = media::target_shape(media::ShapeInput {
                 item_id: item.id(),
                 title: string(&previous.body["title"])?,
                 metadata: &previous.body["metadata"],
@@ -369,16 +372,8 @@ async fn refresh_manifest(
             if shape["review_basis_signature"] != previous.body["review_basis_signature"] {
                 affected.push(item.id().to_owned());
             }
-            shape["round_id"] = json!(round.id());
-            let mut refs = vec![
-                item.reference(),
-                context.reference(),
-                definition.reference(),
-                previous.reference(),
-            ];
-            refs.extend(candidates.iter().map(Record::reference));
-            let target = new_record(media::TARGET, round.project(), shape, refs, auth);
-            media::insert_record(db, &target, auth.proof).await?;
+            let target =
+                media::targets::save_target(db, &item, shape, Some(&previous), auth).await?;
             sqlx::query(
                 "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
                  SELECT object_id,ref_kind,$3,representation,project_id,ticket_id,true FROM checklist.object_references

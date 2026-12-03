@@ -2,11 +2,34 @@
 
 pub mod limits;
 
+use axum::{
+    Json,
+    http::{HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+};
 use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, SeqAccess, Visitor},
 };
+use serde_json::{Value, json};
 use std::fmt;
+
+#[derive(Clone, Copy)]
+pub struct BoundedRawOutput;
+
+pub(crate) fn unavailable_receipt(command_id: &str) -> Value {
+    json!({"command_id":command_id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}})
+}
+
+/// A fixed-size refusal that can be sent even when the projection budget is full.
+pub fn receipt_unavailable_response(id: &str) -> Response {
+    let mut response = (StatusCode::CONFLICT, Json(unavailable_receipt(id))).into_response();
+    response.extensions_mut().insert(BoundedRawOutput);
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
 
 /// Deserializes one complete JSON value without building a value tree.
 pub struct JsonSyntax;

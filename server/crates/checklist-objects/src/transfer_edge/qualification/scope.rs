@@ -1,26 +1,19 @@
 use super::*;
-use crate::backend::AgentScope;
+use crate::{
+    backend::AgentScope,
+    backups::PartRequest,
+    transfer_edge::{Error, Request},
+    versions::{Issuer, Objects, hash_text},
+};
 
 pub(super) async fn portable(fx: &Fixture) {
     let issuer = fx.issuer().await;
     let export = Uuid::new_v4();
-    let object = Uuid::new_v4();
-    let key = Locator::new(EXPORTS, &format!("portable/{export}/fixture")).unwrap();
-    let body = b"portable manifest";
-    sqlx::query(
-        "INSERT INTO checklist.objects(id,object_series_id,kind,revision,object_version,bucket,
-          bucket_role,object_key,display_name,size,sha256,state,created_at,updated_at)
-         VALUES($1,$1,'fixture',1,1,$2,'portable_export',$3,'fixture',$4,$5,'available',now(),now())",
-    ).bind(object).bind(EXPORTS).bind(key.key()).bind(body.len() as i64)
-        .bind(hash(body).as_slice()).execute(&fx.pool).await.unwrap();
-    fx.raw_garage
-        .put_object()
-        .bucket(EXPORTS)
-        .key(key.key())
-        .body(body.to_vec().into())
-        .send()
-        .await
-        .unwrap_or_else(|_| panic!("portable fixture seed PUT"));
+    let manifest_body = b"portable manifest";
+    let body = b"portable project part";
+    let manifest = portable_part(fx, export, manifest_body).await;
+    let object = portable_part(fx, export, body).await;
+    let key = Locator::new(EXPORTS, &format!("portable/{export}/{object}")).unwrap();
     sqlx::query(
         "INSERT INTO checklist.backup_generations(id,revision,state,created_at,completed_at)
                  VALUES('fixture',1,'complete',now(),now())",
@@ -31,51 +24,59 @@ pub(super) async fn portable(fx: &Fixture) {
     let scope = hash(b"portable fixtures");
     sqlx::query(
         "INSERT INTO checklist.portable_exports(id,backup_id,principal,scope_digest,incarnation,
-         format_version,manifest_object,manifest_digest,published_at)
-         VALUES($1,'fixture',$2,$3,$4,1,$5,$6,now())",
+         format_version,manifest_object,manifest_digest,published_at,project_id,issuer_id,issuer_generation,grant_generation)
+         VALUES($1,'fixture',$2,$3,$4,1,$5,$6,now(),$7,$2,1,1)",
     )
     .bind(export)
     .bind(&issuer)
     .bind(scope.as_slice())
     .bind(fx.incarnation)
-    .bind(object)
-    .bind(hash(body).as_slice())
+    .bind(manifest)
+    .bind(hash(manifest_body).as_slice())
+    .bind(&fx.project)
     .execute(&fx.pool)
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO checklist.portable_export_items(export_id,object_id,ordinal) VALUES($1,$2,0)",
+        "INSERT INTO checklist.portable_export_items(export_id,object_id,ordinal)
+         VALUES($1,$2,0),($1,$3,1)",
     )
     .bind(export)
+    .bind(manifest)
     .bind(object)
     .execute(&fx.pool)
     .await
     .unwrap();
 
-    let hold = Uuid::new_v4().to_string();
-    sqlx::query(
-        "INSERT INTO checklist.storage_holds(id,object_id,revision,kind,state,expires_at)
-         VALUES($1,$2,1,'transfer','active',now()+interval '1 hour')",
-    )
-    .bind(&hold)
-    .bind(object)
-    .execute(&fx.pool)
-    .await
-    .unwrap();
-    let expiry = Duration::from_secs(60);
-    let grant = Uuid::new_v4();
-    let transfer = fx
-        .signer
-        .sign(grant, 1, key.clone(), Transfer::Get { range: None }, expiry)
+    let buckets = BucketNames::new(MANAGED, EXPORTS).unwrap();
+    let objects = Objects::new(
+        buckets.clone(),
+        fx.maintenance.clone(),
+        Some(fx.signer.clone()),
+    );
+    let mut tx = fx.pool.begin().await.unwrap();
+    let transfer = objects
+        .portable_read(
+            &mut tx,
+            &Issuer {
+                id: &issuer,
+                owner: true,
+                capability: "owner",
+                write: false,
+            },
+            &fx.project,
+            &PartRequest {
+                export_id: export,
+                manifest_sha256: hash_text(&hash(manifest_body)),
+                part_id: object,
+            },
+        )
         .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO checklist.transfer_grants(id,object_id,method,source_scope,generation,locator,
-         expected_bytes,hold_id,created_at,expires_at,issuer_id,issuer_generation,portable_export_id)
-         VALUES($1,$2,'GET',$3,1,$4,$5,$6,now(),now()+interval '1 minute',$7,1,$8)",
-    ).bind(grant).bind(object).bind(scope.as_slice())
-        .bind(serde_json::to_value(&transfer.binding).unwrap()).bind(body.len() as i64)
-        .bind(hold).bind(issuer).bind(export).execute(&fx.pool).await.unwrap();
+        .unwrap()
+        .signed;
+    tx.commit().await.unwrap();
+    let expiry = Duration::from_secs(60);
+    let grant = id(&transfer);
     let edge = fx.edge(fx.garage, Duration::from_secs(30)).await;
     let response = edge.get(&transfer).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -106,36 +107,111 @@ pub(super) async fn portable(fx: &Fixture) {
             .is_err()
     );
     fx.wait_admissions(0).await;
-    sqlx::query("UPDATE checklist.portable_exports SET scope_digest=$2 WHERE id=$1")
+    let authority = Authority::connect(&fx.url, fx.server_id, fx.incarnation, None)
+        .await
+        .unwrap();
+    let request = Request::parse(head(&transfer, "GET", "").as_bytes(), HOST).unwrap();
+    for (label, target, version, changed_digest, original_digest) in [
+        ("part version", object, 2_i64, hash(body), hash(body)),
+        (
+            "part digest",
+            object,
+            1,
+            hash(b"different part"),
+            hash(body),
+        ),
+        (
+            "manifest digest",
+            manifest,
+            1,
+            hash(b"different manifest"),
+            hash(manifest_body),
+        ),
+    ] {
+        let admission = authority.admit(&request, &buckets).await.unwrap();
+        change_portable_object(fx, target, version, &changed_digest).await;
+        assert_eq!(
+            edge.get(&transfer).await.status(),
+            StatusCode::FORBIDDEN,
+            "{label}"
+        );
+        assert_eq!(
+            authority
+                .recheck(&admission, || panic!("stale part reached handoff"))
+                .await,
+            Err::<(), _>(Error::Forbidden),
+            "{label}"
+        );
+        authority.end(&admission).await.unwrap();
+        change_portable_object(fx, target, 1, &original_digest).await;
+    }
+
+    let admission = authority.admit(&request, &buckets).await.unwrap();
+    sqlx::query("UPDATE checklist.portable_exports SET revoked_at=clock_timestamp() WHERE id=$1")
         .bind(export)
-        .bind(hash(b"new scope").as_slice())
         .execute(&fx.pool)
         .await
         .unwrap();
     assert_eq!(edge.get(&transfer).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        authority
+            .recheck(&admission, || panic!("revoked export reached handoff"))
+            .await,
+        Err::<(), _>(Error::Forbidden)
+    );
+    authority.end(&admission).await.unwrap();
+    sqlx::query("UPDATE checklist.portable_exports SET revoked_at=NULL WHERE id=$1")
+        .bind(export)
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+    let admission = authority.admit(&request, &buckets).await.unwrap();
+    sqlx::query("UPDATE checklist.project_grants SET revoked_at=clock_timestamp() WHERE project_id=$1 AND issuer_id=$2")
+        .bind(&fx.project).bind(&issuer).execute(&fx.pool).await.unwrap();
+    assert_eq!(edge.get(&transfer).await.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        authority
+            .recheck(&admission, || panic!("revoked part reached handoff"))
+            .await,
+        Err::<(), _>(Error::Forbidden)
+    );
+    authority.end(&admission).await.unwrap();
     println!(
-        "2C owner portable manifest, listed exact locator, scope rollover, and recovery exclusion: pass"
+        "2C signed portable part, digest/version, revocation at admission and handoff, recovery exclusion: pass"
     );
 }
 
-pub(super) async fn broker_revocation(fx: &Fixture) {
-    // Matching column/lock surface from the 5A migration. The fixture covers the
-    // edge's reads of authority rows without depending on unmerged identity code.
-    sqlx::raw_sql(
-        "CREATE TABLE checklist.identity_machines (
-            issuer_id checklist.entity_id PRIMARY KEY, providers jsonb NOT NULL);
-         CREATE TABLE checklist.identity_workspace_capabilities (
-            workspace_id checklist.entity_id PRIMARY KEY, capabilities jsonb NOT NULL);
-         CREATE TABLE checklist.identity_broker_sessions (
-            session_id checklist.entity_id PRIMARY KEY,
-            machine_generation bigint NOT NULL, workspace_id checklist.entity_id NOT NULL,
-            workspace_revision bigint NOT NULL, machine_grant_generation bigint NOT NULL,
-            attestation jsonb NOT NULL);",
-    )
-    .execute(&fx.pool)
-    .await
-    .unwrap();
+async fn change_portable_object(fx: &Fixture, object: Uuid, version: i64, digest: &[u8; 32]) {
+    sqlx::query("UPDATE checklist.objects SET object_version=$2,sha256=$3 WHERE id=$1")
+        .bind(object)
+        .bind(version)
+        .bind(digest.as_slice())
+        .execute(&fx.pool)
+        .await
+        .unwrap();
+}
 
+async fn portable_part(fx: &Fixture, export: Uuid, body: &[u8]) -> Uuid {
+    let part = Uuid::new_v4();
+    let key = format!("portable/{export}/{part}");
+    sqlx::query(
+        "INSERT INTO checklist.objects(id,object_series_id,kind,revision,object_version,bucket,
+          bucket_role,object_key,display_name,size,sha256,state,created_at,updated_at)
+         VALUES($1,$1,'export',1,1,$2,'portable_export',$3,'fixture',$4,$5,'available',now(),now())",
+    ).bind(part).bind(EXPORTS).bind(&key).bind(body.len() as i64)
+        .bind(hash(body).as_slice()).execute(&fx.pool).await.unwrap();
+    fx.raw_garage
+        .put_object()
+        .bucket(EXPORTS)
+        .key(key)
+        .body(body.to_vec().into())
+        .send()
+        .await
+        .unwrap_or_else(|_| panic!("portable fixture seed PUT"));
+    part
+}
+
+pub(super) async fn broker_revocation(fx: &Fixture) {
     let body = [13; 2048];
     let object = fx.object(&body, "available").await;
     let edge = fx.edge(fx.garage, Duration::from_secs(30)).await;

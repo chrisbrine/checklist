@@ -16,7 +16,9 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 pub use operation::{CommitOperation, commit_proof_digest, lock_commit_scope};
-pub use publication::{Commit, CommitOutcome, CopyResult, Rejection};
+pub use publication::{
+    Commit, CommitOutcome, CopyResult, Rejection, ReportStage, VerifiedReportStage,
+};
 
 // Bound outstanding staged capacity per project before granting any PUTs.
 const MAX_PENDING_UPLOADS: i64 = 32;
@@ -55,6 +57,49 @@ impl Objects {
         args: &Reserve,
     ) -> Result<Upload, Error> {
         self.require_signer()?;
+        self.reserve_scoped(db, project, issuer, args).await
+    }
+
+    /// A report uses the same reservation and publication fences. Its bytes
+    /// arrive in the authenticated command, so no external transfer is minted.
+    pub async fn reserve_report(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        task: String,
+        size: u64,
+        sha256: String,
+    ) -> Result<Uuid, Error> {
+        if issuer.owner || issuer.capability != "review_evidence_add" {
+            return Err(Error::Forbidden);
+        }
+        let reserved = self
+            .reserve_scoped(
+                db,
+                project,
+                issuer,
+                &Reserve {
+                    task_id: Some(task),
+                    kind: Kind::Attachment,
+                    object_series_id: None,
+                    expected_object_id: None,
+                    name: "review-report.txt".into(),
+                    size,
+                    sha256,
+                },
+            )
+            .await?;
+        Ok(reserved.upload_id)
+    }
+
+    async fn reserve_scoped(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        args: &Reserve,
+    ) -> Result<Upload, Error> {
         let limit = args.kind.max_bytes();
         if args.size > limit {
             return Err(Error::TooLarge {
@@ -67,6 +112,12 @@ impl Objects {
             || (args.object_series_id.is_some() != args.expected_object_id.is_some())
         {
             return Err(Error::InvalidInput);
+        }
+        if args.kind == Kind::ProjectImport
+            && !issuer.owner
+            && issuer.capability != "import_preview"
+        {
+            return Err(Error::Forbidden);
         }
         let digest = hash_bytes(&args.sha256)?;
         let authority = issuer.lock(db, project).await?;

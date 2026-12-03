@@ -352,18 +352,18 @@ impl TriageWrite<'_> {
 }
 
 /// Locks for an identity writer, valid only on the transaction that acquired them.
-pub struct SessionWorkFences<'a> {
-    session: &'a str,
+pub struct SessionWorkFences {
+    session: String,
     projects: BTreeSet<String>,
 }
 
 /// Use after publication/removal fences and before locking target issuer or domain rows.
 /// Re-enrollment includes the project whose grant it will update, even if it has no Triage.
-pub async fn lock_session_work<'a>(
+pub async fn lock_session_work(
     db: &mut PgConnection,
-    session: &'a str,
+    session: &str,
     enrollment_project: Option<&str>,
-) -> Result<SessionWorkFences<'a>, Error> {
+) -> Result<SessionWorkFences, Error> {
     let mut projects: BTreeSet<String> = sqlx::query_scalar(
         "SELECT project_id::text FROM checklist.triage_orchestrations
          WHERE session_id=$1 AND ended_at IS NULL",
@@ -388,7 +388,7 @@ pub async fn lock_session_work<'a>(
     .fetch_optional(db)
     .await?
     .ok_or(Error::Unauthorized)?;
-    Ok(SessionWorkFences { session, projects })
+    Ok(SessionWorkFences { session: session.into(), projects })
 }
 
 pub enum SessionAuthorityChange {
@@ -404,7 +404,7 @@ pub enum SessionAuthorityChange {
 /// same transaction. An expanded project set aborts the whole transaction for retry.
 pub async fn reconcile_session_authority(
     db: &mut PgConnection,
-    fences: &SessionWorkFences<'_>,
+    fences: &SessionWorkFences,
     attribution: WorkAttribution<'_>,
     change: SessionAuthorityChange,
 ) -> Result<Vec<EventDraft>, Error> {
@@ -414,7 +414,7 @@ pub async fn reconcile_session_authority(
          FROM checklist.triage_orchestrations
          WHERE session_id=$1 AND ended_at IS NULL ORDER BY project_id COLLATE \"C\"",
     )
-    .bind(fences.session)
+    .bind(&fences.session)
     .fetch_all(&mut *db)
     .await?;
     if rows

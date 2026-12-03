@@ -2,7 +2,7 @@
 //! response envelope. Admitted writes bind provenance before calling storage.
 
 use crate::identity::StrictJson;
-use checklist_domain::identity::{Audience, Permission};
+use checklist_domain::identity::Permission;
 use checklist_store::{
     Error,
     admission::{Receipt, RemovalScope},
@@ -21,6 +21,7 @@ pub const RECEIVED_BODY_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 pub const RECEIVED_BODY_CACHE_CONTROL: &str = "no-store";
 
 pub const WORKER_COMMANDS: &[&str] = &[
+    "message_mentions_prepare",
     "message_send",
     "message_ack",
     "human_request_create",
@@ -31,6 +32,7 @@ pub const WORKER_COMMANDS: &[&str] = &[
     "orchestrator_designation_apply_answer",
 ];
 pub const OWNER_COMMANDS: &[&str] = &[
+    "message_mentions_prepare",
     "message_send",
     "human_request_revise",
     "human_request_snooze",
@@ -113,12 +115,23 @@ pub fn decode_command_args<'a>(method: &'a str, body: &[u8]) -> Result<CommandAr
 }
 
 /// Submit arguments prepared by `decode_command_args`.
-pub async fn worker_write(
-    identity: &IdentityService,
-    access: &str,
-    project: &str,
-    args: &CommandArgs<'_>,
-    mutation: Mutation<'_>,
+pub async fn worker_write<'a>(
+    identity: &'a IdentityService,
+    access: &'a str,
+    project: &'a str,
+    args: &'a CommandArgs<'a>,
+    mutation: Mutation<'a>,
+) -> Result<Receipt, AuthError> {
+    worker_write_composed(identity, access, project, args, mutation, None).await
+}
+
+pub(crate) async fn worker_write_composed<'a>(
+    identity: &'a IdentityService,
+    access: &'a str,
+    project: &'a str,
+    args: &'a CommandArgs<'a>,
+    mutation: Mutation<'a>,
+    review_store: Option<std::sync::Arc<checklist_store::Store>>,
 ) -> Result<Receipt, AuthError> {
     let method = args.method;
     let args = args.normalized();
@@ -131,7 +144,6 @@ pub async fn worker_write(
     if mutation.signature.is_some() {
         return Err(Error::InvalidInput.into());
     }
-    let subject = identity.authenticate(access, Audience::Agent).await?;
     let action = AgentAction {
         method,
         capability: method,
@@ -139,26 +151,17 @@ pub async fn worker_write(
         permission: Permission::Write,
     };
     identity
-        .submit_agent(
+        .submit_worker_communication(
             access,
-            project,
-            action,
-            mutation.command_id,
-            mutation.admission,
-            args,
-            async |db| {
-                store::apply(
-                    db,
-                    method,
-                    project,
-                    args,
-                    Author::Worker(subject.issuer_id()),
-                )
-                .await
+            checklist_store::identity::AgentCommand {
+                project,
+                action,
+                mutation,
+                args,
             },
+            review_store,
         )
         .await
-        .map_err(AuthError::from)
 }
 
 /// Submit arguments prepared by `decode_command_args` and signed in that form.
@@ -169,6 +172,23 @@ pub async fn owner_write(
     args: &CommandArgs<'_>,
     mutation: Mutation<'_>,
 ) -> Result<Receipt, AuthError> {
+    owner_write_composed(identity, access, project, args, mutation, None).await
+}
+
+#[derive(Clone)]
+pub(crate) struct OwnerReview {
+    pub(crate) store: std::sync::Arc<checklist_store::Store>,
+    pub(crate) inspection: Option<checklist_store::identity::ApprovalAttachment>,
+}
+
+pub(crate) async fn owner_write_composed(
+    identity: &IdentityService,
+    access: &str,
+    project: Option<&str>,
+    args: &CommandArgs<'_>,
+    mutation: Mutation<'_>,
+    review_store: Option<OwnerReview>,
+) -> Result<Receipt, AuthError> {
     let method = args.method;
     let args = args.normalized();
     check_command_args(method, args)?;
@@ -177,47 +197,48 @@ pub async fn owner_write(
     {
         return Err(Error::Unauthorized.into());
     }
+    let command = OwnerCommand {
+        method,
+        project,
+        command_id: mutation.command_id,
+        admission: mutation.admission,
+        signature: mutation.signature,
+        args,
+        legacy_digest: None,
+        removal_scope: if project.is_some() {
+            RemovalScope::Project
+        } else {
+            RemovalScope::Store
+        },
+        removes_content: false,
+    };
+    if let (Some(_), Some(review)) = (project, review_store) {
+        return identity
+            .submit_owner_communication(access, command, review.store, review.inspection)
+            .await;
+    }
     let method = method.to_owned();
     let project = project.map(str::to_owned);
     let args = args.clone();
     identity
-        .submit_owner(
-            access,
-            OwnerCommand {
-                method: &method,
-                project: project.as_deref(),
-                command_id: mutation.command_id,
-                admission: mutation.admission,
-                signature: mutation.signature,
-                args: &args,
-                legacy_digest: None,
-                removal_scope: if project.is_some() {
-                    RemovalScope::Project
-                } else {
-                    RemovalScope::Store
-                },
-                removes_content: false,
-            },
-            {
+        .submit_owner(access, command, {
+            let method = method.clone();
+            let project = project.clone();
+            let args = args.clone();
+            move |db, owner| {
                 let method = method.clone();
                 let project = project.clone();
                 let args = args.clone();
-                move |db, owner| {
-                    let method = method.clone();
-                    let project = project.clone();
-                    let args = args.clone();
-                    Box::pin(async move {
-                        match project {
-                            Some(project) => {
-                                store::apply(db, &method, &project, &args, Author::Owner(&owner))
-                                    .await
-                            }
-                            None => store::set_owner(db, &args, &owner).await,
+                Box::pin(async move {
+                    match project {
+                        Some(project) => {
+                            store::apply(db, &method, &project, &args, Author::Owner(&owner)).await
                         }
-                    })
-                }
-            },
-        )
+                        None => store::set_owner(db, &args, &owner).await,
+                    }
+                })
+            }
+        })
         .await
 }
 

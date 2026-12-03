@@ -1,0 +1,48 @@
+//! Package 6D. All repositories, host identities, credentials and data are fixtures.
+
+use checklist_store::source_capture;
+
+#[path = "identity/fixtures.rs"]
+#[allow(
+    dead_code,
+    reason = "the source gate needs only the machine and signer fixtures"
+)]
+mod identity_fixture;
+#[path = "native_capture/objects.rs"]
+mod objects;
+#[path = "native_capture/service.rs"]
+mod service;
+
+#[tokio::test]
+async fn native_capture() {
+    match (
+        std::env::var_os("CHECKLIST_6D_SCRATCH"),
+        std::env::var_os("CHECKLIST_TEST_DATABASE_URL"),
+        std::env::var_os("CHECKLIST_TEST_S3_ADDR"),
+    ) {
+        (Some(root), Some(_), Some(_)) => {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(90),
+                service::exercise(std::path::Path::new(&root)),
+            )
+            .await
+            .expect("bounded source qualification");
+        }
+        (None, None, None) => eprintln!("native_capture skipped: run the disposable service gate"),
+        _ => panic!("source gate needs its CLI capture, PostgreSQL and Garage"),
+    }
+}
+
+#[tokio::test]
+async fn mixed_source_artifact_approval() {
+    let Some(root) = std::env::var_os("CHECKLIST_6D_SCRATCH") else {
+        eprintln!("mixed_source_artifact_approval skipped: run the disposable service gate");
+        return;
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        service::exercise_mixed_approval(std::path::Path::new(&root)),
+    )
+    .await
+    .expect("bounded mixed-evidence approval");
+}

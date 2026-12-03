@@ -80,7 +80,10 @@ does not change observable behavior.
   registered machine and workspace. Resolve symlink/case/overlap and capture source bytes on
   that machine using a local grant. The server never trusts a remote pathname as local input.
 - Package 6A qualifies real CLI enrollment, claim and submit against the 3I assembled
-  registry, including the 3D submit provider.
+  registry, including the 3D submit provider. Linux provider startup capture and OS peer
+  verification sit outside the conversation workload. The broker reuses the existing
+  identity service and stdio MCP channel. Package 6B can reuse the OS peer checks
+  after independently binding the T3 thread to the backing provider process.
 - The Mac host owns separate Codex desktop queue and Claude peer-relay adapters.
   Qualify each in 6C with exact recipient generations, provider acceptance, native
   reply and explicit acknowledgment. The existing Codex queue exception is only for
@@ -93,6 +96,11 @@ does not change observable behavior.
   the item, and the note timestamp even when the queue item outlives its note gate.
   Work health sends no Codex queue item. Verified closure requires both exact
   process and registry evidence. Both adapters keep MCP pickup as the fallback.
+  The dispatch lease and effect rows hold the scoped intent on the server.
+  The Mac broker observes and calls the local provider outside that transaction.
+  It returns typed receipts over the existing machine HTTPS channel. The
+  component gate uses synthetic provider facts and a disposable PostgreSQL
+  store. Installed app pins and observed route qualification are separate.
 - Package 6D owns provider-native machine scope checks and exact source capture.
   It captures dirty and untracked inputs, declared links and immutable digest
   manifests from the authorized workspace. Upload versions and bind that exact
@@ -115,10 +123,49 @@ does not change observable behavior.
 | Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use HTTPS on Caddy 443. Authelia may protect operator views. Client API/S3 routes use Checklist/SigV4 authentication without a browser login redirect. |
 | Operations | Named volumes, configurable private backup root and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Give the recovery worker its own identity and mount the backup root at `/mnt/pool/backups/checklist` on the HDD pool, separate from the live SSD volumes. Backrest's nightly `/srv/appdata` snapshot covers configuration. Phase 8 qualifies the mount, reachability and denied access. |
 
-The recovery worker publishes a PostgreSQL dump and its matching object copies.
+The recovery worker publishes a PostgreSQL dump, its matching object copies and
+their manifest as independent binary `age` streams. It derives the X25519
+recipient from its identity file and verifies each stream by decrypting it and
+comparing the recorded plaintext size and digest before publication.
 The signed installation setting `backup_keep_count` defaults to 2. The server
 uses these snapshots for recovery. There is no continuous WAL archive or
 off-box copy. See [backup and migration](objects.md#backup-and-migration).
+
+The HTTP binary hosts the logical operation and advisory observation workers on
+its Tokio runtime. Fleet invokes `checklist-server --private-backup-worker-btrfs-fd`
+with fd 3 already open on the verified backup directory. The worker owns the
+recovery directory handle and its operation scratch. Run it with a separate
+operator identity and configuration. Give only that worker the private backup root,
+an absolute private `work_dir`, an absolute `backup_pg_dump` and an absolute
+`backup_pg_service_file` with the `checklist-backup` service. Give it an absolute
+`backup_age_identity_file` path to the worker-only mode-0600 identity. Keep that
+identity with the recovery configuration in the encrypted Backrest snapshot.
+Only private worker scratch holds decrypted restore files. It names scratch by the
+original operation UUID. The HTTP process serves metadata and authorizes work.
+The worker holds both a process-local scratch file lock and a PostgreSQL advisory
+lock. It atomically publishes `ready` followed by a newline at
+`/run/checklist-recovery/ready` after validating authority and storage and checking
+the held lock connection. Capture, prune, portable publication and byte cleanup use separate leased
+work from the logical HTTP workers. A crashed worker reclaims the original
+operation and its recorded byte effects. For managed restore, give only the
+private worker a mode-0600 `work_dir/restore-postgres` file containing the
+isolated maintenance database URL. Add `checklist-restore` to the private libpq
+service file, pointing at the same PostgreSQL server and recovery role. The
+worker finds `pg_restore` beside `pg_dump`. Use a recovery role that can create
+databases on the isolated PostgreSQL instance. Provision no application ingress
+for that instance. The worker creates a fresh private database per restore and
+retains a fenced copy only after successful create verification. Preview retires
+its temporary database and staging directory. An interrupted copy stays private
+for operator inspection. The worker reconciles terminal source holds after the
+prior restore no longer uses the backup.
+
+Application ingress uses separate external files for the identity verifier, command
+admission and cursor keys. Set `identity_key_file`, `admission_key_file` and
+`cursor_key_file` together. Pin `server_id` and `store_incarnation` on a network
+primary, and use the published HTTPS `origin` for owner signatures and MCP. A
+numeric loopback primary may use the identity already recorded in an initialized
+disposable store. Initialization on startup requires both pinned IDs. Configure
+`transfer_origin` only for a qualified private transfer edge.
 
 Use `GET /health/live` for process liveness. Keep the phase-0b `/healthz` and `/readyz`
 paths as aliases for existing probes. `GET /health/ready` also checks migration level,

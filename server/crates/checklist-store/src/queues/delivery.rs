@@ -1,6 +1,9 @@
 use super::{Lease, finish_lease, lock_lease, require_live_lease};
 use crate::admission::{Access, Authorize, Caller, IssuerKind, Scope, check_caller};
 use crate::base::{Error, Identity, Lane, Store, mark_external};
+use crate::communication::{ReplyGrant, check_delivery_recipient};
+use serde::Deserialize;
+use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -29,40 +32,46 @@ pub enum DeliveryDisposition<'a> {
     DefinitivelyRefused,
 }
 
+#[derive(PartialEq, sqlx::FromRow)]
 struct Delivery {
     session: String,
     invalidated: bool,
     generation: i64,
     external_outcome: String,
+    recipient_grant: Option<Value>,
 }
 
-async fn lock_delivery(
+async fn load_delivery(
     db: &mut PgConnection,
     project: &str,
     target: &str,
     machine: &str,
+    lock: bool,
 ) -> Result<Delivery, Error> {
-    sqlx::query_as!(
-        Delivery,
-        r#"SELECT d.recipient_session_id::text AS "session!",
-                  (s.ended_at IS NOT NULL OR s.authorization_generation <> d.recipient_generation) AS "invalidated!",
-                  d.recipient_generation::bigint AS "generation!", d.external_outcome
+    const SELECT: &str = "SELECT d.recipient_session_id::text AS session,
+                  (s.ended_at IS NOT NULL OR s.authorization_generation <> d.recipient_generation) AS invalidated,
+                  d.recipient_generation::bigint AS generation, d.external_outcome,
+                  d.details->'recipient_grant' AS recipient_grant
            FROM checklist.deliveries d
            JOIN checklist.sessions s ON s.id = d.recipient_session_id
-           WHERE d.project_id = $1 AND d.id = $2 AND s.machine_id = $3
-           FOR SHARE OF s FOR UPDATE OF d"#,
-        project,
-        target,
-        machine
-    )
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::LeaseLost)
+           WHERE d.project_id = $1 AND d.id = $2 AND s.machine_id = $3";
+    let mut query = sqlx::QueryBuilder::new(SELECT);
+    if lock {
+        query.push(" FOR SHARE OF s FOR UPDATE OF d");
+    }
+    query
+        .build_query_as()
+        .bind(project)
+        .bind(target)
+        .bind(machine)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::LeaseLost)
 }
 
 impl Store {
-    /// Recheck the exact machine, project grant, target generation and live
-    /// lease, then commit its one durable external-effect intent.
+    /// Recheck both grant bindings, the target generation and live lease
+    /// before committing a durable external-effect intent.
     pub async fn admit_delivery(
         &self,
         caller: Caller<'_>,
@@ -83,13 +92,36 @@ impl Store {
         {
             return Err(Error::LeaseLost);
         }
-        let delivery = lock_delivery(&mut tx, project, &job.target_id, machine).await?;
-        if delivery.invalidated || Some(delivery.generation) != job.expected_target_generation {
+        let observed = load_delivery(&mut tx, project, &job.target_id, machine, false).await?;
+        if observed.invalidated || Some(observed.generation) != job.expected_target_generation {
+            return Err(Error::LeaseLost);
+        }
+        // Lock recipient authority before the delivery row, as in message acknowledgment.
+        let recipient_current = match (
+            observed.external_outcome.as_str(),
+            observed.recipient_grant.as_ref(),
+        ) {
+            ("never_dispatched" | "definitively_refused", Some(value)) => {
+                let grant = ReplyGrant::deserialize(value).map_err(|_| Error::LeaseLost)?;
+                check_delivery_recipient(
+                    &mut tx,
+                    project,
+                    &observed.session,
+                    observed.generation,
+                    grant,
+                )
+                .await?
+            }
+            _ => false,
+        };
+        let delivery = load_delivery(&mut tx, project, &job.target_id, machine, true).await?;
+        if delivery != observed {
             return Err(Error::LeaseLost);
         }
         match delivery.external_outcome.as_str() {
             "unknown" => return Err(Error::EffectRequiresReconciliation),
-            "never_dispatched" | "definitively_refused" => {}
+            "never_dispatched" | "definitively_refused" if recipient_current => {}
+            "never_dispatched" | "definitively_refused" => return Err(Error::LeaseLost),
             _ => return Err(Error::Conflict),
         }
         let intent_id = Uuid::new_v4();
@@ -158,7 +190,7 @@ impl Store {
         {
             return Err(Error::LeaseLost);
         }
-        let delivery = lock_delivery(&mut tx, project, &job.target_id, machine).await?;
+        let delivery = load_delivery(&mut tx, project, &job.target_id, machine, true).await?;
         if delivery.invalidated
             || delivery.session != permit.recipient
             || Some(delivery.generation) != job.expected_target_generation

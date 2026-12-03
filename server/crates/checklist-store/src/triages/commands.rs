@@ -8,6 +8,11 @@ use crate::projects::{CommandResult, Fault, project, string};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
+pub(crate) enum ConditionScope<'a> {
+    Fragment(&'a Value),
+    Resource(&'a Value),
+}
+
 pub(crate) async fn prepare(
     db: &mut PgConnection,
     method: &str,
@@ -29,10 +34,10 @@ pub(crate) async fn apply(
     db: &mut PgConnection,
     method: &str,
     args: &Value,
-    binding: &Value,
+    condition_scope: ConditionScope<'_>,
     work: &mut TriageWrite<'_>,
     discovered: &[MemberId],
-    complete: Option<CompleteMember>,
+    complete: Option<&dyn CompleteMember>,
 ) -> CommandResult {
     let p = work.project;
     let project = project(db, p).await?;
@@ -41,8 +46,16 @@ pub(crate) async fn apply(
     }
     if let Some(tag) = args.get("if_match") {
         let tag = tag.as_str().ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-        let selector = json!({"triage_id":group_id(args)?});
-        let data = super::projection::list(db, p, &selector).await?;
+        let triage = group_id(args)?;
+        let selector = json!({"triage_id":triage});
+        let mut data = super::projection::list(db, p, &selector).await?;
+        let (binding, include_owner_destination) = match condition_scope {
+            ConditionScope::Fragment(binding) => (binding, false),
+            ConditionScope::Resource(binding) => (binding, work.actor.proof.is_some()),
+        };
+        if include_owner_destination && data["groups"][0]["id"] == triage {
+            data["owner_note_destination"] = crate::communication::owner_note_destination(db, p, triage, false).await?;
+        }
         if tag != super::etag(binding, p, &selector, &data)? {
             return Err(Fault::code("REVISION_CONFLICT"));
         }

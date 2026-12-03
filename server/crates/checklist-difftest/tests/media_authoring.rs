@@ -13,10 +13,6 @@ const SCOPED: &str = include_str!("../fixtures/3Ga/scoped-authoring.json");
 
 #[tokio::test]
 async fn scoped_authoring() {
-    assert!(
-        std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-        "use a disposable PostgreSQL 19 database"
-    );
     let trace = scenarios::run(SCOPED).await;
     println!(
         "3Ga trace SHA-256 {}",
@@ -26,10 +22,6 @@ async fn scoped_authoring() {
 
 #[tokio::test]
 async fn publication_head_storage() {
-    assert!(
-        std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-        "use a disposable PostgreSQL 19 database"
-    );
     scenarios::manifest_and_authority().await;
 }
 

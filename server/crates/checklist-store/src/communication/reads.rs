@@ -9,6 +9,7 @@ use checklist_domain::{
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
+use futures_util::TryStreamExt;
 
 pub(super) fn closed_status(status: &str) -> bool {
     matches!(status, "done" | "canceled" | "cancelled")
@@ -259,8 +260,39 @@ async fn exact_participant(
     .await?)
 }
 
-/// Runs in one snapshot. The caller passes explicitly authorized projects and
-/// the authority's native recovery projection for this exact conversation.
+/// The allowed encoded size after deducting the transport envelope. MCP includes
+/// a second copy of the result encoded as a JSON string.
+#[derive(Clone, Copy)]
+pub struct InboxBudget {
+    pub bytes: usize,
+    pub include_text_copy: bool,
+}
+
+const DEFAULT_INBOX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INBOX_ROWS: i64 = 10_000;
+
+fn inbox_too_large() -> ReadError {
+    ReadError::Rule("RESULT_TOO_LARGE", json!({}))
+}
+
+impl InboxBudget {
+    fn charge(&mut self, part: &str) -> Result<(), ReadError> {
+        let mut cost = part.len();
+        if self.include_text_copy {
+            cost += part.len();
+            for byte in part.bytes() {
+                cost += match byte {
+                    b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
+                    0..=31 => 5,
+                    _ => 0,
+                };
+            }
+        }
+        self.bytes = self.bytes.checked_sub(cost).ok_or_else(inbox_too_large)?;
+        Ok(())
+    }
+}
+
 pub async fn inbox(
     db: &mut PgConnection,
     caller: &Subject,
@@ -269,19 +301,28 @@ pub async fn inbox(
     designated: bool,
     native_recovery: Vec<Value>,
 ) -> Result<Box<RawValue>, ReadError> {
+    bounded_inbox(
+        db, caller, explicit_project, eligible_projects, designated, native_recovery,
+        InboxBudget { bytes: DEFAULT_INBOX_BYTES, include_text_copy: false },
+    )
+    .await
+}
+
+/// Runs in one snapshot, with one keyset page in flight and a bounded encoded result.
+pub async fn bounded_inbox(
+    db: &mut PgConnection,
+    caller: &Subject,
+    explicit_project: Option<&str>,
+    eligible_projects: &[String],
+    designated: bool,
+    native_recovery: Vec<Value>,
+    mut budget: InboxBudget,
+) -> Result<Box<RawValue>, ReadError> {
     #[derive(Serialize)]
-    struct Delivery {
+    struct Delivery<'a> {
         #[serde(flatten)]
         fields: Value,
-        message: Box<RawValue>,
-    }
-
-    #[derive(Serialize)]
-    struct Inbox {
-        deliveries: Vec<Delivery>,
-        messages: Vec<Box<RawValue>>,
-        skipped_malformed: i64,
-        native_recovery: Vec<Value>,
+        message: &'a RawValue,
     }
 
     if caller.audience() != Audience::Agent {
@@ -297,21 +338,35 @@ pub async fn inbox(
         )
         .await?
         .ok_or(Error::Unauthorized)?;
-        Some(current.0.id)
+        Some((current.0.id, current.1.grant_generation))
     } else {
         None
     };
     let mut projects = if let Some(project) = explicit_project {
-        if !eligible_projects
-            .iter()
-            .any(|candidate| candidate == project)
+        if !eligible_projects.iter().any(|candidate| candidate == project)
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM checklist.deliveries
+                 WHERE project_id=$1 AND recipient_session_id=$2 AND recipient_generation=$3
+                   AND details->>'recipient_designation_id'=$4::uuid::text)",
+            ).bind(project).bind(session).bind(caller.generation).bind(designation.map(|d| d.0))
+             .fetch_one(&mut *db).await?
         {
             return Err(Error::Unauthorized.into());
         }
         vec![project.to_owned()]
     } else if designated {
-        let mut projects = eligible_projects.to_vec();
-        projects.sort();
+        let projects: Vec<String> = sqlx::query_scalar(
+            "SELECT p.id::text FROM checklist.projects p
+             WHERE p.id::text=ANY($1) OR EXISTS (
+                 SELECT FROM checklist.deliveries d WHERE d.project_id=p.id
+                   AND d.recipient_session_id=$2 AND d.recipient_generation=$3
+                   AND d.details->>'recipient_designation_id'=$4::uuid::text)
+             ORDER BY p.id COLLATE \"C\" LIMIT 2049",
+        ).bind(eligible_projects).bind(session).bind(caller.generation).bind(designation.map(|d| d.0))
+         .fetch_all(&mut *db).await?;
+        if projects.len() > 2048 {
+            return Err(inbox_too_large());
+        }
         projects
     } else {
         sqlx::query_scalar(
@@ -327,68 +382,129 @@ pub async fn inbox(
     };
     projects.dedup();
 
-    const CHUNK: usize = 128;
+    const CHUNK: i64 = 16;
+    const PREFIX: &str = r#"{"deliveries":["#;
+    const BETWEEN: &str = r#"],"messages":["#;
+    const COUNTS: &str = r#"],"skipped_malformed":"#;
+    const RECOVERY: &str = r#","native_recovery":"#;
+    let recovery = serde_json::to_string(&native_recovery).map_err(|_| Error::Conflict)?;
+    for part in [PREFIX, BETWEEN, COUNTS, "0", RECOVERY, &recovery, "}"] {
+        budget.charge(part)?;
+    }
+
     let query = format!(
-        "SELECT d.storage_order,{DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS},{MESSAGE_FIELDS},m.content_source,
-                COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
-                  OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false)
+        "SELECT d.storage_order,
+            CASE WHEN NOT flags.malformed AND NOT flags.oversized THEN {DELIVERY_FIELDS} || {ACTIVE_DELIVERY_FIELDS} END,
+            CASE WHEN NOT flags.malformed AND NOT flags.oversized THEN {MESSAGE_FIELDS} END,
+            CASE WHEN NOT flags.malformed AND NOT flags.oversized THEN m.content_source END,
+            flags.malformed,flags.oversized
          FROM checklist.deliveries d JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
          {MESSAGE_JOINS}
+         CROSS JOIN LATERAL (
+            SELECT COALESCE(d.details->'canonical_record_invalid'='true'::jsonb,false)
+                    OR COALESCE(m.details->'canonical_record_invalid'='true'::jsonb,false) AS malformed,
+                octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
+         ) AS flags
          WHERE d.project_id=$1 AND d.recipient_session_id=$2 AND d.recipient_generation=$3
            AND d.storage_order>$4 AND d.state IN ('queued','acknowledged','addressed') AND NOT COALESCE(t.purged,false)
-           AND (NOT (d.details ? 'recipient_designation_id') OR d.details->>'recipient_designation_id'=$5::uuid::text)
+           AND (($7 AND NOT (d.details ? 'recipient_designation_id'))
+                OR d.details->>'recipient_designation_id'=$5::uuid::text)
+           AND (NOT(d.details ? 'recipient_grant')
+                OR d.details->'recipient_grant'->>'project_grant_generation'= CASE
+                    WHEN d.details ? 'recipient_designation_id' THEN $8::bigint::text
+                    ELSE (SELECT g.generation::text FROM checklist.project_grants g
+                        WHERE g.project_id=$1 AND g.issuer_id=$2 AND g.revoked_at IS NULL)
+                END)
            AND (m.conversation_id IS NULL OR EXISTS (
              SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id
                AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3))
-         ORDER BY d.storage_order LIMIT {CHUNK}");
-    let mut deliveries = Vec::new();
-    let mut messages = Vec::new();
+         ORDER BY d.storage_order LIMIT $6");
+    let mut deliveries = String::new();
+    let mut messages = String::new();
     let mut skipped = 0i64;
+    let mut remaining = MAX_INBOX_ROWS;
     for project in projects {
+        let direct = eligible_projects.contains(&project);
         // Imported unreadable rows with no determinable recipient are count-only.
-        skipped += sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM checklist.workflow_records WHERE project_id=$1 AND family='malformed_delivery'",
+        let malformed = sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM (SELECT 1 FROM checklist.workflow_records
+             WHERE $3 AND project_id=$1 AND family='malformed_delivery' LIMIT $2) AS unreadable",
         )
         .bind(&project)
+        .bind(remaining + 1)
+        .bind(direct)
         .fetch_one(&mut *db)
         .await?;
+        remaining -= malformed;
+        if remaining < 0 {
+            return Err(inbox_too_large());
+        }
+        skipped += malformed;
         let mut after = 0;
         loop {
-            let page: Vec<(i64, Value, Value, Option<String>, bool)> =
-                sqlx::query_as(sqlx::AssertSqlSafe(query.as_str()))
-                    .bind(&project)
-                    .bind(session)
-                    .bind(caller.generation)
-                    .bind(after)
-                    .bind(designation)
-                    .fetch_all(&mut *db)
-                    .await?;
-            let more = page.len() == CHUNK;
-            for (order, mut delivery, message, content, malformed) in page {
+            let limit = CHUNK.min(remaining + 1);
+            // Both arrays contain the body. MCP encodes the whole reply twice.
+            let copies = if budget.include_text_copy { 4 } else { 2 };
+            let body_limit = i64::try_from(budget.bytes / copies).unwrap_or(i64::MAX);
+            let mut page = sqlx::query_as::<_, (
+                i64, Option<Value>, Option<Value>, Option<String>, bool, bool
+            )>(
+                sqlx::AssertSqlSafe(query.as_str()),
+            )
+            .bind(&project)
+            .bind(session)
+            .bind(caller.generation)
+            .bind(after)
+            .bind(designation.map(|d| d.0))
+            .bind(limit)
+            .bind(direct)
+            .bind(designation.map(|d| d.1))
+            .bind(body_limit)
+            .fetch(&mut *db);
+            let mut rows = 0;
+            while let Some((order, delivery, message, content, malformed, oversized)) = page.try_next().await? {
                 after = order;
+                rows += 1;
+                remaining -= 1;
+                if remaining < 0 {
+                    return Err(inbox_too_large());
+                }
                 if malformed {
                     skipped += 1;
                     continue;
                 }
+                if oversized {
+                    return Err(inbox_too_large());
+                }
+                let mut delivery = delivery.ok_or(Error::Conflict)?;
+                let message = message.ok_or(Error::Conflict)?;
                 delivery["subject"] = message["subject"].clone();
                 let message = raw_message(message, content.as_deref())?;
-                messages.push(message.clone());
-                deliveries.push(Delivery {
+                let delivery = serde_json::to_string(&Delivery {
                     fields: delivery,
-                    message,
-                });
+                    message: &message,
+                })
+                .map_err(|_| Error::Conflict)?;
+                budget.charge(message.get())?;
+                budget.charge(&delivery)?;
+                if !messages.is_empty() {
+                    budget.charge(",,")?;
+                    messages.push(',');
+                    deliveries.push(',');
+                }
+                messages.push_str(message.get());
+                deliveries.push_str(&delivery);
             }
-            if !more {
+            if rows < limit {
                 break;
             }
         }
     }
-    serde_json::value::to_raw_value(&Inbox {
-        deliveries,
-        messages,
-        skipped_malformed: skipped,
-        native_recovery,
-    })
+    let skipped = skipped.to_string();
+    budget.charge(&skipped[1..])?;
+    RawValue::from_string(format!(
+        "{PREFIX}{deliveries}{BETWEEN}{messages}{COUNTS}{skipped}{RECOVERY}{recovery}}}"
+    ))
     .map_err(|_| Error::Conflict.into())
 }
 
@@ -571,26 +687,40 @@ pub async fn received(
     })
 }
 
-pub async fn received_body(
+pub async fn received_body<P>(
     db: &mut PgConnection,
     owner: &Subject,
     session: &str,
     project: &str,
     message: &str,
-) -> Result<String, ReadError> {
+    reserve: impl FnOnce(usize) -> Option<P>,
+) -> Result<(String, P), ReadError> {
+    const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
     let grants = owner_coverage(db, owner, session, Some(project)).await?;
     let projects: Vec<_> = grants.iter().map(|p| p.0.as_str()).collect();
     let statement = format!(
-        "SELECT CASE WHEN octet_length(m.body)<=8388608 THEN m.body END {RECEIVED_JOIN} AND m.id=$3 LIMIT 1"
+        "SELECT octet_length(m.body) {RECEIVED_JOIN} AND m.id=$3 LIMIT 1"
     );
-    let body: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
+    let length: i32 = sqlx::query_scalar(sqlx::AssertSqlSafe(statement))
         .bind(session)
         .bind(&projects)
         .bind(message)
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?
         .ok_or(Error::NotFound)?;
-    body.ok_or_else(|| ReadError::Rule("FILE_TOO_LARGE", json!({"limit_bytes":8388608})))
+    let length = usize::try_from(length).map_err(|_| Error::Conflict)?;
+    if length > MAX_BODY_BYTES {
+        return Err(ReadError::Rule("FILE_TOO_LARGE", json!({"limit_bytes":MAX_BODY_BYTES})));
+    }
+    let permit = reserve(length).ok_or_else(|| ReadError::Rule("PROJECTION_BUSY", json!({})))?;
+    let body = sqlx::query_scalar(
+        "SELECT body FROM checklist.messages WHERE project_id=$1 AND id=$2",
+    )
+    .bind(project)
+    .bind(message)
+    .fetch_one(db)
+    .await?;
+    Ok((body, permit))
 }
 
 /// Request details are an owner surface. The registry checks the exact project grant.

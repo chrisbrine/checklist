@@ -50,9 +50,21 @@ pub(super) async fn list(
         .get("key")
         .map(|v| string(v, 4000, false))
         .transpose()?;
+    let epic_id = args.get("epic_id").map(id).transpose()?;
     let limit = args["limit"].as_i64().unwrap_or(200);
-    if !(1..=200).contains(&limit) || key.is_some() && args.get("cursor").is_some() {
+    if !(1..=200).contains(&limit)
+        || (key.is_some() || epic_id.is_some()) && args.get("cursor").is_some()
+        || key.is_some() && epic_id.is_some()
+    {
         return Err(Fault::code("INVALID_INPUT"));
+    }
+    if let Some(epic_id) = epic_id {
+        let groups = match get(db, p, epic_id).await {
+            Ok(epic) => vec![projection(db, p, epic).await?],
+            Err(Error::NotFound) => Vec::new(),
+            Err(error) => return Err(error.into()),
+        };
+        return Ok(json!({"groups":groups}));
     }
     let binding = Digest::canonical(&(&state.binding, "epic_list", p, limit))?.to_string();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();

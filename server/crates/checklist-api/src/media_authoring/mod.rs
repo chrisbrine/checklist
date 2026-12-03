@@ -94,7 +94,7 @@ async fn read(routes: Routes, method: Method, request: Request) -> Response {
                 header
                     .split(',')
                     .map(str::trim)
-                    .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
+                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
             });
         let mut response = if unchanged {
             StatusCode::NOT_MODIFIED.into_response()
@@ -397,7 +397,9 @@ fn status(code: &str) -> StatusCode {
         "COMMAND_ADMISSION_REQUIRED" => StatusCode::CONFLICT,
         "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
         "NOT_FOUND" => StatusCode::NOT_FOUND,
-        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "POLICY_DENIED" => StatusCode::FORBIDDEN,
+        "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" | "POLICY_DENIED" => {
+            StatusCode::FORBIDDEN
+        }
         "COMMAND_RESULT_EXPIRED" => StatusCode::GONE,
         "RESULT_TOO_LARGE" => StatusCode::PAYLOAD_TOO_LARGE,
         "STORE_UNAVAILABLE" | "STORE_FENCED" | "STORE_CONTINUITY_UNPROVED" => {
@@ -414,6 +416,9 @@ fn fault(
     command_id: Option<CommandId>,
 ) -> Response {
     match error {
+        Fault::Auth(AuthError::Store(Error::ReceiptUnavailable { command_id, .. })) => {
+            crate::registry::receipt_unavailable_response(&command_id)
+        }
         Fault::Auth(AuthError::Unauthenticated) => refuse(
             routes,
             ext,
@@ -473,7 +478,7 @@ fn refuse(
 fn error_wire(code: &str, details: Value, command_id: Option<CommandId>, outcome: &str) -> Value {
     let mut wire =
         json!({"error":{"code":code,"message":code,"details":details},"request_id":Uuid::new_v4()});
-    if let Some(id) = command_id {
+    if let Some(id) = command_id.filter(|_| code != "OWNER_PROOF_REFUSED") {
         wire["command_id"] = json!(id.as_uuid());
         wire["command_outcome"] = json!(outcome);
     }

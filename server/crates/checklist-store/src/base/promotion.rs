@@ -98,18 +98,20 @@ impl Store {
         self.block_primary();
         let mut tx = begin_exclusive(&self.pool).await?;
         check_identity(&mut tx, self.identity, None).await?;
-        let safe = sqlx::query_scalar!(
-            r#"SELECT (EXISTS (
+        let safe: bool = sqlx::query_scalar(
+            "SELECT EXISTS (
                    SELECT FROM checklist.promotion_boundary
                    WHERE source_snapshot_id = $1 AND source_fence_id = $2 AND target_incarnation = $3
                      AND NOT semantic_write_seen AND NOT external_effect_admitted
                ) AND NOT EXISTS (
                    SELECT FROM checklist.delivery_effect_attempts WHERE outcome = 'unknown'
-               )) AS "safe!""#,
-            &proof.source_snapshot[..],
-            proof.source_fence,
-            self.identity.incarnation
+               ) AND NOT EXISTS (
+                   SELECT FROM checklist.deliveries WHERE state='quarantined' AND external_outcome='unknown'
+               )",
         )
+        .bind(&proof.source_snapshot[..])
+        .bind(proof.source_fence)
+        .bind(self.identity.incarnation)
         .fetch_one(&mut *tx)
         .await?;
         fence(&mut tx).await?;

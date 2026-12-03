@@ -46,6 +46,21 @@ pub(super) struct Settings {
     pub s3_secret_key_file: Option<PathBuf>,
     pub private_compose_dependencies: bool,
     pub migrate_on_start: bool,
+    pub origin: Option<String>,
+    pub server_id: Option<checklist_api::registry::Uuid>,
+    pub store_incarnation: Option<checklist_api::registry::Uuid>,
+    pub identity_key_file: Option<PathBuf>,
+    pub admission_key_file: Option<PathBuf>,
+    pub cursor_key_file: Option<PathBuf>,
+    pub key_version: i32,
+    pub work_dir: Option<PathBuf>,
+    pub t3_origin: Option<String>,
+    pub transfer_origin: Option<String>,
+    pub s3_export_bucket: String,
+    pub backup_root: Option<PathBuf>,
+    pub backup_age_identity_file: Option<PathBuf>,
+    pub backup_pg_dump: Option<PathBuf>,
+    pub backup_pg_service_file: Option<PathBuf>,
 }
 
 #[derive(Deserialize)]
@@ -87,6 +102,21 @@ impl Default for Settings {
             s3_secret_key_file: None,
             private_compose_dependencies: false,
             migrate_on_start: false,
+            origin: None,
+            server_id: None,
+            store_incarnation: None,
+            identity_key_file: None,
+            admission_key_file: None,
+            cursor_key_file: None,
+            key_version: 1,
+            work_dir: None,
+            t3_origin: None,
+            transfer_origin: None,
+            s3_export_bucket: "checklist-exports".into(),
+            backup_root: None,
+            backup_age_identity_file: None,
+            backup_pg_dump: None,
+            backup_pg_service_file: None,
         }
     }
 }
@@ -126,6 +156,16 @@ impl Settings {
             && (self.tls_certificate_file.is_some() || self.tls_key_file.is_some())
         {
             return Err("TLS files require the TLS listener profile");
+        }
+        let keys = [&self.identity_key_file, &self.admission_key_file, &self.cursor_key_file];
+        if keys.iter().any(|file| file.is_some()) && !keys.iter().all(|file| file.is_some())
+            || self.server_id.is_some() != self.store_incarnation.is_some()
+            || self.key_version < 1
+        {
+            return Err("incomplete application identity settings");
+        }
+        if self.work_dir.as_ref().is_some_and(|path| !path.is_absolute()) {
+            return Err("application work directory must be absolute");
         }
         Ok(())
     }

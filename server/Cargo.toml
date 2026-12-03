@@ -8,6 +8,11 @@ edition = "2024"
 rust-version = "1.96"
 
 [workspace.dependencies]
+crc32fast = "=1.5.6"
+zune-core = { version = "=0.5.4", default-features = false }
+zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std", "x86", "neon"] }
+# Keep the inherited key until the store manifest can be updated.
+zune-png = { package = "miniz_oxide", version = "=0.8.9", default-features = false }
 axum = "0.8.9"
 axum-server = { version = "=0.9.2", default-features = false, features = ["tls-rustls-ring"] }
 base64 = "=0.22.1"
@@ -27,3 +32,17 @@ tokio = { version = "1.54.1", features = ["io-util", "macros", "net", "rt-multi-
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
 uuid = { version = "=1.29.3", features = ["v4"] }
+
+[profile.dev]
+debug = "line-tables-only"
+incremental = true
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.test]
+debug = "line-tables-only"
+incremental = true
+
+[profile.test.package."*"]
+debug = false

@@ -3,6 +3,7 @@ use crate::{
     backend::Locator,
     cleanup::{exclusive_effect, lock, primary},
 };
+use futures_util::TryStreamExt;
 use serde::{Deserialize, Serialize};
 use sqlx::{Connection, PgConnection, PgPool, Postgres, Transaction, types::Json};
 use std::{
@@ -10,7 +11,7 @@ use std::{
     process::Stdio,
     time::Duration,
 };
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use uuid::Uuid;
 
 const PAGE: i64 = 128;
@@ -91,7 +92,7 @@ pub trait SnapshotWriter {
     fn write<'a>(
         &'a self,
         snapshot: &'a str,
-        output: &'a Path,
+        output: &'a mut (impl AsyncWrite + Unpin + Send),
     ) -> impl Future<Output = Result<(), Error>> + Send + 'a;
 }
 
@@ -104,9 +105,12 @@ pub struct PgDump {
 }
 
 impl SnapshotWriter for PgDump {
-    async fn write(&self, snapshot: &str, output: &Path) -> Result<(), Error> {
-        let file = create_private(output).await?;
-        let ok = tokio::process::Command::new(&self.program)
+    async fn write(
+        &self,
+        snapshot: &str,
+        output: &mut (impl AsyncWrite + Unpin + Send),
+    ) -> Result<(), Error> {
+        let mut child = tokio::process::Command::new(&self.program)
             .env_clear()
             .env("PGSERVICEFILE", &self.service_file)
             .env("PGSERVICE", &self.service)
@@ -119,14 +123,20 @@ impl SnapshotWriter for PgDump {
                 snapshot,
             ])
             .stdin(Stdio::null())
-            .stdout(Stdio::from(file.into_std().await))
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true)
-            .status()
+            .spawn()
+            .map_err(|_| Error::Unproved)?;
+        let mut stdout = child.stdout.take().ok_or(Error::Unproved)?;
+        tokio::io::copy(&mut stdout, output)
             .await
-            .map_err(|_| Error::Unproved)?
-            .success();
-        if ok { Ok(()) } else { Err(Error::Unproved) }
+            .map_err(|_| Error::Unproved)?;
+        if child.wait().await.map_err(|_| Error::Unproved)?.success() {
+            Ok(())
+        } else {
+            Err(Error::Unproved)
+        }
     }
 }
 
@@ -139,9 +149,19 @@ pub struct Captures {
     recovery: ExactStorage,
 }
 
+#[derive(Clone, Copy)]
 pub struct CaptureFiles<'a> {
     pub database: &'a Path,
     pub manifest: &'a Path,
+}
+
+impl CaptureFiles<'_> {
+    /// Only capture-owned filenames in the worker's private generation directory.
+    /// A previous release used plaintext in these same locations.
+    pub async fn retire(&self) -> Result<(), Error> {
+        retire_spool(self.database).await?;
+        retire_spool(self.manifest).await
+    }
 }
 
 pub struct VerifiedCapture {
@@ -261,18 +281,11 @@ impl Captures {
         .bind(&id)
         .fetch_one(&mut *db)
         .await?;
-        let staged = attempt_path(files.database, database_id)?;
-        let staged_ready = path_exists(&staged).await?;
-        let dump = if staged_ready {
-            staged.as_path()
-        } else {
-            files.database
-        };
-        if read_proof(file_reader(dump).await?).await? != metadata.database.proof {
-            return Err(Error::Unproved);
-        }
-        if staged_ready {
-            complete_file(dump, files.database).await?;
+        if self.recovery.absent(&metadata.database.locator).await? {
+            let staged = attempt_path(files.database, database_id)?;
+            if path_exists(&staged).await? {
+                complete_file(&staged, files.database).await?;
+            }
         }
         self.publish_file(
             &mut db,
@@ -294,8 +307,14 @@ impl Captures {
             logical_bytes: metadata.logical_bytes,
             database: metadata.database,
         };
-        let staged = attempt_path(files.manifest, Uuid::new_v4())?;
-        let mut manifest = create_private(&staged).await?;
+        retire_spool(files.manifest).await?;
+        let staged = attempt_path(files.manifest, operation)?;
+        let mut encrypted = create_private(&staged).await?;
+        let mut manifest = self
+            .recovery
+            .recovery_root()?
+            .spool_writer(&mut encrypted)
+            .await?;
         write_line(&mut manifest, &header).await?;
         let mut after = None;
         let mut observed = 0i64;
@@ -363,9 +382,16 @@ impl Captures {
         if observed != metadata.objects {
             return Err(Error::Unproved);
         }
-        manifest.sync_all().await.map_err(|_| Error::Unproved)?;
+        manifest.shutdown().await.map_err(|_| Error::Unproved)?;
         drop(manifest);
-        let manifest_proof = verify_manifest_file(&mut db, &staged, &header).await?;
+        encrypted.sync_all().await.map_err(|_| Error::Unproved)?;
+        drop(encrypted);
+        let manifest_proof = verify_manifest_file(
+            &mut db,
+            BufReader::new(self.open_spool(&staged).await?),
+            &header,
+        )
+        .await?;
         let manifest_object = reserve_manifest(
             &mut db,
             self.incarnation,
@@ -451,10 +477,23 @@ impl Captures {
         {
             return Err(Error::Unproved);
         }
+        retire_spool(path).await?;
         let database_part = Uuid::new_v4();
         let staged = attempt_path(path, database_part)?;
-        writer.write(&snapshot, &staged).await?;
-        let mut file = file_reader(&staged).await?;
+        let mut encrypted = create_private(&staged).await?;
+        {
+            let mut output = self
+                .recovery
+                .recovery_root()?
+                .spool_writer(&mut encrypted)
+                .await?;
+            writer.write(&snapshot, &mut output).await?;
+            output.shutdown().await.map_err(|_| Error::Unproved)?;
+        }
+        encrypted.sync_all().await.map_err(|_| Error::Unproved)?;
+        drop(encrypted);
+        sync_parent(&staged).await?;
+        let mut file = self.open_spool(&staged).await?;
         let mut magic = [0; 5];
         file.read_exact(&mut magic)
             .await
@@ -462,13 +501,7 @@ impl Captures {
         if &magic != b"PGDMP" {
             return Err(Error::Unproved);
         }
-        file.get_ref()
-            .sync_all()
-            .await
-            .map_err(|_| Error::Unproved)?;
-        sync_parent(&staged).await?;
-        let file = file_reader(&staged).await?;
-        let database_proof = read_proof(file).await?;
+        let database_proof = read_proof(magic.as_slice().chain(file)).await?;
         let database = StoredObject {
             locator: self.recovery.locator(&format!(
                 "system/backups/{operation}/database/{database_part}"
@@ -561,7 +594,8 @@ impl Captures {
         tx.commit().await?;
         if self.recovery.absent(&object.locator).await? {
             self.recovery
-                .upload_file(&object.locator, path, object.proof)
+                .recovery_root()?
+                .write(&object.locator, self.open_spool(path).await?, object.proof)
                 .await?;
         } else {
             self.recovery.verify(object).await?;
@@ -584,6 +618,16 @@ impl Captures {
         } else {
             Err(Error::Unproved)
         }
+    }
+
+    async fn open_spool(
+        &self,
+        path: &Path,
+    ) -> Result<impl tokio::io::AsyncRead + Unpin + use<>, Error> {
+        self.recovery
+            .recovery_root()?
+            .spool_reader(open_private(path).await?)
+            .await
     }
 
     /// An explicit service abort after the original I/O has stopped. Aborted
@@ -688,11 +732,14 @@ async fn reserve_recovery(
 
 async fn verify_manifest_file(
     db: &mut PgConnection,
-    path: &Path,
+    mut file: impl AsyncBufReadExt + Unpin,
     expected: &ManifestHeader,
 ) -> Result<FileProof, Error> {
-    let mut file = file_reader(path).await?;
     let first = read_line(&mut file).await?.ok_or(Error::Unproved)?;
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut bytes = (first.len() + 1) as u64;
+    hash.update(&first);
+    hash.update(b"\n");
     let header: ManifestHeader = serde_json::from_slice(&first).map_err(|_| Error::Unproved)?;
     if serde_json::to_vec(&header).map_err(|_| Error::Unproved)?
         != serde_json::to_vec(expected).map_err(|_| Error::Unproved)?
@@ -727,6 +774,9 @@ async fn verify_manifest_file(
         } in batch
         {
             let line = read_line(&mut file).await?.ok_or(Error::Unproved)?;
+            hash.update(&line);
+            hash.update(b"\n");
+            bytes += (line.len() + 1) as u64;
             let row: ManifestObject = serde_json::from_slice(&line).map_err(|_| Error::Unproved)?;
             if row.id != object_id
                 || row.source != source
@@ -744,10 +794,14 @@ async fn verify_manifest_file(
     if ordinal != header.objects || read_line(&mut file).await?.is_some() {
         return Err(Error::Unproved);
     }
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|_| Error::Unproved)?;
-    read_proof(file).await
+    Ok(FileProof {
+        bytes,
+        sha256: hash
+            .finish()
+            .as_ref()
+            .try_into()
+            .map_err(|_| Error::Unproved)?,
+    })
 }
 
 pub(crate) async fn create_private(path: &Path) -> Result<tokio::fs::File, Error> {
@@ -762,6 +816,34 @@ fn attempt_path(path: &Path, attempt: Uuid) -> Result<PathBuf, Error> {
     let mut name = path.file_name().ok_or(Error::Unproved)?.to_os_string();
     name.push(format!(".partial-{attempt}"));
     Ok(path.with_file_name(name))
+}
+
+async fn retire_spool(path: &Path) -> Result<(), Error> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or(Error::Unproved)?;
+    let parent = path.parent().ok_or(Error::Unproved)?;
+    let prefix = format!("{name}.partial-");
+    let mut entries = tokio::fs::read_dir(parent)
+        .await
+        .map_err(|_| Error::Unproved)?;
+    while let Some(entry) = entries.next_entry().await.map_err(|_| Error::Unproved)? {
+        let file = entry.file_name();
+        let Some(file) = file.to_str() else { continue };
+        if file == name
+            || file
+                .strip_prefix(&prefix)
+                .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        {
+            match tokio::fs::remove_file(entry.path()).await {
+                Ok(()) => (),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(_) => return Err(Error::Unproved),
+            }
+        }
+    }
+    sync_parent(path).await
 }
 
 async fn path_exists(path: &Path) -> Result<bool, Error> {
@@ -789,16 +871,30 @@ async fn complete_file(staged: &Path, complete: &Path) -> Result<(), Error> {
 }
 
 async fn file_reader(path: &Path) -> Result<BufReader<tokio::fs::File>, Error> {
+    Ok(BufReader::new(open_private(path).await?))
+}
+
+async fn open_private(path: &Path) -> Result<tokio::fs::File, Error> {
     let mut options = tokio::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    options.custom_flags(libc::O_NOFOLLOW);
-    Ok(BufReader::new(
-        options.open(path).await.map_err(|_| Error::Unproved)?,
-    ))
+    options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    let file = options.open(path).await.map_err(|_| Error::Unproved)?;
+    if !file
+        .metadata()
+        .await
+        .map_err(|_| Error::Unproved)?
+        .is_file()
+    {
+        return Err(Error::Unproved);
+    }
+    Ok(file)
 }
 
-async fn write_line(file: &mut tokio::fs::File, value: &impl Serialize) -> Result<(), Error> {
+async fn write_line(
+    file: &mut (impl AsyncWrite + Unpin),
+    value: &impl Serialize,
+) -> Result<(), Error> {
     let mut bytes = serde_json::to_vec(value).map_err(|_| Error::Unproved)?;
     bytes.push(b'\n');
     if bytes.len() as u64 > MAX_MANIFEST_LINE {
@@ -831,6 +927,9 @@ pub struct StagedRecovery {
     manifest_sha256: [u8; 32],
     event_head: i64,
     object_count: i64,
+    logical_bytes: i64,
+    database_proof: FileProof,
+    captured_at: time::OffsetDateTime,
 }
 
 impl StagedRecovery {
@@ -848,6 +947,54 @@ impl StagedRecovery {
     }
     pub fn object_count(&self) -> i64 {
         self.object_count
+    }
+
+    pub fn logical_bytes(&self) -> i64 {
+        self.logical_bytes
+    }
+
+    pub fn database_proof(&self) -> FileProof {
+        self.database_proof
+    }
+
+    pub fn captured_at(&self) -> time::OffsetDateTime {
+        self.captured_at
+    }
+
+    /// Match the restored inventory to the authenticated manifest in order.
+    /// Stream both sides so verification does not accumulate object metadata.
+    pub async fn verify_inventory(
+        &self,
+        db: &mut PgConnection,
+        directory: &Path,
+    ) -> Result<(), Error> {
+        let mut manifest = file_reader(&directory.join("manifest.ndjson")).await?;
+        read_line(&mut manifest).await?.ok_or(Error::Unproved)?;
+        let mut inventory = sqlx::query_as::<_, (Uuid, String, String, i64, Vec<u8>)>(
+            "SELECT id,bucket,CASE WHEN state='trashed' THEN trash_key ELSE object_key END,
+                    size::bigint,sha256::bytea FROM checklist.objects
+             WHERE bucket_role='managed' AND state IN ('available','trashed') ORDER BY id",
+        )
+        .fetch(db);
+        for _ in 0..self.object_count {
+            let line = read_line(&mut manifest).await?.ok_or(Error::Unproved)?;
+            let item: ManifestObject =
+                serde_json::from_slice(&line).map_err(|_| Error::Unproved)?;
+            let (id, bucket, key, size, digest) =
+                inventory.try_next().await?.ok_or(Error::Unproved)?;
+            if id != item.id
+                || bucket != item.source.bucket()
+                || key != item.source.key()
+                || u64::try_from(size).ok() != Some(item.backup.proof.bytes)
+                || digest != item.backup.proof.sha256
+            {
+                return Err(Error::Unproved);
+            }
+        }
+        if inventory.try_next().await?.is_some() || read_line(&mut manifest).await?.is_some() {
+            return Err(Error::Unproved);
+        }
+        Ok(())
     }
 }
 
@@ -877,8 +1024,8 @@ impl Captures {
     ) -> Result<StagedRecovery, Error> {
         let mut tx = self.primary.begin().await?;
         primary(&mut tx, self.incarnation).await?;
-        let (bucket,key,size,digest):(String,String,i64,Vec<u8>)=sqlx::query_as(
-            "SELECT m.bucket,m.object_key,m.size::bigint,m.sha256::bytea
+        let (bucket,key,size,digest,captured_at):(String,String,i64,Vec<u8>,time::OffsetDateTime)=sqlx::query_as(
+            "SELECT m.bucket,m.object_key,m.size::bigint,m.sha256::bytea,g.created_at
              FROM checklist.backup_generations g JOIN checklist.objects m ON m.id=g.manifest_object
              JOIN checklist.operations o ON o.id=$2 AND o.incarnation=$3 AND o.state='running'
              JOIN checklist.storage_holds h ON h.object_id=m.id AND h.state='active'
@@ -906,9 +1053,7 @@ impl Captures {
         builder.mode(0o700);
         builder.create(output).await.map_err(|_| Error::Unproved)?;
         let path = output.join("manifest.ndjson");
-        self.recovery
-            .download(&manifest, create_private(&path).await?)
-            .await?;
+        self.stage_file(&manifest, &path).await?;
         let mut input = file_reader(&path).await?;
         let header: ManifestHeader =
             serde_json::from_slice(&read_line(&mut input).await?.ok_or(Error::Unproved)?)
@@ -925,11 +1070,7 @@ impl Captures {
         {
             return Err(Error::Unproved);
         }
-        self.recovery
-            .download(
-                &header.database,
-                create_private(&output.join("database.pg")).await?,
-            )
+        self.stage_file(&header.database, &output.join("database.pg"))
             .await?;
         let mut previous = None;
         let mut total = 0u64;
@@ -946,9 +1087,7 @@ impl Captures {
                 return Err(Error::Unproved);
             }
             let part = output.join(item.id.to_string());
-            self.recovery
-                .download(&item.backup, create_private(&part).await?)
-                .await?;
+            self.stage_file(&item.backup, &part).await?;
             previous = Some(item.id);
             total = total
                 .checked_add(item.backup.proof.bytes)
@@ -959,13 +1098,24 @@ impl Captures {
         {
             return Err(Error::Unproved);
         }
+        sync_parent(&path).await?;
+        sync_parent(output).await?;
         Ok(StagedRecovery {
             generation,
             incarnation: header.incarnation,
             manifest_sha256: manifest.proof.sha256,
             event_head: header.event_head,
             object_count: header.objects,
+            logical_bytes: header.logical_bytes,
+            database_proof: header.database.proof,
+            captured_at,
         })
+    }
+
+    async fn stage_file(&self, object: &StoredObject, path: &Path) -> Result<(), Error> {
+        let mut file = create_private(path).await?;
+        self.recovery.download(object, &mut file).await?;
+        file.sync_all().await.map_err(|_| Error::Unproved)
     }
 }
 
@@ -1115,12 +1265,8 @@ impl Captures {
         next: i64,
         expected_objects: Option<i64>,
     ) -> Result<i64, Error> {
-        let mut file = self.recovery.open_backup_file(&manifest.locator).await?;
-        if read_proof(&mut file).await? != manifest.proof {
-            return Err(Error::Unproved);
-        }
-        file.rewind().await.map_err(|_| Error::Unproved)?;
-        let mut input = BufReader::new(file);
+        self.recovery.verify(manifest).await?;
+        let mut input = BufReader::new(self.recovery.open_backup_file(&manifest.locator).await?);
         let generation = run.generation;
         let header: ManifestHeader =
             serde_json::from_slice(&read_line(&mut input).await?.ok_or(Error::Unproved)?)

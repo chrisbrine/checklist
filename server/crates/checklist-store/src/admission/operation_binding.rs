@@ -121,3 +121,22 @@ pub(super) async fn started_under(
     .fetch_one(db)
     .await?)
 }
+
+pub(super) async fn resume_exact(
+    db: &mut PgConnection,
+    operation: Uuid,
+    lease_epoch: i64,
+) -> Result<(), Error> {
+    let changed = sqlx::query(
+        "UPDATE checklist.internal_receipts SET state=$2,revision=revision+1
+         WHERE id=$1 AND family='operation_authority' AND state IS NOT NULL AND state<>$2",
+    )
+    .bind(key(operation))
+    .bind(lease_epoch.to_string())
+    .execute(db)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(Error::EffectRequiresReconciliation);
+    }
+    Ok(())
+}

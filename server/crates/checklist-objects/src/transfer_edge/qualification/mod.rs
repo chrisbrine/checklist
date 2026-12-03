@@ -111,12 +111,15 @@ impl Fixture {
             .await
             .unwrap();
         let mut tx = pool.begin().await.unwrap();
-        sqlx::raw_sql(include_str!(
-            "../../../../checklist-store/migrations/020000_baseline.sql"
-        ))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
+        for migration in [
+            include_str!("../../../../checklist-store/migrations/020000_baseline.sql"),
+            include_str!("../../../../checklist-store/migrations/020100_identity.sql"),
+            include_str!("../../../../checklist-store/migrations/030100_projects.sql"),
+            include_str!("../../../../checklist-store/migrations/040100_object_lifecycle.sql"),
+            include_str!("../../../../checklist-store/migrations/040200_object_retention.sql"),
+        ] {
+            sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
+        }
         tx.commit().await.unwrap();
 
         let server_id = Uuid::new_v4();

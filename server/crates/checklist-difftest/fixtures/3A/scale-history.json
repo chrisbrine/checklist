@@ -311,15 +311,16 @@
     },
     "observe": [
       "/revision",
-      "/status_id",
-      "/status_reason"
+      "/status_id"
     ],
     "expect": [
       4,
       {
         "$ref": "replacement"
-      },
-      null
+      }
+    ],
+    "absent": [
+      "/status_reason"
     ]
   }
 ]

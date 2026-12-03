@@ -1,5 +1,7 @@
 //! Closed routing inputs and receipt rules shared by communication adapters.
 
+pub mod mentions;
+
 use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]

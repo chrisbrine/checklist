@@ -20,6 +20,24 @@ const ACTION_FIELDS: &[&str] = &[
     "no_follow_up_reason",
 ];
 
+pub(crate) async fn reserved_chunk_command(
+    db: &mut PgConnection,
+    project: &str,
+    args: &Value,
+    id: &str,
+) -> Result<bool, crate::Error> {
+    let matched = async {
+        let operation = load_operation(db, project, args).await?;
+        Ok::<_, Fault>(chunk(&operation, args)?["command_id"] == id)
+    };
+    match matched.await {
+        Ok(exact) => Ok(exact),
+        Err(Fault::Rule("NOT_FOUND" | "INVALID_INPUT", _)) => Ok(false),
+        Err(Fault::Rule(_, _)) => Err(crate::Error::Conflict),
+        Err(Fault::Auth(error)) => Err(error.into()),
+    }
+}
+
 pub(super) async fn prepare(
     db: &mut PgConnection,
     project: &str,
@@ -102,12 +120,8 @@ pub(super) async fn apply(
     auth: &Admission,
     command_id: &str,
 ) -> Result<Value, Fault> {
-    let operation = get(db, project, OPERATION, &args["operation_id"]).await?;
-    ensure_visible(db, project, &operation).await?;
-    let chunk = values(&operation.body["chunks"])?
-        .iter()
-        .find(|chunk| chunk["id"] == args["chunk_id"])
-        .ok_or_else(|| rule("INVALID_INPUT"))?;
+    let operation = load_operation(db, project, args).await?;
+    let chunk = chunk(&operation, args)?;
     if chunk["command_id"] != command_id {
         return Err(rule("IDEMPOTENCY_CONFLICT"));
     }
@@ -184,6 +198,23 @@ pub(super) async fn apply(
     receipt.body["id"] = chunk["id"].clone();
     media::insert_record(db, &receipt, auth.proof).await?;
     Ok(json!({"id":receipt.id(),"chunk":receipt.body,"decisions":decisions}))
+}
+
+async fn load_operation(
+    db: &mut PgConnection,
+    project: &str,
+    args: &Value,
+) -> Result<Record, Fault> {
+    let operation = get(db, project, OPERATION, &args["operation_id"]).await?;
+    ensure_visible(db, project, &operation).await?;
+    Ok(operation)
+}
+
+fn chunk<'a>(operation: &'a Record, args: &Value) -> Result<&'a Value, Fault> {
+    values(&operation.body["chunks"])?
+        .iter()
+        .find(|chunk| chunk["id"] == args["chunk_id"])
+        .ok_or_else(|| rule("INVALID_INPUT"))
 }
 
 pub(super) async fn read(

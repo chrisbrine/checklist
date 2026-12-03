@@ -231,29 +231,12 @@ pub(super) async fn target_candidates(
 pub(super) async fn save_target(
     db: &mut PgConnection,
     item: &Record,
-    mut shape: Value,
+    shape: Value,
     candidates: &[Record],
     previous: Option<&Record>,
     auth: &Admission,
 ) -> Result<Record, Fault> {
-    shape["round_id"] = item.body["round_id"].clone();
-    let mut references = vec![
-        item.reference(),
-        json!({"type":media::DEFINITION,"id":shape["type_revision_id"],"revision":1}),
-        json!({"type":media::CONTEXT,"id":shape["context_id"],"revision":1}),
-    ];
-    references.extend(candidates.iter().map(Record::reference));
-    if let Some(previous) = previous {
-        references.push(previous.reference());
-    }
-    for reference in array(&shape["material_references"]) {
-        references.push(json!({"type":media::TARGET,"id":reference["target_id"],"revision":1}));
-        references.push(
-            json!({"type":"media_owner_decision","id":reference["decision_id"],"revision":1}),
-        );
-    }
-    let target = record(media::TARGET, item.project(), shape, references, auth);
-    media::insert_record(db, &target, auth.proof).await?;
+    let target = media::targets::save_target(db, item, shape, previous, auth).await?;
     files::attach_target(db, &target, &slots(candidates)).await?;
     Ok(target)
 }

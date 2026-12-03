@@ -55,13 +55,13 @@ impl ProjectTransfer {
         Self { store, identity }
     }
 
-    pub async fn submit(
-        &self,
-        access: &str,
-        project: &str,
+    pub async fn submit<'a>(
+        &'a self,
+        access: &'a str,
+        project: &'a str,
         method: Method,
-        args: &Value,
-        mutation: Mutation<'_>,
+        args: &'a Value,
+        mutation: Mutation<'a>,
     ) -> Result<Receipt, AuthError> {
         validate(method, project, args)?;
         if method == Method::Receipt {
@@ -94,14 +94,11 @@ impl ProjectTransfer {
             }
             Audience::Agent if method != Method::Export && mutation.signature.is_none() => Ok(self
                 .identity
-                .submit_agent(
+                .submit_agent_boxed(
                     access,
-                    project,
-                    action(method),
-                    mutation.command_id,
-                    mutation.admission,
-                    args,
-                    async |db| admit(db, project, method, args, None).await,
+                    crate::identity::AgentCommand {project,action:action(method),mutation,args},
+                    (project.to_owned(), method, args.clone()),
+                    |db, (project, method, args)| Box::pin(admit(db, project, *method, args, None)),
                 )
                 .await?),
             _ => Err(Error::Unauthorized.into()),

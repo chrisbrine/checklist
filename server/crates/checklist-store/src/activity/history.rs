@@ -195,15 +195,35 @@ async fn subject(
 }
 
 const SUBJECT_EVENTS: &str = "
+    WITH candidates AS (
+        SELECT e.*,NULL::text AS message_id
+        FROM checklist.events e
+        WHERE e.project_id=$1 AND e.entity_id=$2 AND e.seq>$3
+          AND (e.entity_kind IS NULL OR e.entity_kind=$5 OR ($5='task' AND (
+               e.entity_kind='ticket' OR (e.entity_kind='request' AND e.kind='human_request_answered'
+                 AND EXISTS (SELECT FROM checklist.human_requests r
+                   WHERE r.project_id=e.project_id AND r.id=e.payload->>'request_id'
+                     AND r.task_id=e.entity_id))))
+               OR ($5 IN ('triage','epic') AND e.entity_kind='group'))
+        UNION ALL
+        SELECT e.*,m.id::text
+        FROM checklist.messages m JOIN checklist.events e
+          ON (e.project_id,e.entity_id)=(m.project_id,m.id)
+        WHERE m.project_id=$1 AND e.seq>$3 AND e.entity_kind='message' AND e.kind='message_saved'
+          AND (($5='task' AND m.task_id=$2 AND m.conversation_id IS NULL)
+            OR ($5='triage' AND m.triage_id=$2 AND m.conversation_id IS NULL)
+            OR ($5='epic' AND m.epic_id=$2 AND m.conversation_id IS NULL)
+            OR ($5='conversation' AND m.conversation_id=$2))
+    )
     SELECT e.seq,jsonb_build_object(
-        'id',e.id,'actor',e.actor,'kind',e.kind,'occurred_at',e.occurred_at,'data',e.payload)::text,
-        CASE WHEN jsonb_typeof(e.payload->'message_id')='string' THEN e.payload->>'message_id' END,
+        'id',e.id,'actor',e.actor,'kind',e.kind,'occurred_at',e.occurred_at,
+        'data',CASE WHEN e.message_id IS NULL THEN e.payload
+                    ELSE e.payload || jsonb_build_object('message_id',e.message_id) END)::text,
+        COALESCE(e.message_id,
+            CASE WHEN jsonb_typeof(e.payload->'message_id')='string' THEN e.payload->>'message_id' END),
         CASE WHEN jsonb_typeof(e.payload->'reply_id')='string' THEN e.payload->>'reply_id' END
-    FROM checklist.events e
-    WHERE e.project_id=$1 AND e.entity_id=$2 AND e.seq>$3
-      AND (e.entity_kind IS NULL OR e.entity_kind=$5 OR ($5='task' AND e.entity_kind='ticket')
-           OR ($5 IN ('triage','epic') AND e.entity_kind='group'))
-      AND CASE e.visibility
+    FROM candidates e
+    WHERE CASE e.visibility
           WHEN 'project' THEN true
           WHEN 'owner' THEN $6
           WHEN 'session' THEN $6 OR e.visibility_key=$7

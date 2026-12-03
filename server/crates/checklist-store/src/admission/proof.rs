@@ -63,10 +63,22 @@ impl AdmissionKey {
     }
 
     pub(crate) fn mint(&self, identity: Identity, principal: &str) -> Admission {
-        let command_id = CommandId::generate();
+        self.mint_exact(identity, principal, CommandId::generate())
+    }
+
+    pub(crate) fn mint_exact(
+        &self,
+        identity: Identity,
+        principal: &str,
+        command_id: CommandId,
+    ) -> Admission {
         let tag = hmac::sign(&self.mac, &message(identity, principal, command_id));
         let proof = format!("{PROOF_PREFIX}{}", URL_SAFE_NO_PAD.encode(tag.as_ref()));
         Admission { command_id, proof }
+    }
+
+    pub(crate) fn mint_observation(&self, identity: Identity, basis: &str) -> Admission {
+        self.mint_exact(identity, basis, CommandId(Uuid::nil()))
     }
 
     pub(crate) fn verify(

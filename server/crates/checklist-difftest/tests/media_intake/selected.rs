@@ -10,6 +10,7 @@ mod identity_fixture;
 use checklist_domain::media_authoring::sha256;
 use checklist_objects::{
     backend::{BucketNames, Locator, Maintenance, ObjectProof, Signer},
+    reads::{Read, Representation},
     transfer_edge::{Authority as EdgeAuthority, Edge},
     uploads::{CommitOutcome, Reserve},
     versions::{Issuer, Kind, Objects},
@@ -36,12 +37,19 @@ const ORIGIN: &str = "https://media-intake.test";
 
 #[tokio::test]
 async fn exact_bytes_and_removal_fences() {
-    tokio::time::timeout(Duration::from_secs(90), selected())
+    tokio::time::timeout(Duration::from_secs(90), selected(false))
         .await
         .unwrap();
 }
 
-async fn selected() {
+#[tokio::test]
+async fn exact_movie_bytes_require_supported_local_samples() {
+    tokio::time::timeout(Duration::from_secs(90), selected(true))
+        .await
+        .unwrap();
+}
+
+async fn selected(movie_only: bool) {
     let garage: SocketAddr = std::env::var("CHECKLIST_TEST_S3_ADDR")
         .unwrap()
         .parse()
@@ -155,6 +163,10 @@ async fn selected() {
         client: &client,
         address,
     };
+    if movie_only {
+        inspect_movie_fixtures(&h, &transfers).await;
+        return;
+    }
     let mut trace = Map::new();
     let round = h.create_round("Selected file epochs").await;
     let path_input = json!({"round_id":round["id"],"sources":[{"path":"/fixture/Selected.txt"}]});
@@ -318,7 +330,7 @@ async fn selected() {
         .iter()
         .find(|row| row["object_id"] == invalid.to_string())
         .unwrap();
-    assert_eq!(invalid_row["status"], "unsupported");
+    assert_eq!(invalid_row["status"], "invalid");
     let selected = json!([row["id"]]);
     let exact = h.command(owner, Method::Revise, &json!({"intake_id":exact["id"],
         "expected_revision":exact["revision"],"resolutions":[{"row_id":invalid_row["id"],"disposition":"skip"}]}))
@@ -370,6 +382,13 @@ async fn selected() {
         .preview(owner, extra["id"].as_str().unwrap())
         .await
         .unwrap();
+    let retained = transfers
+        .seed_retained_original(&bucket(), buckets.managed(), &preview["items"][0])
+        .await;
+    let preview = h
+        .preview(owner, extra["id"].as_str().unwrap())
+        .await
+        .unwrap();
     let published = h
         .command(owner, Method::Publish, &commands::publication(&preview))
         .await
@@ -384,6 +403,7 @@ async fn selected() {
             published["manifest_id"].as_str().unwrap(),
             unknown,
             unknown_text.as_bytes(),
+            &retained,
         )
         .await;
 
@@ -497,6 +517,87 @@ async fn selected() {
         .unwrap();
     assert_eq!(result["state"], "partial");
     assert_eq!(result["rows"][0]["capture_error"]["code"], "SOURCE_CHANGED");
+
+    inspect_png_metadata(&h, &transfers).await;
+}
+
+async fn inspect_png_metadata(h: &Harness, transfers: &Transfers<'_>) {
+    const COLOR_AND_TEXT: &[u8] = include_bytes!("../../fixtures/3Gb/selected-color-text.png");
+    const COMPRESSED_TEXT: &[u8] =
+        include_bytes!("../../fixtures/3Gb/selected-compressed-text.png");
+    const OPAQUE_TEXT: &[u8] = include_bytes!("../../fixtures/3Gb/selected-opaque-text.png");
+    let round = h.create_round("Selected PNG metadata").await;
+    let mut sources = Vec::new();
+    let mut expected = std::collections::BTreeMap::new();
+    for (name, bytes) in [
+        ("profile-and-text.png", COLOR_AND_TEXT),
+        ("four-mebibytes-of-text.png", COMPRESSED_TEXT),
+        ("opaque-text.png", OPAQUE_TEXT),
+    ] {
+        let id = transfers.upload(PROJECT, name, bytes).await;
+        sources.push(json!({"object_id":id}));
+        expected.insert(id.to_string(), sha256(bytes));
+    }
+    let preview = h
+        .command(
+            User::Owner,
+            Method::Preview,
+            &json!({"round_id":round["id"],"sources":sources}),
+        )
+        .await
+        .unwrap();
+    let rows = preview["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for row in rows {
+        assert_eq!(row["status"], "valid", "{row:?}");
+        assert_eq!(row["media_kind"], "image");
+        assert_eq!(row["sha256"], expected[row["object_id"].as_str().unwrap()]);
+    }
+}
+
+async fn inspect_movie_fixtures(h: &Harness, transfers: &Transfers<'_>) {
+    const MOVIE: &[u8] = include_bytes!("../../fixtures/3Gb/selected-avc.mp4");
+    let mv = |kind: &[u8; 4]| MOVIE.windows(4).position(|bytes| bytes == kind).unwrap();
+    let mut empty = MOVIE.to_vec();
+    let count = mv(b"stsz") + 12;
+    empty[count..count + 4].copy_from_slice(&0u32.to_be_bytes());
+    let mut unknown_codec = MOVIE.to_vec();
+    let codec = mv(b"stsd") + 16;
+    assert_eq!(&unknown_codec[codec..codec + 4], b"avc1");
+    unknown_codec[codec..codec + 4].copy_from_slice(b"junk");
+    let mut invalid_location = MOVIE.to_vec();
+    let chunk = mv(b"stco") + 12;
+    invalid_location[chunk..chunk + 4].copy_from_slice(&0u32.to_be_bytes());
+    let mut sources = Vec::new();
+    for (name, bytes) in [
+        ("1-valid.mp4", MOVIE),
+        ("2-empty.mp4", &empty),
+        ("3-unknown-codec.mp4", &unknown_codec),
+        ("4-bad-location.mp4", &invalid_location),
+    ] {
+        sources.push(json!({"object_id":transfers.upload(PROJECT, name, bytes).await}));
+    }
+    let round = h.create_round("Check selected video structure").await;
+    let preview = h
+        .command(
+            User::Owner,
+            Method::Preview,
+            &json!({"round_id":round["id"],"sources":sources}),
+        )
+        .await
+        .unwrap();
+    let rows = preview["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(rows[0]["status"], "valid");
+    assert_eq!(rows[0]["media_kind"], "video");
+    for (row, reason) in rows[1..].iter().zip([
+        "MEDIA_INVALID_MOVIE",
+        "MEDIA_UNSUPPORTED_CODEC",
+        "MEDIA_INVALID_MOVIE",
+    ]) {
+        assert_eq!(row["status"], "invalid", "{row:?}");
+        assert_eq!(row["error_code"], reason);
+    }
 }
 
 async fn advance_removal(h: &Harness, project: &str) {
@@ -524,7 +625,165 @@ struct Transfers<'a> {
     address: SocketAddr,
 }
 
+struct RetainedOriginal {
+    attachment: String,
+    hold: String,
+    version_one: Uuid,
+    version_two: Uuid,
+}
+
 impl Transfers<'_> {
+    async fn seed_retained_original(
+        &self,
+        bucket: &dyn object_store::ObjectStore,
+        bucket_name: &str,
+        item: &Value,
+    ) -> RetainedOriginal {
+        let ticket = "mixed-original-ticket";
+        let attachment = Uuid::new_v4().to_string();
+        let hold = Uuid::new_v4().to_string();
+        let owner_ref = Uuid::new_v4().to_string();
+        let target = Uuid::new_v4().to_string();
+        let series = Uuid::new_v4();
+        let [version_one, version_two] = [Uuid::new_v4(), Uuid::new_v4()];
+        let mut db = self.pool.begin().await.unwrap();
+        for statement in [
+            "INSERT INTO checklist.statuses(project_id,id,revision,name,category,sort_order)
+             VALUES($1,'mixed-status',1,'Queued','queued',1)",
+            "INSERT INTO checklist.epics(project_id,id,key,revision,name)
+             VALUES($1,'mixed-epic','MIX-E1',1,'Mixed originals')",
+            "INSERT INTO checklist.tickets(project_id,id,key,revision,epic_id,status_id,title,readiness)
+             VALUES($1,'mixed-original-ticket','MIX-1',1,'mixed-epic','mixed-status','Mixed originals','ready')",
+        ] {
+            sqlx::query(statement).bind(PROJECT).execute(&mut *db).await.unwrap();
+        }
+        let bytes = b"Retained same-digest attachment bytes";
+        let digest = sha256(bytes);
+        sqlx::query("INSERT INTO checklist.attachments(project_id,id,revision,task_id,name,mode,availability,sha256,size)
+            VALUES($1,$2,2,$3,'Retained.txt','managed','available',decode($4,'hex'),$5)")
+            .bind(PROJECT).bind(&attachment).bind(ticket).bind(&digest).bind(bytes.len() as i64)
+            .execute(&mut *db).await.unwrap();
+        for (id, version) in [(version_one, 1_i64), (version_two, 2)] {
+            let key = format!(
+                "projects/{PROJECT}/tickets/{ticket}/attachment/{series}/v{version}/Retained.txt"
+            );
+            bucket
+                .put(&Path::parse(&key).unwrap(), bytes.to_vec().into())
+                .await
+                .unwrap();
+            sqlx::query("INSERT INTO checklist.objects(id,object_series_id,project_id,ticket_id,kind,revision,
+                 object_version,bucket,object_key,display_name,size,sha256,state,created_at,updated_at)
+                 VALUES($1,$2,$3,$4,'attachment',1,$5,$6,$7,'Retained.txt',$8,decode($9,'hex'),'available',now(),now())")
+                .bind(id).bind(series).bind(PROJECT).bind(ticket).bind(version).bind(bucket_name).bind(key)
+                .bind(bytes.len() as i64).bind(&digest).execute(&mut *db).await.unwrap();
+            sqlx::query(
+                "INSERT INTO checklist.object_references
+                (object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
+                VALUES($1,'attachment',$2,'original',$3,$4,$5)",
+            )
+            .bind(id)
+            .bind(&attachment)
+            .bind(PROJECT)
+            .bind(ticket)
+            .bind(version == 2)
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        }
+        sqlx::query(
+            "INSERT INTO checklist.storage_holds
+             (id,project_id,object_id,attachment_id,revision,owner_reference_id,kind,state)
+             VALUES($1,$2,$3,$4,1,$5,'media_review','active')",
+        )
+        .bind(&hold)
+        .bind(PROJECT)
+        .bind(version_one)
+        .bind(&attachment)
+        .bind(&owner_ref)
+        .execute(&mut *db)
+        .await
+        .unwrap();
+        let previous = item["target_id"].as_str().unwrap();
+        sqlx::query("INSERT INTO checklist.media_records
+             (id,project_id,revision,family,type_id,round_id,item_id,task_id,state,origin,owner_proof_id,authored_at,details)
+             SELECT $2,project_id,revision,family,type_id,round_id,item_id,task_id,state,origin,owner_proof_id,authored_at,
+                details || jsonb_build_object('id',$2::text,'attachment_owner_id',$3::text,
+                                              'attachment_reference_ids',jsonb_build_array($4::text))
+             FROM checklist.media_records WHERE id=$1")
+            .bind(previous).bind(&target).bind(&owner_ref).bind(&hold).execute(&mut *db).await.unwrap();
+        sqlx::query("INSERT INTO checklist.object_references
+             SELECT object_id,ref_kind,$2,representation,project_id,ticket_id,active
+             FROM checklist.object_references WHERE project_id=$3 AND ref_kind='media_item_target' AND ref_id=$1")
+            .bind(previous).bind(&target).bind(PROJECT).execute(&mut *db).await.unwrap();
+        sqlx::query("UPDATE checklist.media_records SET revision=revision+1,
+             details=details || jsonb_build_object('draft_target_id',$2::text,'revision',revision+1) WHERE id=$1")
+            .bind(item["item_id"].as_str().unwrap()).bind(&target).execute(&mut *db).await.unwrap();
+        db.commit().await.unwrap();
+        RetainedOriginal {
+            attachment,
+            hold,
+            version_one,
+            version_two,
+        }
+    }
+
+    async fn assert_retained_original(&self, row: &Value, retained: &RetainedOriginal) {
+        assert_eq!(row["reference_id"], retained.hold);
+        assert_eq!(row["attachment_id"], retained.attachment);
+        assert_eq!(row["object_version"], 1);
+        let issuer = Issuer {
+            capability: "attachment_read",
+            write: false,
+            ..*self.issuer
+        };
+        let mut db = self.pool.begin().await.unwrap();
+        let mut request = Read {
+            attachment_id: retained.attachment.clone(),
+            representation: Representation::Original,
+            object_version: None,
+            offset: None,
+            length: None,
+        };
+        let current = self
+            .objects
+            .lease(&mut db, PROJECT, &issuer, &request)
+            .await
+            .unwrap();
+        assert_eq!(current.object_id, retained.version_two);
+        request.object_version = row["object_version"].as_i64();
+        let exact = self
+            .objects
+            .lease(&mut db, PROJECT, &issuer, &request)
+            .await
+            .unwrap();
+        assert_eq!(exact.object_id, retained.version_one);
+        assert_eq!(exact.object_version, 1);
+        assert_eq!(exact.sha256, current.sha256);
+        assert_eq!(row["sha256"], exact.sha256);
+        let (handle, _) = self
+            .objects
+            .read_handle(&mut db, PROJECT, &issuer, &exact)
+            .await
+            .unwrap()
+            .unwrap();
+        db.commit().await.unwrap();
+        let mut url = handle.url;
+        url.set_port(Some(self.address.port())).unwrap();
+        let response = self
+            .client
+            .get(url)
+            .header("host", HOST)
+            .headers(handle.headers)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            response.bytes().await.unwrap().as_ref(),
+            b"Retained same-digest attachment bytes"
+        );
+    }
+
     async fn upload(&self, project: &str, name: &str, bytes: &[u8]) -> Uuid {
         let Self {
             pool,
@@ -633,6 +892,7 @@ impl Transfers<'_> {
         manifest_id: &str,
         object_id: Uuid,
         expected: &[u8],
+        retained: &RetainedOriginal,
     ) {
         let mut db = h.fixture.pool.acquire().await.unwrap();
         let manifest = checklist_store::media_authoring::get_record(
@@ -659,7 +919,10 @@ impl Transfers<'_> {
         assert!(slot.get("text").is_none());
         let digest = sha256(expected);
         assert_eq!(slot["sha256"], digest);
-        let original = &item["originals"][0];
+        assert_eq!(item["originals"].as_array().unwrap().len(), 2);
+        self.assert_retained_original(&item["originals"][0], retained)
+            .await;
+        let original = &item["originals"][1];
         assert_eq!(original["reference_id"], object_id.to_string());
         assert_eq!(original["object_version"], slot["object_version"]);
         assert_eq!(original["availability"], "available");

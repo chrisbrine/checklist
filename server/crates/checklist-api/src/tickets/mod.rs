@@ -8,7 +8,7 @@ use axum::{
 };
 use checklist_store::projects::Read;
 
-pub(crate) fn register(mut routes: Router<Routes>) -> Router<Routes> {
+pub(crate) fn register(mut routes: Router<Routes>, composed: bool) -> Router<Routes> {
     routes=routes
         .route("/v1/tickets",get(|State(s):State<Routes>,request|async { read(s,Read::Tickets(None),request).await }))
         .route("/v1/projects/{project_id}/tickets",get(|State(s):State<Routes>,Path(p):Path<String>,request|async move {
@@ -33,7 +33,9 @@ pub(crate) fn register(mut routes: Router<Routes>) -> Router<Routes> {
         "task_bulk_edit",
         "task_bulk_undo",
     ] {
-        routes = command_route(routes, method);
+        if !composed || !matches!(method, "task_archive" | "task_bulk_edit" | "task_bulk_undo") {
+            routes = command_route(routes, method);
+        }
     }
     routes
 }

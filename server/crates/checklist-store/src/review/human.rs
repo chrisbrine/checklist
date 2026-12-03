@@ -50,8 +50,18 @@ pub async fn bind_human_gate(
     human: &str,
     review: &str,
 ) -> std::result::Result<(), ReadError> {
+    bind_human_gate_with_archives(db, p, human, review, &Default::default()).await
+}
+
+pub(crate) async fn bind_human_gate_with_archives(
+    db: &mut PgConnection,
+    p: &str,
+    human: &str,
+    review: &str,
+    archives: &super::Archives,
+) -> std::result::Result<(), ReadError> {
     let mut transaction = db.begin().await?;
-    let output = bind(&mut transaction, p, human, review).await;
+    let output = bind(&mut transaction, p, human, review, archives).await;
     match output {
         Ok(()) => {
             transaction.commit().await?;
@@ -64,11 +74,14 @@ pub async fn bind_human_gate(
     }
 }
 
-async fn bind(db: &mut PgConnection, p: &str, human: &str, review: &str) -> Result<()> {
+async fn bind(
+    db: &mut PgConnection, p: &str, human: &str, review: &str, archives: &super::Archives,
+) -> Result<()> {
     let human_request = load(db, p, human).await?;
     super::lock_ticket(db, p, &human_request.task).await?;
     let mut work = Review::load(db, p, &human_request.task, system()).await?;
     work.write = true;
+    work.archives = archives.clone();
     let request = targets::load_request(db, p, review).await?;
     if request.task != work.task
         || request.manifest != human_request.manifest
@@ -194,16 +207,21 @@ pub async fn apply_human_answer(
 
 /// Use the cursor carried by the admitted, signed owner answer. This hook never
 /// issues a fresh observation on the owner's behalf while recording the answer.
-pub async fn apply_human_answer_with_context(
+pub(crate) async fn apply_human_answer_with_context(
     db: &mut PgConnection,
     p: &str,
     human: &str,
     response: &str,
     proof: &VerifiedOwner,
-    store: &Store,
-    signed_args: &Value,
+    context: HumanAnswerContext<'_>,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
-    apply_answer(db, p, human, response, proof, Some((store, signed_args))).await
+    apply_answer(db, p, human, response, proof, Some(context)).await
+}
+
+pub(crate) struct HumanAnswerContext<'a> {
+    pub store: &'a Store,
+    pub args: &'a Value,
+    pub archives: &'a super::Archives,
 }
 
 async fn apply_answer(
@@ -212,7 +230,7 @@ async fn apply_answer(
     human: &str,
     response: &str,
     proof: &VerifiedOwner,
-    context: Option<(&Store, &Value)>,
+    context: Option<HumanAnswerContext<'_>>,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
     let mut transaction = db.begin().await?;
     let output = answer(&mut transaction, p, human, response, proof, context).await;
@@ -234,12 +252,16 @@ async fn answer(
     human: &str,
     response: &str,
     proof: &VerifiedOwner,
-    context: Option<(&Store, &Value)>,
+    context: Option<HumanAnswerContext<'_>>,
 ) -> Result<TransactionWork<Value>> {
     let source = load(db, p, human).await?;
     super::lock_ticket(db, p, &source.task).await?;
     let mut work = Review::load(db, p, &source.task, actor(&Subject::Owner(proof))).await?;
     work.write = true;
+    if let Some(context) = &context {
+        work.store = Some(context.store);
+        work.archives = context.archives.clone();
+    }
     let request = targets::load_request(
         db,
         p,
@@ -293,13 +315,7 @@ async fn answer(
     if payload["target_sha256"] != sha {
         return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
     }
-    let args = match context {
-        Some((store, args)) => {
-            work.store = Some(store);
-            args
-        }
-        None => &payload,
-    };
+    let args = context.map_or(&payload, |context| context.args);
     super::directions::validate(db, &work, args).await?;
     let review = new_id();
     let details = json!({"human_request_id":human,"human_response_id":response,

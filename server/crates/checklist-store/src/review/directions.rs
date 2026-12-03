@@ -89,9 +89,29 @@ pub async fn mint_direction_cursor(
 ) -> std::result::Result<String, ReadError> {
     let work = Review::load(db, p, task, actor(subject)).await?;
     attempts::validate_actor(db, &work).await?;
-    let snapshot = current(db, &work).await?;
-    let basis = context(db, &work, &snapshot).await?;
-    let admission = store.admission_key.mint(store.identity, &basis);
+    mint_for(store, db, &work).await
+}
+
+pub(crate) async fn owner_direction_cursor(
+    store: &Store, db: &mut PgConnection, p: &str, task: &str, principal: &str,
+) -> std::result::Result<String, ReadError> {
+    let work = Review::load(db, p, task, crate::projects::Actor {
+        principal:principal.into(), issuer:String::new(), generation:0,key_version:0,
+        proof:None,command_id:String::new(),
+    }).await?;
+    mint_for(store, db, &work).await
+}
+
+async fn mint_for(
+    store: &Store, db: &mut PgConnection, work: &Review<'_>,
+) -> std::result::Result<String, ReadError> {
+    let snapshot = current(db, work).await?;
+    let basis = context(db, work, &snapshot).await?;
+    let admission = if work.actor.issuer.is_empty() {
+        store.admission_key.mint_observation(store.identity, &basis)
+    } else {
+        store.admission_key.mint(store.identity, &basis)
+    };
     Ok(format!("{}:{}", admission.command_id, admission.proof()))
 }
 

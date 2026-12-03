@@ -18,19 +18,16 @@ const FIXTURE: &str = include_str!("../fixtures/3Gb/intake.json");
 
 #[tokio::test]
 async fn frozen_intake_and_exact_publication() {
-    assert!(
-        std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-        "use the disposable service gate"
-    );
     scenarios::frozen().await;
 }
 
 #[tokio::test]
+async fn mixed_draft_terminal_selection_publishes_only_ready_items() {
+    scenarios::mixed_draft().await;
+}
+
+#[tokio::test]
 async fn page_and_capture_limits() {
-    assert!(
-        std::env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-        "use the disposable service gate"
-    );
     scenarios::limits().await;
 }
 

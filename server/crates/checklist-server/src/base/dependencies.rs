@@ -67,7 +67,7 @@ pub(super) async fn database(settings: &Settings) -> Result<PgPool, &'static str
         }
     }
     Ok(PgPoolOptions::new()
-        .max_connections(4)
+        .max_connections(if settings.identity_key_file.is_some() { 12 } else { 4 })
         .acquire_timeout(Duration::from_secs(2))
         .connect_lazy_with(options))
 }
@@ -126,6 +126,10 @@ async fn check_database(pool: &PgPool) -> Result<DatabaseReadiness, sqlx::Error>
 }
 
 pub(super) async fn objects(settings: &Settings) -> Result<AmazonS3, &'static str> {
+    object_client(settings, true).await
+}
+
+pub(super) async fn object_client(settings: &Settings, probe: bool) -> Result<AmazonS3, &'static str> {
     let endpoint = settings.object_url()?;
     let access = read_secret(&settings.s3_access_key_file, "invalid S3 access key file")?;
     let secret = read_secret(&settings.s3_secret_key_file, "invalid S3 secret key file")?;
@@ -170,6 +174,12 @@ pub(super) async fn objects(settings: &Settings) -> Result<AmazonS3, &'static st
     let client = client
         .build()
         .map_err(|_| "could not configure S3 transport")?;
+    let client = HttpClient::new(client);
+    let connector = if probe {
+        ProbeConnector(HttpClient::new(BoundedProbeHttp(client)))
+    } else {
+        ProbeConnector(client)
+    };
     AmazonS3Builder::new()
         .with_endpoint(endpoint.as_str().trim_end_matches('/'))
         .with_region(&settings.s3_region)
@@ -181,9 +191,7 @@ pub(super) async fn objects(settings: &Settings) -> Result<AmazonS3, &'static st
             max_retries: 0,
             ..RetryConfig::default()
         })
-        .with_http_connector(ProbeConnector(HttpClient::new(BoundedProbeHttp(
-            HttpClient::new(client),
-        ))))
+        .with_http_connector(connector)
         .build()
         .map_err(|_| "invalid S3 configuration")
 }

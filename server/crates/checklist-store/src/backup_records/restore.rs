@@ -9,10 +9,11 @@ use checklist_domain::{
     backup_records::{Method, RestoreSource},
     identity::{Digest, identifier_valid},
 };
+use checklist_objects::backups::StagedRecovery;
 use serde::Serialize;
 use serde_json::json;
-use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use sqlx::{Connection, PgConnection};
+use std::{collections::BTreeMap, path::Path};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
@@ -69,9 +70,12 @@ async fn selection(
 async fn managed_manifest(
     db: &mut PgConnection,
     id: &str,
-) -> Result<Option<(Uuid, Vec<u8>)>, Error> {
+) -> Result<Option<(Uuid, Vec<u8>, bool)>, Error> {
     Ok(sqlx::query_as(
-        "SELECT g.manifest_object,g.manifest_sha256::bytea FROM checklist.backup_generations g
+        "SELECT g.manifest_object,g.manifest_sha256::bytea,
+                m.provider_version IS NULL AND m.bucket='checklist-recovery'
+                AND m.object_key='system/backups/'||g.id||'/manifest/'||m.id::text
+         FROM checklist.backup_generations g
          JOIN checklist.objects m ON m.id=g.manifest_object
          WHERE g.id=$1 AND g.state='complete' AND g.verified_at IS NOT NULL
            AND m.bucket_role='operator_recovery' AND m.state='available' AND g.manifest_sha256=m.sha256
@@ -87,6 +91,10 @@ fn refusal(code: &str) -> Terminal {
         ),
         "RESTORE_PREVIEW_CHANGED" => (
             "The backup changed after preview. Preview it again before restoring.",
+            json!({}),
+        ),
+        "RESTORE_SOURCE_UNSUPPORTED" => (
+            "This worker restores managed PostgreSQL backups only.",
             json!({}),
         ),
         _ => (
@@ -108,9 +116,12 @@ pub(super) async fn preflight_source(
 ) -> Result<Result<(), Terminal>, Error> {
     if let RestoreSource::BackupId(id) = &selected.source {
         lock(db).await?;
-        let Some((_, bytes)) = managed_manifest(db, id).await? else {
+        let Some((_, bytes, supported_locator)) = managed_manifest(db, id).await? else {
             return Ok(Err(refusal("BACKUP_INCOMPLETE")));
         };
+        if !supported_locator || !Uuid::parse_str(id).is_ok_and(|uuid| uuid.to_string() == *id) {
+            return Ok(Err(refusal("RESTORE_SOURCE_UNSUPPORTED")));
+        }
         let digest = Digest::from_slice(&bytes)?;
         if selected
             .expected_manifest
@@ -118,8 +129,10 @@ pub(super) async fn preflight_source(
         {
             return Ok(Err(refusal("RESTORE_PREVIEW_CHANGED")));
         }
+        Ok(Ok(()))
+    } else {
+        Ok(Err(refusal("RESTORE_SOURCE_UNSUPPORTED")))
     }
-    Ok(Ok(()))
 }
 
 async fn protected_manifest(
@@ -127,7 +140,7 @@ async fn protected_manifest(
     backup_id: &str,
     operation: &str,
 ) -> Result<Option<Digest>, Error> {
-    let Some((object, digest)) = managed_manifest(db, backup_id).await? else {
+    let Some((object, digest, true)) = managed_manifest(db, backup_id).await? else {
         return Ok(None);
     };
     let protected: bool = sqlx::query_scalar(
@@ -184,8 +197,10 @@ pub async fn begin_restore(
         {
             return Ok(Err(refusal("RESTORE_PREVIEW_CHANGED")));
         }
+        Ok(Ok(selected))
+    } else {
+        Ok(Err(refusal("RESTORE_SOURCE_UNSUPPORTED")))
     }
-    Ok(Ok(selected))
 }
 
 /// After terminal failure or interruption, release in a separate transaction
@@ -281,6 +296,105 @@ pub enum RestoreResult {
         restore_id: Uuid,
         store_incarnation: Uuid,
     },
+}
+
+/// Check the catalog read from the restored dump against the authenticated bytes
+/// before returning a preview or fencing a durable isolated copy.
+pub async fn verify_isolated_restore(
+    db: &mut PgConnection,
+    staged: &StagedRecovery,
+    directory: &Path,
+    server: Uuid,
+    create: Option<Uuid>,
+) -> Result<RestoreResult, Error> {
+    let mut tx = db.begin().await?;
+    let exact: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.installation WHERE singleton AND server_id=$1
+           AND incarnation=$2 AND event_head=$3 AND NOT pg_is_in_recovery())",
+    )
+    .bind(server)
+    .bind(staged.incarnation())
+    .bind(staged.event_head())
+    .fetch_one(&mut *tx)
+    .await?;
+    if !exact {
+        return Err(Error::RetentionUnproved);
+    }
+    staged
+        .verify_inventory(&mut tx, directory)
+        .await
+        .map_err(|_| Error::RetentionUnproved)?;
+    let outcome = if let Some(restore_id) = create {
+        let store_incarnation = Uuid::new_v4();
+        crate::admission::restore_operations(&mut tx).await?;
+        sqlx::raw_sql(include_str!("../importer/restore.sql"))
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query(
+            "UPDATE checklist.installation SET incarnation=$1,admission_mode='fenced',
+               authority_epoch=authority_epoch+1,event_window_epoch=event_window_epoch+1 WHERE singleton",
+        ).bind(store_incarnation).execute(&mut *tx).await?;
+        sqlx::query(
+            "INSERT INTO checklist.internal_receipts(id,family,revision,state,created_at,details)
+             VALUES ($1,'application_restore',1,'fenced',clock_timestamp(),$2)",
+        )
+        .bind(format!("restore:{store_incarnation}"))
+        .bind(json!({
+            "source_incarnation":staged.incarnation(), "backup_generation":staged.generation(),
+            "operation_id":restore_id, "manifest":Digest::from_slice(&staged.manifest_sha256())?,
+            "dump":Digest::from_slice(&staged.database_proof().sha256)?,
+        }))
+        .execute(&mut *tx)
+        .await?;
+        RestoreResult::Created {
+            restore_id,
+            store_incarnation,
+        }
+    } else {
+        RestoreResult::Preview(isolated_preview(&mut tx, staged, server).await?)
+    };
+    tx.commit().await?;
+    Ok(outcome)
+}
+
+async fn isolated_preview(
+    db: &mut PgConnection,
+    staged: &StagedRecovery,
+    server: Uuid,
+) -> Result<PreviewSummary, Error> {
+    let (schema, verified_at, project_count, unavailable_count): (i64, OffsetDateTime, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT max(version) FROM public._sqlx_migrations WHERE success), clock_timestamp(),
+                (SELECT count(*) FROM checklist.projects),
+                (SELECT count(*) FROM checklist.objects WHERE bucket_role='managed' AND state IN ('missing','quarantined'))",
+    ).fetch_one(&mut *db).await?;
+    let record_families: sqlx::types::Json<BTreeMap<String, u64>> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('projects',(SELECT count(*) FROM checklist.projects),
+            'tickets',(SELECT count(*) FROM checklist.tickets),'epics',(SELECT count(*) FROM checklist.epics),
+            'triages',(SELECT count(*) FROM checklist.triages),'relations',(SELECT count(*) FROM checklist.relations),
+            'reviews',(SELECT count(*) FROM checklist.reviews),'human_requests',(SELECT count(*) FROM checklist.human_requests),
+            'messages',(SELECT count(*) FROM checklist.messages),'attachments',(SELECT count(*) FROM checklist.attachments))",
+    ).fetch_one(&mut *db).await?;
+    let projects = sqlx::query_as::<_, (String, String, bool)>(
+        "SELECT id::text,left(name,200),archived FROM checklist.projects ORDER BY id COLLATE \"C\" LIMIT 200",
+    ).fetch_all(&mut *db).await?.into_iter().map(|(id, name, archived)| PreviewProject { id, name, archived }).collect();
+    let unavailable = sqlx::query_as::<_, (String, String)>(
+        "SELECT id::text,state FROM checklist.objects WHERE bucket_role='managed' AND state IN ('missing','quarantined')
+         ORDER BY id LIMIT 200",
+    ).fetch_all(db).await?.into_iter().map(|(authority, reason)| UnavailableContent { authority, reason }).collect();
+    Ok(PreviewSummary {
+        schema: schema.try_into().map_err(|_| Error::RetentionUnproved)?,
+        store_id: server,
+        captured_at: Some(staged.captured_at()),
+        verified_at,
+        record_families: record_families.0,
+        project_count: project_count as u64,
+        projects,
+        managed_files: staged.object_count() as u64,
+        managed_bytes: staged.logical_bytes() as u64,
+        unavailable_count: unavailable_count as u64,
+        unavailable,
+        external_reference_count: 0,
+    })
 }
 
 pub async fn finish_restore(

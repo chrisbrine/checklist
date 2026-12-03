@@ -3,11 +3,16 @@
 mod bytes;
 mod capture;
 mod portable;
+mod restore;
 mod root;
 
 pub use bytes::{ExactStorage, FileProof, StoredObject};
 pub use capture::*;
 pub use portable::*;
-pub use root::DEFAULT_BACKUP_ROOT;
+pub use restore::PgRestore;
+pub use root::{
+    DEFAULT_BACKUP_AGE_IDENTITY_FILE, DEFAULT_BACKUP_ROOT, publish_recovery_ready,
+    take_recovery_root,
+};
 
 pub use crate::cleanup::Error;

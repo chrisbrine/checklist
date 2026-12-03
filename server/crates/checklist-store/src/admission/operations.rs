@@ -37,9 +37,9 @@ pub struct Operation {
 }
 
 pub struct OperationRun {
-    id: Uuid,
-    revision: i64,
-    lease_epoch: i64,
+    pub(crate) id: Uuid,
+    pub(crate) revision: i64,
+    pub(crate) lease_epoch: i64,
     pub intent: ReceiptBody,
 }
 
@@ -287,6 +287,9 @@ async fn run_authority(
         _ => return Err(Error::Conflict),
     };
     let captured = lock_publication(db, removal, scope.project(), address.removes_content).await?;
+    if policy.prepares_new() {
+        policy.prepare_new(db).await?;
+    }
     check_caller(db, epoch, caller, scope).await?;
     policy
         .authorize(
@@ -351,6 +354,31 @@ impl Store {
         lease: &Lease,
         policy: &impl Authorize,
     ) -> Result<OperationRun, Error> {
+        self.start_operation_in_lane(caller, scope, id, lease, policy, false).await
+    }
+
+    /// The composed worker can take over an explicitly resumable workflow.
+    /// Each such handler reconciles its persisted original state before applying.
+    pub(crate) async fn start_resumable_operation(
+        &self,
+        caller: Caller<'_>,
+        scope: Scope<'_>,
+        id: Uuid,
+        lease: &Lease,
+        policy: &impl Authorize,
+    ) -> Result<OperationRun, Error> {
+        self.start_operation_in_lane(caller, scope, id, lease, policy, true).await
+    }
+
+    async fn start_operation_in_lane(
+        &self,
+        caller: Caller<'_>,
+        scope: Scope<'_>,
+        id: Uuid,
+        lease: &Lease,
+        policy: &impl Authorize,
+        reconcile_original: bool,
+    ) -> Result<OperationRun, Error> {
         let (mut tx, installation) = self.begin(Lane::Write).await?;
         let address = resolve(&mut tx, id, scope.project()).await?;
         run_authority(
@@ -381,20 +409,37 @@ impl Store {
             return Err(Error::Conflict);
         }
         check_operation_lease(&mut tx, self.identity, lease, id).await?;
+        let resuming = row.state == "running" && reconcile_original && matches!(
+            address.method.as_str(), "backup_create" | "backup_prune" | "backup_incomplete_retire"
+            | "media_round_delete" | "review_evidence_add"
+        );
         if row.state == "running" {
             if super::operation_binding::started_under(&mut tx, id, lease.epoch).await? {
                 return Err(Error::EffectRequiresReconciliation);
             }
-            interrupt_reclaimed_run(&mut tx, id).await?;
-            finish_lease(&mut tx, lease).await?;
-            tx.commit().await?;
-            return Err(Error::EffectRequiresReconciliation);
+            if !resuming {
+                interrupt_reclaimed_run(&mut tx, id).await?;
+                finish_lease(&mut tx, lease).await?;
+                tx.commit().await?;
+                return Err(Error::EffectRequiresReconciliation);
+            }
         }
         let intent = match (row.intent, row.intent_payload_id) {
             (Some(value), None) => ReceiptBody::Inline(value),
             (None, Some(id)) => ReceiptBody::Payload(id),
             _ => return Err(Error::Conflict),
         };
+        if resuming {
+            super::operation_binding::resume_exact(&mut tx, id, lease.epoch).await?;
+            require_live_lease(&mut tx, lease).await?;
+            tx.commit().await?;
+            return Ok(OperationRun {
+                id,
+                revision: row.revision,
+                lease_epoch: lease.epoch,
+                intent,
+            });
+        }
         super::operation_binding::record_start(&mut tx, id, lease.epoch).await?;
         let revision = sqlx::query_scalar!(
             r#"UPDATE checklist.operations SET state = 'running', revision = revision + 1,
@@ -429,6 +474,59 @@ impl Store {
     where
         F: for<'db> AsyncFnOnce(&'db mut PgConnection) -> Result<TransactionWork<Terminal>, Error>,
     {
+        let (mut tx, command, row) = self.lock_running_operation(caller, scope, run, lease, policy).await?;
+        let mut attempt = tx.begin().await?;
+        let work = apply(&mut attempt).await?;
+        let (events, wake_jobs) = match work.outcome {
+            outcome @ Terminal::Success(_) => {
+                attempt.commit().await?;
+                save_terminal(
+                    &mut tx,
+                    &command.principal,
+                    &command.command_id,
+                    &outcome,
+                    work.protected_refcount,
+                )
+                .await?;
+                set_succeeded(&mut tx, run.id).await?;
+                mark_semantic(&mut tx).await?;
+                (work.events, work.wake_jobs)
+            }
+            Terminal::Failure { code, body } => {
+                attempt.rollback().await?;
+                save_failure(&mut tx, &command, &row, &code, body.as_ref()).await?;
+                (Vec::new(), false)
+            }
+        };
+        finish_lease(&mut tx, lease).await?;
+        finish_transaction(tx, events, wake_jobs).await
+    }
+
+
+    pub(crate) async fn stage_running_operation<T>(
+        &self,
+        caller: Caller<'_>,
+        scope: Scope<'_>,
+        run: &OperationRun,
+        lease: &Lease,
+        policy: &impl Authorize,
+        stage: impl for<'db> AsyncFnOnce(&'db mut PgConnection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let (mut tx, _, _) = self.lock_running_operation(caller, scope, run, lease, policy).await?;
+        let result = stage(&mut tx).await?;
+        require_live_lease(&mut tx, lease).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    async fn lock_running_operation(
+        &self,
+        caller: Caller<'_>,
+        scope: Scope<'_>,
+        run: &OperationRun,
+        lease: &Lease,
+        policy: &impl Authorize,
+    ) -> Result<(sqlx::Transaction<'static, sqlx::Postgres>, CommandRow, OperationRow), Error> {
         let (mut tx, installation) = self.begin(Lane::Write).await?;
         let address = resolve(&mut tx, run.id, scope.project()).await?;
         let epoch = run_authority(
@@ -466,31 +564,7 @@ impl Store {
             tx.commit().await?;
             return Err(Error::ResultExpired);
         }
-        let mut attempt = tx.begin().await?;
-        let work = apply(&mut attempt).await?;
-        let (events, wake_jobs) = match work.outcome {
-            outcome @ Terminal::Success(_) => {
-                attempt.commit().await?;
-                save_terminal(
-                    &mut tx,
-                    &command.principal,
-                    &command.command_id,
-                    &outcome,
-                    work.protected_refcount,
-                )
-                .await?;
-                set_succeeded(&mut tx, run.id).await?;
-                mark_semantic(&mut tx).await?;
-                (work.events, work.wake_jobs)
-            }
-            Terminal::Failure { code, body } => {
-                attempt.rollback().await?;
-                save_failure(&mut tx, &command, &row, &code, body.as_ref()).await?;
-                (Vec::new(), false)
-            }
-        };
-        finish_lease(&mut tx, lease).await?;
-        finish_transaction(tx, events, wake_jobs).await
+        Ok((tx, command, row))
     }
 
     /// Use during startup after draining/fencing the previous worker runtime.
@@ -498,6 +572,19 @@ impl Store {
         let mut tx = begin_exclusive(&self.pool).await?;
         check_identity(&mut tx, self.identity, Some(Lane::Write)).await?;
         reconcile_operations(&mut tx, "OPERATION_INTERRUPTED").await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// Reconcile only the runtime lanes whose previous writer has stopped.
+    pub async fn restart_http_operations(&self) -> Result<(), Error> {
+        let mut tx = begin_exclusive(&self.pool).await?;
+        check_identity(&mut tx, self.identity, Some(Lane::Write)).await?;
+        reconcile_selected(&mut tx, "OPERATION_INTERRUPTED", &[
+            "backup_create", "backup_export", "backup_prune", "backup_prune_preview",
+            "backup_incomplete_preview", "backup_incomplete_retire", "restore_create", "restore_preview",
+            "media_round_delete", "review_evidence_add", "batch_review_record", "t3_thread_start",
+        ]).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -647,28 +734,33 @@ async fn repair_semantic_commits(db: &mut PgConnection, id: Option<Uuid>) -> Res
 }
 
 async fn reconcile_operations(db: &mut PgConnection, code: &str) -> Result<(), Error> {
+    reconcile_selected(db, code, &[]).await
+}
+
+async fn reconcile_selected(db: &mut PgConnection, code: &str, excluded: &[&str]) -> Result<(), Error> {
     repair_semantic_commits(db, None).await?;
-    sqlx::query!(
+    sqlx::query(
         "WITH terminal AS (SELECT clock_timestamp() AS now)
          UPDATE checklist.operations o SET state = 'failed', revision = o.revision + 1,
              recoverable = ($1 = 'OPERATION_INTERRUPTED' AND NOT first_terminal
-                 AND o.incarnation = i.incarnation),
+                 AND o.incarnation = i.incarnation AND o.method <> 't3_thread_start'),
              outcome_unknown = (o.outcome_unknown OR o.state = 'running'),
              interruption_code = $1, terminal_at = terminal.now,
              interruption_replay_until = terminal.now + interval '30 days'
          FROM checklist.installation i, terminal
-         WHERE o.state IN ('queued','running')",
-        code
+         WHERE o.state IN ('queued','running') AND NOT (o.method=ANY($2::text[]))",
     )
+    .bind(code).bind(excluded)
     .execute(&mut *db)
     .await?;
-    sqlx::query!(
+    sqlx::query(
         "UPDATE checklist.worker_jobs j SET state = 'suspended', lease_owner = NULL,
              lease_until = NULL, last_error_code = $1
          FROM checklist.operations o WHERE j.kind = 'operation' AND j.target_id = o.id::text
-           AND j.state IN ('ready','leased') AND o.state IN ('failed','succeeded')",
-        code
+           AND j.state IN ('ready','leased') AND o.state IN ('failed','succeeded')
+           AND NOT (o.method=ANY($2::text[]))",
     )
+    .bind(code).bind(excluded)
     .execute(db)
     .await?;
     Ok(())

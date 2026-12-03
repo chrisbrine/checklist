@@ -55,13 +55,13 @@ pub fn decode_arguments(bytes: &[u8]) -> Result<Value, Error> {
     Ok(args)
 }
 
-pub async fn submit(
-    service: &Retention,
-    access: &str,
-    project: &str,
+pub async fn submit<'a>(
+    service: &'a Retention,
+    access: &'a str,
+    project: &'a str,
     method: Method,
-    args: &Value,
-    mutation: Mutation<'_>,
+    args: &'a Value,
+    mutation: Mutation<'a>,
 ) -> Result<Receipt, RetentionError> {
     service
         .submit(access, project, method, args, mutation)

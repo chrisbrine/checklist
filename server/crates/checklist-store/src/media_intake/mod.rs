@@ -2,6 +2,7 @@
 
 mod capture;
 mod files;
+mod inspect;
 mod manifest;
 mod mapping;
 mod objects;

@@ -3,14 +3,13 @@
 use super::{
     Admission, Fault, Record,
     files::{FileVerifier, MediaFile, MediaInspection},
-    media, rule,
+    inspect, media, rule,
 };
 use checklist_objects::{
     backend::{BucketNames, Locator, Maintenance, ObjectProof, Signer, Transfer},
     s3::Bucket,
 };
-use futures_util::TryStreamExt;
-use object_store::{ObjectStoreExt, path::Path};
+use object_store::path::Path;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
@@ -23,6 +22,7 @@ pub struct MediaObjects {
     bucket: Bucket,
     buckets: BucketNames,
     signer: Option<Signer>,
+    inspections: Arc<tokio::sync::Semaphore>,
 }
 
 impl MediaObjects {
@@ -38,23 +38,51 @@ impl MediaObjects {
             bucket,
             buckets,
             signer,
+            inspections: Arc::new(tokio::sync::Semaphore::new(1)),
         }
     }
 
-    async fn classify_text(&self, file: MediaFile<'_>) -> Option<MediaInspection> {
-        if !file.text_candidate() || file.bucket != self.buckets.managed() {
+    pub async fn verify_approval(&self, attachment: &crate::identity::ApprovalAttachment) -> bool {
+        let Some((locator, bytes, sha256)) = (|| {
+            let locator = Locator::new(&attachment.bucket, &attachment.key).ok()?;
+            let bytes = u64::try_from(attachment.size).ok()?;
+            let sha256 = attachment.digest.as_slice().try_into().ok()?;
+            (locator.is_final_managed()
+                && locator.bucket() == self.buckets.managed()
+                && bytes <= 500 * 1024 * 1024)
+                .then_some((locator, bytes, sha256))
+        })() else {
+            return false;
+        };
+        let Ok(_permit) = self.inspections.try_acquire() else {
+            return false;
+        };
+        matches!(
+            tokio::time::timeout(
+                Duration::from_secs(20),
+                self.maintenance
+                    .verify(&locator, &ObjectProof { bytes, sha256 }),
+            )
+            .await,
+            Ok(Ok(()))
+        )
+    }
+
+    async fn classify(&self, file: MediaFile<'_>) -> Option<MediaInspection> {
+        if file.size > 500 * 1024 * 1024 || file.bucket != self.buckets.managed() {
             return None;
         }
         let locator = Locator::new(file.bucket, file.key).ok()?;
         if !locator.is_final_managed() {
             return None;
         }
-        let mut sha256 = [0; 32];
-        for (index, byte) in sha256.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(file.sha256.get(2 * index..2 * index + 2)?, 16).ok()?;
-        }
-        self.maintenance
-            .verify(
+        let digest: checklist_domain::identity::Digest =
+            serde_json::from_value(json!(file.sha256)).ok()?;
+        let sha256 = digest.as_bytes().try_into().ok()?;
+        let permit = self.inspections.clone().acquire_owned().await.ok()?;
+        let etag = self
+            .maintenance
+            .verified_etag(
                 &locator,
                 &ObjectProof {
                     bytes: file.size,
@@ -64,17 +92,53 @@ impl MediaObjects {
             .await
             .ok()?;
 
-        // The 4A verifier returns proof, so read a bounded copy for UTF-8 validation.
         let path = Path::parse(file.key).ok()?;
-        let mut stream = self.bucket.get(&path).await.ok()?.into_stream();
-        let mut bytes = Vec::new();
-        while let Some(part) = stream.try_next().await.ok()? {
-            if bytes.len().checked_add(part.len())? as u64 > file.size {
-                return None;
-            }
-            bytes.extend_from_slice(&part);
+        let source = inspect::Source {
+            bucket: &self.bucket,
+            path: &path,
+            etag: &etag,
+            size: file.size,
+        };
+        if file.text_candidate() {
+            let bytes = if file.size == 0 {
+                Vec::new()
+            } else {
+                source.read(0, file.size).await?
+            };
+            return file
+                .inspect_text(&bytes)
+                .or(Some(MediaInspection::Invalid("MEDIA_INVALID_TEXT")));
         }
-        file.inspect_text(&bytes)
+        let beginning = source.read(0, file.size.min(16)).await?;
+        if beginning.starts_with(b"\x89PNG\r\n\x1a\n") || beginning.starts_with(b"\xff\xd8") {
+            let bytes = source.read(0, file.size).await?;
+            return tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                inspect::image(&bytes).then_some(MediaInspection::Image)
+            }).await.ok().flatten();
+        }
+        if beginning.starts_with(b"RIFF") && beginning.get(8..12) == Some(b"WAVE") {
+            return Some(
+                source
+                    .wave(&beginning)
+                    .await
+                    .map_or(MediaInspection::Invalid("MEDIA_INVALID_WAVE"), |()| {
+                        MediaInspection::Audio
+                    }),
+            );
+        }
+        if beginning.get(4..8) == Some(b"ftyp") {
+            return Some(match source.movie().await {
+                Some(Ok(())) => MediaInspection::Video,
+                Some(Err(inspect::MovieIssue::UnsupportedCodec)) => {
+                    MediaInspection::Invalid("MEDIA_UNSUPPORTED_CODEC")
+                }
+                Some(Err(inspect::MovieIssue::Malformed)) | None => {
+                    MediaInspection::Invalid("MEDIA_INVALID_MOVIE")
+                }
+            });
+        }
+        None
     }
 
     pub(super) async fn grant(
@@ -162,7 +226,12 @@ impl FileVerifier for MediaObjects {
         &'a self,
         file: MediaFile<'a>,
     ) -> Pin<Box<dyn Future<Output = Option<MediaInspection>> + Send + 'a>> {
-        Box::pin(self.classify_text(file))
+        Box::pin(async move {
+            tokio::time::timeout(Duration::from_secs(30), MediaObjects::classify(self, file))
+                .await
+                .ok()
+                .flatten()
+        })
     }
 }
 

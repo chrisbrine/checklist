@@ -1,18 +1,26 @@
 //! Durable identity operations on the authoritative primary.
 
+mod assembly;
 mod broker;
 mod challenges;
 #[path = "../media_authoring/access.rs"]
 mod media_authoring_access;
 mod owner;
+mod source_archives;
+mod review_report;
 mod pairing;
 mod reauth;
 mod recovery;
 mod tokens;
+pub(crate) mod workflow;
 
-pub use broker::AgentEnroll;
+pub use assembly::{
+    ActivityAuthority, ApprovalAttachment, CommunicationProjection, CommunicationRead, ReceiptAddress, ReceiptLocator,
+};
+pub use broker::{AgentEnroll, SetupChallenge, SetupFinish};
 pub use challenges::Challenge;
-pub use owner::{AgentAction, CommandFuture, Mutation, OwnerCommand, OwnerHeaders, VerifiedOwner};
+pub use owner::{AgentAction, AgentCommand, CommandFuture, Mutation, OwnerCommand, OwnerHeaders, VerifiedOwner};
+pub(crate) use owner::check_agent_project as require_worker_action;
 pub use pairing::{ApprovedEnrollment, PairFinish, PairStart};
 pub use reauth::ReauthenticateFinish;
 pub use recovery::RecoveryFinish;
@@ -87,8 +95,10 @@ impl From<sqlx::Error> for AuthError {
 
 /// The token and code verifier key is purpose-specific and stays outside SQL.
 pub struct IdentityService {
-    store: Arc<Store>,
+    pub(crate) store: Arc<Store>,
     origin: Origin,
+    t3_origin: Option<Origin>,
+    source_maintenance: Option<Arc<checklist_objects::backend::Maintenance>>,
     key: hmac::Key,
     key_version: i32,
     operator: Arc<()>,
@@ -113,6 +123,8 @@ impl IdentityService {
             Self {
                 store: store.into(),
                 origin,
+                t3_origin: None,
+                source_maintenance: None,
                 key: hmac::Key::new(hmac::HMAC_SHA256, verifier_key),
                 key_version,
                 operator,
@@ -120,13 +132,26 @@ impl IdentityService {
             authority,
         ))
     }
+    pub fn with_t3_origin(mut self, origin: Option<Origin>) -> Self {
+        self.t3_origin = origin;
+        self
+    }
+    pub fn t3_origin(&self) -> Option<&Origin> {
+        self.t3_origin.as_ref()
+    }
+    pub fn with_source_maintenance(
+        mut self, backend: Option<Arc<checklist_objects::backend::Maintenance>>,
+    ) -> Self {
+        self.source_maintenance = backend;
+        self
+    }
 
     /// Called by the control plane as soon as primary continuity becomes unproved.
     pub fn block_primary(&self) {
         self.store.block_primary();
     }
 
-    fn require_operator(&self, authority: &OperatorAuthority) -> Result<(), Error> {
+    pub(crate) fn require_operator(&self, authority: &OperatorAuthority) -> Result<(), Error> {
         if !Arc::ptr_eq(&authority.0, &self.operator) {
             return Err(Error::Unauthorized);
         }

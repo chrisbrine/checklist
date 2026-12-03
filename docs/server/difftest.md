@@ -131,6 +131,25 @@ path, including the 3D provider. 6D uses the assembled submit/review path for th
 verified capture target. Component fixtures can run sooner. 9A and 9B qualify the same
 immutable candidate with the applicable integrated and installed gates.
 
+The Linux service receipt and the macOS Swift comparison receipt must name the
+same SHA-256 candidate. Bind that digest to the ordered source and fixture file
+paths and their content hashes before either run. Each receipt records the runner
+target and command. The Swift comparison manifest records the candidate and the
+SHA-256 of each comparison artifact. The Linux comparison consumes it through
+`CHECKLIST_3I_REFERENCE_DIR` and checks `CHECKLIST_3I_CANDIDATE` and each artifact
+digest. Set `CHECKLIST_3I_REQUIRE_REFERENCE` for promotion. A Linux-only run
+qualifies the service leg and carries no Swift comparison result.
+
+Use `server/scripts/service-gates.sh --candidate` before the reference run.
+It hashes the ordered server source and fixture paths and their contents.
+Set `CHECKLIST_3I_REFERENCE_DIR` and `CHECKLIST_3I_CANDIDATE` on the catalog
+or parity service-gate invocation to send the reference manifest and output
+to its disposable runner. The upload refuses a changed source digest. Catalog
+requires `catalog.json`. The project parity comparisons require
+`3A-result.json`. Use `CHECKLIST_3I_CASES` with comma-separated exact test names
+for a focused catalog, parity, projects, activity, communication, authority or review run.
+A focused rerun records only the cases it selected.
+
 | Suite | Required differential proofs |
 |---|---|
 | 2D | Worker read and denial, in-process Swift owner saves, and Rust signed owner saves with exact command/result/event correlation and worker readback. |

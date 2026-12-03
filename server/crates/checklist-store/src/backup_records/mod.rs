@@ -2,6 +2,7 @@
 
 mod consent;
 mod generations;
+mod production_prune;
 mod restore;
 
 pub use generations::{
@@ -9,9 +10,10 @@ pub use generations::{
     finish_retirement, prune_preview, publish_verified_backup, retiring, scan_prune_preview,
     stage_prune,
 };
+pub use production_prune::{complete_prune_member, next_prune_member, stage_prune_batch};
 pub use restore::{
     PreviewProject, PreviewSummary, RestoreResult, RestoreSelection, UnavailableContent,
-    VerifiedRestore, begin_restore, finish_restore, release_restore_hold,
+    VerifiedRestore, begin_restore, finish_restore, release_restore_hold, verify_isolated_restore,
 };
 
 use crate::{
@@ -45,13 +47,70 @@ impl BackupRecords {
         Self { store, identity }
     }
 
-    pub async fn submit(
+    pub async fn dismiss_attention(
         &self,
         access: &str,
-        project: Option<&str>,
-        method: Method,
         args: &Value,
         mutation: Mutation<'_>,
+    ) -> Result<Receipt, AuthError> {
+        let id = id(args, "failure_id")?;
+        if args.as_object().is_none_or(|args| args.len() != 1) {
+            return Err(Error::InvalidInput.into());
+        }
+        let failure = id.to_owned();
+        self.identity.submit_owner(
+            access,
+            OwnerCommand { method:"backup_attention_dismiss",project:None,command_id:mutation.command_id,
+                admission:mutation.admission,signature:mutation.signature,args,legacy_digest:None,
+                removal_scope:RemovalScope::Store,removes_content:false },
+            move |db, owner| {
+                let failure = failure.clone();
+                Box::pin(async move {
+                    lock(db).await?;
+                    let changed = sqlx::query(
+                        "UPDATE checklist.backup_generations SET revision=revision+1,
+                           details=details || jsonb_build_object('attention_dismissed_at',clock_timestamp(),
+                                                               'attention_owner_proof_id',$2::uuid)
+                         WHERE id=$1 AND id=(
+                           SELECT id FROM checklist.backup_generations
+                           WHERE (state='incomplete' AND details->>'failure_code'='NOT_FOUND')
+                              OR (state='complete' AND verified_at IS NOT NULL)
+                           ORDER BY created_at DESC,id DESC LIMIT 1
+                         ) AND state='incomplete' AND NOT (details ? 'attention_dismissed_at')",
+                    ).bind(&failure).bind(owner.proof_id()).execute(db).await?;
+                    if changed.rows_affected() == 0 {
+                        return Ok(TransactionWork::new(CommandOutcome::Complete(Terminal::Failure {
+                            code:"BACKUP_ATTENTION_CHANGED".into(),body:None,
+                        })));
+                    }
+                    let mut result = success(json!({"failure_id":failure,"dismissed":true}));
+                    result.events.push(event(None, None, owner.principal(), "backup_attention_dismissed",
+                        Some(owner.proof_id()), json!({"failure_id":failure})));
+                    Ok(result)
+                })
+            },
+        ).await
+    }
+
+    pub async fn storage_status(&self, access: &str) -> Result<Value, AuthError> {
+        self.owner_read(access, async |db| {
+            let latest: Option<Value> = sqlx::query_scalar(
+                "SELECT jsonb_build_object('backup_id',id,'state',state,'revision',revision,'verified_at',verified_at,
+                    'failure_code',details->'failure_code','attention_dismissed_at',details->'attention_dismissed_at')
+                 FROM checklist.backup_generations WHERE state IN ('incomplete','complete')
+                 ORDER BY created_at DESC,id DESC LIMIT 1",
+            ).fetch_optional(db).await?;
+            Ok(json!({"latest":latest}))
+        }).await
+    }
+
+    pub async fn submit<'a>(
+        &'a self,
+        access: &'a str,
+        project: Option<&'a str>,
+        method: Method,
+        args: &'a Value,
+        mutation: Mutation<'a>,
     ) -> Result<Receipt, AuthError> {
         validate(method, args)?;
         let audience = if access.starts_with("owner.access.") {
@@ -109,25 +168,29 @@ impl BackupRecords {
         let project = project.ok_or(Error::InvalidInput)?;
         Ok(self
             .identity
-            .submit_agent(
+            .submit_agent_boxed(
                 access,
-                project,
-                agent_action(method),
-                mutation.command_id,
-                mutation.admission,
-                args,
-                async move |db| {
-                    if method == Method::ApplyAnswer {
-                        return consent::refuse_answer(
-                            db,
-                            project,
-                            id(args, "request_id")?,
-                            id(args, "response_id")?,
-                        )
-                        .await;
-                    }
-                    require_worker_storage_policy(db, project).await?;
-                    Ok(queue(method, args, None))
+                crate::identity::AgentCommand {
+                    project,
+                    action: agent_action(method),
+                    mutation,
+                    args,
+                },
+                (project.to_owned(), args.clone(), method),
+                |db, (project, args, method)| {
+                    Box::pin(async move {
+                        if *method == Method::ApplyAnswer {
+                            return consent::refuse_answer(
+                                db,
+                                project,
+                                id(args, "request_id")?,
+                                id(args, "response_id")?,
+                            )
+                            .await;
+                        }
+                        require_worker_storage_policy(db, project).await?;
+                        Ok(queue(*method, args, None))
+                    })
                 },
             )
             .await?)

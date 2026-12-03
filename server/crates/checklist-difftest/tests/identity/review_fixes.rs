@@ -151,7 +151,7 @@ async fn signed_successor_generation_cannot_float_or_be_changed_after_signing() 
                 purpose,
             )
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     error_code(
         f.service

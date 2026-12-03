@@ -130,7 +130,9 @@ Effective rules · statuses · tags · routing · retention
 Use `GET /v1/projects/{project_id}/settings`, `/policy` and `/taxonomy` under
 the same project path. Only the `agent_rule_changes` control is editable. Submit
 that field through signed `project_settings_save` with the existing revision
-preconditions and field-level auth.
+preconditions and field-level auth. The server copies the complete current policy
+and records the new switch value in its next revision. A revision exposes the
+same policy while current and after a later save.
 
 ### Ticket detail and file inspection
 
@@ -240,13 +242,20 @@ which round and ready items will be published, including their targets and
 prospective review bases. Identify the single inspected item that will receive
 the decision. Require the inspected Draft target to be in the preview. If project
 context approval is required, present the exact context and obtain a separate
-signed `media_context_approve`. Refresh the preview and require confirmation of
-any changed scope or basis and inspection of any changed decision target.
+signed `media_context_approve`. Bind the displayed context ID and SHA-256, the
+project revision, the Draft round ID and revision, and its observed context token.
+When attention is pending, sign `media_context_reconcile` for the exact attention
+set and current round token before refreshing the preview. The Draft item read
+shows the prospective publication basis under the reconciled context. Refresh
+the preview and require confirmation of any changed scope or basis and
+inspection of any changed decision target.
 
 Use separate owner admissions, challenges, signatures and journal entries for
 publication and decision. Sign `media_round_publish` with the round revision,
 observed context token and each confirmed item's ID, revision, Draft target ID
-and prospective `review_basis_signature`. Wait for its committed result. Read
+and prospective `review_basis_signature`. The token commits to the ordered
+ready item and target revisions, and the server checks the complete ready set
+under the project work fence. Wait for its committed result. Read
 the current published item and round. Verify that the published target came
 from that publication and descends from the inspected Draft target with the
 confirmed basis. Sign
@@ -255,6 +264,11 @@ digest, item revision, published target ID and review basis signature. If an
 inspected target or decision basis changes, refuse the pending decision and
 require a new inspection. Stale publication preconditions refuse the whole
 publication.
+
+Attachment originals in `media_item_get` identify the managed version protected
+by the target's hold. Inspect that version through `attachment_read` with
+`object_version`. Direct managed originals use `media_original_read`. Confirm
+the version and digest of every required original before recording inspection.
 
 After interruption, recover the original publication receipt and resume from
 the exact published target if it committed. Recheck lineage and current
@@ -312,25 +326,11 @@ same communication records through MCP `message_send`.
 
 ### T3 Code on a ticket
 
-Show **Start in T3** in ticket detail when one qualified, enrolled machine and
-T3 project binding is available. Show the machine, T3 project, environment,
-verified workspace, provider and instance, and model before the owner signs.
-Sign the ticket revision and binding digest from that same preview using the
-[start contract](api.md#t3-code-host-adapter). If the binding changes, show the
-refusal and require a new preview and owner confirmation.
-The Checklist machine host runs T3's CLI in the `t3code` container. A successful
-host result links the returned thread to the ticket. The thread attaches with
-its own verified session. Starting, linking and opening leave assignment,
-claims and Triage membership as they were.
-
-Show **Open in T3** for a verified link. On Nalgrove use the approved T3 HTTPS
-origin and its `/threads/{environmentId}/{threadId}` route with the environment
-and thread verified by the host. The shipped web client redirects that path
-to its conversation route. T3's own access checks still apply. Qualify this
-navigation against the paired environment in 6B. If only the approved site
-is available, label the action **Open T3 site**. The Mac `t3 app [<path>]` command
-opens a local project in an already running desktop app. It takes a project
-directory and cannot target the Nalgrove thread by ID.
+**Start in T3** and **Open in T3** are hidden in this release. The server
+returns no start binding or thread link in the ticket read. When the read
+includes the approved T3 site origin, the client can show **Open T3 site**.
+Agents open their own T3 conversations and use Checklist through the shared
+MCP configuration and the approved broker. See [plan item 16](plan.md).
 
 Display the specific unavailable, refused, failed or unknown reason from the
 [adapter](api.md#t3-code-host-adapter). In MCP-only mode agents use the shim in
@@ -381,7 +381,7 @@ or operator routes do not gain agent authority. See the
 | Work Sessions table, health, attempt/checkpoint history, provider readiness and conversation access | **Merge** read views into Agents, ticket work and Connection. Open an already linked conversation only on explicit selection when its verified destination is available. |
 | Recover/revoke stopped work, save checkpoint, start/claim/release/submit, accept new rules, prepare continuation | **Agents** via `work_recover` or `work_takeover` subject to their distinct evidence rules, `work_checkpoint`, `work_claim`, `work_release`, `work_submit`, `policy_acknowledge`. **Drop** new general human implementation controls. Resolve actual in-flight owner work explicitly at cutover and retain its history. |
 | Legacy session access allow/revoke and non-provider manual access sheets | **Drop** legacy access controls. Security approvals and revocations use only the current signed issuer/grant paths with exact authority in Connection or Needs You. |
-| Native start, copy instructions, choose provider, prepare reviewer | **Agents** use the authorized host and review routes. On a ticket, **Start in T3** uses the scoped 6B host action; 6E's Codex composer fallback is separate and still needs owner Send. |
+| Native start, copy instructions, choose provider, prepare reviewer | **Agents** use the authorized host and review routes. **Start in T3** is hidden in this release. 6E's Codex composer fallback still needs owner Send. |
 | Review requirements editing, enqueue/retry review, start reviewer or finish accepted ticket | **Agents** via `project_settings_save` or `task_edit` for requirements; `review_request`, `work_claim`, `review_record`, `task_complete` for execution. |
 | Review targets and outcomes, findings and explicit waivers, reports, measured/test/playtest evidence | **Merge** evidence, prior targets, findings and verdicts into ticket evidence and assigned owner review. Agent waiver uses `finding_waive` only where permitted. Keep a signed owner waiver with exact finding and reason only when explicitly needed for owner decision. |
 | Needs You Requests/Your tickets, dock count, answer/check/file forms, snooze, cancel, historical replies | **Keep** the request and decision flow, including snoozed work and prior responses. **Merge** owner review, approvals and assigned verification into the same inbox. **Drop** the general owner implementation list and its count. |
@@ -405,6 +405,17 @@ explicit follow-on owner flow. Keep all decision and administration history.
 The cancelled personal-assistant features stay disabled. Agents displays actual
 machines and sessions, with no named assistant directory, subscription controls
 or general enrollment through a provider display record.
+
+### Codex composer fallback
+
+Ticket detail offers the draft action when the exact open ticket has a current
+`unavailable`, `refused` or `failed` Codex attempt. The signed preparation
+binds the selected ticket, revision and attempt. Opening the draft is a separate
+action and the owner presses Send in Codex with the ticket's enrolled workspace
+selected. The app shows a Send receipt after a verified native observation. The
+draft's reference helps correlate that observation. The new conversation attaches
+its own context through MCP. Assignment and claim still use their ordinary
+commands. [Native handoff contract](api.md#codex-ticket-handoff)
 
 ## Live updates, recovery and memory
 

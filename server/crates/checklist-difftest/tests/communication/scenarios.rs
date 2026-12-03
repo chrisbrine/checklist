@@ -736,16 +736,40 @@ pub async fn received() {
     assert_eq!(second.data["items"][0]["body_truncated"], true);
     assert_eq!(second.data["items"][0]["received"], false);
     assert_eq!(second.data["items"][0]["thread_closed"], false);
-    assert_eq!(
-        communication::received_body(&mut db, &subject, c.sid(HOLDER), PROJECT, id(&scoped))
-            .await
-            .unwrap(),
-        body
-    );
+    let mut snapshot = c.fixture.pool
+        .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+        .await
+        .unwrap();
+    let budget = std::sync::Arc::new(tokio::sync::Semaphore::new(body.len()));
+    let all_bytes = budget.clone().acquire_many_owned(body.len() as u32).await.unwrap();
+    let reserve = |length| {
+        assert_eq!(length, body.len());
+        budget.clone().try_acquire_many_owned(length as u32).ok()
+    };
+    // Within this snapshot, PostgreSQL counts both the length scan and the
+    // separate body fetch. A busy reservation must avoid that extra scan.
+    let scan_count = "SELECT (seq_scan+idx_scan)::bigint FROM pg_stat_xact_user_tables
+                      WHERE schemaname='checklist' AND relname='messages'";
+    let before: i64 = sqlx::query_scalar(scan_count).fetch_one(&mut *snapshot).await.unwrap();
+    let refused = communication::received_body(
+        &mut snapshot, &subject, c.sid(HOLDER), PROJECT, id(&scoped), reserve,
+    ).await;
+    assert!(matches!(refused, Err(checklist_store::projects::ReadError::Rule("PROJECTION_BUSY", _))));
+    let after_refusal: i64 = sqlx::query_scalar(scan_count).fetch_one(&mut *snapshot).await.unwrap();
+    drop(all_bytes);
+    let (received, held) = communication::received_body(
+        &mut snapshot, &subject, c.sid(HOLDER), PROJECT, id(&scoped), reserve,
+    ).await.unwrap();
+    let after_success: i64 = sqlx::query_scalar(scan_count).fetch_one(&mut *snapshot).await.unwrap();
+    assert_eq!(after_success - after_refusal, after_refusal - before + 1);
+    assert_eq!(received, body);
+    assert_eq!(budget.available_permits(), 0);
+    drop(held);
+    snapshot.commit().await.unwrap();
     assert!(
-        communication::received_body(&mut db, &subject, c.sid(ORCHESTRATOR), PROJECT, id(&scoped))
-            .await
-            .is_err()
+        communication::received_body(
+            &mut db, &subject, c.sid(ORCHESTRATOR), PROJECT, id(&scoped), |_| Some(()),
+        ).await.is_err()
     );
     c.worker(
         HOLDER,

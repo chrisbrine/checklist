@@ -68,10 +68,15 @@ journal rows, events, payload parts and nested imported envelopes. Strip reusabl
 authority, byte-bearing read results and local file capabilities. The portable
 format contains safe references and data only. An owner download uses the typed
 `portable_export` manifest and exact parts in `checklist-exports/portable/`.
-Full operator recovery images and manifests use the private backup filesystem.
+Full operator recovery images, object copies and manifests use binary `age`
+encryption on the private backup filesystem.
 On Nalgrove it defaults to `/mnt/pool/backups/checklist` on the HDD pool. Only
-the recovery worker can read the root. Recovery uses the selected verified dump
-and matching object bytes at its capture point.
+the recovery worker can read the root and its X25519 identity file. Recovery
+decrypts the selected dump and matching object bytes into private staging while
+checking their recorded sizes and digests. The protected root receives ciphertext
+throughout staging and publication. For manual recovery an operator can
+stream an artifact through `age -d -i <identity-file>` into private staging and
+check it against the same manifest before importing it.
 An operator-produced portable projection must pass the same allowlist before
 publication. See [backup and migration](objects.md#backup-and-migration).
 They may contain historical cryptographic verifier state, never plaintext live
@@ -135,7 +140,8 @@ sources. Record counts and reasons for exclusions. Store no secret in a move bun
    answers retain historical provenance without new proof or grant. Keep backup
    retention inactive until fresh signed rule consent in this incarnation. Refuse
    a legacy answer as `answer_from_other_installation` even after destination rebind.
-   Keep the legacy rule, answer and confirmation as history.
+   Keep the legacy rule, answer, confirmation, settings pin manifest digests and
+   upgrade protection receipts as history. Source backup paths supply no authority.
    Import stable legacy command namespaces and reserve each original accepted UUID
    before promotion. With signed owner and snapshot-continuity evidence, bind the
    historical owner aliases proven to be this installation owner to the stable
@@ -164,7 +170,9 @@ sources. Record counts and reasons for exclusions. Store no secret in a move bun
    round or its tombstone. If the Swift round row is physically absent, require
    the published receipt with exact project, `cause=media_round_delete`, matching
    round and deletion audit IDs, and its committed command lineage. The graph
-   must be settled. Verified pending byte cleanup retains its own state. Match the
+   must be settled. Kept-attachment audit pages use the cumulative item count as
+   their decimal offset. Replay returns the original ordered audit. Verified
+   pending byte cleanup retains its own state. Match the
    receipt's stored parent principal, command ID and intent digest to the
    captured command journal. Verify the graph first-reply marker names the
    same receipt, project and round, or verify the inline first reply against
@@ -241,6 +249,65 @@ only the preserved source admission and deliberately reconcile old pending effec
 Verify one successful legacy call. With either flag set, uncertain effect, missing
 journal or unavailable proof, keep both sides fenced and fix forward on the canonical
 target. A return to Swift then needs a separately approved and tested reconciliation
-of new records/files/receipts or explicit owner acceptance of exact loss. Keep
+of new records/files/receipts or explicit owner acceptance of exact loss. The
+uncertain-effect rule includes imported deliveries that remain quarantined without
+a native effect-attempt record. Keep
 the pre-upgrade backup and rollback material until verification of the upgraded
 installation. Then apply the [backup count and holds](objects.md#backup-and-migration).
+
+## Private importer hand-in
+
+The importer takes a private bundle directory and an independently approved
+SHA-256 of its exact `manifest.json`. Supply the original Swift capture manifest
+with `--capture-manifest`, the durable marker with `--source-fence`, and the same
+approved marker SHA-256 used for export with `--source-fence-sha256`. The importer
+reconstructs the 7Aa source fingerprint from the original manifest. The marker
+must name that capture manifest and match its bundle fence, incarnation and time.
+A destination is a freshly initialized
+PostgreSQL installation in `importing` mode and an isolated Garage namespace.
+The journal pins both manifest digests, the exact marker digest, the source and
+destination incarnations, target build and Garage endpoint and bucket. The importer
+also writes a unique namespace token under the private import prefix and verifies
+its bytes on resume and promotion. A changed input needs a separate destination.
+Within a family, binary COPY sends bounded buffers in one transaction. The digest,
+ordered identities, counts and final event head must agree before that family
+commits. A restart rereads completed source streams and resumes with the first
+uncommitted unit. A large interrupted family is reread from its start.
+
+Set `staging_budget_bytes` in the private operator profile. Provision isolated
+PostgreSQL and Garage volumes with independent capacity limits and leave headroom
+for PostgreSQL WAL, indexes, temporary files, and Garage's storage overhead. The
+importer checks the combined estimated first-pass cost and persists a charge before
+each COPY, projection and upload attempt. The account includes raw and projected
+rows, indexing and spill allowances, staging objects and each final scoped copy.
+Retries keep their earlier charges even when a failed write left no visible object
+or row. A charge that would reach the limit is refused before the write starts.
+
+Managed bytes stage under `system/imports/<incarnation>/<manifest-sha256>/<sha256>`.
+The importer opens the source read-only under a pinned directory. It reads back
+a staged S3 object to verify its length and digest before recording progress.
+A restart can adopt an already verified copy at that exact key. Unexpected
+bytes at a reserved key require reconciliation. Multipart uploads use parts of at
+most 8 MiB. The importer commits the exact upload ID before sending any parts.
+A retry aborts an incomplete recorded upload before it starts a new attempt. A
+failure between the multipart create and journaling can leave an empty upload.
+The importer finishes final object transfer and verification before taking the
+projection transaction. Projected references derive from verified source scope
+and inventory and require a matching final object journal entry.
+
+Application projections and the promotion boundary commit in one transaction.
+Unknown or unrepresentable business data leaves the destination importing.
+The importer records a separate projection digest for the independent verifier.
+The independent verifier signs the target graph digest, the exact source fence
+digest and all capture and destination identities. Two different public keys
+must validate that receipt and its exact owner approval. During promotion the
+importer holds a shared lock on the source fence marker and verifies the current
+owner signing key in PostgreSQL. Failed verification leaves the target
+unpromoted. The importer has no source write handle.
+
+The private recovery worker may pass independently verified restored PostgreSQL
+and managed bytes to the application recovery boundary after isolating and
+durably fencing the database. Recovery records the backup and verification
+digests, rotates the incarnation and epochs, and fences the restored credentials,
+sessions, claims and leases in one transaction. Fresh external key files, enrollment
+and an approved reopening are separate operations.

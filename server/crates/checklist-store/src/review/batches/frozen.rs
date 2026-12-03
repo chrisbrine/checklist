@@ -349,7 +349,7 @@ async fn dispatch(
             }
         }
         if batch["phase"] == "review" {
-            super::super::targets::validate_claim_target(db, &prepared.project, &input, subject)
+            super::super::targets::validate_claim_target_with_archives(db, &prepared.project, &input, subject, &prepared.archives)
                 .await
                 .map_err(fault)?;
         }

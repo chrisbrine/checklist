@@ -1,6 +1,6 @@
 //! Compile the owning route fragment before shared router assembly.
 
-use checklist_api::identity;
+use checklist_api::{base, identity};
 
 mod admission;
 mod gate;

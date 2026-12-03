@@ -1,7 +1,18 @@
 use super::*;
-use checklist_domain::communication::Audience;
+use checklist_domain::{communication::Audience, identity::Permission};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+const PICKUP_ROLES: [&str; 3] = ["worker", "reviewer", "orchestrator"];
+
+pub fn pickup_actions(method: &'static str) -> [crate::identity::AgentAction; 3] {
+    PICKUP_ROLES.map(|role| crate::identity::AgentAction {
+        method,
+        capability: method,
+        role,
+        permission: if method == "session_inbox" { Permission::Read } else { Permission::Write },
+    })
+}
 
 #[derive(sqlx::FromRow)]
 pub(super) struct LiveSession {
@@ -21,9 +32,9 @@ pub(super) struct DesignationFence {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-pub(super) struct ReplyGrant {
-    pub project_grant_generation: i64,
-    pub designation: Option<DesignationFence>,
+pub(crate) struct ReplyGrant {
+    pub(super) project_grant_generation: i64,
+    pub(super) designation: Option<DesignationFence>,
 }
 
 pub(super) async fn live_session(
@@ -53,21 +64,25 @@ pub(super) async fn live_session(
            AND mg.generation=b.machine_grant_generation
            AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND g.revoked_at IS NULL
            AND w.revoked_at IS NULL AND mg.revoked_at IS NULL
+           AND ($3::text IS DISTINCT FROM 'session_inbox'
+                OR (s.state='active' AND (b.attestation->'roles') ?| $4))
            AND ($3::text IS NULL OR (g.capabilities ? $3 AND wc.capabilities ? $3
                  AND mg.capabilities ? $3 AND (b.attestation->'capabilities') ? $3))
          FOR SHARE OF s,i,sp,g,b,w,wc,m,mg",
-    ).bind(project).bind(session).bind(capability).fetch_optional(db).await?)
+    ).bind(project).bind(session).bind(capability).bind(&PICKUP_ROLES[..]).fetch_optional(db).await?)
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Target {
     pub session: String,
+    pub display: String,
     pub generation: i64,
     pub role: &'static str,
     pub attempt: Option<String>,
     pub grant: ReplyGrant,
     pub label: Option<String>,
     pub triage: Option<String>,
+    pub orchestration: Option<String>,
 }
 
 impl LiveSession {
@@ -82,18 +97,21 @@ impl LiveSession {
         let grant = self.grant();
         Target {
             session: self.session_id,
+            display: self.label,
             generation: self.generation,
             role,
             attempt,
             grant,
             label: None,
             triage: None,
+            orchestration: None,
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Route {
+    pub message_id: Option<String>,
     pub targets: BTreeMap<String, Target>,
     pub stale: Option<Value>,
     pub pickup: bool,
@@ -153,7 +171,8 @@ pub(super) async fn handlers(
                ORDER BY child,session_id,id",
         ).bind(project).bind(task).fetch_all(&mut *db).await?;
         for h in handlers {
-            if let Some(session) = recipient(db, project, &h.session_id).await?
+            if let Some(session) =
+                recipient(db, project, &h.session_id).await?
                 && session.generation == h.generation
             {
                 if holder_label.is_none() {
@@ -228,6 +247,7 @@ pub(super) async fn handlers(
                 let mut copy = session.target("triage_orchestrator", None);
                 copy.label = Some(copy_label);
                 copy.triage = Some(o.triage_id);
+                copy.orchestration = Some(o.id);
                 route.add(copy);
             }
         } else if audience == Audience::Orchestrator {
@@ -265,4 +285,24 @@ pub(super) async fn designated_recipient(
             .await?
             .map(|(_, live)| live),
     )
+}
+
+pub(crate) async fn check_delivery_recipient(
+    db: &mut PgConnection,
+    project: &str,
+    session: &str,
+    generation: i64,
+    grant: ReplyGrant,
+) -> Result<bool, Error> {
+    let live = if grant.designation.is_some() {
+        designated_recipient(db, session).await
+    } else {
+        live_session(db, project, session, Some("session_inbox")).await
+    };
+    let live = match live {
+        Ok(live) => live,
+        Err(Fault::Store(error)) => return Err(error),
+        Err(Fault::Rule(..)) => return Ok(false),
+    };
+    Ok(live.is_some_and(|live| live.generation == generation && live.grant() == grant))
 }

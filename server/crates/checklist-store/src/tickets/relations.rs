@@ -252,14 +252,16 @@ async fn duplicate(
     p: &str,
     source: &Value,
     target: &str,
-    relation: &str,
-    alias: bool,
+    redirect_relation: Option<&str>,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
 ) -> Result<(), Fault> {
     retirement_safe(db, p, source).await?;
     let id = source["id"].as_str().ok_or(Error::Conflict)?;
     sqlx::query("UPDATE checklist.tickets SET details=details || jsonb_build_object('disposition','superseded','duplicate_of_task_id',$3::text)
         WHERE project_id=$1 AND id=$2").bind(p).bind(id).bind(target).execute(&mut *db).await?;
-    if alias {
+    super::finish_terminal_transition(db, p, id, actor, events).await?;
+    if let Some(relation) = redirect_relation {
         sqlx::query("INSERT INTO checklist.workflow_records (id,project_id,task_id,family,revision,state,created_at,details)
             VALUES($1,$2,$3,'task_alias',1,'active',statement_timestamp(),$4)").bind(new_id()).bind(p).bind(id)
             .bind(json!({"namespace":"duplicate_redirect","alias":source["key"],"target_task_id":target,"relation_id":relation}))
@@ -313,7 +315,7 @@ pub(super) async fn link(
             validate(db, p, source, target, kind, "active").await?;
             let relation = new_id();
             if kind == "duplicate_of" {
-                duplicate(db, p, &task, target, &relation, true).await?;
+                duplicate(db, p, &task, target, Some(&relation), actor, events).await?;
             }
             let edge = sqlx::query_scalar(concat!("INSERT INTO checklist.relations AS r
                 (project_id,id,revision,source_task_id,target_task_id,relation,required,state,created_at)
@@ -437,7 +439,7 @@ pub(super) async fn import(
                     .transpose()?;
                 data["state"] = json!(state);
                 if state == "active" && kind == "duplicate_of" {
-                    duplicate(db, p, &task, target_ref, &key, false).await?;
+                    duplicate(db, p, &task, target_ref, None, actor, events).await?;
                     bump(db, p, source).await?;
                 }
                 sqlx::query("INSERT INTO checklist.relations (project_id,id,revision,source_task_id,target_task_id,relation,required,state,created_at,details)

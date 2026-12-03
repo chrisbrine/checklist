@@ -6,7 +6,7 @@ mod operation_binding;
 mod operations;
 mod proof;
 
-pub(crate) use authority::check_caller;
+pub(crate) use authority::{CommandScope, DesignatedProject, check_caller, designated_request_method};
 pub use authority::{Access, Authorize, Caller, IssuerKind, Scope};
 pub use commands::{
     Command, CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Terminal,

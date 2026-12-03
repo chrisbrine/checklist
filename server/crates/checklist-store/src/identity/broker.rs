@@ -4,6 +4,7 @@ use super::{AuthError, Challenge, Credentials, IdentityService, json, now, store
 use crate::base::{Error, Lane};
 use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, Envelope, KeyPurpose, MachineApproval, Permission, Signature,
+    WorkspaceSetup, PROJECT_SETUP, PROJECT_SETUP_METHOD,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -20,6 +21,22 @@ pub struct AgentEnroll {
     pub challenge_id: Uuid,
     pub command_id: Uuid,
     pub binding: BrokerBinding,
+    pub signature: Signature,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupChallenge {
+    pub setup: WorkspaceSetup,
+    pub arguments: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupFinish {
+    pub setup: WorkspaceSetup,
+    pub arguments: Value,
+    pub challenge_id: Uuid,
     pub signature: Signature,
 }
 
@@ -41,6 +58,146 @@ struct BrokerRecord {
 }
 
 impl IdentityService {
+    pub async fn project_setup_challenge(
+        &self,
+        access: &str,
+        request: SetupChallenge,
+    ) -> Result<Challenge, AuthError> {
+        let (mut db, state) = self.store.begin(Lane::Write).await?;
+        let machine = self
+            .check_access(&mut db, access, Audience::Machine, state.authority_epoch)
+            .await?;
+        let spec = setup_spec(
+            &mut db,
+            &machine,
+            &request.setup,
+            request.arguments.as_ref(),
+        )
+        .await?;
+        let challenge = self.new_challenge(&mut db, spec).await?;
+        db.commit().await?;
+        Ok(challenge)
+    }
+
+    pub async fn finish_project_setup(
+        &self,
+        access: &str,
+        request: SetupFinish,
+    ) -> Result<Value, AuthError> {
+        let (mut db, state) = self.store.begin(Lane::Write).await?;
+        let epoch = state.authority_epoch;
+        let machine = self
+            .check_access(&mut db, access, Audience::Machine, epoch)
+            .await?;
+        // The machine row serializes two setup attempts before either can
+        // claim an unused workspace. Ordinary enrollments use existing grants.
+        let _: String = sqlx::query_scalar(
+            "SELECT issuer_id::text FROM checklist.identity_machines WHERE issuer_id=$1 FOR UPDATE",
+        )
+        .bind(&machine.id)
+        .fetch_one(&mut *db)
+        .await?;
+        let spec = setup_spec(&mut db, &machine, &request.setup, Some(&request.arguments)).await?;
+        let command = spec.command_id.ok_or(Error::InvalidInput)?;
+        let row = self
+            .challenge_row(&mut db, request.challenge_id, epoch, Some(&machine.id))
+            .await?;
+        let envelope = self.bound_envelope(&row, request.challenge_id, &spec, command)?;
+        current_key(
+            &mut db,
+            &machine.id,
+            machine.generation,
+            KeyPurpose::MachineAttestation,
+        )
+        .await?
+        .verify(&envelope, &request.signature)
+        .map_err(|_| Error::Unauthorized)?;
+        let replay: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT FROM checklist.auth_challenges c
+             JOIN checklist.identity_challenge_bindings b ON b.challenge_id=c.id
+             WHERE c.issuer_id=$1 AND c.purpose=$2 AND b.command_id=$3 AND c.used_at IS NOT NULL)",
+        )
+        .bind(&machine.id)
+        .bind(PROJECT_SETUP)
+        .bind(command)
+        .fetch_one(&mut *db)
+        .await?;
+        if replay {
+            return Err(Error::Unauthorized.into());
+        }
+        consume(&mut db, request.challenge_id).await?;
+
+        let mut binding = request.setup.binding;
+        binding.roles.retain(|role| role == "worker");
+        let mut arguments = request.arguments;
+        let fields = arguments.as_object_mut().ok_or(Error::InvalidInput)?;
+        fields.remove("root_path");
+        fields.remove("command_id");
+        let actor = crate::projects::Actor {
+            principal: machine.principal.clone(),
+            issuer: machine.id.clone(),
+            generation: machine.generation,
+            key_version: self.key_version,
+            proof: None,
+            command_id: command.to_string(),
+        };
+        let mut events = Vec::new();
+        let project = crate::projects::create(&mut db, &arguments, &actor, &mut events)
+            .await
+            .map_err(|error| match error {
+                crate::projects::Fault::Store(error) => error,
+                crate::projects::Fault::Rule(_, _) => Error::InvalidInput,
+            })?;
+        let project_id = project["id"].as_str().ok_or(Error::Conflict)?;
+        sqlx::query(
+            "INSERT INTO checklist.workspace_grants
+            (id,project_id,machine_id,revision,root_ref,root_fingerprint,binding_scope,permission)
+            VALUES ($1,$2,$3,1,$4,$5,$6,'write')",
+        )
+        .bind(&binding.workspace_id)
+        .bind(project_id)
+        .bind(&machine.id)
+        .bind(&binding.root_ref)
+        .bind(binding.root_fingerprint.as_bytes())
+        .bind(&binding.binding_scope)
+        .execute(&mut *db)
+        .await?;
+        let capabilities = json(&binding.capabilities)?;
+        sqlx::query("INSERT INTO checklist.identity_workspace_capabilities(workspace_id,capabilities) VALUES ($1,$2)")
+            .bind(&binding.workspace_id).bind(&capabilities).execute(&mut *db).await?;
+        sqlx::query("UPDATE checklist.project_grants SET capabilities=$3 WHERE project_id=$1 AND issuer_id=$2")
+            .bind(project_id).bind(&machine.id).bind(&capabilities).execute(&mut *db).await?;
+        // New projects are visible to the installation's one owner principal.
+        sqlx::query(
+            "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,capabilities)
+            SELECT $1,i.id,1,'{}' FROM checklist.issuer_bindings i
+            JOIN checklist.identity_owner_state s ON s.principal=i.principal AND s.initialized
+            WHERE i.kind='owner_device' AND i.revoked_at IS NULL",
+        )
+        .bind(project_id)
+        .execute(&mut *db)
+        .await?;
+        let workspace = machine_workspace(&mut db, &machine.id, &binding).await?;
+        let (session, generation, _) = bind_session(
+            &mut db,
+            &machine.id,
+            machine.generation,
+            &binding,
+            &workspace,
+            None,
+        )
+        .await?;
+        for event in &mut events {
+            event.actor = session.clone();
+        }
+        let credentials = self
+            .issue_family(&mut db, epoch, Audience::Agent, &session, generation)
+            .await?;
+        crate::base::mark_semantic(&mut db).await?;
+        crate::events::finish_transaction(db, events, false).await?;
+        Ok(json!({"project":project,"credentials":credentials}))
+    }
+
     pub async fn agent_challenge(
         &self,
         machine_access: &str,
@@ -72,13 +229,59 @@ impl IdentityService {
         request: AgentEnroll,
     ) -> Result<Credentials, AuthError> {
         request.binding.validate().map_err(Error::from)?;
+        let principal = self.authenticate(machine_access, Audience::Machine).await?;
+        match self.enroll_agent_once(machine_access, &request, &principal.id).await {
+            Err(AuthError::Store(error)) if error.sqlstate() == Some("40001") => {
+                self.enroll_agent_once(machine_access, &request, &principal.id).await
+            }
+            result => result,
+        }
+    }
+
+    async fn enroll_agent_once(
+        &self,
+        machine_access: &str,
+        request: &AgentEnroll,
+        machine_id: &str,
+    ) -> Result<Credentials, AuthError> {
         let (mut tx, installation) = self.store.begin(Lane::Write).await?;
         let epoch = installation.authority_epoch;
+        let binding = &request.binding;
+        let enrollment_project: String = sqlx::query_scalar(
+            "SELECT project_id::text FROM checklist.workspace_grants WHERE id=$1 AND machine_id=$2",
+        )
+        .bind(&binding.workspace_id)
+        .bind(machine_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(Error::Unauthorized)?;
+        let native_key = native_key(binding)?;
+        let discovered: Option<String> = sqlx::query_scalar(
+            "SELECT session_id::text FROM checklist.native_conversations
+             WHERE issuer_lineage_id=$1 AND provider=$2 AND native_conversation_id=$3
+               AND native_subagent_id IS NOT DISTINCT FROM $4",
+        )
+        .bind(machine_id)
+        .bind(&binding.provider)
+        .bind(&native_key)
+        .bind(binding.subagent.as_deref())
+        .fetch_optional(&mut *tx)
+        .await?;
+        let fences = if let Some(session) = discovered.as_deref() {
+            Some(crate::triages::lock_session_work(&mut tx, session, Some(&enrollment_project)).await?)
+        } else {
+            None
+        };
         let machine = self
             .check_access(&mut tx, machine_access, Audience::Machine, epoch)
             .await?;
-        let binding = &request.binding;
+        if machine.id != machine_id {
+            return Err(Error::Unauthorized.into());
+        }
         let workspace = machine_workspace(&mut tx, &machine.id, binding).await?;
+        if workspace.project_id != enrollment_project {
+            return Err(crate::triages::retry_discovery(&mut tx).await.into());
+        }
         let spec = agent_spec(
             &machine.id,
             machine.generation,
@@ -103,21 +306,97 @@ impl IdentityService {
         .map_err(|_| Error::Unauthorized)?;
         verify_parent(&mut tx, &machine.id, binding).await?;
         consume(&mut tx, request.challenge_id).await?;
-        let (session, generation) = bind_session(
+        let (session, generation, authority_change) = bind_session(
             &mut tx,
             &machine.id,
             machine.generation,
             binding,
             &workspace,
+            discovered.as_deref(),
         )
         .await?;
         let credentials = self
             .issue_family(&mut tx, epoch, Audience::Agent, &session, generation)
             .await?;
+        let events = match (fences, authority_change) {
+            (Some(fences), Some(change)) => crate::triages::reconcile_session_authority(
+                &mut tx,
+                &fences,
+                crate::triages::WorkAttribution {
+                    principal: &machine.principal,
+                    session: Some((&session, generation)),
+                    owner_proof: None,
+                },
+                change,
+            ).await?,
+            (None, None) => Vec::new(),
+            _ => return Err(Error::Conflict.into()),
+        };
         crate::base::mark_semantic(&mut tx).await?;
-        tx.commit().await?;
+        crate::events::finish_transaction(tx, events, false).await?;
         Ok(credentials)
     }
+}
+
+async fn setup_spec<'a>(
+    db: &mut PgConnection,
+    machine: &'a super::Subject,
+    setup: &WorkspaceSetup,
+    arguments: Option<&Value>,
+) -> Result<ChallengeSpec<'a>, Error> {
+    setup.validate()?;
+    let binding = &setup.binding;
+    let command_id = arguments
+        .map(|args| {
+            let fields = args.as_object().ok_or(Error::InvalidInput)?;
+            if fields.keys().any(|key| {
+                !matches!(
+                    key.as_str(),
+                    "command_id" | "name" | "key_prefix" | "root_path" | "icon" | "accent"
+                )
+            }) || fields.values().any(|value| !value.is_string())
+                || !args["name"].is_string()
+            {
+                return Err(Error::InvalidInput);
+            }
+            if fields
+                .get("root_path")
+                .is_some_and(|root| root != &setup.workspace_path)
+            {
+                return Err(Error::Unauthorized);
+            }
+            args["command_id"]
+                .as_str()
+                .and_then(|id| Uuid::parse_str(id).ok())
+                .filter(|id| !id.is_nil())
+                .ok_or(Error::InvalidInput)
+        })
+        .transpose()?;
+    let free: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.identity_machines WHERE issuer_id=$1 AND providers ? $2)
+         AND NOT EXISTS(SELECT FROM checklist.workspace_grants
+             WHERE id=$3 OR (machine_id=$1 AND (root_ref=$4 OR root_fingerprint=$5)))
+         AND NOT EXISTS(SELECT FROM checklist.native_conversations
+             WHERE provider=$2 AND native_conversation_id=$6 AND native_subagent_id IS NULL)",
+    ).bind(&machine.id).bind(&binding.provider).bind(&binding.workspace_id).bind(&binding.root_ref)
+        .bind(binding.root_fingerprint.as_bytes()).bind(native_key(binding)?).fetch_one(&mut *db).await?;
+    if !free {
+        return Err(Error::Unauthorized);
+    }
+    Ok(ChallengeSpec {
+        epoch: machine.epoch,
+        issuer_id: &machine.id,
+        issuer_exists: true,
+        generation: machine.generation,
+        purpose: PROJECT_SETUP,
+        method: PROJECT_SETUP_METHOD,
+        project: None,
+        grant_generation: None,
+        command_id,
+        digest: setup.digest(arguments)?,
+        enrollment: None,
+        expires: now(db).await? + Duration::seconds(60),
+    })
 }
 
 fn agent_spec<'a>(
@@ -285,9 +564,9 @@ async fn bind_session(
     machine_generation: i64,
     binding: &BrokerBinding,
     workspace: &Workspace,
-) -> Result<(String, i64), Error> {
-    let native_key =
-        Digest::canonical(&[&binding.native_installation, &binding.conversation])?.to_string();
+    discovered: Option<&str>,
+) -> Result<(String, i64, Option<crate::triages::SessionAuthorityChange>), Error> {
+    let native_key = native_key(binding)?;
     // Serialize on the full verified native identity across machines. A
     // cross-lineage move needs an independent continuity decision.
     let exclusion_key = Digest::canonical(&(&binding.provider, &native_key, &binding.subagent))?;
@@ -320,7 +599,10 @@ async fn bind_session(
     )
     .fetch_optional(&mut *db)
     .await?;
-    let (session, generation) = if let Some(session) = existing {
+    if existing.as_deref() != discovered {
+        return Err(crate::triages::retry_discovery(db).await);
+    }
+    let (session, generation, change) = if let Some(session) = existing {
         let issuer = live_issuer(db, &session, true).await?;
         let prior = broker_record(db, &session, issuer.generation).await?;
         let prior_binding: BrokerBinding = stored(prior.attestation)?;
@@ -349,18 +631,14 @@ async fn bind_session(
         )
         .execute(&mut *db)
         .await?;
-        reconcile_triage(
-            db,
-            &session,
-            issuer.generation,
-            generation,
-            binding,
-            &prior_binding,
-            prior.workspace_revision == workspace.workspace_revision
+        let change = crate::triages::SessionAuthorityChange::Reenrolled {
+            prior_generation: issuer.generation,
+            new_generation: generation,
+            preserve_binding: prior_binding == *binding && binding.roles.contains("orchestrator")
+                && prior.workspace_revision == workspace.workspace_revision
                 && prior.machine_grant_generation == workspace.machine_grant_generation,
-        )
-        .await?;
-        (session, generation)
+        };
+        (session, generation, Some(change))
     } else {
         let id = Uuid::new_v4().to_string();
         insert_issuer(db, &id, &id, Audience::Agent, None).await?;
@@ -391,7 +669,7 @@ async fn bind_session(
         )
         .execute(&mut *db)
         .await?;
-        (id, 1)
+        (id, 1, None)
     };
     let allowed: BTreeSet<String> = stored(workspace.capabilities.clone())?;
     let effective: BTreeSet<&String> = allowed.intersection(&binding.capabilities).collect();
@@ -426,7 +704,7 @@ async fn bind_session(
             SET generation=checklist.session_projects.generation+1, status='active'",
         project, &session, &binding.workspace_id,
     ).execute(db).await?;
-    Ok((session, generation))
+    Ok((session, generation, change))
 }
 
 fn same_native_scope(prior: &BrokerBinding, current: &BrokerBinding) -> bool {
@@ -441,27 +719,8 @@ fn same_native_scope(prior: &BrokerBinding, current: &BrokerBinding) -> bool {
         && prior.binding_scope == current.binding_scope
 }
 
-async fn reconcile_triage(
-    db: &mut PgConnection,
-    session: &str,
-    prior_gen: i64,
-    new_gen: i64,
-    binding: &BrokerBinding,
-    prior: &BrokerBinding,
-    grants_match: bool,
-) -> Result<(), Error> {
-    let keep = grants_match && prior == binding && binding.roles.contains("orchestrator");
-    sqlx::query!(
-        "UPDATE checklist.triage_orchestrations
-         SET authorization_generation=CASE WHEN $4 AND authorization_generation=$2 THEN $3
-                                           ELSE authorization_generation END,
-             ended_at=CASE WHEN $4 AND authorization_generation=$2 THEN NULL ELSE clock_timestamp() END,
-             state=CASE WHEN $4 AND authorization_generation=$2 THEN state ELSE 'fenced' END,
-             revision=revision+1
-         WHERE session_id=$1 AND ended_at IS NULL",
-        session, prior_gen, new_gen, keep,
-    ).execute(db).await?;
-    Ok(())
+fn native_key(binding: &BrokerBinding) -> Result<String, Error> {
+    Ok(Digest::canonical(&[&binding.native_installation, &binding.conversation])?.to_string())
 }
 
 async fn broker_record(

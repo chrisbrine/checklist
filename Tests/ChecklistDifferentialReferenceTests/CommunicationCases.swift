@@ -4,6 +4,18 @@ import XCTest
 @testable import ChecklistCore
 
 final class CommunicationCases: XCTestCase {
+    func testPreparedMentions() throws {
+        guard let path = ProcessInfo.processInfo.environment["CHECKLIST_3I_MENTIONS_RUN"] else {
+            throw XCTSkip("Run through the 3I Swift reference")
+        }
+        let root = URL(fileURLWithPath: path, isDirectory: true)
+        let fixture = try CommunicationReference(root)
+        defer { try? fixture.router.closeStore() }
+        let trace = try fixture.preparedMentions()
+        try JSONSerialization.data(withJSONObject: trace, options: [.sortedKeys])
+            .write(to: root.appendingPathComponent("observed.json"), options: .withoutOverwriting)
+    }
+
     func test3E() throws {
         guard let path = ProcessInfo.processInfo.environment["CHECKLIST_3E_RUN"] else {
             throw XCTSkip("Run with a disposable 3E fixture directory")
@@ -69,12 +81,14 @@ private final class CommunicationReference: @unchecked Sendable {
         return "UNEXPECTED_SUCCESS"
     }
 
-    func worker(_ role: String) throws -> Caller {
+    func worker(_ role: String, label: String? = nil) throws -> Caller {
         let sid = uuid()
         let installation = "fixture-\(role)"
         let domain = "codex:\(installation)"
-        _ = try command("session_register", ["session_id": sid, "installation": installation,
-            "provider": "codex", "role": "worker", "workspace": workspace.path, "execution_domain": domain])
+        var fields: JSON = ["session_id": sid, "installation": installation,
+            "provider": "codex", "role": "worker", "workspace": workspace.path, "execution_domain": domain]
+        fields["label"] = label
+        _ = try command("session_register", fields)
         return Caller(role: "worker", installation: installation, projectIDs: [project],
                       sessionID: sid, workspace: workspace.path, executionDomain: domain)
     }
@@ -86,6 +100,48 @@ private final class CommunicationReference: @unchecked Sendable {
     }
 
     func id(_ record: JSON) -> String { record["id"] as! String }
+
+    func preparedMentions() throws -> JSON {
+        let sender = try worker("mention-sender")
+        let target = try worker("mention-target", label: "Target worker")
+        _ = try worker("mention-duplicate", label: "Target worker")
+        let taskID = id(try task("Ordinary mention fixture"))
+        let body = "Préface @{Target worker} `@literal`"
+        var note: JSON = ["task_id": taskID, "body": body]
+        let literal = try command("message_mentions_prepare", [
+            "task_id": taskID, "body": "mail@example.org \\@escaped `@literal`\n~~~\n@literal\n~~~\n@ze\u{301}"
+        ], sender)
+        let literalTokens = try XCTUnwrap(literal["tokens"] as? [JSON])
+        XCTAssertEqual(literalTokens.count, 1)
+        let rawRefusal = try refusal { try command("message_send", note, sender) }
+        let ambiguous = try command("message_mentions_prepare", note, sender)
+        let tokens = try XCTUnwrap(ambiguous["tokens"] as? [JSON])
+        XCTAssertEqual(tokens.count, 1)
+        let token = try XCTUnwrap(tokens.first)
+        let candidates = try XCTUnwrap(token["candidates"] as? [JSON])
+        let choice = try XCTUnwrap(candidates.compactMap { $0["target"] as? JSON }
+            .first { $0["session_id"] as? String == target.sessionID })
+        var prepare = note
+        prepare["selections"] = [["start": try XCTUnwrap(token["start"]),
+                                  "end": try XCTUnwrap(token["end"]), "target": choice]]
+        let prepared = try command("message_mentions_prepare", prepare, sender)
+        note["mention_target"] = try XCTUnwrap(prepared["mention_target"])
+        var changed = note
+        changed["body"] = body + "!"
+        let changedBody = try refusal { try command("message_send", changed, sender) }
+        let sent = try command("message_send", note, sender)
+        let deliveries = try XCTUnwrap(sent["deliveries"] as? [JSON])
+        XCTAssertEqual(deliveries.compactMap { $0["recipient_session_id"] as? String }, [target.sessionID!])
+        return [
+            "literal_query": try XCTUnwrap(literalTokens.first?["query"]),
+            "unprepared": rawRefusal, "ambiguous": try XCTUnwrap(ambiguous["state"]),
+            "start": try XCTUnwrap(token["start"]), "end": try XCTUnwrap(token["end"]),
+            "candidates": candidates.count, "prepared": try XCTUnwrap(prepared["state"]),
+            "changed_body": changedBody, "state": try XCTUnwrap(sent["delivery_status"]),
+            "ordinary_routing": try XCTUnwrap(sent["ordinary_routing"]),
+            "consumed": try refusal { try command("message_send", note, sender) },
+        ]
+    }
 
     struct Setup {
         let task: String

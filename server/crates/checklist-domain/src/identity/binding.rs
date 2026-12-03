@@ -226,6 +226,50 @@ impl BrokerBinding {
     }
 }
 
+pub const PROJECT_SETUP: &str = "agent_project_setup";
+pub const PROJECT_SETUP_METHOD: &str = "POST /v1/auth/agents/enroll";
+
+/// The machine supervisor supplies the actual native directory, separately
+/// from the untrusted arguments of the model's first command.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceSetup {
+    pub binding: BrokerBinding,
+    pub workspace_path: String,
+}
+
+impl WorkspaceSetup {
+    pub fn validate(&self) -> Result<(), InvalidIdentity> {
+        use std::path::{Component, Path, PathBuf};
+        self.binding.validate()?;
+        let binding = &self.binding;
+        let path = Path::new(&self.workspace_path);
+        if !matches!(
+            (binding.provider.as_str(), binding.binding_scope.as_str()),
+            ("codex", "codex_cli") | ("claude", "claude_cli")
+        ) || binding.subagent.is_some()
+            || !binding.roles.contains("worker")
+            || !uuid::Uuid::parse_str(&binding.conversation)
+                .is_ok_and(|id| !id.is_nil() && id.to_string() == binding.conversation)
+            || !path.is_absolute()
+            || path.parent().is_none()
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+            || path.components().collect::<PathBuf>().to_str() != Some(self.workspace_path.as_str())
+            || self.workspace_path.len() > 4000
+            || self.workspace_path.chars().any(char::is_control)
+        {
+            return Err(InvalidIdentity);
+        }
+        Ok(())
+    }
+
+    pub fn digest(&self, arguments: Option<&serde_json::Value>) -> Result<Digest, InvalidIdentity> {
+        Digest::canonical(&serde_json::json!({"setup":self,"arguments":arguments}))
+    }
+}
+
 pub fn identifier_valid(value: &str) -> bool {
     !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }

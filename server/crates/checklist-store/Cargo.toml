@@ -11,6 +11,7 @@ media-intake-test-support = []
 base64.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-objects = { path = "../checklist-objects" }
+crc32fast.workspace = true
 futures-util.workspace = true
 object_store.workspace = true
 serde.workspace = true
@@ -21,3 +22,6 @@ sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "time", "jso
 time.workspace = true
 tokio.workspace = true
 uuid.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
+zune-png.workspace = true

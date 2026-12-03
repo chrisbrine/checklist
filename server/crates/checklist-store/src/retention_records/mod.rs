@@ -21,7 +21,9 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 
 pub use archive::{cancel_for_unarchive, recheck_archive_item};
+pub(crate) use lifecycle::closed_turn_bound;
 pub use bytes::{CleanupTarget, recheck_ticket_item, requeue_backup_waiters};
+pub(crate) use bytes::recheck as recheck_exact_item;
 pub use lifecycle::{
     DueTicket, closed_policy, closed_turn, due_tickets, retire_cleanup_previews,
     save_closed_policy, ticket_status_changed,

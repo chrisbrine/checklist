@@ -1,3 +1,6 @@
+#[path = "backup_identity.rs"]
+mod backup_identity;
+
 use crate::identity_fixture::{
     Fixture, OTHER_PROJECT, OWNER_ID, OWNER_PRINCIPAL, PROJECT, sign_command,
 };
@@ -30,11 +33,16 @@ use sqlx::{PgConnection, PgPool};
 use std::{
     env,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
-    time::Instant,
+    time::{Duration, Instant},
 };
 use time::OffsetDateTime;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::oneshot,
+};
 use uuid::Uuid;
 
 struct Gear {
@@ -118,7 +126,9 @@ impl Gear {
             .create(&backup_root)
             .await
             .unwrap();
-        let recovery = || ExactStorage::backup_root(Some(&backup_root)).unwrap();
+        let key = scratch.join("age-fixture");
+        backup_identity::write(&key);
+        let recovery = || ExactStorage::backup_root_with_identity(&backup_root, &key).unwrap();
         let cleanup =
             Cleanup::new(f.pool.clone(), incarnation, bucket(managed), recovery()).unwrap();
         let capture =
@@ -289,13 +299,23 @@ struct SnapshotFixture {
 struct InterruptedDump;
 
 impl SnapshotWriter for InterruptedDump {
-    async fn write(&self, _: &str, output: &Path) -> Result<(), Error> {
-        tokio::fs::write(output, b"PGDMP partial").await.unwrap();
+    async fn write(
+        &self,
+        _: &str,
+        output: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
+    ) -> Result<(), Error> {
+        tokio::io::AsyncWriteExt::write_all(output, b"PGDMP partial")
+            .await
+            .unwrap();
         Err(Error::Unproved)
     }
 }
 impl SnapshotWriter for SnapshotFixture {
-    async fn write(&self, snapshot: &str, output: &Path) -> Result<(), Error> {
+    async fn write(
+        &self,
+        snapshot: &str,
+        output: &mut (impl tokio::io::AsyncWrite + Unpin + Send),
+    ) -> Result<(), Error> {
         // Import the actual producer snapshot on a second PostgreSQL connection.
         // The service runner's Rust image has no libpq tools. This tiny fixture
         // materializer exercises the exact pin/proof path, not pg_dump format.
@@ -316,9 +336,9 @@ impl SnapshotWriter for SnapshotFixture {
         let head: i64 = sqlx::query_scalar("SELECT event_head FROM checklist.installation")
             .fetch_one(&mut *tx)
             .await?;
-        tokio::fs::write(
+        tokio::io::AsyncWriteExt::write_all(
             output,
-            format!("PGDMP synthetic-snapshot-fixture {head} {count}"),
+            format!("PGDMP synthetic-snapshot-fixture {head} {count}").as_bytes(),
         )
         .await
         .unwrap();
@@ -385,6 +405,20 @@ async fn backup_finish(
         .unwrap();
     assert_eq!(verified.manifest_object, resumed.manifest_object);
     assert_eq!(verified.manifest_sha256, resumed.manifest_sha256);
+    for path in [&db, &manifest] {
+        let bytes = tokio::fs::read(path).await.unwrap();
+        assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
+        assert!(!bytes.windows(5).any(|part| part == b"PGDMP"));
+    }
+    CaptureFiles {
+        database: &db,
+        manifest: &manifest,
+    }
+    .retire()
+    .await
+    .unwrap();
+    assert!(!db.exists());
+    assert!(!manifest.exists());
     let mut verified = Some(verified);
     g.f.store
         .finish_operation(
@@ -431,6 +465,15 @@ pub async fn count_prune() {
             let metadata = file.metadata().await.unwrap();
             assert!(metadata.is_file() && metadata.len() > 0);
             assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+            use tokio::io::AsyncReadExt;
+            let mut header = [0; 22];
+            tokio::fs::File::open(file.path())
+                .await
+                .unwrap()
+                .read_exact(&mut header)
+                .await
+                .unwrap();
+            assert_eq!(&header, b"age-encryption.org/v1\n");
             assert!(entries.next_entry().await.unwrap().is_none());
         }
         ids.push(operation);
@@ -603,6 +646,38 @@ pub async fn restart_capture(interruption: &str) {
             Err(Error::Unproved)
         ));
         assert!(!db.exists(), "a stopped dump occupied the completed path");
+        let prefix = format!("database-{operation}.partial-");
+        let mut scratch = tokio::fs::read_dir(&g.scratch).await.unwrap();
+        let mut found = false;
+        while let Some(entry) = scratch.next_entry().await.unwrap() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix) {
+                found = true;
+                let partial = tokio::fs::read(entry.path()).await.unwrap();
+                assert!(partial.starts_with(b"age-encryption.org/v1\n"));
+                assert!(!partial.windows(5).any(|part| part == b"PGDMP"));
+            }
+        }
+        assert!(found, "the aborted dump wrote an encrypted header");
+        CaptureFiles {
+            database: &db,
+            manifest: &manifest,
+        }
+        .retire()
+        .await
+        .unwrap();
+        let mut scratch = tokio::fs::read_dir(&g.scratch).await.unwrap();
+        while let Some(entry) = scratch.next_entry().await.unwrap() {
+            assert!(!entry.file_name().to_string_lossy().starts_with(&prefix));
+        }
+        assert!(
+            tokio::fs::read_dir(&g.backup_root)
+                .await
+                .unwrap()
+                .next_entry()
+                .await
+                .unwrap()
+                .is_none()
+        );
     } else if interruption == "manifest" {
         tokio::fs::write(&manifest, b"{\"format\":").await.unwrap();
     } else {
@@ -657,7 +732,7 @@ pub async fn restart_capture(interruption: &str) {
             .unwrap();
         let digest = backup_finish(&g, operation, &lease, &run, 1).await;
         assert_eq!(digest.len(), 64);
-        assert!(db.exists());
+        assert!(!db.exists());
         for key in [&database_key, &manifest_key, &managed_key] {
             assert!(
                 !g.recovery
@@ -680,6 +755,189 @@ pub async fn restart_capture(interruption: &str) {
         backup_finish(&g, operation, &lease, &run, 1).await.len(),
         64
     );
+}
+
+#[derive(Clone, Copy)]
+pub enum RevokeAt {
+    BeforeCopy,
+    DuringCopy,
+    AfterAdmission,
+}
+
+pub async fn clear_revoked(at: RevokeAt) {
+    let g = Gear::new().await;
+    ticket(&g.f.pool, "revoked-clear", 300).await;
+    let (object, live) = g.object("revoked-clear", b"exact clear target").await;
+    let service = BackupRecords::new(g.f.store.clone(), g.f.service.clone());
+    let (backup, lease, run) = backup_start(&g, &service).await;
+    g.capture.begin(backup).await.unwrap();
+    backup_finish(&g, backup, &lease, &run, 1).await;
+
+    let page = g
+        .routes
+        .create(&g.f.owner.access_token, PROJECT, &Filter::default(), None)
+        .await
+        .unwrap();
+    let job = g.apply(page.summary.id, &page.summary.digest).await;
+    let (mut permit, _) = claim(&g.f, job).await;
+    let mut copy = None;
+    match at {
+        RevokeAt::BeforeCopy => {}
+        RevokeAt::DuringCopy => {
+            let (cleanup, copying, resume, proxy) = pause_trash_copy(&g).await;
+            let worker = tokio::spawn(async move { cleanup.step(permit).await });
+            tokio::time::timeout(Duration::from_secs(5), copying)
+                .await
+                .expect("copy request reached Garage proxy")
+                .unwrap();
+            copy = Some((worker, resume, proxy));
+        }
+        RevokeAt::AfterAdmission => {
+            assert_eq!(g.cleanup.step(permit).await.unwrap(), Step::Admitted);
+        }
+    }
+
+    sqlx::query(
+        "UPDATE checklist.project_grants SET generation=generation+1,revoked_at=clock_timestamp()
+         WHERE project_id=$1 AND issuer_id=$2",
+    )
+    .bind(PROJECT)
+    .bind(OWNER_ID)
+    .execute(&g.f.pool)
+    .await
+    .unwrap();
+    if matches!(at, RevokeAt::DuringCopy) {
+        // A current grant does not revive an earlier exact signed authorization.
+        sqlx::query(
+            "UPDATE checklist.project_grants SET generation=generation+1,revoked_at=NULL
+             WHERE project_id=$1 AND issuer_id=$2",
+        )
+        .bind(PROJECT)
+        .bind(OWNER_ID)
+        .execute(&g.f.pool)
+        .await
+        .unwrap();
+    }
+    if matches!(at, RevokeAt::AfterAdmission) {
+        sqlx::query(
+            "UPDATE checklist.worker_jobs SET lease_until=clock_timestamp()-interval '1 second'
+             WHERE id=$1",
+        )
+        .bind(permit.job_id)
+        .execute(&g.f.pool)
+        .await
+        .unwrap();
+        (permit, _) = claim(&g.f, job).await;
+    }
+
+    let step = if let Some((worker, resume, proxy)) = copy {
+        resume.send(()).unwrap();
+        let step = tokio::time::timeout(Duration::from_secs(10), worker)
+            .await
+            .unwrap()
+            .unwrap();
+        proxy.abort();
+        assert!(proxy.await.unwrap_err().is_cancelled());
+        step
+    } else {
+        g.cleanup.step(permit).await
+    };
+    assert_eq!(step.unwrap(), Step::Recorded);
+    assert_eq!(g.cleanup.step(permit).await.unwrap(), Step::Finished);
+    let (state, reason): (String, Option<String>) = sqlx::query_as(
+        "SELECT state::text,reason::text FROM checklist.storage_job_items
+         WHERE job_id=$1 AND section='clear_schedule' AND ordinal=0",
+    )
+    .bind(job.to_string())
+    .fetch_one(&g.f.pool)
+    .await
+    .unwrap();
+    if matches!(at, RevokeAt::AfterAdmission) {
+        assert_eq!(state, "removed");
+    } else {
+        assert_eq!(state, "skipped");
+        assert_eq!(reason.as_deref(), Some("authority_changed"));
+    }
+    let intent: Option<String> =
+        sqlx::query_scalar("SELECT state FROM checklist.object_removal_intents WHERE object_id=$1")
+            .bind(object)
+            .fetch_optional(&g.f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        intent.as_deref(),
+        match at {
+            RevokeAt::BeforeCopy => None,
+            RevokeAt::DuringCopy => Some("abandoned"),
+            RevokeAt::AfterAdmission => Some("reconciled"),
+        }
+    );
+    assert_eq!(
+        g.managed.absent(&live).await.unwrap(),
+        matches!(at, RevokeAt::AfterAdmission)
+    );
+}
+
+async fn pause_trash_copy(
+    g: &Gear,
+) -> (
+    Cleanup,
+    oneshot::Receiver<()>,
+    oneshot::Sender<()>,
+    tokio::task::JoinHandle<()>,
+) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let garage = env::var("CHECKLIST_TEST_S3_ADDR").unwrap();
+    let (started, copying) = oneshot::channel();
+    let (resume, waiting) = oneshot::channel();
+    let proxy = tokio::spawn(async move {
+        let mut pause = Some((started, waiting));
+        let mut connections = tokio::task::JoinSet::new();
+        loop {
+            let (mut client, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                assert!(request.len() < 8192);
+                request.push(client.read_u8().await.unwrap());
+            }
+            let header = std::str::from_utf8(&request).unwrap().to_ascii_lowercase();
+            let wait = if header.contains("\r\nx-amz-copy-source:") {
+                pause.take()
+            } else {
+                None
+            };
+            let garage = garage.clone();
+            connections.spawn(async move {
+                if let Some((started, waiting)) = wait {
+                    started.send(()).unwrap();
+                    waiting.await.unwrap();
+                }
+                request.truncate(request.len() - 2);
+                request.extend_from_slice(b"Connection: close\r\n\r\n");
+                let mut upstream = TcpStream::connect(garage).await.unwrap();
+                upstream.write_all(&request).await.unwrap();
+                let _ = tokio::io::copy_bidirectional(&mut client, &mut upstream).await;
+            });
+        }
+    });
+    let managed = ExactStorage::connect(
+        &endpoint,
+        "us-east-1",
+        setting("KEY"),
+        setting("SECRET"),
+        None,
+        setting("MANAGED"),
+    )
+    .unwrap();
+    let cleanup = Cleanup::new(
+        g.f.pool.clone(),
+        g.f.store.identity().incarnation,
+        managed,
+        g.recovery.clone(),
+    )
+    .unwrap();
+    (cleanup, copying, resume, proxy)
 }
 
 pub async fn restart_before_protected_copy() {
@@ -1757,7 +2015,6 @@ pub async fn real_pg_dump() {
         .await
         .unwrap();
     let services = root.join("pg_service.conf");
-    let snapshot_target = root.join("database.pg");
     let settings = format!(
         "[capture]\nhost=127.0.0.1\nport={}\nuser=postgres\ndbname={db}\nsslmode=disable\n\
                           [restore]\nhost=127.0.0.1\nport={}\nuser=postgres\ndbname={target}\nsslmode=disable\n",
@@ -1792,11 +2049,12 @@ pub async fn real_pg_dump() {
         service: "capture".into(),
     };
     let captured = Instant::now();
-    writer.write(&token, &snapshot_target).await.unwrap();
+    let mut dump = Vec::new();
+    writer.write(&token, &mut dump).await.unwrap();
     let capture_time = captured.elapsed();
     snapshot.commit().await.unwrap();
     let restored = Instant::now();
-    let status = tokio::process::Command::new(tools.join("pg_restore"))
+    let mut restore = tokio::process::Command::new(tools.join("pg_restore"))
         .env_clear()
         .env("PGSERVICEFILE", &services)
         .env("PGSERVICE", "restore")
@@ -1808,15 +2066,23 @@ pub async fn real_pg_dump() {
             "--single-transaction",
             "--dbname=service=restore",
         ])
-        .arg(&snapshot_target)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .kill_on_drop(true)
-        .status()
+        .spawn()
+        .unwrap();
+    restore
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(&dump)
         .await
         .unwrap();
-    assert!(status.success(), "pg_restore failed in isolated fixture");
+    assert!(
+        restore.wait().await.unwrap().success(),
+        "pg_restore failed in isolated fixture"
+    );
     let isolated = PgPoolOptions::new()
         .max_connections(1)
         .connect_with(connect.database(&target))
@@ -1848,4 +2114,112 @@ pub async fn real_pg_dump() {
         started.elapsed()
     );
     isolated.close().await;
+}
+
+pub async fn private_worker_keeps_capture_ciphertext_only() {
+    use checklist_api::registry::private_backup::{BackupWorker, WorkerStorage};
+    use sqlx::postgres::PgConnectOptions;
+    use std::str::FromStr;
+
+    let g = Gear::new().await;
+    ticket(&g.f.pool, "private-capture", 300).await;
+    let payload = b"synthetic managed backup contents for the capture test";
+    g.object("private-capture", payload).await;
+    let connect =
+        PgConnectOptions::from_str(&env::var("CHECKLIST_TEST_DATABASE_URL").unwrap()).unwrap();
+    assert_eq!(connect.get_host(), "127.0.0.1");
+    let db: String = sqlx::query_scalar("SELECT current_database()")
+        .fetch_one(&g.f.pool)
+        .await
+        .unwrap();
+    let conf = g.scratch.join("pg-service.conf");
+    tokio::fs::write(&conf, format!("[checklist-backup]\nhost=127.0.0.1\nport={}\nuser=postgres\ndbname={db}\nsslmode=disable\n",
+        connect.get_port())).await.unwrap();
+    let work = g.scratch.join("worker");
+    tokio::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&work)
+        .await
+        .unwrap();
+    let interrupted = g.scratch.join("interrupted-dump");
+    tokio::fs::write(
+        &interrupted,
+        b"#!/bin/sh\nprintf 'PGDMP synthetic interrupted fixture'\nexit 9\n",
+    )
+    .await
+    .unwrap();
+    tokio::fs::set_permissions(&interrupted, std::fs::Permissions::from_mode(0o700))
+        .await
+        .unwrap();
+    let tools = PathBuf::from(env::var_os("CHECKLIST_4B_PG_TOOLS").unwrap());
+    let service = BackupRecords::new(g.f.store.clone(), g.f.service.clone());
+    let incarnation = g.f.store.identity().incarnation;
+    for (program, state) in [
+        (tools.join("pg_dump"), "complete"),
+        (interrupted, "incomplete"),
+    ] {
+        let args = json!({"reason":"synthetic private worker capture"});
+        let signature = sign_command(&g.f, Method::Create.name(), None, &args).await;
+        let accepted = backup_api::submit(
+            &service,
+            &g.f.owner.access_token,
+            None,
+            Method::Create,
+            &args,
+            signature.mutation(),
+        )
+        .await
+        .unwrap();
+        let ReceiptOutcome::Operation(operation) = &accepted.outcome else {
+            panic!("expected the private backup operation");
+        };
+        let mut worker = BackupWorker::new(
+            g.f.pool.clone(),
+            incarnation,
+            WorkerStorage {
+                managed: g.managed.clone(),
+                recovery: g.recovery.clone(),
+                export: g.exports.clone(),
+            },
+            program,
+            conf.clone(),
+            work.clone(),
+        )
+        .unwrap();
+        assert!(worker.turn(&g.f.store).await.unwrap());
+        let actual: String =
+            sqlx::query_scalar("SELECT state FROM checklist.backup_generations WHERE id=$1")
+                .bind(operation.id.to_string())
+                .fetch_one(&g.f.pool)
+                .await
+                .unwrap();
+        assert_eq!(actual, state);
+        let mut dir = tokio::fs::read_dir(work.join(operation.id.to_string()))
+            .await
+            .unwrap();
+        assert!(
+            dir.next_entry().await.unwrap().is_none(),
+            "terminal capture scratch"
+        );
+        let mut directories = vec![g.backup_root.clone()];
+        let mut artifacts = 0;
+        while let Some(path) = directories.pop() {
+            let mut dir = tokio::fs::read_dir(path).await.unwrap();
+            while let Some(entry) = dir.next_entry().await.unwrap() {
+                if entry.file_type().await.unwrap().is_dir() {
+                    directories.push(entry.path());
+                } else {
+                    artifacts += 1;
+                    let bytes = tokio::fs::read(entry.path()).await.unwrap();
+                    assert!(bytes.starts_with(b"age-encryption.org/v1\n"));
+                    assert!(!bytes.windows(5).any(|part| part == b"PGDMP"));
+                    assert!(!bytes.windows(payload.len()).any(|part| part == payload));
+                }
+            }
+        }
+        assert_eq!(
+            artifacts, 3,
+            "only the finished generation's exact artifacts"
+        );
+    }
 }

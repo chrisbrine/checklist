@@ -21,6 +21,7 @@ pub struct AgentScope {
     pub capability: String,
 }
 
+#[derive(Clone)]
 pub struct Signer {
     client: Client,
     origin: Url,

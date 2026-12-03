@@ -4,8 +4,6 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-const PART: usize = 256 * 1024;
-
 pub async fn write_value(db: &mut PgConnection, value: &Value) -> Result<Uuid, Error> {
     let bytes = serde_json::to_vec(value).map_err(|_| Error::InvalidInput)?;
     write(db, &bytes).await
@@ -15,27 +13,7 @@ async fn write(db: &mut PgConnection, bytes: &[u8]) -> Result<Uuid, Error> {
     if bytes.len() > MAX_DOCUMENT {
         return Err(Error::InvalidInput);
     }
-    let id = Uuid::new_v4();
-    sqlx::query(
-        "INSERT INTO checklist.payloads(id,bytes,sha256,part_count) VALUES($1,$2,sha256($3),$4)",
-    )
-    .bind(id)
-    .bind(bytes.len() as i64)
-    .bind(bytes)
-    .bind(bytes.len().div_ceil(PART) as i32)
-    .execute(&mut *db)
-    .await?;
-    for (part, bytes) in bytes.chunks(PART).enumerate() {
-        sqlx::query(
-            "INSERT INTO checklist.payload_parts(payload_id,ordinal,data) VALUES($1,$2,$3)",
-        )
-        .bind(id)
-        .bind(part as i32)
-        .bind(bytes)
-        .execute(&mut *db)
-        .await?;
-    }
-    Ok(id)
+    crate::media_authoring::records::save_payload(db, bytes).await
 }
 
 pub async fn archive(

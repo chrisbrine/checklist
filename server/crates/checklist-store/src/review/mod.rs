@@ -9,6 +9,7 @@ mod findings;
 mod human;
 mod requirements;
 mod targets;
+mod source;
 mod validation;
 mod verdicts;
 
@@ -29,16 +30,29 @@ use uuid::Uuid;
 pub use directions::mint_direction_cursor;
 pub use evidence::{Report, report_input};
 pub use human::{
-    apply_human_answer, apply_human_answer_with_context, bind_human_gate, cancel_human_gate,
+    apply_human_answer, bind_human_gate, cancel_human_gate,
 };
+pub(crate) use human::{HumanAnswerContext, apply_human_answer_with_context, bind_human_gate_with_archives};
 pub use requirements::pin_review_requirements;
 pub use targets::{context, prepare_review, request_view, validate_claim_target};
+pub(crate) use targets::validate_takeover_target;
+pub(crate) use directions::owner_direction_cursor;
+pub(crate) use source::{Archives, source_selections, source_workflow};
+pub use source::hold_source_selection;
+pub(crate) use targets::{context_with_archives, owner_context_with_archives, prepare_review_with_archives, validate_claim_target_with_archives};
 
 type Result<T> = std::result::Result<T, Fault>;
 
 pub struct Prepared {
     project: String,
     tasks: Vec<String>,
+    archives: std::sync::Arc<[crate::source_capture::VerifiedArchive]>,
+}
+impl Prepared {
+    pub fn with_archives(mut self, archives: std::sync::Arc<[crate::source_capture::VerifiedArchive]>) -> Self {
+        self.archives = archives;
+        self
+    }
 }
 
 struct Review<'a> {
@@ -50,6 +64,7 @@ struct Review<'a> {
     events: Vec<EventDraft>,
     store: Option<&'a Store>,
     write: bool,
+    archives: std::sync::Arc<[crate::source_capture::VerifiedArchive]>,
 }
 
 impl Review<'_> {
@@ -71,6 +86,7 @@ impl Review<'_> {
             settings,
             actor,
             events: Vec::new(),
+            archives: std::sync::Arc::default(),
             store: None,
             write: false,
         })
@@ -162,6 +178,12 @@ impl Review<'_> {
           .bind(status).bind(details).bind(self.revision()?).bind(category).execute(&mut *db).await?;
         if changed.rows_affected() != 1 {
             return Err(Error::Conflict.into());
+        }
+        if category == "done" {
+            crate::retention_records::ticket_status_changed(db, self.project, self.task).await?;
+            self.events.extend(
+                crate::communication::terminate_ticket_media(db, self.project, self.task).await?,
+            );
         }
         self.ticket = tickets::raw(db, self.project, self.task).await?;
         Ok(())
@@ -308,6 +330,7 @@ pub async fn prepare(
     Ok(Prepared {
         project: project.to_owned(),
         tasks,
+        archives: std::sync::Arc::default(),
     })
 }
 
@@ -373,10 +396,11 @@ async fn apply_locked(
             args,
             subject,
             store,
+            &prepared.archives,
         )
         .await;
     }
-    apply_member_with_store(db, &prepared.project, method, args, subject, store).await
+    apply_member_with_store(db, &prepared.project, method, args, subject, store, &prepared.archives).await
 }
 
 pub(super) async fn apply_member_with_store(
@@ -386,6 +410,7 @@ pub(super) async fn apply_member_with_store(
     args: &Value,
     subject: &Subject<'_>,
     store: Option<&Store>,
+    archives: &std::sync::Arc<[crate::source_capture::VerifiedArchive]>,
 ) -> Result<TransactionWork<Value>> {
     let tasks = command_tasks(db, p, method, args).await?;
     let task = tasks.first().ok_or_else(|| Fault::code("NOT_FOUND"))?;
@@ -395,6 +420,7 @@ pub(super) async fn apply_member_with_store(
     lock_ticket(db, p, task).await?;
     let mut work = Review::load(db, p, task, actor(subject)).await?;
     work.store = store;
+    work.archives = archives.clone();
     work.write = true;
     attempts::validate_actor(db, &work).await?;
     let output = match method {
@@ -438,6 +464,25 @@ pub async fn attach_uploaded_report(
     }
 }
 
+pub(crate) async fn report_target(
+    db: &mut PgConnection,
+    prepared: &Prepared,
+    args: &Value,
+    subject: &Subject<'_>,
+) -> std::result::Result<String, ReadError> {
+    let tasks = command_tasks(db, &prepared.project, "review_evidence_add", args).await?;
+    if tasks != prepared.tasks || tasks.len() != 1 {
+        return Err(Fault::code("REVIEW_TARGET_MISMATCH").into());
+    }
+    let task = &tasks[0];
+    lock_ticket(db, &prepared.project, task).await?;
+    let mut work = Review::load(db, &prepared.project, task, actor(subject)).await?;
+    work.archives = prepared.archives.clone();
+    targets::review_claim(db, &work, args, false).await?;
+    report_input(args)?;
+    Ok(task.to_owned())
+}
+
 async fn attach_report(
     db: &mut PgConnection,
     prepared: &Prepared,
@@ -453,6 +498,7 @@ async fn attach_report(
     lock_ticket(db, &prepared.project, task).await?;
     let mut work = Review::load(db, &prepared.project, task, actor(subject)).await?;
     work.write = true;
+    work.archives = prepared.archives.clone();
     let output = evidence::add_report(db, &mut work, args, upload).await?;
     let mut result = TransactionWork::new(output);
     result.events = work.events;
@@ -481,7 +527,14 @@ pub async fn complete_under_fence(
     subject: &Subject<'_>,
     store: &Store,
 ) -> std::result::Result<TransactionWork<Value>, ReadError> {
-    Ok(complete_member_with_store(db, project, args, subject, Some(store)).await?)
+    complete_under_fence_with_archives(db, project, args, subject, store, &Archives::default()).await
+}
+
+pub(crate) async fn complete_under_fence_with_archives(
+    db: &mut PgConnection, project: &str, args: &Value, subject: &Subject<'_>, store: &Store,
+    archives: &Archives,
+) -> std::result::Result<TransactionWork<Value>, ReadError> {
+    Ok(complete_member_with_store(db, project, args, subject, Some(store), archives).await?)
 }
 
 pub(super) async fn complete_member_with_store(
@@ -490,8 +543,9 @@ pub(super) async fn complete_member_with_store(
     args: &Value,
     subject: &Subject<'_>,
     store: Option<&Store>,
+    archives: &Archives,
 ) -> Result<TransactionWork<Value>> {
-    apply_member_with_store(db, p, "task_complete", args, subject, store).await
+    apply_member_with_store(db, p, "task_complete", args, subject, store, archives).await
 }
 
 fn policy_for(ticket: &Value, policy: &Value) -> Value {

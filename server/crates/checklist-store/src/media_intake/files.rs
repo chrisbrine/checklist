@@ -90,25 +90,28 @@ pub struct VerifiedText {
 
 pub enum MediaInspection {
     Text(VerifiedText),
-    #[cfg(feature = "media-intake-test-support")]
     Image,
-    #[cfg(feature = "media-intake-test-support")]
     Audio,
-    #[cfg(feature = "media-intake-test-support")]
     Video,
+    Invalid(&'static str),
 }
 
 impl MediaInspection {
-    fn name(&self) -> &'static str {
-        match self {
+    fn mark(self, row: &mut Value) {
+        let kind = match self {
             Self::Text(_) => "text",
-            #[cfg(feature = "media-intake-test-support")]
             Self::Image => "image",
-            #[cfg(feature = "media-intake-test-support")]
             Self::Audio => "audio",
-            #[cfg(feature = "media-intake-test-support")]
             Self::Video => "video",
-        }
+            Self::Invalid(reason) => {
+                row["status"] = json!("invalid");
+                row["error_code"] = json!(reason);
+                return;
+            }
+        };
+        row["media_kind"] = json!(kind);
+        row["status"] = json!("valid");
+        row.as_object_mut().expect("row").remove("error_code");
     }
 }
 
@@ -186,12 +189,6 @@ pub(super) async fn inspect(
     Ok(output)
 }
 
-fn mark_kind(row: &mut Value, kind: &str) {
-    row["media_kind"] = json!(kind);
-    row["status"] = json!("valid");
-    row.as_object_mut().expect("row").remove("error_code");
-}
-
 impl SelectionRows {
     pub(super) async fn classify(&mut self, verifier: &dyn FileVerifier) {
         for (row, (_, source, _)) in self.rows.iter_mut().zip(&self.sources) {
@@ -213,7 +210,7 @@ impl SelectionRows {
                         || proof.object_version != source.version
                         || proof.sha256 != source.digest
                         || proof.size != source.size as u64 => {}
-                Some(inspection) => mark_kind(row, inspection.name()),
+                Some(inspection) => inspection.mark(row),
                 None => {}
             }
         }

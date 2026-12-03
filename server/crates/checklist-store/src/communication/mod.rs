@@ -2,6 +2,8 @@
 //! Read fragments use the registry's current, scoped snapshot.
 
 mod designation;
+mod destination;
+mod mentions;
 mod messages;
 mod reads;
 mod requests;
@@ -9,12 +11,19 @@ mod rich_content;
 mod routing;
 
 pub use designation::{Designation, current_designation, set_owner};
+pub(crate) use designation::request_designation;
+pub(crate) use destination::owner_note_destination;
 pub use messages::{ProtectedMessage, append_protected, pickup};
+pub(crate) use messages::{TerminalNotes, append_verdict, terminate_ticket_media};
 pub use reads::{
-    ReceivedPage, ReceivedQuery, delivery_list, inbox, received, received_body, request_get,
+    InboxBudget, ReceivedPage, ReceivedQuery, bounded_inbox, delivery_list, inbox, received,
+    received_body, request_get,
 };
-pub use requests::{ApprovalHooks, InspectedAttachment};
+pub use requests::InspectedAttachment;
+pub(crate) use requests::ApprovalContext;
 pub use rich_content::canonical_content;
+pub(crate) use routing::{ReplyGrant, check_delivery_recipient};
+pub use routing::pickup_actions;
 
 use crate::{
     Error,
@@ -26,6 +35,22 @@ use crate::{
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
+
+pub(crate) async fn recipient_generation(
+    db: &mut PgConnection, project: &str, session: &str,
+) -> Result<Option<i64>, Error> {
+    let active: bool = sqlx::query_scalar("SELECT NOT archived FROM checklist.projects WHERE id=$1")
+        .bind(project).fetch_one(&mut *db).await?;
+    if !active {
+        return Ok(None);
+    }
+    routing::recipient(db, project, session).await
+        .map(|recipient| recipient.map(|recipient| recipient.generation))
+        .map_err(|error| match error {
+            Fault::Store(error) => error,
+            Fault::Rule(..) => Error::Conflict,
+        })
+}
 
 pub enum Author<'a> {
     Worker(&'a str),
@@ -166,15 +191,15 @@ pub async fn apply(
     apply_with_approval(db, method, project, args, author, None).await
 }
 
-/// The assembled review/owner path can supply the exact review callbacks and
-/// prepared inspection proof. The component path refuses a protected gate.
-pub async fn apply_with_approval(
+/// The assembled communication path supplies the prepared inspection proofs.
+/// The component path refuses a protected gate.
+pub(crate) async fn apply_with_approval(
     db: &mut PgConnection,
     method: &str,
     project: &str,
     args: &Value,
     author: Author<'_>,
-    approval: Option<&ApprovalHooks<'_>>,
+    approval: Option<&ApprovalContext<'_>>,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     crate::projects::lock_project_work(db, project).await?;
     let archived: bool = sqlx::query_scalar("SELECT archived FROM checklist.projects WHERE id=$1")
@@ -224,6 +249,7 @@ pub async fn apply_with_approval(
         events: Vec::new(),
     };
     let result = match method {
+        "message_mentions_prepare" => mentions::prepare(db, &write, args).await,
         "message_send" => messages::send(db, &mut write, args).await,
         "message_ack" => messages::ack(db, &mut write, args).await,
         "direction_waive" => messages::waive(db, &mut write, args).await,

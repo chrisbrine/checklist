@@ -27,7 +27,7 @@ async fn review_expired_owner_challenge_cannot_admit_a_write() {
                 |_, _| panic!("expired authority reached the write callback"),
             )
             .await,
-        "FORBIDDEN",
+        "OWNER_PROOF_REFUSED",
     );
     assert_eq!(fixture.count_owner_proofs().await, 0);
     assert_eq!(fixture.count_responses().await, 0);

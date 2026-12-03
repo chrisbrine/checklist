@@ -4,10 +4,10 @@ pub(crate) mod schedule;
 pub(crate) mod trash;
 
 pub use schedule::{
-    Apply, ClearSchedules, Filter, Page, ScheduledObject, Summary, apply, automatic, result_page,
-    retire_expired,
+    Apply, ClearSchedules, Filter, Page, ScheduledObject, Summary, apply, automatic,
+    automatic_candidate, result_page, retire_expired,
 };
-pub use trash::{Cleanup, Step, WorkerPermit};
+pub use trash::{Cleanup, ExactItem, RecheckExact, Step, Sweep, WorkerPermit};
 
 use crate::backend;
 use sqlx::{

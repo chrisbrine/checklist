@@ -55,6 +55,13 @@ for a rebind. [API](api.md) defines 304, SSE coverage and cursor reset.
 
 ### Database switch and recovery
 
+The ticket detail route reads the ticket ID, ticket revision and joined status
+revision in the authorization snapshot before asking the decoded-record cache for
+that key. Related projections still run against that snapshot. The listener drains
+at most 512 durable change identities per notification and flushes on a gap,
+window change, disconnect or overflow. The operator metrics endpoint reports hits,
+misses and current retained charge.
+
 Pin the deployment's authorized primary identity. Verify server identity, primary
 role and lineage with the production control plane, and reject unapproved endpoint
 or primary changes even when SQL reports a writable connection. First deployment
@@ -77,10 +84,12 @@ alone cannot establish continuity. An unplanned loss without all-commit proof
 uses explicit recovery. Same-incarnation failover stays disabled until this
 protocol is implemented and qualified.
 
-The current recovery point is a verified full PostgreSQL dump and its paired
-object copies. Recovering from it can lose later commits. The backup policy uses
-the configured backup filesystem and has no continuous WAL archive or off-box
-copy. See [backup and migration](objects.md#backup-and-migration).
+The recovery point is a verified full PostgreSQL dump and its paired object
+copies. Their backup-filesystem artifacts and manifest are encrypted with
+`age`. Verification and restore stream decryption and compare plaintext sizes
+and SHA-256. A stream uses 64 KiB proof and encryption chunks. Header input is
+limited to 4 KiB. Recovering from a backup can lose later commits. The backup policy
+has no continuous WAL archive or off-box copy. See [backup and migration](objects.md#backup-and-migration).
 
 Explicit operator recovery fences admission while reconciling effects and unknown
 command outcomes. Rotate incarnation, the command admission MAC key and

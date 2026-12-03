@@ -61,8 +61,39 @@ earlier versions and hashes.
    Preserve offset, next offset, exact digest, EOF and the rest of the existing
    read envelope after adapting the byte transport. Require live scope to mint
    any fresh grant. Missing, staged, discarded and unverified versions grant no read.
+   Each lease names the actual `representation` (`original` or `preview`) and
+   exact `object_version`. A preview request may serve the original with its label.
+   Supplying `object_version` selects the exact retained bytes linked to the scoped
+   attachment, including an older version still available after the head changes.
+   A lease that selected the current head keeps any already-issued exact transfer
+   when the head moves. A new grant for that earlier version requires the explicit
+   version selector.
    Repair needs fresh proof of the expected digest, size, authority and quota or
    a new approved version.
+
+For a machine source capture, the `source_capture` object is one immutable
+archive. It starts with `checklist-source/1\n`, then the regular file bytes
+in path order, a UTF-8 JCS catalog, and an 8-byte big-endian catalog length.
+The catalog records offsets from the start of the archive, file lengths,
+executable bits, SHA-256 values, deleted tracked paths and literal link targets
+with hashes. It also records the
+base commit, raw index SHA-256 and explicitly included paths. Links and
+deletions carry no file body. A tracked file replaced by a directory is
+deleted and its new child entries are captured. A tracked child under a new
+regular file is deleted and the replacement file is captured. Reviewers can read the length from the last
+eight bytes and retrieve the catalog and file bodies with exact-version
+attachment ranges.
+
+Reserve a new series with the archive length and SHA-256. Use the ordinary
+staging verification, immutable copy and publication checks. Register only
+the upload published by the same agent, grant and ticket revision. Registration
+creates the ticket attachment that selects the exact archive through the same
+read holds as other managed originals. This uses ordinary ticket retention.
+Both the archive digest and source catalog digest survive in the review target.
+Submit and review take a short exact-version reader hold under the ticket and
+object fences, then verify the backend stream outside the database transaction.
+The workflow rechecks the held locator and availability before accepting the target.
+Each capture is bounded by the existing 500 MiB object limit and 20,000 paths.
 
 ### Serving path
 
@@ -86,6 +117,13 @@ matching `Content-Range` and length before forwarding headers/body. Fail closed 
 a backend responds with a full object or unexpected transfer headers. Meter outgoing
 bytes. Full reads separately bind exact length and version. Do not grant write,
 list, delete, alternate verifiers or cross-origin use through this path.
+
+The edge accepts the app's optional `Cache-Control: no-store`,
+`Accept-Encoding: identity`, `Accept`, `Accept-Language`, `User-Agent` and
+`Connection: keep-alive` or `close`. It consumes that metadata at ingress and
+sets its own cache and connection policy on the forwarded request. The input
+header allowlist stays closed. Required signed fields occur exactly once and must
+match the grant.
 
 A grant allows admission for at most 5 min. An admitted transfer has a hard 15 min deadline from
 admission across both Caddy and the object edge. Enforce total time and abort both
@@ -143,6 +181,22 @@ transfer buffers. Check at most 2 MiB pending in aggregate, progress on
 ordinary API calls and revocation, and capacity recovery only after both hop
 endings or the hard deadline.
 
+## Media intake and terminal warnings
+
+Selected PNG and JPEG originals must decode before media intake classifies them
+as images. Intake caps the input at 16 MiB and the aggregate decoded canvas at
+16 million pixels. The process holds one inspection permit through decoding.
+The `zune-image` 0.5.0 build enables only JPEG and PNG. `zune-core` 0.5.4 supplies
+the strict-mode, checksum and allocation options. [Decoder features](https://docs.rs/crate/zune-image/0.5.0/features)
+
+The ticket transition commits a terminal trigger with its link cutoff and its
+pre-exit receiving fence. The regular worker resumes from a durable cursor and
+checks linked rounds, named tickets and published manifest members in pages.
+The trigger cutoff preserves recipient ticket links across later edits. Each
+recipient page dispatches at most eight warnings. The notes, warning receipts
+and next cursor commit together. A stale receiving grant saves the note for
+pickup. A purged recipient ticket gets no new note.
+
 ## Ticket closure and Trash
 
 On Done or cancel set `retain_until = closed_at + closed_days` for eligible managed
@@ -170,6 +224,12 @@ current dates, holds and eligibility. Record removed, changed, newly held or ski
 against each reviewed item. Report actual removed sizes from those receipts.
 Newly due versions cannot join an existing apply. Test policy edits between pages
 and holds/reopen between preview and apply.
+
+For an owner apply, the worker checks the exact device and project grant
+generations from the reviewed scope before creating a copy intent and again
+before admitting removal. The authority rows remain locked through admission.
+After a grant change, new effects are skipped. An already admitted removal
+reconciles against its durable intent. Automatic work uses its service scope.
 
 ### Trash move
 
@@ -200,11 +260,32 @@ publishes a new immutable live version with fresh authority.
 
 ## Backup and migration
 
+Project import staging uses a shared project-scoped `project_import` upload. A
+worker reservation requires a writable workspace and the current `import_preview`
+capability. Commit applies the ordinary upload commit admission. The import
+worker reads only an available, verified upload for the original project, issuer,
+issuer generation, grant generation, incarnation and authority epoch. Inputs supply
+an opaque upload ID.
+
 Each backup contains a full PostgreSQL dump, exact managed object copies and a
-sealed manifest. Configure a private backup root for the recovery worker. On
+sealed manifest. Every artifact stored in the backup root uses streaming binary
+`age` encryption to the X25519 recipient derived from the worker's identity file.
+Verify encrypted artifacts by decrypting them and matching their recorded plaintext
+length and SHA-256 before publishing them. Interrupted staging files also contain
+ciphertext. The worker pipes `pg_dump` into its age writer and streams managed
+objects directly to encrypted recovery files. Its operation scratch holds an
+encrypted dump and manifest for restart. The worker retires those files and
+their partials before recording either terminal outcome. Restore verifies and
+decrypts into private recovery staging. Plaintext or unauthenticated artifacts
+fail verification. The worker matches the restored catalog's managed IDs,
+locators, sizes and digests to the authenticated manifest before completing
+the original restore operation.
+Give the recovery worker a private backup root and a mode-0600 X25519 identity file. On
 Nalgrove it defaults to `/mnt/pool/backups/checklist` on the HDD pool, with the
-database and live objects on SSD. Use an existing worker-owned directory with
-mode 0700 on a verified mount. Recovery uses a verified snapshot and can lose
+database and live objects on SSD. Fleet checks the Btrfs UUID on the open, private
+directory and passes it as fd 3. The descriptor worker retains that handle. It
+opens, creates, renames and removes descendants relative to directory handles and
+refuses symlinks and mount crossings. Recovery uses a verified snapshot and can lose
 changes made after its capture. Continuous WAL archiving and off-box copies
 are outside this policy.
 
@@ -222,6 +303,17 @@ manifest membership and locator at mint, replay and edge admission. The edge
 retains the same bounded-send rechecks during transfer. Revoke or retire a
 portable export through its own catalog and holds. Recovery images and their
 sealed manifests are available only to the operator restore channel.
+
+The private publisher reads a typed newline-delimited projection from
+`work_dir/projections/<backup UUID>/<lowercase hex SHA-256 of project ID>`. The
+operator supplies the projection from an isolated snapshot. From the restricted
+server binary, invoke `move-import register-projection --operator-config PROFILE
+--backup-id BACKUP_UUID --manifest-sha256 DIGEST --project PROJECT --work-dir WORK_DIR`.
+The profile pins the executable, installation and incarnation. Use private
+parent directories and a regular private spool file. The registration binds
+the canonical typed bytes to the exact verified recovery manifest and captured
+project. The publisher rechecks the projection digest and current grant before
+publishing parts. Paths and unfiltered source content stay in the private worker.
 
 Capture acquires a durable removal barrier before taking the repeatable-read
 snapshot. The barrier blocks new destructive admission and backup-proof retirement.

@@ -671,8 +671,7 @@ async fn apply(
     validate(method, args).map_err(rule)?;
     crate::projects::lock_project_work(db, project).await?;
     let policy: Value = sqlx::query_scalar(
-        "SELECT jsonb_build_object('archived',archived,'agent_rule_changes',agent_rule_changes,
-                'brief',details->'brief','pinned_decisions',details->'pinned_decisions')
+        "SELECT jsonb_build_object('archived',archived,'agent_rule_changes',agent_rule_changes)
            FROM checklist.projects WHERE id=$1 FOR NO KEY UPDATE",
     )
     .bind(project)
@@ -686,7 +685,7 @@ async fn apply(
         if !auth.owner && policy["agent_rule_changes"] == "owner_only" {
             return Err(rule("HUMAN_CHANNEL_REQUIRED"));
         }
-        return publish::apply(db, project, args, auth, &policy, cursor_key).await;
+        return publish::apply(db, project, args, auth, cursor_key).await;
     }
     if let Some(tag) = args.get("if_match") {
         let intake = get(db, project, INTAKE, &args["intake_id"]).await?;

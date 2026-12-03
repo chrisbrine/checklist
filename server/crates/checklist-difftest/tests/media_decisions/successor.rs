@@ -19,7 +19,19 @@ pub async fn run() {
         )
         .await;
     let item = make_item(&h, &round["id"], "Reviewed source").await;
-    let omitted = make_item(&h, &round["id"], "Unpublished source").await;
+    let omitted = h
+        .author(
+            A::ItemCreate,
+            &json!({"round_id":round["id"],"title":"Unpublished source"}),
+        )
+        .await;
+    let other_round = h
+        .author(
+            A::RoundCreate,
+            &json!({"type_id":"fixture-text","title":"Unrelated round"}),
+        )
+        .await;
+    let unrelated_item = make_item(&h, &other_round["id"], "Unrelated source").await;
     let mut publish = publication(&h.preview(&round["id"]).await);
     publish["items"]
         .as_array_mut()
@@ -87,7 +99,7 @@ pub async fn run() {
             .id(),
         decision["winner_id"]
     );
-    target.body["candidate_ids"] = omitted["draft_target"]["candidate_ids"].clone();
+    target.body["candidate_ids"] = unrelated_item["draft_target"]["candidate_ids"].clone();
     let unrelated = target_candidates(&mut db, &copied_item, &target)
         .await
         .err()

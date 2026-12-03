@@ -334,6 +334,13 @@ pub(super) async fn takeover(
     next.gate = old.gate.clone();
     if next.phase == "review" {
         next.policy_revision = old.policy_revision;
+        if let Some(requirements) = old
+            .details
+            .get("review_requirement_snapshot")
+            .filter(|value| !value.is_null())
+        {
+            next.details["review_requirement_snapshot"] = requirements.clone();
+        }
     }
     let details = json!({"taken_over_reason":reason,"taken_over_by_attempt_id":next.id,
         "taken_over_by_session_id":target.session});
@@ -404,9 +411,10 @@ async fn notice(
     let mut recipients = BTreeMap::<String, (i64, &str, Option<&str>)>::new();
     for old in prior {
         if let (Some(session), Some(generation)) = (&old.session, old.generation)
-            && session != &work.actor.issuer {
-                recipients.insert(session.clone(), (generation, "holder", Some(&old.id)));
-            }
+            && session != &work.actor.issuer
+        {
+            recipients.insert(session.clone(), (generation, "holder", Some(&old.id)));
+        }
     }
     let orchestrator: Option<(String, i64)> = sqlx::query_as(
         "SELECT o.session_id::text,o.authorization_generation::bigint

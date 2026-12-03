@@ -1045,18 +1045,6 @@ pub async fn history_large_revisions() -> Value {
     let original = case
         .send_owner_note(json!({"task_id":TICKET,"body":"Original note"}))
         .await;
-    let reference = async |id: &str| {
-        // 3I will emit the compatibility event scoped to this exact ticket.
-        append(
-            &case.db.pool,
-            [Draft {
-                data: json!({"message_id":id}),
-                ..Draft::ticket("message_saved", FEB)
-            }],
-        )
-        .await;
-    };
-    reference(&original).await;
     let bodies: Vec<_> = ('a'..='e')
         .map(|letter| letter.to_string().repeat(60_000))
         .collect();
@@ -1067,7 +1055,6 @@ pub async fn history_large_revisions() -> Value {
                 json!({"task_id":TICKET,"kind":"correction","correction_of":original,"body":body}),
             )
             .await;
-        reference(&id).await;
         corrections.push(id);
     }
 

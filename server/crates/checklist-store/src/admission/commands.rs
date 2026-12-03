@@ -1,4 +1,7 @@
-use super::{Access, Admission, Authorize, Caller, CommandDigest, CommandId, Scope, check_caller};
+use super::{
+    Access, Admission, Authorize, Caller, CommandDigest, CommandId, CommandScope, IssuerKind, Scope,
+    check_caller,
+};
 use crate::base::{Error, Lane, Store, mark_semantic};
 use crate::events::{EventDraft, finish_transaction};
 use serde_json::Value;
@@ -23,6 +26,7 @@ impl RemovalScope {
 
 pub struct Command<'a> {
     pub caller: Caller<'a>,
+    /// For a designated command this authorizes the worker in its home project.
     pub scope: Scope<'a>,
     pub method: &'a str,
     pub wire_id: &'a str,
@@ -166,6 +170,27 @@ impl Store {
         &self,
         command: &Command<'_>,
         policy: &impl Authorize,
+        apply: F,
+    ) -> Result<Receipt, Error>
+    where
+        F: for<'db> AsyncFnMut(
+            &'db mut PgConnection,
+        ) -> Result<TransactionWork<CommandOutcome>, Error>,
+    {
+        self.submit_in_scope(
+            command,
+            CommandScope::Ordinary(command.scope),
+            policy,
+            apply,
+        )
+        .await
+    }
+
+    pub(crate) async fn submit_in_scope<F>(
+        &self,
+        command: &Command<'_>,
+        scope: CommandScope<'_>,
+        policy: &impl Authorize,
         mut apply: F,
     ) -> Result<Receipt, Error>
     where
@@ -174,16 +199,23 @@ impl Store {
         ) -> Result<TransactionWork<CommandOutcome>, Error>,
     {
         let id: CommandId = command.wire_id.parse()?;
-        if command.method.is_empty() || command.method.len() > 256 {
+        if command.method.is_empty()
+            || command.method.len() > 256
+            || command.scope != scope.grant_scope()
+        {
             return Err(Error::InvalidInput);
         }
-        let result = self.submit_once(command, id, policy, &mut apply).await;
+        let result = self
+            .submit_once(command, scope, id, policy, &mut apply)
+            .await;
         if let Err(error @ Error::Database(_)) = &result
             && matches!(error.sqlstate(), Some("40001" | "40P01"))
         {
             let jitter = 5 + u64::from(Uuid::new_v4().as_bytes()[0] % 21);
             tokio::time::sleep(Duration::from_millis(jitter)).await;
-            return self.submit_once(command, id, policy, &mut apply).await;
+            return self
+                .submit_once(command, scope, id, policy, &mut apply)
+                .await;
         }
         result
     }
@@ -191,6 +223,7 @@ impl Store {
     async fn submit_once<F>(
         &self,
         command: &Command<'_>,
+        scope: CommandScope<'_>,
         id: CommandId,
         policy: &impl Authorize,
         apply: &mut F,
@@ -201,7 +234,7 @@ impl Store {
         ) -> Result<TransactionWork<CommandOutcome>, Error>,
     {
         let (mut tx, installation) = self.begin(Lane::Read).await?;
-        let project = command.scope.project();
+        let project = scope.project();
         let epoch = lock_publication(
             &mut tx,
             command.removal_scope,
@@ -209,6 +242,21 @@ impl Store {
             command.removes_content && installation.writable,
         )
         .await?;
+        let principal = command.caller.principal();
+        let canonical = id.to_string();
+        let designated = scope.designated_method().is_some();
+        if (policy.prepares_new() || designated) && installation.writable
+            && self.admission_key.verify(self.identity, principal, id, command.proof).is_ok()
+            && !sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (SELECT FROM checklist.commands WHERE principal=$1 AND command_id=$2)"
+            ).bind(principal).bind(&canonical).fetch_one(&mut *tx).await?
+        {
+            if designated {
+                crate::projects::lock_project_work(&mut tx, project.ok_or(Error::InvalidInput)?)
+                    .await?;
+            }
+            policy.prepare_new(&mut tx).await?;
+        }
         check_caller(
             &mut tx,
             installation.authority_epoch,
@@ -222,9 +270,6 @@ impl Store {
         policy
             .authorize(&mut tx, command.caller, command.scope, access)
             .await?;
-        let principal = command.caller.principal();
-        let canonical = id.to_string();
-
         if is_legacy(&mut tx, id).await? {
             let legacy = legacy_row(&mut tx, principal, &canonical, project)
                 .await?
@@ -235,6 +280,9 @@ impl Store {
             {
                 return Err(Error::AdmissionRequired);
             }
+            scope
+                .check_designation(&mut tx, command.caller, access)
+                .await?;
             let receipt = project_receipt(&mut tx, legacy).await?;
             tx.commit().await?;
             return Ok(receipt);
@@ -245,8 +293,13 @@ impl Store {
             if !installation.writable {
                 return Err(Error::Fenced);
             }
-            self.admission_key
-                .verify(self.identity, principal, id, command.proof)?;
+            let reserved = if command.proof.is_none() && policy.reserved_command_id(&mut tx).await? {
+                Some(self.admission_key.mint_exact(self.identity, principal, id))
+            } else {
+                None
+            };
+            let proof = command.proof.or(reserved.as_ref().map(Admission::proof));
+            self.admission_key.verify(self.identity, principal, id, proof)?;
             let inserted = sqlx::query!(
                 "INSERT INTO checklist.commands
                     (principal,command_id,project_id,method,digest,incarnation,admitted_at,state)
@@ -269,6 +322,9 @@ impl Store {
                 );
             }
         }
+        scope
+            .check_designation(&mut tx, command.caller, access)
+            .await?;
         if let Some(existing) = existing {
             if existing.digest.as_deref() != Some(command.digest.bytes())
                 || existing.project_id.as_deref() != project
@@ -276,20 +332,25 @@ impl Store {
             {
                 return Err(Error::IdempotencyConflict);
             }
-            if installation.writable
-                && let Some(restarted) =
-                    super::operations::try_readmit(&mut tx, self, command, id, &existing, epoch)
-                        .await?
-            {
-                finish_transaction(tx, Vec::new(), true).await?;
-                return Ok(Receipt {
-                    command_id: canonical,
-                    outcome: ReceiptOutcome::Operation(restarted),
-                });
+            return async {
+                if !designated
+                    && installation.writable
+                    && let Some(restarted) =
+                        super::operations::try_readmit(&mut tx, self, command, id, &existing, epoch)
+                            .await?
+                {
+                    finish_transaction(tx, Vec::new(), true).await?;
+                    return Ok(Receipt {
+                        command_id: canonical.clone(),
+                        outcome: ReceiptOutcome::Operation(restarted),
+                    });
+                }
+                let receipt = project_receipt(&mut tx, existing).await?;
+                tx.commit().await?;
+                Ok(receipt)
             }
-            let receipt = project_receipt(&mut tx, existing).await?;
-            tx.commit().await?;
-            return Ok(receipt);
+            .await
+            .map_err(|error| committed_receipt_error(command.caller, &canonical, error));
         }
 
         let (outcome, events, wake_jobs) = {
@@ -319,6 +380,9 @@ impl Store {
                     )
                 }
                 CommandOutcome::Queue { intent } => {
+                    if designated {
+                        return Err(Error::Unauthorized);
+                    }
                     // Queueing accepts only the intent. Writes made by the
                     // domain preparation are discarded until worker execution.
                     attempt.rollback().await?;
@@ -349,6 +413,17 @@ impl Store {
         raw_id: &str,
         policy: &impl Authorize,
     ) -> Result<Receipt, Error> {
+        self.command_status_in_scope(caller, CommandScope::Ordinary(scope), raw_id, policy)
+            .await
+    }
+
+    pub(crate) async fn command_status_in_scope(
+        &self,
+        caller: Caller<'_>,
+        scope: CommandScope<'_>,
+        raw_id: &str,
+        policy: &impl Authorize,
+    ) -> Result<Receipt, Error> {
         let id: CommandId = raw_id.parse()?;
         let canonical = id.to_string();
         let (mut tx, installation) = self.begin(Lane::Read).await?;
@@ -359,7 +434,14 @@ impl Store {
         if project.is_some() {
             lock_removal(&mut tx, RemovalScope::Project, project, false).await?;
         }
-        check_caller(&mut tx, installation.authority_epoch, caller, scope).await?;
+        let grant_scope = scope.grant_scope();
+        check_caller(&mut tx, installation.authority_epoch, caller, grant_scope).await?;
+        if let Some(method) = scope.designated_method() {
+            let access = Access::Receipt { method };
+            policy
+                .authorize(&mut tx, caller, grant_scope, access)
+                .await?;
+        }
         let legacy = is_legacy(&mut tx, id).await?;
         let row = if legacy {
             legacy_row(&mut tx, caller.principal(), &canonical, project).await?
@@ -368,16 +450,20 @@ impl Store {
         }
         .filter(|row| row.project_id.as_deref() == project)
         .ok_or(Error::NotFound)?;
-        policy
-            .authorize(
-                &mut tx,
-                caller,
-                scope,
-                Access::Receipt {
-                    method: row.method()?,
-                },
-            )
-            .await?;
+        let method = row.method()?;
+        match scope.designated_method() {
+            Some(bound) if bound != method => return Err(Error::NotFound),
+            Some(_) => {
+                scope
+                    .check_designation(&mut tx, caller, Access::Receipt { method })
+                    .await?
+            }
+            None => {
+                policy
+                    .authorize(&mut tx, caller, grant_scope, Access::Receipt { method })
+                    .await?
+            }
+        }
         let receipt = if legacy {
             if row.expired {
                 return Err(Error::ResultExpired);
@@ -387,9 +473,13 @@ impl Store {
                 outcome: ReceiptOutcome::HistoricalStatus { state: row.state },
             }
         } else {
-            project_receipt(&mut tx, row).await?
+            project_receipt(&mut tx, row)
+                .await
+                .map_err(|error| committed_receipt_error(caller, &canonical, error))?
         };
-        tx.commit().await?;
+        tx.commit().await.map_err(Error::from).map_err(|error| {
+            if legacy { error } else { committed_receipt_error(caller, &canonical, error) }
+        })?;
         Ok(receipt)
     }
 
@@ -415,6 +505,16 @@ impl Store {
         .await?;
         tx.commit().await?;
         Ok(retired.rows_affected())
+    }
+}
+
+fn committed_receipt_error(caller: Caller<'_>, id: &str, error: Error) -> Error {
+    if !matches!(error, Error::ResultExpired)
+        && matches!(caller, Caller::Issuer { kind: IssuerKind::OwnerDevice, .. })
+    {
+        Error::receipt_unavailable(id, error)
+    } else {
+        error
     }
 }
 

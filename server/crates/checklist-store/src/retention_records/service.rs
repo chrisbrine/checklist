@@ -67,13 +67,13 @@ impl Retention {
         }
     }
 
-    pub async fn submit(
-        &self,
-        access: &str,
-        project: &str,
+    pub async fn submit<'a>(
+        &'a self,
+        access: &'a str,
+        project: &'a str,
         method: Method,
-        args: &Value,
-        mutation: Mutation<'_>,
+        args: &'a Value,
+        mutation: Mutation<'a>,
     ) -> Result<Receipt, RetentionError> {
         validate(method, args)?;
         let auth = audience(access, method)?;
@@ -123,26 +123,23 @@ impl Retention {
         let principal = &subject.principal;
         Ok(self
             .identity
-            .submit_agent(
+            .submit_agent_boxed(
                 access,
-                project,
-                action(method),
-                mutation.command_id,
-                mutation.admission,
-                args,
-                async move |db| {
-                    Work {
+                crate::identity::AgentCommand { project, action:action(method), mutation, args },
+                (project.to_owned(), args.clone(), command_id.clone(), principal.clone(), method),
+                |db, (project, args, command_id, principal, method)| {
+                    Box::pin(async move { Work {
                         ingress: Ingress {
                             project,
-                            method,
+                            method:*method,
                             args,
                             command_id,
                         },
-                        actor: principal.clone(),
+                        actor: (*principal).clone(),
                         proof: None,
                     }
                     .admit(db)
-                    .await
+                    .await })
                 },
             )
             .await?)

@@ -23,6 +23,7 @@ pub enum Method {
     ContextApprove,
     ContextReconcile,
     RoundFinish,
+    RoundSendResult,
     RoundSuccessor,
     RoundDelete,
     DeletionGet,
@@ -47,6 +48,7 @@ pub const METHODS: &[Method] = &[
     ContextApprove,
     ContextReconcile,
     RoundFinish,
+    RoundSendResult,
     RoundSuccessor,
     RoundDelete,
     DeletionGet,
@@ -71,6 +73,7 @@ impl Method {
             ContextApprove => "media_context_approve",
             ContextReconcile => "media_context_reconcile",
             RoundFinish => "media_round_finish",
+            RoundSendResult => "media_round_send_result",
             RoundSuccessor => "media_round_successor",
             RoundDelete => "media_round_delete",
             DeletionGet => "media_round_deletion_get",
@@ -155,9 +158,14 @@ impl Method {
                 "item_ids",
                 "supersedes_id",
                 "expected_project_revision",
+                "context_id",
+                "context_sha256",
+                "expected_round_revision",
+                "observed_context_token",
             ],
             ContextReconcile => &["attention_ids", "action", "reason"],
             RoundFinish => &[],
+            RoundSendResult => &["expected_revision"],
             RoundSuccessor => &["source_round_id", "title", "items"],
             RoundDelete => &["reason"],
             ApprovedExamples => &["item_id", "examples", "expanded", "cursor"],
@@ -190,6 +198,39 @@ impl Method {
         }
         if round_id {
             entity(&args["round_id"])?;
+        }
+        if self == ContextApprove {
+            let bound = [
+                "context_id",
+                "context_sha256",
+                "expected_round_revision",
+                "observed_context_token",
+            ];
+            if bound.iter().any(|field| args.get(field).is_some())
+                || (args["kind"] == "project" && args.get("round_id").is_some())
+            {
+                if args["kind"] != "project"
+                    || args["expected_project_revision"]
+                        .as_i64()
+                        .is_none_or(|v| v <= 0)
+                    || args["expected_round_revision"]
+                        .as_i64()
+                        .is_none_or(|v| v <= 0)
+                {
+                    return Err(INVALID);
+                }
+                entity(&args["round_id"])?;
+                entity(&args["context_id"])?;
+                text(&args["observed_context_token"], 512)?;
+                let digest = args["context_sha256"].as_str().ok_or(INVALID)?;
+                if digest.len() != 64
+                    || !digest
+                        .bytes()
+                        .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+                {
+                    return Err(INVALID);
+                }
+            }
         }
         if matches!(self, BulkGet | BulkApply) {
             entity(&args["operation_id"])?;
@@ -231,6 +272,9 @@ impl Method {
         if self == RoundDelete {
             revision(args)?;
             text(&args["reason"], 4000)?;
+        }
+        if self == RoundSendResult {
+            revision(args)?;
         }
         Ok(())
     }

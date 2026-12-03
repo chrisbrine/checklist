@@ -1,15 +1,19 @@
 use super::framing::{
     BudgetedOutput, FrameBudget, FrameKind, JsonFrame, check_encoding, declared_length,
 };
+use super::listener::TransportOutput;
 use axum::{
     Router,
     body::{Body, Bytes, HttpBody},
-    extract::Request,
-    http::{StatusCode, header, uri::Authority},
+    extract::{ConnectInfo, Request},
+    http::{HeaderValue, Method, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
-use checklist_api::base::limits::{MAX_REQUEST_TARGET, ORDINARY_OUTPUT_BYTES};
+use checklist_api::{
+    activity::StreamAuthority,
+    base::limits::{MAX_REQUEST_TARGET, ORDINARY_OUTPUT_BYTES},
+};
 use std::{future::poll_fn, pin::Pin, sync::Arc};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -17,6 +21,62 @@ pub(super) fn application_ingress(router: Router, budget: FrameBudget, kind: Fra
     router.layer(middleware::from_fn(move |request: Request, next: Next| {
         admit_application(request, next, budget.clone(), kind)
     }))
+}
+
+pub(super) fn stream_ingress(router: Router, budget: FrameBudget) -> Router {
+    router.layer(middleware::from_fn(move |mut request: Request, next: Next| {
+        let budget = budget.clone();
+        async move {
+            if request.method() != Method::GET {
+                return StatusCode::METHOD_NOT_ALLOWED.into_response();
+            }
+            if target_too_long(&request) {
+                return StatusCode::URI_TOO_LONG.into_response();
+            }
+            if let Err(error) = check_encoding(request.headers()) {
+                return error.status().into_response();
+            }
+            if !request.body().is_end_stream() || declared_length(request.headers()).ok().flatten().is_some_and(|n| n != 0) {
+                return StatusCode::BAD_REQUEST.into_response();
+            }
+            let stream = matches!(request.uri().path(), "/v1/events" | "/mcp");
+            request.extensions_mut().insert(budget.clone());
+            if !stream {
+                return next.run(request).await;
+            }
+            let Ok(permit) = budget.reserve(ORDINARY_OUTPUT_BYTES) else {
+                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            };
+            let transport = request.extensions().get::<ConnectInfo<TransportOutput>>()
+                .map(|connection| connection.0.clone());
+            let mut response = next.run(request).await;
+            if !response.status().is_success() {
+                return response;
+            }
+            if let Some(authority) = response.extensions_mut().remove::<StreamAuthority>() {
+                if !transport.is_some_and(|output| output.install(authority)) {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                response.headers_mut().insert(header::CONNECTION, HeaderValue::from_static("close"));
+            }
+            let permit = Arc::new(permit);
+            let (parts, body) = response.into_parts();
+            let stream = futures_util::StreamExt::map(body.into_data_stream(), move |frame| {
+                frame.map(|bytes| Bytes::from_owner(StreamBytes(bytes, permit.clone())))
+            });
+            Response::from_parts(parts, Body::from_stream(stream))
+        }
+    }))
+}
+
+struct StreamBytes(
+    Bytes,
+    #[allow(dead_code, reason = "charges the stream while an output frame is retained")]
+    Arc<OwnedSemaphorePermit>,
+);
+
+impl AsRef<[u8]> for StreamBytes {
+    fn as_ref(&self) -> &[u8] { &self.0 }
 }
 
 enum Admission {
@@ -88,6 +148,12 @@ async fn bounded_response(response: Response, admission: Arc<Admission>) -> Resp
     let (mut parts, mut body) = response.into_parts();
     if body.is_end_stream() {
         return Response::from_parts(parts, body);
+    }
+    if parts.extensions.remove::<checklist_api::registry::BoundedRawOutput>().is_some() {
+        let frames = futures_util::StreamExt::map(body.into_data_stream(), move |frame| {
+            frame.map(|bytes| Bytes::from_owner(QueuedResponse { bytes, _request: admission.clone() }))
+        });
+        return Response::from_parts(parts, Body::from_stream(frames));
     }
     if parts.extensions.remove::<BudgetedOutput>().is_some() {
         // The projection body owns exactly one already charged data frame.
