@@ -14,16 +14,14 @@ use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
     versions::Objects,
 };
-use checklist_store::{
-    Store,
-    events::{Wake, WakeListener},
-    identity::IdentityService,
-    media_decisions::MediaDecisions,
-    media_intake::{MediaIntake, MediaObjects},
-    production::OperationServices,
-    project_transfer::{ObjectStageReader, ProjectTransfer},
-    retention_records::Retention,
-};
+use checklist_store_activity_service::events::{Wake, WakeListener};
+use checklist_store_runtime::Store;
+use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::media_decisions::MediaDecisions;
+use checklist_store_runtime::media_intake::{MediaIntake, MediaObjects};
+use checklist_store_runtime::production::OperationServices;
+use checklist_store_runtime::project_transfer::{ObjectStageReader, ProjectTransfer};
+use checklist_store_runtime::retention_records::Retention;
 use object_store::aws::AmazonS3;
 use serde_json::Value;
 use sqlx::{PgPool, Postgres, pool::PoolConnection};
@@ -303,8 +301,8 @@ async fn workers(
             _ = timer.tick() => (false, false),
             _ = maintenance.tick() => (true, false),
             _ = partitions.tick() => (false, true),
-            wake = wakes.changed() => {
-                if wake.is_err() { return; }
+            _wake = wakes.changed() => {
+                if _wake.is_err() { return; }
                 (false, false)
             }
         };
@@ -435,33 +433,33 @@ fn registry(config: registry::Config, wakes: watch::Receiver<()>) -> Registry {
     Registry::new(config, wakes, project_json, project_raw, reserve)
 }
 
-fn operation_refused(error: checklist_store::Error) {
+fn operation_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "operation worker turn refused");
 }
 
-fn closed_evidence_refused(error: checklist_store::Error) {
+fn closed_evidence_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "closed evidence worker turn refused");
 }
 
-fn terminal_media_refused(error: checklist_store::Error) {
+fn terminal_media_refused(error: checklist_store_core::Error) {
     tracing::warn!(
         code = error.code(),
         "terminal media warning worker turn refused"
     );
 }
 
-fn backup_wake_refused(error: checklist_store::Error) {
+fn backup_wake_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "verified backup wake refused");
 }
 
-fn retention_scan_refused(error: checklist_store::Error) {
+fn retention_scan_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "ticket retention scan refused");
 }
 
-fn activity_refused(error: checklist_store::Error) {
+fn activity_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "activity worker turn refused");
 }
 
-fn receipt_retirement_refused(error: checklist_store::Error) {
+fn receipt_retirement_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "receipt retirement turn refused");
 }

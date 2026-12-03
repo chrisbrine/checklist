@@ -12,7 +12,7 @@ use crate::{
     assembly::{Assembly, binding, json_response, send},
     identity_fixture::PROJECT,
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -33,7 +33,7 @@ async fn claim_rechecks_the_status_category_after_the_remap_writer_commits() {
     let ticket = queued_ticket(&server, "Remapped while claiming").await;
     let admission = server.mint(&worker).await;
     let mut status_writer = server.db.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut status_writer, PROJECT)
+    checklist_store_core::lock_project_work(&mut status_writer, PROJECT)
         .await
         .unwrap();
 

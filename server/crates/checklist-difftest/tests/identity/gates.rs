@@ -2,15 +2,13 @@ use super::fixtures::*;
 use checklist_domain::identity::{
     Audience, BrokerBinding, EnrollmentPurpose, Envelope, KeyPurpose, Permission,
 };
-use checklist_store::{
-    Error,
-    admission::Receipt,
-    base::Identity,
-    identity::{
-        AgentAction, AgentEnroll, ApprovedEnrollment, CommandFuture, Credentials, RecoveryFinish,
-        RefreshFinish, VerifiedOwner,
-    },
-};
+use checklist_store_admission::Receipt;
+use checklist_store_core::{Error, Identity};
+use checklist_store_identity::owner::{CommandFuture, VerifiedOwner};
+use checklist_store_identity::{ApprovedEnrollment, Credentials, RecoveryFinish, RefreshFinish};
+use checklist_store_identity_service::assembly::AgentAction;
+use checklist_store_runtime::identity::AgentEnroll;
+use checklist_store_runtime::identity::fixture::credentials;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -284,13 +282,12 @@ async fn recover_with_offline_proof(f: &Fixture) -> Credentials {
         },
     );
     error_code(
-        f.service
+        credentials(&f.service)
             .recovery_challenge(&foreign_operator, &target)
             .await,
         "FORBIDDEN",
     );
-    let mut envelope = f
-        .service
+    let mut envelope = credentials(&f.service)
         .recovery_challenge(&f.operator, &target)
         .await
         .expect("offline recovery challenge")
@@ -305,25 +302,24 @@ async fn recover_with_offline_proof(f: &Fixture) -> Credentials {
         replacement_signature: successor.sign(&envelope),
     };
     error_code(
-        f.service
+        credentials(&f.service)
             .recover_owner(&f.operator, finish(&f.owner_key, &replacement))
             .await,
         "FORBIDDEN",
     );
     error_code(
-        f.service
+        credentials(&f.service)
             .recover_owner(&f.operator, finish(&f.recovery_key, &f.owner_key))
             .await,
         "FORBIDDEN",
     );
-    let recovered = f
-        .service
+    let recovered = credentials(&f.service)
         .recover_owner(&f.operator, finish(&f.recovery_key, &replacement))
         .await
         .expect("operator and both offline and replacement signatures");
     assert_eq!(recovered.issuer_id, target.issuer_id);
     error_code(
-        f.service
+        credentials(&f.service)
             .recover_owner(&f.operator, finish(&f.recovery_key, &replacement))
             .await,
         "FORBIDDEN",

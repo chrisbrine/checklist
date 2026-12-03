@@ -46,10 +46,17 @@ quality digest, the runner compares its Rust digest with the live checkout and r
 that the quality inputs come from the current dispatch. Captures from before the checker
 must be regenerated.
 
-The check uses forced Clippy warnings and compares the JSON diagnostics to the baseline.
-`server/clippy.toml` sets the thresholds. When the baseline is empty, have all workspace
-members inherit the workspace lint configuration and promote the tracked lints to
-`deny`. Retain the checker for source rules, cross-platform coverage and registry checks.
+The check collects ordinary Rust diagnostics and treats warnings and unfulfilled lint
+expectations as errors in strict mode. It forces tracked Clippy warnings to measure
+findings against the thresholds in `server/clippy.toml` and the quality registries. If
+the source audit finds a tracked Rust `#[expect]`, a second pass forces Rust diagnostics.
+An expectation belongs on a leaf item, such as a function, associated item, struct,
+enum, constant or static. The checker attributes each forced diagnostic to the closest
+leaf expecting its lint at the outermost compiler-reported macro call site. It includes
+nested functions and repeated expansions. If a conditional expectation can hand the lint
+back to an enclosing leaf, both caps are checked. A forced Rust diagnostic absent from
+the ordinary pass must have a provable owner. Workspace lint levels remain at `deny`,
+and the staged-tree check also runs `cargo fmt --all --check`.
 
 Pass `--clippy-json PATH` directly to the checker to read a completed Cargo Clippy stream
 from the same snapshot. Repeat the option to merge host and Linux streams. Label a partial
@@ -114,6 +121,7 @@ if git cat-file -e HEAD:quality/legacy-swift.sha256 2>/dev/null; then
     git show HEAD:quality/legacy-swift.sha256 > "$staged/legacy-swift.sha256"
     cmp "$staged/legacy-swift.sha256" "$staged/tree/quality/legacy-swift.sha256"
 fi
+(cd "$staged/tree/server" && cargo fmt --all --check)
 CARGO_TARGET_DIR="$repo/server/target/lane-quality" CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true \
     nice -n 10 perl -e 'alarm shift; exec @ARGV or die $!' 1800 \
     sh "$staged/tree/server/scripts/check-quality.sh" \

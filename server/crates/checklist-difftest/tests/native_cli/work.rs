@@ -62,7 +62,7 @@ impl TestService {
         .await
         .expect("fixture TLS keys");
 
-        let (identity, _operator) = checklist_store::identity::IdentityService::new(
+        let (identity, _operator) = checklist_store_runtime::identity::IdentityService::new(
             fixture.store.clone(),
             Origin::parse(&origin).unwrap(),
             RECOVERY_TEST_KEY,

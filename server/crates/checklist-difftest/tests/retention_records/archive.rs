@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_retention::retention_records as retention;
 
 pub(super) async fn archive(f: &Fixture, service: &Retention) -> Value {
     let object = archive_original(f, service).await;
@@ -17,7 +18,7 @@ pub(super) async fn archive(f: &Fixture, service: &Retention) -> Value {
     assert_eq!(canceled["items"][0]["state"], "canceled");
     let mut tx = f.pool.begin().await.unwrap();
     assert!(
-        store::recheck_archive_item(&mut tx, PROJECT, job, object, None)
+        retention::recheck_archive_item(&mut tx, PROJECT, job, object, None)
             .await
             .is_err()
     );
@@ -115,7 +116,7 @@ async fn archive_after_refused_preview(
 async fn assert_archive_waits_for_backup_and_live_references(f: &Fixture, job: &str, object: Uuid) {
     let mut tx = f.pool.begin().await.unwrap();
     assert!(
-        store::recheck_archive_item(&mut tx, PROJECT, job, object, None)
+        retention::recheck_archive_item(&mut tx, PROJECT, job, object, None)
             .await
             .is_err()
     );
@@ -128,7 +129,7 @@ async fn assert_archive_waits_for_backup_and_live_references(f: &Fixture, job: &
         .unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     assert_eq!(
-        store::recheck_archive_item(&mut tx, PROJECT, job, object, None)
+        retention::recheck_archive_item(&mut tx, PROJECT, job, object, None)
             .await
             .unwrap()
             .object_id,
@@ -149,7 +150,7 @@ async fn assert_foreign_workflow_blocks_archive(f: &Fixture, job: &str, object: 
     .unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     assert!(matches!(
-        store::recheck_archive_item(&mut tx, PROJECT, job, object, None).await,
+        retention::recheck_archive_item(&mut tx, PROJECT, job, object, None).await,
         Err(Error::RetentionUnproved)
     ));
     tx.rollback().await.unwrap();

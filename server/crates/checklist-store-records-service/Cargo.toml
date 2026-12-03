@@ -1,0 +1,21 @@
+[package]
+name = "checklist-store-records-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-identity = { path = "../checklist-store-identity" }
+checklist-store-records = { path = "../checklist-store-records" }
+checklist-store-retention = { path = "../checklist-store-retention" }
+checklist-store-retention-effects = { path = "../checklist-store-retention-effects" }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

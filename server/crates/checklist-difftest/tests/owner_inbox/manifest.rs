@@ -1,5 +1,6 @@
 use crate::identity_fixture::{Fixture, PROJECT};
-use checklist_store::owner_inbox::{WorkspaceCursorKey, WorkspaceQuery, workspace};
+use checklist_store_owner_service::owner_inbox::{WorkspaceCursorKey, WorkspaceQuery};
+use checklist_store_runtime::owner_inbox::workspace;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;

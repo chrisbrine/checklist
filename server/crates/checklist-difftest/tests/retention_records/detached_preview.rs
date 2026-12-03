@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_retention::retention_records as retention;
 
 struct UnrelatedTransaction<'a>(&'a sqlx::PgPool);
 
@@ -133,7 +134,7 @@ pub(super) async fn automatic_purge_retires_unreferenced_stale_and_historical_pr
     let (_serial, f, _) = regression_fixture().await;
     ticket(&f, "aged-ticket", 1, "done", false, 5).await;
     let mut tx = f.pool.begin().await.unwrap();
-    store::save_closed_policy(
+    retention::save_closed_policy(
         &mut tx,
         PROJECT,
         ClosedPolicy {
@@ -189,7 +190,7 @@ pub(super) async fn automatic_purge_keeps_only_referenced_owned_records() {
         .unwrap();
     insert_other_preview(&f, json!({"note_id":"retained-note"}), None).await;
     let mut tx = f.pool.begin().await.unwrap();
-    store::save_closed_policy(
+    retention::save_closed_policy(
         &mut tx,
         PROJECT,
         ClosedPolicy {

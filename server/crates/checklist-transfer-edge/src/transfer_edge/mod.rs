@@ -251,7 +251,7 @@ impl Pipe<'_> {
         loop {
             tokio::select! {
                 biased;
-                result = &mut work => return result,
+                _result = &mut work => return _result,
                 _ = tokio::time::sleep(STALL_CHECK) => self.check().await?,
             }
         }

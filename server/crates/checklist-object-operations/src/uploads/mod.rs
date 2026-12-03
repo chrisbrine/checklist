@@ -17,12 +17,18 @@ use uuid::Uuid;
 
 pub use operation::{CommitOperation, commit_proof_digest, lock_commit_scope};
 pub use publication::{
-    Commit, CommitOutcome, CopyResult, Rejection, ReportStage, VerifiedReportStage,
+    Commit, CommitOutcome, CopyResult, Rejection, ReportCommit, ReportStage, VerifiedReportStage,
 };
 
 // Bound outstanding staged capacity per project before granting any PUTs.
 const MAX_PENDING_UPLOADS: i64 = 32;
 const MAX_PENDING_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+
+pub struct ReportReservation {
+    pub task: String,
+    pub size: u64,
+    pub sha256: String,
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -67,9 +73,7 @@ impl Objects {
         db: &mut PgConnection,
         project: &str,
         issuer: &Issuer<'_>,
-        task: String,
-        size: u64,
-        sha256: String,
+        report: ReportReservation,
     ) -> Result<Uuid, Error> {
         if issuer.owner || issuer.capability != "review_evidence_add" {
             return Err(Error::Forbidden);
@@ -80,13 +84,13 @@ impl Objects {
                 project,
                 issuer,
                 &Reserve {
-                    task_id: Some(task),
+                    task_id: Some(report.task),
                     kind: Kind::Attachment,
                     object_series_id: None,
                     expected_object_id: None,
                     name: "review-report.txt".into(),
-                    size,
-                    sha256,
+                    size: report.size,
+                    sha256: report.sha256,
                 },
             )
             .await?;

@@ -1,0 +1,15 @@
+[package]
+name = "checklist-store-retention-effects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-core = { path = "../checklist-store-core" }
+sqlx = { workspace = true, features = ["macros", "uuid"] }
+uuid.workspace = true
+serde.workspace = true
+
+[lints]
+workspace = true

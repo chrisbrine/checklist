@@ -1,6 +1,6 @@
 use super::*;
 use crate::assembly::Admission;
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::RequestBuilder;
 
 pub(super) async fn check_admission_replay() {

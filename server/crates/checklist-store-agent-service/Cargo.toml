@@ -1,0 +1,21 @@
+[package]
+name = "checklist-store-agent-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-communication-service = { path = "../checklist-store-communication-service" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+base64.workspace = true
+ring.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -1,7 +1,7 @@
 //! Owned route and authenticated command registration fragment.
 
 use checklist_domain::identity::Permission;
-use checklist_store::identity::AgentAction;
+use checklist_store_runtime::identity::AgentAction;
 
 pub const WORKER_COMMANDS: &[&str] = &[
     "work_submit",
@@ -38,7 +38,6 @@ pub const REVIEW_CONTEXT: &str =
     "/v1/projects/{project_id}/review-requests/{review_request_id}/context";
 pub const BATCH_LIST: &str = "/v1/projects/{project_id}/batches";
 pub const BATCH_GET: &str = "/v1/projects/{project_id}/batches/{batch_id}";
-pub const REVIEW_BATCH_INPUTS: &str = "/v1/queries/review_batch_inputs";
 pub const REVIEW_PREPARE: &str = "/v1/commands/review_prepare";
 
 pub fn agent_action(method: &str, review_batch: bool) -> Option<AgentAction> {
@@ -65,14 +64,14 @@ pub fn agent_action(method: &str, review_batch: bool) -> Option<AgentAction> {
     })
 }
 
-pub fn decode_command_args(body: &[u8]) -> Result<serde_json::Value, checklist_store::Error> {
+pub fn decode_command_args(body: &[u8]) -> Result<serde_json::Value, checklist_store_core::Error> {
     if body.len() > 256 * 1024 {
-        return Err(checklist_store::Error::InvalidInput);
+        return Err(checklist_store_core::Error::InvalidInput);
     }
     let crate::identity::StrictJson(args) =
-        serde_json::from_slice(body).map_err(|_| checklist_store::Error::InvalidInput)?;
+        serde_json::from_slice(body).map_err(|_| checklist_store_core::Error::InvalidInput)?;
     if !args.is_object() {
-        return Err(checklist_store::Error::InvalidInput);
+        return Err(checklist_store_core::Error::InvalidInput);
     }
     Ok(args)
 }

@@ -12,16 +12,14 @@ use axum::{
     response::Response,
     routing::post,
 };
-use checklist_store::{
-    Error,
-    identity::{AuthError, IdentityService},
-};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_runtime::identity::IdentityService;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub use checklist_store::desktop_observations::{
+pub use checklist_store_native::desktop::{
     ClaudeStatus, DeliveryResult, DesktopProvider, Followup, LeaseAction, Observation, OpenOutcome,
     ProcessProof, RegistryProof, RelayResult, Target,
 };

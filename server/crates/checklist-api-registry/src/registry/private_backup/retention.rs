@@ -149,7 +149,7 @@ impl BackupWorker {
             self.cleanup
                 .step_exact(
                     permit,
-                    checklist_store::production::recheck_retention_object,
+                    checklist_store_runtime::production::recheck_retention_object,
                 )
                 .await
         } else {

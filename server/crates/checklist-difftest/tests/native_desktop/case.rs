@@ -11,10 +11,9 @@ use checklist_api::{
 use checklist_domain::identity::{
     Audience, BrokerBinding, MachineApproval, Permission, WorkspaceApproval,
 };
-use checklist_store::{
-    admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal},
-    identity::{CommunicationProjection, CommunicationRead, Credentials, Mutation},
-};
+use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_identity::Credentials;
+use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead, Mutation};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -171,12 +170,13 @@ impl Case {
         )
         .await;
         receipt(
-            communication::owner_write(
+            communication::owner_write_composed(
                 &self.fixture.service,
                 &self.fixture.owner.access_token,
                 Some(PROJECT),
                 &args,
                 signed.mutation(),
+                None,
             )
             .await
             .unwrap(),
@@ -194,7 +194,7 @@ impl Case {
         &self,
         method: &str,
         arguments: Value,
-    ) -> Result<Receipt, checklist_store::identity::AuthError> {
+    ) -> Result<Receipt, checklist_store_core::AuthError> {
         let args =
             communication::decode_command_args(method, &serde_json::to_vec(&arguments).unwrap())
                 .unwrap();
@@ -210,7 +210,15 @@ impl Case {
             admission: Some(admission.proof()),
             signature: None,
         };
-        communication::worker_write(&self.fixture.service, token, PROJECT, &args, mutation).await
+        communication::worker_write_composed(
+            &self.fixture.service,
+            token,
+            PROJECT,
+            &args,
+            mutation,
+            None,
+        )
+        .await
     }
 
     pub(super) async fn inbox(&self) -> Value {

@@ -3,11 +3,13 @@
 
 use crate::identity::StrictJson;
 use checklist_domain::identity::Permission;
-use checklist_store::{
-    Error,
-    admission::{Receipt, RemovalScope},
-    communication::{self as store, Author},
-    identity::{AgentAction, AuthError, IdentityService, Mutation, OwnerCommand},
+use checklist_store_admission::{Receipt, RemovalScope};
+use checklist_store_communication_service::communication::canonical_content;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_runtime::{
+    communication as store,
+    communication::Author,
+    identity::{AgentAction, IdentityService, Mutation, OwnerCommand},
 };
 use serde_json::{Value, value::RawValue};
 use std::collections::BTreeMap;
@@ -91,23 +93,12 @@ pub fn decode_command_args<'a>(method: &'a str, body: &[u8]) -> Result<CommandAr
         // same bytes before its numbers are converted to serde_json::Number.
         let fields: BTreeMap<String, &RawValue> =
             serde_json::from_slice(body).map_err(|_| Error::InvalidInput)?;
-        args["content"] = Value::String(store::canonical_content(fields["content"])?);
+        args["content"] = Value::String(canonical_content(fields["content"])?);
     }
     Ok(CommandArgs {
         method,
         normalized: args,
     })
-}
-
-/// Submit arguments prepared by `decode_command_args`.
-pub async fn worker_write<'a>(
-    identity: &'a IdentityService,
-    access: &'a str,
-    project: &'a str,
-    args: &'a CommandArgs<'a>,
-    mutation: Mutation<'a>,
-) -> Result<Receipt, AuthError> {
-    worker_write_composed(identity, access, project, args, mutation, None).await
 }
 
 pub async fn worker_write_composed<'a>(
@@ -116,7 +107,7 @@ pub async fn worker_write_composed<'a>(
     project: &'a str,
     args: &'a CommandArgs<'a>,
     mutation: Mutation<'a>,
-    review_store: Option<std::sync::Arc<checklist_store::Store>>,
+    review_store: Option<std::sync::Arc<checklist_store_runtime::Store>>,
 ) -> Result<Receipt, AuthError> {
     let method = args.method;
     let args = args.normalized();
@@ -138,7 +129,7 @@ pub async fn worker_write_composed<'a>(
     identity
         .submit_worker_communication(
             access,
-            checklist_store::identity::AgentCommand {
+            checklist_store_runtime::identity::AgentCommand {
                 project,
                 action,
                 mutation,
@@ -149,21 +140,10 @@ pub async fn worker_write_composed<'a>(
         .await
 }
 
-/// Submit arguments prepared by `decode_command_args` and signed in that form.
-pub async fn owner_write(
-    identity: &IdentityService,
-    access: &str,
-    project: Option<&str>,
-    args: &CommandArgs<'_>,
-    mutation: Mutation<'_>,
-) -> Result<Receipt, AuthError> {
-    owner_write_composed(identity, access, project, args, mutation, None).await
-}
-
 #[derive(Clone)]
 pub struct OwnerReview {
-    pub store: std::sync::Arc<checklist_store::Store>,
-    pub inspection: Option<checklist_store::identity::ApprovalAttachment>,
+    pub store: std::sync::Arc<checklist_store_runtime::Store>,
+    pub inspection: Option<checklist_store_runtime::identity::ApprovalAttachment>,
 }
 
 pub async fn owner_write_composed(
@@ -230,9 +210,9 @@ async fn apply_owner(
     method: &str,
     project: Option<&str>,
     args: &Value,
-    owner: &checklist_store::identity::VerifiedOwner,
+    owner: &checklist_store_runtime::identity::VerifiedOwner,
 ) -> Result<
-    checklist_store::admission::TransactionWork<checklist_store::admission::CommandOutcome>,
+    checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>,
     Error,
 > {
     match project {

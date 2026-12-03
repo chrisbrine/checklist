@@ -1,0 +1,63 @@
+//! Activity request and result types and cursor encoding.
+
+mod history;
+mod stream;
+
+pub use history::{HistoryQuery, HistorySubject};
+pub use stream::{EventPage, Start};
+
+use checklist_domain::identity::Digest;
+use checklist_store_core::Error;
+use serde_json::Value;
+
+/// The caller supplies a purpose-specific key from outside the database.
+#[derive(Clone)]
+pub struct CursorKey {
+    version: u32,
+    bytes: [u8; 32],
+}
+
+impl CursorKey {
+    pub fn new(version: u32, bytes: [u8; 32]) -> Self {
+        Self { version, bytes }
+    }
+}
+
+pub struct Cursor<'a> {
+    key: &'a CursorKey,
+    binding: String,
+    now: i64,
+}
+
+impl<'a> Cursor<'a> {
+    pub fn new(
+        key: &'a CursorKey,
+        now: i64,
+        purpose: &str,
+        authority: &Value,
+        query: &Value,
+    ) -> Result<Self, Error> {
+        let binding = Digest::canonical(&(
+            "checklist:activity:v1",
+            key.version,
+            purpose,
+            authority,
+            query,
+        ))?;
+        Ok(Self {
+            key,
+            binding: binding.to_string(),
+            now,
+        })
+    }
+
+    pub fn seal(&self, sequence: i64) -> Result<String, Error> {
+        checklist_store_cursors::seal_page(sequence, &self.binding, self.now, &self.key.bytes)
+    }
+
+    pub fn open(&self, token: &str) -> Result<i64, Error> {
+        checklist_store_cursors::open_page(token, &self.binding, self.now, &self.key.bytes)
+    }
+}
+
+pub mod health;

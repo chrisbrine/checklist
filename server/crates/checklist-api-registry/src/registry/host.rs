@@ -11,7 +11,8 @@ use checklist_api::{
     base::limits::{KIB, decoded_json_charge},
     identity::StrictJson,
 };
-use checklist_store::{Error, agents::t3::METHOD, identity::AuthError};
+use checklist_store_agent_service::agents::t3::METHOD;
+use checklist_store_core::{AuthError, Error};
 use serde_json::{Value, json};
 
 enum Dispatch {

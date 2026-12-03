@@ -175,7 +175,7 @@ async fn submit_correlated_reply(case: &Case, agent: &Credentials, next: &Facts,
         .unwrap();
     let proof = case.db.service.mint(access, Audience::Agent).await.unwrap();
     let command = proof.command_id.to_string();
-    let action = checklist_store::identity::AgentAction {
+    let action = checklist_store_identity_service::assembly::AgentAction {
         method: "message_send",
         capability: "message_send",
         role: "worker",
@@ -186,11 +186,16 @@ async fn submit_correlated_reply(case: &Case, agent: &Credentials, next: &Facts,
         .service
         .submit_agent(
             access,
-            PROJECT,
-            action,
-            &command,
-            Some(proof.proof()),
-            &note,
+            checklist_store_runtime::identity::AgentCommand {
+                project: PROJECT,
+                action,
+                mutation: checklist_store_runtime::identity::Mutation {
+                    command_id: &command,
+                    admission: Some(proof.proof()),
+                    signature: None,
+                },
+                args: &note,
+            },
             async |db| correlate_health_reply(db, next, &subject, &note).await,
         )
         .await
@@ -204,10 +209,10 @@ async fn submit_correlated_reply(case: &Case, agent: &Credentials, next: &Facts,
 async fn correlate_health_reply(
     db: &mut PgConnection,
     next: &Facts,
-    subject: &checklist_store::identity::Subject,
+    subject: &checklist_store_runtime::identity::Subject,
     note: &Value,
 ) -> Result<
-    checklist_store::admission::TransactionWork<checklist_store::admission::CommandOutcome>,
+    checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>,
     Error,
 > {
     let mut sent = communication::apply(
@@ -218,18 +223,19 @@ async fn correlate_health_reply(
         communication::Author::Worker(subject.issuer_id()),
     )
     .await?;
-    let checklist_store::admission::CommandOutcome::Complete(Terminal::Success(
+    let checklist_store_admission::CommandOutcome::Complete(Terminal::Success(
         ReceiptBody::Inline(record),
     )) = &sent.outcome
     else {
         return Err(Error::Conflict);
     };
     let id = record["id"].as_str().unwrap();
-    let correlated =
-        checklist_store::activity::reconcile_health_reply(db, next, subject, PROJECT, TICKET, id)
-            .await
-            .unwrap()
-            .expect("correlated health reply");
+    let correlated = checklist_store_runtime::activity::reconcile_health_reply(
+        db, next, subject, PROJECT, TICKET, id,
+    )
+    .await
+    .unwrap()
+    .expect("correlated health reply");
     assert_eq!(correlated.outcome["outcome"], "resumed");
     assert_eq!(correlated.outcome["response_id"], id);
     sent.events.extend(correlated.events);
@@ -506,7 +512,7 @@ async fn answer(case: &Case, agent: &Credentials, facts: &Facts, args: &Value) -
         .await
         .unwrap();
     let id = proof.command_id.to_string();
-    let mutation = checklist_store::identity::Mutation {
+    let mutation = checklist_store_runtime::identity::Mutation {
         command_id: &id,
         admission: Some(proof.proof()),
         signature: None,

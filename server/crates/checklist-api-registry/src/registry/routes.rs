@@ -1,22 +1,35 @@
 use std::collections::BTreeMap;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Access {
-    Client,
-    Operator,
-    ShimPrivate,
+macro_rules! route_manifest {
+    ($visibility:vis) => {
+        #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        $visibility enum Access {
+            Client,
+            Operator,
+            ShimPrivate,
+        }
+
+        #[derive(Clone, Debug, Eq, PartialEq)]
+        $visibility struct Route {
+            $visibility method: &'static str,
+            $visibility path: String,
+            $visibility access: Access,
+        }
+
+        /// Exact method pairs for proxy generation. The dynamic command and query
+        /// router patterns never enter this list.
+        $visibility fn deployment_routes() -> Result<Vec<Route>, &'static str> {
+            build_deployment_routes()
+        }
+    };
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Route {
-    pub method: &'static str,
-    pub path: String,
-    pub access: Access,
-}
+#[cfg(feature = "difftest-fixture")]
+route_manifest!(pub);
+#[cfg(not(feature = "difftest-fixture"))]
+route_manifest!(pub(crate));
 
-/// Exact method pairs for proxy generation. The dynamic command and query
-/// router patterns never enter this list.
-pub fn deployment_routes() -> Result<Vec<Route>, &'static str> {
+fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     let mut pairs = BTreeMap::new();
     for path in GET_PATHS {
         insert(&mut pairs, "GET", path, Access::Client)?;
@@ -114,16 +127,16 @@ fn query_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
 }
 
 fn media_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
-    for (name, read) in checklist_store::media_authoring::METHODS
+    for (name, read) in checklist_store_media_authoring::METHODS
         .iter()
         .map(|entry| (entry.name(), entry.read()))
         .chain(
-            checklist_store::media_intake::METHODS
+            checklist_store_media_intake::METHODS
                 .iter()
                 .map(|entry| (entry.name(), entry.name() == "media_intake_get")),
         )
         .chain(
-            checklist_store::media_decisions::METHODS
+            checklist_store_media_decisions::METHODS
                 .iter()
                 .map(|entry| (entry.name(), entry.read())),
         )
@@ -198,7 +211,7 @@ const GET_PATHS: &[&str] = &[
     "/v1/projects/{project_id}/review-requests/{review_request_id}",
     checklist_api::review::BATCH_LIST,
     checklist_api::review::BATCH_GET,
-    checklist_api::review::REVIEW_BATCH_INPUTS,
+    "/v1/queries/review_batch_inputs",
 ];
 
 const POST_PATHS: &[&str] = &[

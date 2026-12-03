@@ -1,6 +1,7 @@
 use super::*;
 use checklist_object_operations::backend::Locator;
 use checklist_object_recovery::backups::StagedRecovery;
+use checklist_store_records_service::backup_records as restoration;
 use serde_json::Value;
 
 pub(super) async fn portable(
@@ -147,7 +148,7 @@ async fn acquire_projection_source(
     let (restore_id, lease, run) = start(&g.f, restore, Scope::Installation).await;
     let mut tx = g.f.pool.begin().await.unwrap();
     assert!(
-        backup_records::begin_restore(&mut tx, &run, &lease)
+        restoration::begin_restore(&mut tx, &run, &lease)
             .await
             .unwrap()
             .is_ok()
@@ -197,13 +198,12 @@ async fn stage_and_register_projection(
 async fn release_projection_source(g: &Gear, restore_id: Uuid, lease: &Lease, run: &OperationRun) {
     g.f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             run,
             lease,
             &Runner,
             async |_| {
-                Ok(checklist_store::admission::TransactionWork::new(
+                Ok(checklist_store_admission::TransactionWork::new(
                     Terminal::Failure {
                         code: "FIXTURE_STAGE_CONSUMED".into(),
                         body: None,
@@ -214,7 +214,7 @@ async fn release_projection_source(g: &Gear, restore_id: Uuid, lease: &Lease, ru
         .await
         .unwrap();
     let mut tx = g.f.pool.begin().await.unwrap();
-    backup_records::release_restore_hold(&mut tx, restore_id)
+    restoration::release_restore_hold(&mut tx, restore_id)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -316,7 +316,7 @@ async fn publish_portable_export(
     assert!(!g.exports.absent(part_locator).await.unwrap());
     assert_export_unpublished(&g.f.pool, export).await;
     g.f.store
-        .finish_operation(owner(), scope, run, lease, &Runner, async |tx| {
+        .finish_operation((owner(), scope), run, lease, &Runner, async |tx| {
             api::finish_export(tx, &draft).await
         })
         .await
@@ -327,7 +327,7 @@ async fn publish_portable_export(
             .await
             .unwrap()
             .state;
-    let checklist_store::admission::OperationState::Succeeded(ReceiptBody::Inline(data)) =
+    let checklist_store_admission::OperationState::Succeeded(ReceiptBody::Inline(data)) =
         final_state
     else {
         panic!("export projection failed: {final_state:?}");

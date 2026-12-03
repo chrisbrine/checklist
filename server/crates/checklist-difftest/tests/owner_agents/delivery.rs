@@ -1,10 +1,10 @@
-use checklist_api::communication::{decode_command_args, owner_write, worker_write};
-use checklist_domain::identity::Audience;
-use checklist_store::{
-    activity::{CursorKey, Start},
-    admission::{ReceiptBody, ReceiptOutcome, Terminal},
-    identity::{ActivityAuthority, Mutation},
+use checklist_api::communication::{
+    CommandArgs, decode_command_args, owner_write_composed, worker_write_composed,
 };
+use checklist_domain::identity::Audience;
+use checklist_store_activity::{CursorKey, Start};
+use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_runtime::identity::{ActivityAuthority, Mutation};
 use serde_json::json;
 
 use super::*;
@@ -53,19 +53,14 @@ async fn recover_owner_note(f: &Fixture, recipient: &Value, generation: &str) ->
         signed_args.normalized(),
     )
     .await;
-    assert_eq!(
-        owner_write(service, owner, Some(PROJECT), &bad_args, proof.mutation())
-            .await
-            .unwrap_err()
-            .code(),
-        "OWNER_PROOF_REFUSED"
-    );
-    let sent = owner_write(
+    assert_changed_note_refused(f, &bad_args, &proof).await;
+    let sent = owner_write_composed(
         service,
         owner,
         Some(PROJECT),
         &signed_args,
         proof.mutation(),
+        None,
     )
     .await
     .unwrap();
@@ -73,12 +68,13 @@ async fn recover_owner_note(f: &Fixture, recipient: &Value, generation: &str) ->
         .owner_receipt(owner, Some(PROJECT), proof.mutation().command_id)
         .await
         .unwrap();
-    let retry = owner_write(
+    let retry = owner_write_composed(
         service,
         owner,
         Some(PROJECT),
         &signed_args,
         proof.mutation(),
+        None,
     )
     .await
     .unwrap();
@@ -91,6 +87,29 @@ async fn recover_owner_note(f: &Fixture, recipient: &Value, generation: &str) ->
     assert_eq!(sent["origin"], "human_ui");
     assert_eq!(sent["deliveries"][0]["recipient_session_id"], session);
     sent
+}
+
+async fn assert_changed_note_refused(
+    f: &Fixture,
+    bad_args: &CommandArgs<'_>,
+    proof: &identity_fixture::Signed,
+) {
+    let service = &f.identity.service;
+    let owner = &f.identity.owner.access_token;
+    assert_eq!(
+        owner_write_composed(
+            service,
+            owner,
+            Some(PROJECT),
+            bad_args,
+            proof.mutation(),
+            None
+        )
+        .await
+        .unwrap_err()
+        .code(),
+        "OWNER_PROOF_REFUSED"
+    );
 }
 
 async fn check_ticket_linked_notes(f: &Fixture, recipient: &Value, generation: &str) {
@@ -118,9 +137,16 @@ async fn check_ticket_linked_notes(f: &Fixture, recipient: &Value, generation: &
         )
         .await;
         f.status(ticket_status).await;
-        let result = owner_write(service, owner, Some(PROJECT), &linked, signed.mutation())
-            .await
-            .unwrap();
+        let result = owner_write_composed(
+            service,
+            owner,
+            Some(PROJECT),
+            &linked,
+            signed.mutation(),
+            None,
+        )
+        .await
+        .unwrap();
         match (result.outcome, failure) {
             (ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))), None) => {
                 assert_eq!(data["task_id"], TASK);
@@ -187,7 +213,7 @@ async fn check_worker_note(f: &Fixture, recipient: &Value) {
         .await
         .unwrap();
     let worker_id = worker_admission.command_id.to_string();
-    let worker_result = worker_write(
+    let worker_result = worker_write_composed(
         service,
         &sender.access_token,
         PROJECT,
@@ -197,6 +223,7 @@ async fn check_worker_note(f: &Fixture, recipient: &Value) {
             admission: Some(worker_admission.proof()),
             signature: None,
         },
+        None,
     )
     .await
     .unwrap();
@@ -236,7 +263,7 @@ async fn check_pickup(f: &Fixture, path: &[&str]) {
             .all(|r| r["message_id"] != "general")
     );
     let mut tx = f.identity.pool.begin().await.unwrap();
-    checklist_store::communication::pickup(&mut tx, PROJECT, Some(TASK), None, session)
+    checklist_store_communication::messages::pickup(&mut tx, PROJECT, Some(TASK), None, session)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -267,10 +294,17 @@ async fn check_direction_and_stale_recipient(f: &Fixture, recipient: &Value, gen
         direction.normalized(),
     )
     .await;
-    let outcome = owner_write(service, owner, Some(PROJECT), &direction, signed.mutation())
-        .await
-        .unwrap()
-        .outcome;
+    let outcome = owner_write_composed(
+        service,
+        owner,
+        Some(PROJECT),
+        &direction,
+        signed.mutation(),
+        None,
+    )
+    .await
+    .unwrap()
+    .outcome;
     let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(direction))) = outcome
     else {
         panic!("protected direction refused");
@@ -289,9 +323,16 @@ async fn check_direction_and_stale_recipient(f: &Fixture, recipient: &Value, gen
     )
     .await;
     assert_eq!(f.reenroll().await.issuer_id, session);
-    let result = owner_write(service, owner, Some(PROJECT), &stale, signed.mutation())
-        .await
-        .unwrap();
+    let result = owner_write_composed(
+        service,
+        owner,
+        Some(PROJECT),
+        &stale,
+        signed.mutation(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(result.outcome,ReceiptOutcome::Terminal(Terminal::Failure { code, .. })
         if code == "RECIPIENT_CHANGED")
@@ -350,7 +391,7 @@ async fn check_history_query_plans(f: &Fixture) {
     let pool = &f.identity.pool;
     let roster: Value = sqlx::query_scalar(concat!(
         "EXPLAIN (ANALYZE, FORMAT JSON) ",
-        include_str!("../../../checklist-store/src/agents/roster.sql"),
+        include_str!("../../../checklist-store-agent-service/src/agents/roster.sql"),
     ))
     .bind([PROJECT].as_slice())
     .bind(PROJECT)
@@ -372,7 +413,7 @@ async fn check_history_query_plans(f: &Fixture) {
     .unwrap();
     let received: Value = sqlx::query_scalar(concat!(
         "EXPLAIN (ANALYZE, FORMAT JSON) ",
-        include_str!("../../../checklist-store/src/agents/received_page.sql"),
+        include_str!("../../../checklist-store-agent-service/src/agents/received_page.sql"),
     ))
     .bind([PROJECT].as_slice())
     .bind(f.session())
@@ -455,7 +496,7 @@ async fn check_exact_acknowledgment(f: &Fixture, delivery: &str) {
             &serde_json::to_vec(&json!({"delivery_id":delivery})).unwrap(),
         )
         .unwrap();
-        let receipt = worker_write(
+        let receipt = worker_write_composed(
             service,
             &agent.access_token,
             PROJECT,
@@ -465,6 +506,7 @@ async fn check_exact_acknowledgment(f: &Fixture, delivery: &str) {
                 admission: Some(admission.proof()),
                 signature: None,
             },
+            None,
         )
         .await
         .unwrap();

@@ -1,5 +1,5 @@
 use checklist_domain::media_authoring::MAX_MEDIA_CURSOR_BYTES;
-use checklist_store::media_authoring::{METHODS, Method};
+use checklist_store_media_authoring::{METHODS, Method};
 use serde_json::{Map, Value, json};
 
 /// Closed worker MCP schemas consumed by the 3I registry. The method table

@@ -6,7 +6,8 @@ use checklist_domain::identity::{
     Audience, BrokerBinding, EnrollmentPurpose, EnrollmentTarget, KeyPurpose, MachineApproval,
     Permission, Signature, WorkspaceApproval,
 };
-use checklist_store::identity::{AgentEnroll, ApprovedEnrollment, Credentials};
+use checklist_store_identity::{ApprovedEnrollment, Credentials};
+use checklist_store_runtime::identity::AgentEnroll;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -190,7 +191,7 @@ async fn assert_exact_refresh(
     let signature = key.wire_signature(&envelope);
     let mut sibling = binding.clone();
     sibling.conversation = Uuid::new_v4().to_string();
-    let refresh = |binding| checklist_store::identity::RefreshFinish {
+    let refresh = |binding| checklist_store_identity::RefreshFinish {
         challenge_id: envelope.challenge_id,
         command_id: envelope.command_id,
         binding: Some(binding),

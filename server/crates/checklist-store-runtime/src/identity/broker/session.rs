@@ -1,0 +1,214 @@
+use super::*;
+use crate::triages::SessionAuthorityChange;
+type BoundSession = (String, i64, Option<SessionAuthorityChange>);
+
+pub(super) async fn bind_session(
+    db: &mut PgConnection,
+    machine: &str,
+    machine_generation: i64,
+    binding: &BrokerBinding,
+    workspace: &Workspace,
+    discovered: Option<&str>,
+) -> Result<BoundSession, Error> {
+    let native_key = native_key(binding)?;
+    let existing = lock_native_scope(db, machine, binding, &native_key).await?;
+    if existing.as_deref() != discovered {
+        return Err(crate::triages::retry_discovery(db).await);
+    }
+    let result = if let Some(session) = existing {
+        reenroll_session(db, machine, binding, workspace, session).await?
+    } else {
+        create_session(db, machine, binding, &native_key).await?
+    };
+    persist_binding(db, machine_generation, binding, workspace, &result.0).await?;
+    Ok(result)
+}
+
+async fn lock_native_scope(
+    db: &mut PgConnection,
+    machine: &str,
+    binding: &BrokerBinding,
+    native_key: &str,
+) -> Result<Option<String>, Error> {
+    // Serialize on the full verified native identity across machines. A
+    // cross-lineage move needs an independent continuity decision.
+    let exclusion_key = Digest::canonical(&(&binding.provider, &native_key, &binding.subagent))?;
+    let lock = i64::from_be_bytes(
+        exclusion_key.as_bytes()[..8]
+            .try_into()
+            .expect("fixed digest"),
+    ) ^ 0x434c_4e41_5449_5645;
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock)
+        .execute(&mut *db)
+        .await?;
+    let lineage = sqlx::query_scalar!(
+        r#"SELECT DISTINCT issuer_lineage_id::text AS "lineage!"
+           FROM checklist.native_conversations
+           WHERE provider=$1 AND native_conversation_id=$2 AND native_subagent_id IS NOT DISTINCT FROM $3
+           LIMIT 2"#,
+        &binding.provider, &native_key, binding.subagent.as_deref(),
+    ).fetch_all(&mut *db).await?;
+    if lineage.iter().any(|lineage| lineage != machine) {
+        return Err(Error::Unauthorized);
+    }
+    let existing = sqlx::query_scalar!(
+        r#"SELECT session_id::text AS "session_id!" FROM checklist.native_conversations
+           WHERE issuer_lineage_id=$1 AND provider=$2 AND native_conversation_id=$3
+             AND native_subagent_id IS NOT DISTINCT FROM $4 FOR UPDATE"#,
+        machine,
+        &binding.provider,
+        &native_key,
+        binding.subagent.as_deref(),
+    )
+    .fetch_optional(&mut *db)
+    .await?;
+    Ok(existing)
+}
+
+async fn reenroll_session(
+    db: &mut PgConnection,
+    machine: &str,
+    binding: &BrokerBinding,
+    workspace: &Workspace,
+    session: String,
+) -> Result<BoundSession, Error> {
+    let issuer = live_issuer(db, &session, true).await?;
+    let prior = prior_broker_binding(db, &session, issuer.generation).await?;
+    // A changed grant or requested roles fence outstanding tickets. The
+    // same canonical conversation may enroll again against its original root.
+    if prior.machine_id != machine || !same_native_scope(&prior, binding) {
+        return Err(Error::Unauthorized);
+    }
+    let generation = issuer.generation.checked_add(1).ok_or(Error::Conflict)?;
+    sqlx::query!(
+        "UPDATE checklist.issuer_bindings SET generation=$2 WHERE id=$1",
+        &session,
+        generation,
+    )
+    .execute(&mut *db)
+    .await?;
+    sqlx::query!(
+            "UPDATE checklist.sessions SET authorization_generation=$2,revision=revision+1,last_seen=clock_timestamp()
+             WHERE id=$1",
+            &session, generation,
+        ).execute(&mut *db).await?;
+    sqlx::query!(
+        "UPDATE checklist.identity_token_families SET revoked_at=clock_timestamp()
+             WHERE issuer_id=$1 AND revoked_at IS NULL",
+        &session,
+    )
+    .execute(&mut *db)
+    .await?;
+    let change = crate::triages::SessionAuthorityChange::Reenrolled {
+        prior_generation: issuer.generation,
+        new_generation: generation,
+        preserve_binding: prior.binding == *binding
+            && binding.roles.contains("orchestrator")
+            && prior.workspace_revision == workspace.workspace_revision
+            && prior.machine_grant_generation == workspace.machine_grant_generation,
+    };
+    Ok((session, generation, Some(change)))
+}
+
+async fn create_session(
+    db: &mut PgConnection,
+    machine: &str,
+    binding: &BrokerBinding,
+    native_key: &str,
+) -> Result<BoundSession, Error> {
+    let id = Uuid::new_v4().to_string();
+    insert_issuer(db, &id, &id, Audience::Agent, None).await?;
+    sqlx::query!(
+        "INSERT INTO checklist.sessions
+             (id,revision,principal,machine_id,parent_session_id,provider,native_installation,
+              native_conversation_id,native_subagent_id,authorization_generation,state,last_seen)
+             VALUES ($1,1,$1,$2,$3,$4,$5,$6,$7,1,'active',clock_timestamp())",
+        &id,
+        machine,
+        binding.parent_session.as_deref(),
+        &binding.provider,
+        &binding.native_installation,
+        &binding.conversation,
+        binding.subagent.as_deref(),
+    )
+    .execute(&mut *db)
+    .await?;
+    insert_native_conversation(db, machine, binding, native_key, &id).await?;
+    Ok((id, 1, None))
+}
+
+async fn persist_binding(
+    db: &mut PgConnection,
+    machine_generation: i64,
+    binding: &BrokerBinding,
+    workspace: &Workspace,
+    session: &str,
+) -> Result<(), Error> {
+    let allowed: BTreeSet<String> = stored(workspace.capabilities.clone())?;
+    let effective: BTreeSet<&String> = allowed.intersection(&binding.capabilities).collect();
+    let project = &workspace.project_id;
+    sqlx::query!(
+        "INSERT INTO checklist.identity_broker_sessions
+         (session_id,machine_generation,workspace_id,workspace_revision,machine_grant_generation,attestation)
+         VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id) DO UPDATE
+          SET machine_generation=excluded.machine_generation, workspace_revision=excluded.workspace_revision,
+              machine_grant_generation=excluded.machine_grant_generation, attestation=excluded.attestation",
+        &session, machine_generation, &binding.workspace_id, workspace.workspace_revision,
+        workspace.machine_grant_generation, json(binding)?,
+    ).execute(&mut *db).await?;
+    persist_project_grant(db, binding, workspace, session, &effective).await?;
+    sqlx::query!(
+        "INSERT INTO checklist.session_projects(project_id,session_id,workspace_id,generation,status,inbox_ordinal)
+         VALUES ($1,$2,$3,1,'active',0) ON CONFLICT(project_id,session_id) DO UPDATE
+            SET generation=checklist.session_projects.generation+1, status='active'",
+        project, &session, &binding.workspace_id,
+    ).execute(db).await?;
+    Ok(())
+}
+
+async fn insert_native_conversation(
+    db: &mut PgConnection,
+    machine: &str,
+    binding: &BrokerBinding,
+    native_key: &str,
+    id: &str,
+) -> Result<(), Error> {
+    sqlx::query!(
+        "INSERT INTO checklist.native_conversations
+             (issuer_lineage_id,provider,native_conversation_id,native_subagent_id,session_id)
+             VALUES ($1,$2,$3,$4,$5)",
+        machine,
+        &binding.provider,
+        &native_key,
+        binding.subagent.as_deref(),
+        &id,
+    )
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
+async fn persist_project_grant(
+    db: &mut PgConnection,
+    binding: &BrokerBinding,
+    workspace: &Workspace,
+    session: &str,
+    effective: &BTreeSet<&String>,
+) -> Result<(), Error> {
+    // A native re-enrollment cannot reinstate a signed project-grant revocation
+    // or replace an existing grant with one carrying extra capabilities.
+    let affected = sqlx::query!(
+        "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
+         VALUES ($1,$2,1,$3,$4) ON CONFLICT (project_id,issuer_id) DO UPDATE
+           SET generation=checklist.project_grants.generation+1,
+               capabilities=(SELECT COALESCE(jsonb_agg(x), '[]'::jsonb)
+                 FROM jsonb_array_elements_text(excluded.capabilities) AS t(x)
+                 WHERE checklist.project_grants.capabilities ? x)
+           WHERE checklist.project_grants.revoked_at IS NULL AND checklist.project_grants.workspace_id=$3",
+        &workspace.project_id, &session, &binding.workspace_id, json(effective)?,
+    ).execute(&mut *db).await?.rows_affected();
+    if affected != 1 {
+        return Err(Error::Unauthorized);
+    }
+    Ok(())
+}

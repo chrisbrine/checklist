@@ -1,15 +1,13 @@
 use super::fixture::{Key, Services, Synthetic, Target, file_digest};
 use checklist_domain::identity::Audience;
-use checklist_store::{
-    Store,
-    activity::{
-        ActivityRequest, AuthorizeActivity, Coverage, CursorKey, HistoryQuery, HistorySubject,
-    },
-    admission::AdmissionKey,
-    base::Identity,
-    identity::Subject,
-    importer::{Error, ImportStorage, digest, hex},
-};
+use checklist_store_activity::{CursorKey, HistoryQuery, HistorySubject};
+use checklist_store_activity_service::activity::ActivityRequest;
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_core::Identity;
+use checklist_store_records::importer::{Error, ImportStorage, digest, hex};
+use checklist_store_runtime::Store;
+use checklist_store_runtime::activity::{AuthorizeActivity, Coverage};
+use checklist_store_runtime::identity::Subject;
 use serde_json::{Value, json};
 use std::fs;
 
@@ -62,7 +60,7 @@ async fn real_export_graph_deletion_replays_the_exact_first_reply() {
         .scalar::<Value>("SELECT result FROM checklist.commands WHERE method='media_round_delete'")
         .await;
     let mut db = target.pool.acquire().await.unwrap();
-    let reply = checklist_store::media_decisions::project_deletion_result(&mut db, PROJECT, result)
+    let reply = checklist_store_media_decisions::project_deletion_result(&mut db, PROJECT, result)
         .await
         .unwrap();
     assert_eq!(
@@ -95,7 +93,7 @@ async fn real_export_replays_all_kept_attachment_pages_in_order() {
         .scalar::<Value>("SELECT result FROM checklist.commands WHERE method='media_round_delete'")
         .await;
     let mut db = target.pool.acquire().await.unwrap();
-    let reply = checklist_store::media_decisions::project_deletion_result(&mut db, PROJECT, result)
+    let reply = checklist_store_media_decisions::project_deletion_result(&mut db, PROJECT, result)
         .await
         .unwrap();
     let expected: Vec<_> = (0..65)
@@ -223,7 +221,7 @@ impl AuthorizeActivity for ScopedHistory {
         &self,
         _: &mut sqlx::PgConnection,
         _: ActivityRequest<'_>,
-    ) -> Result<Coverage, checklist_store::Error> {
+    ) -> Result<Coverage, checklist_store_core::Error> {
         Coverage::new(self.0.clone(), vec![(PROJECT.into(), 1)], None)
     }
 }
@@ -387,7 +385,7 @@ async fn promotion_refuses_another_capture_marker_and_same_named_bucket_on_anoth
     let bogus = source.root.join("different-capture-fence.json");
     let mut changed: Value = serde_json::from_slice(&fs::read(&source.fence).unwrap()).unwrap();
     changed["source_manifest_sha256"] =
-        checklist_store::importer::hex(&digest(b"different capture")).into();
+        checklist_store_records::importer::hex(&digest(b"different capture")).into();
     fs::write(&bogus, serde_json::to_vec(&changed).unwrap()).unwrap();
     assert!(matches!(
         target.open_with_inputs(

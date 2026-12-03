@@ -7,7 +7,7 @@ mod stdio;
 
 use assembly::{Assembly, binding, json_response, send};
 use checklist_client::commands::mcp::{Mcp, PROTOCOL};
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use identity_fixture::{Key, OTHER_PROJECT, PROJECT, machine_approval};
 use reqwest::{Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};

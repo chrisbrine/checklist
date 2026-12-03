@@ -220,7 +220,7 @@ async fn check_blocked_attempt(
         .await
         .unwrap();
     store
-        .finish_operation(caller, scope, &run, &lease, policy, async |db| {
+        .finish_operation((caller, scope), &run, &lease, policy, async |db| {
             publish_operation(case, db, args).await
         })
         .await
@@ -268,7 +268,7 @@ async fn retry_operation(
         .await
         .unwrap();
     store
-        .finish_operation(caller, scope, &run, &lease, policy, async |db| {
+        .finish_operation((caller, scope), &run, &lease, policy, async |db| {
             publish_operation(case, db, args).await
         })
         .await

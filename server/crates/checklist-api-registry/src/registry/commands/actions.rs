@@ -1,5 +1,5 @@
 use checklist_domain::identity::Permission;
-use checklist_store::identity::AgentAction;
+use checklist_store_runtime::identity::AgentAction;
 
 pub(in crate::registry) const PROJECT_COMMANDS: &[&str] = &[
     "project_create",
@@ -41,7 +41,7 @@ pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
         return vec![action];
     }
     if method == "message_ack" {
-        return checklist_store::communication::pickup_actions("message_ack").into();
+        return checklist_store_runtime::communication::pickup_actions("message_ack").into();
     }
     if let Some(&method) = COMPATIBILITY_COMMANDS.iter().find(|&&name| name == method) {
         let roles: &[&str] = match method {
@@ -86,7 +86,7 @@ pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
         .iter()
         .find(|m| m.name() == method)
     {
-        return vec![checklist_store::project_transfer::action(*method)];
+        return vec![checklist_store_runtime::project_transfer::action(*method)];
     }
     registered_action(method)
 }
@@ -162,19 +162,19 @@ fn registered_action(method: &str) -> Vec<AgentAction> {
                 .map(|method| method.name()),
         )
         .chain(
-            checklist_store::media_authoring::METHODS
+            checklist_store_media_authoring::METHODS
                 .iter()
                 .filter(|m| m.worker())
                 .map(|m| m.name()),
         )
         .chain(
-            checklist_store::media_intake::METHODS
+            checklist_store_media_intake::METHODS
                 .iter()
                 .filter(|m| m.worker())
                 .map(|m| m.name()),
         )
         .chain(
-            checklist_store::media_decisions::METHODS
+            checklist_store_media_decisions::METHODS
                 .iter()
                 .filter(|m| m.worker())
                 .map(|m| m.name()),

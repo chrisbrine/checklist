@@ -17,10 +17,8 @@ use checklist_object_operations::{
     reads::Representation,
     versions::{Error, Issuer, Objects},
 };
-use checklist_store::{
-    identity::{AuthError, IdentityService, Subject},
-    postgres::Pool,
-};
+use checklist_store_core::{AuthError, postgres::Pool};
+use checklist_store_runtime::identity::{IdentityService, Subject};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -130,7 +128,9 @@ async fn metadata(State(routes): State<Routes>, request: Request) -> Response {
             .objects
             .attachment(&mut db, &args.project_id, &issuer, &args.attachment_id)
             .await?;
-        db.commit().await.map_err(checklist_store::Error::from)?;
+        db.commit()
+            .await
+            .map_err(checklist_store_core::Error::from)?;
         let unchanged =
             scalar_header(&parts.headers, header::IF_NONE_MATCH.as_str())?.is_some_and(|values| {
                 values
@@ -214,15 +214,15 @@ impl ObjectCommands {
             .pool
             .begin()
             .await
-            .map_err(checklist_store::Error::from)?;
+            .map_err(checklist_store_core::Error::from)?;
         sqlx::query("SET LOCAL lock_timeout='500ms';")
             .execute(&mut *db)
             .await
-            .map_err(checklist_store::Error::from)?;
+            .map_err(checklist_store_core::Error::from)?;
         sqlx::query("SET LOCAL statement_timeout='5s';")
             .execute(&mut *db)
             .await
-            .map_err(checklist_store::Error::from)?;
+            .map_err(checklist_store_core::Error::from)?;
         Ok(db)
     }
 
@@ -374,9 +374,9 @@ impl From<Error> for Failure {
     }
 }
 
-impl From<checklist_store::Error> for Failure {
-    fn from(error: checklist_store::Error) -> Self {
-        use checklist_store::Error;
+impl From<checklist_store_core::Error> for Failure {
+    fn from(error: checklist_store_core::Error) -> Self {
+        use checklist_store_core::Error;
         if matches!(error, Error::LeaseLost) {
             return Self::new(StatusCode::CONFLICT, "OBJECT_TRANSFER_IN_FLIGHT");
         }

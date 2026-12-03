@@ -1,0 +1,19 @@
+[package]
+name = "checklist-store-owner"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-core = { path = "../checklist-store-core" }
+base64.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+sqlx = { workspace = true, features = ["uuid", "json"] }
+
+[lints]
+workspace = true

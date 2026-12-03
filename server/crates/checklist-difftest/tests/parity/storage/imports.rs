@@ -47,7 +47,7 @@ async fn interrupt_import(
     // Block only the structural apply. The actual HTTP admission can still
     // commit, and no import rows can be written by the old process.
     let mut structural = server.db.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut structural, PROJECT)
+    checklist_store_core::lock_project_work(&mut structural, PROJECT)
         .await
         .unwrap();
     let (_, accepted) = response_json(

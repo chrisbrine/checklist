@@ -1,0 +1,133 @@
+use super::{
+    AuthError, Challenge, Credentials, IdentityService, PairFinish, PairStart,
+    ReauthenticateFinish, RefreshFinish,
+};
+use crate::{
+    Error,
+    admission::{Caller, IssuerKind},
+};
+use checklist_domain::identity::Audience;
+use checklist_store_identity::CredentialIdentity;
+use sqlx::PgConnection;
+
+/// Actor snapshot held by the request path after verifying a credential or locking
+/// the existing persisted issuer binding for a scoped operation.
+#[derive(Clone)]
+pub struct Subject {
+    pub(crate) audience: Audience,
+    pub(crate) id: String,
+    pub(crate) principal: String,
+    pub(crate) generation: i64,
+    pub(crate) epoch: i64,
+}
+
+impl Subject {
+    pub fn audience(&self) -> Audience {
+        self.audience
+    }
+
+    pub fn issuer_id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn principal(&self) -> &str {
+        &self.principal
+    }
+
+    pub fn authority_epoch(&self) -> i64 {
+        self.epoch
+    }
+
+    pub fn generation(&self) -> i64 {
+        self.generation
+    }
+
+    pub(super) fn caller(&self) -> Caller<'_> {
+        let kind = match self.audience {
+            Audience::Owner => IssuerKind::OwnerDevice,
+            Audience::Agent => IssuerKind::AgentSession,
+            Audience::Machine => IssuerKind::Machine,
+        };
+        Caller::Issuer {
+            principal: &self.principal,
+            id: &self.id,
+            kind,
+            generation: self.generation,
+            authority_epoch: self.epoch,
+        }
+    }
+}
+
+impl Subject {
+    fn from_credential(identity: CredentialIdentity) -> Self {
+        Self {
+            audience: identity.audience,
+            id: identity.id,
+            principal: identity.principal,
+            generation: identity.generation,
+            epoch: identity.epoch,
+        }
+    }
+}
+
+impl IdentityService {
+    pub async fn authenticate(
+        &self,
+        access: &str,
+        audience: Audience,
+    ) -> Result<Subject, AuthError> {
+        self.credentials
+            .authenticate(access, audience)
+            .await
+            .map(Subject::from_credential)
+    }
+
+    pub(crate) async fn check_access(
+        &self,
+        db: &mut PgConnection,
+        access: &str,
+        audience: Audience,
+        epoch: i64,
+    ) -> Result<Subject, AuthError> {
+        self.credentials
+            .check_access(db, access, audience, epoch)
+            .await
+            .map(Subject::from_credential)
+    }
+
+    pub async fn refresh_challenge(&self, refresh: &str) -> Result<Challenge, AuthError> {
+        self.credentials.refresh_challenge(refresh).await
+    }
+
+    pub async fn finish_refresh(
+        &self,
+        refresh: &str,
+        request: RefreshFinish,
+    ) -> Result<Credentials, AuthError> {
+        self.credentials.finish_refresh(refresh, request).await
+    }
+
+    pub async fn pair_challenge(
+        &self,
+        audience: Audience,
+        request: PairStart,
+    ) -> Result<Challenge, Error> {
+        self.credentials.pair_challenge(audience, request).await
+    }
+
+    pub async fn finish_pair(
+        &self,
+        audience: Audience,
+        request: PairFinish,
+    ) -> Result<Credentials, Error> {
+        self.credentials.finish_pair(audience, request).await
+    }
+
+    pub async fn reauth_challenge(&self, issuer_id: &str) -> Result<Challenge, Error> {
+        self.credentials.reauth_challenge(issuer_id).await
+    }
+
+    pub async fn finish_reauth(&self, request: ReauthenticateFinish) -> Result<Credentials, Error> {
+        self.credentials.finish_reauth(request).await
+    }
+}

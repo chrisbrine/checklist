@@ -19,7 +19,8 @@ import sys
 from unittest.mock import patch
 
 scenario = sys.argv.pop(1)
-slot, lane, _ = sys.argv[1:]
+removed = sys.argv.pop()
+slot, lane, _, current = sys.argv[1:]
 round_number = 0
 
 def docker(command, text):
@@ -38,6 +39,11 @@ def docker(command, text):
             return 'kept\n' if round_number == 1 else 'kept\nadded\n'
         if scenario == 'order':
             return 'first\nsecond\n' if round_number == 1 else 'second\nfirst\n'
+        if scenario in ('stale', 'current conflict'):
+            ids = ['current', 'foreign', 'other-slot']
+            if scenario == 'stale' and removed == 'false':
+                ids.append('old-stopped')
+            return '\n'.join(ids)
         return 'kept\n'
     kind, verb, flag, _, *ids = args
     assert (verb, flag) == ('inspect', '--format'), args
@@ -56,6 +62,14 @@ def docker(command, text):
     if scenario == 'order' and round_number == 2:
         ids.reverse()
         mounts.reverse()
+    if scenario in ('stale', 'current conflict'):
+        labels = {
+            'current': (current, slot if scenario == 'current conflict' else '2'),
+            'foreign': (None, None),
+            'other-slot': ('checklist-gates-other', '3'),
+            'old-stopped': ('checklist-gates-previous', '1'),
+        }
+        return '\n'.join(json.dumps([cid, '/' + cid, *labels[cid], 'none', [], []]) for cid in ids)
     return '\n'.join(json.dumps([cid, '/holder', None, None, 'none', mounts, []]) for cid in ids)
 
 with patch.object(subprocess, 'check_output', docker):
@@ -67,18 +81,64 @@ root=/srv/scratch/checklist-gates
 slots=3
 slot=0
 lease_wait=10
-run=inventory-fixture
+run=11111111-1111-4111-8111-111111111111
 name=checklist-gates-$run
 network=$name-net
+shared=$root/runs/$run
 scenario=$1
 mkdir() { :; }
-flock() { return 0; }
-sleep() { SECONDS=$((SECONDS + 10)); }
-python3() { shift; command python3 -B -c "$inventory_shim" "$scenario" "$@"; }
-timeout() {
-    [[ $* == *'docker network create'* ]] || return 99
-    printf 'bridge allocated for slot %s\n' "$slot" >&2
+flock() {
+    if [[ $* == '-n 8' ]]; then
+        printf 'startup lease slot %s\n' "$candidate_slot" >&3
+        [[ $candidate_slot != 3 ]]
+    else
+        [[ $* == '-n -E 75 9' ]]
+    fi
 }
+removed=false
+sleep() {
+    if [[ $scenario == stale ]]; then
+        SECONDS=$((SECONDS + 1))
+    else
+        SECONDS=$((SECONDS + 10))
+    fi
+}
+python3() {
+    shift
+    command python3 -B -c "$inventory_shim" "$scenario" "$@" "$removed"
+}
+stopped_inventory() {
+    [[ $scenario == cross-slot ]] || return 0
+    local old=checklist-gates-22222222-2222-4222-8222-222222222222
+    printf '%064d|%s|%s|%s|%s\n' \
+        1 "$old-pg" "$old" 2 exited \
+        2 "$old-garage" "$old" 3 created \
+        3 "$old-build" "$old" 2 running \
+        4 "$name-pg" "$name" 2 exited \
+        5 "$name-2-pg" "$name-2" 2 exited \
+        6 foreign-pg "" 2 exited \
+        7 "$old-cargo" "$old" 02 dead \
+        8 "$old-quality" "$old" 4 exited \
+        9 other-pg "$old" 2 exited \
+        10 "$old-test" "$old" "" exited
+}
+timeout() {
+    case $* in
+        *'docker ps -a --no-trunc --filter label=checklist.service-gates.run '*)
+            [[ $* == *'--filter status=created --filter status=exited --filter status=dead --format '* ]] || return 99
+            stopped_inventory ;;
+        *'docker network create'*) printf 'bridge allocated for slot %s\n' "$slot" >&2 ;;
+        *'docker stop -t 2 old-stopped') ;;
+        *'docker container rm --volumes old-stopped')
+            removed=true
+            printf 'docker container rm --volumes old-stopped\n' >&3 ;;
+        *"docker container rm --volumes $(printf '%064d' 1)")
+            [[ $candidate_slot == 2 ]] || return 99
+            printf 'docker container rm --volumes earlier-stopped-slot-2\n' >&3 ;;
+        *) printf 'unexpected Docker command: %s\n' "$*" >&3; return 99 ;;
+    esac
+}
+exec 3>&2
 """
 DOCKER_STUB = r"""
 set -euo pipefail
@@ -117,7 +177,7 @@ timeout() {
             return 1
             ;;
         container)
-            [[ $* == 'container rm owned-id' ]]
+            [[ $* == 'container rm --volumes owned-id' ]]
             if [[ $scenario == interrupt ]]; then owned=false; fi
             return 1
             ;;
@@ -187,6 +247,8 @@ class ServiceGateCleanupTests(unittest.TestCase):
 class ServiceGateInventoryTests(unittest.TestCase):
     def run_acquisition(self, scenario):
         runner = ACQUISITION.replace('<>"$lane/lease"', '<>/dev/null')
+        runner = runner.replace('8<"$lease"', '8</dev/null')
+        runner = runner.replace('[[ -f $lease ]]', '[[ $candidate_slot != 4 ]]')
         result = subprocess.run(
             ["bash", "-c", f"inventory_shim={quote(INVENTORY_SHIM)}\n{ACQUISITION_STUB}"
              f"\n{runner}\ntrap - EXIT", "--", scenario],
@@ -224,6 +286,30 @@ class ServiceGateInventoryTests(unittest.TestCase):
         output = self.run_acquisition("order")
         self.assertEqual(output.count("slot 1 round "), 2)
         self.assert_acquired_slot(output, 1)
+
+    def test_earlier_stopped_container_is_removed_with_its_anonymous_volumes(self):
+        output = self.run_acquisition("stale")
+        commands = [line for line in output.splitlines() if "docker container rm" in line]
+        self.assertEqual(commands, ["docker container rm --volumes old-stopped"])
+        self.assertNotIn("unexpected Docker command", output)
+        self.assert_acquired_slot(output, 1)
+
+    def test_startup_cleans_idle_slot_while_preserving_busy_slot(self):
+        output = self.run_acquisition("cross-slot")
+        commands = [line for line in output.splitlines()
+                    if line.startswith(("startup lease", "docker container rm"))]
+        self.assertEqual(commands, [
+            "startup lease slot 2", "docker container rm --volumes earlier-stopped-slot-2",
+            "startup lease slot 3",
+        ])
+        self.assertNotIn("unexpected Docker command", output)
+        self.assert_acquired_slot(output, 1)
+
+    def test_current_run_container_in_slot_blocks_reclamation(self):
+        output = self.run_acquisition("current conflict")
+        self.assertNotIn("docker container rm", output)
+        self.assertNotIn("unexpected Docker command", output)
+        self.assert_acquired_slot(output, 2)
 
     def test_unverified_inspection_skips_slot(self):
         for scenario, message in (
@@ -358,6 +444,20 @@ class ServiceGateWarmSyncTests(unittest.TestCase):
 
 
 class ServiceGateArtifactTests(unittest.TestCase):
+    def test_only_s3_backend_builds_the_transfer_edge_binary(self):
+        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\nconfigure_gates", 1)[0]
+        script = (
+            "configure_gates() {" + config + '\nrole=single\nconfigure_gates "$@"\n'
+            'printf "%s %s %s\\n" "$has_s3" "$has_db" "$has_edge"\n'
+        )
+        for gate in ("s3_backend", "object_lifecycle", "object_retention", "media_intake"):
+            with self.subTest(gate=gate):
+                result = subprocess.run(["bash", "-ec", script, "--", gate], capture_output=True,
+                                        text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                expected_edge = "true" if gate == "s3_backend" else "false"
+                self.assertEqual(result.stdout, f"true true {expected_edge}\n")
+
     def stage(self, *names):
         self.assertTrue("\nstage_gate_artifacts() {" in REMOTE, "missing Cargo artifact staging")
         function = REMOTE[REMOTE.index("\nstage_gate_artifacts() {"):REMOTE.index("\nroot=$1")]

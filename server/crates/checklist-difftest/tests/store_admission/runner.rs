@@ -13,14 +13,13 @@ pub(super) fn verify() {
         );
         return;
     };
-    // This brief does not own the difftest manifest. Run the store's real
-    // PostgreSQL suite using the store's dependency graph.
+    // Run the PostgreSQL tests with the runtime package that owns them.
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut command = Command::new(env!("CARGO"));
     command
         .current_dir(workspace)
         .env("CHECKLIST_STORE_TEST_DATABASE_URL", url)
-        .args(["test", "--locked", "-p", "checklist-store", "--lib"]);
+        .args(["test", "--locked", "-p", "checklist-store-runtime", "--lib"]);
     if let Some(case) = env::var_os("CHECKLIST_STORE_ADMISSION_CASE") {
         command
             .args(["--", "--include-ignored", "--nocapture", "--exact"])

@@ -91,7 +91,7 @@ pub(in crate::parity) async fn private_worker_command(
 fn configure_identity(
     worker: &mut Command,
     server: &Assembly,
-    identity: checklist_store::base::Identity,
+    identity: checklist_store_core::Identity,
 ) {
     worker
         .env_clear()

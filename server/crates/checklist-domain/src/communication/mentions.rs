@@ -7,7 +7,7 @@ mod marks {
 }
 
 pub const PARSER_VERSION: &str = "ordinary-mentions-1";
-pub const MAX_BODY: usize = 65_536;
+const MAX_BODY: usize = 65_536;
 pub const MAX_MENTIONS: usize = 50;
 
 pub struct Token<'a> {

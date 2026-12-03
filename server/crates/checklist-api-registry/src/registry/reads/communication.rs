@@ -5,11 +5,9 @@ use axum::{
     http::{HeaderValue, StatusCode, header},
     response::Response,
 };
-use checklist_store::{
-    Error,
-    communication::InboxBudget,
-    identity::{CommunicationProjection, CommunicationRead},
-};
+use checklist_store_communication_service::communication::InboxBudget;
+use checklist_store_core::Error;
+use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead};
 use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::OwnedSemaphorePermit;

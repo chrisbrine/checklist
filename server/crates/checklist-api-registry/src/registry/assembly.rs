@@ -51,7 +51,7 @@ impl Registry {
             .merge(checklist_api::owner_inbox::router(
                 config.store.clone(),
                 identity.clone(),
-                checklist_store::owner_inbox::WorkspaceCursorKey::new(
+                checklist_store_owner_service::owner_inbox::WorkspaceCursorKey::new(
                     config.key_version as u32,
                     &config.cursor_key,
                 ),

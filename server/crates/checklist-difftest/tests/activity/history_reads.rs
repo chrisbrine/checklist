@@ -83,7 +83,7 @@ async fn advance_validator_incarnation(
     let store = Arc::new(Store::for_verified_primary(
         case.db.pool.clone(),
         advanced,
-        checklist_store::admission::AdmissionKey::new(&[53; 32]),
+        checklist_store_admission::proof::AdmissionKey::new(&[53; 32]),
     ));
     let (service, _) = crate::identity_fixture::service(&case.db.pool, advanced);
     let auth = Authority {
@@ -122,7 +122,7 @@ async fn reauthenticate_owner(case: &Case, auth: Authority) -> Authority {
     envelope.command_id = Uuid::new_v4();
     let fresh = auth
         .identity
-        .finish_reauth(checklist_store::identity::ReauthenticateFinish {
+        .finish_reauth(checklist_store_identity::ReauthenticateFinish {
             issuer_id: issuer.to_owned(),
             challenge_id: envelope.challenge_id,
             command_id: envelope.command_id,

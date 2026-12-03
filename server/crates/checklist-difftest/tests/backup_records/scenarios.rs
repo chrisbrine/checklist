@@ -7,19 +7,21 @@ use checklist_domain::{
     backup_records::{Method, RestoreSource},
     identity::{Audience, Digest, EnrollmentPurpose, KeyPurpose, Permission},
 };
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Authorize, Caller, Interruption, IssuerKind, OperationRun, OperationState,
-        ReceiptBody, ReceiptOutcome, Scope, Terminal, TransactionWork,
-    },
-    backup_records::{
-        self as records, BackupRecords, PreviewProject, PreviewSummary, RestoreResult, Selection,
-        UnavailableContent, VerifiedBackup, VerifiedRestore,
-    },
-    identity::{Mutation, OwnerHeaders},
-    queues::{Lease, WorkerLane},
+use checklist_store_admission::queues::{Lease, WorkerLane};
+use checklist_store_admission::{
+    Access, Authorize, Caller, Interruption, IssuerKind, OperationRun, OperationState, ReceiptBody,
+    ReceiptOutcome, Scope, Terminal, TransactionWork,
 };
+use checklist_store_core::Error;
+use checklist_store_identity::owner::OwnerHeaders;
+use checklist_store_records::backup_records as records;
+use checklist_store_records::backup_records::{Selection, VerifiedBackup};
+use checklist_store_records_service::backup_records as record_service;
+use checklist_store_records_service::backup_records::{
+    PreviewProject, PreviewSummary, RestoreResult, UnavailableContent, VerifiedRestore,
+};
+use checklist_store_runtime::backup_records::BackupRecords;
+use checklist_store_runtime::identity::Mutation;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
@@ -188,12 +190,11 @@ async fn backup(f: &Fixture, service: &BackupRecords, age: i64) -> (String, Dige
     let digest = verified.manifest_sha256;
     f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             &run,
             &lease,
             &Runner,
-            async |db| records::publish_verified_backup(db, operation, verified).await,
+            async |db| record_service::publish_verified_backup(db, operation, verified).await,
         )
         .await
         .unwrap();

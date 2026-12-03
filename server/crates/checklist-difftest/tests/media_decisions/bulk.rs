@@ -2,11 +2,10 @@ use crate::{
     harness::{Harness, fault, success},
     identity_fixture::{PROJECT, command_digest, sign_command},
 };
-use checklist_store::{
-    identity::{Mutation, OwnerHeaders},
-    media_authoring::Method as A,
-    media_decisions::Method as M,
-};
+use checklist_store_identity::owner::OwnerHeaders;
+use checklist_store_media_authoring::Method as A;
+use checklist_store_media_decisions::Method as M;
+use checklist_store_runtime::identity::Mutation;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

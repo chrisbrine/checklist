@@ -1,13 +1,11 @@
-use checklist_store::{
-    Store,
-    admission::AdmissionKey,
-    base::{Identity, InitialMode},
-    importer::{
-        CaptureProof, CutoverApproval, Destination, Digest, IdentityLink, ImportStorage, Importer,
-        IndependentVerification, LinkIssuer, RestoreVerification, Signed, WorkerLineage, digest,
-        fence_restored_application,
-    },
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_core::{Identity, InitialMode};
+use checklist_store_records::importer::{
+    ApprovedBundle, CaptureProof, CutoverApproval, Destination, Digest, IdentityLink,
+    ImportStorage, Importer, IndependentVerification, LinkIssuer, RestoreVerification, Signed,
+    WorkerLineage, digest, fence_restored_application,
 };
+use checklist_store_runtime::Store;
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
@@ -180,7 +178,7 @@ impl Synthetic {
                 .arg("--fence")
                 .arg(&fence)
                 .arg("--fence-sha256")
-                .arg(checklist_store::importer::hex(&file_digest(&fence)))
+                .arg(checklist_store_records::importer::hex(&file_digest(&fence)))
                 .arg("--output")
                 .arg(&bundle)
                 .args(["--exporter-build", "7Ab-exportable-fixture"])
@@ -286,7 +284,7 @@ impl Target {
         &self,
         fixture: &Synthetic,
         digest: Digest,
-    ) -> checklist_store::importer::Result<Importer> {
+    ) -> checklist_store_records::importer::Result<Importer> {
         self.open_with_inputs(
             fixture,
             digest,
@@ -303,13 +301,15 @@ impl Target {
         fence: &Path,
         budget: i64,
         storage: ImportStorage,
-    ) -> checklist_store::importer::Result<Importer> {
+    ) -> checklist_store_records::importer::Result<Importer> {
         Importer::open(
             self.pool.clone(),
             storage,
             self.destination,
-            &fixture.bundle,
-            digest,
+            ApprovedBundle {
+                path: &fixture.bundle,
+                manifest_digest: digest,
+            },
             CaptureProof {
                 manifest: &fixture.root.join("capture/manifest.json"),
                 fence,
@@ -390,7 +390,7 @@ impl Target {
         sqlx::query(
             "INSERT INTO checklist.native_conversations (issuer_lineage_id,provider,native_conversation_id,session_id)
              VALUES ('fictional-machine','codex',$1,'fictional-worker')",
-        ).bind(checklist_store::importer::hex(&digest(&value))).execute(&self.pool).await.unwrap();
+        ).bind(checklist_store_records::importer::hex(&digest(&value))).execute(&self.pool).await.unwrap();
     }
 
     pub(super) async fn seed_worker_machine_grant(&self) {
@@ -433,7 +433,7 @@ impl Target {
         &self,
         verifier: &Key,
         proof: &Signed<RestoreVerification>,
-    ) -> checklist_store::importer::Result<Identity> {
+    ) -> checklist_store_records::importer::Result<Identity> {
         fence_restored_application(&self.pool, verifier.public(), proof).await
     }
 

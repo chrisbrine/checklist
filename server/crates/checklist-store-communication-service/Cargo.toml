@@ -1,0 +1,27 @@
+[package]
+name = "checklist-store-communication-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-communication = { path = "../checklist-store-communication" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-cursors = { path = "../checklist-store-cursors" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-identity = { path = "../checklist-store-identity" }
+checklist-store-owner = { path = "../checklist-store-owner" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
+checklist-store-routing = { path = "../checklist-store-routing" }
+futures-util.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

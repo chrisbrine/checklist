@@ -7,12 +7,10 @@ use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::Response,
 };
-use checklist_store::{
-    Error,
-    admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal},
-    identity::{AuthError, ReceiptLocator},
-    projects::ReadError,
-};
+use checklist_store_admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::identity::ReceiptLocator;
 use serde_json::{Value, json};
 use std::{
     future::{Future, poll_fn},
@@ -266,11 +264,17 @@ fn observed_reply((receipt, raw, reason): BoundReceipt, waited: bool) -> WaitedR
 }
 
 async fn agent_receipt(
-    identity: &checklist_store::identity::IdentityService,
+    identity: &checklist_store_runtime::identity::IdentityService,
     access: &str,
     project: &str,
-    address: &checklist_store::identity::ReceiptAddress,
-) -> Result<(Receipt, Option<checklist_store::identity::AgentAction>), AuthError> {
+    address: &checklist_store_runtime::identity::ReceiptAddress,
+) -> Result<
+    (
+        Receipt,
+        Option<checklist_store_runtime::identity::AgentAction>,
+    ),
+    AuthError,
+> {
     let mut result = Err(Error::Unauthorized);
     let ambiguous_alias = matches!(address.method.as_str(), "group_edit" | "triage_save");
     for action in agent_actions(&address.method) {
@@ -322,12 +326,10 @@ pub(in crate::registry) fn bulk_wire(mut value: Value, budget: usize) -> String 
     value.to_string()
 }
 
-pub(in crate::registry) fn media_error(
-    error: checklist_store::media_authoring::Fault,
-) -> ReadError {
+pub(in crate::registry) fn media_error(error: checklist_store_media_authoring::Fault) -> ReadError {
     match error {
-        checklist_store::media_authoring::Fault::Auth(error) => ReadError::Auth(error),
-        checklist_store::media_authoring::Fault::Rule(code, details) => {
+        checklist_store_media_authoring::Fault::Auth(error) => ReadError::Auth(error),
+        checklist_store_media_authoring::Fault::Rule(code, details) => {
             ReadError::Rule(code, details)
         }
     }
@@ -366,10 +368,10 @@ pub(in crate::registry) fn wire_receipt(
                 OperationState::Failed(terminal) => wire_terminal(&id, terminal),
                 OperationState::Interrupted(reason) => {
                     let code = match reason {
-                        checklist_store::admission::Interruption::Interrupted => {
+                        checklist_store_admission::Interruption::Interrupted => {
                             "OPERATION_INTERRUPTED"
                         }
-                        checklist_store::admission::Interruption::Restored => "OPERATION_RESTORED",
+                        checklist_store_admission::Interruption::Restored => "OPERATION_RESTORED",
                     };
                     (
                         StatusCode::CONFLICT,

@@ -1,10 +1,8 @@
 use super::*;
 use axum::http::header;
 use checklist_api::base::limits::MAX_REQUEST_TARGET;
-use checklist_store::{
-    admission::{ReceiptBody, ReceiptOutcome, Terminal},
-    queues::WorkerLane,
-};
+use checklist_store_admission::queues::WorkerLane;
+use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
 use uuid::Uuid;
 
 async fn create_type(h: &Harness) -> Value {
@@ -469,7 +467,7 @@ async fn missing_or_invalid_admission_keeps_original_id_and_unknown_outcome() {
                 .service
                 .owner_receipt(&h.fixture.owner.access_token, Some(PROJECT), &id)
                 .await,
-            Err(checklist_store::Error::NotFound)
+            Err(checklist_store_core::Error::NotFound)
         ));
     }
 }
@@ -544,9 +542,7 @@ impl Harness {
             panic!("expected one operation job")
         };
         assert_eq!(location, format!("/v1/operations/{}", lease.target_id));
-        self.fixture
-            .service
-            .run_project_operation(lease)
+        checklist_store_runtime::base::fixture::run_project_operation(&self.fixture.service, lease)
             .await
             .unwrap();
     }

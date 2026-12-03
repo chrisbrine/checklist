@@ -1,7 +1,7 @@
 use checklist_domain::media_intake::{
     MAX_CAPTURE, MAX_PAGE, MAX_ROWS, MAX_TEXT_BYTES, MAX_TSV_BYTES,
 };
-use checklist_store::media_intake::{METHODS, Method};
+use checklist_store_media_intake::{METHODS, Method};
 use serde_json::{Map, Value, json};
 
 pub fn worker_tools() -> impl Iterator<Item = (Method, Value)> {

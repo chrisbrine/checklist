@@ -2,15 +2,18 @@ use crate::identity_fixture::{
     Fixture, Key, PROJECT, machine_approval, native_binding, sign_command,
 };
 use checklist_domain::identity::{Audience, Digest, KeyPurpose, Permission};
-use checklist_store::{
-    Error,
-    admission::{CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, Terminal, TransactionWork},
-    authority::{self, Subject},
-    identity::Credentials,
-    projects::ReadError,
-    review,
-    triages::{self, WorkAttribution},
+use checklist_store_admission::{
+    CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, Terminal, TransactionWork,
 };
+use checklist_store_authority::prepare;
+use checklist_store_core::Error;
+use checklist_store_identity::Credentials;
+use checklist_store_project_service::triages;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::authority::Subject;
+use checklist_store_runtime::identity::{AgentCommand, Mutation};
+use checklist_store_runtime::{authority, review};
+use checklist_store_triage::WorkAttribution;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -160,8 +163,10 @@ impl Case {
                 method,
                 &args,
                 subject,
-                &[],
-                Some(&self.fixture.store),
+                review::batches::Context {
+                    files: &[],
+                    store: Some(&self.fixture.store),
+                },
             )
             .await
         } else if checklist_api::authority::COMMANDS.contains(&method) {
@@ -200,7 +205,7 @@ impl Case {
         args: &Value,
         subject: Subject<'_>,
     ) -> Result<TransactionWork<Value>, ReadError> {
-        let prepared = authority::prepare(db, method, PROJECT, args, None).await?;
+        let prepared = prepare(db, method, PROJECT, args, None).await?;
         if method == "work_claim" && args["phase"] == "review" {
             review::validate_claim_target(db, PROJECT, args, &subject).await?;
         }
@@ -414,18 +419,20 @@ impl Case {
         args: &Value,
     ) -> Value {
         let agent = &self.agents[agent];
-        triages::command(
+        triages::fixture::command(
             db,
             method,
             PROJECT,
             args,
             &json!({}),
-            WorkAttribution {
-                principal: &agent.issuer_id,
-                session: Some((&agent.issuer_id, agent.issuer_generation.parse().unwrap())),
-                owner_proof: None,
-            },
-            &Uuid::new_v4().to_string(),
+            (
+                WorkAttribution {
+                    principal: &agent.issuer_id,
+                    session: Some((&agent.issuer_id, agent.issuer_generation.parse().unwrap())),
+                    owner_proof: None,
+                },
+                &Uuid::new_v4().to_string(),
+            ),
         )
         .await
         .unwrap()
@@ -435,7 +442,7 @@ impl Case {
     async fn verdict_receipt(
         &self,
         agent: usize,
-        admission: &checklist_store::admission::Admission,
+        admission: &checklist_store_admission::Admission,
         args: &Value,
     ) -> Value {
         let action = checklist_api::review::agent_action("review_record", false).unwrap();
@@ -444,11 +451,16 @@ impl Case {
             .service
             .submit_agent(
                 &self.agents[agent].access_token,
-                PROJECT,
-                action,
-                &admission.command_id.to_string(),
-                Some(admission.proof()),
-                args,
+                AgentCommand {
+                    project: PROJECT,
+                    action,
+                    mutation: Mutation {
+                        command_id: &admission.command_id.to_string(),
+                        admission: Some(admission.proof()),
+                        signature: None,
+                    },
+                    args,
+                },
                 async |db| {
                     let prepared = review::prepare(db, PROJECT, "review_record", args)
                         .await

@@ -1,0 +1,123 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+
+use crate::Error;
+
+// Distinct from domain, record-order and event-clock locks. Consumers of the
+// admission fence must use this key for writes that enter through other lanes.
+const ADMISSION_LOCK: i64 = 0x434c_4144_4d49_5401;
+
+#[derive(Default)]
+pub struct PoolBeginMetrics {
+    count: AtomicU64,
+    micros: AtomicU64,
+    max_micros: AtomicU64,
+}
+
+impl PoolBeginMetrics {
+    fn record(&self, micros: u64) {
+        self.micros.fetch_add(micros, Ordering::Relaxed);
+        self.max_micros.fetch_max(micros, Ordering::Relaxed);
+        self.count.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn counts(&self) -> (u64, u64, u64) {
+        (
+            self.count.load(Ordering::Relaxed),
+            self.micros.load(Ordering::Relaxed),
+            self.max_micros.load(Ordering::Relaxed),
+        )
+    }
+}
+
+pub async fn begin_shared(
+    pool: &PgPool,
+    snapshot: bool,
+    metrics: &PoolBeginMetrics,
+) -> Result<Transaction<'static, Postgres>, Error> {
+    let mut tx = begin_bounded(pool, snapshot, Some(metrics)).await?;
+    sqlx::query!("SELECT pg_advisory_xact_lock_shared($1)", ADMISSION_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+async fn begin_bounded(
+    pool: &PgPool,
+    snapshot: bool,
+    metrics: Option<&PoolBeginMetrics>,
+) -> Result<Transaction<'static, Postgres>, Error> {
+    let begin = if snapshot {
+        "BEGIN ISOLATION LEVEL REPEATABLE READ"
+    } else {
+        "BEGIN ISOLATION LEVEL READ COMMITTED"
+    };
+    let started = std::time::Instant::now();
+    let result = pool.begin_with(begin).await;
+    if let Some(metrics) = metrics {
+        let micros = started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
+        metrics.record(micros);
+    }
+    let mut tx = result?;
+    sqlx::query!("SET LOCAL TIME ZONE 'UTC'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!("SET LOCAL DateStyle = 'ISO, YMD'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!("SET LOCAL lock_timeout = '500ms'")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query!("SET LOCAL statement_timeout = '5s'")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+pub async fn begin_exclusive(pool: &PgPool) -> Result<Transaction<'static, Postgres>, Error> {
+    let mut tx = begin_bounded(pool, false, None).await?;
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", ADMISSION_LOCK)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+/// Take after the domain locks and before the first insert that uses
+/// record_storage_order. Hold through allocation and commit.
+pub async fn lock_record_order(db: &mut PgConnection) -> Result<(), Error> {
+    const RECORD_ORDER_LOCK: i64 = 0x434c_5245_434f_5244;
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", RECORD_ORDER_LOCK)
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Project workflow writers share this row, including future claim and Triage fragments.
+pub async fn lock_project_work(db: &mut PgConnection, project: &str) -> Result<(), Error> {
+    const LOCK: &str =
+        "SELECT project_id::text FROM checklist.project_work_fences WHERE project_id=$1 FOR UPDATE";
+    if sqlx::query_scalar::<_, String>(LOCK)
+        .bind(project)
+        .fetch_optional(&mut *db)
+        .await?
+        .is_some()
+    {
+        return Ok(());
+    }
+    // A historical project can predate the current fence producers. Install
+    // the same stable lock row lazily, under the write transaction.
+    sqlx::query(
+        "INSERT INTO checklist.project_work_fences(project_id)
+         SELECT id FROM checklist.projects WHERE id=$1 ON CONFLICT DO NOTHING",
+    )
+    .bind(project)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query_scalar::<_, String>(LOCK)
+        .bind(project)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::NotFound)?;
+    Ok(())
+}

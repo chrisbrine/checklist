@@ -56,6 +56,7 @@ pub struct VerifiedFiles {
     files: Vec<FileScope>,
 }
 
+#[cfg(feature = "difftest-fixture")]
 pub struct VerifiedHostFiles<'a> {
     pub workspace: String,
     pub workspace_revision: i64,
@@ -70,6 +71,7 @@ pub struct VerifiedHostFiles<'a> {
 impl VerifiedFiles {
     /// The broker must have verified alias identity, path resolution and the final
     /// declared link for the whole request. No canonicalization occurs on the server.
+    #[cfg(feature = "difftest-fixture")]
     pub fn from_verified_host(input: VerifiedHostFiles<'_>) -> Result<Self, &'static str> {
         let VerifiedHostFiles {
             workspace,

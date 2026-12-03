@@ -4,11 +4,9 @@ use axum::{
     http::{HeaderValue, header},
     response::Response,
 };
-use checklist_store::{
-    Store,
-    activity::{AuthorizeActivity, CursorKey, HistoryQuery},
-    projects::ReadError,
-};
+use checklist_store_activity_service::activity::{CursorKey, HistoryQuery};
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::{Store, activity::AuthorizeActivity};
 use futures_util::stream;
 use serde_json::json;
 use std::{convert::Infallible, io};

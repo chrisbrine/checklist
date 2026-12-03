@@ -8,7 +8,7 @@ use crate::{
 };
 use checklist_domain::identity::{Audience, Digest, Origin, Permission};
 use checklist_object_operations::uploads::Upload;
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 use uuid::Uuid;
@@ -115,9 +115,9 @@ async fn open_approval_request(
             .service
             .submit_worker_communication(
                 &worker.access_token,
-                checklist_store::identity::AgentCommand {
+                checklist_store_runtime::identity::AgentCommand {
                     project: PROJECT,
-                    action: checklist_store::identity::AgentAction {
+                    action: checklist_store_identity_service::assembly::AgentAction {
                         method,
                         capability: method,
                         role: "worker",
@@ -186,7 +186,7 @@ async fn approval_inspection(
     request_id: &str,
     revision: i64,
     target_digest: Digest,
-) -> checklist_store::identity::ApprovalAttachment {
+) -> checklist_store_runtime::identity::ApprovalAttachment {
     let inspection = fixture
         .service
         .approval_attachment(&fixture.owner.access_token, PROJECT, request_id, revision)

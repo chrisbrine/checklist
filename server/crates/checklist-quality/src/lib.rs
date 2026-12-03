@@ -58,6 +58,9 @@ pub fn run(
     args: impl IntoIterator<Item = String>,
     output: &mut impl std::io::Write,
 ) -> Result<bool> {
+    if compiler::wrapper::active() {
+        return compiler::wrapper::run(std::env::args_os().skip(1));
+    }
     let args = Arguments::parse(args)?;
     let root = &Path::new(&args.root).canonicalize()?;
     if args.legacy_digest {
@@ -100,23 +103,30 @@ fn collect(
     args: &Arguments,
     coverage: &mut Coverage,
 ) -> Result<Vec<Finding>> {
-    let mut findings = manifests::findings(root, tree)?;
+    let metadata = manifests::metadata(&root.join("server"))?;
+    let mut findings = manifests::findings(root, tree, &metadata)?;
     findings.extend(tree.findings());
-    findings.extend(rust::findings(tree));
+    let rust_findings = rust::findings(tree);
     findings.extend(copies::findings(tree));
+    let mut diagnostics = clippy::Diagnostics::default();
     for input in &args.clippy {
         let (config, path) = input.split_once('=').unwrap_or((UNLABELLED, input));
         if config != UNLABELLED && !valid_label(config) {
             return Err(format!("invalid Clippy configuration: {config}").into());
         }
         let stream = BufReader::new(fs::File::open(path)?);
-        collect_stream(&mut findings, tree, stream, config, coverage)?;
+        diagnostics.record(stream, clippy::Input::Recorded, config)?;
+        coverage.add(config);
     }
+    let editions = metadata.editions();
     for (target, assembled) in compiler_jobs(args) {
-        let stream = compiler::collect(root, target, assembled, args.strict_clippy)?;
+        let stream = compiler::collect(root, target, assembled, args.strict_clippy, &editions)?;
         let config = configuration(target, assembled);
-        collect_stream(&mut findings, tree, stream.as_slice(), &config, coverage)?;
+        diagnostics.record(stream.as_slice(), clippy::Input::Collected, &config)?;
+        coverage.add(&config);
     }
+    findings.extend(unique(diagnostics.findings(tree, root)?, true));
+    findings.extend(rust_findings);
     Ok(unique(findings, false))
 }
 
@@ -131,26 +141,7 @@ fn compiler_jobs(args: &Arguments) -> impl Iterator<Item = (Option<&str>, bool)>
     })
 }
 
-fn collect_stream(
-    findings: &mut Vec<Finding>,
-    tree: &Tree,
-    stream: impl std::io::BufRead,
-    config: &str,
-    coverage: &mut Coverage,
-) -> Result<()> {
-    let stream_findings = clippy::findings(stream, tree, &mut clippy::Seen::default())?;
-    let mut unique = unique(stream_findings, true);
-    if config != UNLABELLED {
-        for finding in &mut unique {
-            finding.compiler_configurations.insert(config.to_owned());
-        }
-    }
-    findings.extend(unique);
-    coverage.add(config);
-    Ok(())
-}
-
-fn unique(findings: Vec<Finding>, one_stream: bool) -> Vec<Finding> {
+fn unique(findings: Vec<Finding>, combine_diagnostics: bool) -> Vec<Finding> {
     let mut unique = BTreeMap::new();
     for finding in findings {
         let key = (finding.rule.clone(), finding.subject.clone());
@@ -159,22 +150,20 @@ fn unique(findings: Vec<Finding>, one_stream: bool) -> Vec<Finding> {
                 entry.insert(finding);
             }
             std::collections::btree_map::Entry::Occupied(mut entry) => {
-                merge(entry.get_mut(), finding, one_stream)
+                merge(entry.get_mut(), finding, combine_diagnostics)
             }
         }
     }
     unique.into_values().collect()
 }
 
-fn merge(previous: &mut Finding, mut finding: Finding, one_stream: bool) {
+fn merge(previous: &mut Finding, mut finding: Finding, combine_diagnostics: bool) {
     let mut configs = std::mem::take(&mut previous.compiler_configurations);
     configs.append(&mut finding.compiler_configurations);
     let expected = previous.expect || finding.expect;
     let repeated_source_suppression =
         !previous.clippy && !finding.clippy && (expected || previous.rule == "rust-allow");
-    if repeated_source_suppression
-        || (one_stream && previous.clippy && finding.clippy && previous.limit == 0)
-    {
+    if repeated_source_suppression || (combine_diagnostics && previous.clippy && finding.clippy) {
         previous.value += finding.value;
     } else if finding.value > previous.value || (finding.clippy && finding.value == previous.value)
     {

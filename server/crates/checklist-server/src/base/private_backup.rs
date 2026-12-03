@@ -7,7 +7,9 @@ use checklist_api_registry::registry::private_backup::{BackupWorker, WorkerStora
 use checklist_object_operations::backups::{
     DEFAULT_BACKUP_ROOT, ExactStorage, publish_recovery_ready,
 };
-use checklist_store::{Store, admission::AdmissionKey, base::Identity};
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_core::Identity;
+use checklist_store_runtime::Store;
 use std::{error::Error, os::fd::OwnedFd, path::Path, time::Duration};
 
 const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
@@ -54,7 +56,7 @@ async fn serve_worker(
     tokio::pin!(shutdown);
     let worker_loop = worker_loop(worker, store, guard, descriptor_mode);
     tokio::select! {
-        result = worker_loop => result?,
+        _result = worker_loop => _result?,
         () = &mut shutdown => (),
     }
     Ok(())

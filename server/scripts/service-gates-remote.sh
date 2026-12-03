@@ -230,8 +230,9 @@ create_container() {
 }
 remove_containers() {
     timeout -k 1 4 docker stop -t 2 "$@" >/dev/null 2>&1 || true
-    # Auto-remove handles started containers. Remove any that never started.
-    timeout -k 1 3 docker container rm "$@" >/dev/null 2>&1 || true
+    # Auto-remove handles started containers. Remove any remaining stopped
+    # containers and let Docker remove their anonymous volumes.
+    timeout -k 1 3 docker container rm --volumes "$@" >/dev/null 2>&1 || true
 }
 containers_removed() {
     local remaining
@@ -354,12 +355,12 @@ trap 'exit 129' HUP
 # under the lease. Use mounts, subnets and namespace sharing to check for
 # conflicts, and labels to determine what can be removed.
 slot_resources() {
-    python3 - "$slot" "$lane" "$subnet" <<'PY'
+    python3 - "$slot" "$lane" "$subnet" "$name" <<'PY'
 import json
 import subprocess
 import sys
 
-slot, lane, subnet = sys.argv[1:]
+slot, lane, subnet, current_run = sys.argv[1:]
 run_label = "checklist.service-gates.run"
 slot_label = "checklist.service-gates.slot"
 labels = f'{{{{json (index .Labels "{run_label}")}}}},{{{{json (index .Labels "{slot_label}")}}}}'
@@ -447,9 +448,15 @@ for _ in containers:
         break
     users.update(dependents)
 
-# Never remove a foreign container or a container labeled for another slot.
-if any(cid in users and (label != slot and (label or not run))
+def earlier_run(run):
+    return run and run.startswith("checklist-gates-") and run != current_run
+
+
+# Current or foreign resources in this slot block reclamation.
+if any(cid in users and (not earlier_run(run) or label not in (None, "", slot))
        for cid, _, run, label, _, _, _ in containers):
+    sys.exit(1)
+if any(not earlier_run(run) for _, _, run in stale_networks):
     sys.exit(1)
 for cid in sorted(users):
     print("container", cid)
@@ -544,6 +551,41 @@ acquire_slot() {
         sleep 1
     done
 }
+
+retire_stopped_containers() {
+    local inventory id container run_label slot_label state extra
+    local candidate_slot lease parent_name=checklist-gates-${shared##*/}
+    local run_pattern='^checklist-gates-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-[1-4](-retry)?)?$'
+    local row='{{.ID}}|{{.Names}}|{{.Label "checklist.service-gates.run"}}'
+    local -a by_slot=() ids=()
+    row+='|{{.Label "checklist.service-gates.slot"}}|{{.State}}'
+    inventory=$(timeout -k 1 3 docker ps -a --no-trunc \
+        --filter 'label=checklist.service-gates.run' \
+        --filter status=created --filter status=exited --filter status=dead \
+        --format "$row") || return 0
+    while IFS='|' read -r id container run_label slot_label state extra; do
+        [[ $id =~ ^[0-9a-f]{64}$ && -z $extra && $run_label =~ $run_pattern ]] || continue
+        [[ $container == "$run_label"-* && $run_label != "$name" &&
+            $run_label != "$parent_name" && $run_label != "$parent_name"-* ]] || continue
+        [[ $state == created || $state == exited || $state == dead ]] || continue
+        # Legacy slot-1 resources without a slot label use the mount and
+        # network checks in slot_resources, under the original lease.
+        [[ $slot_label =~ ^[1-4]$ ]] || continue
+        by_slot[slot_label]="${by_slot[slot_label]:-} $id"
+    done <<< "$inventory"
+    for candidate_slot in "${!by_slot[@]}"; do
+        lease=$root/lease
+        if (( candidate_slot > 1 )); then lease=$root/slots/$candidate_slot/lease; fi
+        [[ -f $lease ]] || continue
+        read -r -a ids <<< "${by_slot[candidate_slot]}"
+        # Hold this slot's lease for removal. Non-force removal refuses
+        # containers that started after the inventory.
+        (flock -n 8 && timeout -k 1 3 docker container rm --volumes "${ids[@]}") \
+            8<"$lease" >/dev/null 2>&1 || true
+    done
+}
+
+retire_stopped_containers
 lease_started=$SECONDS
 acquire_slot || {
     status=$?
@@ -650,7 +692,8 @@ for gate; do
     case $gate in
         catalog) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
         parity_communication|parity_media|parity_storage|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
-        s3_backend|object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true; has_edge=true ;;
+        s3_backend) has_s3=true; has_db=true; has_edge=true ;;
+        object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true ;;
         activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages) has_db=true ;;
         native_cli) has_db=true; has_client=true; has_native_cli=true; has_native_component=true ;;
         native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;

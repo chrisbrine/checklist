@@ -1,15 +1,18 @@
+#[cfg(not(test))]
 use std::{error::Error, os::fd::OwnedFd};
 
-#[cfg(target_os = "linux")]
+#[cfg(all(not(test), target_os = "linux"))]
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+#[cfg(not(test))]
 enum Mode {
     Http,
     PrivateWorker(Option<OwnedFd>),
     MoveOperator,
 }
 
+#[cfg(not(test))]
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mode = match args.as_slice() {
@@ -37,7 +40,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             runtime.block_on(checklist_server::base::run_private_backup_worker(root))
         }
         Mode::MoveOperator => {
-            runtime.block_on(checklist_store::importer::run_private_operator(&args))?;
+            runtime.block_on(checklist_store_records::importer::run_private_operator(
+                &args,
+            ))?;
             Ok(())
         }
     }

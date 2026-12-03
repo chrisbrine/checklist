@@ -14,11 +14,13 @@ use checklist_domain::{
     identity::identifier_valid,
     owner_settings_slice::{Policy, REVISION_CONFLICT},
 };
-use checklist_store::{
-    Error,
-    admission::{CommandId, ReceiptBody, ReceiptOutcome, Terminal},
-    identity::{AuthError, IdentityService, Mutation},
-    owner_settings_slice::{self as settings, Save},
+use checklist_store_admission::{CommandId, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_owner_service::owner_settings_slice::SettingsPatch;
+use checklist_store_runtime::{
+    identity::{IdentityService, Mutation},
+    owner_settings_slice as settings,
+    owner_settings_slice::Save,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -221,7 +223,7 @@ async fn submit_save(
     access: &str,
     args: SaveArgs,
     (wire_id, expected_revision, if_match): (Option<&str>, i64, Option<&str>),
-) -> Result<checklist_store::admission::Receipt, AuthError> {
+) -> Result<checklist_store_admission::Receipt, AuthError> {
     let signature = owner_headers(headers)?;
     settings::save_with_settings(
         &routes.identity,
@@ -241,7 +243,7 @@ async fn submit_save(
             reason: args.reason.as_deref(),
             explicit_mode: args.mode.is_some(),
         },
-        settings::SettingsPatch {
+        SettingsPatch {
             ticket_cleanup: args.ticket_cleanup,
             work_health_settings: args.work_health_settings,
         },
@@ -252,7 +254,7 @@ async fn submit_save(
 fn save_receipt(
     routes: &Routes,
     extensions: &Extensions,
-    receipt: checklist_store::admission::Receipt,
+    receipt: checklist_store_admission::Receipt,
     command_id: Option<CommandId>,
 ) -> Result<Response, AuthError> {
     match receipt.outcome {

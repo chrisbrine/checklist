@@ -1,4 +1,6 @@
 use super::*;
+use checklist_store_communication::messages::{self, append_protected};
+use checklist_store_runtime::base::fixture::admission;
 
 pub(crate) async fn routing() -> Value {
     let c = Case::new().await;
@@ -39,7 +41,7 @@ impl Authorize for TestExternalDelivery {
     }
 }
 
-async fn delivery_lease(c: &Case, delivery: &str) -> checklist_store::queues::Lease {
+async fn delivery_lease(c: &Case, delivery: &str) -> checklist_store_admission::queues::Lease {
     let mut db = c.fixture.pool.begin().await.unwrap();
     enqueue_job(
         &mut db,
@@ -234,7 +236,7 @@ async fn deliver_saved_note_on_pickup(c: &Case) -> Value {
     sqlx::query("INSERT INTO checklist.triage_memberships(project_id,id,revision,triage_id,task_id,joined_at)
         VALUES($1,'pickup-member',1,'triage',$2,clock_timestamp())")
         .bind(PROJECT).bind(FREE).execute(&mut *db).await.unwrap();
-    let picked = communication::pickup(&mut db, PROJECT, None, Some("triage"), c.sid(ORCHESTRATOR))
+    let picked = messages::pickup(&mut db, PROJECT, None, Some("triage"), c.sid(ORCHESTRATOR))
         .await
         .unwrap()
         .outcome;
@@ -242,11 +244,10 @@ async fn deliver_saved_note_on_pickup(c: &Case) -> Value {
         picked["saved_notes_delivered"][0]["message_id"],
         id(&pickup)
     );
-    let recheck =
-        communication::pickup(&mut db, PROJECT, None, Some("triage"), c.sid(ORCHESTRATOR))
-            .await
-            .unwrap()
-            .outcome;
+    let recheck = messages::pickup(&mut db, PROJECT, None, Some("triage"), c.sid(ORCHESTRATOR))
+        .await
+        .unwrap()
+        .outcome;
     assert_eq!(recheck["saved_notes_delivered"], json!([]));
     db.commit().await.unwrap();
 
@@ -261,7 +262,7 @@ async fn check_protected_notices(c: &Case) {
         checklist_domain::communication::ProtectedNotice::WorkHealth,
     ] {
         let mut db = c.fixture.pool.begin().await.unwrap();
-        let work = communication::append_protected(
+        let work = append_protected(
             &mut db,
             communication::ProtectedMessage {
                 project: PROJECT,
@@ -331,9 +332,7 @@ async fn check_external_delivery(
         .await
         .unwrap_err();
     let lease = delivery_lease(c, delivery).await;
-    let first = c
-        .fixture
-        .store
+    let first = admission(&c.fixture.store)
         .admit_delivery(caller, scope, &lease, &TestExternalDelivery)
         .await
         .unwrap();
@@ -343,17 +342,14 @@ async fn check_external_delivery(
         .bind(PROJECT).bind(delivery).fetch_one(&c.fixture.pool).await.unwrap();
     assert_eq!(recovered_intent, first.intent_id());
     assert!(matches!(
-        c.fixture
-            .store
+        admission(&c.fixture.store)
             .admit_delivery(caller, scope, &lease, &TestExternalDelivery)
             .await,
         Err(Error::EffectRequiresReconciliation)
     ));
-    c.fixture
-        .store
+    admission(&c.fixture.store)
         .record_delivery_result(
-            caller,
-            scope,
+            (caller, scope),
             &lease,
             first,
             DeliveryDisposition::Delivered {

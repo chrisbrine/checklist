@@ -2,12 +2,10 @@ use super::{super::Registry, input::is_communication};
 use super::{
     COMPATIBILITY_COMMANDS, Input, PROJECT_COMMANDS, admission_refusal, agent_actions, media_error,
 };
-use checklist_store::{
-    Error,
-    admission::Receipt,
-    identity::{AgentCommand, AuthError, Mutation},
-    projects::ReadError,
-};
+use checklist_store_admission::Receipt;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::identity::{AgentCommand, CompatibilityRequest, Mutation};
 use serde_json::json;
 
 #[derive(Clone, Copy)]
@@ -70,14 +68,14 @@ impl Registry {
         let identity = &self.0.config.identity;
         if let Some(&method) = COMPATIBILITY_COMMANDS.iter().find(|&&name| name == method) {
             return identity
-                .compatibility_write(
+                .compatibility_write(CompatibilityRequest {
                     access,
-                    require_project()?,
+                    project: require_project()?,
                     method,
-                    &agent_actions(method),
+                    actions: &agent_actions(method),
                     args,
                     mutation,
-                )
+                })
                 .await
                 .map(Some);
         }
@@ -100,7 +98,7 @@ impl Registry {
                 .await?,
             ));
         }
-        if method == checklist_store::agents::t3::METHOD {
+        if method == checklist_store_agent_service::agents::t3::METHOD {
             return self
                 .0
                 .t3
@@ -254,7 +252,7 @@ impl Registry {
         &self,
         command: Command<'_>,
         project: Option<&str>,
-    ) -> Result<Option<checklist_store::identity::ApprovalAttachment>, AuthError> {
+    ) -> Result<Option<checklist_store_runtime::identity::ApprovalAttachment>, AuthError> {
         let (access, method, input) = (command.access, command.method, command.input);
         let mutation = command.mutation();
         let args = &input.args;
@@ -356,7 +354,7 @@ impl Registry {
         let args = &input.args;
         let require_project = || input.project.as_deref().ok_or(Error::InvalidInput);
         let identity = &self.0.config.identity;
-        if let Some(command) = checklist_store::media_authoring::METHODS
+        if let Some(command) = checklist_store_media_authoring::METHODS
             .iter()
             .find(|m| !m.read() && m.name() == method)
         {
@@ -366,7 +364,7 @@ impl Registry {
                 .map(Some)
                 .map_err(media_error);
         }
-        if let Some(command) = checklist_store::media_intake::METHODS
+        if let Some(command) = checklist_store_media_intake::METHODS
             .iter()
             .find(|m| m.name() == method && m.name() != "media_intake_get")
         {
@@ -378,7 +376,7 @@ impl Registry {
                 .map(Some)
                 .map_err(media_error);
         }
-        if let Some(command) = checklist_store::media_decisions::METHODS
+        if let Some(command) = checklist_store_media_decisions::METHODS
             .iter()
             .find(|m| !m.read() && m.name() == method)
         {
@@ -425,7 +423,7 @@ impl Registry {
                 .write_project_resource(access, command, project, args, mutation)
                 .await?);
         }
-        if let Some(command) = checklist_store::production::workflow_method(method) {
+        if let Some(command) = checklist_store_runtime::production::workflow_method(method) {
             if command == "review_evidence_add" {
                 let objects = self.0.config.objects.as_ref().ok_or(Error::Fenced)?;
                 return identity
@@ -446,10 +444,12 @@ impl Registry {
     }
 }
 
-fn retention_error(error: checklist_store::retention_records::RetentionError) -> ReadError {
+fn retention_error(error: checklist_store_runtime::retention_records::RetentionError) -> ReadError {
     match error {
-        checklist_store::retention_records::RetentionError::Auth(error) => ReadError::Auth(error),
-        checklist_store::retention_records::RetentionError::Store(error) => {
+        checklist_store_runtime::retention_records::RetentionError::Auth(error) => {
+            ReadError::Auth(error)
+        }
+        checklist_store_runtime::retention_records::RetentionError::Store(error) => {
             ReadError::Rule(error.code(), json!({}))
         }
     }

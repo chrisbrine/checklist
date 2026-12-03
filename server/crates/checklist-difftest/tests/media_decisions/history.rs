@@ -1,5 +1,5 @@
 use crate::harness::Harness;
-use checklist_store::admission::{OperationState, ReceiptBody, Terminal};
+use checklist_store_admission::{OperationState, ReceiptBody, Terminal};
 use serde_json::{Value, json};
 use uuid::Uuid;
 

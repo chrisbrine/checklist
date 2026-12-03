@@ -301,14 +301,14 @@ async fn claude_loop(
     loop {
         let Some(command) = ({
             tokio::select! {
-                connection = listener.accept() => {
-                    let stream = connection?;
+                _connection = listener.accept() => {
+                    let stream = _connection?;
                     if let Err(error) = host.callback(machine, &receipts, stream).await {
                         eprintln!("Checklist Claude callback: {}", dispatch_error(error));
                     }
                     continue;
                 }
-                command = command(input, &mut frame) => command?,
+                _command = command(input, &mut frame) => _command?,
             }
         }) else {
             return Ok(());

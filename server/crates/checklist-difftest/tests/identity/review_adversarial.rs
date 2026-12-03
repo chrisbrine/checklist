@@ -1,6 +1,7 @@
 use super::fixtures::*;
 use checklist_domain::identity::{Audience, EnrollmentPurpose, KeyPurpose};
-use checklist_store::identity::{PairFinish, RecoveryFinish, RefreshFinish};
+use checklist_store_identity::{PairFinish, RecoveryFinish, RefreshFinish};
+use checklist_store_runtime::identity::fixture::credentials;
 use serde_json::json;
 use uuid::Uuid;
 
@@ -89,7 +90,7 @@ async fn review_owner_recovery_serializes_with_an_approved_pair() {
     let service = &fixture.service;
     let replacement = Key::new();
     let target = replacement.target("review-recovered-owner", KeyPurpose::OwnerSigning);
-    let mut recovery = service
+    let mut recovery = credentials(service)
         .recovery_challenge(&fixture.operator, &target)
         .await
         .expect("offline recovery challenge")
@@ -105,7 +106,7 @@ async fn review_owner_recovery_serializes_with_an_approved_pair() {
     };
     let (pair_result, recovery_result) = tokio::join!(
         service.finish_pair(Audience::Owner, pending),
-        service.recover_owner(&fixture.operator, recovery)
+        credentials(service).recover_owner(&fixture.operator, recovery)
     );
     let new_owner = recovery_result.expect("offline recovery must commit");
     service

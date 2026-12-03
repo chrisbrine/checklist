@@ -8,12 +8,14 @@ use axum::{
 };
 use checklist_api::agents::t3::{LEASE_PATH, OBSERVATIONS_PATH, router};
 use checklist_domain::identity::{Digest, Origin, Permission};
-use checklist_store::{
-    admission::{CommandOutcome, ReceiptBody, ReceiptOutcome, RemovalScope, TransactionWork},
-    agents::t3::{ApprovedBinding, Binding, METHOD, T3, ticket_hint},
-    identity::{Credentials, OwnerCommand},
-    projects::ReadError,
+use checklist_store_admission::{
+    CommandOutcome, ReceiptBody, ReceiptOutcome, RemovalScope, TransactionWork,
 };
+use checklist_store_agent_service::agents::t3::{ApprovedBinding, Binding, METHOD, ticket_hint};
+use checklist_store_identity::Credentials;
+use checklist_store_identity::owner::OwnerCommand;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::agents::t3::T3;
 use serde_json::{Value, json};
 use tokio::{net::TcpListener, task::JoinHandle};
 use uuid::Uuid;

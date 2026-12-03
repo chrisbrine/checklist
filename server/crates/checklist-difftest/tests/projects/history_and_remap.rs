@@ -1,11 +1,10 @@
 use super::*;
 
 use crate::identity_fixture::OWNER_PRINCIPAL;
-use checklist_store::{
-    Error,
-    admission::{Access, Authorize, Caller, IssuerKind, Scope},
-    events::Position,
-};
+use checklist_store_activity_service::events::{Position, bootstrap_events, read_events};
+use checklist_store_admission::{Access, Authorize, Caller, IssuerKind, Scope};
+use checklist_store_core::Error;
+use checklist_store_runtime::base::fixture::primary;
 
 struct FixtureEvents;
 impl Authorize for FixtureEvents {
@@ -47,20 +46,15 @@ pub(crate) async fn epic_delete_resets_event_cursor() {
         )
         .await;
     let project = project["data"]["id"].as_str().unwrap();
-    let (cursor, ()) = store
-        .bootstrap_events(caller, scope, &FixtureEvents, async |_| Ok(()))
+    let (cursor, ()) =
+        bootstrap_events(primary(store), caller, scope, &FixtureEvents, async |_| {
+            Ok(())
+        })
         .await
         .unwrap();
-    let epic = server
-        .invoke(
-            "epic_create",
-            &json!({"project_id":project,"name":"Remove"}),
-        )
-        .await;
+    let epic = create_epic(&server, project, "Remove").await;
     let epic = epic["data"]["id"].as_str().unwrap();
-    let kept = server
-        .invoke("epic_create", &json!({"project_id":project,"name":"Keep"}))
-        .await;
+    let kept = create_epic(&server, project, "Keep").await;
     let kept = kept["data"]["id"].as_str().unwrap();
 
     let mut args = json!({"project_id":project,"epic_id":epic,"expected_revision":2});
@@ -69,16 +63,28 @@ pub(crate) async fn epic_delete_resets_event_cursor() {
     args["expected_revision"] = json!(1);
     let deleted = server.invoke("epic_delete", &args).await;
     assert_eq!(deleted["data"]["deleted"], true, "{deleted}");
-    let error = store
-        .read_events(caller, scope, cursor, &FixtureEvents, |_| true)
-        .await
-        .expect_err("deletion left a hole after this cursor");
+    let error = read_events(
+        primary(store),
+        caller,
+        scope,
+        cursor,
+        &FixtureEvents,
+        |_| true,
+    )
+    .await
+    .expect_err("deletion left a hole after this cursor");
     assert_eq!(error.code(), "CURSOR_RESET");
     let floor: i64 = sqlx::query_scalar("SELECT event_floor FROM checklist.installation")
         .fetch_one(&server.fixture.pool)
         .await
         .unwrap();
     assert_eq!(floor, initial_floor);
+}
+
+async fn create_epic(server: &Server, project: &str, name: &str) -> Value {
+    server
+        .invoke("epic_create", &json!({"project_id":project,"name":name}))
+        .await
 }
 
 async fn assert_failed_delete_preserves_cursor(
@@ -91,14 +97,16 @@ async fn assert_failed_delete_preserves_cursor(
 ) {
     let refused = server.invoke("epic_delete", args).await;
     assert_eq!(refused["error"]["code"], "REVISION_CONFLICT");
-    let page = server
-        .fixture
-        .store
-        .read_events(caller, Scope::Installation, cursor, &FixtureEvents, |_| {
-            true
-        })
-        .await
-        .expect("refused deletion keeps the cursor valid");
+    let page = read_events(
+        primary(&server.fixture.store),
+        caller,
+        Scope::Installation,
+        cursor,
+        &FixtureEvents,
+        |_| true,
+    )
+    .await
+    .expect("refused deletion keeps the cursor valid");
     assert!(page.caught_up);
     assert_eq!(
         page.changes

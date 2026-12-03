@@ -15,12 +15,10 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use checklist_store::{
-    Error,
-    agents::{ReceivedQuery, RosterQuery},
-    identity::{AuthError, IdentityService},
-    projects::{ReadError, ResourceView},
-};
+use checklist_store_agent_service::agents::{ReceivedQuery, RosterQuery};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::{ReadError, ResourceView};
+use checklist_store_runtime::identity::IdentityService;
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc};
 use tokio::sync::OwnedSemaphorePermit;
@@ -62,8 +60,13 @@ async fn roster(
     let result = async {
         let access = bearer(&parts.headers)?;
         let Query(query) = query.map_err(|_| Error::InvalidInput)?;
-        checklist_store::agents::roster(state.identity.clone(), access, &query, &state.cursor_key)
-            .await
+        checklist_store_runtime::agents::roster(
+            state.identity.clone(),
+            access,
+            &query,
+            &state.cursor_key,
+        )
+        .await
     }
     .await;
     match result {
@@ -86,7 +89,7 @@ async fn received(
         return state.error(&parts.extensions, Error::InvalidInput.into());
     };
     if query.message_id.is_some() {
-        return match checklist_store::agents::received_body(
+        return match checklist_store_runtime::agents::received_body(
             state.identity.clone(),
             access,
             &session,
@@ -99,7 +102,7 @@ async fn received(
             Err(error) => state.error(&parts.extensions, error),
         };
     }
-    match checklist_store::agents::received(
+    match checklist_store_runtime::agents::received(
         state.identity.clone(),
         access,
         &session,

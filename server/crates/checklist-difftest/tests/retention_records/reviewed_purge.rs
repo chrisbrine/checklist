@@ -310,8 +310,7 @@ async fn assert_named_preview_retired(
     let named_finish = f
         .store
         .finish_operation(
-            caller(),
-            scope(OTHER_PROJECT),
+            (caller(), scope(OTHER_PROJECT)),
             &named_run,
             &named_lease,
             &Runner,
@@ -337,8 +336,7 @@ async fn assert_publication_barriers(f: &Fixture, operations: [(&str, RunningOpe
         let finish = f
             .store
             .finish_operation(
-                caller(),
-                scope(project),
+                (caller(), scope(project)),
                 &run,
                 &lease,
                 &Runner,

@@ -1,0 +1,23 @@
+[package]
+name = "checklist-store-project-transfer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+futures-util.workspace = true
+object_store.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "uuid"] }
+time = { workspace = true, features = ["parsing"] }
+tokio = { workspace = true, features = ["time"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

@@ -1,13 +1,13 @@
 //! 3I mounts these fragments on the common project command/query envelope.
 
+#[cfg(feature = "difftest-fixture")]
 use crate::identity::StrictJson;
 use checklist_domain::project_transfer::Method;
-use checklist_store::{
-    Error,
-    admission::Receipt,
-    identity::{AuthError, Mutation},
-    project_transfer::ProjectTransfer,
-};
+use checklist_store_admission::Receipt;
+use checklist_store_core::AuthError;
+#[cfg(feature = "difftest-fixture")]
+use checklist_store_core::Error;
+use checklist_store_runtime::{identity::Mutation, project_transfer::ProjectTransfer};
 use serde_json::Value;
 
 pub const OWNER_COMMANDS: &[Method] = &[
@@ -19,6 +19,7 @@ pub const OWNER_COMMANDS: &[Method] = &[
 pub const WORKER_COMMANDS: &[Method] = &[Method::Preview, Method::Commit, Method::Rollback];
 pub const QUERIES: &[Method] = &[Method::Receipt];
 
+#[cfg(feature = "difftest-fixture")]
 pub fn decode_arguments(bytes: &[u8]) -> Result<Value, Error> {
     if bytes.len() > 16 * 1024 {
         return Err(Error::InvalidInput);

@@ -1,0 +1,26 @@
+[package]
+name = "checklist-store-media-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+media-intake-test-support = ["checklist-store-media-intake/media-intake-test-support"]
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
+checklist-store-media-intake = { path = "../checklist-store-media-intake" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+ring.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "time", "uuid"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

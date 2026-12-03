@@ -2,10 +2,10 @@ use crate::{
     harness::{Harness, Pending},
     identity_fixture::{PROJECT, Signed},
 };
-use checklist_store::{
-    admission::{OperationState, ReceiptBody, Terminal},
-    media_decisions::{DeletionProgress, Method as M},
-};
+use checklist_store_admission::{OperationState, ReceiptBody, Terminal};
+use checklist_store_media_decisions::Method as M;
+use checklist_store_media_service::media_decisions::DeletionProgress;
+use checklist_store_runtime::base::fixture::admission;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
@@ -194,7 +194,10 @@ async fn assert_interrupted(
     .fetch_one(&h.fixture.pool)
     .await
     .unwrap();
-    h.fixture.store.restart_operations().await.unwrap();
+    admission(&h.fixture.store)
+        .restart_operations()
+        .await
+        .unwrap();
     let first = run.operation(h).await;
     assert!(matches!(first.state, OperationState::Interrupted(_)));
     assert!(first.outcome_unknown && !first.recoverable);

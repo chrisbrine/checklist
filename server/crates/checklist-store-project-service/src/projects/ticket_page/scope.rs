@@ -1,0 +1,122 @@
+use super::*;
+
+pub(super) fn validate(input: &Input, state: &ReadState<'_>) -> Result<(), Fault> {
+    let view = input.view.as_ref();
+    let owner_view = view.is_some();
+    if owner_view && !state.owner {
+        return Err(Error::Unauthorized.into());
+    }
+    if let Some(view) = view {
+        view.validate()?;
+    }
+    let locale = input.locale();
+    if locale.len() > 64
+        || locale.is_empty()
+        || !locale
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
+    {
+        return Err(Error::InvalidInput.into());
+    }
+    let query = if owner_view {
+        input.text.trim()
+    } else {
+        &input.text
+    };
+    if query.len() > 4000
+        || query.contains('\0')
+        || input.status_ids.len() > 200
+        || input.keys.as_ref().is_some_and(|keys| {
+            keys.len() > 200
+                || keys
+                    .iter()
+                    .any(|key| key.is_empty() || key.len() > 4000 || key.contains('\0'))
+        })
+    {
+        return Err(Error::InvalidInput.into());
+    }
+    Ok(())
+}
+pub(super) fn ids<'a>(
+    p: Option<&'a str>,
+    owner_view: bool,
+    projects: &'a [Value],
+    state: &'a ReadState<'_>,
+) -> Result<Vec<&'a str>, Fault> {
+    if let Some(p) = p {
+        Ok(vec![p])
+    } else if !owner_view {
+        let [(bound, _)] = state.grants else {
+            return Err(Error::Unauthorized.into());
+        };
+        Ok(vec![bound.as_str()])
+    } else {
+        Ok(projects
+            .iter()
+            .filter(|row| row["archived"] != true)
+            .filter_map(|row| row["id"].as_str())
+            .collect())
+    }
+}
+pub(super) async fn check_groups(
+    db: &mut PgConnection,
+    input: &Input,
+    ids: &[&str],
+) -> Result<(), Fault> {
+    for (group, sql) in [
+        (
+            &input.epic_id,
+            "SELECT EXISTS(SELECT 1 FROM checklist.epics WHERE id=$1 AND project_id=ANY($2::text[]))",
+        ),
+        (
+            &input.triage_id,
+            "SELECT EXISTS(SELECT 1 FROM checklist.triages WHERE id=$1 AND project_id=ANY($2::text[]))",
+        ),
+    ] {
+        if let Some(id) = group {
+            if !identifier_valid(id) {
+                return Err(Error::InvalidInput.into());
+            }
+            if !sqlx::query_scalar::<_, bool>(sql)
+                .bind(id)
+                .bind(ids)
+                .fetch_one(&mut *db)
+                .await?
+            {
+                return Err(Error::NotFound.into());
+            }
+        }
+    }
+    Ok(())
+}
+pub(super) async fn selected_fields(
+    db: &mut PgConnection,
+    ids: &[&str],
+    fields: &[String],
+) -> Result<BTreeSet<String>, Fault> {
+    if fields.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    if fields.len() > 200 {
+        return Err(Error::InvalidInput.into());
+    }
+    let known = "id key revision project_id title brief body acceptance acceptance_revision kind readiness effective_readiness status_id status_name status_category status status_reason priority order tag_ids tags planned_assignee assignee assignment_reason epic_id needs_epic starter_fields archived trashed created_at updated_at created_by origin active_attention work_health active_attempt_id active_verification_request_id current_manifest_id completed_at disposition duplicate_of_task_id prerequisites prerequisite_ids required_prerequisite_ids prerequisite_blockers prerequisites_satisfied queue_eligible pickup_eligible canonical_task_id blocked_reason";
+    let mut selected = BTreeSet::from(["id".to_owned(), "key".to_owned(), "revision".to_owned()]);
+    let mut valid: BTreeSet<_> = known.split(' ').map(str::to_owned).collect();
+    if fields.iter().any(|field| !valid.contains(field)) {
+        let stored: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT keys.key FROM checklist.tickets
+             CROSS JOIN LATERAL jsonb_object_keys(details) AS keys(key)
+             WHERE project_id=ANY($1::text[])",
+        )
+        .bind(ids)
+        .fetch_all(db)
+        .await?;
+        valid.extend(stored);
+        if fields.iter().any(|field| !valid.contains(field)) {
+            return Err(Fault::Rule("INVALID_INPUT", json!({"valid_fields":valid})));
+        }
+    }
+    selected.extend(fields.iter().cloned());
+    Ok(selected)
+}

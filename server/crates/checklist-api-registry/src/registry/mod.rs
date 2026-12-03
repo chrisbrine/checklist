@@ -7,11 +7,13 @@ mod mcp;
 mod objects;
 pub mod private_backup;
 mod reads;
+#[cfg(any(test, feature = "difftest-fixture"))]
 mod routes;
 #[cfg(test)]
 mod tests;
 
 pub use mcp::catalog_capabilities;
+#[cfg(feature = "difftest-fixture")]
 pub use routes::{Access, Route, deployment_routes};
 
 use checklist_api::base::{BoundedRawOutput, ReserveOutput, receipt_unavailable_response};
@@ -23,15 +25,16 @@ use axum::{
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use checklist_store::{
-    Error, Store,
-    activity::CursorKey,
+use checklist_store_activity_service::activity::CursorKey;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::{ReadError, ResourceView};
+use checklist_store_runtime::{
+    Store,
     backup_records::BackupRecords,
-    identity::{AuthError, IdentityService},
+    identity::IdentityService,
     media_decisions::MediaDecisions,
     media_intake::{MediaIntake, MediaObjects},
     project_transfer::ProjectTransfer,
-    projects::{ReadError, ResourceView},
     retention_records::Retention,
 };
 use serde_json::{Value, json};
@@ -126,7 +129,7 @@ struct Services {
     transfer: ProjectTransfer,
     intake: MediaIntake,
     decisions: MediaDecisions,
-    t3: checklist_store::agents::t3::T3,
+    t3: checklist_store_runtime::agents::t3::T3,
     object_retention: Option<checklist_api::object_retention::Routes>,
     mcp: mcp::Sessions,
     wait_slots: Semaphore,
@@ -178,8 +181,10 @@ impl Registry {
         let store = &config.store;
         let identity = &config.identity;
         let cursor = CursorKey::new(config.key_version as u32, config.cursor_key);
-        let t3 =
-            checklist_store::agents::t3::T3::new(identity.clone(), identity.t3_origin().cloned());
+        let t3 = checklist_store_runtime::agents::t3::T3::new(
+            identity.clone(),
+            identity.t3_origin().cloned(),
+        );
         let backups = BackupRecords::new(store.clone(), identity.clone());
         let retention = Retention::new(store.clone(), identity.clone(), &config.verifier);
         let transfer = ProjectTransfer::new(store.clone(), identity.clone());

@@ -7,8 +7,9 @@ mod projection;
 mod sqlite;
 mod streams;
 
+use crate::{required_option, required_path};
 use capture::Capture;
-use clap::{Parser, Subcommand};
+use clap::Command;
 use paths::{Directory, c_name};
 use ring::digest;
 use serde::Serialize;
@@ -18,33 +19,35 @@ use std::{ffi::OsStr, io, path::PathBuf, process::ExitCode};
 type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;
 
-#[derive(Parser)]
-#[command(bin_name = "checklist move", about = "Offline move tools")]
-struct Move {
-    #[command(subcommand)]
-    command: MoveCommand,
-}
-
-#[derive(Subcommand)]
-enum MoveCommand {
-    /// Export an owned, verified Swift capture using an approved source fence.
-    Export {
-        /// Verified Swift backup directory. All components must be actual directories.
-        #[arg(long)]
-        capture: PathBuf,
-        /// Operator-owned fence document outside the source capture.
-        #[arg(long)]
-        fence: PathBuf,
-        /// SHA-256 of the fence document from the approved source freeze.
-        #[arg(long)]
-        fence_sha256: String,
-        /// New directory on approved encrypted staging, outside the capture.
-        #[arg(long)]
-        output: PathBuf,
-        /// Exact build identifier from the exporter build hand-in.
-        #[arg(long)]
-        exporter_build: String,
-    },
+fn move_command() -> Command {
+    let export = Command::new("export")
+        .about("Export an owned, verified Swift capture using an approved source fence")
+        .arg(
+            required_path("capture", "CAPTURE")
+                .help("Verified Swift backup directory. All components must be actual directories"),
+        )
+        .arg(
+            required_path("fence", "FENCE")
+                .help("Operator-owned fence document outside the source capture"),
+        )
+        .arg(
+            required_option("fence-sha256", "FENCE_SHA256")
+                .help("SHA-256 of the fence document from the approved source freeze"),
+        )
+        .arg(
+            required_path("output", "OUTPUT")
+                .help("New directory on approved encrypted staging, outside the capture"),
+        )
+        .arg(
+            required_option("exporter-build", "EXPORTER_BUILD")
+                .help("Exact build identifier from the exporter build hand-in"),
+        );
+    Command::new(env!("CARGO_PKG_NAME"))
+        .bin_name("checklist move")
+        .about("Offline move tools")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(export)
 }
 
 /// Handle the offline move command after the private import dispatcher.
@@ -54,16 +57,25 @@ pub fn dispatch_export() -> Option<ExitCode> {
     if args.next().as_deref() != Some(OsStr::new("move")) {
         return None;
     }
-    let command = Move::parse_from(std::iter::once("checklist move".into()).chain(args)).command;
-    let result = match command {
-        MoveCommand::Export {
-            capture,
-            fence,
-            fence_sha256,
-            output,
-            exporter_build,
-        } => export(capture, fence, &fence_sha256, output, &exporter_build),
-    };
+    let mut matches =
+        move_command().get_matches_from(std::iter::once("checklist move".into()).chain(args));
+    let (_, mut command) = matches
+        .remove_subcommand()
+        .expect("required export command");
+    let capture = command
+        .remove_one("capture")
+        .expect("required verified capture");
+    let fence = command.remove_one("fence").expect("required source fence");
+    let fence_sha256: String = command
+        .remove_one("fence-sha256")
+        .expect("required fence digest");
+    let output = command
+        .remove_one("output")
+        .expect("required output directory");
+    let exporter_build: String = command
+        .remove_one("exporter-build")
+        .expect("required exporter build");
+    let result = export(capture, fence, &fence_sha256, output, &exporter_build);
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {

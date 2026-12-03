@@ -1,6 +1,6 @@
 //! Package 6D. All repositories, host identities, credentials and data are fixtures.
 
-use checklist_store::source_capture;
+use checklist_store_native::source_capture;
 
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;

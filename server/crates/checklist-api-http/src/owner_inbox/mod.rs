@@ -8,11 +8,9 @@ use axum::{
     response::Response,
     routing::get,
 };
-use checklist_store::{
-    Error, Store,
-    identity::{AuthError, IdentityService},
-    owner_inbox::{WorkspaceCursorKey, WorkspaceQuery, workspace},
-};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_owner_service::owner_inbox::{WorkspaceCursorKey, WorkspaceQuery};
+use checklist_store_runtime::{Store, identity::IdentityService, owner_inbox::workspace};
 use serde_json::json;
 use std::sync::Arc;
 

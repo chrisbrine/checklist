@@ -314,3 +314,13 @@ rule = "rust-unused-public"
 from = "server/crates/checklist-objects/src/reads/mod.rs::Lease::read_hold_expires_at"
 to = "server/crates/checklist-object-operations/src/reads/mod.rs::Lease::read_hold_expires_at"
 rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-transfer-edge/src/transfer_edge/qualification/cases.rs::exact"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/qualification/cases/exact.rs::exact"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-transfer-edge/src/transfer_edge/qualification/cases.rs::exact"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/qualification/cases/exact.rs::exact"
+rule = "rust-expect:clippy::too_many_lines"

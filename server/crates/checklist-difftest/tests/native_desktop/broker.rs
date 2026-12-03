@@ -14,11 +14,9 @@ use checklist_client::commands::mcp::channel::{
     dispatch_acknowledgment, dispatched_command, read_value, stamp_deadline, write_frame,
 };
 use checklist_domain::identity::{BrokerBinding, Origin};
-use checklist_store::{
-    desktop_observations::Target,
-    identity::IdentityService,
-    native_handoff::{PREPARE, START},
-};
+use checklist_store_native_service::desktop_observations::Target;
+use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::native_handoff::{PREPARE, START};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use ring::{
     rand::SystemRandom,

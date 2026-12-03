@@ -107,8 +107,8 @@ async fn received_shows_native_status_on_the_same_copy_until_exact_acknowledgmen
 }
 
 async fn send_claude_note(f: &Fixture, session: &str) -> Value {
-    use checklist_api::communication::{decode_command_args, owner_write};
-    use checklist_store::admission::{ReceiptBody, ReceiptOutcome, Terminal};
+    use checklist_api::communication::{decode_command_args, owner_write_composed};
+    use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
     let service = &f.identity.service;
     let args = decode_command_args(
         "message_send",
@@ -126,12 +126,13 @@ async fn send_claude_note(f: &Fixture, session: &str) -> Value {
         args.normalized(),
     )
     .await;
-    let receipt = owner_write(
+    let receipt = owner_write_composed(
         service,
         &f.identity.owner.access_token,
         Some(PROJECT),
         &args,
         signed.mutation(),
+        None,
     )
     .await
     .unwrap();
@@ -144,7 +145,7 @@ async fn send_claude_note(f: &Fixture, session: &str) -> Value {
 
 async fn check_claude_statuses(
     f: &Fixture,
-    target: &checklist_store::desktop_observations::Target,
+    target: &checklist_store_native_service::desktop_observations::Target,
     access: &str,
     note: &Value,
 ) -> Value {
@@ -178,7 +179,7 @@ async fn check_claude_statuses(
 
 async fn admit_claude_delivery(
     f: &Fixture,
-    target: &checklist_store::desktop_observations::Target,
+    target: &checklist_store_native_service::desktop_observations::Target,
     access: &str,
     note: &Value,
 ) -> (Value, Value) {
@@ -233,11 +234,9 @@ async fn claude_received_row(f: &Fixture, session: &str, copy: &Value) -> Value 
 }
 
 async fn acknowledge_claude_note(f: &Fixture, access: &str, copy: &Value) {
-    use checklist_api::communication::{decode_command_args, worker_write};
-    use checklist_store::{
-        admission::{ReceiptOutcome, Terminal},
-        identity::Mutation,
-    };
+    use checklist_api::communication::{decode_command_args, worker_write_composed};
+    use checklist_store_admission::{ReceiptOutcome, Terminal};
+    use checklist_store_runtime::identity::Mutation;
 
     let service = &f.identity.service;
     let args = decode_command_args(
@@ -249,7 +248,7 @@ async fn acknowledge_claude_note(f: &Fixture, access: &str, copy: &Value) {
         .mint(access, checklist_domain::identity::Audience::Agent)
         .await
         .unwrap();
-    let acknowledged = worker_write(
+    let acknowledged = worker_write_composed(
         service,
         access,
         PROJECT,
@@ -259,6 +258,7 @@ async fn acknowledge_claude_note(f: &Fixture, access: &str, copy: &Value) {
             admission: Some(admission.proof()),
             signature: None,
         },
+        None,
     )
     .await
     .unwrap();

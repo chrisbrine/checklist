@@ -5,7 +5,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checklist_domain::identity::{Audience, KeyPurpose, Permission, encode_secret};
-use checklist_store::{identity::Credentials, queues::WorkerLane};
+use checklist_store_admission::queues::WorkerLane;
+use checklist_store_identity::Credentials;
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};
 use std::{collections::HashMap, time::Duration};
@@ -290,11 +291,12 @@ impl Server {
         let leases = self.fixture.store.claim_jobs(&lane, 1).await.unwrap();
         assert_eq!(leases.len(), 1);
         assert_eq!(leases[0].target_id, id);
-        self.fixture
-            .service
-            .run_project_operation(&leases[0])
-            .await
-            .unwrap();
+        checklist_store_runtime::base::fixture::run_project_operation(
+            &self.fixture.service,
+            &leases[0],
+        )
+        .await
+        .unwrap();
         self.operation(id).await
     }
 }

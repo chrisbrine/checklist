@@ -6,16 +6,15 @@ use checklist_domain::{
     identity::Audience,
     retention_records::{ClosedPolicy, Method},
 };
-use checklist_store::{
-    Error, Store,
-    admission::{
-        Access, Authorize, Caller, Command, CommandDigest, CommandOutcome, IssuerKind,
-        OperationRun, OperationState, Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope,
-        Terminal, TransactionWork,
-    },
-    queues::{Lease, WorkerLane},
-    retention_records::{self as store, Retention},
+use checklist_store_admission::queues::{Lease, WorkerLane};
+use checklist_store_admission::{
+    Access, Authorize, Caller, Command, CommandDigest, CommandOutcome, IssuerKind, OperationRun,
+    OperationState, Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal,
+    TransactionWork,
 };
+use checklist_store_core::Error;
+use checklist_store_runtime::retention_records as store;
+use checklist_store_runtime::retention_records::Retention;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use tokio::sync::{Mutex, MutexGuard};
@@ -149,8 +148,7 @@ async fn command_with_finish_policy(
     service
         .finish_queued(
             method,
-            caller(),
-            scope(PROJECT),
+            (caller(), scope(PROJECT)),
             &run,
             &lease,
             finish_policy,
@@ -304,8 +302,7 @@ async fn background_receipt(
     let (id, lease, run) = background(f, project, scope_kind).await;
     f.store
         .finish_operation(
-            caller(),
-            scope(project),
+            (caller(), scope(project)),
             &run,
             &lease,
             &Runner,

@@ -16,3 +16,6 @@ checklist-client = { path = "../checklist-client" }
 clap.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
+
+[lints]
+workspace = true

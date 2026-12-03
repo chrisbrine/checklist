@@ -1,0 +1,13 @@
+[package]
+name = "checklist-store-cursors"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+base64.workspace = true
+checklist-store-core = { path = "../checklist-store-core" }
+ring.workspace = true
+
+[lints]
+workspace = true

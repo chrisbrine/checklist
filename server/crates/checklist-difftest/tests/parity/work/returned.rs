@@ -7,7 +7,7 @@ use crate::{
     assembly::{Admission, Assembly, binding, send},
     identity_fixture::PROJECT,
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

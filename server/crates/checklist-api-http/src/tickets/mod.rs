@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, State},
     routing::get,
 };
-use checklist_store::projects::Read;
+use checklist_store_projects::Read;
 
 pub(crate) fn register(mut routes: Router<Routes>, composed: bool) -> Router<Routes> {
     routes=routes

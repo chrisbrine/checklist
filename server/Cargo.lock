@@ -817,7 +817,22 @@ dependencies = [
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
- "checklist-store",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-agent-service",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-identity",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-native",
+ "checklist-store-owner-service",
+ "checklist-store-projects",
+ "checklist-store-queues",
+ "checklist-store-records",
+ "checklist-store-records-service",
+ "checklist-store-runtime",
  "futures-util",
  "serde",
  "serde_json",
@@ -835,7 +850,18 @@ dependencies = [
  "checklist-domain",
  "checklist-object-operations",
  "checklist-object-recovery",
- "checklist-store",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-agent-service",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-owner-service",
+ "checklist-store-projects",
+ "checklist-store-records",
+ "checklist-store-runtime",
  "futures-util",
  "serde",
  "serde_json",
@@ -943,7 +969,32 @@ dependencies = [
  "checklist-object-operations",
  "checklist-object-recovery",
  "checklist-server",
- "checklist-store",
+ "checklist-store-activity",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-agent-service",
+ "checklist-store-authority",
+ "checklist-store-communication",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-identity-service",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-media-service",
+ "checklist-store-native",
+ "checklist-store-native-service",
+ "checklist-store-owner-service",
+ "checklist-store-project-service",
+ "checklist-store-project-transfer",
+ "checklist-store-projects",
+ "checklist-store-records",
+ "checklist-store-records-service",
+ "checklist-store-retention",
+ "checklist-store-runtime",
+ "checklist-store-triage",
  "checklist-transfer-edge",
  "futures-util",
  "object_store",
@@ -1040,7 +1091,11 @@ dependencies = [
  "checklist-api-registry",
  "checklist-domain",
  "checklist-object-operations",
- "checklist-store",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-records",
+ "checklist-store-runtime",
  "figment",
  "futures-util",
  "object_store",
@@ -1058,15 +1113,481 @@ dependencies = [
 ]
 
 [[package]]
-name = "checklist-store"
+name = "checklist-store-activity"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-cursors",
+ "serde",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "checklist-store-activity-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-activity",
+ "checklist-store-admission",
+ "checklist-store-communication",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "futures-util",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-admission"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-object-recovery",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-queues",
+ "checklist-store-routing",
+ "futures-util",
+ "ring",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-agent-service"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "checklist-domain",
- "checklist-objects",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-authority"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "checklist-store-tickets",
+ "checklist-store-triage",
+ "ring",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-communication"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "checklist-store-routing",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-communication-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-communication",
+ "checklist-store-core",
+ "checklist-store-cursors",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-owner",
+ "checklist-store-projects",
+ "checklist-store-review-mutations",
+ "checklist-store-routing",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-core"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-cursors"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-store-core",
+ "ring",
+]
+
+[[package]]
+name = "checklist-store-events"
+version = "0.1.0"
+dependencies = [
+ "checklist-store-core",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-identity"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-identity-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-authority",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-media-decisions",
+ "checklist-store-native",
+ "checklist-store-project-service",
+ "checklist-store-projects",
+ "checklist-store-review-mutations",
+ "checklist-store-tickets",
+ "ring",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-media-authoring"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "ring",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-media-decisions"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-communication",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-media-authoring",
+ "checklist-store-projects",
+ "checklist-store-queues",
+ "checklist-store-retention-effects",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-media-inspection"
+version = "0.1.0"
+dependencies = [
  "crc32fast",
  "futures-util",
  "miniz_oxide",
+ "object_store",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "checklist-store-media-intake"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-media-authoring",
+ "checklist-store-media-inspection",
+ "checklist-store-projects",
+ "object_store",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-media-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-projects",
+ "ring",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-native"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-native-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-authority",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-native",
+ "checklist-store-projects",
+ "checklist-store-queues",
+ "checklist-store-routing",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-operations"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-object-recovery",
+ "checklist-store-activity",
+ "checklist-store-core",
+ "checklist-store-queues",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-owner"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+]
+
+[[package]]
+name = "checklist-store-owner-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-media-authoring",
+ "checklist-store-owner",
+ "checklist-store-projects",
+ "checklist-store-retention",
+ "checklist-store-review-mutations",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-production-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-object-recovery",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-media-decisions",
+ "checklist-store-operations",
+ "checklist-store-projects",
+ "checklist-store-records",
+ "checklist-store-records-service",
+ "checklist-store-retention",
+ "futures-util",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-project-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-communication",
+ "checklist-store-core",
+ "checklist-store-cursors",
+ "checklist-store-events",
+ "checklist-store-media-decisions",
+ "checklist-store-projects",
+ "checklist-store-retention",
+ "checklist-store-tickets",
+ "checklist-store-triage",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-project-transfer"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "futures-util",
+ "object_store",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-projects"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-cursors",
+ "checklist-store-events",
+ "serde_json",
+ "sqlx",
+ "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-queues"
+version = "0.1.0"
+dependencies = [
+ "checklist-store-core",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-records"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-object-recovery",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-queues",
+ "futures-util",
  "object_store",
  "ring",
  "serde",
@@ -1076,8 +1597,181 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
- "zune-core",
- "zune-jpeg",
+]
+
+[[package]]
+name = "checklist-store-records-service"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-records",
+ "checklist-store-retention",
+ "checklist-store-retention-effects",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-retention"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-cursors",
+ "checklist-store-events",
+ "checklist-store-project-transfer",
+ "checklist-store-projects",
+ "checklist-store-retention-effects",
+ "checklist-store-tickets",
+ "futures-util",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-retention-effects"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "serde",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-review"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "ring",
+ "serde_json",
+ "sqlx",
+]
+
+[[package]]
+name = "checklist-store-review-mutations"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-authority",
+ "checklist-store-communication",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-media-decisions",
+ "checklist-store-native",
+ "checklist-store-projects",
+ "checklist-store-retention",
+ "checklist-store-review",
+ "checklist-store-tickets",
+ "checklist-store-triage",
+ "ring",
+ "serde_jcs",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-routing"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-projects",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-runtime"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-object-operations",
+ "checklist-store-activity-service",
+ "checklist-store-admission",
+ "checklist-store-agent-service",
+ "checklist-store-authority",
+ "checklist-store-communication",
+ "checklist-store-communication-service",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-identity",
+ "checklist-store-identity-service",
+ "checklist-store-media-authoring",
+ "checklist-store-media-decisions",
+ "checklist-store-media-intake",
+ "checklist-store-media-service",
+ "checklist-store-native",
+ "checklist-store-native-service",
+ "checklist-store-operations",
+ "checklist-store-owner-service",
+ "checklist-store-production-service",
+ "checklist-store-project-service",
+ "checklist-store-project-transfer",
+ "checklist-store-projects",
+ "checklist-store-records",
+ "checklist-store-records-service",
+ "checklist-store-retention",
+ "checklist-store-retention-effects",
+ "checklist-store-review-mutations",
+ "checklist-store-routing",
+ "checklist-store-triage",
+ "futures-util",
+ "object_store",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-tickets"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-admission",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "checklist-store-retention-effects",
+ "serde_json",
+ "sqlx",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-store-triage"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "checklist-store-core",
+ "checklist-store-events",
+ "checklist-store-projects",
+ "checklist-store-tickets",
+ "serde_json",
+ "sqlx",
+ "uuid",
 ]
 
 [[package]]

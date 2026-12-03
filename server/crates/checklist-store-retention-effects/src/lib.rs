@@ -1,0 +1,17 @@
+//! Retention queries and effects that run inside the caller's transaction.
+mod archive;
+mod fences;
+mod lifecycle;
+mod preview_payloads;
+
+pub use archive::{cancel_archive_job, cancel_for_unarchive};
+pub use fences::{advance_removal, lock_corpus, lock_removal};
+pub use lifecycle::{
+    DueTicket, closed_policy, due_ticket, due_ticket_page, save_closed_policy,
+    ticket_status_changed,
+};
+pub use preview_payloads::{discard_unowned, remove_previews, retire_exclusive_previews};
+
+mod target;
+
+pub use target::CleanupTarget;

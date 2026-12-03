@@ -3,7 +3,8 @@ mod core;
 pub use self::core::*;
 
 use checklist_domain::identity::BrokerBinding;
-use checklist_store::identity::{AgentEnroll, Credentials};
+use checklist_store_identity::Credentials;
+use checklist_store_runtime::identity::AgentEnroll;
 use uuid::Uuid;
 
 impl Fixture {

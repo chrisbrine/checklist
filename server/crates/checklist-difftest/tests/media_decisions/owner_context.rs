@@ -3,9 +3,9 @@ use crate::{
     identity_fixture::{PROJECT, sign_command},
     scenarios::publication,
 };
-use checklist_store::{
-    media_authoring::Method as A, media_decisions::Method as M, media_intake::Method as P,
-};
+use checklist_store_media_authoring::Method as A;
+use checklist_store_media_decisions::Method as M;
+use checklist_store_media_intake::Method as P;
 use serde_json::{Value, json};
 
 pub(crate) async fn check() {
@@ -266,7 +266,7 @@ async fn reject_stale_publication(
     let receipt = h.admit_signed_publication(&h_confirmed, &signed).await;
     assert!(matches!(
         receipt.outcome,
-        checklist_store::admission::ReceiptOutcome::Operation(_)
+        checklist_store_admission::ReceiptOutcome::Operation(_)
     ));
     let now_ready = h
         .author(

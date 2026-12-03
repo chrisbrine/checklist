@@ -2,18 +2,15 @@
 //! native-enrolled synthetic workers; this module never contacts a live store.
 use super::scenarios::Case;
 use crate::identity_fixture::PROJECT;
-use checklist_store::projects::ReadError;
-use checklist_store::review::batches;
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Authorize, Caller, Command, CommandDigest, CommandOutcome, IssuerKind,
-        OperationState, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal,
-        TransactionWork,
-    },
-    authority::Subject,
-    queues::WorkerLane,
+use checklist_store_admission::queues::WorkerLane;
+use checklist_store_admission::{
+    Access, Authorize, Caller, Command, CommandDigest, CommandOutcome, IssuerKind, OperationState,
+    ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal, TransactionWork,
 };
+use checklist_store_core::Error;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::authority::Subject;
+use checklist_store_runtime::review::batches;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;

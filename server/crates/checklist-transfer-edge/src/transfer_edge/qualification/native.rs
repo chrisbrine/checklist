@@ -21,20 +21,40 @@ pub(super) async fn verify(fx: &Fixture, binary: &str) {
     let runtime = run_dir.join(format!("edge-{}", Uuid::new_v4().simple()));
     DirBuilder::new().mode(0o700).create(&runtime).unwrap();
     let control = runtime.join("edge.sock");
-
-    // An edge from before the directory lock still owns a live listener.
-    let legacy = UnixListener::bind(&control).unwrap();
-    expect_busy(fx, binary, &control).await;
-    UnixStream::connect(&control).await.unwrap();
-    drop(legacy);
-
+    verify_legacy_listener(fx, binary, &control).await;
     let mut child = spawn(fx, binary, &control);
     wait_ready(&mut child, &control).await;
     expect_busy(fx, binary, &control).await;
 
+    let gateway = handoff_gateway(fx, &control).await;
+    let pid = child.id().unwrap();
+    let idle = memory(pid, "VmRSS:");
+    let held = fill_native_capacity(fx, &gateway).await;
+    let saturated = memory(pid, "VmRSS:");
+    let peak = memory(pid, "VmHWM:");
+    let spare = fx.put(&fx.issuer().await, 1_048_576, [0; 32]).await;
+    let _refused = expect_capacity_refusal(fx, &gateway, &spare.grant).await;
+    println!(
+        "2C checklist-transfer-edge PID RSS KiB: idle={idle}, 32 admitted={saturated}, VmHWM={peak}"
+    );
+
+    child.kill().await.unwrap();
+    drop(held);
+    verify_restarted_edge(fx, binary, &control, &gateway, &spare.grant).await;
+}
+
+async fn verify_legacy_listener(fx: &Fixture, binary: &str, control: &Path) {
+    // An edge from before the directory lock still owns a live listener.
+    let legacy = UnixListener::bind(control).unwrap();
+    expect_busy(fx, binary, control).await;
+    UnixStream::connect(control).await.unwrap();
+    drop(legacy);
+}
+
+async fn handoff_gateway(fx: &Fixture, control: &Path) -> Gateway {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
-    let handoff_path = control.clone();
+    let handoff_path = control.to_path_buf();
     let loader = tokio::spawn(async move {
         while let Ok((tcp, _)) = listener.accept().await {
             tokio::time::timeout(Duration::from_millis(250), handoff(tcp, &handoff_path))
@@ -43,51 +63,61 @@ pub(super) async fn verify(fx: &Fixture, binary: &str) {
                 .unwrap();
         }
     });
-    let gateway = Gateway {
+    Gateway {
         address,
         task: loader,
         client: fx.client(address),
-    };
-    let pid = child.id().unwrap();
-    let idle = memory(pid, "VmRSS:");
+    }
+}
+
+async fn fill_native_capacity(fx: &Fixture, gateway: &Gateway) -> Vec<TlsStream<TcpStream>> {
     let mut held = Vec::new();
     for _ in 0..16 {
         let issuer = fx.issuer().await;
         for _ in 0..2 {
             let upload = fx.put(&issuer, 1_048_576, [0; 32]).await;
-            held.push(cases::stall(fx, &gateway, &upload.grant).await);
+            held.push(cases::stall(fx, gateway, &upload.grant).await);
             fx.wait_admissions(held.len() as i64).await;
         }
     }
-    let saturated = memory(pid, "VmRSS:");
-    let peak = memory(pid, "VmHWM:");
-    let spare = fx.put(&fx.issuer().await, 1_048_576, [0; 32]).await;
-    let mut wire = cases::stall(fx, &gateway, &spare.grant).await;
-    assert_eq!(status(&mut wire).await, 429);
-    assert_eq!(fx.admissions(Some(id(&spare.grant)), false).await, 0);
-    println!(
-        "2C checklist-transfer-edge PID RSS KiB: idle={idle}, 32 admitted={saturated}, VmHWM={peak}"
-    );
+    held
+}
 
-    child.kill().await.unwrap();
-    drop(held);
+async fn expect_capacity_refusal(
+    fx: &Fixture,
+    gateway: &Gateway,
+    grant: &SignedTransfer,
+) -> TlsStream<TcpStream> {
+    let mut wire = cases::stall(fx, gateway, grant).await;
+    assert_eq!(status(&mut wire).await, 429);
+    assert_eq!(fx.admissions(Some(id(grant)), false).await, 0);
+    wire
+}
+
+async fn verify_restarted_edge(
+    fx: &Fixture,
+    binary: &str,
+    control: &Path,
+    gateway: &Gateway,
+    spare: &SignedTransfer,
+) {
     assert!(
-        fs::symlink_metadata(&control)
+        fs::symlink_metadata(control)
             .unwrap()
             .file_type()
             .is_socket()
     );
     assert_eq!(
-        UnixStream::connect(&control).await.unwrap_err().kind(),
+        UnixStream::connect(control).await.unwrap_err().kind(),
         io::ErrorKind::ConnectionRefused,
     );
     // The same handoff listener and control path must recover after SIGKILL.
-    let mut restarted = spawn(fx, binary, &control);
-    wait_ready(&mut restarted, &control).await;
-    let mut after_restart = cases::stall(fx, &gateway, &spare.grant).await;
+    let mut restarted = spawn(fx, binary, control);
+    wait_ready(&mut restarted, control).await;
+    let mut after_restart = cases::stall(fx, gateway, spare).await;
     assert_eq!(status(&mut after_restart).await, 429);
     assert_eq!(fx.admissions(None, true).await, 32);
-    assert_eq!(fx.admissions(Some(id(&spare.grant)), false).await, 0);
+    assert_eq!(fx.admissions(Some(id(spare)), false).await, 0);
     restarted.kill().await.unwrap();
     println!(
         "2C live listeners preserved with and without a directory lock; same control path recovered after SIGKILL; 32 admissions retained and spare refused with 429"

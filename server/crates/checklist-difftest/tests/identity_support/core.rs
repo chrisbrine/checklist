@@ -2,15 +2,16 @@ use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, EnrollmentPurpose, EnrollmentTarget, Envelope, KeyPurpose,
     MachineApproval, Permission, PublicKey, Signature, WorkspaceApproval, encode_secret,
 };
-use checklist_store::{
-    Store,
-    admission::{Admission, AdmissionKey},
-    base::{Identity, InitialMode},
-    identity::{
-        ApprovedEnrollment, Credentials, IdentityService, Mutation, OperatorAuthority,
-        OwnerHeaders, PairFinish, PairStart,
-    },
+use checklist_store_admission::Admission;
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_core::{Identity, InitialMode};
+use checklist_store_identity::owner::OwnerHeaders;
+use checklist_store_identity::{
+    ApprovedEnrollment, Credentials, OperatorAuthority, PairFinish, PairStart,
 };
+use checklist_store_runtime::Store;
+use checklist_store_runtime::identity::fixture::credentials;
+use checklist_store_runtime::identity::{IdentityService, Mutation};
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
@@ -68,7 +69,7 @@ impl Fixture {
         let (service, operator) = identity_service(store.clone());
         let owner_key = Key::new();
         let recovery_key = Key::new();
-        let approved = service
+        let approved = credentials(&service)
             .approve_first_owner(
                 &operator,
                 OWNER_PRINCIPAL,
@@ -178,9 +179,9 @@ fn disposable_endpoint() -> PgConnectOptions {
         unreachable!();
     });
     let test_dsn = test_dsn
-        .into_string()
+        .to_str()
         .expect("fixture database URL must be UTF-8");
-    let endpoint = PgConnectOptions::from_str(&test_dsn).expect("fixture database URL");
+    let endpoint = PgConnectOptions::from_str(test_dsn).expect("fixture database URL");
     assert_eq!(
         endpoint.get_host(),
         "127.0.0.1",

@@ -6,11 +6,11 @@ use checklist_object_operations::{
     uploads::{CommitOperation, commit_proof_digest},
     versions::Objects,
 };
-use checklist_store::{
-    admission::{OperationState, Receipt, ReceiptOutcome},
-    base::Identity,
-    identity::{Credentials, IdentityService},
-};
+use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
+use checklist_store_core::Identity;
+use checklist_store_identity::Credentials;
+use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::identity::fixture::credentials;
 use serde_json::json;
 use sqlx::PgPool;
 use std::sync::Arc;
@@ -33,7 +33,7 @@ impl Owner {
         );
         let key = Key::new();
         let id = "fixture-4a-owner";
-        let approval = identity
+        let approval = credentials(&identity)
             .approve_first_owner(
                 &operator,
                 id,

@@ -1,0 +1,192 @@
+mod finalization;
+mod routing_phase;
+mod validation;
+use super::reply::Original;
+use super::{
+    disposition::save_disposition,
+    persist::{Note, append},
+    reply::{lock_original, reply_route},
+    *,
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Send {
+    body: String,
+    #[serde(default, deserialize_with = "content_field")]
+    content: Option<String>,
+    task_id: Option<String>,
+    triage_id: Option<String>,
+    epic_id: Option<String>,
+    kind: Option<String>,
+    audience: Option<Audience>,
+    expected_recipient_generation: Option<String>,
+    expected_attempt_id: Option<String>,
+    #[serde(default, deserialize_with = "content_field")]
+    expected_destination: Option<String>,
+    reply_to: Option<String>,
+    mention_target: Option<String>,
+    correction_of: Option<String>,
+    owner_request_ref: Option<Value>,
+    #[serde(default)]
+    requires_action: bool,
+    #[serde(default)]
+    expects_reply: bool,
+    // Keep absent distinct from explicit null for the closed recipient field.
+    #[serde(default, deserialize_with = "recipient_field")]
+    recipient: Option<Recipient>,
+}
+
+fn content_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+fn recipient_field<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Recipient>, D::Error> {
+    Recipient::deserialize(d).map(Some)
+}
+
+pub async fn send(
+    db: &mut PgConnection,
+    work: &mut Write<'_>,
+    args: &Value,
+) -> Result<Value, Fault> {
+    let mut input: Send =
+        serde_json::from_value(args.clone()).map_err(|_| Fault::code("INVALID_INPUT"))?;
+    let body_value = Value::String(std::mem::take(&mut input.body));
+    let body = string(&body_value, 65536, false)?;
+    if input.requires_action && work.actor.proof.is_none() {
+        return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
+    }
+    let explicit = match &input.recipient {
+        Some(Recipient::Session { session_id }) => Some(id(&json!(session_id))?.to_owned()),
+        None => None,
+    };
+    let protected = validation::flags(&input, work, explicit.as_deref())?;
+    let owner_request_ref = input.owner_request_ref.take();
+    let mut note = validation::note(&input, body)?;
+    if let Some(reference) = owner_request_ref {
+        note.details["owner_request_ref"] = reference;
+    }
+    validation::destination(db, work, &input, explicit.as_deref()).await?;
+    let reply = if let Some(original) = note.reply_to {
+        Some(lock_original(db, work.project, original).await?)
+    } else {
+        None
+    };
+    let bounded_reply = reply.as_ref().is_some_and(|r| {
+        r.details["reply_allowed"] == true || r.conversation.is_some() || r.task.is_none()
+    });
+    validation::attach_reply(&mut note, reply.as_ref(), bounded_reply)?;
+    deliver(
+        db,
+        work,
+        &input,
+        note,
+        explicit.as_deref(),
+        Routing {
+            protected,
+            bounded_reply,
+            reply: reply.as_ref(),
+        },
+    )
+    .await
+}
+
+pub async fn ticket(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Fault> {
+    let row = sqlx::query_scalar(
+        "SELECT jsonb_build_object('active_attempt_id',t.active_attempt_id,'key',t.key,
+                 'category',s.category,'trashed',t.trashed,'archived',t.archived)
+         FROM checklist.tickets t LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
+         WHERE t.project_id=$1 AND t.id=$2 AND NOT t.purged FOR UPDATE OF t",
+    ).bind(project).bind(task).fetch_optional(db).await?;
+    row.ok_or_else(|| Fault::code("NOT_FOUND"))
+}
+
+async fn validate_note_content(
+    db: &mut PgConnection,
+    project: &str,
+    note: &mut Note<'_>,
+    content: &str,
+) -> Result<(), Fault> {
+    let source = serde_json::from_str(content).map_err(|_| Fault::code("INVALID_INPUT"))?;
+    let envelope = rich_content::validate(&source, content, note.body)?;
+    for media in envelope.media {
+        let valid: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM checklist.attachments WHERE project_id=$1
+              AND task_id=$2 AND id=$3 AND sha256=$4)",
+        )
+        .bind(project)
+        .bind(note.task)
+        .bind(media.attachment)
+        .bind(media.digest.as_bytes())
+        .fetch_one(&mut *db)
+        .await?;
+        if !valid {
+            return Err(Fault::Rule(
+                "CONTENT_REFERENCE_UNAVAILABLE",
+                json!({"path":"content.blocks","block_id":media.block}),
+            ));
+        }
+    }
+    note.details["content_schema_version"] = json!(1);
+    note.details["content_digest"] = json!(envelope.digest);
+    note.content_source = Some(content.to_owned());
+    Ok(())
+}
+
+#[derive(Clone, Copy)]
+struct Flags {
+    protected: bool,
+    bounded_reply: bool,
+}
+struct Routing<'a> {
+    protected: bool,
+    bounded_reply: bool,
+    reply: Option<&'a Original>,
+}
+
+async fn deliver(
+    db: &mut PgConnection,
+    work: &mut Write<'_>,
+    input: &Send,
+    mut note: Note<'_>,
+    explicit: Option<&str>,
+    state: Routing<'_>,
+) -> Result<Value, Fault> {
+    let Routing {
+        protected,
+        bounded_reply,
+        reply,
+    } = state;
+    validation::scope(
+        db,
+        work,
+        input,
+        &note,
+        explicit,
+        Flags {
+            protected,
+            bounded_reply,
+        },
+    )
+    .await?;
+    if let Some(content) = input.content.as_ref() {
+        validate_note_content(db, work.project, &mut note, content).await?;
+    }
+    let route = routing_phase::route(
+        db,
+        work,
+        input,
+        &mut note,
+        explicit,
+        Routing {
+            protected,
+            bounded_reply,
+            reply,
+        },
+    )
+    .await?;
+    finalization::correction(db, work, input, &mut note).await?;
+    finalization::permit_reply(work, input, explicit, &route, &mut note, bounded_reply);
+    finalization::finish(db, work, note, route, reply, bounded_reply).await
+}

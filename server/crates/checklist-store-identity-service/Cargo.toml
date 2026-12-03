@@ -1,0 +1,30 @@
+[package]
+name = "checklist-store-identity-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-store-activity-service = { path = "../checklist-store-activity-service" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-authority = { path = "../checklist-store-authority" }
+checklist-store-communication-service = { path = "../checklist-store-communication-service" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-identity = { path = "../checklist-store-identity" }
+checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
+checklist-store-native = { path = "../checklist-store-native" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-project-service = { path = "../checklist-store-project-service" }
+checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
+checklist-store-tickets = { path = "../checklist-store-tickets" }
+ring.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["json", "macros", "uuid"] }
+tokio = { workspace = true, features = ["time"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

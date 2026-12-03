@@ -6,12 +6,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checklist_domain::identity::{Audience, Digest, Origin, encode_secret};
-use checklist_store::{
-    Store,
-    admission::AdmissionKey,
-    base::{Identity, InitialMode},
-    identity::IdentityService,
-};
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_core::{Identity, InitialMode};
+use checklist_store_runtime::{Store, identity::IdentityService};
 use serde_json::{Value, json};
 use sqlx::{
     PgPool,

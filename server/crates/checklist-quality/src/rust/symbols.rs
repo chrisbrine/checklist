@@ -4,6 +4,7 @@ use syn::{Meta, punctuated::Punctuated, token::Comma};
 
 use super::{Declaration, RustFile, Tree};
 use crate::Finding;
+use crate::manifests::is_fixture_feature;
 
 type SourceMap<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
 
@@ -183,17 +184,32 @@ fn disabled_outside_test(meta: &Meta) -> bool {
         && list
             .parse_args::<Meta>()
             .ok()
-            .and_then(|condition| without_test(&condition))
+            .and_then(|condition| in_production(&condition))
             == Some(false)
 }
 
-fn without_test(meta: &Meta) -> Option<bool> {
-    if meta.path().is_ident("test") {
-        return Some(false);
+fn in_production(meta: &Meta) -> Option<bool> {
+    match meta {
+        Meta::Path(path) if path.is_ident("test") => Some(false),
+        Meta::NameValue(pair) if pair.path.is_ident("feature") => fixture_predicate(&pair.value),
+        Meta::List(list) => group_in_production(list),
+        _ => None,
     }
-    let Meta::List(list) = meta else { return None };
+}
+
+fn fixture_predicate(value: &syn::Expr) -> Option<bool> {
+    let syn::Expr::Lit(literal) = value else {
+        return None;
+    };
+    let syn::Lit::Str(feature) = &literal.lit else {
+        return None;
+    };
+    is_fixture_feature(&feature.value()).then_some(false)
+}
+
+fn group_in_production(list: &syn::MetaList) -> Option<bool> {
     let predicates = metas(list)?;
-    let values = predicates.iter().map(without_test);
+    let values = predicates.iter().map(in_production);
     if list.path.is_ident("all") {
         combine(values, false)
     } else if list.path.is_ident("any") {
@@ -217,12 +233,18 @@ fn combine(values: impl Iterator<Item = Option<bool>>, decisive: bool) -> Option
     (!undecided).then_some(!decisive)
 }
 
-pub(super) fn suppression(path: &str, subject: &str, meta: &Meta, findings: &mut Vec<Finding>) {
+pub(super) fn suppression(
+    path: &str,
+    subject: &str,
+    meta: &Meta,
+    leaf: bool,
+    findings: &mut Vec<Finding>,
+) {
     let Meta::List(list) = meta else { return };
     let Some(parts) = metas(list) else { return };
     if list.path.is_ident("cfg_attr") {
         for nested in parts.iter().skip(1) {
-            suppression(path, subject, nested, findings);
+            suppression(path, subject, nested, leaf, findings);
         }
         return;
     }
@@ -240,7 +262,7 @@ pub(super) fn suppression(path: &str, subject: &str, meta: &Meta, findings: &mut
         finding.expect = !allow;
         findings.push(finding.at(path, line));
     }
-    if !allow && subject == path {
+    if !allow && !leaf {
         findings.push(Finding::new("rust-expect-scope", subject, 1, 0).at(path, line));
     }
     if !allow && !parts.iter().any(has_reason) {

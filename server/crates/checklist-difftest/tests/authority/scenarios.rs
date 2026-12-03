@@ -5,11 +5,12 @@ use checklist_domain::{
     authority::{Access, FileScope, VerifiedFiles, VerifiedHostFiles},
     identity::{Audience, BrokerBinding, KeyPurpose, Permission},
 };
-use checklist_store::{
-    authority::{self, ClosureBasis, FrozenClaim, NativeClosure, Subject},
-    identity::Credentials,
-    projects::ReadError,
-};
+use checklist_store_authority::{ClosureBasis, FrozenClaim, NativeClosure};
+use checklist_store_authority::{attempt_history, prepare, prepare_closure, reconcile_closure};
+use checklist_store_identity::Credentials;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::authority;
+use checklist_store_runtime::authority::Subject;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
@@ -193,7 +194,7 @@ impl Case {
             .await
             .unwrap();
         let request_start = Instant::now();
-        let prepared = authority::prepare(&mut db, method, p, &args, file).await?;
+        let prepared = prepare(&mut db, method, p, &args, file).await?;
         let start = Instant::now(); // Existing storage and project locks held until COMMIT.
         let result = authority::apply(&mut db, &prepared, method, &args, subject, file).await;
         match result {
@@ -241,9 +242,7 @@ impl Case {
 
     async fn history(&self, task: &Value) -> Value {
         let mut db = self.fixture.pool.acquire().await.unwrap();
-        authority::attempt_history(&mut db, PROJECT, id(task))
-            .await
-            .unwrap()
+        attempt_history(&mut db, PROJECT, id(task)).await.unwrap()
     }
 
     fn session(&self, index: usize) -> &str {
@@ -252,8 +251,8 @@ impl Case {
 
     async fn close(&self, proof: &NativeClosure<'_>) -> Result<Value, ReadError> {
         let mut db = self.fixture.pool.begin().await.unwrap();
-        let preparation = authority::prepare_closure(&mut db, proof).await?;
-        let result = authority::reconcile_closure(&mut db, &preparation, proof).await;
+        let preparation = prepare_closure(&mut db, proof).await?;
+        let result = reconcile_closure(&mut db, &preparation, proof).await;
         match result {
             Ok(outcome) => {
                 db.commit().await.unwrap();

@@ -12,8 +12,8 @@ use super::{
 };
 use crate::identity_fixture::PROJECT;
 use checklist_domain::media_authoring::sha256;
-use checklist_store::media_authoring::Method as Authoring;
-use checklist_store::media_intake::Method::*;
+use checklist_store_media_authoring::Method as Authoring;
+use checklist_store_media_intake::Method::*;
 use serde_json::{Value, json};
 
 async fn mixed_draft_page(h: &Harness, args: Value) -> Value {
@@ -119,7 +119,7 @@ async fn create_item(h: &Harness, args: &Value) -> Value {
         )
         .await
         .unwrap_or_else(|fault| panic!("{fault:?}"));
-    use checklist_store::admission::{ReceiptBody, ReceiptOutcome, Terminal};
+    use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
     let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))) = receipt.outcome
     else {
         panic!("Draft item creation failed")

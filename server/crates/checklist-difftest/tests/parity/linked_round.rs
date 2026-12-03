@@ -1,5 +1,5 @@
 use crate::{assembly::Assembly, identity_fixture::PROJECT};
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::{Response, StatusCode};
 use serde_json::{Value, json};
 

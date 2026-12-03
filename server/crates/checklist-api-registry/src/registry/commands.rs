@@ -17,11 +17,9 @@ use axum::{
     routing::{get, post},
 };
 pub(super) use checklist_api::base::unavailable_receipt;
-use checklist_store::{
-    Error,
-    identity::{AuthError, Mutation, ReceiptLocator},
-    projects::ReadError,
-};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::identity::{Mutation, ReceiptLocator};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;

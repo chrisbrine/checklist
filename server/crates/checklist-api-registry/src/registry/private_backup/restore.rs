@@ -65,7 +65,7 @@ impl BackupWorker {
     async fn restore_selected(
         &self,
         store: &Store,
-        selected: checklist_store::backup_records::RestoreSelection,
+        selected: checklist_store_records::backup_records::restore::RestoreSelection,
         target: &RestoreTarget,
     ) -> Result<VerifiedRestore, RecoveryError> {
         let RestoreTarget {

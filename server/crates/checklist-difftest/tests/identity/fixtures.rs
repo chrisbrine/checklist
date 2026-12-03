@@ -2,11 +2,11 @@
 mod agent;
 pub use self::agent::*;
 
-use checklist_store::{
-    Error,
-    admission::{CommandOutcome, ReceiptBody, RemovalScope, Terminal, TransactionWork},
-    identity::OwnerCommand,
+use checklist_store_admission::{
+    CommandOutcome, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
+use checklist_store_core::Error;
+use checklist_store_identity::owner::OwnerCommand;
 use serde_json::{Value, json};
 
 impl Fixture {

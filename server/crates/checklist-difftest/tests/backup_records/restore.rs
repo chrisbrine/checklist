@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_records_service::backup_records as record_service;
 
 pub(super) async fn restore_and_retention(f: &Fixture, service: &BackupRecords) -> (Value, Value) {
     let (old, digest) = backup(f, service, 50).await;
@@ -188,13 +189,12 @@ async fn finish_verified_preview(
     let hold_kept = assert_preview_protects_source(f, &run, &lease, old, before_hold).await;
     f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             &run,
             &lease,
             &Runner,
             async |db| {
-                records::finish_restore(
+                record_service::finish_restore(
                     db,
                     &run,
                     &lease,
@@ -268,7 +268,7 @@ async fn restore_backup(
     let (id, lease, run) = start(f, outcome).await;
     let mut tx = f.pool.begin().await.unwrap();
     assert!(
-        records::begin_restore(&mut tx, &run, &lease)
+        record_service::begin_restore(&mut tx, &run, &lease)
             .await
             .unwrap()
             .is_ok()
@@ -278,13 +278,12 @@ async fn restore_backup(
     let target = Uuid::new_v4();
     f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             &run,
             &lease,
             &Runner,
             async |db| {
-                records::finish_restore(
+                record_service::finish_restore(
                     db,
                     &run,
                     &lease,
@@ -388,7 +387,7 @@ async fn assert_mismatched_target(
     .await;
     let (id, lease, run) = start(f, outcome).await;
     let mut tx = f.pool.begin().await.unwrap();
-    let selected = records::begin_restore(&mut tx, &run, &lease)
+    let selected = record_service::begin_restore(&mut tx, &run, &lease)
         .await
         .unwrap()
         .ok()
@@ -397,13 +396,12 @@ async fn assert_mismatched_target(
     tx.commit().await.unwrap();
     f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             &run,
             &lease,
             &Runner,
             async |db| {
-                records::finish_restore(
+                record_service::finish_restore(
                     db,
                     &run,
                     &lease,
@@ -436,7 +434,7 @@ async fn assert_preview_protects_source(
 ) -> bool {
     let mut tx = f.pool.begin().await.unwrap();
     assert!(
-        records::begin_restore(&mut tx, run, lease)
+        record_service::begin_restore(&mut tx, run, lease)
             .await
             .unwrap()
             .is_ok()

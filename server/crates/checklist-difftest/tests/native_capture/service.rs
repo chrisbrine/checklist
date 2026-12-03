@@ -5,15 +5,14 @@ use checklist_domain::identity::{
     WorkspaceApproval,
 };
 use checklist_object_operations::backend::Maintenance;
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Admission, Authorize, Caller, Command, CommandDigest, IssuerKind, Operation,
-        OperationState, Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal,
-    },
-    identity::{Credentials, IdentityService, Mutation},
-    projects::ReadError,
+use checklist_store_admission::{
+    Access, Admission, Authorize, Caller, Command, CommandDigest, IssuerKind, Operation,
+    OperationState, Receipt, ReceiptBody, ReceiptOutcome, RemovalScope, Scope, Terminal,
 };
+use checklist_store_core::Error;
+use checklist_store_identity::Credentials;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::identity::{IdentityService, Mutation};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::sync::Arc;
@@ -51,11 +50,21 @@ async fn load_under_fence(
     verified: &[source_capture::VerifiedArchive],
 ) -> Result<Value, ReadError> {
     let mut db = fixture.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut db, PROJECT)
+    checklist_store_core::lock_project_work(&mut db, PROJECT)
         .await
         .unwrap();
-    let result =
-        source_capture::load_record(&mut db, PROJECT, task, attempt, capture, verified, true).await;
+    let result = source_capture::load_record(
+        &mut db,
+        source_capture::CaptureTarget {
+            project: PROJECT,
+            task,
+            attempt,
+            capture,
+        },
+        verified,
+        true,
+    )
+    .await;
     db.commit().await.unwrap();
     result
 }
@@ -107,7 +116,7 @@ impl Authorize for RegistrationPolicy {
     }
 
     async fn prepare_new(&self, db: &mut PgConnection) -> Result<(), Error> {
-        checklist_store::projects::lock_project_work(db, PROJECT).await
+        checklist_store_core::lock_project_work(db, PROJECT).await
     }
 
     async fn authorize(
@@ -142,10 +151,13 @@ async fn register(
     assert!(
         fixture
             .service
-            .agent_has_action(&worker.access_token, source_capture::ACTION)
+            .agent_has_action(
+                &worker.access_token,
+                checklist_store_runtime::source_capture::ACTION
+            )
             .await?
     );
-    let registration = source_capture::Registration::new(
+    let registration = checklist_store_runtime::source_capture::Registration::new(
         &fixture.service,
         origin,
         &worker.access_token,
@@ -198,7 +210,7 @@ async fn replace_claim_during_registration(
     registering: impl Future<Output = Result<Receipt, ReadError>>,
 ) {
     let mut db = fixture.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut db, PROJECT)
+    checklist_store_core::lock_project_work(&mut db, PROJECT)
         .await
         .unwrap();
     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -224,8 +236,8 @@ async fn replace_claim_during_registration(
     tokio::pin!(registering);
     tokio::select! {
         _ = &mut registering => panic!("registration bypassed the project fence"),
-        observed = tokio::time::timeout(std::time::Duration::from_secs(5), waiting) =>
-            observed.expect("registration waits on the project work fence"),
+        _observed = tokio::time::timeout(std::time::Duration::from_secs(5), waiting) =>
+            _observed.expect("registration waits on the project work fence"),
     }
     replace_claim(&mut db, replacement, old_claim).await;
     db.commit().await.unwrap();
@@ -247,15 +259,15 @@ async fn replace_claim(db: &mut PgConnection, replacement: &Credentials, old_cla
             .unwrap();
     let args = json!({"task_id":old_claim["task"]["id"],"expected_revision":old_claim["task"]["revision"],
         "reason":"Synthetic claim replacement"});
-    let prepared = checklist_store::authority::prepare(db, "work_takeover", PROJECT, &args, None)
+    let prepared = checklist_store_authority::prepare(db, "work_takeover", PROJECT, &args, None)
         .await
         .unwrap();
-    let taken = checklist_store::authority::apply(
+    let taken = checklist_store_runtime::authority::apply(
         db,
         &prepared,
         "work_takeover",
         &args,
-        checklist_store::authority::Subject::Agent {
+        checklist_store_runtime::authority::Subject::Agent {
             session: &replacement.issuer_id,
             principal: &principal,
             generation: replacement.issuer_generation.parse().unwrap(),

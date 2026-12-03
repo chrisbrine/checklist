@@ -2,12 +2,10 @@ use crate::identity_fixture::{
     Fixture, Key, OTHER_PROJECT, PROJECT, machine_approval, native_binding, sign_command,
 };
 use checklist_domain::identity::Permission;
-use checklist_store::{
-    admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal},
-    identity::Credentials,
-    media_authoring,
-    media_decisions::{self, Fault},
-};
+use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_identity::Credentials;
+use checklist_store_media_authoring as media_authoring;
+use checklist_store_media_decisions::{self as media_decisions, Fault};
 use serde_json::{Value, json};
 
 pub(crate) struct RoundFixture {
@@ -111,15 +109,15 @@ impl RoundFixture {
 }
 
 pub(crate) fn success(receipt: Receipt) -> Result<Value, String> {
-    use checklist_store::admission::OperationState;
+    use checklist_store_admission::OperationState;
     match receipt.outcome {
         ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(data))) => Ok(data),
         ReceiptOutcome::Terminal(Terminal::Failure { code, .. })
-        | ReceiptOutcome::Operation(checklist_store::admission::Operation {
+        | ReceiptOutcome::Operation(checklist_store_admission::Operation {
             state: OperationState::Failed(Terminal::Failure { code, .. }),
             ..
         }) => Err(code),
-        ReceiptOutcome::Operation(checklist_store::admission::Operation {
+        ReceiptOutcome::Operation(checklist_store_admission::Operation {
             state: OperationState::Succeeded(ReceiptBody::Inline(data)),
             ..
         }) => Ok(data),

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = ["checklist-api/difftest-fixture"]
+
 [dependencies]
 checklist-api = { path = "../checklist-api-http" }
 checklist-api-registry = { path = "../checklist-api-registry" }
@@ -13,7 +16,11 @@ uuid.workspace = true
 async-trait = "=0.1.92"
 axum.workspace = true
 axum-server.workspace = true
-checklist-store = { path = "../checklist-store" }
+checklist-store-activity-service = { path = "../checklist-store-activity-service" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-records = { path = "../checklist-store-records" }
+checklist-store-runtime = { path = "../checklist-store-runtime" }
 figment = { version = "=0.10.19", features = ["env", "toml"] }
 futures-util.workspace = true
 object_store.workspace = true
@@ -29,3 +36,6 @@ tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 tikv-jemallocator.workspace = true
+
+[lints]
+workspace = true

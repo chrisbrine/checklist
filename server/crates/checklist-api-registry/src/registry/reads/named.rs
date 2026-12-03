@@ -1,8 +1,8 @@
 use super::super::Registry;
-use checklist_store::{
-    Error,
-    identity::{ActivityAuthority, CommunicationProjection, CommunicationRead},
-    projects::{Read, ReadError},
+use checklist_store_core::Error;
+use checklist_store_projects::{Read, ReadError};
+use checklist_store_runtime::identity::{
+    ActivityAuthority, CommunicationProjection, CommunicationRead,
 };
 use serde_json::{Value, json};
 
@@ -64,7 +64,7 @@ impl Registry {
         }
         if method == "project_settings_get" {
             return Ok(Some(
-                checklist_store::owner_settings_slice::read(
+                checklist_store_runtime::owner_settings_slice::read(
                     &self.0.config.identity,
                     access,
                     scoped()?,
@@ -113,7 +113,7 @@ impl Registry {
     ) -> Result<Option<Value>, ReadError> {
         let project = args["project_id"].as_str();
         let scoped = || project.ok_or(Error::InvalidInput);
-        if let Some(method) = checklist_store::media_authoring::METHODS
+        if let Some(method) = checklist_store_media_authoring::METHODS
             .iter()
             .find(|m| m.read() && m.name() == method)
         {
@@ -127,7 +127,7 @@ impl Registry {
                     .data,
             ));
         }
-        if let Some(method) = checklist_store::media_intake::METHODS
+        if let Some(method) = checklist_store_media_intake::METHODS
             .iter()
             .find(|m| m.name() == method && m.name() == "media_intake_get")
         {
@@ -140,7 +140,7 @@ impl Registry {
                     .data,
             ));
         }
-        if let Some(method) = checklist_store::media_decisions::METHODS
+        if let Some(method) = checklist_store_media_decisions::METHODS
             .iter()
             .find(|m| m.read() && m.name() == method)
         {
@@ -219,10 +219,10 @@ impl Registry {
             let auth = ActivityAuthority::new(self.0.config.identity.clone(), access)?;
             let task = args["task_id"].as_str().ok_or(Error::InvalidInput)?;
             return Ok(Some(
-                checklist_store::activity::health_get(
+                checklist_store_runtime::activity::health_get(
                     &self.0.config.store,
                     &auth,
-                    &checklist_store::production::Health,
+                    &checklist_store_runtime::production::Health,
                     scoped()?,
                     task,
                 )

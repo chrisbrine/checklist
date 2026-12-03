@@ -1,0 +1,13 @@
+[package]
+name = "checklist-store-queues"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-store-core = { path = "../checklist-store-core" }
+sqlx = { workspace = true, features = ["macros", "uuid"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

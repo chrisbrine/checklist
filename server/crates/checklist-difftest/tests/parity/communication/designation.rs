@@ -1,6 +1,6 @@
 use super::*;
 use checklist_client::commands::Session;
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 
 pub(super) async fn run() {
     let server = Assembly::start().await;
@@ -267,7 +267,7 @@ async fn race_revocation(
 ) -> Uuid {
     let raced_id = server.mint(worker).await;
     let mut fence = server.db.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, OTHER_PROJECT)
+    checklist_store_core::lock_project_work(&mut fence, OTHER_PROJECT)
         .await
         .unwrap();
     let raced_creation = send(server.command(

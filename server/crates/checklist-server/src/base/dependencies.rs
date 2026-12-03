@@ -18,7 +18,7 @@ use sqlx::{
 use std::{env, io, time::Duration};
 
 const S3_PROBE_BYTES: usize = 16 * 1024;
-static MIGRATIONS: Migrator = sqlx::migrate!("../checklist-store/migrations");
+static MIGRATIONS: Migrator = sqlx::migrate!("../checklist-store-core/migrations");
 
 pub(super) async fn database(settings: &Settings) -> Result<PgPool, &'static str> {
     let url = settings.database_url()?;

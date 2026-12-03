@@ -7,10 +7,8 @@ use axum::{
 use checklist_domain::identity::{
     Audience, BrokerBinding, EnrollmentPurpose, KeyPurpose, MachineApproval, Permission,
 };
-use checklist_store::{
-    desktop_observations::{DesktopProvider, Target},
-    identity::Credentials,
-};
+use checklist_store_identity::Credentials;
+use checklist_store_native_service::desktop_observations::{DesktopProvider, Target};
 use reqwest::{RequestBuilder, StatusCode, Url};
 use serde_json::{Value, json};
 use std::sync::Arc;

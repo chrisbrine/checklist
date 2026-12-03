@@ -10,17 +10,18 @@ use checklist_domain::{
     identity::{Audience, BrokerBinding, KeyPurpose, Permission, encode_secret},
     triages::WorkEvent,
 };
-use checklist_store::{
-    Error,
-    admission::{
-        Admission, CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, Terminal, TransactionWork,
-    },
-    identity::{AgentAction, Credentials},
-    projects::ReadError,
-    triages::{
-        self, SessionAuthorityChange, WorkAttribution, lock_session_work,
-        reconcile_session_authority, reconcile_work,
-    },
+use checklist_store_admission::{
+    Admission, CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, Terminal, TransactionWork,
+};
+use checklist_store_core::Error;
+use checklist_store_identity::Credentials;
+use checklist_store_identity_service::assembly::AgentAction;
+use checklist_store_project_service::triages;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::identity::{AgentCommand, Mutation};
+use checklist_store_triage::{
+    SessionAuthorityChange, WorkAttribution, lock_session_work, reconcile_session_authority,
+    reconcile_work,
 };
 use reqwest::Client;
 use serde_json::{Value, json};
@@ -153,11 +154,16 @@ impl Server {
             .service
             .submit_agent(
                 &caller.access_token,
-                &self.project,
-                action,
-                &command_id,
-                Some(admission.proof()),
-                args,
+                AgentCommand {
+                    project: &self.project,
+                    action,
+                    mutation: Mutation {
+                        command_id: &command_id,
+                        admission: Some(admission.proof()),
+                        signature: None,
+                    },
+                    args,
+                },
                 async |db| {
                     let attribution = WorkAttribution {
                         principal: &caller.issuer_id,
@@ -168,14 +174,13 @@ impl Server {
                         owner_proof: None,
                     };
                     component_receipt(
-                        triages::command(
+                        triages::fixture::command(
                             db,
                             method,
                             &self.project,
                             args,
                             &binding,
-                            attribution,
-                            &command_id,
+                            (attribution, &command_id),
                         )
                         .await,
                     )
@@ -211,14 +216,13 @@ impl Server {
                             owner_proof: Some(proof.proof_id()),
                         };
                         component_receipt(
-                            triages::command(
+                            triages::fixture::command(
                                 db,
                                 &method,
                                 &project,
                                 &args,
                                 &binding,
-                                attribution,
-                                &command_id,
+                                (attribution, &command_id),
                             )
                             .await,
                         )
@@ -329,7 +333,7 @@ impl Server {
                 actor.issuer_generation.parse().unwrap(),
             )
         });
-        checklist_store::projects::lock_project_work(&mut txn, &self.project)
+        checklist_store_core::lock_project_work(&mut txn, &self.project)
             .await
             .unwrap();
         if let Some(category) = status {

@@ -1,3 +1,4 @@
+use super::super::upload::wait_for_transfer_end;
 use super::{
     app_transfer, operation_result, seed_project, signed_at,
     worker::{captured_backup, private_worker, write_private},
@@ -7,6 +8,7 @@ use crate::{
     identity_fixture::PROJECT,
 };
 use checklist_domain::identity::Digest;
+use checklist_object_operations::backend::GRANT_HEADER;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use std::{
@@ -138,5 +140,13 @@ async fn read_portable_part(server: &Assembly, lease: &Value) -> Value {
     let content = response_bytes(response).await;
     assert_eq!(lease["size"], content.len());
     assert_eq!(lease["sha256"], Digest::hash(&content).to_string());
+    let grant: uuid::Uuid = serde_json::from_value(lease["headers"][GRANT_HEADER].clone())
+        .expect("transfer grant UUID");
+    wait_for_transfer_end(|| {
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM checklist.transfer_admissions WHERE grant_id=$1 AND finished_at IS NOT NULL)")
+            .bind(grant)
+            .fetch_one(&server.db.pool)
+    })
+    .await;
     serde_json::from_slice(&content).unwrap()
 }

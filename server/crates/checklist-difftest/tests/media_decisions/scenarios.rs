@@ -2,7 +2,8 @@ use crate::{
     harness::{Harness, success},
     identity_fixture::{PROJECT, sign_command},
 };
-use checklist_store::{media_authoring::Method as A, media_decisions::Method as M};
+use checklist_store_media_authoring::Method as A;
+use checklist_store_media_decisions::Method as M;
 use serde_json::{Value, json};
 use uuid::Uuid;
 

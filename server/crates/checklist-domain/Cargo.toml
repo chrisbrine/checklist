@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = []
+
 [dependencies]
 base64.workspace = true
 ring.workspace = true
@@ -11,3 +14,6 @@ serde.workspace = true
 serde_jcs.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 serde_json.workspace = true
+
+[lints]
+workspace = true

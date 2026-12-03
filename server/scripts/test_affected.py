@@ -4,7 +4,10 @@ from pathlib import Path
 import unittest
 from unittest.mock import patch
 
-from affected import PARITY_GATES, SERVICE_GATES, main, plan
+from affected import (
+    GATE_PATHS, PARITY_GATES, SERVICE_GATES, STORE_BASELINE_PREFIX, STORE_LEDGER, WorkspaceRoutes,
+    main, plan,
+)
 
 
 ROOT = Path("/server")
@@ -24,13 +27,19 @@ def package(name, dependencies=(), tests=()):
 
 PACKAGES = [
     package("checklist-domain"),
-    package("checklist-store", ["checklist-domain"]),
+    package("checklist-store-core", ["checklist-domain"]),
+    package("checklist-store-runtime", ["checklist-store-core"]),
+    package("checklist-store", ["checklist-store-runtime"]),
     package("checklist-server", ["checklist-store"]),
-    package("checklist-objects"),
+    package("checklist-transfer-edge"),
+    package("checklist-objects", ["checklist-transfer-edge"]),
     package("checklist-difftest", ["checklist-server"], [
         ("server_base", "tests/server_base.rs"),
         ("store_admission", "tests/store_admission/main.rs"),
         ("s3_backend", "tests/s3_backend.rs"),
+        ("object_lifecycle", "tests/object_lifecycle.rs"),
+        ("retention_records", "tests/retention_records.rs"),
+        ("harness", "tests/harness.rs"),
         ("identity", "tests/identity.rs"),
         ("owner_slice", "tests/owner_slice.rs"),
         ("catalog", "tests/catalog.rs"),
@@ -40,6 +49,7 @@ PACKAGES = [
     ]),
 ]
 DIFF_ROOT = "crates/checklist-difftest"
+FIXTURE_TARGETS = set(SERVICE_GATES) | {"harness"}
 PARITY_FLAGS = [flag for name in sorted(PARITY_GATES) for flag in ("--test", name)]
 
 
@@ -78,6 +88,23 @@ class AffectedTests(unittest.TestCase):
         with patch("affected.workspace_packages", return_value=PACKAGES):
             return plan(ROOT, {path}, mode)[1]
 
+    def fixture_plan(self, path, mode="test"):
+        packages = [
+            *PACKAGES[:-1], package("checklist-api"), package("checklist-api-registry"),
+            package("checklist-cli-native", ["checklist-client"]), package("checklist-client"),
+            package("checklist-difftest", ["checklist-client"], tests=[
+                (target, f"tests/{target}.rs") for target in sorted(FIXTURE_TARGETS)
+            ]),
+        ]
+        with patch("affected.workspace_packages", return_value=packages):
+            _, commands, _ = plan(ROOT, {path}, mode)
+        return commands
+
+    def fixture_targets(self, path, mode="test"):
+        commands = self.fixture_plan(path, mode)
+        return {target for command in commands
+                for flag, target in zip(command, command[1:]) if flag == "--test"}
+
     def test_workspace_inputs_report_the_reason(self):
         for path in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"):
             with self.subTest(path=path):
@@ -106,12 +133,136 @@ class AffectedTests(unittest.TestCase):
         commands = self.planned("crates/checklist-domain/src/lib.rs")
         self.assertEqual(commands, [
             ["cargo", "test", "--locked", "-p", "checklist-domain", "-p", "checklist-server",
-             "-p", "checklist-store"],
+             "-p", "checklist-store", "-p", "checklist-store-core", "-p", "checklist-store-runtime"],
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
-             "--test", "extra", "--test", "identity", "--test", "media_decisions_terminal",
-             "--test", "owner_slice", *PARITY_FLAGS, "--test", "server_base",
+             "--test", "extra", "--test", "harness", "--test", "identity", "--test", "media_decisions_terminal",
+             "--test", "object_lifecycle", "--test", "owner_slice", *PARITY_FLAGS,
+             "--test", "retention_records", "--test", "server_base",
              "--test", "store_admission"],
         ])
+
+    def test_full_ledger_and_sqlx_route_to_core_and_full_ledger_consumers(self):
+        for path in (f"{STORE_LEDGER}/060401_agents_pages_roster_triggers.sql", ".sqlx/query-example.json"):
+            with self.subTest(path=path):
+                self.assert_full_ledger_route(path)
+
+    def assert_full_ledger_route(self, path):
+        packages, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(path, build_only=False)
+        self.assertEqual(packages, {
+            "checklist-store-core", "checklist-store-runtime", "checklist-store", "checklist-server",
+        })
+        self.assertTrue({"retention_records", "server_base", "store_admission"} <= gates)
+        self.assertNotIn("s3_backend", gates)
+
+    def test_raw_sql_routes_to_its_exact_compiling_consumers(self):
+        shared_migrations = (*STORE_BASELINE_PREFIX, f"{STORE_LEDGER}/020100_identity.sql",
+                             f"{STORE_LEDGER}/040100_object_lifecycle.sql")
+        edge_only = (f"{STORE_LEDGER}/030100_projects.sql", f"{STORE_LEDGER}/040200_object_retention.sql")
+        for path in (*shared_migrations, *edge_only):
+            with self.subTest(path=path):
+                packages, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(path, build_only=True)
+                self.assertIn("checklist-transfer-edge", packages)
+                self.assertIn("checklist-store-core", packages)
+                allowed = {"s3_backend", "object_lifecycle"} if path in shared_migrations else {"s3_backend"}
+                self.assertEqual(gates, allowed)
+
+    def test_transfer_area_keeps_its_reference_store_consumers(self):
+        packages, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
+            "crates/checklist-transfer-edge/src/lib.rs", build_only=False,
+        )
+        self.assertEqual(packages, {
+            "checklist-transfer-edge", "checklist-objects", "checklist-store", "checklist-server",
+        })
+        self.assertEqual(gates, {
+            "catalog", "extra", "harness", "identity", "media_decisions_terminal",
+            "object_lifecycle", "owner_slice", "retention_records", "s3_backend",
+            "server_base", "store_admission", *PARITY_GATES,
+        })
+
+    def test_retired_facade_ledger_path_does_not_route_as_a_live_sql_consumer(self):
+        _, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
+            "crates/checklist-store/migrations/020000_baseline.sql", build_only=True,
+        )
+        self.assertEqual(gates, set())
+
+    def test_facade_change_keeps_reserved_assembly_and_server_routes(self):
+        _, _, gates = WorkspaceRoutes(ROOT, PACKAGES).for_path(
+            "crates/checklist-store/src/lib.rs", build_only=False,
+        )
+        self.assertEqual(gates, {
+            "catalog", "extra", "harness", "identity", "media_decisions_terminal", "object_lifecycle",
+            "owner_slice", "retention_records", "server_base", "store_admission", *PARITY_GATES,
+        })
+
+    def test_shared_fixtures_keep_the_prior_targets(self):
+        server = Path(__file__).resolve().parent.parent
+        fixtures = server / DIFF_ROOT / "fixtures"
+        paths = [file for pattern in ("3*/**/*", "4A/**/*")
+                 for file in fixtures.glob(pattern) if file.is_file()]
+        self.assertTrue(paths)
+        for file in paths:
+            path = file.relative_to(server).as_posix()
+            with self.subTest(path=path):
+                self.assertEqual(self.fixture_targets(path), FIXTURE_TARGETS)
+                self.assertEqual(self.fixture_targets(path, "build"), FIXTURE_TARGETS)
+
+    def test_chart_numbers_declares_both_communication_consumers(self):
+        path = f"{DIFF_ROOT}/fixtures/3E/chart-numbers.json"
+        consumers = {"communication", "parity_communication"}
+        self.assertTrue(consumers <= self.fixture_targets(path))
+        for consumer in consumers:
+            with self.subTest(consumer=consumer):
+                self.assertIn(path, GATE_PATHS[consumer])
+
+    def test_transfer_qualification_routes_to_object_retention(self):
+        directory = "crates/checklist-transfer-edge/src/transfer_edge/qualification"
+        for name in ("mod.rs", "cases/exact.rs"):
+            with self.subTest(name=name):
+                path = f"{directory}/{name}"
+                self.assertEqual(self.fixture_targets(path, "build"), {"native_capture", "object_retention"})
+                self.assertEqual(self.fixture_targets(path), FIXTURE_TARGETS - {"client_protocol", "move_export"})
+        compiled, _ = self.fixture_plan(f"{directory}/mod.rs", "build")
+        self.assertEqual(compiled, [
+            "cargo", "build", "--locked", "-p", "checklist-api", "-p", "checklist-api-registry",
+            "-p", "checklist-objects", "-p", "checklist-server", "-p", "checklist-store",
+            "-p", "checklist-transfer-edge",
+        ])
+
+    def test_native_and_client_fixtures_keep_the_prior_targets(self):
+        prior_routes = {
+            "crates/checklist-cli-native/src/providers/tests/t3/fixture.sh": {"native_handoff", *PARITY_GATES},
+            "crates/checklist-cli-native/src/providers/tests/t3/mod.rs": {"native_handoff", *PARITY_GATES},
+            "crates/checklist-cli-native/src/providers/claude_desktop/peer.rs": {
+                "native_handoff", "native_t3", *PARITY_GATES,
+            },
+            "crates/checklist-client/src/mcp/channel/source_upload/archive.fixture": {
+                "harness", "native_handoff", "native_t3",
+            },
+        }
+        for path, targets in prior_routes.items():
+            with self.subTest(path=path):
+                self.assertTrue(targets <= self.fixture_targets(path))
+
+    def test_native_assembly_fixture_scripts_keep_the_prior_targets(self):
+        for name in ("run_service_cases.py", "swift_reference.py"):
+            path = f"{DIFF_ROOT}/tests/assembly/{name}"
+            with self.subTest(path=path):
+                self.assertTrue({"native_capture", "native_cli"} <= self.fixture_targets(path, "build"))
+
+    def test_deleted_store_fixtures_keep_the_prior_test_targets(self):
+        prior_targets = FIXTURE_TARGETS - {"client_protocol", "move_export", "s3_backend"}
+        for filename in (
+            "migrations/020000_baseline.sql", "migrations/020100_identity.sql",
+            "migrations/030100_projects.sql", "migrations/040100_object_lifecycle.sql",
+            "migrations/040200_object_retention.sql", "src/agents/received_page.sql",
+            "src/agents/roster.sql", "src/identity/source_archives.rs",
+        ):
+            path = f"crates/checklist-store/{filename}"
+            with self.subTest(path=path):
+                self.assertEqual(self.fixture_targets(path), prior_targets)
+                self.assertEqual(self.fixture_targets(path, "build"), set())
+                [compiled] = self.fixture_plan(path, "build")
+                self.assertIn("checklist-api", compiled[4::2])
 
     def test_test_edits_are_linted_and_run_as_named_targets(self):
         for path in ("tests/store_admission/main.rs", "tests/store_admission/helper.rs",
@@ -130,8 +281,9 @@ class AffectedTests(unittest.TestCase):
             with self.subTest(path=path):
                 [command] = self.planned(f"{DIFF_ROOT}/{path}")
                 self.assertEqual(command[command.index("--test") + 1::2],
-                                 ["catalog", "extra", "identity", "media_decisions_terminal", "owner_slice",
-                                  *sorted(PARITY_GATES), "s3_backend",
+                                 ["catalog", "extra", "harness", "identity", "media_decisions_terminal",
+                                  "object_lifecycle", "owner_slice", *sorted(PARITY_GATES),
+                                  "retention_records", "s3_backend",
                                   "server_base", "store_admission"])
 
     def test_move_export_fixture_selects_just_its_gate_and_prebuilds_the_cli(self):
@@ -149,14 +301,22 @@ class AffectedTests(unittest.TestCase):
     def test_identity_fixture_selects_consuming_gates(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/identity/fixtures.rs"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
-             "--test", "catalog", "--test", "identity", "--test", "media_decisions_terminal",
-             "--test", "owner_slice", *PARITY_FLAGS],
+             "--test", "catalog", "--test", "harness", "--test", "identity", "--test", "media_decisions_terminal",
+             "--test", "object_lifecycle", "--test", "owner_slice", *PARITY_FLAGS,
+             "--test", "retention_records"],
         ])
 
     def test_shared_parity_fixture_selects_all_parity_targets(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/parity/tickets.rs"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS],
         ])
+
+    def test_parity_modules_keep_every_reference_parity_target(self):
+        for path in ("storage/restore.rs", "communication/worker.rs"):
+            with self.subTest(path=path):
+                self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/parity/{path}"), [
+                    ["cargo", "test", "--locked", "-p", "checklist-difftest", *PARITY_FLAGS],
+                ])
 
     def test_terminal_shared_fixture_selects_both_media_targets(self):
         packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
@@ -190,6 +350,16 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "build", "--locked", "-p", "checklist-difftest"],
         ])
 
+    def test_build_keeps_the_differential_library_and_named_test_selections(self):
+        paths = {f"{DIFF_ROOT}/src/lib.rs", f"{DIFF_ROOT}/tests/server_base.rs"}
+        with patch("affected.workspace_packages", return_value=PACKAGES):
+            _, commands, _ = plan(ROOT, paths, "build")
+        self.assertEqual(commands, [
+            ["cargo", "build", "--locked", "-p", "checklist-difftest"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest",
+             "--test", "server_base", "--no-run"],
+        ])
+
     def test_local_assembled_gates_enable_feature_or_report_pending_delegation(self):
         for gate in ("catalog", *sorted(PARITY_GATES)):
             for ready in (False, True):
@@ -216,6 +386,39 @@ class AffectedTests(unittest.TestCase):
                         self.assertIn(f"{gate} assembled cases delegated", output.getvalue())
                         self.assertIn("still pending", output.getvalue())
                     self.assertEqual(run.call_args.args, (expected,))
+
+    def test_ready_catalog_runs_while_parity_is_delegated(self):
+        changed = {f"{DIFF_ROOT}/tests/{path}"
+                   for path in ("catalog.rs", "object_retention/backup_identity.rs")}
+        output = StringIO()
+        with (patch.dict("os.environ", dict.fromkeys(SERVICE_GATES["catalog"], "disposable"),
+                         clear=True),
+              patch("affected.workspace_packages", return_value=PACKAGES),
+              patch("affected.ROOT", ROOT),
+              patch("affected.git_changed_paths", return_value=changed),
+              patch("affected.subprocess.run") as run,
+              patch("sys.argv", ["affected.py", "--mode", "test", "--run"]),
+              redirect_stdout(output)):
+            self.assertEqual(main(), 2)
+        self.assertIn("parity_storage assembled cases delegated", output.getvalue())
+        self.assertNotIn("catalog assembled cases delegated", output.getvalue())
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
+             "--test", "parity_storage"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
+             "--features", "assembled-3i"],
+        ])
+
+    def test_workspace_runs_ready_assembled_gates_with_partial_inputs(self):
+        with patch.dict("os.environ", dict.fromkeys(SERVICE_GATES["catalog"], "disposable"),
+                        clear=True):
+            _, commands, _ = plan(ROOT, {"Cargo.lock"}, "test")
+        self.assertEqual(commands, [
+            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist"],
+            ["cargo", "test", "--locked", "--workspace"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
+             "--features", "assembled-3i"],
+        ])
 
 
 if __name__ == "__main__":

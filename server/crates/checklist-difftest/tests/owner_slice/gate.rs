@@ -138,13 +138,13 @@ async fn extended_settings_take_work_fence_before_grant_and_skip_it_on_replay() 
     let envelope = routes.challenge(owner, &intent, &args).await;
     let save = || sign(routes.save(owner, &intent, &args), &envelope, &f.owner_key);
     let mut fence = f.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, PROJECT)
+    checklist_store_core::lock_project_work(&mut fence, PROJECT)
         .await
         .unwrap();
     fence.commit().await.unwrap();
 
     let mut fence = f.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, PROJECT)
+    checklist_store_core::lock_project_work(&mut fence, PROJECT)
         .await
         .unwrap();
     let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
@@ -170,7 +170,7 @@ async fn extended_settings_take_work_fence_before_grant_and_skip_it_on_replay() 
     );
 
     let mut fence = f.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut fence, PROJECT)
+    checklist_store_core::lock_project_work(&mut fence, PROJECT)
         .await
         .unwrap();
     let (_, replay) = response(save(), 200).await;

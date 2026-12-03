@@ -6,7 +6,7 @@ use crate::{
     assembly::{Assembly, binding, send},
     identity_fixture::PROJECT,
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 
@@ -86,7 +86,7 @@ async fn race_move_and_transition(
     let move_id = server.mint(actor).await;
     let transition_id = server.mint(actor).await;
     let mut blocker = server.db.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut blocker, PROJECT)
+    checklist_store_core::lock_project_work(&mut blocker, PROJECT)
         .await
         .unwrap();
     let second = tokio::sync::Notify::new();

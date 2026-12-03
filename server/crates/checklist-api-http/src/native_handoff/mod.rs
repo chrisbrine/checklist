@@ -1,16 +1,13 @@
 //! Dispatch adapters for the existing command and machine observation edges.
 
-use checklist_store::{
-    Error,
-    admission::Receipt,
-    desktop_observations::Target,
-    identity::{AuthError, IdentityService, Mutation},
-    native_handoff::Observation,
-};
+use checklist_store_admission::Receipt;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_native::{desktop::Target, handoff::observation::Observation};
+use checklist_store_runtime::identity::{IdentityService, Mutation};
 use serde::Deserialize;
 use serde_json::Value;
 
-pub use checklist_store::native_handoff::{PREPARE, WORKER_COMMANDS, agent_action};
+pub use checklist_store_runtime::native_handoff::{PREPARE, WORKER_COMMANDS, agent_action};
 
 pub fn submit<'a>(
     service: &'a IdentityService,

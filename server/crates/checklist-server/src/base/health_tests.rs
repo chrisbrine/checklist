@@ -1,9 +1,7 @@
 use super::*;
 use axum::routing::get;
-use checklist_store::{
-    Store,
-    base::{Identity, InitialMode},
-};
+use checklist_store_core::{Identity, InitialMode};
+use checklist_store_runtime::Store;
 use object_store::aws::AmazonS3Builder;
 use sqlx::postgres::PgPoolOptions;
 use std::path::Path;

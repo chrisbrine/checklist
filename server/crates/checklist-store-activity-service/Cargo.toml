@@ -1,0 +1,27 @@
+[package]
+name = "checklist-store-activity-service"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+difftest-fixture = []
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-activity = { path = "../checklist-store-activity" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-communication = { path = "../checklist-store-communication" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+futures-util.workspace = true
+ring.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

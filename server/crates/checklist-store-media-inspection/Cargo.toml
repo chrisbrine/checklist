@@ -1,0 +1,16 @@
+[package]
+name = "checklist-store-media-inspection"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+futures-util.workspace = true
+object_store.workspace = true
+zune-core.workspace = true
+zune-jpeg.workspace = true
+zune-png.workspace = true
+
+[lints]
+workspace = true

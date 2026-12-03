@@ -1,0 +1,117 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use sqlx::{PgPool, Postgres, Transaction};
+
+use crate::cache::Cache;
+use crate::{
+    Error, Identity, Installation, Lane, PoolBeginMetrics, begin_exclusive, begin_shared,
+    check_identity,
+};
+
+/// A pool bound to the primary endpoint verified by the deployment control plane.
+pub struct Primary {
+    pool: PgPool,
+    identity: Identity,
+    blocked: AtomicBool,
+    cache: Cache,
+    pool_begin_metrics: PoolBeginMetrics,
+}
+
+impl Primary {
+    /// The pool's endpoint must not transparently fail over to another primary.
+    pub fn for_verified_primary(pool: PgPool, identity: Identity) -> Self {
+        Self {
+            pool,
+            identity,
+            blocked: AtomicBool::new(false),
+            cache: Cache::default(),
+            pool_begin_metrics: PoolBeginMetrics::default(),
+        }
+    }
+
+    pub fn identity(&self) -> Identity {
+        self.identity
+    }
+
+    pub fn block(&self) {
+        self.blocked.store(true, Ordering::Release);
+        self.cache.flush();
+    }
+
+    pub fn cache(&self) -> &Cache {
+        &self.cache
+    }
+
+    #[cfg(feature = "difftest-fixture")]
+    pub fn is_blocked(&self) -> bool {
+        self.blocked.load(Ordering::Acquire)
+    }
+
+    /// Called after the recovery transaction has durably updated the incarnation.
+    #[cfg(feature = "difftest-fixture")]
+    pub fn with_recovered_identity(&self, identity: Identity) -> Self {
+        Self::for_verified_primary(self.pool.clone(), identity)
+    }
+
+    /// Takes the exclusive maintenance fence and verifies the installed identity.
+    /// Recovery commands also use this path while the previous writer is blocked.
+    pub async fn begin_maintenance(
+        &self,
+        lane: Option<Lane>,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        let mut tx = begin_exclusive(&self.pool).await?;
+        let installation = check_identity(&mut tx, self.identity, lane).await?;
+        Ok((tx, installation))
+    }
+
+    pub async fn begin(
+        &self,
+        lane: Lane,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
+        let tx = begin_shared(
+            &self.pool,
+            matches!(lane, Lane::Snapshot),
+            &self.pool_begin_metrics,
+        )
+        .await?;
+        self.admit(tx, lane).await
+    }
+
+    /// Take exclusive admission on the current writable primary.
+    #[cfg(feature = "difftest-fixture")]
+    pub async fn begin_exclusive_write(
+        &self,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
+        let tx = begin_exclusive(&self.pool).await?;
+        self.admit(tx, Lane::Write).await
+    }
+
+    async fn admit(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        lane: Lane,
+    ) -> Result<(Transaction<'static, Postgres>, Installation), Error> {
+        self.require_primary()?;
+        let installation = check_identity(&mut tx, self.identity, Some(lane)).await;
+        if matches!(installation, Err(Error::ContinuityUnproved)) {
+            self.block();
+        }
+        let installation = installation?;
+        self.require_primary()?;
+        Ok((tx, installation))
+    }
+
+    fn require_primary(&self) -> Result<(), Error> {
+        if self.blocked.load(Ordering::Acquire) {
+            return Err(Error::Fenced);
+        }
+        Ok(())
+    }
+
+    /// Includes SQL BEGIN round-trip as well as checkout from the primary pool.
+    pub fn pool_begin_metrics(&self) -> (u64, u64, u64) {
+        self.pool_begin_metrics.counts()
+    }
+}

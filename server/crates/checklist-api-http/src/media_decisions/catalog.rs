@@ -1,4 +1,4 @@
-use checklist_store::media_decisions::{METHODS, Method};
+use checklist_store_media_decisions::{METHODS, Method};
 use serde_json::{Map, Value, json};
 
 pub fn worker_tools() -> impl Iterator<Item = (Method, Value)> {

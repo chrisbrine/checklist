@@ -1,0 +1,26 @@
+[package]
+name = "checklist-store-records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-queues = { path = "../checklist-store-queues" }
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+futures-util.workspace = true
+object_store.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_jcs.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["uuid", "time", "json"] }
+time.workspace = true
+tokio = { workspace = true, features = ["fs"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

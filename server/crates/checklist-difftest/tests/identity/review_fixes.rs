@@ -2,10 +2,11 @@ use super::fixtures::*;
 use checklist_domain::identity::{
     Audience, EnrollmentPurpose, EnrollmentTarget, KeyPurpose, Permission, Signature, encode_secret,
 };
-use checklist_store::identity::{
+use checklist_store_identity::{
     ApprovedEnrollment, Credentials, PairFinish, ReauthenticateFinish, RecoveryFinish,
     RefreshFinish,
 };
+use checklist_store_runtime::identity::fixture::credentials;
 use serde_json::json;
 use std::time::Duration;
 use uuid::Uuid;
@@ -29,7 +30,7 @@ async fn store_only_fence_stops_recovery_waiting_for_exclusive_admission() {
         .execute(&mut *blocker)
         .await
         .expect("hold shared admission");
-    let mut recover = std::pin::pin!(f.service.recover_owner(&f.operator, request));
+    let mut recover = std::pin::pin!(credentials(&f.service).recover_owner(&f.operator, request));
     let wait = tokio::time::timeout(
         Duration::from_millis(400),
         wait_for_admission(&f.pool, blocker_pid),
@@ -312,7 +313,9 @@ async fn assert_key_purposes_are_exclusive(f: &Fixture, machine: &Key, purpose: 
     );
     let recovery = recovery_request(f, "machine-as-owner", machine).await;
     error_code(
-        f.service.recover_owner(&f.operator, recovery).await,
+        credentials(&f.service)
+            .recover_owner(&f.operator, recovery)
+            .await,
         "FORBIDDEN",
     );
     f.service
@@ -540,8 +543,7 @@ async fn reauth_request(f: &Fixture, issuer: &str, key: &Key) -> ReauthenticateF
 
 async fn recovery_request(f: &Fixture, issuer: &str, key: &Key) -> RecoveryFinish {
     let target = key.target(issuer, KeyPurpose::OwnerSigning);
-    let mut proof = f
-        .service
+    let mut proof = credentials(&f.service)
         .recovery_challenge(&f.operator, &target)
         .await
         .expect("offline recovery challenge")

@@ -4,7 +4,7 @@ use crate::{
     assembly::{Assembly, binding, send},
     identity_fixture::{Key, PROJECT},
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use serde_json::{Value, json};
 use std::time::Duration;
 

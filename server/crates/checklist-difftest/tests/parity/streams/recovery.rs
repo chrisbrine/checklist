@@ -1,7 +1,12 @@
 use super::super::communication::owner_project_json;
 use super::*;
 use crate::assembly::Admission;
-use checklist_store::identity::Credentials;
+use checklist_store_admission::promotion::{
+    allow_recovery_enrollment, reject_unproved_switch, reopen_recovered,
+};
+use checklist_store_identity::Credentials;
+use checklist_store_runtime::base::fixture::{primary, recover_fenced};
+use checklist_store_runtime::identity::fixture::credentials;
 use std::path::Path;
 
 const METHOD: &str = "message_send";
@@ -161,7 +166,7 @@ async fn assert_switch_fenced(
         .execute(candidate)
         .await
         .unwrap();
-    let refusal = source.db.store.reject_unproved_switch(candidate).await;
+    let refusal = reject_unproved_switch(primary(&source.db.store), candidate).await;
     assert!(matches!(refusal, Err(error) if error.code() == "STORE_CONTINUITY_UNPROVED"));
     source.db.store.fence().await.unwrap();
     for pool in [&source.db.pool, candidate] {
@@ -182,17 +187,23 @@ async fn recover_primary(
 ) -> Credentials {
     let new_incarnation = Uuid::new_v4();
     assert!(matches!(
-        candidate_store.recover_fenced(&fence, new_incarnation, AdmissionKey::new(&[53; 32])).await,
+        recover_fenced(&candidate_store, &fence, new_incarnation, AdmissionKey::new(&[53; 32])).await,
         Err(error) if error.code() == "STORE_CONTINUITY_UNPROVED"
     ));
     let recovered = Arc::new(
-        candidate_store
-            .recover_fenced(&fence, new_incarnation, AdmissionKey::new(&ROTATED_KEY))
-            .await
-            .unwrap(),
+        recover_fenced(
+            &candidate_store,
+            &fence,
+            new_incarnation,
+            AdmissionKey::new(&ROTATED_KEY),
+        )
+        .await
+        .unwrap(),
     );
-    recovered.allow_recovery_enrollment(&fence).await.unwrap();
-    recovered.reopen_recovered(&fence).await.unwrap();
+    allow_recovery_enrollment(primary(&recovered), &fence)
+        .await
+        .unwrap();
+    reopen_recovered(primary(&recovered), &fence).await.unwrap();
     let (identity, operator) = IdentityService::new(
         recovered.clone(),
         Origin::parse(&source.origin).unwrap(),
@@ -202,13 +213,13 @@ async fn recover_primary(
     .unwrap();
     let replacement = Key::new();
     let target = replacement.target("recovered-switch-owner", KeyPurpose::OwnerSigning);
-    let mut challenge = identity
+    let mut challenge = credentials(&identity)
         .recovery_challenge(&operator, &target)
         .await
         .unwrap()
         .envelope;
     challenge.command_id = Uuid::new_v4();
-    let enrolled = identity
+    let enrolled = credentials(&identity)
         .recover_owner(
             &operator,
             RecoveryFinish {

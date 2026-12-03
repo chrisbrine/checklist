@@ -13,7 +13,7 @@ use crate::tree::{Tree, parent};
 use crate::{Finding, Result};
 
 #[derive(Deserialize)]
-struct Metadata {
+pub(crate) struct Metadata {
     packages: Vec<Package>,
     workspace_members: BTreeSet<String>,
 }
@@ -22,9 +22,11 @@ struct Metadata {
 struct Package {
     name: String,
     id: String,
+    edition: String,
     manifest_path: String,
     dependencies: Vec<Dependency>,
     targets: Vec<Target>,
+    features: BTreeMap<String, Vec<String>>,
 }
 
 #[derive(Deserialize)]
@@ -33,6 +35,7 @@ struct Dependency {
     rename: Option<String>,
     kind: Option<String>,
     path: Option<String>,
+    features: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -43,26 +46,20 @@ struct Target {
     test: bool,
 }
 
-pub(crate) fn findings(root: &Path, tree: &mut Tree) -> Result<Vec<Finding>> {
-    let root = root.canonicalize()?;
-    let metadata = metadata(&root)?;
-    let map = CrateMap::load(&root)?;
-    let by_path = member_paths(&metadata);
+pub(crate) fn findings(root: &Path, tree: &mut Tree, metadata: &Metadata) -> Result<Vec<Finding>> {
+    let map = CrateMap::load(root)?;
+    let by_path = member_paths(metadata);
     let mut findings = Vec::new();
     let mut all_production = BTreeSet::new();
     let mut all_tests = BTreeSet::new();
-    let members = metadata
-        .packages
-        .iter()
-        .filter(|p| metadata.workspace_members.contains(&p.id));
     let mut packages = Vec::new();
-    for package in members {
-        let paths = PackagePaths::resolve(&root, package, tree)?;
+    for package in metadata.members() {
+        let paths = PackagePaths::resolve(root, package, tree)?;
         all_production.extend(paths.production.iter().cloned());
         all_tests.extend(paths.testing.iter().cloned());
         packages.push((package, paths));
     }
-    let templates = gates::cases(&root, tree)?;
+    let templates = gates::cases(root, tree)?;
     for (_, paths) in &templates {
         all_tests.extend(paths.testing.iter().cloned());
     }
@@ -80,11 +77,11 @@ pub(crate) fn findings(root: &Path, tree: &mut Tree) -> Result<Vec<Finding>> {
         findings.extend(gates::unused(&name, &paths, tree));
         findings.extend(paths.findings(&name, tree));
     }
-    findings.extend(swift_targets::findings(&root, tree)?);
+    findings.extend(swift_targets::findings(root, tree)?);
     Ok(findings)
 }
 
-fn metadata(root: &Path) -> Result<Metadata> {
+pub(crate) fn metadata(workspace: &Path) -> Result<Metadata> {
     let output = Command::new("cargo")
         .args([
             "metadata",
@@ -94,7 +91,7 @@ fn metadata(root: &Path) -> Result<Metadata> {
             "--format-version",
             "1",
         ])
-        .current_dir(root.join("server"))
+        .current_dir(workspace)
         .output()?;
     if !output.status.success() {
         return Err(format!(
@@ -106,11 +103,23 @@ fn metadata(root: &Path) -> Result<Metadata> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+impl Metadata {
+    fn members(&self) -> impl Iterator<Item = &Package> {
+        self.packages
+            .iter()
+            .filter(|package| self.workspace_members.contains(&package.id))
+    }
+
+    pub(crate) fn editions(&self) -> BTreeSet<&str> {
+        self.members()
+            .map(|package| package.edition.as_str())
+            .collect()
+    }
+}
+
 fn member_paths(metadata: &Metadata) -> BTreeMap<&str, &str> {
     metadata
-        .packages
-        .iter()
-        .filter(|package| metadata.workspace_members.contains(&package.id))
+        .members()
         .map(|package| (parent(&package.manifest_path), package.name.as_str()))
         .collect()
 }
@@ -203,7 +212,7 @@ fn dependency_findings(
     let normal_ids = identifiers(tree, paths.production.iter().chain(&paths.testing));
     let dev_ids = identifiers(tree, &paths.testing);
     let build_ids = identifiers(tree, &paths.build);
-    let mut findings = Vec::new();
+    let mut findings = fixture_feature_findings(package);
     if !map.owns(&package.name) {
         findings.push(Finding::new("unmapped-crate", &package.name, 1, 0));
     }
@@ -226,6 +235,59 @@ fn dependency_findings(
         findings.extend(unused_dependency(&package.name, dep, ids));
     }
     findings
+}
+
+pub(crate) fn is_fixture_feature(feature: &str) -> bool {
+    matches!(feature, "difftest-fixture" | "media-intake-test-support")
+}
+
+fn fixture_feature_findings(package: &Package) -> Vec<Finding> {
+    let mut findings = Vec::new();
+    for (feature, entries) in &package.features {
+        if is_fixture_feature(feature) {
+            continue;
+        }
+        for entry in entries {
+            let selected = entry
+                .split_once('/')
+                .map_or(entry.as_str(), |(_, name)| name);
+            if is_fixture_feature(selected) {
+                findings.push(fixture_feature_finding(
+                    package,
+                    format!("feature/{feature}/{entry}"),
+                ));
+            }
+        }
+    }
+    findings.extend(
+        package
+            .dependencies
+            .iter()
+            .flat_map(|dep| fixture_dependency_findings(package, dep)),
+    );
+    findings
+}
+
+fn fixture_dependency_findings<'a>(
+    package: &'a Package,
+    dependency: &'a Dependency,
+) -> impl Iterator<Item = Finding> + 'a {
+    let kind = dependency.kind.as_deref().unwrap_or("normal");
+    let name = dependency.rename.as_ref().unwrap_or(&dependency.name);
+    dependency
+        .features
+        .iter()
+        .filter(move |feature| kind != "dev" && is_fixture_feature(feature))
+        .map(move |feature| fixture_feature_finding(package, format!("{kind}/{name}/{feature}")))
+}
+
+fn fixture_feature_finding(package: &Package, activation: String) -> Finding {
+    Finding::new(
+        "rust-production-fixture-feature",
+        format!("{}::{activation}", package.name),
+        1,
+        0,
+    )
 }
 
 fn unused_dependency(package: &str, dep: &Dependency, ids: &HashSet<&str>) -> Option<Finding> {
@@ -264,9 +326,48 @@ fn over(rule: &str, name: impl Into<String>, count: usize, limit: usize) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{CrateMap, Dependency, Package, PackagePaths, dependency_findings};
+    use super::{
+        CrateMap, Dependency, Package, PackagePaths, dependency_findings, fixture_feature_findings,
+    };
     use crate::tree::{Source, Tree};
     use std::collections::{BTreeMap, BTreeSet};
+
+    #[test]
+    fn rejects_fixture_feature_activation_by_production_edges() {
+        let package = serde_json::from_value(serde_json::json!({
+            "edition": "2024",
+            "name": "a",
+            "id": "a",
+            "manifest_path": "a/Cargo.toml",
+            "dependencies": [
+                {"name": "owner", "rename": "alias", "features": ["difftest-fixture"]},
+                {"name": "builder", "kind": "build", "features": ["media-intake-test-support"]},
+                {"name": "owner", "kind": "dev", "features": ["difftest-fixture"]},
+                {"name": "support", "features": ["other-fixture", "difftest-fixture-extra"]}
+            ],
+            "targets": [],
+            "features": {
+                "default": ["difftest-fixture", "production"],
+                "difftest-fixture": ["alias/difftest-fixture"],
+                "media-intake-test-support": ["alias/media-intake-test-support"],
+                "production": ["alias?/media-intake-test-support", "alias/difftest-fixture-extra"]
+            }
+        }))
+        .unwrap();
+        let subjects: Vec<_> = fixture_feature_findings(&package)
+            .into_iter()
+            .map(|finding| finding.subject)
+            .collect();
+        assert_eq!(
+            subjects,
+            [
+                "a::feature/default/difftest-fixture",
+                "a::feature/production/alias?/media-intake-test-support",
+                "a::normal/alias/difftest-fixture",
+                "a::build/builder/media-intake-test-support",
+            ]
+        );
+    }
 
     #[test]
     fn rejects_unlisted_dependencies_and_ignores_names_in_strings_or_comments() {
@@ -280,13 +381,16 @@ mod tests {
             rename: None,
             kind: None,
             path: Some(name.into()),
+            features: vec![],
         };
         let mut package = Package {
+            edition: "2024".into(),
             name: "a".into(),
             id: "a".into(),
             manifest_path: "a/Cargo.toml".into(),
             dependencies: vec![dep("used-peer"), dep("unused")],
             targets: vec![],
+            features: BTreeMap::new(),
         };
         let paths = PackagePaths {
             production: BTreeSet::from([path.into()]),

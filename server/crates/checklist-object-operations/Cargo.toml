@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = []
+
 [dependencies]
 age = { version = "=0.13.0", default-features = false, features = ["async", "legacy"] }
 aws-sdk-s3 = { version = "=1.163.0", default-features = false, features = ["http-1x", "rt-tokio"] }
@@ -23,3 +26,6 @@ uuid = { workspace = true, features = ["serde"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["process"] }
+
+[lints]
+workspace = true

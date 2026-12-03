@@ -1,0 +1,18 @@
+[package]
+name = "checklist-store-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+difftest-fixture = []
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+sqlx = { workspace = true, features = ["migrate", "macros", "uuid"] }
+uuid.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

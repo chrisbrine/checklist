@@ -8,11 +8,9 @@ use axum::{
 };
 use checklist_domain::identity::{Audience, Permission, encode_secret};
 use checklist_domain::media_authoring::canonical_query_filter;
-use checklist_store::{
-    identity::Credentials,
-    media_authoring::{
-        self as media, CANDIDATE, CONTEXT, DEFINITION, ITEM, MANIFEST, METHODS, ROUND, TARGET, TYPE,
-    },
+use checklist_store_identity::Credentials;
+use checklist_store_media_authoring::{
+    self as media, CANDIDATE, CONTEXT, DEFINITION, ITEM, MANIFEST, METHODS, ROUND, TARGET, TYPE,
 };
 use reqwest::{Client, StatusCode};
 use serde_json::{Map, Value, json};

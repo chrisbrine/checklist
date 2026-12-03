@@ -1,13 +1,15 @@
 //! Package 3I mounts this fragment on the shared command and query envelopes.
 
+#[cfg(feature = "difftest-fixture")]
 use crate::identity::StrictJson;
 use checklist_domain::backup_records::Method;
-use checklist_store::{
-    Error,
-    admission::Receipt,
-    backup_records::{BackupRecords, validate},
-    identity::{AuthError, Mutation},
-};
+use checklist_store_admission::Receipt;
+use checklist_store_core::AuthError;
+#[cfg(feature = "difftest-fixture")]
+use checklist_store_core::Error;
+#[cfg(feature = "difftest-fixture")]
+use checklist_store_records::backup_records::validation::validate;
+use checklist_store_runtime::{backup_records::BackupRecords, identity::Mutation};
 use serde_json::Value;
 
 pub const OWNER_COMMANDS: &[Method] = &[
@@ -31,6 +33,7 @@ pub const OWNER_QUERIES: &[Method] = &[Method::RetentionGet, Method::RetentionSt
 
 /// RetentionSet binds the exact installation count to the owner's signed
 /// command. The shared envelope must pass the body and signature unchanged.
+#[cfg(feature = "difftest-fixture")]
 pub fn decode_arguments(method: Method, body: &[u8]) -> Result<Value, Error> {
     if body.len() > 16 * 1024 {
         return Err(Error::InvalidInput);

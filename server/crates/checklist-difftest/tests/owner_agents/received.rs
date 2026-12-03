@@ -271,11 +271,11 @@ async fn check_acknowledgment_and_revocation(
 
 async fn check_body_bounds(f: &Fixture, paths: &[&str], body: &str) {
     let session = f.session();
-    let denied = checklist_store::agents::received_body::<()>(
+    let denied = checklist_store_runtime::agents::received_body::<()>(
         f.identity.service.clone(),
         &f.identity.owner.access_token,
         session,
-        &checklist_store::agents::ReceivedQuery {
+        &checklist_store_agent_service::agents::ReceivedQuery {
             project_id: Some(PROJECT.into()),
             message_id: Some("text".into()),
             limit: None,
@@ -289,7 +289,7 @@ async fn check_body_bounds(f: &Fixture, paths: &[&str], body: &str) {
     .await;
     assert!(matches!(
         denied,
-        Err(checklist_store::projects::ReadError::Rule(
+        Err(checklist_store_projects::ReadError::Rule(
             "PROJECTION_BUSY",
             _
         ))

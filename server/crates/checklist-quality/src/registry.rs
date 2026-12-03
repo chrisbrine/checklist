@@ -1,9 +1,11 @@
+mod lint_caps;
 mod moves;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
+use lint_caps::LintCaps;
 use moves::Moves;
 use serde::{Deserialize, Serialize};
 
@@ -228,11 +230,16 @@ fn compare(
             ));
         }
     }
-    for finding in findings {
+    let mut lint_caps = LintCaps::new(findings);
+    for finding in findings
+        .iter()
+        .filter(|finding| !LintCaps::measures(finding))
+    {
         let key = (finding.rule.as_str(), finding.subject.as_str());
         let recorded = entries.remove(&key);
-        result.record(finding, recorded, coverage);
+        result.record(finding, recorded, coverage, &mut lint_caps);
     }
+    result.issues.extend(lint_caps.issues());
     for ((rule, subject), entry) in entries {
         if entry.origin.as_deref() == Some("clippy")
             && !coverage.covers(&entry.compiler_configurations)
@@ -248,11 +255,20 @@ fn compare(
 }
 
 fn invalid_expectation(rule: &str) -> bool {
-    matches!(rule, "rust-expect-reason" | "rust-expect-scope")
+    matches!(
+        rule,
+        "rust-expect-reason" | "rust-expect-scope" | "rust-macro-suppression"
+    )
 }
 
 impl Assessment {
-    fn record(&mut self, finding: &Finding, recorded: Option<&Entry>, coverage: &Coverage) {
+    fn record<'a>(
+        &mut self,
+        finding: &'a Finding,
+        recorded: Option<&Entry>,
+        coverage: &Coverage,
+        lint_caps: &mut LintCaps<'a>,
+    ) {
         let location = finding.location.as_ref().unwrap_or(&finding.subject);
         let lint_exception = recorded.is_some_and(|entry| {
             entry.reason.is_some() && finding.rule.starts_with("rust-expect:")
@@ -267,13 +283,15 @@ impl Assessment {
             ));
             return;
         }
+        let measured =
+            finding.expect && recorded.is_some_and(|entry| lint_caps.register(finding, entry));
         if lint_exception
-            && !finding.clippy
+            && !measured
             && let Some(entry) = recorded
         {
             if coverage.covers(&entry.compiler_configurations) {
                 self.issues.push(format!(
-                    "{} {} at {location}: expectation has no observed lint diagnostic",
+                    "{} {} at {location}: expectation has no observed lint diagnostic in its file",
                     finding.rule, finding.subject
                 ));
             } else {
@@ -295,193 +313,6 @@ impl Assessment {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::Moves;
-    use super::{Entry, ExceptionReason, Registry, compare, index, ratchet};
-    use crate::Finding;
-    use crate::compiler_coverage::{Coverage, UNLABELLED};
-    use std::collections::BTreeMap;
-
-    fn complete_coverage() -> Coverage {
-        let mut coverage = Coverage::default();
-        coverage.add(UNLABELLED);
-        coverage
-    }
-
-    #[test]
-    fn accepts_matching_findings_within_cap_and_rejects_growth_new_or_stale() {
-        let legacy = Finding::new("source-file-lines", "a", 550, 500);
-        let registry = Registry {
-            entries: vec![Entry::from(&legacy)],
-        };
-        let baseline = index(&registry, false).unwrap();
-        let none = BTreeMap::new();
-        assert_eq!(
-            compare(
-                &baseline,
-                &none,
-                &[Finding::new("source-file-lines", "a", 510, 500)],
-                &complete_coverage()
-            )
-            .covered,
-            1
-        );
-        for findings in [
-            vec![Finding::new("source-file-lines", "a", 551, 500)],
-            vec![Finding::new("source-file-lines", "b", 501, 500)],
-            vec![],
-        ] {
-            assert!(
-                !compare(&baseline, &none, &findings, &complete_coverage())
-                    .issues
-                    .is_empty()
-            );
-        }
-        assert!(ratchet(&baseline, &none, &Moves::default()).is_empty());
-        assert_eq!(ratchet(&none, &baseline, &Moves::default()).len(), 1);
-    }
-
-    #[test]
-    fn phase_a_suppressions_require_the_recorded_subject_and_cap() {
-        let mut expect = Finding::new("rust-expect:dead_code", "a::method", 1, 0);
-        expect.expect = true;
-        for finding in [
-            Finding::new("rust-allow", "a::method#dead_code", 1, 0),
-            expect,
-        ] {
-            let registry = Registry {
-                entries: vec![Entry::from(&finding)],
-            };
-            let baseline = index(&registry, false).unwrap();
-            let assess = |findings: &[Finding]| {
-                compare(&baseline, &BTreeMap::new(), findings, &complete_coverage())
-            };
-            let accepted = assess(std::slice::from_ref(&finding));
-            assert_eq!(accepted.covered, 1, "{finding:?}");
-            assert!(accepted.issues.is_empty());
-
-            let mut new = finding.clone();
-            new.subject.insert_str(0, "new::");
-            let rejected = assess(&[finding.clone(), new]);
-            assert_eq!(rejected.covered, 1);
-            assert_eq!(rejected.issues.len(), 1);
-
-            let repeated = crate::unique(vec![finding.clone(), finding.clone()], false);
-            let growth = assess(&repeated);
-            assert_eq!(growth.covered, 0);
-            assert_eq!(growth.issues.len(), 1);
-        }
-    }
-
-    fn measured_lint() -> Finding {
-        let mut measured = Finding::new("rust-expect:clippy::too_many_lines", "a::method", 80, 60);
-        measured.clippy = true;
-        measured
-    }
-
-    fn lint_exception(measured: &Finding) -> Registry {
-        let mut exception = Entry::from(measured);
-        exception.origin = None;
-        exception.reason = Some(ExceptionReason::RequiredExternalSignature);
-        exception.justification = Some("Required signature".into());
-        exception.date = Some("2026-12-02".into());
-        exception.review = Some("Independent review".into());
-        Registry {
-            entries: vec![exception],
-        }
-    }
-
-    #[test]
-    fn an_expectation_never_substitutes_for_a_clippy_measurement() {
-        let mut measured = measured_lint();
-        let mut attr = Finding::new(&measured.rule, &measured.subject, 1, 0);
-        attr.expect = true;
-        let registry = lint_exception(&measured);
-        let exceptions = index(&registry, true).unwrap();
-        let baseline = BTreeMap::new();
-        let complete = complete_coverage();
-        assert_eq!(
-            compare(
-                &baseline,
-                &exceptions,
-                std::slice::from_ref(&attr),
-                &Coverage::default()
-            )
-            .clippy_pending,
-            1
-        );
-        assert_eq!(
-            compare(&baseline, &exceptions, &[attr], &complete)
-                .issues
-                .len(),
-            1
-        );
-        measured.expect = true;
-        assert_eq!(
-            compare(
-                &baseline,
-                &exceptions,
-                std::slice::from_ref(&measured),
-                &complete
-            )
-            .covered,
-            1
-        );
-        measured.value += 1;
-        assert_eq!(
-            compare(&baseline, &exceptions, &[measured], &complete)
-                .issues
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn lint_exceptions_and_expectation_attributes_must_match() {
-        let mut measured = measured_lint();
-        let registry = lint_exception(&measured);
-        let exceptions = index(&registry, true).unwrap();
-        let none = BTreeMap::new();
-        let complete = complete_coverage();
-        assert_eq!(
-            compare(
-                &none,
-                &exceptions,
-                std::slice::from_ref(&measured),
-                &complete
-            )
-            .issues
-            .len(),
-            1
-        );
-        let baseline = Registry {
-            entries: vec![Entry::from(&measured)],
-        };
-        measured.expect = true;
-        assert_eq!(
-            compare(
-                &index(&baseline, false).unwrap(),
-                &none,
-                &[measured],
-                &complete
-            )
-            .issues
-            .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn exceptions_require_a_review_attempt_and_allowed_reason() {
-        let base = "[[entries]]\nrule = 'migration-lines'\nsubject = '020000.sql'\ncap = 1160\nreason = 'applied-migration'\njustification = 'Splitting would invalidate recorded checksums.'\ndate = '2026-12-02'\n";
-        let unreviewed = toml::from_str(base).unwrap();
-        assert!(index(&unreviewed, true).is_err());
-        let complete = format!("{base}review = 'review evidence'\n");
-        let reviewed = toml::from_str(&complete).unwrap();
-        assert!(index(&reviewed, true).is_ok());
-        assert!(
-            toml::from_str::<Registry>(&complete.replace("applied-migration", "temporary"))
-                .is_err()
-        );
-    }
-}
+mod tests;
+#[cfg(test)]
+pub(crate) use tests::assess_fixture;

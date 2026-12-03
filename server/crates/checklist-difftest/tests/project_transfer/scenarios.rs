@@ -3,15 +3,15 @@ use crate::identity_fixture::{
 };
 use checklist_api::project_transfer as api;
 use checklist_domain::project_transfer::{Method, Stage};
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Authorize, Caller, IssuerKind, OperationRun, OperationState, Receipt, ReceiptBody,
-        ReceiptOutcome, Scope, Terminal,
-    },
-    project_transfer::{ProjectTransfer, StageReader, retire_for_purged_ticket},
-    queues::WorkerLane,
+use checklist_store_admission::queues::WorkerLane;
+use checklist_store_admission::{
+    Access, Authorize, Caller, IssuerKind, OperationRun, OperationState, Receipt, ReceiptBody,
+    ReceiptOutcome, Scope, Terminal,
 };
+use checklist_store_core::Error;
+use checklist_store_project_transfer::history::retire_for_purged_ticket;
+use checklist_store_project_transfer::service::{Input, StageReader};
+use checklist_store_runtime::project_transfer::ProjectTransfer;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::sync::Mutex;
@@ -149,11 +149,13 @@ impl Case {
             .unwrap();
         self.service
             .finish(
-                method,
-                CALLER,
-                SCOPE,
-                &run,
-                &lease,
+                Input {
+                    method,
+                    caller: CALLER,
+                    scope: SCOPE,
+                    run: &run,
+                    lease: &lease,
+                },
                 &OwnerRunner,
                 &self.stages,
             )
@@ -210,7 +212,7 @@ impl Case {
         &self,
         id: &Value,
         project: &str,
-    ) -> Result<Value, checklist_store::identity::AuthError> {
+    ) -> Result<Value, checklist_store_core::AuthError> {
         api::receipt(
             &self.service,
             &self.fixture.owner.access_token,

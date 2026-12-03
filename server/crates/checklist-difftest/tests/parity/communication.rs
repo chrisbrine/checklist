@@ -12,7 +12,7 @@ use checklist_client::commands::{
     events::{Event, Events, Start},
     mcp::{Mcp, PROTOCOL},
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::{Method, Response, StatusCode, header};
 use serde_json::{Value, json};
 use std::time::Duration;

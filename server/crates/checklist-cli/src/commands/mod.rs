@@ -1,214 +1,179 @@
-use checklist_cli_host::shim::{self, Channel};
-use checklist_client::commands::mcp::channel::write_frame;
-use clap::Subcommand;
-use serde_json::{Value, json};
-use std::{io, process::ExitCode};
+#[cfg(not(test))]
+mod run;
 
-#[derive(Subcommand)]
+use checklist_cli_host::shim;
+use clap::{Arg, ArgMatches, Command as Parser, value_parser};
+use std::sync::LazyLock;
+
+static DEFAULT_TOOL_TIMEOUT: LazyLock<String> = LazyLock::new(|| shim::DEFAULT_TIMEOUT.to_string());
+
+#[cfg(not(test))]
+pub(crate) use run::run;
+
 pub(crate) enum Command {
-    /// Inspect a Checklist server.
     Server {
-        #[command(subcommand)]
         command: ServerCommand,
     },
-    /// Open the trusted conversation connection and read its status.
     Connect,
-    /// List the tools available to the verified conversation.
     Tools,
-    /// Call a tool using the trusted conversation channel.
     Call {
         name: String,
-        #[arg(default_value = "{}")]
         arguments: String,
-        /// Observe the operation after an accepted reply. Defaults to 45 seconds.
-        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "45")]
         wait: Option<f64>,
     },
-    /// Look up the receipt for a previously submitted command.
-    #[command(name = "command-status")]
     Status {
         command_id: String,
-        #[arg(long)]
         project_id: Option<String>,
     },
-    /// Inspect a durable operation without starting work.
     Operation {
         operation_id: String,
-        #[arg(long)]
         project_id: Option<String>,
-        #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "45")]
         wait: Option<f64>,
     },
-    /// Serve MCP over standard input and output.
     Mcp {
-        /// Match the MCP caller's per-tool timeout, in seconds.
-        #[arg(long, default_value_t = shim::DEFAULT_TIMEOUT, value_parser = clap::value_parser!(u32).range(2..))]
         tool_timeout_secs: u32,
     },
-    /// Run a provisioned machine host under its trusted supervisor.
     Host,
 }
 
-#[derive(Subcommand)]
 pub(crate) enum ServerCommand {
-    /// Check whether the server process is up.
-    Health {
-        /// The server's base URL.
-        #[arg(long)]
-        url: String,
-    },
+    Health { url: String },
 }
 
-pub(crate) async fn run(
-    server: &str,
-    command: Command,
-) -> Result<ExitCode, Box<dyn std::error::Error>> {
-    match command {
-        Command::Server {
-            command: ServerCommand::Health { url },
-        } => {
-            checklist_client::health::check(&url).await?;
-            println!("ok");
-        }
-        Command::Mcp { tool_timeout_secs } => {
-            let channel = match Channel::discover(server) {
-                Ok(channel) => channel,
-                Err(error) => {
-                    eprintln!("Checklist broker unavailable: {error}");
-                    None
-                }
-            };
-            shim::run(channel, tool_timeout_secs).await?;
-        }
-        Command::Host => checklist_cli_native::run_machine_host(server).await?,
-        command => {
-            let mut channel = Channel::discover(server)?.ok_or_else(|| {
-                io::Error::other(
-                    "Checklist needs a verified conversation channel from its trusted machine host",
-                )
-            })?;
-            let result = authorized(&mut channel, command).await?;
-            let output = result.get("structuredContent").unwrap_or(&result);
-            write_frame(&mut tokio::io::stdout(), output).await?;
-            if result["isError"] == true {
-                return Ok(ExitCode::FAILURE);
-            }
-        }
-    }
-    Ok(ExitCode::SUCCESS)
-}
-
-async fn authorized(channel: &mut Channel, command: Command) -> io::Result<Value> {
-    match command {
-        Command::Connect => call(channel, 1, "service_info", json!({})).await,
-        Command::Tools => exchange(channel, 1, "tools/list", json!({})).await,
-        Command::Status {
-            command_id,
-            project_id,
-        } => {
-            let mut args = json!({"command_id":command_id});
-            add_project(&mut args, project_id.as_deref());
-            call(channel, 1, "command_status", args).await
-        }
-        Command::Operation {
-            operation_id,
-            project_id,
-            wait,
-        } => {
-            operation(
-                channel,
-                1,
-                &operation_id,
-                project_id.as_deref(),
-                check_wait(wait)?,
+impl Command {
+    pub(crate) fn configure(cli: Parser) -> Parser {
+        cli.subcommand(server())
+            .subcommand(
+                Parser::new("connect")
+                    .about("Open the trusted conversation connection and read its status"),
             )
-            .await
-        }
-        Command::Call {
-            name,
-            arguments,
-            wait,
-        } => {
-            let args: Value = serde_json::from_str(&arguments)
-                .ok()
-                .filter(Value::is_object)
-                .ok_or_else(|| io::Error::other("expected a JSON arguments object"))?;
-            let wait = check_wait(wait)?;
-            let result = call(channel, 1, &name, args.clone()).await?;
-            let reply = &result["structuredContent"];
-            if let (Some(seconds), Some(operation_id)) = (wait, reply["operation_id"].as_str())
-                && result["isError"] != true
-                && reply["command_outcome"] == "accepted"
-            {
-                return operation(
-                    channel,
-                    2,
-                    operation_id,
-                    args["project_id"].as_str(),
-                    Some(seconds),
-                )
-                .await;
+            .subcommand(
+                Parser::new("tools").about("List the tools available to the verified conversation"),
+            )
+            .subcommand(
+                Parser::new("call")
+                    .about("Call a tool using the trusted conversation channel")
+                    .arg(Arg::new("name").value_name("NAME").required(true))
+                    .arg(
+                        Arg::new("arguments")
+                            .value_name("ARGUMENTS")
+                            .default_value("{}"),
+                    )
+                    .arg(wait().help(
+                        "Observe the operation after an accepted reply. Defaults to 45 seconds",
+                    )),
+            )
+            .subcommand(
+                Parser::new("command-status")
+                    .about("Look up the receipt for a previously submitted command")
+                    .arg(
+                        Arg::new("command_id")
+                            .value_name("COMMAND_ID")
+                            .required(true),
+                    )
+                    .arg(project_id()),
+            )
+            .subcommand(
+                Parser::new("operation")
+                    .about("Inspect a durable operation without starting work")
+                    .arg(
+                        Arg::new("operation_id")
+                            .value_name("OPERATION_ID")
+                            .required(true),
+                    )
+                    .arg(project_id())
+                    .arg(wait()),
+            )
+            .subcommand(
+                Parser::new("mcp")
+                    .about("Serve MCP over standard input and output")
+                    .arg(
+                        Arg::new("tool_timeout_secs")
+                            .long("tool-timeout-secs")
+                            .value_name("TOOL_TIMEOUT_SECS")
+                            .default_value(DEFAULT_TOOL_TIMEOUT.as_str())
+                            .value_parser(value_parser!(u32).range(2..))
+                            .help("Match the MCP caller's per-tool timeout, in seconds"),
+                    ),
+            )
+            .subcommand(
+                Parser::new("host")
+                    .about("Run a provisioned machine host under its trusted supervisor"),
+            )
+    }
+
+    pub(crate) fn from_matches(mut cli: ArgMatches) -> Self {
+        let (name, mut args) = cli.remove_subcommand().expect("required subcommand");
+        match name.as_str() {
+            "server" => {
+                let (_, mut health) = args.remove_subcommand().expect("required health command");
+                Self::Server {
+                    command: ServerCommand::Health {
+                        url: health.remove_one("url").expect("required health URL"),
+                    },
+                }
             }
-            Ok(result)
+            "connect" => Self::Connect,
+            "tools" => Self::Tools,
+            "call" => Self::Call {
+                name: args.remove_one("name").expect("required tool name"),
+                arguments: args
+                    .remove_one("arguments")
+                    .expect("default tool arguments"),
+                wait: args.remove_one("wait"),
+            },
+            "command-status" => Self::Status {
+                command_id: args.remove_one("command_id").expect("required command ID"),
+                project_id: args.remove_one("project_id"),
+            },
+            "operation" => Self::Operation {
+                operation_id: args
+                    .remove_one("operation_id")
+                    .expect("required operation ID"),
+                project_id: args.remove_one("project_id"),
+                wait: args.remove_one("wait"),
+            },
+            "mcp" => Self::Mcp {
+                tool_timeout_secs: args
+                    .remove_one("tool_timeout_secs")
+                    .expect("default MCP tool timeout"),
+            },
+            "host" => Self::Host,
+            _ => unreachable!("Clap validates the subcommand"),
         }
-        _ => unreachable!("command is handled outside the conversation channel"),
     }
 }
 
-fn check_wait(seconds: Option<f64>) -> io::Result<Option<f64>> {
-    if seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
-        return Err(io::Error::other(
-            "wait must be a finite nonnegative number of seconds",
-        ));
-    }
-    Ok(seconds.map(|seconds| seconds.min(45.0)))
+fn server() -> Parser {
+    Parser::new("server")
+        .about("Inspect a Checklist server")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .subcommand(
+            Parser::new("health")
+                .about("Check whether the server process is up")
+                .arg(
+                    Arg::new("url")
+                        .long("url")
+                        .value_name("URL")
+                        .required(true)
+                        .help("The server's base URL"),
+                ),
+        )
 }
 
-async fn operation(
-    channel: &mut Channel,
-    id: u64,
-    operation: &str,
-    project: Option<&str>,
-    wait: Option<f64>,
-) -> io::Result<Value> {
-    let mut args = json!({"operation_id":operation});
-    add_project(&mut args, project);
-    let name = if let Some(seconds) = wait {
-        args["wait_seconds"] = json!(seconds);
-        "operation_wait"
-    } else {
-        "operation_get"
-    };
-    call(channel, id, name, args).await
+fn project_id() -> Arg {
+    Arg::new("project_id")
+        .long("project-id")
+        .value_name("PROJECT_ID")
 }
 
-fn add_project(args: &mut Value, project: Option<&str>) {
-    if let Some(project) = project {
-        args["project_id"] = json!(project);
-    }
-}
-
-async fn call(channel: &mut Channel, id: u64, name: &str, args: Value) -> io::Result<Value> {
-    exchange(
-        channel,
-        id,
-        "tools/call",
-        json!({"name":name,"arguments":args}),
-    )
-    .await
-}
-
-async fn exchange(
-    channel: &mut Channel,
-    id: u64,
-    method: &str,
-    params: Value,
-) -> io::Result<Value> {
-    let mut reply = channel
-        .exchange(&json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}))
-        .await?;
-    if let Some(result) = reply.get_mut("result") {
-        return Ok(result.take());
-    }
-    Err(io::Error::other("Checklist returned an MCP protocol error"))
+fn wait() -> Arg {
+    Arg::new("wait")
+        .long("wait")
+        .value_name("WAIT")
+        .num_args(0..=1)
+        .require_equals(true)
+        .default_missing_value("45")
+        .value_parser(value_parser!(f64))
 }

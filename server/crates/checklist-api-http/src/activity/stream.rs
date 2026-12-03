@@ -4,10 +4,9 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
-use checklist_store::{
-    Error, Store,
-    activity::{AuthorizeActivity, CursorKey, EventPage, Start},
-};
+use checklist_store_activity_service::activity::{CursorKey, EventPage, Start};
+use checklist_store_core::Error;
+use checklist_store_runtime::{Store, activity::AuthorizeActivity};
 use futures_util::{future::BoxFuture, stream};
 use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
@@ -253,8 +252,8 @@ impl<A: AuthorizeActivity> Stream<A> {
         tokio::select! {
             biased;
             _ = sleep_until(self.heartbeat_at) => Some(true),
-            ready = wake.changed() => {
-                if ready.is_ok() {
+            _ready = wake.changed() => {
+                if _ready.is_ok() {
                     Some(false)
                 } else {
                     self.wake = None;

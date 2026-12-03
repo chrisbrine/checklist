@@ -4,8 +4,9 @@ use crate::{
     harness::{Harness, Signed, User},
     identity_fixture::{PROJECT, command_digest},
 };
-use checklist_store::media_authoring::{Method as Authoring, Record};
-use checklist_store::media_intake::Method::*;
+use checklist_store_media_authoring::{Method as Authoring, Record};
+use checklist_store_media_intake::Method::*;
+use checklist_store_runtime::base::fixture::admission;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
@@ -39,11 +40,11 @@ pub(crate) async fn large_round(count: usize, paged: bool) {
 async fn assert_paged_authoring_reads(
     h: &Harness,
     round: &str,
-    manifest: &checklist_store::media_authoring::Record,
+    manifest: &checklist_store_media_authoring::Record,
     member: &Value,
     draft: &Value,
 ) {
-    use checklist_store::media_authoring::Method::{ItemPage, RoundGet};
+    use checklist_store_media_authoring::Method::{ItemPage, RoundGet};
     let query = json!({"round_id":round});
     assert_manifest_summary(h, &query, manifest).await;
     let worker = h.read_authoring(User::Worker, RoundGet, &query).await;
@@ -190,7 +191,10 @@ async fn reauthorize_staged_publication(
     .await
     .unwrap();
     assert_eq!(pinned as usize, count.div_ceil(200));
-    h.fixture.store.restart_operations().await.unwrap();
+    admission(&h.fixture.store)
+        .restart_operations()
+        .await
+        .unwrap();
     let retained: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.query_snapshots
          WHERE isfinite(expires_at) AND expires_at > clock_timestamp() + interval '29 days'",
@@ -212,7 +216,7 @@ async fn reauthorize_staged_publication(
         .await
         .unwrap()
         .envelope;
-    let fresh = checklist_store::identity::OwnerHeaders {
+    let fresh = checklist_store_identity::owner::OwnerHeaders {
         device_id: h.fixture.owner.issuer_id.clone(),
         challenge_id: envelope.challenge_id,
         signature: h.fixture.owner_key.sign(&envelope),
@@ -263,7 +267,7 @@ async fn assert_stored_manifest(
     paged: bool,
 ) -> (Record, Option<Value>) {
     let mut db = h.fixture.pool.acquire().await.unwrap();
-    let manifest = checklist_store::media_authoring::get_record(
+    let manifest = checklist_store_media_authoring::get_record(
         &mut db,
         PROJECT,
         "media_round_manifest",
@@ -275,7 +279,7 @@ async fn assert_stored_manifest(
     let mut first_member = None;
     let mut ordinal = 0;
     while let Some(members) =
-        checklist_store::media_intake::manifest_member_page(&mut db, &manifest, ordinal)
+        checklist_store_media_intake::manifest_member_page(&mut db, &manifest, ordinal)
             .await
             .unwrap()
     {

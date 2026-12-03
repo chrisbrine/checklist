@@ -6,12 +6,17 @@ mod stream;
 pub use history::history_response;
 pub use stream::{Events, HEARTBEAT, SEND_BUDGET, StreamAuthority};
 
+#[cfg(feature = "difftest-fixture")]
+use axum::http::{HeaderMap, HeaderValue, header};
 use axum::{
     Json,
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::StatusCode,
     response::{IntoResponse, Response},
 };
-use checklist_store::{Error, activity::HistorySubject, projects::ResourceView};
+use checklist_store_activity_service::activity::HistorySubject;
+use checklist_store_core::Error;
+#[cfg(feature = "difftest-fixture")]
+use checklist_store_projects::ResourceView;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -55,6 +60,7 @@ impl HistoryInput {
 }
 
 /// Call only with a representation read from the currently authorized snapshot.
+#[cfg(feature = "difftest-fixture")]
 pub fn health_response(view: ResourceView, headers: &HeaderMap) -> Response {
     let unchanged = headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
         value.to_str().is_ok_and(|value| {
@@ -93,20 +99,22 @@ fn refused(error: Error) -> Response {
         .into_response()
 }
 
+#[cfg(feature = "difftest-fixture")]
 pub struct HealthResponse<'a> {
     pub project: &'a str,
     pub task: &'a str,
     pub args: &'a serde_json::Value,
-    pub mutation: checklist_store::identity::Mutation<'a>,
+    pub mutation: checklist_store_runtime::identity::Mutation<'a>,
 }
 
 /// Apply the worker's exact correlated answer through normal command admission.
+#[cfg(feature = "difftest-fixture")]
 pub async fn submit_health_response(
-    identity: &checklist_store::identity::IdentityService,
+    identity: &checklist_store_runtime::identity::IdentityService,
     access: &str,
-    lookup: &impl checklist_store::activity::HealthLookup,
+    lookup: &impl checklist_store_activity_service::activity::HealthLookup,
     response: HealthResponse<'_>,
-) -> Result<checklist_store::admission::Receipt, Error> {
+) -> Result<checklist_store_admission::Receipt, Error> {
     let HealthResponse {
         project,
         task,
@@ -121,24 +129,25 @@ pub async fn submit_health_response(
     identity
         .submit_agent(
             access,
-            project,
-            action,
-            mutation.command_id,
-            mutation.admission,
-            &normalized,
+            checklist_store_runtime::identity::AgentCommand {
+                project,
+                action,
+                mutation,
+                args: &normalized,
+            },
             async |db| apply_answer(db, lookup, &subject, project, task, &answer).await,
         )
         .await
 }
 
 pub async fn submit_registry_health(
-    identity: &checklist_store::identity::IdentityService,
+    identity: &checklist_store_runtime::identity::IdentityService,
     access: &str,
     project: &str,
     task: &str,
     args: &serde_json::Value,
-    mutation: checklist_store::identity::Mutation<'_>,
-) -> Result<checklist_store::admission::Receipt, Error> {
+    mutation: checklist_store_runtime::identity::Mutation<'_>,
+) -> Result<checklist_store_admission::Receipt, Error> {
     let (normalized, answer) = command_answer(task, args, &mutation)?;
     let subject = identity
         .authenticate(access, checklist_domain::identity::Audience::Agent)
@@ -146,7 +155,7 @@ pub async fn submit_registry_health(
     identity
         .submit_agent_boxed(
             access,
-            checklist_store::identity::AgentCommand {
+            checklist_store_runtime::identity::AgentCommand {
                 project,
                 action: health_action(),
                 mutation,
@@ -156,7 +165,7 @@ pub async fn submit_registry_health(
             |db, (subject, project, task, answer)| {
                 Box::pin(apply_answer(
                     db,
-                    &checklist_store::production::Health,
+                    &checklist_store_runtime::production::Health,
                     subject,
                     project,
                     task,
@@ -167,9 +176,9 @@ pub async fn submit_registry_health(
         .await
 }
 
-fn health_action() -> checklist_store::identity::AgentAction {
+fn health_action() -> checklist_store_runtime::identity::AgentAction {
     let method = "work_health_respond";
-    checklist_store::identity::AgentAction {
+    checklist_store_runtime::identity::AgentAction {
         method,
         capability: method,
         role: "worker",
@@ -180,8 +189,14 @@ fn health_action() -> checklist_store::identity::AgentAction {
 fn command_answer(
     task: &str,
     args: &serde_json::Value,
-    mutation: &checklist_store::identity::Mutation<'_>,
-) -> Result<(serde_json::Value, checklist_store::activity::HealthAnswer), Error> {
+    mutation: &checklist_store_runtime::identity::Mutation<'_>,
+) -> Result<
+    (
+        serde_json::Value,
+        checklist_store_activity_service::activity::HealthAnswer,
+    ),
+    Error,
+> {
     if mutation.signature.is_some() || !checklist_domain::identity::identifier_valid(task) {
         return Err(Error::InvalidInput);
     }
@@ -199,20 +214,18 @@ fn command_answer(
 
 async fn apply_answer(
     db: &mut sqlx::PgConnection,
-    lookup: &impl checklist_store::activity::HealthLookup,
-    subject: &checklist_store::identity::Subject,
+    lookup: &impl checklist_store_activity_service::activity::HealthLookup,
+    subject: &checklist_store_runtime::identity::Subject,
     project: &str,
     task: &str,
-    answer: &checklist_store::activity::HealthAnswer,
+    answer: &checklist_store_activity_service::activity::HealthAnswer,
 ) -> Result<
-    checklist_store::admission::TransactionWork<checklist_store::admission::CommandOutcome>,
+    checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>,
     Error,
 > {
-    use checklist_store::{
-        activity::health_respond,
-        admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork},
-        projects::ReadError,
-    };
+    use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
+    use checklist_store_projects::ReadError;
+    use checklist_store_runtime::activity::health_respond;
     let work = match health_respond(db, lookup, subject, project, task, answer).await {
         Ok(work) => work,
         Err(ReadError::Rule(code, details)) => {

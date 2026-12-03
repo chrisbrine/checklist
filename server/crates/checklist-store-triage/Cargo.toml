@@ -1,0 +1,18 @@
+[package]
+name = "checklist-store-triage"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-tickets = { path = "../checklist-store-tickets" }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["uuid", "json", "time"] }
+uuid.workspace = true
+
+[lints]
+workspace = true

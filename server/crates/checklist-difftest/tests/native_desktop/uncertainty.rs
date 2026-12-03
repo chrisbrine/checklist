@@ -133,11 +133,11 @@ async fn assert_conflicting_receipt_refused(
 }
 
 async fn assert_received_uncertainty(case: &Case, note: &Value) {
-    let received = checklist_store::agents::received(
+    let received = checklist_store_runtime::agents::received(
         case.fixture.service.clone(),
         &case.fixture.owner.access_token,
         &case.target.session_id,
-        &checklist_store::agents::ReceivedQuery {
+        &checklist_store_agent_service::agents::ReceivedQuery {
             project_id: Some(PROJECT.into()),
             limit: None,
             cursor: None,

@@ -5,7 +5,7 @@ use crate::{
     assembly::{Assembly, binding, json_response, send},
     identity_fixture::PROJECT,
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 

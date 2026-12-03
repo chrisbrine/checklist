@@ -9,11 +9,9 @@ use axum::{
     response::Response,
     routing::post,
 };
-use checklist_store::{
-    Error,
-    agents::t3::{HostObservation, LeaseRequest, T3},
-    identity::AuthError,
-};
+use checklist_store_agent_service::agents::t3::{HostObservation, LeaseRequest};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_runtime::agents::t3::T3;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 

@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = []
+
 [dependencies]
 checklist-object-operations = { path = "../checklist-object-operations" }
 checklist-object-recovery = { path = "../checklist-object-recovery" }
@@ -12,7 +15,25 @@ axum.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 checklist-domain = { path = "../checklist-domain" }
-checklist-store = { path = "../checklist-store" }
+checklist-store-activity-service = { path = "../checklist-store-activity-service" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-agent-service = { path = "../checklist-store-agent-service" }
+checklist-store-communication-service = { path = "../checklist-store-communication-service" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-identity = { path = "../checklist-store-identity" }
+checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
+checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
+checklist-store-media-intake = { path = "../checklist-store-media-intake" }
+checklist-store-native = { path = "../checklist-store-native" }
+checklist-store-owner-service = { path = "../checklist-store-owner-service" }
+checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-queues = { path = "../checklist-store-queues" }
+checklist-store-records = { path = "../checklist-store-records" }
+checklist-store-records-service = { path = "../checklist-store-records-service" }
+checklist-store-runtime = { path = "../checklist-store-runtime" }
 sqlx = { workspace = true, features = ["uuid"] }
 serde_json = { workspace = true, features = ["raw_value"] }
 uuid = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

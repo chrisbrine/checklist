@@ -1,0 +1,100 @@
+mod payload;
+
+pub use payload::{
+    ReceiptBody, body_for_storage, read_raw_receipt_payload, read_receipt_payload, save_payload,
+};
+
+use checklist_store_core::Error;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+pub async fn restore_operations(db: &mut PgConnection) -> Result<(), Error> {
+    reconcile_operations(db, "OPERATION_RESTORED").await?;
+    sqlx::query!(
+        "UPDATE checklist.operations SET recoverable = false, revision = revision + 1
+         WHERE recoverable"
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn repair_semantic_commits(
+    db: &mut PgConnection,
+    id: Option<Uuid>,
+) -> Result<u64, Error> {
+    let repaired = sqlx::query!(
+        "UPDATE checklist.operations o SET state = 'succeeded', revision = o.revision + 1,
+             outcome_unknown = false, recoverable = false, interruption_code = NULL,
+             interruption_replay_until = NULL, terminal_at = COALESCE(o.terminal_at, clock_timestamp())
+         FROM checklist.operation_semantic_commits proof
+         WHERE o.id = proof.operation_id AND ($1::uuid IS NULL OR o.id = $1)
+           AND (o.state IN ('queued','running') OR (o.state = 'failed' AND (o.recoverable OR o.method = 'backup_create')))",
+        id
+    )
+    .execute(db)
+    .await?;
+    Ok(repaired.rows_affected())
+}
+
+pub async fn reconcile_operations(db: &mut PgConnection, code: &str) -> Result<(), Error> {
+    reconcile_selected(db, code, &[]).await
+}
+
+pub async fn reconcile_selected(
+    db: &mut PgConnection,
+    code: &str,
+    excluded: &[&str],
+) -> Result<(), Error> {
+    repair_semantic_commits(db, None).await?;
+    sqlx::query(
+        "WITH terminal AS (SELECT clock_timestamp() AS now)
+         UPDATE checklist.operations o SET state = 'failed', revision = o.revision + 1,
+             recoverable = ($1 = 'OPERATION_INTERRUPTED' AND NOT first_terminal
+                 AND o.incarnation = i.incarnation AND o.method <> 't3_thread_start'),
+             outcome_unknown = (o.outcome_unknown OR o.state = 'running'),
+             interruption_code = $1, terminal_at = terminal.now,
+             interruption_replay_until = terminal.now + interval '30 days'
+         FROM checklist.installation i, terminal
+         WHERE o.state IN ('queued','running') AND NOT (o.method=ANY($2::text[]))",
+    )
+    .bind(code)
+    .bind(excluded)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE checklist.worker_jobs j SET state = 'suspended', lease_owner = NULL,
+             lease_until = NULL, last_error_code = $1
+         FROM checklist.operations o WHERE j.kind = 'operation' AND j.target_id = o.id::text
+           AND j.state IN ('ready','leased') AND o.state IN ('failed','succeeded')
+           AND NOT (o.method=ANY($2::text[]))",
+    )
+    .bind(code)
+    .bind(excluded)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+mod work;
+
+pub use work::{CommandOutcome, RemovalScope, Terminal, TransactionWork};
+
+pub mod authority;
+pub mod promotion;
+pub mod proof;
+
+mod command_store;
+mod commands;
+mod operation_binding;
+mod operations;
+pub mod queues;
+
+pub use authority::{Access, Authorize, Caller, CommandScope, IssuerKind, Scope, check_caller};
+pub use command_store::AdmissionStore;
+pub use commands::{Command, Receipt, ReceiptOutcome};
+pub use operations::{Interruption, Operation, OperationRun, OperationState};
+pub use proof::{Admission, CommandDigest, CommandId};
+
+use checklist_store_core as base;
+use checklist_store_events as events;

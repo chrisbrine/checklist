@@ -1,12 +1,11 @@
 use crate::identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
-use checklist_store::{
-    identity::{CommunicationProjection, CommunicationRead},
-    owner_inbox::{
-        WorkspaceCursorKey, WorkspaceQuery, request_detail, request_detail_from_row, validate_form,
-        validate_form_from_row, validate_review_answer, workspace,
-    },
-    projects::ReadError,
+use checklist_store_owner_service::owner_inbox::{
+    WorkspaceCursorKey, WorkspaceQuery, request_detail, request_detail_from_row, validate_form,
+    validate_form_from_row, validate_review_answer,
 };
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::identity::{CommunicationProjection, CommunicationRead};
+use checklist_store_runtime::owner_inbox::workspace;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 

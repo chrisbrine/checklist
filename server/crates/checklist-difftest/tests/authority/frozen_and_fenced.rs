@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_authority::{prepare, prepare_frozen_batch};
 
 pub(crate) async fn frozen() {
     let c = Case::new().await;
@@ -80,7 +81,7 @@ async fn claim_frozen_batch(c: &Case, digest: &str, root: &VerifiedFiles) -> Vec
     let second = claim_args("frozen-two");
     let mut db = c.fixture.pool.begin().await.unwrap();
     let inputs = [(&first, Some(root)), (&second, Some(root))];
-    let prepared = authority::prepare_frozen_batch(&mut db, PROJECT, &inputs)
+    let prepared = prepare_frozen_batch(&mut db, PROJECT, &inputs)
         .await
         .unwrap();
     let mut attempts = Vec::new();
@@ -133,7 +134,7 @@ async fn check_claim_token_replay(c: &Case) {
         generation,
     };
     let mut db = c.fixture.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut db, PROJECT)
+    checklist_store_core::lock_project_work(&mut db, PROJECT)
         .await
         .unwrap();
     assert!(
@@ -217,7 +218,7 @@ async fn check_fenced_recovery(c: &Case) {
 async fn check_status_remap_during_claim(c: &Case) {
     c.ticket(PROJECT, "remapped", false, false).await;
     let mut status_writer = c.fixture.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut status_writer, PROJECT)
+    checklist_store_core::lock_project_work(&mut status_writer, PROJECT)
         .await
         .unwrap();
     let claim = c.claim(0, PROJECT, "remapped", None);
@@ -245,7 +246,7 @@ async fn check_status_remap_during_claim(c: &Case) {
 }
 
 async fn check_signed_owner_claim(c: &Case) {
-    use checklist_store::admission::{
+    use checklist_store_admission::{
         CommandOutcome, ReceiptBody, ReceiptOutcome, Terminal, TransactionWork,
     };
     sqlx::query(
@@ -268,7 +269,7 @@ async fn check_signed_owner_claim(c: &Case) {
             |db, owner| {
                 let args = args.clone();
                 Box::pin(async move {
-                    let prepared = authority::prepare(db, "work_claim", PROJECT, &args, None)
+                    let prepared = prepare(db, "work_claim", PROJECT, &args, None)
                         .await
                         .map_err(store_error)?;
                     let result = authority::apply(
@@ -302,7 +303,7 @@ async fn check_signed_owner_claim(c: &Case) {
     }
 }
 
-fn store_error(error: ReadError) -> checklist_store::Error {
+fn store_error(error: ReadError) -> checklist_store_core::Error {
     match error {
         ReadError::Auth(error) => error.into(),
         ReadError::Rule(code, _) => panic!("unexpected signed owner refusal: {code}"),

@@ -10,16 +10,17 @@ use axum::{
 };
 use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
 use checklist_domain::identity::{Audience, Permission};
-use checklist_store::{
-    Error,
-    activity::HistoryQuery,
-    admission::CommandId,
-    communication::{InboxBudget, pickup_actions},
+use checklist_store_activity_service::activity::HistoryQuery;
+use checklist_store_admission::CommandId;
+use checklist_store_communication_service::communication::InboxBudget;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::{
+    communication::pickup_actions,
     identity::{
-        ActivityAuthority, AgentAction, AuthError, CommunicationProjection, CommunicationRead,
-        Mutation, ReceiptLocator, Subject,
+        ActivityAuthority, AgentAction, CommunicationProjection, CommunicationRead, Mutation,
+        ReceiptLocator, Subject,
     },
-    projects::ReadError,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json, value::RawValue};
@@ -169,7 +170,7 @@ mod integration_regressions {
 
     #[test]
     fn policy_and_session_contract_pairs_are_registered() {
-        let routes = super::super::deployment_routes().unwrap();
+        let routes = super::super::routes::deployment_routes().unwrap();
         let expected = [
             (
                 "policy_preview",

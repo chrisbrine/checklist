@@ -3,7 +3,7 @@ use crate::{
     identity_fixture::{OTHER_PROJECT, PROJECT},
 };
 use checklist_domain::identity::Envelope;
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::{StatusCode, header};
 use serde_json::{Value, json};
 

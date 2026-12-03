@@ -1,10 +1,12 @@
 use super::{Caller, Failure, Intent};
 use checklist_domain::identity::{Permission, identifier_valid};
 use checklist_object_operations::versions::{Error as ObjectsError, Issuer, Objects};
-use checklist_store::{
-    Error,
-    admission::{CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork},
-    identity::{AgentAction, IdentityService, Mutation, OwnerCommand},
+use checklist_store_admission::{
+    CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
+};
+use checklist_store_core::Error;
+use checklist_store_runtime::identity::{
+    AgentAction, AgentCommand, IdentityService, Mutation, OwnerCommand,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -198,11 +200,16 @@ async fn write_receipt(
         identity
             .submit_agent(
                 caller.access,
-                project,
-                agent_action,
-                command_id,
-                admission,
-                args,
+                AgentCommand {
+                    project,
+                    action: agent_action,
+                    mutation: Mutation {
+                        command_id,
+                        admission,
+                        signature: None,
+                    },
+                    args,
+                },
                 async move |db| work.clone().apply(db).await,
             )
             .await

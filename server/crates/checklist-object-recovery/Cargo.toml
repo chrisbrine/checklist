@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = []
+
 [dependencies]
 base64.workspace = true
 checklist-object-operations = { path = "../checklist-object-operations" }
@@ -16,3 +19,6 @@ sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
 time = { workspace = true, features = ["formatting", "parsing", "serde"] }
 tokio = { workspace = true, features = ["fs", "io-util", "process"] }
 uuid = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

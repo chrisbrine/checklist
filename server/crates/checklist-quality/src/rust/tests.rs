@@ -109,6 +109,82 @@ fn test_ranges_require_test_in_each_enabled_cfg_branch() {
 }
 
 #[test]
+fn only_exact_fixture_predicates_can_exclude_items_from_production() {
+    let file = analyze(
+        "lib.rs",
+        r#"
+        #[cfg(feature = "difftest-fixture")]
+        fn diff() {}
+        #[cfg(all(feature = "media-intake-test-support", unix))]
+        fn media() {}
+        #[cfg(any(feature = "difftest-fixture", all(feature = "media-intake-test-support", unix)))]
+        fn either() {}
+        #[cfg(not(not(feature = "difftest-fixture")))]
+        fn double_negative() {}
+        #[cfg(not(feature = "difftest-fixture"))]
+        fn release() {}
+        #[cfg(any(feature = "difftest-fixture", unix))]
+        fn maybe_release() {}
+        #[cfg(feature = "difftest-fixture-extra")]
+        fn unrelated_feature() {}
+        #[cfg(difftest_fixture)]
+        fn unrelated_flag() {}
+        #[cfg(custom = "media-intake-test-support")]
+        fn unrelated_key() {}
+        "#,
+    )
+    .expect("valid fixture");
+    let fixture_items: Vec<_> = file
+        .declarations
+        .iter()
+        .filter(|item| item.test_only)
+        .map(|item| item.name.as_str())
+        .collect();
+    assert_eq!(
+        fixture_items,
+        ["diff", "media", "either", "double_negative"]
+    );
+}
+
+#[test]
+fn fixture_module_scope_excludes_nested_child_files_from_production() {
+    use crate::tree::{Source, Tree};
+
+    let files = [
+        (
+            "src/lib.rs",
+            r#"
+            fn fixture_helper() {}
+            #[cfg(feature = "difftest-fixture")]
+            mod outer { mod support; }
+            "#,
+        ),
+        ("src/outer/support.rs", "mod leaf;"),
+        (
+            "src/outer/support/leaf.rs",
+            "fn run() { crate::fixture_helper(); }",
+        ),
+    ];
+    let tree = Tree {
+        files: files
+            .into_iter()
+            .map(|(path, code)| (path.into(), Source::parse(path, code).unwrap()))
+            .collect(),
+    };
+    let production = tree.reachable("src/lib.rs", false);
+    let tests = tree.reachable("src/lib.rs", true);
+    assert_eq!(production.len(), 1);
+    assert_eq!(tests.len(), files.len());
+    let findings = audit(tests.iter().map(|path| {
+        let rust = tree.files[path].rust.as_ref().unwrap();
+        (path.as_str(), rust, !production.contains(path))
+    }));
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].rule, "rust-production-test-only");
+    assert_eq!(findings[0].subject, "src/lib.rs::fixture_helper");
+}
+
+#[test]
 fn mixed_module_links_carry_inline_ancestry_and_test_context() {
     let file = analyze(
         "lib.rs",
@@ -151,7 +227,7 @@ fn mixed_module_links_carry_inline_ancestry_and_test_context() {
 }
 
 #[test]
-fn stable_items_and_blocks_resolve_from_one_based_source_columns() {
+fn block_nesting_resolves_from_one_based_source_columns() {
     let file = analyze(
         "lib.rs",
         concat!(
@@ -167,8 +243,6 @@ fn stable_items_and_blocks_resolve_from_one_based_source_columns() {
         ),
     )
     .expect("valid fixture");
-    assert_eq!(file.item_at(5, 20), Some("lib.rs::Server::run"));
-    assert_eq!(file.item_at(9, 30), Some("lib.rs::<Server as Runner>::run"));
     assert_eq!(file.nesting_at(5, 20), 4);
     assert_eq!(file.nesting_at(4, 17), 4);
     assert_eq!(file.nesting_at(1, 1), 0);
@@ -303,4 +377,69 @@ fn serde_derives_leave_other_symbol_findings_intact() {
     ]
     .map(|(rule, subject)| (rule.to_owned(), subject.to_owned()));
     assert_eq!(findings, expected);
+}
+
+#[test]
+fn only_leaf_item_attributes_can_own_expectations() {
+    let file = super::analyze(
+        "lib.rs",
+        r#"
+            #![expect(dead_code, reason = "crate")]
+            #[expect(dead_code, reason = "module")]
+            mod outer {
+                #[expect(dead_code, reason = "struct")]
+                struct Owner(#[expect(dead_code, reason = "field")] u8);
+                #[expect(dead_code, reason = "impl")]
+                impl Owner {
+                    #[expect(dead_code, reason = "method")]
+                    fn good() {
+                        #[expect(dead_code, reason = "statement")]
+                        let value = 0;
+                    }
+                }
+                #[expect(dead_code, reason = "trait")]
+                trait Contract {}
+            }
+        "#,
+    )
+    .unwrap();
+    let invalid = file
+        .suppressions
+        .iter()
+        .filter(|finding| finding.rule == "rust-expect-scope")
+        .count();
+    assert_eq!(invalid, 6);
+    assert_eq!(file.expectations.len(), 2);
+}
+#[test]
+fn macro_tokens_reject_lint_attributes_even_with_metavariables_or_cfg() {
+    let source = r##"
+        macro_rules! define {
+            ($lint:ident) => { #[expect($lint)] fn generated() {} };
+        }
+        forward!(#[cfg_attr(unix, cfg_attr(test, r#allow(unused))) ] fn item() {});
+        forward!(#![allow(dead_code)]);
+        forward!("#[expect(dead_code)]", #[doc = "#[allow(unused)]"]);
+    "##;
+    let parsed = super::analyze("server/example.rs", source).unwrap();
+    let locations: Vec<_> = parsed
+        .suppressions
+        .iter()
+        .map(|f| f.location.as_deref().unwrap())
+        .collect();
+    assert_eq!(
+        locations,
+        [
+            "server/example.rs:3",
+            "server/example.rs:5",
+            "server/example.rs:6"
+        ]
+    );
+    assert!(
+        parsed
+            .suppressions
+            .iter()
+            .all(|f| f.rule == "rust-macro-suppression")
+    );
+    assert!(parsed.expectations.is_empty());
 }

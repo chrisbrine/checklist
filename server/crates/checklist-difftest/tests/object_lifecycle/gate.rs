@@ -6,11 +6,7 @@ use checklist_object_operations::{
     uploads::{CommitOperation, CommitOutcome, Rejection, Reserve, Upload},
     versions::{Error, Issuer, Kind, Objects},
 };
-use checklist_store::{
-    Store,
-    admission::{OperationState, ReceiptBody, ReceiptOutcome},
-    base::{Identity, InitialMode},
-};
+use checklist_store_admission::{OperationState, ReceiptBody, ReceiptOutcome};
 use checklist_transfer_edge::transfer_edge::{Authority as EdgeAuthority, Edge};
 use reqwest::{Method, StatusCode, Url};
 use rustls::{
@@ -34,10 +30,14 @@ use uuid::Uuid;
 
 const HOST: &str = "objects.test";
 const ORIGIN: &str = "https://objects.test";
-const BASELINE: &str = include_str!("../../../checklist-store/migrations/020000_baseline.sql");
-const IDENTITY: &str = include_str!("../../../checklist-store/migrations/020100_identity.sql");
+const BASELINE: &str = include_str!("../../../checklist-store-core/migrations/020000_baseline.sql");
+const BASELINE_RESERVATIONS: &str =
+    include_str!("../../../checklist-store-core/migrations/020001_baseline_reservations.sql");
+const BASELINE_TRANSFERS: &str =
+    include_str!("../../../checklist-store-core/migrations/020002_baseline_transfers.sql");
+const IDENTITY: &str = include_str!("../../../checklist-store-core/migrations/020100_identity.sql");
 const LIFECYCLE: &str =
-    include_str!("../../../checklist-store/migrations/040100_object_lifecycle.sql");
+    include_str!("../../../checklist-store-core/migrations/040100_object_lifecycle.sql");
 const FIXTURE: &str = include_str!("../../fixtures/4A/managed-range.json");
 
 #[path = "gate_cases.rs"]

@@ -8,15 +8,17 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checklist_domain::identity::{Audience, Permission, encode_secret};
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Authorize, Caller, IssuerKind, Operation, OperationRun, OperationState, Receipt,
-        ReceiptBody, ReceiptOutcome, Scope, Terminal,
-    },
-    identity::{Credentials, OwnerHeaders},
-    media_intake::{METHODS, MediaIntake, MediaObjects, Method, OperationInput, PreparedSelection},
-    queues::{Lease, WorkerLane},
+use checklist_store_admission::queues::{Lease, WorkerLane};
+use checklist_store_admission::{
+    Access, Authorize, Caller, IssuerKind, Operation, OperationRun, OperationState, Receipt,
+    ReceiptBody, ReceiptOutcome, Scope, Terminal,
+};
+use checklist_store_core::Error;
+use checklist_store_identity::Credentials;
+use checklist_store_identity::owner::OwnerHeaders;
+use checklist_store_media_intake::{METHODS, Method};
+use checklist_store_runtime::media_intake::{
+    MediaIntake, MediaObjects, OperationInput, PreparedSelection,
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -100,7 +102,7 @@ impl Harness {
     }
 
     pub(crate) async fn create_round(&self, title: &str) -> Value {
-        use checklist_store::media_authoring::Method as A;
+        use checklist_store_media_authoring::Method as A;
         let mut db = self.fixture.pool.begin().await.unwrap();
         // Bootstrap just the authored definition for this package. The normal authoring
         // gate separately checks create/adopt. Subsequent round creation uses signed 3Ga.
@@ -217,7 +219,7 @@ impl Harness {
     pub(crate) async fn worker_round(&self, user: User, round: &str) -> Value {
         self.read_authoring(
             user,
-            checklist_store::media_authoring::Method::RoundGet,
+            checklist_store_media_authoring::Method::RoundGet,
             &json!({"round_id":round}),
         )
         .await
@@ -226,7 +228,7 @@ impl Harness {
     pub(crate) async fn read_authoring(
         &self,
         user: User,
-        method: checklist_store::media_authoring::Method,
+        method: checklist_store_media_authoring::Method,
         args: &Value,
     ) -> Value {
         let (credential, _) = self.credentials(user);
@@ -443,8 +445,7 @@ impl Harness {
         self.fixture
             .store
             .finish_operation(
-                identity.caller(),
-                identity.scope(),
+                (identity.caller(), identity.scope()),
                 &pending.run,
                 &pending.lease,
                 &policy,
@@ -533,7 +534,7 @@ async fn data(response: reqwest::Response) -> Result<Value, String> {
 
 pub(crate) enum Signed {
     Owner(crate::identity_fixture::Signed),
-    Agent(checklist_store::admission::Admission),
+    Agent(checklist_store_admission::Admission),
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum User {

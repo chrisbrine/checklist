@@ -14,8 +14,8 @@ pub enum Preset {
 #[serde(deny_unknown_fields)]
 pub struct ArchivePolicy {
     pub preset: Preset,
-    pub large_original_bytes: i64,
-    pub retained_budget_bytes: i64,
+    large_original_bytes: i64,
+    retained_budget_bytes: i64,
 }
 
 impl Default for ArchivePolicy {

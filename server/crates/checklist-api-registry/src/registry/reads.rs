@@ -12,12 +12,10 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
-use checklist_store::{
-    Error,
-    activity::HistoryQuery,
-    identity::ActivityAuthority,
-    projects::{Read, ReadError},
-};
+use checklist_store_activity_service::activity::HistoryQuery;
+use checklist_store_core::Error;
+use checklist_store_projects::{Read, ReadError};
+use checklist_store_runtime::identity::ActivityAuthority;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -35,7 +33,7 @@ pub(super) fn router(registry: Registry) -> Router {
         .route("/v1/backups/{backup_id}", get(backup_receipt))
         .route(checklist_api::activity::HEALTH_PATH, get(health))
         .route("/v1/queries/{name}", get(query))
-        .route("/v1/commands/review_prepare", post(review_prepare))
+        .route(checklist_api::review::REVIEW_PREPARE, post(review_prepare))
         .route(POLICY_PREVIEW, post(policy_preview))
         .route(SESSION_LIST, get(session_list));
     workflow_routes(router).with_state(registry)
@@ -380,10 +378,10 @@ async fn health(
         }
         let auth =
             ActivityAuthority::new(registry.0.config.identity.clone(), bearer(&parts.headers)?)?;
-        checklist_store::activity::health_get(
+        checklist_store_runtime::activity::health_get(
             &registry.0.config.store,
             &auth,
-            &checklist_store::production::Health,
+            &checklist_store_runtime::production::Health,
             &project,
             &task,
         )

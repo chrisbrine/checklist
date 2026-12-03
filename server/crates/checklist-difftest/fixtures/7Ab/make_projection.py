@@ -18,7 +18,7 @@ project = "fictional-project"
 worker = "fictional-worker"
 owner = "legacy-owner"
 event_high_water = "9007199254740993"
-registry = Path(__file__).parents[3] / "checklist-store/src/importer/families.txt"
+registry = Path(__file__).parents[3] / "checklist-store-records/src/importer/families.txt"
 
 
 def seal(value):

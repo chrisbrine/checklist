@@ -8,12 +8,11 @@ use checklist_client::commands::{
     events::{Event, Events, Start},
 };
 use checklist_domain::identity::{KeyPurpose, Origin};
-use checklist_store::{
-    Store,
-    admission::AdmissionKey,
-    base::RecoveryFence,
-    identity::{IdentityService, RecoveryFinish},
-};
+use checklist_store_admission::promotion::RecoveryFence;
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_identity::RecoveryFinish;
+use checklist_store_runtime::Store;
+use checklist_store_runtime::identity::IdentityService;
 use futures_util::StreamExt;
 use reqwest::{Method, Response, StatusCode, Url, header};
 use serde_json::{Value, json};
@@ -310,7 +309,8 @@ async fn project_grant_revocation_stops_visible_replay_for_the_same_issuer() {
 )]
 async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
     use checklist_api::activity::Events;
-    use checklist_store::{activity::CursorKey, identity::ActivityAuthority};
+    use checklist_store_activity::CursorKey;
+    use checklist_store_runtime::identity::ActivityAuthority;
 
     let server = Assembly::start().await;
     let caps = ["project_list"];

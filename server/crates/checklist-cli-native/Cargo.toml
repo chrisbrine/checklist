@@ -21,3 +21,6 @@ libsqlite3-sys = { version = "=0.40.0", features = ["bundled"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 checklist-cli-capture = { path = "../checklist-cli-capture" }
 serde_jcs = "=0.4.0"
+
+[lints]
+workspace = true

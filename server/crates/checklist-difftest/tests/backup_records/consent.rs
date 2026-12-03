@@ -141,12 +141,13 @@ async fn answer_retention_request(f: &Fixture) -> String {
         communication::decode_command_args(method, &serde_json::to_vec(&args).unwrap()).unwrap();
     let signed = sign_command(f, method, Some(PROJECT), prepared.normalized()).await;
     let result = complete(
-        communication::owner_write(
+        communication::owner_write_composed(
             &f.service,
             &f.owner.access_token,
             Some(PROJECT),
             &prepared,
             signed.mutation(),
+            None,
         )
         .await
         .unwrap()

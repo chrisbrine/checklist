@@ -76,8 +76,8 @@ impl Authority {
         Ok(authority)
     }
 
-    /// A deployment may use a smaller total duration. The primary enforces the absolute
-    /// deadline for every process, regardless of its local clock or duration setting.
+    /// Exercise the same primary-enforced deadline with a shorter fixture duration.
+    #[cfg(any(all(test, target_os = "linux"), feature = "difftest-fixture"))]
     pub fn shorten_deadline(&mut self, lifetime: Duration) -> Result<(), Error> {
         if lifetime.is_zero() || lifetime > DEADLINE {
             return Err(Error::Unavailable);

@@ -90,9 +90,9 @@ impl<'de> Visitor<'de> for SyntaxVisitor {
 pub(crate) fn apply_media_revision(
     headers: &axum::http::HeaderMap,
     args: &mut serde_json::Map<String, Value>,
-) -> Result<(), checklist_store::Error> {
+) -> Result<(), checklist_store_core::Error> {
     use crate::identity::field;
-    use checklist_store::Error;
+    use checklist_store_core::Error;
     if let Some(tag) = field(headers, "if-match")? {
         let revision = tag
             .strip_prefix('"')

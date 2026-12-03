@@ -1,8 +1,8 @@
 //! 3I mounts these fragments on the common command and query envelope.
 
 use checklist_domain::retention_records::Method;
-use checklist_store::{
-    admission::Receipt,
+use checklist_store_admission::Receipt;
+use checklist_store_runtime::{
     identity::Mutation,
     retention_records::{Retention, RetentionError},
 };

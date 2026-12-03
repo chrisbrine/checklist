@@ -11,16 +11,67 @@ import subprocess
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_INPUTS = {"Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"}
 DIFFTEST = "checklist-difftest"
-DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", "crates/checklist-difftest/fixtures")
+DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
+DIFFTEST_INPUTS = ("crates/checklist-difftest/tests", DIFFTEST_FIXTURES)
+MOVE_FIXTURE_ROOTS = tuple(f"{DIFFTEST_FIXTURES}/{group}" for group in ("7Aa", "7Ab"))
+STORE_CORE = "checklist-store-core"
+STORE_RUNTIME = "checklist-store-runtime"
+STORE_LEDGER = f"crates/{STORE_CORE}/migrations"
+STORE_BASELINE_PREFIX = tuple(
+    f"{STORE_LEDGER}/{migration}" for migration in (
+        "020000_baseline.sql", "020001_baseline_reservations.sql", "020002_baseline_transfers.sql",
+    )
+)
+IDENTITY_SQL = f"{STORE_LEDGER}/020100_identity.sql"
+OBJECT_LIFECYCLE_SQL = f"{STORE_LEDGER}/040100_object_lifecycle.sql"
+EDGE_QUALIFICATION_SQL = (*STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
+                          f"{STORE_LEDGER}/030100_projects.sql",
+                          f"{STORE_LEDGER}/040200_object_retention.sql")
 PARITY_GATES = {"parity_communication", "parity_media", "parity_storage", "parity_workflow"}
-CLI_NATIVE_PACKAGES = {"checklist-cli-native", "checklist-cli-host", "checklist-cli-capture"}
+PARITY_ROOT = "crates/checklist-difftest/tests/parity"
+PARITY_SHARED_PATHS = {
+    "parity_storage": ("crates/checklist-difftest/tests/object_retention/backup_identity.rs",),
+}
 CLI_MOVE_PACKAGE = "checklist-cli-move"
+EDGE_PACKAGE = "checklist-transfer-edge"
+TRANSFER_QUALIFICATION = f"crates/{EDGE_PACKAGE}/src/transfer_edge/qualification"
+OBJECT_OPERATIONS = "checklist-object-operations"
+OBJECT_RECOVERY = "checklist-object-recovery"
 IDENTITY_FIXTURE = "crates/checklist-difftest/tests/identity/fixtures.rs"
 SWIFT_REFERENCE = "crates/checklist-difftest/tests/scenario_support/swift_reference.rs"
-MEDIA_DECISION_PACKAGES = {"checklist-api", "checklist-domain", "checklist-store"}
-ASSEMBLED_PACKAGES = CLI_NATIVE_PACKAGES | {
+IDENTITY_PACKAGES = {"checklist-domain", STORE_RUNTIME}
+API_FIXTURE_PACKAGES = IDENTITY_PACKAGES | {"checklist-api"}
+STORE_FACADE = "checklist-store"
+NATIVE_PACKAGES = {"checklist-cli-native", "checklist-cli-host", "checklist-cli-capture"}
+ASSEMBLED_PACKAGES = API_FIXTURE_PACKAGES | {
+    "checklist-api-registry", "checklist-client", "checklist-server", STORE_FACADE,
+}
+# These routes also protect established consumers when the Cargo edge was split.
+ROUTING_DEPENDENCIES = {
+    "checklist-api": {STORE_FACADE},
+    "checklist-api-registry": {STORE_FACADE},
+    "checklist-server": {STORE_FACADE},
+    STORE_FACADE: {"checklist-objects", STORE_RUNTIME},
+}
+REFERENCE_ASSEMBLY = NATIVE_PACKAGES | {
     "checklist-api", "checklist-cli", "checklist-client", "checklist-domain",
-    "checklist-objects", "checklist-server", "checklist-store",
+    "checklist-objects", "checklist-server", STORE_FACADE,
+}
+REFERENCE_STORE = {"checklist-api", "checklist-domain", STORE_FACADE}
+REFERENCE_GATE_PACKAGES = {
+    **dict.fromkeys((*PARITY_GATES, "catalog", "native_capture", "native_cli", "native_t3"),
+                    REFERENCE_ASSEMBLY),
+    **dict.fromkeys(("activity", "authority", "backup_records", "communication", "media_authoring",
+                     "media_decisions", "media_decisions_terminal", "owner_agents", "owner_inbox",
+                     "project_transfer", "retention_records"), REFERENCE_STORE),
+    **dict.fromkeys(("identity", "owner_slice", "projects", "review", "triages"),
+                    {"checklist-api", STORE_FACADE}),
+    **dict.fromkeys(("native_desktop", "native_handoff"),
+                    NATIVE_PACKAGES | {"checklist-api", "checklist-cli", STORE_FACADE}),
+    **dict.fromkeys(("media_intake", "object_lifecycle", "object_retention"),
+                    REFERENCE_STORE | {"checklist-objects"}),
+    "move_import": {STORE_FACADE, "checklist-objects", "checklist-cli", CLI_MOVE_PACKAGE},
+    "store_admission": {STORE_FACADE},
 }
 ASSEMBLED_INPUTS = (
     "crates/checklist-difftest/tests/assembly",
@@ -40,43 +91,39 @@ ASSEMBLED_EXTERNAL = tuple(
 # Keep gate ownership in sync with docs/server/work-breakdown.md. A new gate
 # without ownership here runs when a Rust dependency of the harness changes.
 GATE_PACKAGES = {
-    "catalog": ASSEMBLED_PACKAGES,
+    "catalog": ASSEMBLED_PACKAGES | {"checklist-cli"},
     **dict.fromkeys(PARITY_GATES, ASSEMBLED_PACKAGES),
-    "backup_records": {"checklist-api", "checklist-domain", "checklist-store"},
-    "activity": {"checklist-api", "checklist-domain", "checklist-store"},
-    "retention_records": {"checklist-api", "checklist-domain", "checklist-store"},
-    "communication": {"checklist-api", "checklist-domain", "checklist-store"},
-    "authority": {"checklist-api", "checklist-domain", "checklist-store"},
-    "client_protocol": {"checklist-cli", "checklist-client"},
-    "move_export": {"checklist-cli", "checklist-client", CLI_MOVE_PACKAGE},
-    "move_import": {"checklist-store", "checklist-objects", "checklist-cli", CLI_MOVE_PACKAGE},
-    "native_capture": ASSEMBLED_PACKAGES,
-    "native_cli": ASSEMBLED_PACKAGES,
-    "native_desktop": CLI_NATIVE_PACKAGES | {"checklist-cli", "checklist-store", "checklist-api"},
-    "native_handoff": CLI_NATIVE_PACKAGES | {"checklist-cli", "checklist-store", "checklist-api"},
-    "native_t3": ASSEMBLED_PACKAGES,
+    **dict.fromkeys((
+        "activity", "authority", "backup_records", "communication", "identity", "media_authoring",
+        "media_decisions", "media_decisions_terminal", "native_handoff", "native_t3", "owner_agents",
+        "owner_inbox", "owner_slice", "project_transfer", "projects", "retention_records", "review",
+        "triages",
+    ), API_FIXTURE_PACKAGES),
+    "client_protocol": {"checklist-cli", "checklist-client", "checklist-domain"},
+    "harness": API_FIXTURE_PACKAGES | {DIFFTEST},
+    "move_export": {"checklist-cli", CLI_MOVE_PACKAGE},
+    "move_import": IDENTITY_PACKAGES | {"checklist-cli", CLI_MOVE_PACKAGE},
+    "native_capture": IDENTITY_PACKAGES | {"checklist-cli", OBJECT_OPERATIONS, EDGE_PACKAGE},
+    "native_cli": API_FIXTURE_PACKAGES | {
+        "checklist-api-registry", "checklist-cli", "checklist-client", OBJECT_OPERATIONS, EDGE_PACKAGE,
+    },
+    "native_desktop": API_FIXTURE_PACKAGES | {
+        "checklist-api-registry", "checklist-cli", "checklist-cli-native", "checklist-client",
+    },
     "server_base": {"checklist-api", "checklist-client", "checklist-server"},
-    "store_admission": {"checklist-store"},
-    "identity": {"checklist-api", "checklist-store"},
-    "media_authoring": {"checklist-api", "checklist-domain", "checklist-store"},
-    **dict.fromkeys(("media_decisions", "media_decisions_terminal"), MEDIA_DECISION_PACKAGES),
-    "media_intake": {"checklist-api", "checklist-domain", "checklist-objects", "checklist-store"},
-    "owner_inbox": {"checklist-api", "checklist-domain", "checklist-store"},
-    "owner_agents": {"checklist-api", "checklist-domain", "checklist-store"},
-    "owner_slice": {"checklist-api", "checklist-store"},
-    "project_transfer": {"checklist-api", "checklist-domain", "checklist-store"},
-    "projects": {"checklist-api", "checklist-store"},
-    "review": {"checklist-api", "checklist-domain", "checklist-store"},
-    "s3_backend": {"checklist-transfer-edge"},
-    "object_lifecycle": {"checklist-api", "checklist-objects", "checklist-store"},
-    "object_retention": {"checklist-api", "checklist-objects", "checklist-store"},
-    "triages": {"checklist-api", "checklist-store"},
+    "store_admission": {STORE_RUNTIME},
+    "media_intake": API_FIXTURE_PACKAGES | {OBJECT_OPERATIONS, EDGE_PACKAGE},
+    "s3_backend": {"checklist-objects", EDGE_PACKAGE},
+    "object_lifecycle": API_FIXTURE_PACKAGES | {OBJECT_OPERATIONS, EDGE_PACKAGE},
+    "object_retention": API_FIXTURE_PACKAGES | {"checklist-api-registry", OBJECT_OPERATIONS, OBJECT_RECOVERY},
 }
 GATE_PATHS = {
     "catalog": ASSEMBLED_INPUTS,
-    **dict.fromkeys(
-        PARITY_GATES, ASSEMBLED_INPUTS + PARITY_EXTERNAL + ("edge", "crates/checklist-difftest/tests/parity"),
-    ),
+    **{
+        gate: ASSEMBLED_INPUTS + PARITY_EXTERNAL + ("edge", PARITY_ROOT)
+        + PARITY_SHARED_PATHS.get(gate, ())
+        for gate in PARITY_GATES
+    },
     "backup_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "activity": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "retention_records": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
@@ -96,12 +143,11 @@ GATE_PATHS = {
     "project_transfer": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "projects": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
     "review": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "s3_backend": ("edge",),
-    "move_export": ("crates/checklist-difftest/fixtures/7Aa",),
-    "move_import": ("crates/checklist-difftest/fixtures/7Ab",),
-    "native_capture": ASSEMBLED_INPUTS + (
-        "crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs",
-    ),
+    "harness": (IDENTITY_FIXTURE,),
+    "s3_backend": ("edge", *EDGE_QUALIFICATION_SQL),
+    "move_export": (MOVE_FIXTURE_ROOTS[0],),
+    "move_import": (MOVE_FIXTURE_ROOTS[1],),
+    "native_capture": (*ASSEMBLED_INPUTS, TRANSFER_QUALIFICATION),
     "native_cli": ASSEMBLED_INPUTS,
     "native_desktop": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "native_handoff": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
@@ -109,10 +155,41 @@ GATE_PATHS = {
         "crates/checklist-difftest/tests/identity/fixtures.rs",
         "crates/checklist-cli-native/src/providers/tests/t3",
     ),
-    "object_lifecycle": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
-    "object_retention": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
+    "object_lifecycle": (
+        IDENTITY_FIXTURE, *STORE_BASELINE_PREFIX, IDENTITY_SQL, OBJECT_LIFECYCLE_SQL,
+    ),
+    "object_retention": (IDENTITY_FIXTURE, TRANSFER_QUALIFICATION),
     "triages": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
 }
+FIXTURE_GATES = {
+    "3A": ("projects", "parity_workflow"),
+    "3A/taxonomy-remap.json": ("parity_storage",),
+    "3A0": ("owner_slice", "parity_workflow"),
+    "3B": ("triages", "parity_workflow"),
+    "3C": ("authority", "parity_workflow"),
+    "3D": ("review", "parity_workflow"),
+    "3E": ("communication",),
+    "3E/chart-numbers.json": ("communication", "parity_communication"),
+    "3E/scenarios.json": ("parity_communication", "parity_workflow"),
+    "3F": ("activity", "parity_communication"),
+    "3Ga": ("media_authoring", "parity_media", "parity_storage"),
+    "3Gb": ("media_intake",),
+    "3Gb/intake.json": ("parity_media",),
+    "3Gc": ("media_decisions",),
+    "3Gc/scenarios.json": ("parity_media",),
+    "3Ha": ("retention_records", "parity_storage"),
+    "3Hb": ("backup_records",),
+    "3Hc": ("project_transfer",),
+    "3Hc/project.json": ("parity_storage",),
+    "3Hc/scenarios.json": ("parity_storage",),
+    "4A": ("object_lifecycle", "parity_storage"),
+    "7Aa/make_capture.py": ("move_import",),
+    "7Aa/schema.sql": ("move_import",),
+}
+for fixture_path, fixture_gates in FIXTURE_GATES.items():
+    for gate in fixture_gates:
+        GATE_PATHS[gate] = (*GATE_PATHS[gate], f"{DIFFTEST_FIXTURES}/{fixture_path}")
+
 DATABASE_URL = "CHECKLIST_TEST_DATABASE_URL"
 ASSEMBLED_SERVICE_GATES = {"catalog"} | PARITY_GATES
 ASSEMBLED_ENV = (
@@ -204,51 +281,70 @@ def owns_test_path(path, target, root, test_directory):
     return False
 
 
-def affected_sets(root, paths, packages, build_only):
-    roots = {Path(p["manifest_path"]).parent: p["name"] for p in packages}
-    dependencies = {
-        p["name"]: {roots[Path(d["path"])] for d in p["dependencies"]
-                    if d.get("path") and Path(d["path"]) in roots}
-        for p in packages
-    }
-    diff_root = next((p for p, name in roots.items() if name == DIFFTEST), None)
-    diff_tests = (diff_root.relative_to(root) / "tests").as_posix() if diff_root else None
-    targets = {
-        t["name"]: t for p in packages if p["name"] == DIFFTEST
-        for t in p["targets"] if "test" in t["kind"]
-    }
-    changed = set()
-    gates = set()
-    for path in paths:
-        declared = {name for name, prefixes in GATE_PATHS.items() if name in targets
-                    and any(within(path, prefix) for prefix in prefixes)}
-        gates.update(declared)
-        if diff_tests and (within(path, diff_tests) or any(
-            path == Path(t["src_path"]).relative_to(root).as_posix() for t in targets.values()
-        )):
-            owned = {name for name, target in targets.items()
-                     if owns_test_path(path, target, root, diff_tests)}
-            # A helper outside a named target directory can be shared by all gates.
-            gates.update(owned or declared or targets)
-            continue
+class WorkspaceRoutes:
+    def __init__(self, root, packages):
+        self.root = root
+        self.roots = {Path(p["manifest_path"]).parent: p["name"] for p in packages}
+        self.dependencies = {
+            p["name"]: {self.roots[Path(d["path"])] for d in p["dependencies"]
+                        if d.get("path") and Path(d["path"]) in self.roots}
+            for p in packages
+        }
+        self.diff_root = next((p.relative_to(root) for p, name in self.roots.items()
+                               if name == DIFFTEST), None)
+        self.targets = {
+            t["name"]: t for p in packages if p["name"] == DIFFTEST
+            for t in p["targets"] if "test" in t["kind"]
+        }
+        self.test_sources = {Path(t["src_path"]).relative_to(root).as_posix()
+                             for t in self.targets.values()}
 
-        if diff_root and within(path, (diff_root.relative_to(root) / "fixtures").as_posix()):
-            gates.update(declared or targets)
-            if declared:
-                continue
-        for parent in (root / path).parents:
-            if parent in roots:
-                changed.add(roots[parent])
-                break
-        if within(path, ".sqlx") and "checklist-store" in dependencies:
-            changed.add("checklist-store")
+    def for_path(self, path, build_only):
+        gates = {name for name, prefixes in GATE_PATHS.items() if name in self.targets
+                 and any(within(path, prefix) for prefix in prefixes)}
+        if self.diff_root is not None:
+            tests = (self.diff_root / "tests").as_posix()
+            if within(path, tests) or path in self.test_sources:
+                owned = {name for name, target in self.targets.items()
+                         if owns_test_path(path, target, self.root, tests)}
+                # An unowned helper can be shared by every gate.
+                return set(), False, gates | (owned or gates or self.targets.keys())
+            if within(path, (self.diff_root / "fixtures").as_posix()):
+                if gates and any(within(path, prefix) for prefix in MOVE_FIXTURE_ROOTS):
+                    return set(), False, gates
+                gates.update(self.targets)
 
-    affected = reverse_dependents(changed, dependencies)
-    if not build_only:
-        for name in targets:
-            if DIFFTEST in changed or GATE_PACKAGES.get(name, {DIFFTEST}) & affected:
-                gates.add(name)
-    return affected - {DIFFTEST}, DIFFTEST in changed, gates
+        changed = self.changed_package(path)
+        affected = routing_dependents({changed} if changed else set(), self.dependencies)
+        if not build_only:
+            for name in self.targets:
+                owners = GATE_PACKAGES.get(name, {DIFFTEST}) | REFERENCE_GATE_PACKAGES.get(name, set())
+                if changed == DIFFTEST or owners & affected:
+                    gates.add(name)
+        # Linux transfer qualification includes this raw SQL without a Cargo edge.
+        if EDGE_PACKAGE in self.dependencies and path in EDGE_QUALIFICATION_SQL:
+            affected.add(EDGE_PACKAGE)
+        return (affected & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
+
+    def changed_package(self, path):
+        retired_store = STORE_FACADE not in self.dependencies and within(path, f"crates/{STORE_FACADE}")
+        if STORE_CORE in self.dependencies and (retired_store or within(path, ".sqlx") or within(path, STORE_LEDGER)):
+            return STORE_CORE
+        return next((self.roots[parent] for parent in (self.root / path).parents
+                     if parent in self.roots), None)
+
+
+def routing_dependents(changed, dependencies):
+    store_areas = {name for name in dependencies if name.startswith(f"{STORE_FACADE}-")}
+    origins = changed | ({STORE_FACADE} if changed & store_areas else set())
+    routing = {
+        name: dependencies.get(name, set()) | ROUTING_DEPENDENCIES.get(name, set())
+        for name in dependencies.keys() | ROUTING_DEPENDENCIES.keys()
+    }
+    affected = reverse_dependents(origins, routing)
+    if STORE_FACADE in affected and STORE_FACADE not in dependencies:
+        affected.update(store_areas)
+    return affected
 
 
 def cargo_command(command, flags):
@@ -262,60 +358,89 @@ def missing_service_input(gate):
     return next((name for name in SERVICE_GATES[gate] if not os.environ.get(name)), None)
 
 
-def assembled_test_flags(gates):
-    selected = gates & ASSEMBLED_SERVICE_GATES
-    if selected and all(missing_service_input(gate) is None for gate in selected):
-        return ["--features", "assembled-3i"]
-    return []
+def source_input(path):
+    return (any(within(path, prefix) for prefix in (*DIFFTEST_INPUTS, *ASSEMBLED_EXTERNAL))
+            or (not path.startswith("docs/")
+                and PurePosixPath(path).suffix.lower() not in {".md", ".rst", ".adoc"}))
+
+
+def difftest_command(op, gates, library=False, extra=()):
+    targets = [item for gate in sorted(gates) for item in ("--test", gate)]
+    return cargo_command(op, ["-p", DIFFTEST, *(["--lib"] if library else []), *targets, *extra])
+
+
+class Selection:
+    def __init__(self, mode):
+        self.mode = mode
+        self.packages = set()
+        self.gates = set()
+        self.library = False
+        self.workspace = False
+        self.ready = ({gate for gate in ASSEMBLED_SERVICE_GATES if not missing_service_input(gate)}
+                      if mode != "build" else set())
+
+    def add(self, packages, difftest_lib, gates):
+        self.packages.update(packages)
+        self.gates.update(gates)
+        if self.mode == "build" and difftest_lib and not gates:
+            self.packages.add(DIFFTEST)
+        self.library |= difftest_lib
+
+    def test_commands(self, whole_assembled, assembled_flags):
+        ready = self.gates & self.ready
+        missing = (self.gates & ASSEMBLED_SERVICE_GATES) - self.ready
+        # Adding a ready service gate cannot move an existing target out of
+        # the default profile. Missing prerequisites keep the default run
+        # of the whole selection, as in the reference planner.
+        default = self.gates if missing else self.gates - ready
+        if default or self.library:
+            yield difftest_command("test", default, self.library)
+        assembled = self.gates - missing if ready else set()
+        if self.workspace and not whole_assembled:
+            assembled |= self.ready
+        if assembled:
+            yield difftest_command("test", assembled, self.library and bool(ready),
+                                   extra=assembled_flags)
+
+    def commands(self):
+        operations = ("clippy", "test") if self.mode == "check" else (self.mode,)
+        package_flags = [arg for name in sorted(self.packages) for arg in ("-p", name)]
+        assembled_flags = ("--features", "assembled-3i")
+        for op in operations:
+            if op == "test" and (self.workspace or self.gates & {"move_export", "move_import"}):
+                yield cargo_command("build", ["-p", "checklist-cli", "--bin", "checklist"])
+            all_targets = ["--all-targets"] if op == "clippy" else []
+            whole_assembled = op == "test" and self.ready == ASSEMBLED_SERVICE_GATES
+            if self.workspace:
+                features = assembled_flags if whole_assembled else ()
+                yield cargo_command(op, ["--workspace", *all_targets, *features])
+            if package_flags:
+                yield cargo_command(op, [*package_flags, *all_targets])
+            if op == "build" and self.gates:
+                yield difftest_command("test", self.gates, extra=("--no-run",))
+            if op == "clippy" and (self.library or self.gates):
+                yield difftest_command(op, self.gates, self.library)
+            if op == "test":
+                yield from self.test_commands(whole_assembled, assembled_flags)
 
 
 def plan(root, paths, mode, all_requested=False):
-    operations = ("clippy", "test") if mode == "check" else (mode,)
-    move_binary = cargo_command("build", ["-p", "checklist-cli", "--bin", "checklist"])
-    exemptions = sorted(paths & WORKSPACE_INPUTS)
-    if all_requested or exemptions:
-        reason = "--all requested" if all_requested else f"changed {', '.join(exemptions)}"
-        commands = []
-        for op in operations:
-            if op == "test":
-                commands.append(move_binary)
-            flags = ["--workspace", "--all-targets"] if op == "clippy" else ["--workspace"]
-            if op == "test":
-                flags.extend(assembled_test_flags(set(SERVICE_GATES)))
-            commands.append(cargo_command(op, flags))
-        return f"Whole workspace ({reason}).", commands, set(SERVICE_GATES)
+    selected = Selection(mode)
+    workspace_inputs = sorted(paths & WORKSPACE_INPUTS)
+    selected.workspace = all_requested or bool(workspace_inputs)
+    sources = {path for path in paths - WORKSPACE_INPUTS if source_input(path)}
+    if sources and not all_requested:
+        routes = WorkspaceRoutes(root, workspace_packages(root))
+        for path in sources:
+            selected.add(*routes.for_path(path, build_only=mode == "build"))
 
-    source_paths = {
-        path for path in paths
-        if any(within(path, prefix) for prefix in (*DIFFTEST_INPUTS, *ASSEMBLED_EXTERNAL))
-        or (not path.startswith("docs/")
-            and PurePosixPath(path).suffix.lower() not in {".md", ".rst", ".adoc"})
-    }
-    if not source_paths:
+    commands = list(selected.commands())
+    if selected.workspace:
+        reason = "--all requested" if all_requested else f"changed {', '.join(workspace_inputs)}"
+        return f"Whole workspace ({reason}).", commands, set(SERVICE_GATES)
+    if not commands:
         return "No affected Rust packages or differential gates.", [], set()
-    packages, difftest_lib, gates = affected_sets(
-        root, source_paths, workspace_packages(root), build_only=mode == "build"
-    )
-    if not packages and not difftest_lib and not gates:
-        return "No affected Rust packages or differential gates.", [], set()
-    if mode == "build" and difftest_lib and not gates:
-        packages.add(DIFFTEST)
-    package_flags = [arg for name in sorted(packages) for arg in ("-p", name)]
-    gate_flags = [arg for name in sorted(gates) for arg in ("--test", name)]
-    commands = []
-    for op in operations:
-        if op == "test" and {"move_export", "move_import"} & gates:
-            commands.append(move_binary)
-        if package_flags:
-            flags = [*package_flags, "--all-targets"] if op == "clippy" else package_flags
-            commands.append(cargo_command(op, flags))
-        if op == "build" and gates:
-            commands.append(cargo_command("test", ["-p", DIFFTEST, *gate_flags, "--no-run"]))
-        elif op != "build" and (difftest_lib or gates):
-            lib_flags = ["--lib"] if difftest_lib else []
-            features = assembled_test_flags(gates) if op == "test" else []
-            commands.append(cargo_command(op, ["-p", DIFFTEST, *lib_flags, *gate_flags, *features]))
-    return "Affected Cargo commands:", commands, gates & SERVICE_GATES.keys()
+    return "Affected Cargo commands:", commands, selected.gates & SERVICE_GATES.keys()
 
 
 def main():
@@ -352,12 +477,10 @@ def main():
                 gate: missing_service_input(gate)
                 for gate in sorted(gates)
             }
-            assembled = gates & ASSEMBLED_SERVICE_GATES
-            if any(missing[gate] for gate in assembled):
-                delegated = assembled
-                for gate in sorted(delegated):
-                    detail = f" ({missing[gate]} unset)" if missing[gate] else ""
-                    print(f"{gate} assembled cases delegated to service-gates.sh{detail}", flush=True)
+            delegated = {gate for gate in gates & ASSEMBLED_SERVICE_GATES if missing[gate]}
+            for gate in sorted(delegated):
+                print(f"{gate} assembled cases delegated to service-gates.sh ({missing[gate]} unset)",
+                      flush=True)
             if not args.run:
                 for gate, variable in missing.items():
                     if variable and gate not in delegated:

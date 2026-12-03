@@ -1,6 +1,7 @@
 mod drive;
 mod journal;
 mod reconcile;
+#[cfg(feature = "difftest-fixture")]
 mod restore;
 mod sweep;
 

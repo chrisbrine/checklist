@@ -3,6 +3,7 @@ mod dependencies;
 pub mod framing;
 mod health;
 mod listener;
+#[cfg(feature = "difftest-fixture")]
 pub mod parts;
 mod private_backup;
 mod routing;
@@ -11,7 +12,7 @@ mod tls;
 
 use axum::{Router, http::uri::Authority};
 use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
-use checklist_store::Store;
+use checklist_store_runtime::Store;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
@@ -36,12 +37,9 @@ pub async fn run_private_backup_worker(
     private_backup::run(root).await
 }
 
-pub async fn run_with_client_routes(application: Router) -> Result<(), Box<dyn Error>> {
-    run_with_routes(application, Router::new()).await
-}
-
 /// Explicit document routes receive the larger ingress limit. Both routers
 /// share the request, decode and queued output budget.
+#[cfg(feature = "difftest-fixture")]
 pub async fn run_with_routes(application: Router, documents: Router) -> Result<(), Box<dyn Error>> {
     serve(application, documents, false).await
 }
@@ -92,7 +90,7 @@ async fn serve(
     );
     log_listening();
     tokio::select! {
-        result = &mut serve => { result?; }
+        _result = &mut serve => { _result?; }
         () = shutdown => {
             probes.start_quiescing();
             control.graceful_shutdown(Some(DRAIN_TIMEOUT));
@@ -130,7 +128,7 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
         #[cfg(unix)]
         tokio::select! {
             _ = terminate.recv() => tracing::info!(signal = "SIGTERM", "shutting down"),
-            result = signal::ctrl_c() => log_interrupt(result),
+            _result = signal::ctrl_c() => log_interrupt(_result),
         }
         #[cfg(not(unix))]
         log_interrupt(signal::ctrl_c().await);

@@ -116,11 +116,17 @@ impl Fixture {
             .unwrap();
         let mut tx = pool.begin().await.unwrap();
         for migration in [
-            include_str!("../../../../checklist-store/migrations/020000_baseline.sql"),
-            include_str!("../../../../checklist-store/migrations/020100_identity.sql"),
-            include_str!("../../../../checklist-store/migrations/030100_projects.sql"),
-            include_str!("../../../../checklist-store/migrations/040100_object_lifecycle.sql"),
-            include_str!("../../../../checklist-store/migrations/040200_object_retention.sql"),
+            include_str!("../../../../checklist-store-core/migrations/020000_baseline.sql"),
+            include_str!(
+                "../../../../checklist-store-core/migrations/020001_baseline_reservations.sql"
+            ),
+            include_str!(
+                "../../../../checklist-store-core/migrations/020002_baseline_transfers.sql"
+            ),
+            include_str!("../../../../checklist-store-core/migrations/020100_identity.sql"),
+            include_str!("../../../../checklist-store-core/migrations/030100_projects.sql"),
+            include_str!("../../../../checklist-store-core/migrations/040100_object_lifecycle.sql"),
+            include_str!("../../../../checklist-store-core/migrations/040200_object_retention.sql"),
         ] {
             sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
         }

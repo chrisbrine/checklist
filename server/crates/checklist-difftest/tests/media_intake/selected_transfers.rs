@@ -450,7 +450,7 @@ async fn transfer_in_progress(pool: &sqlx::PgPool, upload_id: Uuid) -> bool {
 
 async fn read_published_item(h: &Harness, manifest_id: &str, object_id: Uuid) -> (Value, Value) {
     let mut db = h.fixture.pool.acquire().await.unwrap();
-    let manifest = checklist_store::media_authoring::get_record(
+    let manifest = checklist_store_media_authoring::get_record(
         &mut db,
         PROJECT,
         "media_round_manifest",
@@ -464,7 +464,7 @@ async fn read_published_item(h: &Harness, manifest_id: &str, object_id: Uuid) ->
     let item = h
         .read_authoring(
             User::Owner,
-            checklist_store::media_authoring::Method::ItemGet,
+            checklist_store_media_authoring::Method::ItemGet,
             &json!({"round_id":manifest.body["round_id"],"item_id":member["item_id"]}),
         )
         .await;

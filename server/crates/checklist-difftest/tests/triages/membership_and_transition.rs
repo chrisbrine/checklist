@@ -382,7 +382,7 @@ async fn race_move_and_cancel(
     let move_admission = server.admission(a).await;
     let stale_admission = server.admission(a).await;
     let mut blocker = server.fixture.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut blocker, &server.project)
+    checklist_store_core::lock_project_work(&mut blocker, &server.project)
         .await
         .unwrap();
     let second = tokio::sync::Notify::new();

@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_retention::retention_records as retention;
 
 pub(super) async fn closed_ticket_with_unknown_change_time_is_kept() {
     let (_serial, f, _) = regression_fixture().await;
@@ -8,7 +9,7 @@ pub(super) async fn closed_ticket_with_unknown_change_time_is_kept() {
         .await
         .unwrap();
     let mut tx = f.pool.begin().await.unwrap();
-    store::save_closed_policy(
+    retention::save_closed_policy(
         &mut tx,
         PROJECT,
         ClosedPolicy {
@@ -90,7 +91,7 @@ pub(super) async fn archive_preview_and_cleanup_succeed_after_an_unrelated_commi
         let (lease, run) = start(&f, PROJECT, queued(receipt)).await;
         while_unrelated_commits(
             &f,
-            service.finish_queued(method, caller(), scope(PROJECT), &run, &lease, &Runner),
+            service.finish_queued(method, (caller(), scope(PROJECT)), &run, &lease, &Runner),
         )
         .await
         .unwrap();
@@ -169,7 +170,7 @@ async fn assert_foreign_preview_blocks_admission(f: &Fixture, job: &str, object:
     .unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     assert!(matches!(
-        store::recheck_archive_item(&mut tx, PROJECT, job, object, None).await,
+        retention::recheck_archive_item(&mut tx, PROJECT, job, object, None).await,
         Err(Error::RetentionUnproved)
     ));
     tx.rollback().await.unwrap();
@@ -189,7 +190,7 @@ async fn assert_active_attachment_descriptor(f: &Fixture, job: &str, object: Uui
     ).bind(job).bind(object).fetch_one(&f.pool).await.unwrap();
     assert_eq!(queued, exact);
     let mut tx = f.pool.begin().await.unwrap();
-    let admitted = store::recheck_archive_item(&mut tx, PROJECT, job, object, None)
+    let admitted = retention::recheck_archive_item(&mut tx, PROJECT, job, object, None)
         .await
         .unwrap();
     assert_eq!(serde_json::to_value(admitted).unwrap(), exact);

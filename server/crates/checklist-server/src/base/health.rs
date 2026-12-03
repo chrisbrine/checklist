@@ -32,7 +32,7 @@ pub(super) struct Probes {
     starting: Arc<AtomicBool>,
     quiescing: Arc<AtomicBool>,
     metrics: Arc<Metrics>,
-    store: Option<Arc<checklist_store::Store>>,
+    store: Option<Arc<checklist_store_runtime::Store>>,
 }
 
 #[derive(Default)]
@@ -55,7 +55,7 @@ impl Probes {
         }
     }
 
-    pub(super) fn attach_store(&mut self, store: Arc<checklist_store::Store>) {
+    pub(super) fn attach_store(&mut self, store: Arc<checklist_store_runtime::Store>) {
         self.store = Some(store);
     }
 

@@ -2,7 +2,7 @@ pub(super) async fn assert_deliveries(
     server: &crate::assembly::Assembly,
     message: &str,
     state: &str,
-    recipients: &[(&checklist_store::identity::Credentials, &str)],
+    recipients: &[(&checklist_store_identity::Credentials, &str)],
 ) {
     let actual: Vec<(String, String, Option<String>, String)> = sqlx::query_as(
         "SELECT recipient_session_id::text,recipient_generation::text,recipient_role,state

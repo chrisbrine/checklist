@@ -2,10 +2,9 @@
 //! machine performs OS and provider verification before it signs.
 
 use checklist_domain::identity::BrokerBinding;
-use checklist_store::{
-    Error,
-    identity::{AgentEnroll, AuthError, Challenge, Credentials, IdentityService, RefreshFinish},
-};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_identity::{Challenge, Credentials, RefreshFinish};
+use checklist_store_runtime::identity::{AgentEnroll, IdentityService};
 use uuid::Uuid;
 
 pub async fn challenge(

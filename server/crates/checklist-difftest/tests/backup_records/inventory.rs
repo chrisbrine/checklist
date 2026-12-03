@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_records_service::backup_records as record_service;
 
 pub(crate) async fn retention_crosses_inventory_pages() {
     let f = Fixture::new().await;
@@ -170,12 +171,11 @@ pub(crate) async fn large_restore_preview_preserves_the_owner_projection() {
     };
     f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             &run,
             &lease,
             &Runner,
-            async |db| records::finish_restore(db, &run, &lease, &verified).await,
+            async |db| record_service::finish_restore(db, &run, &lease, &verified).await,
         )
         .await
         .unwrap();

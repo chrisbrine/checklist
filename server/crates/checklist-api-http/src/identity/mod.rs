@@ -15,10 +15,8 @@ use axum::{
     routing::post,
 };
 use checklist_domain::identity::{Audience, Signature};
-use checklist_store::{
-    Error,
-    identity::{AuthError, IdentityService, OwnerHeaders},
-};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_runtime::identity::{IdentityService, OwnerHeaders};
 use serde_json::{Value, json};
 use std::sync::Arc;
 pub use strict_json::StrictJson;

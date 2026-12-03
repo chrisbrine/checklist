@@ -3,14 +3,13 @@ use checklist_api::native_handoff as api;
 use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, MachineApproval, Permission, WorkspaceApproval,
 };
-use checklist_store::{
-    Error,
-    admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal},
-    desktop_observations::{DesktopProvider, Target},
-    identity::{AuthError, Credentials, Mutation},
-    native_handoff::{ATTACH, PREPARE, START},
-    projects::{Read, ResourceView},
-};
+use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_core::{AuthError, Error};
+use checklist_store_identity::Credentials;
+use checklist_store_native_service::desktop_observations::{DesktopProvider, Target};
+use checklist_store_projects::{Read, ResourceView};
+use checklist_store_runtime::identity::Mutation;
+use checklist_store_runtime::native_handoff::{ATTACH, PREPARE, START};
 use serde_json::{Value, json};
 use uuid::Uuid;
 

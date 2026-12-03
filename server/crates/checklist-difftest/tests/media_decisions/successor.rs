@@ -3,10 +3,8 @@ use crate::{
     identity_fixture::{PROJECT, Signed, sign_command},
     scenarios::publication,
 };
-use checklist_store::{
-    media_authoring::{self as authoring, Method as A, get_record},
-    media_decisions::{Method as M, target_candidates},
-};
+use checklist_store_media_authoring::{self as authoring, Method as A, get_record};
+use checklist_store_media_decisions::{Method as M, target_candidates};
 use serde_json::{Value, json};
 
 pub(crate) async fn run() {

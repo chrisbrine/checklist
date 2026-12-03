@@ -21,3 +21,6 @@ serde_jcs.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing"] }
 uuid.workspace = true
+
+[lints]
+workspace = true

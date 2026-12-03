@@ -13,7 +13,8 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use checklist_domain::identity::{Audience, Permission};
-use checklist_store::{media_authoring::Method, owner_inbox::WorkspaceCursorKey};
+use checklist_store_media_authoring::Method;
+use checklist_store_owner_service::owner_inbox::WorkspaceCursorKey;
 use identity_fixture::{
     Fixture, Key, OTHER_PROJECT, OWNER_ID, PROJECT, native_binding, pair, sign_command,
 };
@@ -301,7 +302,7 @@ async fn media_draft(fixture: &Fixture) -> Value {
 }
 
 async fn author(fixture: &Fixture, method: Method, args: Value) -> Value {
-    use checklist_store::admission::{ReceiptBody, ReceiptOutcome, Terminal};
+    use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
     let signed = sign_command(fixture, method.name(), Some(PROJECT), &args).await;
     let receipt = fixture
         .service

@@ -1,6 +1,6 @@
 use super::*;
 use crate::identity_fixture::Key;
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::RequestBuilder;
 
 pub(super) async fn run() {

@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_retention::retention_records as retention;
 
 pub(super) async fn closed(f: &Fixture) -> Value {
     for (id, n, status, trashed, age) in [
@@ -16,7 +17,7 @@ pub(super) async fn closed(f: &Fixture) -> Value {
          VALUES ('pending-exec',$1,'pending-check','source_execution',1,'running','{}')",
     ).bind(PROJECT).execute(&f.pool).await.unwrap();
     let mut tx = f.pool.begin().await.unwrap();
-    store::save_closed_policy(
+    retention::save_closed_policy(
         &mut tx,
         PROJECT,
         ClosedPolicy {
@@ -39,7 +40,7 @@ pub(super) async fn closed(f: &Fixture) -> Value {
 pub(super) async fn done_and_routine_retention(f: &Fixture, service: &Retention) {
     ticket(f, "done-evidence", 9, "done", false, 0).await;
     let mut tx = f.pool.begin().await.unwrap();
-    store::save_closed_policy(&mut tx, PROJECT, ClosedPolicy::default())
+    retention::save_closed_policy(&mut tx, PROJECT, ClosedPolicy::default())
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -156,7 +157,7 @@ async fn wake_backup_waiters(f: &Fixture, object: Uuid) {
 async fn assert_done_evidence_invalidated_by_reopen(f: &Fixture, id: &str, object: Uuid) {
     let mut tx = f.pool.begin().await.unwrap();
     assert_eq!(
-        store::recheck_ticket_item(&mut tx, PROJECT, id, object, None)
+        retention::recheck_ticket_item(&mut tx, PROJECT, id, object, None)
             .await
             .unwrap()
             .object_id,
@@ -167,7 +168,7 @@ async fn assert_done_evidence_invalidated_by_reopen(f: &Fixture, id: &str, objec
         .execute(&f.pool).await.unwrap();
     let mut tx = f.pool.begin().await.unwrap();
     assert!(matches!(
-        store::recheck_ticket_item(&mut tx, PROJECT, id, object, None).await,
+        retention::recheck_ticket_item(&mut tx, PROJECT, id, object, None).await,
         Err(Error::RetentionUnproved)
     ));
     tx.rollback().await.unwrap();

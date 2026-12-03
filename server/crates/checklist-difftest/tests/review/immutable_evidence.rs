@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_authority::prepare;
 
 pub(crate) async fn exact_direction_cursor() {
     let case = Case::new().await;
@@ -156,7 +157,7 @@ async fn claim_file(case: &Case, task: &Value, agent: usize, namespace: &str, pa
     .unwrap();
     let args = json!({"task_id":id(task),"expected_revision":task["revision"],"file_scopes":[{"path":path,"access":"write"}]});
     let mut db = case.fixture.pool.begin().await.unwrap();
-    let prepared = authority::prepare(&mut db, "work_claim", PROJECT, &args, Some(&proof))
+    let prepared = prepare(&mut db, "work_claim", PROJECT, &args, Some(&proof))
         .await
         .unwrap();
     let work = authority::apply(

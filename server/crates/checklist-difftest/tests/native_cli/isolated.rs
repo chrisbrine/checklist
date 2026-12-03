@@ -7,7 +7,7 @@ use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, EnrollmentTarget, KeyPurpose, PublicKey, Signature,
     encode_secret,
 };
-use checklist_store::identity::{Credentials, PairFinish, PairStart};
+use checklist_store_identity::{Credentials, PairFinish, PairStart};
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},

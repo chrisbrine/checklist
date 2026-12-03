@@ -246,7 +246,7 @@ pub(super) async fn assert_no_inline_text(h: &Harness, input: &ArbitraryText) {
         ("media_intake_plan", &input.intake["plan_id"]),
     ] {
         let mut db = h.fixture.pool.acquire().await.unwrap();
-        let record = checklist_store::media_authoring::get_record(
+        let record = checklist_store_media_authoring::get_record(
             &mut db,
             PROJECT,
             family,

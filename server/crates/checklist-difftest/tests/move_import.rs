@@ -7,7 +7,7 @@ pub mod identity_fixture;
 #[path = "move_import/review_findings.rs"]
 mod review_findings;
 
-use checklist_store::importer::{Digest, Error, Importer};
+use checklist_store_records::importer::{Digest, Error, Importer};
 use fixture::{Key, Services, Synthetic, Target};
 
 #[tokio::test]

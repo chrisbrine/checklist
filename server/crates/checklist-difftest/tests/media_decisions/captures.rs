@@ -2,7 +2,8 @@ use crate::{
     harness::{Harness, Pending},
     identity_fixture::{OTHER_PROJECT, PROJECT},
 };
-use checklist_store::media_decisions::{DeletionProgress, PreparedDeletion};
+use checklist_store_media_service::media_decisions::{DeletionProgress, PreparedDeletion};
+use checklist_store_runtime::base::fixture::admission;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -359,7 +360,10 @@ async fn interrupt_at_capture_boundary(
     if !*interrupted && boundary {
         *interrupted = true;
         seed_capture_history(h, attachment).await;
-        h.fixture.store.restart_operations().await.unwrap();
+        admission(&h.fixture.store)
+            .restart_operations()
+            .await
+            .unwrap();
         return true;
     }
     false

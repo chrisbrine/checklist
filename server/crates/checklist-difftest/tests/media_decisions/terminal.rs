@@ -1,12 +1,10 @@
 use crate::{identity_fixture::PROJECT, round_fixture::RoundFixture};
-use checklist_store::media_authoring::Method as A;
+use checklist_store_media_authoring::Method as A;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use checklist_store::{
-    admission::TransactionWork,
-    media_decisions::{Fault, TerminalMediaNotes, ticket_terminated},
-};
+use checklist_store_admission::TransactionWork;
+use checklist_store_media_decisions::{Fault, TerminalMediaNotes, ticket_terminated};
 use sqlx::PgConnection;
 use std::sync::Mutex;
 
@@ -140,7 +138,7 @@ async fn transition(
     notes: &Notes,
     task: &str,
     status: &str,
-) -> Vec<checklist_store::events::EventDraft> {
+) -> Vec<checklist_store_events::EventDraft> {
     let mut db = pool.begin().await.unwrap();
     sqlx::query(
         "UPDATE checklist.tickets SET status_id=$3,revision=revision+1
@@ -322,7 +320,7 @@ impl TerminalMediaNotes for NoInline {
         _: &mut sqlx::PgConnection,
         _: &str,
         _: &str,
-    ) -> Result<Option<Value>, checklist_store::media_decisions::Fault> {
+    ) -> Result<Option<Value>, checklist_store_media_decisions::Fault> {
         Ok(None)
     }
     async fn append(
@@ -333,8 +331,8 @@ impl TerminalMediaNotes for NoInline {
         _: &str,
         _: Option<&Value>,
     ) -> Result<
-        checklist_store::admission::TransactionWork<String>,
-        checklist_store::media_decisions::Fault,
+        checklist_store_admission::TransactionWork<String>,
+        checklist_store_media_decisions::Fault,
     > {
         panic!("the ticket writer must only freeze durable warning work")
     }
@@ -342,7 +340,8 @@ impl TerminalMediaNotes for NoInline {
 
 #[tokio::test]
 async fn terminal_media_warning_restarts_after_one_bounded_page() {
-    use checklist_store::{Store, admission::AdmissionKey};
+    use checklist_store_admission::proof::AdmissionKey;
+    use checklist_store_runtime::Store;
     let h = RoundFixture::new().await;
     h.seed_type().await;
     let pool = &h.fixture.pool;

@@ -2,21 +2,20 @@
 members = ["crates/*"]
 resolver = "3"
 
-# Clippy's JSON audit enforces the ratchet. Promote these to deny once the
-# baseline is empty and all members can inherit them without breaking builds.
+# The JSON audit also checks source structure and the historical ratchet.
 [workspace.lints.rust]
-unused = { level = "warn", priority = -1 }
-dead_code = "warn"
-unreachable_code = "warn"
-unreachable_pub = "warn"
+unused = { level = "deny", priority = -1 }
+dead_code = "deny"
+unreachable_code = "deny"
+unreachable_pub = "deny"
 
 [workspace.lints.clippy]
-allow_attributes = "warn"
-allow_attributes_without_reason = "warn"
-too_many_lines = "warn"
-cognitive_complexity = "warn"
-too_many_arguments = "warn"
-excessive_nesting = "warn"
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+too_many_lines = "deny"
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+excessive_nesting = "deny"
 
 [workspace.package]
 version = "0.1.0"

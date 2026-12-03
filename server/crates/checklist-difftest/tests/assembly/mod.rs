@@ -1,13 +1,12 @@
 mod launch;
 pub mod operation_wait;
 pub mod reference;
-
 use crate::identity_fixture::{Fixture, Key, command_digest, machine_approval, native_binding};
 use checklist_client::{commands, transport::Trust};
 use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, Envelope, MachineApproval, Permission,
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::{Client, Method, RequestBuilder, Response, StatusCode, Url, header};
 use serde_json::{Value, json};
 use std::{
@@ -21,7 +20,6 @@ use std::{
     sync::Once,
 };
 use uuid::Uuid;
-
 /// Launch the shipping executable in a separate, disposable database. Test
 /// enrollment uses the same verifier as the identity component fixture.
 pub struct Assembly {
@@ -36,7 +34,6 @@ pub struct Assembly {
     child: ServerProcess,
     _edge: EdgeTask,
 }
-
 impl Assembly {
     pub fn request(&self, method: Method, path: &str) -> RequestBuilder {
         assert!(path.starts_with('/') && !path.starts_with("//"));
@@ -261,14 +258,12 @@ impl Assembly {
             return (status, body);
         }
         let terminal = self.wait_for_terminal(caller, project, &body).await;
-        let status = if terminal["error"].is_null() {
-            StatusCode::OK
-        } else {
-            StatusCode::CONFLICT
+        let status = match terminal["error"] {
+            Value::Null => StatusCode::OK,
+            _ => StatusCode::CONFLICT,
         };
         (status, terminal)
     }
-
     pub async fn wait_operation(
         &self,
         caller: &Credentials,
@@ -277,9 +272,7 @@ impl Assembly {
         seconds: &str,
     ) -> (StatusCode, Value) {
         let mut query = vec![("wait_seconds", seconds)];
-        if let Some(project) = project {
-            query.push(("project_id", project));
-        }
+        query.extend(project.map(|id| ("project_id", id)));
         let response = self
             .get_query(&format!("/v1/operations/{operation}/wait"), caller, &query)
             .send()
@@ -290,7 +283,6 @@ impl Assembly {
             .unwrap_or_else(|_| operation_wait::no_error_code());
         (status, body)
     }
-
     pub async fn owner_headers(
         &self,
         method: &str,
@@ -475,7 +467,6 @@ pub async fn json_response(
 ) -> (header::HeaderMap, Value) {
     response_json(send(request).await, status).await
 }
-
 pub async fn response_json(reply: Response, status: StatusCode) -> (header::HeaderMap, Value) {
     let actual = reply.status();
     let path = route_template(reply.url());
@@ -519,7 +510,6 @@ pub async fn response_bytes(mut reply: Response) -> Vec<u8> {
         bytes.extend_from_slice(&chunk);
     }
 }
-
 fn required_path(variable: &str) -> PathBuf {
     env::var_os(variable)
         .map(PathBuf::from)

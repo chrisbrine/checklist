@@ -46,16 +46,15 @@ use checklist_object_recovery::{
     cleanup::Error,
     cleanup::{Cleanup, Filter, Step, WorkerPermit},
 };
-use checklist_store::{
-    Error as StoreError,
-    admission::{
-        Access, Authorize, Caller, IssuerKind, OperationRun, ReceiptBody, ReceiptOutcome, Scope,
-        Terminal,
-    },
-    backup_records::{self, BackupRecords},
-    identity::Mutation,
-    queues::{Lease, WorkerLane},
+use checklist_store_admission::queues::{Lease, WorkerLane};
+use checklist_store_admission::{
+    Access, Authorize, Caller, IssuerKind, OperationRun, ReceiptBody, ReceiptOutcome, Scope,
+    Terminal,
 };
+use checklist_store_core::Error as StoreError;
+use checklist_store_records::backup_records;
+use checklist_store_runtime::backup_records::BackupRecords;
+use checklist_store_runtime::identity::Mutation;
 use serde_json::json;
 use sqlx::{PgConnection, PgPool};
 use std::{
@@ -501,8 +500,7 @@ async fn publish_finished_backup(
     let mut verified = Some(verified);
     g.f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             run,
             lease,
             &Runner,
@@ -515,7 +513,7 @@ async fn publish_finished_backup(
             .operation_get(owner(), Scope::Installation, operation, &Runner)
             .await
             .unwrap();
-    let checklist_store::admission::OperationState::Succeeded(ReceiptBody::Inline(result)) =
+    let checklist_store_admission::OperationState::Succeeded(ReceiptBody::Inline(result)) =
         operation_result.state
     else {
         panic!("capture publication failed: {:?}", operation_result.state);

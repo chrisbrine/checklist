@@ -1,10 +1,8 @@
 use super::{Caller, Failure, Intent, Issuer, ObjectCommands, append_transfer};
 use axum::http::StatusCode;
 use checklist_object_operations::{reads::Lease, uploads::Upload};
-use checklist_store::{
-    Error,
-    admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal},
-};
+use checklist_store_admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_core::Error;
 use serde_json::{Value, json};
 
 pub(super) async fn project_result(
@@ -27,7 +25,7 @@ pub(super) async fn project_result(
             OperationState::Succeeded(body) => Terminal::Success(body),
             OperationState::Failed(error) => error,
             OperationState::Interrupted(interruption) => {
-                use checklist_store::admission::Interruption;
+                use checklist_store_admission::Interruption;
                 let code = match interruption {
                     Interruption::Interrupted => "OPERATION_INTERRUPTED",
                     Interruption::Restored => "OPERATION_RESTORED",

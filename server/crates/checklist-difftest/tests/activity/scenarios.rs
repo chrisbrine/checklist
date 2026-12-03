@@ -11,20 +11,18 @@ use checklist_api::{
     base::limits::{MIB, PART_BYTES, TRANSIENT_BYTES},
 };
 use checklist_domain::identity::{Audience, EnrollmentPurpose, KeyPurpose, Permission};
-use checklist_store::{
-    Error, Store,
-    activity::{
-        ActivityRequest, AuthorizeActivity, Coverage, CursorKey, EventPage, HealthAnswer,
-        HealthFacts, HealthLookup, HealthTarget, HistoryQuery, HistorySubject, Progress, Start,
-        health_get, health_respond,
-    },
-    admission::{ReceiptBody, ReceiptOutcome, Terminal},
-    base::{Identity, InitialMode},
-    communication,
-    events::{EventMonth, RetirementApproval},
-    identity::{Credentials, IdentityService},
-    projects::ReadError,
+use checklist_store_activity::{CursorKey, EventPage, HistoryQuery, HistorySubject, Start};
+use checklist_store_activity_service::activity::{
+    ActivityRequest, HealthAnswer, HealthFacts, HealthLookup, HealthTarget, Progress,
 };
+use checklist_store_activity_service::events::{EventMonth, RetirementApproval};
+use checklist_store_admission::{ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_core::{Error, Identity, InitialMode};
+use checklist_store_identity::Credentials;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::activity::{AuthorizeActivity, Coverage, health_get, health_respond};
+use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::{Store, communication};
 use futures_util::StreamExt;
 use serde_json::{Value, json, value::RawValue};
 use sqlx::{PgConnection, PgPool};

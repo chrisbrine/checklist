@@ -226,7 +226,7 @@ async fn record_human_answer(
         signed.command("human_request_answer",Some(PROJECT),&args),|db,proof| {
             let payload = args.clone();
             Box::pin(async move {
-                checklist_store::projects::lock_project_work(db,PROJECT).await?;
+                checklist_store_core::lock_project_work(db,PROJECT).await?;
                 sqlx::query("INSERT INTO checklist.request_responses(project_id,id,request_id,revision,form_revision,origin,
                     proof_id,created_at,payload) VALUES($1,$2,$3,1,1,'owner_verified',$4,statement_timestamp(),$5)")
                     .bind(PROJECT).bind(response).bind(request).bind(proof.proof_id()).bind(payload).execute(&mut *db).await?;
@@ -393,7 +393,7 @@ async fn bind_human_gate_request(
         .bind(PROJECT).bind(request).bind(id(task)).bind(artifact).bind(submitted["manifest_id"].as_str())
         .bind(sha.as_bytes()).bind(json!({"questions":[{"id":"approve","type":"approval"}]}))
         .execute(&mut *db).await.unwrap();
-    checklist_store::projects::lock_project_work(&mut db, PROJECT)
+    checklist_store_core::lock_project_work(&mut db, PROJECT)
         .await
         .unwrap();
     review::bind_human_gate(

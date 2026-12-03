@@ -1,4 +1,6 @@
 use super::*;
+use checklist_store_records_service::backup_records as record_service;
+use checklist_store_runtime::base::fixture::admission;
 
 async fn wait_for_advisory_lock(f: &Fixture, pid: i32) {
     timeout(std::time::Duration::from_secs(5), async {
@@ -176,13 +178,13 @@ async fn publish_before_prune(f: &Fixture, service: &BackupRecords, selection: S
     let (staged, wait_staged) = oneshot::channel();
     let (commit, wait_commit) = oneshot::channel();
     let publish = f.store.finish_operation(
-        owner(),
-        Scope::Installation,
+        (owner(), Scope::Installation),
         &run,
         &lease,
         &Runner,
         async |db| {
-            let result = records::publish_verified_backup(db, published_first, verified).await?;
+            let result =
+                record_service::publish_verified_backup(db, published_first, verified).await?;
             staged.send(()).unwrap();
             wait_commit.await.unwrap();
             Ok(result)
@@ -233,8 +235,7 @@ async fn prune_before_publication(
     );
     let (started, wait_started) = oneshot::channel();
     let publish = f.store.finish_operation(
-        owner(),
-        Scope::Installation,
+        (owner(), Scope::Installation),
         &run,
         &lease,
         &Runner,
@@ -243,7 +244,7 @@ async fn prune_before_publication(
                 .fetch_one(&mut *db)
                 .await?;
             started.send(pid).unwrap();
-            records::publish_verified_backup(db, published_second, verified).await
+            record_service::publish_verified_backup(db, published_second, verified).await
         },
     );
     let (published, ()) = tokio::join!(publish, async {
@@ -261,7 +262,7 @@ async fn assert_source_protection_until_release(
     reviewed: Digest,
 ) {
     let mut tx = f.pool.begin().await.unwrap();
-    records::release_restore_hold(&mut tx, operation)
+    record_service::release_restore_hold(&mut tx, operation)
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -269,13 +270,13 @@ async fn assert_source_protection_until_release(
         kept(&preview(f).await, old, "in_use"),
         "a queued operation cannot release its source"
     );
-    f.store.restart_operations().await.unwrap();
+    admission(&f.store).restart_operations().await.unwrap();
     assert!(
         kept(&preview(f).await, old, "in_use"),
         "interruption is not byte reconciliation"
     );
     let mut tx = f.pool.begin().await.unwrap();
-    records::release_restore_hold(&mut tx, operation)
+    record_service::release_restore_hold(&mut tx, operation)
         .await
         .unwrap();
     let admitted = records::admit_prune(&mut tx, Selection::Complete, reviewed)
@@ -317,7 +318,7 @@ async fn interrupt_restore(f: &Fixture, operation: Uuid, reclaim: bool) {
             Err(Error::EffectRequiresReconciliation)
         ));
     } else {
-        f.store.restart_operations().await.unwrap();
+        admission(&f.store).restart_operations().await.unwrap();
     }
 }
 
@@ -327,10 +328,8 @@ async fn assert_interrupted_restore<'a>(
     headers: [&'a OwnerHeaders; 2],
     view: impl AsyncFn(
         &'a OwnerHeaders,
-    ) -> Result<
-        checklist_store::admission::Receipt,
-        checklist_store::identity::AuthError,
-    >,
+    )
+        -> Result<checklist_store_admission::Receipt, checklist_store_core::AuthError>,
 ) {
     let (revision, terminal_at): (i64, OffsetDateTime) =
         sqlx::query_as("SELECT revision::bigint,terminal_at FROM checklist.operations WHERE id=$1")

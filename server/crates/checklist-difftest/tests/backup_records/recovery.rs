@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_runtime::base::fixture::admission;
 
 async fn failed_backup(f: &Fixture, service: &BackupRecords) -> (Uuid, String, OffsetDateTime) {
     let args = json!({"reason":"synthetic backup"});
@@ -16,8 +17,7 @@ async fn failed_backup(f: &Fixture, service: &BackupRecords) -> (Uuid, String, O
     let (id, lease, run) = start(f, receipt.outcome).await;
     f.store
         .finish_operation(
-            owner(),
-            Scope::Installation,
+            (owner(), Scope::Installation),
             &run,
             &lease,
             &Runner,
@@ -64,8 +64,8 @@ pub(super) async fn recovery(f: &Fixture, service: &BackupRecords) -> (Value, Va
     let enclosing = f.store.identity().incarnation;
     let (other, foreign) = seed_foreign_interruption(f).await;
     seed_recovery_receipts(f, &command, &expired_command, enclosing).await;
-    f.store.restart_operations().await.unwrap();
-    f.store.restart_operations().await.unwrap();
+    admission(&f.store).restart_operations().await.unwrap();
+    admission(&f.store).restart_operations().await.unwrap();
     assert!(matches!(
         state(f, foreign).await,
         OperationState::Interrupted(_)

@@ -2,11 +2,9 @@ use crate::{
     harness::{Harness, Permit, fault, scope},
     identity_fixture::{OTHER_PROJECT, PROJECT, Signed, sign_command},
 };
-use checklist_store::{
-    admission::{OperationState, ReceiptBody, ReceiptOutcome, Terminal},
-    media_authoring::Method as A,
-    media_decisions::Method as M,
-};
+use checklist_store_admission::{OperationState, ReceiptBody, ReceiptOutcome, Terminal};
+use checklist_store_media_authoring::Method as A;
+use checklist_store_media_decisions::Method as M;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -145,7 +143,7 @@ async fn assert_reader_hold(pool: &sqlx::PgPool, data: &Value, reader: Uuid) {
     let job = data["byte_deletion_receipt_id"].as_str().unwrap();
     let mut blocked = pool.begin().await.unwrap();
     assert!(
-        checklist_store::media_decisions::recheck_round_item(
+        checklist_store_media_decisions::recheck_round_item(
             &mut blocked,
             PROJECT,
             job,
@@ -161,7 +159,7 @@ async fn assert_reader_hold(pool: &sqlx::PgPool, data: &Value, reader: Uuid) {
         .await
         .unwrap();
     let mut reopened = pool.begin().await.unwrap();
-    let descriptor = checklist_store::media_decisions::recheck_round_item(
+    let descriptor = checklist_store_media_decisions::recheck_round_item(
         &mut reopened,
         PROJECT,
         job,
@@ -229,8 +227,7 @@ pub(super) async fn deletion_without_ticket_fences_a_preexisting_store_preview(h
         .fixture
         .store
         .finish_operation(
-            preview.caller(),
-            scope(),
+            (preview.caller(), scope()),
             &preview.run,
             &preview.lease,
             &Permit,
@@ -244,7 +241,7 @@ pub(super) async fn deletion_without_ticket_fences_a_preexisting_store_preview(h
 }
 
 async fn start_store_preview(h: &Harness) -> crate::harness::Pending {
-    use checklist_store::media_intake::Method as Intake;
+    use checklist_store_media_intake::Method as Intake;
     let other = h
         .author(
             A::RoundCreate,

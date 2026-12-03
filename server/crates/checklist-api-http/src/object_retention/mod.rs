@@ -9,13 +9,14 @@ use checklist_object_recovery::{
     backups::{ExportRequest, PreparedExport, VerifiedCapture},
     cleanup::{self, Apply, ClearSchedules, Filter, Page},
 };
-use checklist_store::{
-    Error,
-    admission::{CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork},
-    backup_records::{VerifiedBackup, publish_verified_backup},
-    identity::{AuthError, IdentityService, Mutation, OwnerCommand},
-    queues::{Job, enqueue_job},
+use checklist_store_admission::{
+    CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
+use checklist_store_core::{AuthError, Error};
+use checklist_store_queues::{Job, enqueue_job};
+use checklist_store_records::backup_records::VerifiedBackup;
+use checklist_store_records_service::backup_records::publish_verified_backup;
+use checklist_store_runtime::identity::{IdentityService, Mutation, OwnerCommand};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -246,7 +247,7 @@ async fn queue_export(
     project: &str,
     request: &ExportRequest,
     args: Value,
-    owner: &checklist_store::identity::VerifiedOwner,
+    owner: &checklist_store_runtime::identity::VerifiedOwner,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     let Some(digest) =
         checklist_object_recovery::backups::projection_available(db, project, request)
@@ -282,13 +283,13 @@ pub async fn finish_capture(
     .fetch_optional(&mut *db)
     .await?;
     if let Some(project) = worker_project {
-        checklist_store::backup_records::require_worker_storage_policy(
+        checklist_store_records::backup_records::require_worker_storage_policy(
             db,
             project.as_deref().ok_or(Error::Unauthorized)?,
         )
         .await?;
     }
-    checklist_store::backup_records::lock(db).await?;
+    checklist_store_records::backup_records::lock(db).await?;
     let exact:bool=sqlx::query_scalar(
         "SELECT EXISTS(SELECT FROM checklist.backup_capture_barriers c
            JOIN checklist.objects m ON m.id=c.manifest_part JOIN checklist.objects d ON d.id=c.database_part
@@ -396,9 +397,9 @@ pub async fn finish_prune(
     proof: checklist_object_recovery::backups::VerifiedRetirement,
 ) -> Result<(), Error> {
     let (generation, intent) = proof.into_binding();
-    checklist_store::backup_records::finish_retirement(
+    checklist_store_records::backup_records::finish_retirement(
         db,
-        &checklist_store::backup_records::Retirement {
+        &checklist_store_records::backup_records::Retirement {
             backup_id: generation.to_string(),
             intent,
         },

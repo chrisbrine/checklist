@@ -1,0 +1,172 @@
+use super::*;
+pub async fn handlers(
+    db: &mut PgConnection,
+    project: &str,
+    task: Option<&str>,
+    triage: Option<&str>,
+    audience: Audience,
+    sender: Option<&str>,
+) -> Result<Route, Fault> {
+    let mut route = Route::default();
+    let holder_label = if let Some(task) = task {
+        task_handlers(db, project, task, audience, sender, &mut route).await?
+    } else {
+        None
+    };
+    let orchestrator = orchestrator(db, project, task, triage).await?;
+    route.pickup = holder_label.is_none() && orchestrator.is_none();
+    if audience == Audience::Orchestrator && orchestrator.is_none() && triage.is_none() {
+        return Err(Fault::code("TRIAGE_ORCHESTRATOR_REQUIRED"));
+    }
+    if let Some(o) = orchestrator
+        && audience != Audience::Holder
+        && sender != Some(o.session_id.as_str())
+    {
+        resolve_orchestrator(
+            db,
+            project,
+            o,
+            (holder_label.as_deref(), audience),
+            &mut route,
+        )
+        .await?;
+    }
+    Ok(route)
+}
+async fn task_handlers(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+    audience: Audience,
+    sender: Option<&str>,
+    route: &mut Route,
+) -> Result<Option<String>, Fault> {
+    let mut holder_label = None;
+    let handlers = sqlx::query_as::<_, Handler>(
+            "WITH RECURSIVE current AS (
+               SELECT a.id,a.session_id,a.authorization_generation,
+                      a.parent_attempt_id,ARRAY[a.id] AS visited
+               FROM checklist.tickets t JOIN checklist.attempts a
+                 ON a.project_id=t.project_id AND a.task_id=t.id AND a.id=t.active_attempt_id
+               WHERE t.project_id=$1 AND t.id=$2 AND a.state='active'
+               UNION ALL
+               SELECT a.id,a.session_id,a.authorization_generation,a.parent_attempt_id, c.visited||a.id
+               FROM current c JOIN checklist.attempts a
+                 ON a.project_id=$1 AND a.task_id=$2 AND a.parent_attempt_id=c.id
+               WHERE a.state='active' AND NOT a.id=ANY(c.visited) AND cardinality(c.visited)<32
+             ) SELECT id::text,session_id::text,authorization_generation::bigint AS generation,
+                      parent_attempt_id IS NOT NULL AS child
+               FROM current WHERE session_id IS NOT NULL AND authorization_generation IS NOT NULL
+               ORDER BY child,session_id,id",
+        ).bind(project).bind(task).fetch_all(&mut *db).await?;
+    for h in handlers {
+        let Some(session) = recipient(db, project, &h.session_id)
+            .await?
+            .filter(|session| session.generation == h.generation)
+        else {
+            continue;
+        };
+        if holder_label.is_none() {
+            holder_label = Some(session.label.clone());
+        }
+        if audience != Audience::Orchestrator && sender != Some(h.session_id.as_str()) {
+            route.add(session.target(
+                if h.child {
+                    "registered_child"
+                } else {
+                    "handler"
+                },
+                Some(h.id),
+            ));
+        }
+    }
+    Ok(holder_label)
+}
+async fn orchestrator(
+    db: &mut PgConnection,
+    project: &str,
+    task: Option<&str>,
+    triage: Option<&str>,
+) -> Result<Option<Orchestrator>, Fault> {
+    let orchestrator = sqlx::query_as::<_, Orchestrator>(
+        "SELECT o.id::text,o.triage_id::text,g.name,t.key AS task_key,o.session_id::text,
+                o.authorization_generation::bigint AS generation,o.state
+         FROM checklist.triage_orchestrations o JOIN checklist.triages g
+           ON g.project_id=o.project_id AND g.id=o.triage_id
+         LEFT JOIN checklist.tickets t ON t.project_id=o.project_id AND t.id=$2
+         WHERE o.project_id=$1 AND o.ended_at IS NULL
+           AND o.triage_id=COALESCE($3,(SELECT m.triage_id FROM checklist.triage_memberships m
+                          WHERE m.project_id=$1 AND m.task_id=$2 AND m.exited_at IS NULL))",
+    )
+    .bind(project)
+    .bind(task)
+    .bind(triage)
+    .fetch_optional(&mut *db)
+    .await?;
+    Ok(orchestrator)
+}
+async fn resolve_orchestrator(
+    db: &mut PgConnection,
+    project: &str,
+    o: Orchestrator,
+    presentation: (Option<&str>, Audience),
+    route: &mut Route,
+) -> Result<(), Fault> {
+    let (holder_label, audience) = presentation;
+    let session = recipient(db, project, &o.session_id).await?;
+    if let Some(session) = session.filter(|s| s.generation == o.generation && o.state == "active") {
+        add_orchestrator(route, o, session, holder_label, audience);
+    } else if audience == Audience::Orchestrator {
+        return Err(Fault::code("RECIPIENT_CHANGED"));
+    } else if !route.targets.contains_key(&o.session_id) {
+        route.stale = Some(json!({
+            "state":"not_delivered_binding_stale","recipient_session_id":o.session_id,
+            "recipient_role":"triage_orchestrator","project_id":project,
+            "triage_id":o.triage_id,"orchestration_id":o.id,
+            "binding_authorization_generation":o.generation.to_string(),
+            "recipient_display":o.session_id,"reason":"The Triage orchestrator binding is stale."
+        }));
+    }
+    Ok(())
+}
+fn add_orchestrator(
+    route: &mut Route,
+    o: Orchestrator,
+    session: LiveSession,
+    holder_label: Option<&str>,
+    audience: Audience,
+) {
+    if route.targets.contains_key(&o.session_id) {
+        return;
+    }
+
+    let copy_label = if let Some(key) = o.task_key {
+        let label = match (holder_label, route.targets.is_empty(), audience) {
+            (Some(holder), false, _) => {
+                format!("Also sent to {holder}, which holds {key}.")
+            }
+            (Some(holder), true, Audience::Orchestrator) => {
+                format!("Sent to the Triage orchestrator only; {holder} holds {key}.")
+            }
+            (Some(holder), true, _) => format!("Sent by {holder}, which holds {key}."),
+            (None, _, _) => {
+                format!("{key} has no current holder; sent to the Triage orchestrator.")
+            }
+        };
+        let label_for_holders = format!(
+            "Also sent to {}, which orchestrates {}.",
+            session.label, o.name
+        );
+        for holder in route.targets.values_mut() {
+            holder.label = Some(label_for_holders.clone());
+        }
+        label
+    } else {
+        format!("Triage note for {}.", o.name)
+    };
+    let mut copy = session.target("triage_orchestrator", None);
+    copy.label = Some(copy_label);
+    copy.triage = Some(o.triage_id);
+    copy.orchestration = Some(o.id);
+    route.add(copy);
+}

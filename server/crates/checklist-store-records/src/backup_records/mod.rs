@@ -1,0 +1,93 @@
+//! Protected backup record effects within an admitted transaction.
+
+pub mod attention;
+pub mod generations;
+mod production_prune;
+mod publish;
+pub mod restore;
+pub mod validation;
+
+use checklist_store_core::Error;
+use checklist_store_events::EventDraft;
+use serde_json::Value;
+use sqlx::PgConnection;
+use uuid::Uuid;
+
+pub use generations::{
+    PruneError, Retirement, Selection, admit_prune, finish_retirement, prune_preview, retiring,
+    scan_prune_preview, stage_prune,
+};
+pub use production_prune::{complete_prune_member, next_prune_member, stage_prune_batch};
+pub use publish::{
+    RETENTION_JOB_KIND, VerifiedBackup, enqueue_retention, publish_verified_backup,
+    retention_completed_event,
+};
+/// Worker policy must also be rechecked at publication by the 4B worker
+/// policy, inside the terminal transaction.
+pub async fn require_worker_storage_policy(
+    db: &mut PgConnection,
+    project: &str,
+) -> Result<(), Error> {
+    let allowed: Option<bool> = sqlx::query_scalar(
+        "SELECT agent_rule_changes='allowed' AND NOT archived FROM checklist.projects WHERE id=$1 FOR SHARE",
+    ).bind(project).fetch_optional(db).await?;
+    if allowed == Some(true) {
+        Ok(())
+    } else {
+        Err(Error::Unauthorized)
+    }
+}
+
+/// Acquired after ordinary operation and project fences, before capture,
+/// retention decisions, restore holds and independent proof pins.
+pub async fn lock(db: &mut PgConnection) -> Result<(), Error> {
+    sqlx::query("SELECT checklist.lock_backup_records()")
+        .execute(db)
+        .await?;
+    Ok(())
+}
+
+/// Run inside isolated import before rotating authority. The move verifier
+/// supplies the enclosing incarnation sealed by the captured source manifest.
+pub async fn reconcile_captured_backup_operations(
+    db: &mut PgConnection,
+    verified_source_incarnation: Uuid,
+) -> Result<i64, Error> {
+    if verified_source_incarnation.is_nil() {
+        return Err(Error::InvalidInput);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT checklist.reconcile_captured_backup_operations($1)")
+            .bind(verified_source_incarnation)
+            .fetch_one(db)
+            .await?,
+    )
+}
+
+pub fn event(
+    project: Option<&str>,
+    entity: Option<&str>,
+    actor: &str,
+    kind: &str,
+    proof: Option<Uuid>,
+    payload: Value,
+) -> EventDraft {
+    EventDraft {
+        id: Uuid::new_v4(),
+        project_id: project.map(str::to_owned),
+        entity_id: entity.map(str::to_owned),
+        actor: actor.into(),
+        kind: kind.into(),
+        entity_kind: None,
+        entity_revision: None,
+        visibility: if project.is_some() {
+            "project"
+        } else {
+            "owner"
+        }
+        .into(),
+        visibility_key: None,
+        owner_proof_id: proof,
+        payload,
+    }
+}

@@ -1,0 +1,81 @@
+use super::*;
+pub(super) async fn attempt(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    args: &Value,
+    proof: Option<&VerifiedFiles>,
+) -> Result<Option<Attempt>> {
+    arg_revision(args, &work.ticket)?;
+    if work.binding.is_some() && work.settings["policy"]["agent_rule_changes"] != "allowed" {
+        return Err(Fault::code("POLICY_DENIED"));
+    }
+    let Some(attempt_id) = args.get("attempt_id").or_else(|| {
+        work.ticket
+            .get("active_attempt_id")
+            .filter(|v| !v.is_null())
+    }) else {
+        return Ok(None);
+    };
+    let attempt = attempts::load(db, work.project, id(attempt_id)?).await?;
+    if attempt.task != work.task {
+        return Err(Fault::code("NOT_FOUND"));
+    }
+    if attempt.state != "active" {
+        return Err(Fault::code("STALE_CLAIM"));
+    }
+    if !attempt.same_store(work.generation) {
+        let proof = proof.ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))?;
+        let prior = attempts::scopes(db, work.project, &attempt.id, false).await?;
+        if !compatible_files(&prior, proof) {
+            return Err(Fault::code("ROOT_MISMATCH"));
+        }
+    }
+    Ok(Some(attempt))
+}
+fn compatible_files(prior: &Scopes, proof: &VerifiedFiles) -> bool {
+    prior.files.is_empty()
+        || (proof.files().len() == prior.files.len()
+            && prior.files.iter().all(|old| {
+                proof.files().iter().any(|file| {
+                    file.storage_id == old.storage_id
+                        && file.canonical_path == old.canonical_path
+                        && file.access == old.access
+                })
+            }))
+}
+pub(super) async fn details(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    attempt: &Attempt,
+    args: &Value,
+    recover: bool,
+    reason: &str,
+) -> Result<Value> {
+    let details = if recover {
+        if args["action"] != "confirm_stopped_revoke" {
+            return Err(Fault::code("RECOVERY_REQUIRED"));
+        }
+        let observations = evidence_refs(args, "observation_refs")?;
+        let file_state = evidence_refs(args, "file_state_refs")?;
+        let details = json!({"recovery_reason":reason,"recovery_origin":work.actor.origin(),
+            "recovered_by":work.actor.principal,"recovery_session_id":work.binding.as_ref().map(|b| b.session.as_str()),
+            "stop_observation_refs":observations,"file_state_refs":file_state});
+        stop_runs(db, work, attempt, args, &details).await?;
+        details
+    } else {
+        attempts::require_no_source(db, work.project, attempt).await?;
+        let mut details = json!({"reason":reason});
+        if args.get("final_report").is_some() {
+            work.worker()?;
+            let report = required_text(args, "final_report", 32000)?;
+            details["final_report"] = json!(report);
+            details["final_report_author"] = json!(work.actor.principal);
+            details["final_report_origin"] = json!("agent");
+            details["final_report_sha256"] =
+                json!(checklist_domain::identity::Digest::hash(report.as_bytes()));
+        }
+        details
+    };
+
+    Ok(details)
+}

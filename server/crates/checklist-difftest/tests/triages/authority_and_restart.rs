@@ -322,7 +322,7 @@ async fn replace_then_remove(
 
 async fn race_member_exit_and_revocation(server: &Server, ticket: &Value, agent: &Credentials) {
     let mut blocker = server.fixture.pool.begin().await.unwrap();
-    checklist_store::projects::lock_project_work(&mut blocker, &server.project)
+    checklist_store_core::lock_project_work(&mut blocker, &server.project)
         .await
         .unwrap();
     let second = tokio::sync::Notify::new();

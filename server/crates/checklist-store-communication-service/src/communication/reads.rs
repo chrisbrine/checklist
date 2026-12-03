@@ -1,0 +1,209 @@
+mod inbox_page;
+mod inbox_projects;
+mod phases;
+mod received;
+use super::{routing, *};
+use checklist_domain::{
+    communication::{explicitly_received, preview},
+    identity::{Audience, Digest},
+};
+use checklist_store_communication::records::{
+    ACTIVE_DELIVERY_FIELDS, DELIVERY_FIELDS, MESSAGE_FIELDS, MESSAGE_JOINS, closed_status,
+    raw_message, route_receipt,
+};
+use checklist_store_identity::CredentialIdentity as Subject;
+use checklist_store_projects::{ReadError, ResourceView};
+use futures_util::TryStreamExt;
+pub use received::{ReceivedPage, ReceivedQuery, received, received_body};
+use serde::Serialize;
+use serde_json::value::RawValue;
+
+/// The 3I registry authorizes the exact project and participant, then calls this projection.
+pub async fn delivery_list(
+    db: &mut PgConnection,
+    project: &str,
+    id: &str,
+    task: Option<&str>,
+    triage: Option<&str>,
+    caller: &Subject,
+) -> Result<Value, ReadError> {
+    let (message_task, message_triage, conversation, created_at): (
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Value,
+    ) = sqlx::query_as(
+        "SELECT m.task_id::text,m.triage_id::text,m.conversation_id::text,to_jsonb(m.created_at)
+         FROM checklist.messages m LEFT JOIN checklist.tickets t
+           ON t.project_id=m.project_id AND t.id=m.task_id
+         WHERE m.project_id=$1 AND m.id=$2 AND NOT COALESCE(t.purged,false)",
+    )
+    .bind(project)
+    .bind(id)
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Error::NotFound)?;
+    let (subject, selected, scoped) = match (task, triage) {
+        (Some(task), None) => ("task_id", task, message_task.as_deref()),
+        (None, Some(triage)) if message_task.is_none() => {
+            ("triage_id", triage, message_triage.as_deref())
+        }
+        _ => return Err(Error::InvalidInput.into()),
+    };
+    if scoped != Some(selected) || !matches!(caller.audience, Audience::Owner | Audience::Agent) {
+        return Err(Error::NotFound.into());
+    }
+    if let Some(conversation) = conversation.as_deref()
+        && caller.audience != Audience::Owner
+        && !exact_participant(
+            db,
+            project,
+            conversation,
+            caller.id.as_str(),
+            caller.generation,
+        )
+        .await?
+    {
+        return Err(Error::NotFound.into());
+    }
+    let deliveries = phases::deliveries(db, project, id).await?;
+    let mut data = json!({"message_id":id,"deliveries":deliveries});
+    data[subject] = json!(selected);
+    if deliveries.is_empty() {
+        data["delivery_status"] = json!("saved_for_pickup");
+        data["created_at"] = created_at;
+    }
+    Ok(data)
+}
+
+async fn exact_participant(
+    db: &mut PgConnection,
+    project: &str,
+    conversation: &str,
+    session: &str,
+    generation: i64,
+) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM checklist.conversation_participants
+          WHERE project_id=$1 AND conversation_id=$2 AND session_id=$3 AND generation=$4)",
+    )
+    .bind(project)
+    .bind(conversation)
+    .bind(session)
+    .bind(generation)
+    .fetch_one(db)
+    .await?)
+}
+
+/// The allowed encoded size after deducting the transport envelope. MCP includes
+/// a second copy of the result encoded as a JSON string.
+#[derive(Clone, Copy)]
+pub struct InboxBudget {
+    pub bytes: usize,
+    pub include_text_copy: bool,
+}
+
+const DEFAULT_INBOX_BYTES: usize = 2 * 1024 * 1024;
+const MAX_INBOX_ROWS: i64 = 10_000;
+
+fn inbox_too_large() -> ReadError {
+    ReadError::Rule("RESULT_TOO_LARGE", json!({}))
+}
+
+impl InboxBudget {
+    fn charge(&mut self, part: &str) -> Result<(), ReadError> {
+        let mut cost = part.len();
+        if self.include_text_copy {
+            cost += part.len();
+            for byte in part.bytes() {
+                cost += match byte {
+                    b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
+                    0..=31 => 5,
+                    _ => 0,
+                };
+            }
+        }
+        self.bytes = self.bytes.checked_sub(cost).ok_or_else(inbox_too_large)?;
+        Ok(())
+    }
+}
+
+pub async fn inbox(
+    db: &mut PgConnection,
+    caller: &Subject,
+    explicit_project: Option<&str>,
+    eligible_projects: &[String],
+    designated: bool,
+    native_recovery: Vec<Value>,
+) -> Result<Box<RawValue>, ReadError> {
+    bounded_inbox(
+        db,
+        caller,
+        InboxSelection {
+            explicit_project,
+            eligible_projects,
+            designated,
+            native_recovery,
+        },
+        InboxBudget {
+            bytes: DEFAULT_INBOX_BYTES,
+            include_text_copy: false,
+        },
+    )
+    .await
+}
+
+/// Runs in one snapshot, with one keyset page in flight and a bounded encoded result.
+pub async fn bounded_inbox(
+    db: &mut PgConnection,
+    caller: &Subject,
+    selection: InboxSelection<'_>,
+    budget: InboxBudget,
+) -> Result<Box<RawValue>, ReadError> {
+    let InboxSelection {
+        explicit_project,
+        eligible_projects,
+        designated,
+        native_recovery,
+    } = selection;
+    if caller.audience != Audience::Agent {
+        return Err(Error::Unauthorized.into());
+    }
+    let designation = inbox_projects::designation(db, caller, designated).await?;
+    let mut projects = inbox_projects::select(
+        db,
+        caller,
+        explicit_project,
+        eligible_projects,
+        designated,
+        designation,
+    )
+    .await?;
+    projects.dedup();
+
+    let mut inbox = inbox_page::Inbox::new(budget, native_recovery)?;
+    inbox
+        .scan(db, caller, projects, eligible_projects, designation)
+        .await?;
+    inbox.finish()
+}
+
+/// Request details are an owner surface. The registry checks the exact project grant.
+pub async fn request_get(
+    db: &mut PgConnection,
+    caller: &Subject,
+    project: &str,
+    request: &str,
+) -> Result<Value, ReadError> {
+    if caller.audience != Audience::Owner {
+        return Err(Error::Unauthorized.into());
+    }
+    Ok(super::requests::view(db, project, request).await?)
+}
+
+pub struct InboxSelection<'a> {
+    pub explicit_project: Option<&'a str>,
+    pub eligible_projects: &'a [String],
+    pub designated: bool,
+    pub native_recovery: Vec<Value>,
+}

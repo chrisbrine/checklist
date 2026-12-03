@@ -1,0 +1,223 @@
+use super::{
+    Binding, Prepared, Result as WorkResult, StoreGeneration, Subject, Work, add_proof_storage,
+    binding, claims, namespaces, retry_discovery, task_for_command, tickets, transfers,
+};
+use checklist_domain::authority::VerifiedFiles;
+use checklist_store_admission::TransactionWork;
+use checklist_store_projects::{Fault, ReadError, project};
+use serde_json::Value;
+use sqlx::{Acquire, PgConnection};
+
+pub struct FrozenClaim<'a> {
+    pub batch: &'a str,
+    pub digest: &'a str,
+    pub attempt: &'a str,
+}
+
+pub async fn apply_frozen_claim(
+    db: &mut PgConnection,
+    prepared: &Prepared,
+    args: &Value,
+    subject: Subject<'_>,
+    proof: Option<&VerifiedFiles>,
+    frozen: &FrozenClaim<'_>,
+) -> std::result::Result<TransactionWork<Value>, ReadError> {
+    apply_atomic(
+        db,
+        prepared,
+        "work_claim",
+        args,
+        Application {
+            subject,
+            proof,
+            frozen: Some(frozen),
+        },
+    )
+    .await
+}
+
+pub async fn apply(
+    db: &mut PgConnection,
+    prepared: &Prepared,
+    method: &str,
+    args: &Value,
+    subject: Subject<'_>,
+    proof: Option<&VerifiedFiles>,
+) -> std::result::Result<TransactionWork<Value>, ReadError> {
+    apply_atomic(
+        db,
+        prepared,
+        method,
+        args,
+        Application {
+            subject,
+            proof,
+            frozen: None,
+        },
+    )
+    .await
+}
+
+async fn apply_atomic(
+    db: &mut PgConnection,
+    prepared: &Prepared,
+    method: &str,
+    args: &Value,
+    application: Application<'_>,
+) -> std::result::Result<TransactionWork<Value>, ReadError> {
+    let mut savepoint = db.begin().await?;
+    match apply_inner(&mut savepoint, prepared, method, args, application).await {
+        Ok(result) => {
+            savepoint.commit().await?;
+            Ok(result)
+        }
+        Err(error) => {
+            savepoint.rollback().await?;
+            Err(error.into())
+        }
+    }
+}
+
+async fn apply_inner(
+    db: &mut PgConnection,
+    prepared: &Prepared,
+    method: &str,
+    args: &Value,
+    application: Application<'_>,
+) -> WorkResult<TransactionWork<Value>> {
+    let Application {
+        subject,
+        proof,
+        frozen,
+    } = application;
+    let p = &prepared.project;
+    let task = task_for_command(db, method, p, args).await?;
+    let mut storage = namespaces(db, p, &task).await?;
+    add_proof_storage(&mut storage, proof);
+    if task != prepared.task || !storage.is_subset(&prepared.fences.storage) {
+        return Err(retry_discovery(db).await);
+    }
+    let worker = verified_worker(db, p, &subject).await?;
+    verify_files(args, proof, &worker)?;
+    let mut work = load_work(db, p, &task, &subject, worker).await?;
+    let output = match method {
+        "work_claim" => claims::claim(db, &mut work, args, proof, frozen).await?,
+        "work_release" | "work_recover" => claims::end(db, &mut work, method, args, proof).await?,
+        "work_checkpoint" | "work_scope_adjust" => {
+            claims::checkpoint(db, &mut work, method, args, proof).await?
+        }
+        "work_takeover" => transfers::takeover(db, &mut work, args, proof).await?,
+        "work_delegate" | "work_handoff_offer" => {
+            transfers::create_offer(db, &mut work, method, args, proof).await?
+        }
+        "work_child_accept" | "work_handoff_accept" => {
+            transfers::accept(db, &mut work, method, args, proof).await?
+        }
+        _ => return Err(Fault::code("UNSUPPORTED_METHOD")),
+    };
+    let mut result = TransactionWork::new(output);
+    result.events = work.events;
+    Ok(result)
+}
+
+struct Application<'a> {
+    subject: Subject<'a>,
+    proof: Option<&'a VerifiedFiles>,
+    frozen: Option<&'a FrozenClaim<'a>>,
+}
+async fn verified_worker(
+    db: &mut PgConnection,
+    p: &str,
+    subject: &Subject<'_>,
+) -> WorkResult<Option<Binding>> {
+    let worker = match *subject {
+        Subject::Agent {
+            session,
+            principal,
+            generation,
+        } => {
+            let worker = binding(db, p, session).await?;
+            if worker.principal != principal || worker.generation != generation {
+                return Err(Fault::code("STALE_CLAIM"));
+            }
+            Some(worker)
+        }
+        Subject::Owner { .. } => None,
+    };
+
+    Ok(worker)
+}
+fn verify_files(
+    args: &Value,
+    proof: Option<&VerifiedFiles>,
+    worker: &Option<Binding>,
+) -> WorkResult<()> {
+    if args
+        .get("file_scopes")
+        .is_some_and(|scopes| !scopes.is_array())
+    {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    if args["file_scopes"]
+        .as_array()
+        .is_some_and(|scopes| !scopes.is_empty())
+        && proof.is_none()
+    {
+        return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+    }
+    if let Some(proof) = proof {
+        if args["file_scopes"]
+            .as_array()
+            .is_some_and(|files| files.len() != proof.files().len())
+        {
+            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+        let b = worker
+            .as_ref()
+            .ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))?;
+        if proof.session != b.session
+            || proof.generation != b.generation
+            || proof.workspace != b.workspace
+            || proof.workspace_revision != b.workspace_revision
+            || proof.root_fingerprint.as_slice() != b.root_fingerprint
+        {
+            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+    }
+
+    Ok(())
+}
+async fn load_work<'a>(
+    db: &mut PgConnection,
+    p: &'a str,
+    task: &'a str,
+    subject: &Subject<'_>,
+    worker: Option<Binding>,
+) -> WorkResult<Work<'a>> {
+    let generation = StoreGeneration::read(db).await?;
+    let assigned_owner: bool = sqlx::query_scalar(
+        "SELECT assigned_owner FROM checklist.tickets WHERE project_id=$1 AND id=$2 FOR UPDATE",
+    )
+    .bind(p)
+    .bind(task)
+    .fetch_one(&mut *db)
+    .await?;
+    let ticket = tickets::raw(db, p, task).await?;
+    let settings = project(db, p).await?;
+    if ticket["purged"] == true || settings["archived"] == true {
+        return Err(Fault::code("NOT_FOUND"));
+    }
+    let work = Work {
+        project: p,
+        task,
+        actor: subject.actor(),
+        binding: worker,
+        generation,
+        ticket,
+        assigned_owner,
+        settings,
+        events: Vec::new(),
+    };
+
+    Ok(work)
+}

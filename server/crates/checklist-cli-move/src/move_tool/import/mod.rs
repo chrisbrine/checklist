@@ -1,57 +1,135 @@
 //! Command-line argument boundary for the private destination operator.
 
-use clap::{Parser, Subcommand};
+use crate::{required_option, required_path};
+use clap::Command as Parser;
 use std::{
     ffi::{OsStr, OsString},
     path::PathBuf,
     process::{Command, ExitCode},
 };
 
-#[derive(Parser)]
-#[command(bin_name = "checklist move import")]
 struct Arguments {
-    /// Exact local operator configuration on the isolated destination.
-    #[arg(long)]
     operator_config: PathBuf,
-    /// Private, sealed move-bundle directory.
-    #[arg(long)]
     bundle: PathBuf,
-    /// Independently approved SHA-256 of manifest.json.
-    #[arg(long, value_parser = sha256)]
     manifest_sha256: String,
-    /// Original protected Swift capture manifest committed to by 7Aa.
-    #[arg(long)]
     capture_manifest: PathBuf,
-    /// Durable fence marker used by the exporter.
-    #[arg(long)]
     source_fence: PathBuf,
-    /// Approved digest of the exact marker supplied to the exporter.
-    #[arg(long, value_parser = sha256)]
     source_fence_sha256: String,
-    #[command(subcommand)]
     operation: Operation,
 }
 
-#[derive(Subcommand)]
 enum Operation {
-    /// Stage or resume the exact capture.
     Stage,
-    /// Project the sealed rows into an isolated read-only destination.
     Project,
-    /// Bind one proved legacy principal using a signed continuity receipt.
     LinkIdentity {
-        #[arg(long)]
         link_receipt: PathBuf,
-        #[arg(long)]
         present_authority_signature: PathBuf,
     },
-    /// Promote the independently verified destination with signed owner approval.
     Promote {
-        #[arg(long)]
         verification: PathBuf,
-        #[arg(long)]
         owner_approval: PathBuf,
     },
+}
+
+impl Arguments {
+    fn try_parse_from(
+        args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+    ) -> Result<Self, clap::Error> {
+        let mut command = import_command().try_get_matches_from(args)?;
+        let (name, mut args) = command
+            .remove_subcommand()
+            .expect("required import operation");
+        let operation = match name.as_str() {
+            "stage" => Operation::Stage,
+            "project" => Operation::Project,
+            "link-identity" => Operation::LinkIdentity {
+                link_receipt: args
+                    .remove_one("link-receipt")
+                    .expect("required link receipt"),
+                present_authority_signature: args
+                    .remove_one("present-authority-signature")
+                    .expect("required current authority signature"),
+            },
+            "promote" => Operation::Promote {
+                verification: args
+                    .remove_one("verification")
+                    .expect("required verification"),
+                owner_approval: args
+                    .remove_one("owner-approval")
+                    .expect("required owner approval"),
+            },
+            _ => unreachable!("Clap validates the import operation"),
+        };
+        Ok(Self {
+            operator_config: command
+                .remove_one("operator-config")
+                .expect("required configuration"),
+            bundle: command.remove_one("bundle").expect("required bundle"),
+            manifest_sha256: command
+                .remove_one("manifest-sha256")
+                .expect("required manifest digest"),
+            capture_manifest: command
+                .remove_one("capture-manifest")
+                .expect("required capture manifest"),
+            source_fence: command
+                .remove_one("source-fence")
+                .expect("required source fence"),
+            source_fence_sha256: command
+                .remove_one("source-fence-sha256")
+                .expect("required source fence digest"),
+            operation,
+        })
+    }
+}
+
+fn import_command() -> Parser {
+    Parser::new(env!("CARGO_PKG_NAME"))
+        .bin_name("checklist move import")
+        .subcommand_required(true)
+        .arg_required_else_help(true)
+        .arg(
+            required_path("operator-config", "OPERATOR_CONFIG")
+                .help("Exact local operator configuration on the isolated destination"),
+        )
+        .arg(required_path("bundle", "BUNDLE").help("Private, sealed move-bundle directory"))
+        .arg(
+            required_option("manifest-sha256", "MANIFEST_SHA256")
+                .value_parser(sha256)
+                .help("Independently approved SHA-256 of manifest.json"),
+        )
+        .arg(
+            required_path("capture-manifest", "CAPTURE_MANIFEST")
+                .help("Original protected Swift capture manifest committed to by 7Aa"),
+        )
+        .arg(
+            required_path("source-fence", "SOURCE_FENCE")
+                .help("Durable fence marker used by the exporter"),
+        )
+        .arg(
+            required_option("source-fence-sha256", "SOURCE_FENCE_SHA256")
+                .value_parser(sha256)
+                .help("Approved digest of the exact marker supplied to the exporter"),
+        )
+        .subcommand(Parser::new("stage").about("Stage or resume the exact capture"))
+        .subcommand(
+            Parser::new("project")
+                .about("Project the sealed rows into an isolated read-only destination"),
+        )
+        .subcommand(
+            Parser::new("link-identity")
+                .about("Bind one proved legacy principal using a signed continuity receipt")
+                .arg(required_path("link-receipt", "LINK_RECEIPT"))
+                .arg(required_path(
+                    "present-authority-signature",
+                    "PRESENT_AUTHORITY_SIGNATURE",
+                )),
+        )
+        .subcommand(
+            Parser::new("promote")
+                .about("Promote the independently verified destination with signed owner approval")
+                .arg(required_path("verification", "VERIFICATION"))
+                .arg(required_path("owner-approval", "OWNER_APPROVAL")),
+        )
 }
 
 fn sha256(value: &str) -> Result<String, &'static str> {
@@ -75,8 +153,10 @@ pub fn dispatch_import() -> Option<ExitCode> {
     {
         return None;
     }
-    let command =
-        Arguments::parse_from(std::iter::once(OsString::from("checklist move import")).chain(args));
+    let command = Arguments::try_parse_from(
+        std::iter::once(OsString::from("checklist move import")).chain(args),
+    )
+    .unwrap_or_else(|error| error.exit());
     let result = std::env::current_exe().and_then(|cli| {
         let mut process = Command::new(cli.with_file_name("checklist-server"));
         process

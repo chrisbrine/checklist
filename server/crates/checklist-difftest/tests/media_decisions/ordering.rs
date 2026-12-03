@@ -3,11 +3,10 @@ use crate::{
     identity_fixture::PROJECT,
     scenarios::publication,
 };
-use checklist_store::{
-    admission::{OperationState, ReceiptOutcome},
-    media_authoring::Method as A,
-    media_decisions::{DeletionProgress, Method as M},
-};
+use checklist_store_admission::{OperationState, ReceiptOutcome};
+use checklist_store_media_authoring::Method as A;
+use checklist_store_media_decisions::Method as M;
+use checklist_store_media_service::media_decisions::DeletionProgress;
 use serde_json::{Value, json};
 use std::{future::Future, time::Duration};
 
@@ -198,13 +197,13 @@ async fn ordered<A: std::fmt::Debug, B: std::fmt::Debug>(
     let (tx, fence) = hold_project(h).await;
     let mut first = std::pin::pin!(first);
     tokio::select! {
-        value = &mut first => panic!("{case}: first writer completed before release: {:?}", value),
+        _value = &mut first => panic!("{case}: first writer completed before release: {:?}", _value),
         () = waiting_writers(h, fence, 1, case) => {}
     }
     let mut second = std::pin::pin!(second);
     tokio::select! {
-        value = &mut first => panic!("{case}: first writer completed before release: {:?}", value),
-        value = &mut second => panic!("{case}: second writer completed before release: {:?}", value),
+        _value = &mut first => panic!("{case}: first writer completed before release: {:?}", _value),
+        _value = &mut second => panic!("{case}: second writer completed before release: {:?}", _value),
         () = waiting_writers(h, fence, 2, case) => {}
     }
     tx.commit().await.unwrap();

@@ -1,0 +1,122 @@
+use super::{
+    assignment, assignment_provenance, get, replace_tags, starter_fields, status_for,
+    validate_kind, validate_priority, validate_tags,
+};
+use checklist_store_core::Error;
+use checklist_store_events::EventDraft;
+use checklist_store_projects::{Actor, CommandResult, Fault, epics, id, new_id, string};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+pub(super) async fn create(
+    db: &mut PgConnection,
+    p: &str,
+    args: &Value,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
+) -> CommandResult {
+    let title = string(&args["title"], 2000, false)?;
+    let brief = args
+        .get("brief")
+        .map(|v| string(v, 65536, true))
+        .transpose()?
+        .unwrap_or_default();
+    let kind = args["kind"].as_str().unwrap_or("work");
+    validate_kind(kind)?;
+    let priority = args["priority"].as_str().unwrap_or("normal");
+    validate_priority(priority)?;
+    let status = status_for(db, p, "queued").await?;
+    let epic = required_epic(db, p, args).await?;
+    let (key, number) = next_key(db, p, args).await?;
+    let task = new_id();
+    let tags = validate_tags(db, p, args.get("tag_ids")).await?;
+    let (owner, assignee) = assignment(db, p, kind, args.get("planned_assignee")).await?;
+    let mut details = json!({"created_by":actor.principal,"origin":actor.origin(),"tag_ids":tags,
+        "acceptance_revision":1,"acceptance":args.get("acceptance").cloned().unwrap_or_else(||json!([]))});
+    let provenance = assignment_provenance(
+        db,
+        p,
+        args.get("planned_assignee"),
+        args.get("assignment_reason"),
+        actor,
+    )
+    .await?;
+    if let Some((reason, value)) = provenance {
+        details["assignment_reason"] = json!(reason);
+        details["assignment_provenance"] = value;
+    }
+    if let Some(value) = args.get("planned_assignee") {
+        details["planned_assignee"] = value.clone();
+    }
+    if let Some(fields) = starter_fields(args.get("starter_fields"), kind)? {
+        details["starter_fields"] = fields;
+    }
+    sqlx::query("INSERT INTO checklist.tickets
+        (project_id,id,key,revision,epic_id,status_id,title,brief,kind,readiness,priority,assigned_owner,assigned_session_id,details,created_at,updated_at)
+        VALUES ($1,$2,$3,1,$4,$5,$6,$7,$8,'draft',$9,$10,$11,$12,statement_timestamp(),statement_timestamp())")
+        .bind(p).bind(&task).bind(&key).bind(epic).bind(status["id"].as_str()).bind(title).bind(brief)
+        .bind(kind).bind(priority).bind(owner).bind(assignee).bind(details).execute(&mut *db).await?;
+    replace_tags(db, p, &task, &tags).await?;
+    sqlx::query("UPDATE checklist.projects SET next_ticket_number=$2 WHERE id=$1")
+        .bind(p)
+        .bind(number)
+        .execute(&mut *db)
+        .await?;
+    epics::record_membership(db, p, epic).await?;
+    events.push(actor.event(p, (&task, "task"), "task_created", 1, json!({"key":key})));
+    let mut data = get(db, p, &task).await?;
+    data["triage_membership"] = json!({"state":"none","text":format!("{} is in no Triage.", data["key"].as_str().ok_or(Error::Conflict)?)});
+    Ok(data)
+}
+
+async fn required_epic<'a>(
+    db: &mut PgConnection,
+    p: &str,
+    args: &'a Value,
+) -> Result<&'a str, Fault> {
+    let epic = match id(&args["epic_id"]) {
+        Ok(epic) => epic,
+        Err(_) => {
+            let epics: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('id',id,'key',key,'name',name)
+                FROM checklist.epics WHERE project_id=$1 AND NOT archived ORDER BY storage_order LIMIT 200")
+                .bind(p).fetch_all(&mut *db).await?;
+            return Err(Fault::Rule("EPIC_REQUIRED", json!({"epics":epics})));
+        }
+    };
+    let archived: bool =
+        sqlx::query_scalar("SELECT archived FROM checklist.epics WHERE project_id=$1 AND id=$2")
+            .bind(p)
+            .bind(epic)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(Error::NotFound)?;
+    if archived || args.get("triage_id").is_some() {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+
+    Ok(epic)
+}
+async fn next_key(db: &mut PgConnection, p: &str, args: &Value) -> Result<(String, i64), Fault> {
+    let (prefix, number): (String, i64) =
+        sqlx::query_as("SELECT key_prefix,next_ticket_number FROM checklist.projects WHERE id=$1")
+            .bind(p)
+            .fetch_one(&mut *db)
+            .await?;
+    let key = args
+        .get("key")
+        .map(|value| string(value, 512, false).map(str::to_owned))
+        .transpose()?
+        .unwrap_or_else(|| format!("{prefix}-{number}"));
+    let number = number.checked_add(1).ok_or(Error::Conflict)?;
+    if sqlx::query_scalar::<_, bool>(
+        "SELECT EXISTS(SELECT 1 FROM checklist.tickets WHERE project_id=$1 AND key=$2)",
+    )
+    .bind(p)
+    .bind(&key)
+    .fetch_one(&mut *db)
+    .await?
+    {
+        return Err(Fault::code("KEY_CONFLICT"));
+    }
+    Ok((key, number))
+}

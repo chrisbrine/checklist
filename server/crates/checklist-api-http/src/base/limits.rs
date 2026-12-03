@@ -10,7 +10,9 @@ pub const TRANSIENT_BYTES: usize = 48 * MIB;
 pub const ORDINARY_OUTPUT_BYTES: usize = 256 * KIB;
 pub const JSON_DEPTH: usize = 64;
 pub const PART_BYTES: usize = 256 * KIB;
+#[cfg(feature = "difftest-fixture")]
 pub const STORED_ENVELOPE_BYTES: usize = 16 * MIB;
+#[cfg(feature = "difftest-fixture")]
 pub const STORED_ENVELOPE_PARTS: usize = 64;
 
 /// Allowance for a JSON node or object key and its container, capacity slack,

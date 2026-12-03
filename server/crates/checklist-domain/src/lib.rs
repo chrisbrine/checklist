@@ -3,9 +3,10 @@
 pub mod identity;
 pub mod owner_settings_slice;
 
-pub mod revision {
+#[cfg(any(test, feature = "difftest-fixture"))]
+mod revision {
     /// The initial revision of a newly created record.
-    pub const INITIAL: u64 = 1;
+    pub(crate) const INITIAL: u64 = 1;
 }
 
 #[cfg(test)]

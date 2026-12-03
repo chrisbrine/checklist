@@ -30,9 +30,9 @@ async fn owner_storage_action(
 
 // Keep the libtest selectors stable while the scenario steps live in smaller modules.
 macro_rules! storage_cases {
-    ($($(#[$attribute:meta])* $module:ident::$name:ident => $reason:literal),+ $(,)?) => {
+    ($($(#[cfg($condition:meta)])* $module:ident::$name:ident => $reason:literal),+ $(,)?) => {
         $(
-            $(#[$attribute])*
+            $(#[cfg($condition)])*
             #[tokio::test]
             #[cfg_attr(not(feature = "assembled-3i"), ignore = $reason)]
             async fn $name() {

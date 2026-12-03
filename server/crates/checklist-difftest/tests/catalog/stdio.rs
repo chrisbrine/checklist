@@ -8,7 +8,7 @@ use checklist_client::commands::{
 use checklist_domain::identity::{
     Audience, BrokerBinding, Digest, EnrollmentPurpose, Envelope, KeyPurpose, MachineApproval,
 };
-use checklist_store::identity::Credentials;
+use checklist_store_identity::Credentials;
 use reqwest::{Method, RequestBuilder, StatusCode, header::CONTENT_TYPE};
 use ring::{
     rand::SystemRandom,

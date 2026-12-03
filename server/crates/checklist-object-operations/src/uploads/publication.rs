@@ -78,6 +78,11 @@ enum CopyState {
     Unusable,
 }
 
+pub struct ReportCommit {
+    pub upload: Uuid,
+    pub command: Uuid,
+}
+
 impl Objects {
     pub async fn prepare_report_stage(
         &self,
@@ -154,10 +159,10 @@ impl Objects {
         db: &mut PgConnection,
         project: &str,
         issuer: &Issuer<'_>,
-        upload: Uuid,
-        command: Uuid,
+        report: ReportCommit,
         verified: Option<&VerifiedReportStage>,
     ) -> Result<Upload, Error> {
+        let ReportCommit { upload, command } = report;
         if issuer.owner || issuer.capability != "review_evidence_add" {
             return Err(Error::Forbidden);
         }

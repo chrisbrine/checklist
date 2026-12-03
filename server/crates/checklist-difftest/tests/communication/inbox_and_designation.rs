@@ -204,7 +204,7 @@ async fn assert_body_reservation(c: &Case, subject: &Subject, scoped: &Value, bo
     .await;
     assert!(matches!(
         refused,
-        Err(checklist_store::projects::ReadError::Rule(
+        Err(checklist_store_projects::ReadError::Rule(
             "PROJECTION_BUSY",
             _
         ))
@@ -472,7 +472,7 @@ async fn create_foreign_request(c: &Case, subject: &Subject) -> Value {
     let result = communication::apply(&mut db,"human_request_create",OTHER_PROJECT,
         &json!({"task_id":"other-ticket","title":"Cross-project grant","questions":[{"id":"access","prompt":"Grant access?"}]}),
         communication::Author::DesignatedWorker(subject)).await.unwrap();
-    let checklist_store::admission::CommandOutcome::Complete(Terminal::Success(
+    let checklist_store_admission::CommandOutcome::Complete(Terminal::Success(
         ReceiptBody::Inline(foreign),
     )) = result.outcome
     else {
@@ -498,7 +498,7 @@ async fn reapply_designation(
     )
     .await
     .unwrap();
-    let checklist_store::admission::CommandOutcome::Complete(Terminal::Success(
+    let checklist_store_admission::CommandOutcome::Complete(Terminal::Success(
         ReceiptBody::Inline(applied),
     )) = changes.outcome
     else {

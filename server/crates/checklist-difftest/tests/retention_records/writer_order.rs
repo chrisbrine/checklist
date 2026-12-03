@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_retention::retention_records as retention;
 
 pub(super) async fn cancel_archive_settles_held_and_suspended_items_and_preserves_outcomes() {
     let (_serial, f, service) = regression_fixture().await;
@@ -158,16 +159,17 @@ fn reopen_args(task: &str) -> Value {
 }
 
 async fn owner_note(f: &Fixture, task: &str) -> ReceiptOutcome {
-    use checklist_api::communication::{decode_command_args, owner_write};
+    use checklist_api::communication::{decode_command_args, owner_write_composed};
     let wire = serde_json::to_vec(&json!({"task_id":task,"body":"Ordering note"})).unwrap();
     let args = decode_command_args("message_send", &wire).unwrap();
     let signature = sign_command(f, "message_send", Some(PROJECT), args.normalized()).await;
-    owner_write(
+    owner_write_composed(
         &f.service,
         &f.owner.access_token,
         Some(PROJECT),
         &args,
         signature.mutation(),
+        None,
     )
     .await
     .unwrap()
@@ -333,7 +335,7 @@ pub(super) async fn done_evidence_succeeds_after_an_unrelated_commit() {
     let (_serial, f, _) = regression_fixture().await;
     ticket(&f, "done-evidence", 1, "done", false, 0).await;
     let mut tx = f.pool.begin().await.unwrap();
-    store::save_closed_policy(&mut tx, PROJECT, ClosedPolicy::default())
+    retention::save_closed_policy(&mut tx, PROJECT, ClosedPolicy::default())
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -466,7 +468,7 @@ async fn order_reopen_against_done_evidence(
     f: &Fixture,
 ) -> (
     Result<Value, Error>,
-    Result<Receipt, checklist_store::identity::AuthError>,
+    Result<Receipt, checklist_store_core::AuthError>,
 ) {
     let args = reopen_args("done-lock-order");
     let signature = sign_command(f, "task_transition", Some(PROJECT), &args).await;

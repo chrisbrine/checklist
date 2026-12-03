@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = []
+
 [dependencies]
 checklist-object-operations = { path = "../checklist-object-operations" }
 httparse = "1.10.1"
@@ -18,7 +21,11 @@ tokio.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
+checklist-object-operations = { path = "../checklist-object-operations", features = ["difftest-fixture"] }
 aws-sdk-s3 = { version = "=1.163.0", default-features = false, features = ["http-1x", "rt-tokio"] }
 rcgen.workspace = true
 tokio = { workspace = true, features = ["process"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }
+
+[lints]
+workspace = true

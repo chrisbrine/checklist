@@ -114,7 +114,7 @@ pub(crate) async fn paged_earlier_answers() {
     let candidate = communication::apply(&mut db,"human_request_create",PROJECT,
         &json!({"task_id":TASK,"title":"New title","questions":[{"id":"now","prompt":"Covered before revision?"}]}),
         communication::Author::Worker(c.sid(OTHER))).await.unwrap();
-    let checklist_store::admission::CommandOutcome::Complete(Terminal::Failure {
+    let checklist_store_admission::CommandOutcome::Complete(Terminal::Failure {
         code,
         body: Some(ReceiptBody::Inline(data)),
     }) = candidate.outcome
@@ -174,16 +174,30 @@ pub(crate) async fn large_rich_note() {
         admission: Some(admission.proof()),
         signature: None,
     };
-    let save = api::worker_write(&c.fixture.service, access, PROJECT, &decoded, mutation())
-        .await
-        .unwrap();
+    let save = api::worker_write_composed(
+        &c.fixture.service,
+        access,
+        PROJECT,
+        &decoded,
+        mutation(),
+        None,
+    )
+    .await
+    .unwrap();
     let ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Payload(payload))) = save.outcome
     else {
         panic!("rich note should receive a durable large reply");
     };
-    let replay = api::worker_write(&c.fixture.service, access, PROJECT, &decoded, mutation())
-        .await
-        .unwrap();
+    let replay = api::worker_write_composed(
+        &c.fixture.service,
+        access,
+        PROJECT,
+        &decoded,
+        mutation(),
+        None,
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(replay.outcome, ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Payload(id))) if id==payload)
     );
@@ -345,7 +359,7 @@ async fn designated_sender_note(c: &Case, subject: &Subject) -> Value {
     )
     .await
     .unwrap();
-    let checklist_store::admission::CommandOutcome::Complete(Terminal::Success(
+    let checklist_store_admission::CommandOutcome::Complete(Terminal::Success(
         ReceiptBody::Inline(note),
     )) = result.outcome
     else {
@@ -429,7 +443,7 @@ async fn assert_reply_uses_current_designation(
         )
         .await
         .unwrap();
-        let checklist_store::admission::CommandOutcome::Complete(terminal) = reply.outcome else {
+        let checklist_store_admission::CommandOutcome::Complete(terminal) = reply.outcome else {
             panic!("reply was queued");
         };
         if allowed {
@@ -465,12 +479,13 @@ async fn observe_chart_token(c: &Case, label: &str, wire: &str) -> Value {
     let receipt = if label == "unsigned_overflow" {
         let signed =
             sign_command(&c.fixture, "message_send", Some(PROJECT), args.normalized()).await;
-        api::owner_write(
+        api::owner_write_composed(
             &c.fixture.service,
             &c.fixture.owner.access_token,
             Some(PROJECT),
             &args,
             signed.mutation(),
+            None,
         )
         .await
     } else {

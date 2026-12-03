@@ -48,7 +48,7 @@ pub(super) async fn retention_migration_keeps_preview_with_retired_event_token()
         )
         .await
         .unwrap();
-    let mut migrator = sqlx::migrate!("../checklist-store/migrations");
+    let mut migrator = sqlx::migrate!("../checklist-store-core/migrations");
     migrator.dangerous_set_table_name("public._sqlx_migrations");
     let mut connection = pool.acquire().await.unwrap();
     migrator
@@ -58,7 +58,7 @@ pub(super) async fn retention_migration_keeps_preview_with_retired_event_token()
     seed_retired_preview(&mut connection).await;
     drop(connection);
 
-    Store::migrate(&pool).await.unwrap();
+    checklist_store_core::migrate(&pool).await.unwrap();
     let preserved: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM checklist.cleanup_previews p JOIN checklist.payloads b ON b.id=p.payload_id
                    JOIN checklist.payload_parts part ON part.payload_id=b.id

@@ -46,7 +46,6 @@ pub(crate) async fn wait_for_terminal_reply<Reply: Future<Output = (StatusCode, 
         if Instant::now() >= deadline {
             break;
         }
-        // Hydrating a purged result returns an HTTP error without a receipt.
         if status == StatusCode::GONE && error_code(&reply) == "COMMAND_RESULT_EXPIRED" {
             return reply;
         }

@@ -1,8 +1,6 @@
 use super::*;
-use checklist_store::{
-    admission::AdmissionKey,
-    base::{Identity, InitialMode},
-};
+use checklist_store_admission::proof::AdmissionKey;
+use checklist_store_core::{Identity, InitialMode};
 use sqlx::postgres::PgPoolOptions;
 const PRIMARY_LOCK: i64 = 0x434c_3349_4130;
 

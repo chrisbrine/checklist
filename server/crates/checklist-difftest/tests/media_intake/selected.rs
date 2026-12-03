@@ -20,10 +20,9 @@ use checklist_object_operations::{
     uploads::{CommitOutcome, Reserve},
     versions::{Issuer, Kind, Objects},
 };
-use checklist_store::{
-    Error,
-    media_intake::{FileVerifier, MediaFile, MediaInspection, MediaObjects, Method},
-};
+use checklist_store_core::Error;
+use checklist_store_media_intake::{FileVerifier, MediaFile, MediaInspection, Method};
+use checklist_store_runtime::media_intake::MediaObjects;
 use checklist_transfer_edge::transfer_edge::{Authority as EdgeAuthority, Edge};
 use futures_util::TryStreamExt;
 use harness::{Harness, User};

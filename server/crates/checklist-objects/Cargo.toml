@@ -8,3 +8,6 @@ rust-version.workspace = true
 checklist-object-operations = { path = "../checklist-object-operations" }
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-transfer-edge = { path = "../checklist-transfer-edge" }
+
+[lints]
+workspace = true

@@ -1,0 +1,115 @@
+use super::super::{LIMIT, failure, preview_refs};
+use super::Owned;
+use checklist_domain::identity::Digest;
+use checklist_store_projects::Fault;
+use serde::Serialize;
+use sqlx::PgConnection;
+use std::collections::{BTreeMap, HashSet};
+
+#[derive(Serialize, sqlx::FromRow, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) struct Edge {
+    source_id: String,
+    project: Option<String>,
+    target: String,
+}
+
+pub(in super::super) struct References {
+    pub(super) edges: Vec<Edge>,
+    pub(super) body_hashes: BTreeMap<(String, String), Digest>,
+    pub shared: HashSet<String>,
+}
+
+pub(in super::super) async fn references(
+    db: &mut PgConnection,
+    project: &str,
+    owned: &[Owned],
+    task: Option<&str>,
+    ignored: &HashSet<String>,
+) -> Result<References, Fault> {
+    let mut by_token = BTreeMap::<&str, Vec<&str>>::new();
+    for row in owned {
+        by_token.entry(&row.id).or_default().push(&row.source_id);
+        if let Some(alias) = &row.alias
+            && alias != &row.id
+        {
+            by_token.entry(alias).or_default().push(&row.source_id);
+        }
+    }
+    let mut targets: HashSet<_> = by_token.keys().copied().collect();
+    targets.extend(task);
+    let keys: Vec<_> = targets.iter().copied().collect();
+    let edge_limit = LIMIT * 8;
+    let mut edges = sqlx::query_as::<_, Edge>(include_str!("../purge_edges.sql"))
+        .bind(&keys)
+        .bind(edge_limit + 1)
+        .fetch_all(&mut *db)
+        .await?;
+    if edges.len() as i64 > edge_limit {
+        return Err(failure("PURGE_LIMIT"));
+    }
+    let unproved: bool = sqlx::query_scalar(
+        "SELECT NOT index_ready OR EXISTS(SELECT FROM checklist.epic_unproven_sources
+            WHERE source_kind='record' AND (reason<>'payload_too_large' OR source_project_id IS NULL))
+         FROM checklist.epic_reference_fence WHERE singleton",
+    ).fetch_one(&mut *db).await?;
+    if unproved {
+        return Err(failure("PURGE_LIMIT"));
+    }
+    let mut body_hashes = BTreeMap::new();
+    let mut record_matches = |project: String, source: String, hash, matches: HashSet<&str>| {
+        if (edges.len() + matches.len()) as i64 > edge_limit {
+            return Err(failure("PURGE_LIMIT"));
+        }
+        edges.extend(matches.into_iter().map(|target| Edge {
+            source_id: source.clone(),
+            project: Some(project.clone()),
+            target: target.into(),
+        }));
+        body_hashes.insert((project, source), hash);
+        Ok(())
+    };
+    preview_refs::large_records(db, &targets, &mut record_matches).await?;
+    preview_refs::matches(db, &targets, |_, _| false, record_matches).await?;
+    edges.sort_unstable();
+
+    let shared = shared_sources(project, owned, ignored, &by_token, &edges);
+    Ok(References {
+        edges,
+        body_hashes,
+        shared,
+    })
+}
+
+fn shared_sources(
+    project: &str,
+    owned: &[Owned],
+    ignored: &HashSet<String>,
+    by_token: &BTreeMap<&str, Vec<&str>>,
+    edges: &[Edge],
+) -> HashSet<String> {
+    let owned_sources: HashSet<_> = owned.iter().map(|item| item.source_id.as_str()).collect();
+    let mut shared = HashSet::new();
+    let mut outgoing = BTreeMap::<&str, Vec<&str>>::new();
+    for edge in edges {
+        let local = edge.project.as_deref() == Some(project);
+        let matched = by_token
+            .get(edge.target.as_str())
+            .into_iter()
+            .flatten()
+            .copied();
+        if local && owned_sources.contains(edge.source_id.as_str()) {
+            outgoing.entry(&edge.source_id).or_default().extend(matched);
+        } else if !local || !ignored.contains(&edge.source_id) {
+            shared.extend(matched);
+        }
+    }
+    let mut pending: Vec<_> = shared.iter().copied().collect();
+    while let Some(source) = pending.pop() {
+        for &target in outgoing.get(source).into_iter().flatten() {
+            if shared.insert(target) {
+                pending.push(target);
+            }
+        }
+    }
+    shared.into_iter().map(str::to_owned).collect()
+}

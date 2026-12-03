@@ -15,16 +15,17 @@ use checklist_object_recovery::{
     },
     cleanup::{Cleanup, Step, Sweep},
 };
-use checklist_store::{
-    Error, Store,
-    admission::{ReceiptBody, Terminal, TransactionWork},
+use checklist_store_admission::queues::{FailureDisposition, WorkerLane};
+use checklist_store_admission::{ReceiptBody, Terminal, TransactionWork};
+use checklist_store_core::Error;
+use checklist_store_runtime::{
+    Store,
     backup_records::{
         PruneError, RETENTION_JOB_KIND, Retirement, Selection, VerifiedRestore,
         complete_prune_member, next_prune_member, prune_args, prune_preview, stage_prune_batch,
         verify_isolated_restore,
     },
     production::PrivateOperation,
-    queues::{FailureDisposition, WorkerLane},
 };
 use serde_json::json;
 use std::{
@@ -280,7 +281,7 @@ async fn renew_during<T>(
     renewal.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
-            result = &mut effect => return Ok(result),
+            _result = &mut effect => return Ok(_result),
             _ = renewal.tick() => renew().await?,
         }
     }

@@ -1,14 +1,14 @@
 use super::{BucketNames, Error, Locator, keys::push_encoded_key, maintenance_client};
-use aws_sdk_s3::{
-    Client,
-    types::{
-        BucketLifecycleConfiguration, ExpirationStatus, LifecycleExpiration, LifecycleRule,
-        LifecycleRuleFilter,
-    },
+use aws_sdk_s3::Client;
+#[cfg(feature = "difftest-fixture")]
+use aws_sdk_s3::types::{
+    BucketLifecycleConfiguration, ExpirationStatus, LifecycleExpiration, LifecycleRule,
+    LifecycleRuleFilter,
 };
 use ring::digest;
 use sqlx::PgPool;
 
+#[cfg(feature = "difftest-fixture")]
 const RELEASED_TRASH: &str = "trash/expire/";
 
 pub struct ObjectProof {
@@ -229,6 +229,7 @@ impl Maintenance {
     }
 
     /// Provision this on the dedicated managed bucket. Replaces its lifecycle configuration.
+    #[cfg(feature = "difftest-fixture")]
     pub async fn configure_released_trash_expiry(&self, days: i32) -> Result<(), Error> {
         if days < 1 {
             return Err(Error::InvalidConfiguration);

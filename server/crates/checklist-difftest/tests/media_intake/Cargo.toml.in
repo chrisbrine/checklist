@@ -14,7 +14,12 @@ checklist-api = { path = "../../crates/checklist-api-http" }
 checklist-object-operations = { path = "../../crates/checklist-object-operations" }
 checklist-transfer-edge = { path = "../../crates/checklist-transfer-edge" }
 checklist-domain = { path = "../../crates/checklist-domain" }
-checklist-store = { path = "../../crates/checklist-store", features = ["media-intake-test-support"] }
+checklist-store-admission = { path = "../../crates/checklist-store-admission" }
+checklist-store-core = { path = "../../crates/checklist-store-core" }
+checklist-store-identity = { path = "../../crates/checklist-store-identity" }
+checklist-store-media-authoring = { path = "../../crates/checklist-store-media-authoring" }
+checklist-store-media-intake = { path = "../../crates/checklist-store-media-intake", features = ["media-intake-test-support"] }
+checklist-store-runtime = { path = "../../crates/checklist-store-runtime", features = ["difftest-fixture", "media-intake-test-support"] }
 axum = "0.8"
 futures-util = "0.3.32"
 object_store = { version = "0.14.2", default-features = false, features = ["aws"] }
@@ -26,3 +31,17 @@ serde_json = "1"
 sqlx = { version = "0.9", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-aws-lc-rs"] }
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["serde", "v4"] }
+
+[lints.rust]
+unused = { level = "deny", priority = -1 }
+dead_code = "deny"
+unreachable_code = "deny"
+unreachable_pub = "deny"
+
+[lints.clippy]
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+too_many_lines = "deny"
+cognitive_complexity = "deny"
+too_many_arguments = "deny"
+excessive_nesting = "deny"

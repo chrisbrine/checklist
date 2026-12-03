@@ -149,7 +149,7 @@ async fn assert_fresh_owner_receipt_replay(
         )
         .await
         .expect("new challenge for exact retained command");
-    let headers = checklist_store::identity::OwnerHeaders {
+    let headers = checklist_store_identity::owner::OwnerHeaders {
         device_id: f.owner.issuer_id.clone(),
         challenge_id: fresh.envelope.challenge_id,
         signature: f.owner_key.sign(&fresh.envelope),

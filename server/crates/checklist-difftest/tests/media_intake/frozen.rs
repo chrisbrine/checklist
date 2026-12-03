@@ -4,7 +4,7 @@ use crate::{
     commands::{capture, confirm, publication},
     harness::{Harness, User},
 };
-use checklist_store::media_intake::Method::*;
+use checklist_store_media_intake::Method::*;
 use serde_json::{Map, Value, json};
 
 pub(crate) async fn frozen() {

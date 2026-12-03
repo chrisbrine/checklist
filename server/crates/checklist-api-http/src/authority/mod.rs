@@ -1,7 +1,7 @@
 //! Owned registration fragment. Native closure and host proof are internal inputs.
 
 use checklist_domain::identity::Permission;
-use checklist_store::identity::AgentAction;
+use checklist_store_runtime::identity::AgentAction;
 
 pub const COMMANDS: &[&str] = &[
     "work_claim",
@@ -37,6 +37,7 @@ pub fn agent_action(method: &str, review: bool) -> Option<AgentAction> {
 /// Persist the semantic reply and deliver the capability through the immediate
 /// response only. Exact lost-reply recovery calls the store's rotation hook
 /// after checking the original command digest and current actor.
+#[cfg(feature = "difftest-fixture")]
 pub fn take_claim_token(outcome: &mut serde_json::Value) -> Option<String> {
     outcome
         .as_object_mut()?

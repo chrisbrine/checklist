@@ -3,17 +3,16 @@ use crate::identity_fixture::{
 };
 use checklist_api::communication as api;
 use checklist_domain::identity::{Audience, KeyPurpose, Permission};
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Authorize, Caller, IssuerKind, Receipt, ReceiptBody, ReceiptOutcome, Scope,
-        Terminal,
-    },
-    communication::{self, ReceivedQuery},
-    identity::{AuthError, Credentials, Mutation, Subject},
-    projects::ReadError,
-    queues::{DeliveryDisposition, Job, WorkerLane, enqueue_job},
+use checklist_store_admission::queues::{DeliveryDisposition, Job, WorkerLane, enqueue_job};
+use checklist_store_admission::{
+    Access, Authorize, Caller, IssuerKind, Receipt, ReceiptBody, ReceiptOutcome, Scope, Terminal,
 };
+use checklist_store_communication_service::communication::ReceivedQuery;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_identity::Credentials;
+use checklist_store_projects::ReadError;
+use checklist_store_runtime::communication;
+use checklist_store_runtime::identity::{Mutation, Subject};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
@@ -111,7 +110,8 @@ impl Case {
             admission: Some(admission.proof()),
             signature: None,
         };
-        api::worker_write(&self.fixture.service, token, project, args, mutation).await
+        api::worker_write_composed(&self.fixture.service, token, project, args, mutation, None)
+            .await
     }
 
     async fn worker(&self, agent: usize, method: &str, args: Value) -> Result<Value, String> {
@@ -131,12 +131,13 @@ impl Case {
         let signed = sign_command(&self.fixture, method, project, args.normalized()).await;
         unpack(
             &self.fixture.pool,
-            api::owner_write(
+            api::owner_write_composed(
                 &self.fixture.service,
                 &self.fixture.owner.access_token,
                 project,
                 &args,
                 signed.mutation(),
+                None,
             )
             .await,
         )

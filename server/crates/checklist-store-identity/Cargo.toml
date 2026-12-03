@@ -1,0 +1,22 @@
+[package]
+name = "checklist-store-identity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+difftest-fixture = ["checklist-store-core/difftest-fixture"]
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["macros", "uuid", "json", "time"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

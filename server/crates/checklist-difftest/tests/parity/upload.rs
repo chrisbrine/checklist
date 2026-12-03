@@ -6,7 +6,7 @@ use crate::{
 use checklist_domain::identity::Digest;
 use reqwest::{Method, RequestBuilder, Response, StatusCode, header};
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
 pub(super) async fn upload(
     server: &Assembly,
@@ -45,27 +45,17 @@ pub(super) async fn publish_upload(server: &Assembly, args: Value, bytes: &[u8])
     assert_eq!(put.headers()[header::CACHE_CONTROL], "no-store");
     let _ = crate::assembly::response_bytes(put).await;
     let upload_id = uuid::Uuid::parse_str(upload).expect("staged upload UUID");
-    // The success response can reach the client before the edge records the
-    // end of both hops. Publication must follow that durable transfer boundary.
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let ended: bool = sqlx::query_scalar(
-                "SELECT count(*)=1 AND COALESCE(bool_and(a.finished_at IS NOT NULL),false)
-                 FROM checklist.transfer_grants g JOIN checklist.transfer_admissions a ON a.grant_id=g.id
-                 WHERE g.upload_id=$1 AND g.method='PUT'",
-            )
-            .bind(upload_id)
-            .fetch_one(&server.db.pool)
-            .await
-            .unwrap();
-            if ended {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    // Wait for both transfer hops to end before publishing the upload.
+    wait_for_transfer_end(|| {
+        sqlx::query_scalar(
+            "SELECT count(*)=1 AND COALESCE(bool_and(a.finished_at IS NOT NULL),false)
+             FROM checklist.transfer_grants g JOIN checklist.transfer_admissions a ON a.grant_id=g.id
+             WHERE g.upload_id=$1 AND g.method='PUT'",
+        )
+        .bind(upload_id)
+        .fetch_one(&server.db.pool)
     })
-    .await
-    .expect("the staged PUT reached its durable transfer end");
+    .await;
     let commit = signed_at(
         server,
         "upload_commit",
@@ -80,6 +70,18 @@ pub(super) async fn publish_upload(server: &Assembly, args: Value, bytes: &[u8])
     assert_eq!(result["data"]["object_id"], reserved["object_id"]);
     assert!(result["data"].get("transfer").is_none());
     result["data"].clone()
+}
+
+pub(super) async fn wait_for_transfer_end<F: Future<Output = Result<bool, sqlx::Error>>>(
+    check: impl Fn() -> F,
+) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !check().await.unwrap() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("transfer reached its durable end");
 }
 
 pub(super) fn app_transfer(request: RequestBuilder) -> RequestBuilder {

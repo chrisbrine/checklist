@@ -1,0 +1,28 @@
+[package]
+name = "checklist-store-admission"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+difftest-fixture = ["checklist-store-core/difftest-fixture"]
+
+[dependencies]
+checklist-object-recovery = { path = "../checklist-object-recovery" }
+checklist-store-queues = { path = "../checklist-store-queues" }
+checklist-store-routing = { path = "../checklist-store-routing" }
+checklist-store-events = { path = "../checklist-store-events" }
+futures-util.workspace = true
+ring.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+checklist-store-core = { path = "../checklist-store-core" }
+sqlx = { workspace = true, features = ["macros", "uuid"] }
+uuid.workspace = true
+base64.workspace = true
+serde_jcs.workspace = true
+time.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true

@@ -2,17 +2,20 @@ use crate::identity_fixture::{PROJECT, RECOVERY_TEST_KEY, sign_command};
 use crate::round_fixture::RoundFixture;
 pub(crate) use crate::round_fixture::{fault, success};
 use checklist_domain::identity::{Audience, Permission, encode_secret};
-use checklist_store::{
-    Error,
-    admission::{
-        Access, Authorize, Caller, IssuerKind, OperationRun, Receipt, ReceiptBody, ReceiptOutcome,
-        Scope,
-    },
-    identity::Mutation,
-    media_decisions::{DeletionProgress, MediaDecisions, Method, PreparedDeletion},
-    media_intake::{self, MediaIntake, OperationInput},
-    queues::{Lease, WorkerLane},
+use checklist_store_admission::queues::{Lease, WorkerLane};
+use checklist_store_admission::{
+    Access, Authorize, Caller, IssuerKind, OperationRun, Receipt, ReceiptBody, ReceiptOutcome,
+    Scope,
 };
+use checklist_store_core::Error;
+use checklist_store_media_decisions::Method;
+use checklist_store_media_intake as media_intake;
+use checklist_store_media_service::media_decisions::{
+    DeletionProgress, DeletionRun, PreparedDeletion,
+};
+use checklist_store_runtime::identity::Mutation;
+use checklist_store_runtime::media_decisions::MediaDecisions;
+use checklist_store_runtime::media_intake::{MediaIntake, OperationInput};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::time::Duration;
@@ -99,7 +102,7 @@ impl Harness {
             .service
             .read_media(
                 &self.fixture.owner.access_token,
-                checklist_store::media_authoring::Method::ItemGet,
+                checklist_store_media_authoring::Method::ItemGet,
                 PROJECT,
                 &json!({"round_id":round,"item_id":item}),
             )
@@ -148,7 +151,7 @@ impl Harness {
     }
 
     pub(crate) async fn settle_successor(&self, receipt: Receipt, worker: bool) -> Receipt {
-        use checklist_store::admission::OperationState;
+        use checklist_store_admission::OperationState;
         let ReceiptOutcome::Operation(operation) = &receipt.outcome else {
             return receipt;
         };
@@ -172,7 +175,7 @@ impl Harness {
                 .agent_receipt(
                     &self.worker.access_token,
                     PROJECT,
-                    checklist_store::identity::AgentAction {
+                    checklist_store_identity_service::assembly::AgentAction {
                         method: Method::RoundSuccessor.name(),
                         capability: Method::RoundSuccessor.name(),
                         role: "worker",
@@ -372,8 +375,7 @@ impl Harness {
         self.fixture
             .store
             .finish_operation(
-                pending.caller(),
-                scope(),
+                (pending.caller(), scope()),
                 &pending.run,
                 &pending.lease,
                 &Permit,
@@ -407,7 +409,7 @@ impl Harness {
                 .agent_receipt(
                     &self.worker.access_token,
                     PROJECT,
-                    checklist_store::identity::AgentAction {
+                    checklist_store_identity_service::assembly::AgentAction {
                         method: method.name(),
                         capability: method.name(),
                         role: "worker",
@@ -455,7 +457,7 @@ impl Harness {
     }
 
     pub(super) async fn canceled_round(&self, title: &str, reason: &str) -> Value {
-        use checklist_store::media_authoring::Method as A;
+        use checklist_store_media_authoring::Method as A;
         let round = self
             .author(
                 A::RoundCreate,
@@ -566,11 +568,13 @@ impl Pending {
     ) -> Result<DeletionProgress, Error> {
         h.service
             .advance_deletion(
-                self.caller(),
-                scope(),
-                &self.run,
-                &self.lease,
-                &Permit,
+                DeletionRun {
+                    caller: self.caller(),
+                    scope: scope(),
+                    run: &self.run,
+                    lease: &self.lease,
+                    policy: &Permit,
+                },
                 prepared,
             )
             .await
@@ -579,21 +583,17 @@ impl Pending {
     pub(super) async fn finish_deletion(
         &self,
         h: &Harness,
-        prepared: PreparedDeletion,
+        mut prepared: PreparedDeletion,
     ) -> Result<DeletionProgress, Error> {
-        h.service
-            .finish_deletion(
-                self.caller(),
-                scope(),
-                &self.run,
-                &self.lease,
-                &Permit,
-                prepared,
-            )
-            .await
+        loop {
+            let progress = self.advance_deletion(h, &mut prepared).await?;
+            if !matches!(progress, DeletionProgress::Committed) {
+                return Ok(progress);
+            }
+        }
     }
 
-    pub(super) async fn operation(&self, h: &Harness) -> checklist_store::admission::Operation {
+    pub(super) async fn operation(&self, h: &Harness) -> checklist_store_admission::Operation {
         h.fixture
             .store
             .operation_get(self.caller(), scope(), self.id, &Permit)

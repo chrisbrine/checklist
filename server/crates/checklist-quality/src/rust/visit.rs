@@ -1,10 +1,16 @@
+use std::collections::BTreeMap;
+
 use proc_macro2::{Delimiter, Span, TokenStream, TokenTree};
 use syn::spanned::Spanned;
 use syn::visit::{self, Visit};
 use syn::{Attribute, ForeignItem, Ident, ImplItem, Item, Member, TraitItem, UseTree, Visibility};
 
 use super::item_info::{ItemInfo, exported_names, ident_name, item_info};
-use super::{Declaration, Location, ModuleLink, Reference, RustFile, modules, symbols};
+use super::{
+    Declaration, Expectation, Location, ModuleLink, Position, Reference, RustFile,
+    macro_attributes, modules, symbols,
+};
+use crate::Finding;
 
 pub(super) struct Analyzer {
     pub(super) result: RustFile,
@@ -13,6 +19,7 @@ pub(super) struct Analyzer {
     test_only: bool,
     trait_impl: bool,
     serde_fields: bool,
+    leaf_attributes: BTreeMap<Position, Location>,
     depth: usize,
 }
 
@@ -28,6 +35,7 @@ impl Analyzer {
             test_only: false,
             trait_impl: false,
             serde_fields: false,
+            leaf_attributes: BTreeMap::new(),
             depth: 0,
         }
     }
@@ -45,12 +53,21 @@ impl Analyzer {
         self.test_only = was_test_only;
     }
 
-    fn named(&mut self, name: &str, span: Span, visit: impl FnOnce(&mut Self)) {
+    fn named(&mut self, name: &str, visit: impl FnOnce(&mut Self)) {
         let subject = format!("{}::{name}", self.scope);
-        let old_subject = std::mem::replace(&mut self.scope, subject.clone());
-        self.result.scopes.push((Location::of(span), subject));
+        let old_subject = std::mem::replace(&mut self.scope, subject);
         visit(self);
         self.scope = old_subject;
+    }
+
+    fn mark_leaf(&mut self, attrs: &[Attribute], span: Span) {
+        let leaf = Location::of(span);
+        self.leaf_attributes.extend(
+            attrs
+                .iter()
+                .filter(|attr| matches!(attr.style, syn::AttrStyle::Outer))
+                .map(|attr| (Location::of(attr.span()).start, leaf)),
+        );
     }
 
     fn declare_when(
@@ -75,6 +92,31 @@ impl Analyzer {
             test_only: self.test_only,
             derived_use,
         });
+    }
+
+    fn record_suppression(&mut self, attribute: &Attribute) {
+        let start = Location::of(attribute.span()).start;
+        let leaf = self.leaf_attributes.get(&start).copied();
+        let findings = &mut self.result.suppressions;
+        let before = findings.len();
+        symbols::suppression(
+            &self.result.path,
+            &self.scope,
+            &attribute.meta,
+            leaf.is_some(),
+            findings,
+        );
+        if let Some(range) = leaf {
+            self.result
+                .expectations
+                .extend(findings[before..].iter().filter_map(|finding| {
+                    Some(Expectation {
+                        range,
+                        lint: finding.rule.strip_prefix("rust-expect:")?.to_owned(),
+                        subject: finding.subject.clone(),
+                    })
+                }));
+        }
     }
 
     fn reference(&mut self, ident: &Ident) {
@@ -154,11 +196,17 @@ impl<'ast> Visit<'ast> for Analyzer {
             visit::visit_item(self, item);
             return;
         };
+        if matches!(
+            item,
+            Item::Const(_) | Item::Enum(_) | Item::Fn(_) | Item::Static(_) | Item::Struct(_)
+        ) {
+            self.mark_leaf(info.attrs, span);
+        }
         let serde_fields = matches!(item, Item::Struct(_) | Item::Enum(_))
             && symbols::has_serde_derive(info.attrs);
         let previous_serde_fields = std::mem::replace(&mut self.serde_fields, serde_fields);
         self.within(info.attrs, span, |this| {
-            this.named(&info.name, span, |this| {
+            this.named(&info.name, |this| {
                 this.declare_when(info.candidate, &info.name, span, info.public, false);
                 visit::visit_item(this, item);
             });
@@ -243,8 +291,9 @@ impl<'ast> Visit<'ast> for Analyzer {
             _ => return visit::visit_impl_item(self, item),
         };
         let span = item.span();
+        self.mark_leaf(info.attrs, span);
         self.within(info.attrs, span, |this| {
-            this.named(&info.name, span, |this| {
+            this.named(&info.name, |this| {
                 this.declare_when(!this.trait_impl, &info.name, span, info.public, false);
                 visit::visit_impl_item(this, item);
             });
@@ -259,8 +308,11 @@ impl<'ast> Visit<'ast> for Analyzer {
             _ => return visit::visit_trait_item(self, item),
         };
         let span = item.span();
+        if matches!(item, TraitItem::Const(_) | TraitItem::Fn(_)) {
+            self.mark_leaf(attrs, span);
+        }
         self.within(attrs, span, |this| {
-            this.named(&ident_name(name), span, |this| {
+            this.named(&ident_name(name), |this| {
                 visit::visit_trait_item(this, item)
             });
         });
@@ -274,8 +326,11 @@ impl<'ast> Visit<'ast> for Analyzer {
             _ => return visit::visit_foreign_item(self, item),
         };
         let span = item.span();
+        if matches!(item, ForeignItem::Fn(_) | ForeignItem::Static(_)) {
+            self.mark_leaf(info.attrs, span);
+        }
         self.within(info.attrs, span, |this| {
-            this.named(&info.name, span, |this| {
+            this.named(&info.name, |this| {
                 this.declare(&info.name, span, info.public, false);
                 visit::visit_foreign_item(this, item);
             });
@@ -289,7 +344,7 @@ impl<'ast> Visit<'ast> for Analyzer {
         let span = field.span();
         let public = matches!(field.vis, Visibility::Public(_));
         self.within(&field.attrs, span, |this| {
-            this.named(&name, span, |this| {
+            this.named(&name, |this| {
                 this.declare_when(public, &name, span, public, this.serde_fields);
                 visit::visit_field(this, field);
             });
@@ -298,19 +353,14 @@ impl<'ast> Visit<'ast> for Analyzer {
 
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
         self.within(&variant.attrs, variant.span(), |this| {
-            this.named(&ident_name(&variant.ident), variant.span(), |this| {
+            this.named(&ident_name(&variant.ident), |this| {
                 visit::visit_variant(this, variant);
             });
         });
     }
 
     fn visit_attribute(&mut self, attribute: &'ast Attribute) {
-        symbols::suppression(
-            &self.result.path,
-            &self.scope,
-            &attribute.meta,
-            &mut self.result.suppressions,
-        );
+        self.record_suppression(attribute);
         if attribute.path().is_ident("derive")
             && let syn::Meta::List(list) = &attribute.meta
         {
@@ -359,6 +409,14 @@ impl<'ast> Visit<'ast> for Analyzer {
                 modules::unresolved(&mut self.result, &self.scope, node);
             }
             self.module_link(name, path, true);
+        }
+        for span in macro_attributes::suppressions(node.tokens.clone()) {
+            let point = span.start();
+            let subject = format!("{}@{}:{}", self.result.path, point.line, point.column + 1);
+            let finding = Finding::new("rust-macro-suppression", subject, 1, 0);
+            self.result
+                .suppressions
+                .push(finding.at(&self.result.path, point.line));
         }
         self.tokens(node.tokens.clone());
         visit::visit_macro(self, node);
