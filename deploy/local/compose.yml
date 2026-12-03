@@ -1,12 +1,14 @@
 services:
   postgres:
     image: postgres:19.0-alpine
+    labels: &test_labels
+      org.checklist.test: '1'
     environment:
       POSTGRES_DB: checklist
       POSTGRES_USER: checklist
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
-      - ./data/postgres:/var/lib/postgresql
+      - postgres:/var/lib/postgresql
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "checklist", "-d", "checklist"]
       interval: 5s
@@ -16,6 +18,7 @@ services:
 
   garage:
     image: dxflrs/garage:v2.6.0
+    labels: *test_labels
     environment:
       GARAGE_RPC_SECRET: ${GARAGE_RPC_SECRET:?Set GARAGE_RPC_SECRET in .env}
       GARAGE_ADMIN_TOKEN: ${GARAGE_ADMIN_TOKEN:?Set GARAGE_ADMIN_TOKEN in .env}
@@ -23,7 +26,7 @@ services:
       RUST_LOG: "off"
     volumes:
       - ./garage.toml:/etc/garage.toml:ro
-      - ./data/garage:/var/lib/garage
+      - garage:/var/lib/garage
     healthcheck:
       test: ["CMD", "/garage", "health", "--quiet"]
       interval: 5s
@@ -33,6 +36,7 @@ services:
 
   garage-init:
     image: python:3.14-alpine
+    labels: *test_labels
     init: true
     command: ["python", "-B", "/garage-init.py"]
     network_mode: service:garage
@@ -56,6 +60,7 @@ services:
       retries: 1
 
   server:
+    labels: *test_labels
     build:
       context: ../../server
     user: "${CHECKLIST_LOCAL_UID:-65532}:${CHECKLIST_LOCAL_GID:-65532}"
@@ -96,3 +101,13 @@ services:
       timeout: 4s
       start_period: 5s
       retries: 12
+
+networks:
+  default:
+    labels: *test_labels
+
+volumes:
+  postgres:
+    labels: *test_labels
+  garage:
+    labels: *test_labels

@@ -1,25 +1,132 @@
 use std::collections::BTreeSet;
-use std::path::Path;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::Result;
+use crate::{Result, manifests::Metadata};
 
+pub(crate) use toolchain::Toolchain;
+
+mod dep_info;
+mod events;
 mod flags;
+mod lint_run;
+mod receipt;
+mod toolchain;
 pub(crate) mod wrapper;
 
-pub(crate) fn collect(
-    root: &Path,
+pub(crate) struct Audit<'a> {
+    workspace: &'a Path,
+    metadata: &'a Metadata,
+    toolchain: &'a Toolchain,
+    receipts: PathBuf,
+    run: lint_run::LintRun,
+    _lock: File,
+}
+
+impl<'a> Audit<'a> {
+    pub(crate) fn open(
+        workspace: &'a Path,
+        metadata: &'a Metadata,
+        toolchain: &'a Toolchain,
+    ) -> Result<Self> {
+        let receipts = metadata.target_directory.join(lint_run::DIRECTORY);
+        fs::create_dir_all(receipts.join(receipt::DIRECTORY))?;
+        let lock = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(receipts.join("audit-lock"))?;
+        lock.lock()?;
+        Ok(Self {
+            workspace,
+            metadata,
+            toolchain,
+            run: lint_run::LintRun::open(&receipts)?,
+            receipts,
+            _lock: lock,
+        })
+    }
+
+    pub(crate) fn collect(
+        &self,
+        target: Option<&str>,
+        assembled: bool,
+        strict: bool,
+    ) -> Result<Vec<u8>> {
+        let directories = self.metadata.member_directories();
+        let run = || {
+            let mut command = Command::new("cargo");
+            self.toolchain.configure(&mut command);
+            wrapper::configure(&mut command, &self.receipts, &self.run, &directories)?;
+            collect_clippy(command, self.workspace, target, assembled, strict)
+        };
+        let output = run()?;
+        let missing = self.missing(&output)?;
+        if missing.is_empty() {
+            return Ok(output);
+        }
+        self.clean(target, &missing)?;
+        let output = run()?;
+        let missing = self.missing(&output)?;
+        if !missing.is_empty() {
+            return Err(format!(
+                "Clippy has no matching compiler receipts after rebuilding: {missing:?}"
+            )
+            .into());
+        }
+        Ok(output)
+    }
+
+    fn missing(&self, output: &[u8]) -> Result<BTreeSet<String>> {
+        dep_info::verify(output, self.workspace, &self.metadata.workspace_members)?;
+        receipt::missing(
+            output,
+            &self.receipts,
+            self.run.path(),
+            self.toolchain,
+            &self.metadata.workspace_members,
+        )
+    }
+
+    fn clean(&self, target: Option<&str>, packages: &BTreeSet<String>) -> Result<()> {
+        let mut command = Command::new("cargo");
+        self.toolchain.configure(&mut command);
+        command
+            .current_dir(self.workspace)
+            // Clippy uses Cargo's dev profile for both the normal and test units.
+            .args(["clean", "--locked", "--offline", "--profile", "dev"])
+            .arg("--target-dir")
+            .arg(&self.metadata.target_directory);
+        if let Some(target) = target {
+            command.args(["--target", target]);
+        }
+        for package in packages {
+            command.args(["-p", package]);
+        }
+        let output = command.output()?;
+        if !output.status.success() {
+            return Err(format!(
+                "cargo clean failed for {packages:?} ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .into());
+        }
+        Ok(())
+    }
+}
+
+fn collect_clippy(
+    mut command: Command,
+    workspace: &Path,
     target: Option<&str>,
     assembled: bool,
     strict: bool,
-    editions: &BTreeSet<&str>,
 ) -> Result<Vec<u8>> {
-    let workspace = root.join("server");
-    let mut command = Command::new("cargo");
-    wrapper::configure(&mut command)?;
     command
-        .current_dir(&workspace)
-        .env("CLIPPY_CONF_DIR", &workspace)
+        .current_dir(workspace)
+        .env("CLIPPY_CONF_DIR", workspace)
         .env("SQLX_OFFLINE", "true")
         .args([
             "clippy",
@@ -35,12 +142,10 @@ pub(crate) fn collect(
     if assembled {
         command.args(["--features", "checklist-difftest/assembled-3i"]);
     }
-    command.arg("--");
     if strict {
-        command.args(["-D", "warnings"]);
+        command.args(["--", "-D", "warnings"]);
     }
-    let forced = flags::forced_lints(&workspace, editions)?;
-    let output = command.args(flags::force(&forced)).output()?;
+    let output = command.output()?;
     if !output.status.success() {
         let rendered_errors = String::from_utf8_lossy(&output.stdout)
             .lines()
@@ -68,8 +173,10 @@ fn render_error(line: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-pub(crate) fn fixture_force_lints() -> impl Iterator<Item = &'static str> {
-    static LINTS: std::sync::OnceLock<std::collections::BTreeSet<String>> =
-        std::sync::OnceLock::new();
-    flags::force(LINTS.get_or_init(flags::fixture_lints))
+pub(crate) fn fixture_force_lints(edition: Option<&str>) -> Vec<String> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let defaults = flags::compiler_lints(|| Command::new(&rustc), edition).unwrap();
+    flags::force(&flags::with_workspace_lints(defaults))
+        .map(str::to_owned)
+        .collect()
 }

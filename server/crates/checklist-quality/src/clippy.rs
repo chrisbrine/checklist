@@ -130,9 +130,21 @@ struct DiagnosticSpan {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Input {
-    Collected,
+pub(crate) enum Input<'a> {
+    Collected(&'a BTreeSet<String>),
     Recorded,
+}
+
+impl Input<'_> {
+    fn audits_package(self, package: Option<&str>) -> Result<bool> {
+        match self {
+            Self::Collected(members) => {
+                let package = package.ok_or("collected diagnostic has no package ID")?;
+                Ok(members.contains(package))
+            }
+            Self::Recorded => Ok(true),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -148,7 +160,7 @@ impl Diagnostics {
     pub(crate) fn record(
         &mut self,
         stream: impl BufRead,
-        input: Input,
+        input: Input<'_>,
         config: &str,
     ) -> Result<()> {
         for (key, multiplicity) in count_diagnostics(stream, input)? {
@@ -174,7 +186,10 @@ impl Diagnostics {
     }
 }
 
-fn count_diagnostics(stream: impl BufRead, input: Input) -> Result<BTreeMap<DiagnosticKey, usize>> {
+fn count_diagnostics(
+    stream: impl BufRead,
+    input: Input<'_>,
+) -> Result<BTreeMap<DiagnosticKey, usize>> {
     let mut successful = false;
     let mut counts = BTreeMap::<DiagnosticKey, BTreeMap<Invocation, usize>>::new();
     for line in stream.lines() {
@@ -184,6 +199,9 @@ fn count_diagnostics(stream: impl BufRead, input: Input) -> Result<BTreeMap<Diag
                 package_id,
                 target,
             } => {
+                if !input.audits_package(package_id.as_deref())? {
+                    continue;
+                }
                 let invocation = match message.invocation(input)? {
                     Some(identity) => Invocation::Tagged(identity),
                     None => Invocation::Untagged(package_id, target),
@@ -210,17 +228,22 @@ fn count_diagnostics(stream: impl BufRead, input: Input) -> Result<BTreeMap<Diag
 }
 
 #[cfg(test)]
-fn findings(stream: impl BufRead, tree: &Tree, root: &Path, input: Input) -> Result<Vec<Finding>> {
+fn findings(
+    stream: impl BufRead,
+    tree: &Tree,
+    root: &Path,
+    input: Input<'_>,
+) -> Result<Vec<Finding>> {
     let mut diagnostics = Diagnostics::default();
     diagnostics.record(stream, input, UNLABELLED)?;
     diagnostics.findings(tree, root)
 }
 
 impl Diagnostic {
-    fn invocation(&self, input: Input) -> Result<Option<String>> {
+    fn invocation(&self, input: Input<'_>) -> Result<Option<String>> {
         // Raw recordings lack the profile on compiler-message events. Count
         // occurrences within the same Cargo target together when no tag is available.
-        if matches!(input, Input::Collected)
+        if matches!(input, Input::Collected(_))
             && (self.code.is_some() || self.lint.is_some())
             && self.checklist_invocation.is_none()
         {

@@ -66,6 +66,9 @@ store or routes the action to a different server.
 | checklist-quality | Source policy and the quality ratchet. |  |
 <!-- /quality-crate-map -->
 
+The compiler audit refuses any resolved path package outside workspace membership before compiling and audits every workspace member unit.
+It checks rustc dep-info for every Cargo artifact, including fresh units, and refuses missing or unreadable dep-info or unaudited reads of any repository file. It identifies repository ancestry by filesystem identity and excludes the unit's own Cargo build output and registry cache sources.
+
 The runtime composes the store area crates. The core crate owns and applies the migration ledger.
 The registry and two reserved difftest files still use the remaining façade paths during the
 listener hand-in. Other callers use the area crates directly.

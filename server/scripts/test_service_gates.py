@@ -31,7 +31,7 @@ def docker(command, text):
         print(f'slot {slot} round {round_number}', file=sys.stderr)
         return f'bridge-{round_number}\n' if slot == '1' and scenario == 'networks' else ''
     if args == ['ps', '-aq', '--no-trunc']:
-        if slot != '1':
+        if slot != '1' or removed == 'true':
             return ''
         if scenario == 'replacement':
             return 'vanishing\n' if round_number == 1 else 'new-holder\n'
@@ -49,7 +49,7 @@ def docker(command, text):
     assert (verb, flag) == ('inspect', '--format'), args
     print(f'slot {slot} inspected {kind} {ids}', file=sys.stderr)
     if kind == 'network':
-        return json.dumps([ids[0], 'foreign', None, None, ['198.51.100.0/24']])
+        return json.dumps([ids[0], 'foreign', None, None, ['198.51.100.0/24'], None, None])
     if ids == ['vanishing'] or scenario == 'inspect failure':
         raise subprocess.CalledProcessError(1, command)
     if scenario == 'incomplete':
@@ -69,8 +69,17 @@ def docker(command, text):
             'other-slot': ('checklist-gates-other', '3'),
             'old-stopped': ('checklist-gates-previous', '1'),
         }
-        return '\n'.join(json.dumps([cid, '/' + cid, *labels[cid], 'none', [], []]) for cid in ids)
-    return '\n'.join(json.dumps([cid, '/holder', None, None, 'none', mounts, []]) for cid in ids)
+        stamp = '2000-01-01T00:00:00Z'
+        return '\n'.join(json.dumps([cid, '/' + cid, *labels[cid], 'none', [], [],
+                                     '1', stamp, 'exited', stamp]) for cid in ids)
+    if scenario in ('running test', 'young test'):
+        stamp = '2000-01-01T00:00:00Z'
+        finished = '9999-01-01T00:00:00Z' if scenario == 'young test' else stamp
+        status = 'running' if scenario == 'running test' else 'exited'
+        return json.dumps(['kept', '/holder', 'checklist-gates-fixture', slot, 'none', [], [],
+                           '1', stamp, status, finished])
+    return '\n'.join(json.dumps([cid, '/holder', None, None, 'none', mounts, [],
+                                 None, None, 'running', None]) for cid in ids)
 
 with patch.object(subprocess, 'check_output', docker):
     exec(sys.stdin.read(), {})
@@ -96,6 +105,14 @@ flock() {
     fi
 }
 removed=false
+date() {
+    case "$*" in
+        '-u +%s') printf '7200\n' ;;
+        '-u -d 2000-01-01T00:00:00Z +%s') printf '0\n' ;;
+        '-u -d 9999-01-01T00:00:00Z +%s') printf '10000\n' ;;
+        *) return 99 ;;
+    esac
+}
 sleep() {
     if [[ $scenario == stale ]]; then
         SECONDS=$((SECONDS + 1))
@@ -120,15 +137,21 @@ stopped_inventory() {
         7 "$old-cargo" "$old" 02 dead \
         8 "$old-quality" "$old" 4 exited \
         9 other-pg "$old" 2 exited \
-        10 "$old-test" "$old" "" exited
+        10 "$old-test" "$old" "" exited \
+        11 "$old-young" "$old" 2 exited
 }
 timeout() {
     case $* in
         *'docker ps -a --no-trunc --filter label=checklist.service-gates.run '*)
-            [[ $* == *'--filter status=created --filter status=exited --filter status=dead --format '* ]] || return 99
+            [[ $* == *'--filter label=org.checklist.test=1 --filter status=created --filter status=exited --filter status=dead --format '* ]] || return 99
             stopped_inventory ;;
+        *'docker container inspect --format '*)
+            case ${!#} in
+                "$(printf '%064d' 1)") printf 'exited|2000-01-01T00:00:00Z|2000-01-01T00:00:00Z\n' ;;
+                "$(printf '%064d' 11)") printf 'exited|2000-01-01T00:00:00Z|9999-01-01T00:00:00Z\n' ;;
+                *) return 99 ;;
+            esac ;;
         *'docker network create'*) printf 'bridge allocated for slot %s\n' "$slot" >&2 ;;
-        *'docker stop -t 2 old-stopped') ;;
         *'docker container rm --volumes old-stopped')
             removed=true
             printf 'docker container rm --volumes old-stopped\n' >&3 ;;
@@ -310,6 +333,13 @@ class ServiceGateInventoryTests(unittest.TestCase):
         self.assertNotIn("docker container rm", output)
         self.assertNotIn("unexpected Docker command", output)
         self.assert_acquired_slot(output, 2)
+
+    def test_slot_keeps_running_and_recently_stopped_test_containers(self):
+        for scenario in ("running test", "young test"):
+            with self.subTest(scenario=scenario):
+                output = self.run_acquisition(scenario)
+                self.assertNotIn("docker container rm", output)
+                self.assert_acquired_slot(output, 2)
 
     def test_unverified_inspection_skips_slot(self):
         for scenario, message in (

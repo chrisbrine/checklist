@@ -225,6 +225,7 @@ create_container() {
     shift
     create_resource container create --rm --pull never \
         --memory "$memory" --memory-swap "$memory" \
+        --label org.checklist.test=1 \
         --label "checklist.service-gates.run=$name" \
         --label "checklist.service-gates.slot=$slot" "$@"
 }
@@ -356,6 +357,7 @@ trap 'exit 129' HUP
 # conflicts, and labels to determine what can be removed.
 slot_resources() {
     python3 - "$slot" "$lane" "$subnet" "$name" <<'PY'
+from datetime import datetime, timedelta, timezone
 import json
 import subprocess
 import sys
@@ -364,6 +366,17 @@ slot, lane, subnet, current_run = sys.argv[1:]
 run_label = "checklist.service-gates.run"
 slot_label = "checklist.service-gates.slot"
 labels = f'{{{{json (index .Labels "{run_label}")}}}},{{{{json (index .Labels "{slot_label}")}}}}'
+test = '{{json (index .Labels "org.checklist.test")}}'
+cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+
+
+def is_old(timestamp):
+    return bool(timestamp) and datetime.fromisoformat(timestamp).astimezone(timezone.utc) < cutoff
+
+
+def stale(run, owner_slot, marked, created):
+    return (run and run.startswith("checklist-gates-") and run != current_run
+            and owner_slot in (None, "", slot) and marked == "1" and is_old(created))
 
 
 def docker(*args):
@@ -385,12 +398,14 @@ def stable_inventory():
     queries = (
         ("network", ("network", "ls", "-q", "--no-trunc"),
          '{{json .Id}},{{json .Name}},' + labels +
-         ',[{{range .IPAM.Config}}{{json .Subnet}},{{end}}null]'),
+         ',[{{range .IPAM.Config}}{{json .Subnet}},{{end}}null],' + test + ',{{json .Created}}'),
         ("container", ("ps", "-aq", "--no-trunc"),
          '{{json .Id}},{{json .Name}},' + labels.replace(".Labels", ".Config.Labels") +
          ',{{json .HostConfig.NetworkMode}},'
          '[{{range .Mounts}}{{if eq .Type "bind"}}{{json .Source}},{{end}}{{end}}null],'
-         '[{{range $name, $_ := .NetworkSettings.Networks}}{{json $name}},{{end}}null]'),
+         '[{{range $name, $_ := .NetworkSettings.Networks}}{{json $name}},{{end}}null],'
+         + test.replace(".Labels", ".Config.Labels") +
+         ',{{json .Created}},{{json .State.Status}},{{json .State.FinishedAt}}'),
     )
     previous = None
     failed = {}
@@ -422,10 +437,9 @@ except (subprocess.CalledProcessError, ValueError) as error:
     print(f"Skipping service gate slot {slot}: {error}.", file=sys.stderr)
     sys.exit(2)
 
-stale_networks = [(nid, bridge, run) for nid, bridge, run, label, subnets in networks
-                  if label == slot or (run and not label and subnet in subnets)]
-bridge_names = {bridge for _, bridge, _ in stale_networks}
-stale_runs = {run for _, _, run in stale_networks if run}
+slot_networks = [row for row in networks if row[3] == slot or (row[2] and not row[3] and subnet in row[4])]
+bridge_names = {row[1] for row in slot_networks}
+stale_runs = {row[2] for row in slot_networks if row[2]}
 
 def warm_mount(source):
     source = source.rstrip("/") + "/"
@@ -433,34 +447,36 @@ def warm_mount(source):
                for path in (lane + "/server/", lane + "/cargo/"))
 
 
-users = {cid for cid, _, run, label, mode, mounts, bridges in containers
+users = {cid for cid, _, run, label, mode, mounts, bridges, *_ in containers
          if label == slot or run in stale_runs or
          any(warm_mount(source) for source in mounts if source) or
          mode in bridge_names or bridge_names.intersection(bridges)}
-stale_runs.update(run for cid, _, run, _, _, _, _ in containers if cid in users and run)
-users.update(cid for cid, _, run, _, _, _, _ in containers if run in stale_runs)
+stale_runs.update(run for cid, _, run, _, _, _, _, *_ in containers if cid in users and run)
+users.update(cid for cid, _, run, _, _, _, _, *_ in containers if run in stale_runs)
 for _ in containers:
     owners = [c for c in containers if c[0] in users]
-    dependents = {cid for cid, _, _, _, mode, _, _ in containers if mode.startswith("container:")
+    dependents = {cid for cid, _, _, _, mode, _, _, *_ in containers if mode.startswith("container:")
                   and any(mode[10:] and (owner[0].startswith(mode[10:]) or owner[1][1:] == mode[10:])
                           for owner in owners)}
     if dependents <= users:
         break
     users.update(dependents)
 
-def earlier_run(run):
-    return run and run.startswith("checklist-gates-") and run != current_run
+def stale_container(row):
+    _, _, run, owner_slot, _, _, _, marked, created, status, finished = row
+    return (stale(run, owner_slot, marked, created) and status in {"created", "exited", "dead"}
+            and (not finished or finished.startswith("0001-") or is_old(finished)))
 
 
-# Current or foreign resources in this slot block reclamation.
-if any(cid in users and (not earlier_run(run) or label not in (None, "", slot))
-       for cid, _, run, label, _, _, _ in containers):
-    sys.exit(1)
-if any(not earlier_run(run) for _, _, run in stale_networks):
-    sys.exit(1)
+# The lease fences this slot. Unknown, running or young resources block reuse.
+if any(row[0] in users and not stale_container(row) for row in containers):
+    sys.exit(2)
+if any(not stale(run, label, marked, created)
+       for _, _, run, label, _, marked, created in slot_networks):
+    sys.exit(2)
 for cid in sorted(users):
     print("container", cid)
-for nid, _, _ in stale_networks:
+for nid, *_ in slot_networks:
     print("network", nid)
 PY
 }
@@ -476,7 +492,7 @@ slot_reclaimed() {
         esac
     done <<< "$resources"
     if (( ${#containers[@]} )); then
-        remove_containers "${containers[@]}"
+        timeout -k 1 3 docker container rm --volumes "${containers[@]}" >/dev/null 2>&1 || true
     elif (( ${#networks[@]} )); then
         timeout -k 1 3 docker network rm "${networks[@]}" >/dev/null 2>&1 || true
     fi
@@ -495,6 +511,7 @@ reserve_slot() {
         sleep 1
     done
     if create_resource network network create --driver bridge --subnet "$subnet" \
+        --label org.checklist.test=1 \
         --label "checklist.service-gates.run=$name" \
         --label "checklist.service-gates.slot=$slot" "$network"; then
         return 0
@@ -552,6 +569,26 @@ acquire_slot() {
     done
 }
 
+retire_slot_containers() {
+    local id row state created finished cutoff
+    local template='{{.State.Status}}|{{.Created}}|{{.State.FinishedAt}}'
+    cutoff=$(date -u +%s) || return
+    cutoff=$((cutoff - 3600))
+    for id; do
+        row=$(timeout -k 1 3 docker container inspect --format "$template" "$id") || continue
+        IFS='|' read -r state created finished <<< "$row"
+        [[ $state == created || $state == exited || $state == dead ]] || continue
+        [[ -n $created && -n $finished ]] || continue
+        created=$(date -u -d "$created" +%s) || continue
+        (( created < cutoff )) || continue
+        if [[ $finished != 0001-* ]]; then
+            finished=$(date -u -d "$finished" +%s) || continue
+            (( finished < cutoff )) || continue
+        fi
+        timeout -k 1 3 docker container rm --volumes "$id" || true
+    done
+}
+
 retire_stopped_containers() {
     local inventory id container run_label slot_label state extra
     local candidate_slot lease parent_name=checklist-gates-${shared##*/}
@@ -560,7 +597,7 @@ retire_stopped_containers() {
     local -a by_slot=() ids=()
     row+='|{{.Label "checklist.service-gates.slot"}}|{{.State}}'
     inventory=$(timeout -k 1 3 docker ps -a --no-trunc \
-        --filter 'label=checklist.service-gates.run' \
+        --filter 'label=checklist.service-gates.run' --filter 'label=org.checklist.test=1' \
         --filter status=created --filter status=exited --filter status=dead \
         --format "$row") || return 0
     while IFS='|' read -r id container run_label slot_label state extra; do
@@ -580,7 +617,7 @@ retire_stopped_containers() {
         read -r -a ids <<< "${by_slot[candidate_slot]}"
         # Hold this slot's lease for removal. Non-force removal refuses
         # containers that started after the inventory.
-        (flock -n 8 && timeout -k 1 3 docker container rm --volumes "${ids[@]}") \
+        (flock -n 8 && retire_slot_containers "${ids[@]}") \
             8<"$lease" >/dev/null 2>&1 || true
     done
 }

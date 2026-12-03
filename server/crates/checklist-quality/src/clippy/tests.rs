@@ -263,7 +263,7 @@ fn rejects_collected_diagnostics_missing_an_invocation() {
         json.as_bytes(),
         &tree,
         Path::new("/checkout"),
-        Input::Collected,
+        Input::Collected(&["package-a".into()].into()),
     )
     .unwrap_err();
     assert!(
@@ -280,7 +280,11 @@ fn uses_the_lint_field_for_an_error_code() {
     event["message"]["lint"] = "unsafe-op-in-unsafe-fn".into();
     event["message"]["checklist_invocation"] = "fixture".into();
     let stream = format!("{event}\n{FINISHED}\n");
-    let counted = super::count_diagnostics(stream.as_bytes(), Input::Collected).unwrap();
+    let counted = super::count_diagnostics(
+        stream.as_bytes(),
+        Input::Collected(&["package-a".into()].into()),
+    )
+    .unwrap();
     let lints: Vec<_> = counted.keys().map(|key| key.lint.as_str()).collect();
     assert_eq!(lints, ["unsafe_op_in_unsafe_fn"]);
 }
@@ -297,10 +301,29 @@ fn rejects_a_collected_warning_without_a_lint_name() {
         event["message"]["level"] = "warning".into();
         event["message"]["checklist_invocation"] = "fixture".into();
         let stream = format!("{event}\n{FINISHED}\n");
-        let error = super::count_diagnostics(stream.as_bytes(), Input::Collected)
-            .err()
-            .unwrap();
+        let error = super::count_diagnostics(
+            stream.as_bytes(),
+            Input::Collected(&["package-a".into()].into()),
+        )
+        .err()
+        .unwrap();
         assert!(error.to_string().contains("cannot identify the lint"));
+    }
+}
+
+#[test]
+fn ignores_diagnostics_replayed_from_dependencies() {
+    let mut event: serde_json::Value =
+        serde_json::from_str(&diagnostic("dead_code", "/outside/source.rs", &[1])).unwrap();
+    for invocation in [serde_json::Value::Null, "cached".into()] {
+        event["message"]["checklist_invocation"] = invocation;
+        let stream = format!("{event}\n{FINISHED}\n");
+        let counts = super::count_diagnostics(
+            stream.as_bytes(),
+            Input::Collected(&["workspace-member".into()].into()),
+        )
+        .unwrap();
+        assert!(counts.is_empty());
     }
 }
 

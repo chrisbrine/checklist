@@ -64,7 +64,7 @@ fn compiler_warning_from_an_unmapped_child_of_a_leaf_fails_closed() {
         forced.as_slice(),
         &fixture_tree(&source),
         Path::new(ROOT),
-        Input::Recorded,
+        Input::Collected(&["probe".into()].into()),
     );
     assert!(
         result
@@ -177,7 +177,8 @@ fn compiler_forces_a_metavariable_expectation_on_a_default_lint() {
         compile(source, "non_snake_case", ["-D", "non_snake_case"]).1,
         0
     );
-    let (stream, count) = compile(source, "non_snake_case", fixture_force_lints());
+    let flags = fixture_force_lints(None);
+    let (stream, count) = compile(source, "non_snake_case", flags.iter().map(String::as_str));
     assert_eq!(count, 1);
     assert_eq!(
         crate::registry::assess_fixture(&[], &file_totals(&stream, &tree), 0),
@@ -190,7 +191,12 @@ fn compiler_forces_a_metavariable_expectation_on_a_default_lint() {
 #[test]
 fn compiler_forces_another_previously_untracked_default_lint() {
     let source = "pub static bad_name: usize = 1;";
-    let (stream, count) = compile(source, "non_upper_case_globals", fixture_force_lints());
+    let flags = fixture_force_lints(None);
+    let (stream, count) = compile(
+        source,
+        "non_upper_case_globals",
+        flags.iter().map(String::as_str),
+    );
     assert_eq!(count, 1);
     let measured = file_totals(&stream, &fixture_tree(source));
     assert_eq!(
@@ -214,12 +220,13 @@ fn edition_2024_unsafe_operations_exceed_the_lint_cap() {
             std::hint::black_box(unsafe { read_twice(&raw const byte) });
         }
     "#;
+    let flags = fixture_force_lints(Some("2024"));
     let (stream, _) = compile(
         source,
         "unsafe_op_in_unsafe_fn",
         ["--edition", "2024"]
             .into_iter()
-            .chain(fixture_force_lints()),
+            .chain(flags.iter().map(String::as_str)),
     );
     let tree = fixture_tree(source);
     let expectations = crate::rust::findings(&tree);
@@ -264,7 +271,7 @@ fn parallel_lib_and_lib_test_diagnostics_share_the_file_cap() {
                 interleaved.as_slice(),
                 &tree,
                 Path::new(ROOT),
-                Input::Collected,
+                Input::Collected(&["probe".into()].into()),
             )
             .unwrap(),
             true,
@@ -448,7 +455,13 @@ fn assert_measurement(source: &str, expected: usize) {
 
 fn file_totals(forced: &[u8], tree: &Tree) -> Vec<crate::Finding> {
     unique(
-        findings(forced, tree, Path::new(ROOT), Input::Collected).unwrap(),
+        findings(
+            forced,
+            tree,
+            Path::new(ROOT),
+            Input::Collected(&["probe".into()].into()),
+        )
+        .unwrap(),
         true,
     )
 }

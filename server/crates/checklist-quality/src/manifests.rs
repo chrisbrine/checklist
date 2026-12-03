@@ -3,7 +3,8 @@ mod gates;
 mod swift_targets;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::path::Path;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate_map::CrateMap;
@@ -14,15 +15,17 @@ use crate::{Finding, Result};
 
 #[derive(Deserialize)]
 pub(crate) struct Metadata {
+    pub(crate) target_directory: PathBuf,
+    workspace_root: PathBuf,
     packages: Vec<Package>,
-    workspace_members: BTreeSet<String>,
+    pub(crate) workspace_members: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
 struct Package {
     name: String,
     id: String,
-    edition: String,
+    version: String,
     manifest_path: String,
     dependencies: Vec<Dependency>,
     targets: Vec<Target>,
@@ -81,12 +84,19 @@ pub(crate) fn findings(root: &Path, tree: &mut Tree, metadata: &Metadata) -> Res
     Ok(findings)
 }
 
-pub(crate) fn metadata(workspace: &Path) -> Result<Metadata> {
-    let output = Command::new("cargo")
+pub(crate) fn metadata(
+    workspace: &Path,
+    toolchain: Option<&crate::compiler::Toolchain>,
+) -> Result<Metadata> {
+    let mut command = Command::new("cargo");
+    if let Some(toolchain) = toolchain {
+        toolchain.configure(&mut command);
+    }
+    let output = command
         .args([
             "metadata",
-            "--offline",
             "--locked",
+            "--offline",
             "--no-deps",
             "--format-version",
             "1",
@@ -103,17 +113,51 @@ pub(crate) fn metadata(workspace: &Path) -> Result<Metadata> {
     Ok(serde_json::from_slice(&output.stdout)?)
 }
 
+#[derive(Deserialize)]
+struct Lockfile {
+    package: Vec<LockedPackage>,
+}
+
+#[derive(Deserialize)]
+struct LockedPackage {
+    name: String,
+    version: String,
+    source: Option<String>,
+}
+
 impl Metadata {
+    pub(crate) fn require_workspace_path_packages(&self) -> Result<()> {
+        let path = self.workspace_root.join("Cargo.lock");
+        let contents = fs::read_to_string(&path)
+            .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+        let lock: Lockfile = toml::from_str(&contents)
+            .map_err(|error| format!("cannot parse {}: {error}", path.display()))?;
+        // Cargo cannot lock two path packages with the same name and version.
+        let members: BTreeSet<_> = self.members().map(|p| (&p.name, &p.version)).collect();
+        for package in lock.package {
+            if package.source.is_none() && !members.contains(&(&package.name, &package.version)) {
+                return Err(format!(
+                    "path package {} {} is not a workspace member (in {})",
+                    package.name,
+                    package.version,
+                    path.display()
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn member_directories(&self) -> BTreeSet<&str> {
+        self.members()
+            .map(|package| parent(&package.manifest_path))
+            .collect()
+    }
+
     fn members(&self) -> impl Iterator<Item = &Package> {
         self.packages
             .iter()
             .filter(|package| self.workspace_members.contains(&package.id))
-    }
-
-    pub(crate) fn editions(&self) -> BTreeSet<&str> {
-        self.members()
-            .map(|package| package.edition.as_str())
-            .collect()
     }
 }
 
@@ -335,9 +379,9 @@ mod tests {
     #[test]
     fn rejects_fixture_feature_activation_by_production_edges() {
         let package = serde_json::from_value(serde_json::json!({
-            "edition": "2024",
             "name": "a",
             "id": "a",
+            "version": "0.0.0",
             "manifest_path": "a/Cargo.toml",
             "dependencies": [
                 {"name": "owner", "rename": "alias", "features": ["difftest-fixture"]},
@@ -384,9 +428,9 @@ mod tests {
             features: vec![],
         };
         let mut package = Package {
-            edition: "2024".into(),
             name: "a".into(),
             id: "a".into(),
+            version: "0.0.0".into(),
             manifest_path: "a/Cargo.toml".into(),
             dependencies: vec![dep("used-peer"), dep("unused")],
             targets: vec![],

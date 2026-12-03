@@ -103,7 +103,15 @@ fn collect(
     args: &Arguments,
     coverage: &mut Coverage,
 ) -> Result<Vec<Finding>> {
-    let metadata = manifests::metadata(&root.join("server"))?;
+    let workspace = root.join("server");
+    let toolchain = compiler_jobs(args)
+        .next()
+        .map(|_| compiler::Toolchain::resolve(&workspace))
+        .transpose()?;
+    let metadata = manifests::metadata(&workspace, toolchain.as_ref())?;
+    if toolchain.is_some() {
+        metadata.require_workspace_path_packages()?;
+    }
     let mut findings = manifests::findings(root, tree, &metadata)?;
     findings.extend(tree.findings());
     let rust_findings = rust::findings(tree);
@@ -118,12 +126,18 @@ fn collect(
         diagnostics.record(stream, clippy::Input::Recorded, config)?;
         coverage.add(config);
     }
-    let editions = metadata.editions();
-    for (target, assembled) in compiler_jobs(args) {
-        let stream = compiler::collect(root, target, assembled, args.strict_clippy, &editions)?;
-        let config = configuration(target, assembled);
-        diagnostics.record(stream.as_slice(), clippy::Input::Collected, &config)?;
-        coverage.add(&config);
+    if let Some(toolchain) = &toolchain {
+        let audit = compiler::Audit::open(&workspace, &metadata, toolchain)?;
+        for (target, assembled) in compiler_jobs(args) {
+            let stream = audit.collect(target, assembled, args.strict_clippy)?;
+            let config = configuration(target, assembled);
+            diagnostics.record(
+                stream.as_slice(),
+                clippy::Input::Collected(&metadata.workspace_members),
+                &config,
+            )?;
+            coverage.add(&config);
+        }
     }
     findings.extend(unique(diagnostics.findings(tree, root)?, true));
     findings.extend(rust_findings);

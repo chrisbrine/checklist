@@ -1,5 +1,4 @@
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::process::{Command, Stdio};
 
 use serde_json::Value;
@@ -16,34 +15,37 @@ const CLIPPY_LINTS: &[&str] = &[
     "clippy::excessive_nesting",
 ];
 
-pub(super) fn forced_lints(
-    workspace: &Path,
-    editions: &BTreeSet<&str>,
+pub(super) fn compiler_lints(
+    compiler: impl Fn() -> Command,
+    edition: Option<&str>,
 ) -> Result<BTreeSet<String>> {
-    if editions.is_empty() {
-        return Err("workspace has no package editions".into());
-    }
-    let mut lints = BTreeSet::new();
-    for edition in editions {
-        lints.extend(edition_lints(workspace, edition)?);
-    }
-    remove_unavailable_lints(workspace, &mut lints)?;
+    let compiler = || {
+        let mut command = compiler();
+        if let Some(edition) = edition {
+            command.args(["--edition", edition]);
+        }
+        command
+    };
+    let mut lints = edition_lints(compiler())?;
+    remove_unavailable_lints(&mut compiler(), &mut lints)?;
+    Ok(lints)
+}
+
+pub(super) fn with_workspace_lints(mut lints: BTreeSet<String>) -> BTreeSet<String> {
     lints.extend(
         WORKSPACE_RUST_LINTS
             .iter()
             .chain(CLIPPY_LINTS)
             .map(|&lint| lint.to_owned()),
     );
-    Ok(lints)
+    lints
 }
 
-fn edition_lints(workspace: &Path, edition: &str) -> Result<BTreeSet<String>> {
-    let help = rustc(workspace)
-        .args(["--edition", edition, "-W", "help"])
-        .output()?;
+fn edition_lints(mut compiler: Command) -> Result<BTreeSet<String>> {
+    let help = compiler.args(["-W", "help"]).output()?;
     if !help.status.success() {
         return Err(format!(
-            "rustc --edition {edition} -W help failed: {}",
+            "rustc -W help failed: {}",
             String::from_utf8_lossy(&help.stderr)
         )
         .into());
@@ -55,12 +57,6 @@ pub(super) fn force(lints: &BTreeSet<String>) -> impl Iterator<Item = &str> {
     lints
         .iter()
         .flat_map(|lint| ["--force-warn", lint.as_str()])
-}
-
-fn rustc(workspace: &Path) -> Command {
-    let mut compiler = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()));
-    compiler.current_dir(workspace);
-    compiler
 }
 
 fn default_lints(help: &str) -> Result<BTreeSet<String>> {
@@ -85,9 +81,9 @@ fn default_lints(help: &str) -> Result<BTreeSet<String>> {
     Ok(lints)
 }
 
-fn remove_unavailable_lints(workspace: &Path, lints: &mut BTreeSet<String>) -> Result<()> {
+fn remove_unavailable_lints(compiler: &mut Command, lints: &mut BTreeSet<String>) -> Result<()> {
     // Stable rustc lists some feature-gated lints in help but rejects their flags.
-    let probe = rustc(workspace)
+    let probe = compiler
         .args([
             "--crate-type",
             "lib",
@@ -134,11 +130,4 @@ fn unstable_lint(diagnostic: &Value) -> Option<String> {
         .iter()
         .any(|child| child["level"] == "note" && child["message"] == note)
         .then(|| lint.replace('_', "-"))
-}
-
-#[cfg(test)]
-pub(super) fn fixture_lints() -> BTreeSet<String> {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let metadata = crate::manifests::metadata(workspace).unwrap();
-    forced_lints(workspace, &metadata.editions()).unwrap()
 }

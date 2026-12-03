@@ -147,29 +147,39 @@ certificate expires.
   -keyout data/server/server-key.pem -out data/server/server.pem)
 ```
 
-Start the bundle, then check liveness from the host. Substitute `CHECKLIST_PORT`
-for 8080 if you changed it.
+Start a disposable bundle from `deploy/local`. The launcher prints its unique
+Compose project name. It requires Python 3.11 or later and `uuidgen`.
 
 ```sh
-docker compose up -d --build
-curl --fail --cacert data/server/server.pem https://localhost:8080/healthz
-docker compose exec -T server wget -q -O - http://127.0.0.1:8081/readyz
-docker compose stop
+bash ./run-test.sh
 ```
+
+From another terminal in `deploy/local`, substitute the printed name for
+`PROJECT` and your configured port for 8080.
+
+```sh
+curl --fail --cacert data/server/server.pem https://localhost:8080/healthz
+docker compose -p PROJECT exec -T server wget -q -O - http://127.0.0.1:8081/readyz
+```
+
+Exit with Ctrl-C. The launcher removes its containers, network, database
+volumes and project image on exit. On startup it checks for abandoned labelled
+test projects older than one hour. It leaves projects with running containers alone.
+Use `bash ./run-test.sh --check` for a one-shot HTTPS liveness check with `curl`.
+If you need to clean up a specific test project manually, run
+`docker compose -p PROJECT down -v --remove-orphans` from `deploy/local`.
 
 Readiness checks the migration ledger and writable installation admission.
 Set `CHECKLIST_MIGRATE_ON_START=true` to apply migrations on a disposable
 development database. A fresh database returns 503 until an installation has
-been initialized in writable mode through the store bootstrap path. `docker
-compose up -d --build --wait` can check an already initialized bundle.
+been initialized in writable mode through the store bootstrap path.
 
 Compose publishes HTTPS on host IPv4 loopback and probes readiness on port
 8081 inside the server container. PostgreSQL and the Garage 2.6.0 S3 API stay
 on the Compose network. Garage RPC and admin listeners stay in Garage's
 network namespace. The initializer has 45 seconds to validate the bucket,
 provision a single-node layout and grant the configured key access. Keep the
-same Garage credentials and bucket when reusing its data. Stopping the bundle
-retains PostgreSQL and Garage data in `data/`.
+same Garage credentials and bucket for the life of the test project.
 
 ## Start the server from source
 
