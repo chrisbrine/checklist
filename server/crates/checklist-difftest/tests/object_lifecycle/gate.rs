@@ -398,7 +398,7 @@ fn buckets() -> BucketNames {
 
 // Use the already-provisioned public test credentials from the 2C fixture.
 fn fixture_constant(name: &str) -> &'static str {
-    include_str!("../../../checklist-objects/src/transfer_edge/qualification/mod.rs")
+    include_str!("../../../checklist-transfer-edge/src/transfer_edge/qualification/mod.rs")
         .lines()
         .find_map(|line| {
             line.strip_prefix("const ")?

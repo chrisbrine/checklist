@@ -67,7 +67,11 @@ pub(super) async fn database(settings: &Settings) -> Result<PgPool, &'static str
         }
     }
     Ok(PgPoolOptions::new()
-        .max_connections(if settings.identity_key_file.is_some() { 12 } else { 4 })
+        .max_connections(if settings.identity_key_file.is_some() {
+            12
+        } else {
+            4
+        })
         .acquire_timeout(Duration::from_secs(2))
         .connect_lazy_with(options))
 }
@@ -129,7 +133,10 @@ pub(super) async fn objects(settings: &Settings) -> Result<AmazonS3, &'static st
     object_client(settings, true).await
 }
 
-pub(super) async fn object_client(settings: &Settings, probe: bool) -> Result<AmazonS3, &'static str> {
+pub(super) async fn object_client(
+    settings: &Settings,
+    probe: bool,
+) -> Result<AmazonS3, &'static str> {
     let endpoint = settings.object_url()?;
     let access = read_secret(&settings.s3_access_key_file, "invalid S3 access key file")?;
     let secret = read_secret(&settings.s3_secret_key_file, "invalid S3 secret key file")?;
@@ -148,32 +155,7 @@ pub(super) async fn object_client(settings: &Settings, probe: bool) -> Result<Am
     {
         return Err("invalid S3 signing settings");
     }
-    let mut client = Client::builder()
-        .no_proxy()
-        .redirect(Policy::none())
-        .no_gzip()
-        .no_brotli()
-        .no_deflate()
-        .no_zstd()
-        .http1_only()
-        .https_only(endpoint.scheme() == "https");
-    if endpoint.scheme() == "http" && !numeric_loopback(&endpoint) {
-        let address = settings
-            .compose_dependency(&endpoint, "garage", endpoint.port().unwrap_or(80))
-            .await?
-            .ok_or("S3 HTTPS is required outside the private dependency network")?;
-        client = client.resolve("garage", address);
-    }
-    if let Some(path) = settings.s3_ca_file.as_deref() {
-        if endpoint.scheme() != "https" {
-            return Err("an S3 CA file requires HTTPS");
-        }
-        let pem = read_file(path, PEM_BYTES, false).map_err(|_| "invalid S3 CA file")?;
-        client = client.tls_certs_only(parse_roots(&pem).map_err(|_| "invalid S3 CA file")?);
-    }
-    let client = client
-        .build()
-        .map_err(|_| "could not configure S3 transport")?;
+    let client = object_transport(settings, &endpoint).await?;
     let client = HttpClient::new(client);
     let connector = if probe {
         ProbeConnector(HttpClient::new(BoundedProbeHttp(client)))
@@ -194,6 +176,38 @@ pub(super) async fn object_client(settings: &Settings, probe: bool) -> Result<Am
         .with_http_connector(connector)
         .build()
         .map_err(|_| "invalid S3 configuration")
+}
+
+async fn object_transport(
+    settings: &Settings,
+    endpoint: &reqwest::Url,
+) -> Result<Client, &'static str> {
+    let mut client = Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .http1_only()
+        .https_only(endpoint.scheme() == "https");
+    if endpoint.scheme() == "http" && !numeric_loopback(endpoint) {
+        let address = settings
+            .compose_dependency(endpoint, "garage", endpoint.port().unwrap_or(80))
+            .await?
+            .ok_or("S3 HTTPS is required outside the private dependency network")?;
+        client = client.resolve("garage", address);
+    }
+    if let Some(path) = settings.s3_ca_file.as_deref() {
+        if endpoint.scheme() != "https" {
+            return Err("an S3 CA file requires HTTPS");
+        }
+        let pem = read_file(path, PEM_BYTES, false).map_err(|_| "invalid S3 CA file")?;
+        client = client.tls_certs_only(parse_roots(&pem).map_err(|_| "invalid S3 CA file")?);
+    }
+    client
+        .build()
+        .map_err(|_| "could not configure S3 transport")
 }
 
 fn parse_roots(pem: &[u8]) -> Result<Vec<Certificate>, &'static str> {

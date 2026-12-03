@@ -1066,7 +1066,7 @@ impl Drop for Stop {
 }
 
 fn constant(name: &str) -> &'static str {
-    include_str!("../../../checklist-objects/src/transfer_edge/qualification/mod.rs")
+    include_str!("../../../checklist-transfer-edge/src/transfer_edge/qualification/mod.rs")
         .lines()
         .find_map(|line| {
             line.strip_prefix("const ")?

@@ -1,3 +1,4 @@
+mod startup;
 use super::{
     dependencies,
     framing::FrameBudget,
@@ -13,8 +14,6 @@ use checklist_api::registry::{
 };
 use checklist_store::{
     Store,
-    admission::AdmissionKey,
-    base::{Identity, InitialMode},
     events::{Wake, WakeListener},
     identity::IdentityService,
     media_decisions::MediaDecisions,
@@ -25,7 +24,8 @@ use checklist_store::{
 };
 use object_store::aws::AmazonS3;
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, pool::PoolConnection, postgres::PgPoolOptions};
+use sqlx::{PgPool, Postgres, pool::PoolConnection};
+use startup::Startup;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, watch},
@@ -34,7 +34,6 @@ use tokio::{
 };
 
 const STARTUP_TIME: Duration = Duration::from_secs(60);
-const PRIMARY_LOCK: i64 = 0x434c_3349_4130;
 
 pub(super) struct Application {
     pub registry: Registry,
@@ -70,141 +69,34 @@ impl Application {
         pool: &PgPool,
         authority: &Authority,
     ) -> Result<Self, &'static str> {
-        let admission_key = key(&settings.admission_key_file)?;
-        let verifier = key(&settings.identity_key_file)?;
-        let cursor_key = key(&settings.cursor_key_file)?;
-        if admission_key == verifier || cursor_key == verifier || admission_key == cursor_key {
-            return Err("serve with independent application keys");
-        }
-        let default_origin = format!("https://{authority}");
-        let origin = Origin::parse(settings.origin.as_deref().unwrap_or(&default_origin))
-            .map_err(|_| "invalid HTTPS application origin")?;
-        let configured =
-            settings
-                .server_id
-                .zip(settings.store_incarnation)
-                .map(|(server_id, incarnation)| Identity {
-                    server_id,
-                    incarnation,
-                });
-        let database_url = settings.database_url()?;
-        if configured.is_none() && !numeric_loopback(&database_url) {
-            return Err("remote production primary requires pinned store identity");
-        }
-        let background_pool = pool_lane(pool, 4);
-        let listener_pool = pool_lane(pool, 1);
-        let mut primary = background_pool
-            .acquire()
-            .await
-            .map_err(|_| "primary guard unavailable")?;
-        primary.close_on_drop();
-        let owned: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-            .bind(PRIMARY_LOCK)
-            .fetch_one(&mut *primary)
-            .await
-            .map_err(|_| "primary guard unavailable")?;
-        if !owned {
-            return Err("another application runtime holds writer startup authority");
-        }
-        if settings.migrate_on_start {
-            let identity =
-                configured.ok_or("new assembly migration requires pinned store identity")?;
-            Store::migrate(pool)
-                .await
-                .map_err(|_| "application migration failed")?;
-            Store::initialize(pool, identity, InitialMode::Writable)
-                .await
-                .map_err(|_| "application store initialization failed")?;
-        }
-        let identity = match configured {
-            Some(identity) => identity,
-            None => {
-                let (server_id, incarnation): (Uuid, Uuid) =
-                    sqlx::query_as("SELECT server_id,incarnation FROM checklist.installation")
-                        .fetch_one(pool)
-                        .await
-                        .map_err(|_| "application store identity unavailable")?;
-                Identity {
-                    server_id,
-                    incarnation,
-                }
-            }
-        };
-        let store = Arc::new(Store::for_verified_primary(
-            pool.clone(),
-            identity,
-            AdmissionKey::new(&admission_key),
-        ));
-        let worker_store = Arc::new(Store::for_verified_primary(
-            background_pool,
-            identity,
-            AdmissionKey::new(&admission_key),
-        ));
-        store
-            .public_authority_epoch()
-            .await
-            .map_err(|_| "application primary identity verification failed")?;
-        store
-            .prepare_event_window()
-            .await
-            .map_err(|_| "application event window verification failed")?;
-        worker_store
-            .restart_http_operations()
-            .await
-            .map_err(|_| "operation restart reconciliation failed")?;
-        let (identity_service, _) = IdentityService::new(
-            store.clone(),
-            origin.clone(),
-            &verifier,
-            settings.key_version,
-        )
-        .map_err(|_| "could not bind application identity")?;
-        let t3_origin = settings.t3_origin.as_deref().map(Origin::parse).transpose()
-            .map_err(|_| "invalid approved T3 origin")?;
-        let identity_service = identity_service.with_t3_origin(t3_origin);
-        let (worker_identity, _) = IdentityService::new(
-            worker_store.clone(),
-            origin.clone(),
-            &verifier,
-            settings.key_version,
-        )
-        .map_err(|_| "could not bind worker identity")?;
-        let worker_identity = Arc::new(worker_identity);
+        let startup = Startup::open(settings, pool, authority).await?;
+        let Startup {
+            verifier,
+            cursor_key,
+            origin,
+            store,
+            worker_store,
+            listener_pool,
+            primary,
+        } = startup;
+        let (identity_service, worker_identity) =
+            bind_identities(settings, &store, &worker_store, &origin, &verifier)?;
         let (objects, bucket) = object_services(settings, pool).await?;
         let identity_service = identity_service.with_source_maintenance(
-            objects.as_ref().map(|services| services.maintenance.clone()),
+            objects
+                .as_ref()
+                .map(|services| services.maintenance.clone()),
         );
-        let stages = bucket
-            .map(|bucket| {
-                ObjectStageReader::new(
-                    worker_store.clone(),
-                    Arc::new(bucket),
-                    &settings.s3_bucket,
-                    &settings.s3_export_bucket,
-                )
-            })
-            .transpose()
-            .map_err(|_| "invalid project-transfer storage configuration")?;
-        let services = OperationServices {
-            intake: MediaIntake::new(
-                worker_identity.clone(),
-                worker_store.clone(),
-                &verifier,
-                settings.key_version,
-                objects.as_ref().map(|services| services.media.clone()),
-            ),
-            decisions: MediaDecisions::new(
-                worker_store.clone(),
-                worker_identity.clone(),
-                &verifier,
-                settings.key_version,
-            ),
-            retention: Retention::new(worker_store.clone(), worker_identity.clone(), &verifier),
-            transfer: ProjectTransfer::new(worker_store.clone(), worker_identity.clone()),
-            stages,
-        };
+        let services = operation_services(
+            settings,
+            &worker_store,
+            &worker_identity,
+            &verifier,
+            bucket,
+            &objects,
+        )?;
         let (notify, wakes) = watch::channel(());
-        let registry = Registry::new(
+        let registry = registry(
             registry::Config {
                 pool: pool.clone(),
                 store: store.clone(),
@@ -217,9 +109,6 @@ impl Application {
                 objects,
             },
             wakes.clone(),
-            project_json,
-            project_raw,
-            reserve,
         );
         let listen = tokio::spawn(listen(store.clone(), listener_pool, notify));
         let workers = tokio::spawn(workers(
@@ -238,16 +127,48 @@ impl Application {
     }
 }
 
+fn operation_services(
+    settings: &Settings,
+    worker_store: &Arc<Store>,
+    worker_identity: &Arc<IdentityService>,
+    verifier: &[u8; 32],
+    bucket: Option<AmazonS3>,
+    objects: &Option<ObjectServices>,
+) -> Result<OperationServices, &'static str> {
+    let stages = bucket
+        .map(|bucket| {
+            ObjectStageReader::new(
+                worker_store.clone(),
+                Arc::new(bucket),
+                &settings.s3_bucket,
+                &settings.s3_export_bucket,
+            )
+        })
+        .transpose()
+        .map_err(|_| "invalid project-transfer storage configuration")?;
+    Ok(OperationServices {
+        intake: MediaIntake::new(
+            worker_identity.clone(),
+            worker_store.clone(),
+            verifier,
+            settings.key_version,
+            objects.as_ref().map(|services| services.media.clone()),
+        ),
+        decisions: MediaDecisions::new(
+            worker_store.clone(),
+            worker_identity.clone(),
+            verifier,
+            settings.key_version,
+        ),
+        retention: Retention::new(worker_store.clone(), worker_identity.clone(), verifier),
+        transfer: ProjectTransfer::new(worker_store.clone(), worker_identity.clone()),
+        stages,
+    })
+}
+
 pub(super) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static str> {
     let value = read_secret(path, "invalid application key file")?;
     registry::decode_secret(&value).map_err(|_| "invalid application key encoding")
-}
-
-fn pool_lane(primary: &PgPool, connections: u32) -> PgPool {
-    PgPoolOptions::new()
-        .max_connections(connections)
-        .acquire_timeout(Duration::from_secs(2))
-        .connect_lazy_with((*primary.connect_options()).clone())
 }
 
 async fn object_services(
@@ -350,22 +271,7 @@ async fn listen(store: Arc<Store>, pool: PgPool, notify: watch::Sender<()>) {
         store.flush_cache();
         notify.send_replace(());
         if let Ok(mut listener) = WakeListener::connect_pool(&pool).await {
-            let mut checkpoint = store.advance_cache(None).await.ok();
-            loop {
-                match listener.next().await {
-                    Ok(Wake::Changes) => {
-                        checkpoint = store.advance_cache(checkpoint).await.ok();
-                        if checkpoint.is_none() {
-                            store.flush_cache();
-                        }
-                        notify.send_replace(());
-                    }
-                    Ok(Wake::Jobs) => {
-                        notify.send_replace(());
-                    }
-                    Ok(Wake::Reconnected) | Err(_) => break,
-                }
-            }
+            listen_connected(&store, &mut listener, &notify).await;
         }
         sleep(Duration::from_secs(1)).await;
     }
@@ -397,44 +303,160 @@ async fn workers(
                 (false, false)
             }
         };
-        if !matches!(
-            timeout(
-                Duration::from_secs(3),
-                sqlx::query("SELECT 1").execute(&mut *primary)
-            )
-            .await,
-            Ok(Ok(_))
-        ) {
-            primary_store.block_primary();
-            store.block_primary();
-            tracing::error!("verified primary guard disconnected");
+        if !check_primary(&primary_store, &store, &mut primary).await {
             return;
         }
-        if let Err(error) = identity.production_operation_turn(owner, &services).await {
-            tracing::warn!(code = error.code(), "operation worker turn refused");
-        }
-        if let Err(error) = store.closed_evidence_turn(owner).await {
-            tracing::warn!(code = error.code(), "closed evidence worker turn refused");
-        }
-        if let Err(error) = store.terminal_media_turn(owner).await {
-            tracing::warn!(code = error.code(), "terminal media warning worker turn refused");
-        }
-        if partitions_due && let Err(error) = store.prepare_event_window().await {
-            tracing::warn!(code = error.code(), "event window maintenance refused");
+        operation_turn(&identity, &services, &store, owner).await;
+        if partitions_due {
+            prepare_partitions(&store).await;
         }
         if maintenance_due {
-            if let Err(error) = store.rearm_backup_waiters().await {
-                tracing::warn!(code = error.code(), "verified backup wake refused");
-            }
-            if let Err(error) = store.retention_scan_turn().await {
-                tracing::warn!(code = error.code(), "ticket retention scan refused");
-            }
-            if let Err(error) = store.observe_due_health().await {
-                tracing::warn!(code = error.code(), "activity worker turn refused");
-            }
-            if let Err(error) = store.expire_receipts(100).await {
-                tracing::warn!(code = error.code(), "receipt retirement turn refused");
-            }
+            maintenance_turn(&store).await;
         }
     }
+}
+
+async fn check_primary(
+    primary_store: &Store,
+    store: &Store,
+    primary: &mut PoolConnection<Postgres>,
+) -> bool {
+    if !matches!(
+        timeout(
+            Duration::from_secs(3),
+            sqlx::query("SELECT 1").execute(&mut **primary)
+        )
+        .await,
+        Ok(Ok(_))
+    ) {
+        primary_store.block_primary();
+        store.block_primary();
+        tracing::error!("verified primary guard disconnected");
+        return false;
+    }
+    true
+}
+
+async fn operation_turn(
+    identity: &IdentityService,
+    services: &OperationServices,
+    store: &Store,
+    owner: Uuid,
+) {
+    if let Err(error) = identity.production_operation_turn(owner, services).await {
+        operation_refused(error);
+    }
+    if let Err(error) = store.closed_evidence_turn(owner).await {
+        closed_evidence_refused(error);
+    }
+    if let Err(error) = store.terminal_media_turn(owner).await {
+        terminal_media_refused(error);
+    }
+}
+
+async fn prepare_partitions(store: &Store) {
+    if let Err(error) = store.prepare_event_window().await {
+        tracing::warn!(code = error.code(), "event window maintenance refused");
+    }
+}
+
+async fn maintenance_turn(store: &Store) {
+    if let Err(error) = store.rearm_backup_waiters().await {
+        backup_wake_refused(error);
+    }
+    if let Err(error) = store.retention_scan_turn().await {
+        retention_scan_refused(error);
+    }
+    if let Err(error) = store.observe_due_health().await {
+        activity_refused(error);
+    }
+    if let Err(error) = store.expire_receipts(100).await {
+        receipt_retirement_refused(error);
+    }
+}
+
+async fn listen_connected(store: &Store, listener: &mut WakeListener, notify: &watch::Sender<()>) {
+    let mut checkpoint = store.advance_cache(None).await.ok();
+    loop {
+        match listener.next().await {
+            Ok(Wake::Changes) => {
+                checkpoint = store.advance_cache(checkpoint).await.ok();
+                if checkpoint.is_none() {
+                    store.flush_cache();
+                }
+                notify.send_replace(());
+            }
+            Ok(Wake::Jobs) => {
+                notify.send_replace(());
+            }
+            Ok(Wake::Reconnected) | Err(_) => break,
+        }
+    }
+}
+
+fn bind_identities(
+    settings: &Settings,
+    store: &Arc<Store>,
+    worker_store: &Arc<Store>,
+    origin: &Origin,
+    verifier: &[u8; 32],
+) -> Result<(IdentityService, Arc<IdentityService>), &'static str> {
+    let (identity_service, _) = IdentityService::new(
+        store.clone(),
+        origin.clone(),
+        verifier,
+        settings.key_version,
+    )
+    .map_err(|_| "could not bind application identity")?;
+    let t3_origin = settings
+        .t3_origin
+        .as_deref()
+        .map(Origin::parse)
+        .transpose()
+        .map_err(|_| "invalid approved T3 origin")?;
+    let identity_service = identity_service.with_t3_origin(t3_origin);
+    let (worker_identity, _) = IdentityService::new(
+        worker_store.clone(),
+        origin.clone(),
+        verifier,
+        settings.key_version,
+    )
+    .map_err(|_| "could not bind worker identity")?;
+    let worker_identity = Arc::new(worker_identity);
+    Ok((identity_service, worker_identity))
+}
+
+fn registry(config: registry::Config, wakes: watch::Receiver<()>) -> Registry {
+    Registry::new(config, wakes, project_json, project_raw, reserve)
+}
+
+fn operation_refused(error: checklist_store::Error) {
+    tracing::warn!(code = error.code(), "operation worker turn refused");
+}
+
+fn closed_evidence_refused(error: checklist_store::Error) {
+    tracing::warn!(code = error.code(), "closed evidence worker turn refused");
+}
+
+fn terminal_media_refused(error: checklist_store::Error) {
+    tracing::warn!(
+        code = error.code(),
+        "terminal media warning worker turn refused"
+    );
+}
+
+fn backup_wake_refused(error: checklist_store::Error) {
+    tracing::warn!(code = error.code(), "verified backup wake refused");
+}
+
+fn retention_scan_refused(error: checklist_store::Error) {
+    tracing::warn!(code = error.code(), "ticket retention scan refused");
+}
+
+fn activity_refused(error: checklist_store::Error) {
+    tracing::warn!(code = error.code(), "activity worker turn refused");
+}
+
+fn receipt_retirement_refused(error: checklist_store::Error) {
+    tracing::warn!(code = error.code(), "receipt retirement turn refused");
 }

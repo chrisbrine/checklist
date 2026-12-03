@@ -1,0 +1,316 @@
+# Declaration moves, including subjects brought within their original limits.
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::freeze"
+to = "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs::Captures::freeze"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::run"
+to = "server/crates/checklist-object-recovery/src/backups/capture.rs::Captures::run"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::stage_recovery_inner"
+to = "server/crates/checklist-object-recovery/src/backups/capture/staging.rs::Captures::stage_recovery_inner"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::drive"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/drive.rs::Cleanup::drive"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::reconcile"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/reconcile.rs::Cleanup::reconcile"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::release"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/sweep.rs::Cleanup::release"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/mod.rs::Edge::transfer"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/mod.rs::Edge::transfer"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/keys.rs::Locator::route_matches"
+to = "server/crates/checklist-object-operations/src/backend/keys.rs::Locator::route_matches"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::run"
+to = "server/crates/checklist-object-recovery/src/backups/capture.rs::Captures::run"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/portable.rs::ProjectionDigest::add"
+to = "server/crates/checklist-object-recovery/src/backups/portable/projection.rs::ProjectionDigest::add"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/root.rs::BackupRoot::finish_retirement"
+to = "server/crates/checklist-object-operations/src/backups/root.rs::BackupRoot::finish_retirement"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/schedule.rs::ClearSchedules::read_rows"
+to = "server/crates/checklist-object-recovery/src/cleanup/schedule.rs::ClearSchedules::read_rows"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::sweep"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/sweep.rs::Cleanup::sweep"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/mod.rs::Edge::transfer"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/mod.rs::Edge::transfer"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/mod.rs::Pipe::upload"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/mod.rs::Pipe::upload"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/maintenance.rs::Maintenance::new"
+to = "server/crates/checklist-object-operations/src/backend/maintenance.rs::Maintenance::new"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::publish_file"
+to = "server/crates/checklist-object-recovery/src/backups/capture/publication.rs::Captures::publish_file"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/schedule.rs::pin"
+to = "server/crates/checklist-object-recovery/src/cleanup/schedule.rs::pin"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::reconcile"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/reconcile.rs::Cleanup::reconcile"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::visible_link"
+to = "server/crates/checklist-object-operations/src/reads/selection.rs::visible_link"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/uploads/mod.rs::Objects::reserve_report"
+to = "server/crates/checklist-object-operations/src/uploads/mod.rs::Objects::reserve_report"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/uploads/publication.rs::Objects::claim_report_commit"
+to = "server/crates/checklist-object-operations/src/uploads/publication.rs::Objects::claim_report_commit"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/versions/mod.rs::Objects::final_key"
+to = "server/crates/checklist-object-operations/src/versions/mod.rs::Objects::final_key"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/maintenance.rs::Maintenance::finalize"
+to = "server/crates/checklist-object-operations/src/backend/maintenance.rs::Maintenance::finalize"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/signing.rs::Signer::sign"
+to = "server/crates/checklist-object-operations/src/backend/signing.rs::Signer::sign"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::freeze"
+to = "server/crates/checklist-object-recovery/src/backups/capture/snapshot.rs::Captures::freeze"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::publish_file"
+to = "server/crates/checklist-object-recovery/src/backups/capture/publication.rs::Captures::publish_file"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::retire_inner"
+to = "server/crates/checklist-object-recovery/src/backups/capture/retirement.rs::Captures::retire_inner"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::run"
+to = "server/crates/checklist-object-recovery/src/backups/capture.rs::Captures::run"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::Captures::stage_recovery_inner"
+to = "server/crates/checklist-object-recovery/src/backups/capture/staging.rs::Captures::stage_recovery_inner"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/capture.rs::verify_manifest_file"
+to = "server/crates/checklist-object-recovery/src/backups/capture/manifest.rs::verify_manifest_file"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/portable.rs::Objects::portable_read"
+to = "server/crates/checklist-object-operations/src/portable_read.rs::Objects::portable_read"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/portable.rs::load_export"
+to = "server/crates/checklist-object-recovery/src/backups/portable.rs::load_export"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::drive"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/drive.rs::Cleanup::drive"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::reconcile"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/reconcile.rs::Cleanup::reconcile"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::release"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/sweep.rs::Cleanup::release"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::Objects::lease"
+to = "server/crates/checklist-object-operations/src/reads/mod.rs::Objects::lease"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/db.rs::Authority::admit"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/db.rs::Authority::admit"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/db.rs::lock_grant"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/db/grant.rs::lock_grant"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/http.rs::Request::parse"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/http.rs::Request::parse"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/http.rs::check_response"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/http.rs::check_response"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/http.rs::check_response::checked"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/http.rs::checked"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/uploads/mod.rs::Objects::reserve_scoped"
+to = "server/crates/checklist-object-operations/src/uploads/mod.rs::Objects::reserve_scoped"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/uploads/operation.rs::complete"
+to = "server/crates/checklist-object-operations/src/uploads/operation.rs::complete"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/versions/mod.rs::Objects::sign"
+to = "server/crates/checklist-object-operations/src/versions/mod.rs::Objects::sign"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/maintenance.rs::RELEASED_TRASH"
+to = "server/crates/checklist-object-operations/src/backend/maintenance.rs::RELEASED_TRASH"
+rule = "rust-expect:unreachable_pub"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/mod.rs::Pipe::wait"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/mod.rs::Pipe::wait"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/maintenance.rs::Maintenance::configure_released_trash_expiry"
+to = "server/crates/checklist-object-operations/src/backend/maintenance.rs::Maintenance::configure_released_trash_expiry"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/schedule.rs::ScheduledObject::display_name"
+to = "server/crates/checklist-object-recovery/src/cleanup/schedule.rs::ScheduledObject::display_name"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::hold_trash"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/restore.rs::Cleanup::hold_trash"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::read_trash"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/restore.rs::Cleanup::read_trash"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/db.rs::Authority::shorten_deadline"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/db.rs::Authority::shorten_deadline"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-objects/src/transfer_edge/mod.rs::ADMISSION_BYTES"
+to = "server/crates/checklist-transfer-edge/src/transfer_edge/qualification/cases.rs::ADMISSION_BYTES"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/keys.rs::Locator::is_portable"
+to = "server/crates/checklist-object-operations/src/backend/keys.rs::Locator::is_portable"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backend/maintenance.rs::RELEASED_TRASH"
+to = "server/crates/checklist-object-operations/src/backend/maintenance.rs::RELEASED_TRASH"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/bytes.rs::ExactStorage::copy_local"
+to = "server/crates/checklist-object-operations/src/backups/bytes.rs::ExactStorage::copy_local"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/backups/portable.rs::ExportReceipt"
+to = "server/crates/checklist-object-recovery/src/backups/portable.rs::ExportReceipt"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/cleanup/trash.rs::Cleanup::due_trash"
+to = "server/crates/checklist-object-recovery/src/cleanup/trash/sweep.rs::Cleanup::due_trash"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::Attachment::artifact_id"
+to = "server/crates/checklist-object-operations/src/reads/mod.rs::Attachment::artifact_id"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::Attachment::keep_original"
+to = "server/crates/checklist-object-operations/src/reads/mod.rs::Attachment::keep_original"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::Attachment::unlinked"
+to = "server/crates/checklist-object-operations/src/reads/mod.rs::Attachment::unlinked"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::Lease::chunk_sha256"
+to = "server/crates/checklist-object-operations/src/reads/mod.rs::Lease::chunk_sha256"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-objects/src/reads/mod.rs::Lease::read_hold_expires_at"
+to = "server/crates/checklist-object-operations/src/reads/mod.rs::Lease::read_hold_expires_at"
+rule = "rust-unused-public"

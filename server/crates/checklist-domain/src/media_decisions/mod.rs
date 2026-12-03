@@ -6,81 +6,49 @@ use std::collections::BTreeSet;
 pub type Rule = &'static str;
 const INVALID: Rule = "INVALID_INPUT";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Method {
-    Decide,
-    BulkPrepare,
-    BulkApply,
-    BulkGet,
-    Withdraw,
-    Suggest,
-    AdoptSuggestion,
-    DismissSuggestion,
-    DecisionList,
-    FollowUp,
-    ReworkPreview,
-    ReworkCreate,
-    ContextApprove,
-    ContextReconcile,
-    RoundFinish,
-    RoundSendResult,
-    RoundSuccessor,
-    RoundDelete,
-    DeletionGet,
-    ApprovedExamples,
+macro_rules! media_methods {
+    ($($method:ident => $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum Method { $($method),+ }
+
+        pub const METHODS: &[Method] = &[$(Method::$method),+];
+
+        impl Method {
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$method => $name),+
+                }
+            }
+        }
+    };
+}
+
+media_methods! {
+    Decide => "media_decide",
+    BulkPrepare => "media_bulk_prepare",
+    BulkApply => "media_bulk_apply",
+    BulkGet => "media_bulk_get",
+    Withdraw => "media_decision_withdraw",
+    Suggest => "media_suggest",
+    AdoptSuggestion => "media_adopt_suggestion",
+    DismissSuggestion => "media_suggestion_dismiss",
+    DecisionList => "media_decision_list",
+    FollowUp => "media_follow_up_record",
+    ReworkPreview => "media_rework_preview",
+    ReworkCreate => "media_rework_create",
+    ContextApprove => "media_context_approve",
+    ContextReconcile => "media_context_reconcile",
+    RoundFinish => "media_round_finish",
+    RoundSendResult => "media_round_send_result",
+    RoundSuccessor => "media_round_successor",
+    RoundDelete => "media_round_delete",
+    DeletionGet => "media_round_deletion_get",
+    ApprovedExamples => "media_approved_examples",
 }
 
 use Method::*;
 
-pub const METHODS: &[Method] = &[
-    Decide,
-    BulkPrepare,
-    BulkApply,
-    BulkGet,
-    Withdraw,
-    Suggest,
-    AdoptSuggestion,
-    DismissSuggestion,
-    DecisionList,
-    FollowUp,
-    ReworkPreview,
-    ReworkCreate,
-    ContextApprove,
-    ContextReconcile,
-    RoundFinish,
-    RoundSendResult,
-    RoundSuccessor,
-    RoundDelete,
-    DeletionGet,
-    ApprovedExamples,
-];
-
 impl Method {
-    pub fn name(self) -> &'static str {
-        match self {
-            Decide => "media_decide",
-            BulkPrepare => "media_bulk_prepare",
-            BulkApply => "media_bulk_apply",
-            BulkGet => "media_bulk_get",
-            Withdraw => "media_decision_withdraw",
-            Suggest => "media_suggest",
-            AdoptSuggestion => "media_adopt_suggestion",
-            DismissSuggestion => "media_suggestion_dismiss",
-            DecisionList => "media_decision_list",
-            FollowUp => "media_follow_up_record",
-            ReworkPreview => "media_rework_preview",
-            ReworkCreate => "media_rework_create",
-            ContextApprove => "media_context_approve",
-            ContextReconcile => "media_context_reconcile",
-            RoundFinish => "media_round_finish",
-            RoundSendResult => "media_round_send_result",
-            RoundSuccessor => "media_round_successor",
-            RoundDelete => "media_round_delete",
-            DeletionGet => "media_round_deletion_get",
-            ApprovedExamples => "media_approved_examples",
-        }
-    }
-
     pub fn read(self) -> bool {
         matches!(
             self,
@@ -115,7 +83,69 @@ impl Method {
     }
 
     pub fn validate(self, args: &Value) -> Result<(), Rule> {
-        let extra: &[&str] = match self {
+        self.validate_fields(args)?;
+        match self {
+            ContextApprove => validate_context_approval(args)?,
+            BulkGet | BulkApply => {
+                entity(&args["operation_id"])?;
+                if self == BulkApply {
+                    entity(&args["chunk_id"])?;
+                }
+            }
+            BulkPrepare => {
+                selected_all(args)?;
+                if let Some(id) = args.get("supersedes_operation_id") {
+                    entity(id)?;
+                }
+            }
+            RoundSuccessor => validate_successor(args)?,
+            RoundDelete => {
+                revision(args)?;
+                text(&args["reason"], 4000)?;
+            }
+            RoundSendResult => {
+                revision(args)?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn validate_fields(self, args: &Value) -> Result<(), Rule> {
+        let manifest = matches!(
+            self,
+            Decide
+                | Suggest
+                | AdoptSuggestion
+                | Withdraw
+                | FollowUp
+                | ReworkCreate
+                | RoundFinish
+                | RoundSuccessor
+                | BulkPrepare
+        );
+        let context = manifest || self == ContextReconcile;
+        let round_id = !matches!(self, ContextApprove | BulkGet | BulkApply | RoundSuccessor);
+        if args.as_object().is_none_or(|args| {
+            args.keys().any(|key| {
+                !(self.extra_fields().contains(&key.as_str())
+                    || (round_id || self == ContextApprove) && key == "round_id"
+                    || context
+                        && matches!(key.as_str(), "expected_revision" | "observed_context_token")
+                    || manifest && matches!(key.as_str(), "manifest_id" | "manifest_digest")
+                    || self == RoundDelete && key == "expected_revision")
+            })
+        }) {
+            return Err(INVALID);
+        }
+        if round_id {
+            entity(&args["round_id"])?;
+        }
+        Ok(())
+    }
+
+    fn extra_fields(self) -> &'static [&'static str] {
+        match self {
             Decide => &[
                 "items",
                 "disposition",
@@ -169,115 +199,71 @@ impl Method {
             RoundSuccessor => &["source_round_id", "title", "items"],
             RoundDelete => &["reason"],
             ApprovedExamples => &["item_id", "examples", "expanded", "cursor"],
-        };
-        let manifest = matches!(
-            self,
-            Decide
-                | Suggest
-                | AdoptSuggestion
-                | Withdraw
-                | FollowUp
-                | ReworkCreate
-                | RoundFinish
-                | RoundSuccessor
-                | BulkPrepare
-        );
-        let context = manifest || self == ContextReconcile;
-        let round_id = !matches!(self, ContextApprove | BulkGet | BulkApply | RoundSuccessor);
-        if args.as_object().is_none_or(|args| {
-            args.keys().any(|key| {
-                !(extra.contains(&key.as_str())
-                    || (round_id || self == ContextApprove) && key == "round_id"
-                    || context
-                        && matches!(key.as_str(), "expected_revision" | "observed_context_token")
-                    || manifest && matches!(key.as_str(), "manifest_id" | "manifest_digest")
-                    || self == RoundDelete && key == "expected_revision")
+        }
+    }
+}
+
+fn validate_context_approval(args: &Value) -> Result<(), Rule> {
+    let bound = [
+        "context_id",
+        "context_sha256",
+        "expected_round_revision",
+        "observed_context_token",
+    ];
+    let revision_bound = bound.iter().any(|field| args.get(field).is_some())
+        || args["kind"] == "project" && args.get("round_id").is_some();
+    if !revision_bound {
+        return Ok(());
+    }
+    if args["kind"] != "project"
+        || args["expected_project_revision"]
+            .as_i64()
+            .is_none_or(|v| v <= 0)
+        || args["expected_round_revision"]
+            .as_i64()
+            .is_none_or(|v| v <= 0)
+    {
+        return Err(INVALID);
+    }
+    entity(&args["round_id"])?;
+    entity(&args["context_id"])?;
+    text(&args["observed_context_token"], 512)?;
+    let digest = args["context_sha256"].as_str().ok_or(INVALID)?;
+    if digest.len() != 64
+        || !digest
+            .bytes()
+            .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
+    {
+        return Err(INVALID);
+    }
+    Ok(())
+}
+
+fn validate_successor(args: &Value) -> Result<(), Rule> {
+    entity(&args["source_round_id"])?;
+    revision(args)?;
+    text(&args["title"], 2000)?;
+    let items = args["items"]
+        .as_array()
+        .filter(|rows| !rows.is_empty())
+        .ok_or(INVALID)?;
+    let mut ids = BTreeSet::new();
+    for item in items {
+        if !ids.insert(entity(&item["item_id"])?)
+            || item.as_object().is_none_or(|row| {
+                row.keys()
+                    .any(|key| !matches!(key.as_str(), "item_id" | "carry_decision_id"))
             })
-        }) {
+        {
             return Err(INVALID);
         }
-        if round_id {
-            entity(&args["round_id"])?;
+        if let Some(id) = item.get("carry_decision_id")
+            && !id.is_null()
+        {
+            entity(id)?;
         }
-        if self == ContextApprove {
-            let bound = [
-                "context_id",
-                "context_sha256",
-                "expected_round_revision",
-                "observed_context_token",
-            ];
-            if bound.iter().any(|field| args.get(field).is_some())
-                || (args["kind"] == "project" && args.get("round_id").is_some())
-            {
-                if args["kind"] != "project"
-                    || args["expected_project_revision"]
-                        .as_i64()
-                        .is_none_or(|v| v <= 0)
-                    || args["expected_round_revision"]
-                        .as_i64()
-                        .is_none_or(|v| v <= 0)
-                {
-                    return Err(INVALID);
-                }
-                entity(&args["round_id"])?;
-                entity(&args["context_id"])?;
-                text(&args["observed_context_token"], 512)?;
-                let digest = args["context_sha256"].as_str().ok_or(INVALID)?;
-                if digest.len() != 64
-                    || !digest
-                        .bytes()
-                        .all(|v| v.is_ascii_digit() || (b'a'..=b'f').contains(&v))
-                {
-                    return Err(INVALID);
-                }
-            }
-        }
-        if matches!(self, BulkGet | BulkApply) {
-            entity(&args["operation_id"])?;
-            if self == BulkApply {
-                entity(&args["chunk_id"])?;
-            }
-        }
-        if self == BulkPrepare {
-            selected_all(args)?;
-            if let Some(id) = args.get("supersedes_operation_id") {
-                entity(id)?;
-            }
-        }
-        if self == RoundSuccessor {
-            entity(&args["source_round_id"])?;
-            revision(args)?;
-            text(&args["title"], 2000)?;
-            let items = args["items"]
-                .as_array()
-                .filter(|rows| !rows.is_empty())
-                .ok_or(INVALID)?;
-            let mut ids = BTreeSet::new();
-            for item in items {
-                if !ids.insert(entity(&item["item_id"])?)
-                    || item.as_object().is_none_or(|row| {
-                        row.keys()
-                            .any(|key| !matches!(key.as_str(), "item_id" | "carry_decision_id"))
-                    })
-                {
-                    return Err(INVALID);
-                }
-                if let Some(id) = item.get("carry_decision_id")
-                    && !id.is_null()
-                {
-                    entity(id)?;
-                }
-            }
-        }
-        if self == RoundDelete {
-            revision(args)?;
-            text(&args["reason"], 4000)?;
-        }
-        if self == RoundSendResult {
-            revision(args)?;
-        }
-        Ok(())
     }
+    Ok(())
 }
 
 pub fn entity(value: &Value) -> Result<&str, Rule> {

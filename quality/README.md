@@ -1,6 +1,6 @@
 # Checklist code quality
 
-`AGENTS.md` defines the limits for `server/` and `apps/macos/`. The legacy Swift package at the repository root remains frozen until 10B. This checker does not scan the legacy package.
+`AGENTS.md` defines the limits for `server/` and `apps/macos/`. The legacy Swift package at the repository root remains frozen until 10B. The checker compares the root package inputs to their recorded SHA-256 digest.
 
 ## Limits and enforcement
 
@@ -25,23 +25,104 @@ Cargo metadata supplies Rust target roots and workspace membership. The Swift sc
 
 ## Run it offline
 
-Phase A uses a standalone package under `quality/`. The parent Cargo workspace currently includes `server/crates/*` and rejects a nested workspace at that location. B1 moves the package to `server/crates/checklist-quality` as a normal member and makes the crate map in `docs/server/architecture.md` machine-readable. That document is the source of truth. `quality/crates.toml` is its Phase A copy.
-
-From the repository root, build into the persistent quality lane and audit the tree.
+From the repository root, use the persistent Cargo lane and the pinned toolchain.
 
 ```sh
-CARGO_TARGET_DIR="$PWD/server/target/lane-quality" \
-  cargo build --offline --locked --manifest-path quality/checklist-quality/Cargo.toml --release
-server/target/lane-quality/release/checklist-quality --root "$PWD"
+export CARGO_TARGET_DIR="$PWD/server/target/lane-quality"
+export CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true
+nice -n 10 sh server/scripts/check-quality.sh
 ```
 
-Pass `--clippy-json PATH` for a complete audit with the Rust diagnostic stream. The input must contain a successful Cargo `build-finished` event from the same source snapshot. A lint expectation needs a fresh compiler measurement in this mode. The Phase A source-only scan reports the number of entries that still require the Clippy stream. Cargo Clippy itself uses the thresholds in `quality/clippy/clippy.toml` during Phase A. Apply the planned lint set with `--force-warn` when collecting measurements and `-D` when enforcing. The reference command is in the phase report.
+The checker is a normal workspace member. `cargo test --workspace` includes its repository
+audit. The server check runs the audit before affected tests and still denies ordinary
+Clippy warnings outside the ratchet. The service runner checks
+source before upload, then collects compiler diagnostics in the Linux build lane from
+the uploaded source before building service fixtures or test binaries. The service runner
+also collects the assembled profile for gates that use it. The separate quality archive
+leaves paired reference drivers' original Rust candidate and digest intact. Paired captures
+may pin the quality archive with `quality_inputs_sha256` from
+`server/scripts/service-gates.sh --quality-input-digest`. For an older reference with no
+quality digest, the runner compares its Rust digest with the live checkout and reports
+that the quality inputs come from the current dispatch. Captures from before the checker
+must be regenerated.
+
+The check uses forced Clippy warnings and compares the JSON diagnostics to the baseline.
+`server/clippy.toml` sets the thresholds. When the baseline is empty, have all workspace
+members inherit the workspace lint configuration and promote the tracked lints to
+`deny`. Retain the checker for source rules, cross-platform coverage and registry checks.
+
+Pass `--clippy-json PATH` directly to the checker to read a completed Cargo Clippy stream
+from the same snapshot. Repeat the option to merge host and Linux streams. Label a partial
+stream as `--clippy-json TRIPLE:PROFILE=PATH`, where the profile is `default` or
+`assembled-3i`. An unlabelled input declares complete coverage. The launcher collects
+host diagnostics and accepts repeatable `--clippy-target TRIPLE` options.
+`--clippy-assembled` adds the assembled profile. Unmeasured compiler configurations remain
+pending. A full comparison requires every recorded configuration. Phase A compiler
+entries without labels came from the default profile on Apple Silicon.
+`--source-only` runs the source checks without compiling the workspace.
+
+`python3 quality/inventory.py > /path/to/candidate.toml` collects both profiles on the host
+and any installed Linux packaging targets, then writes the measured inventory. It reports missing
+`aarch64-unknown-linux-musl` or `x86_64-unknown-linux-musl` targets and fingerprints the
+inputs before and after collection. Collect any missing targets as part of Linux
+qualification. The inventory does not change the checked-in registries.
 
 ## Baseline ratchet
 
-`baseline.toml` records findings by rule and stable subject. A cap is the measured amount when the baseline was set. A finding above its cap, an unregistered finding, a duplicate key, or an entry without matching code fails the audit. `#[allow]` and `#[expect]` without a reason fail even if the initial inventory records them. Remove entries when the corresponding finding is gone. Pass `--previous-baseline PATH` with the prior accepted baseline to reject added keys and cap increases. Pass `--previous-exceptions PATH` to reject increases to accepted exception caps. B1 adds these comparisons to the commit path and makes the Rust measurement stage required where the full audit runs.
+`baseline.toml` records each finding by rule and stable subject. The checker fails on growth,
+unregistered findings, duplicate keys and stale entries. Existing `#[allow]` attributes and
+invalid `#[expect]` attributes fail even if the initial inventory recorded them.
 
-`--emit-baseline` prints a measured inventory. Redirect it into a candidate artifact and inspect the diff before editing the checked-in baseline. Writing a fresh inventory over an accepted baseline would discard the record of which caps may only shrink.
+When a subject moves, name it in `quality/moves/<lane>.toml`. At landing, remove the old key
+and register the new key with its measured cap at or below the cap on the old key. Keep the same
+rule and origin. A move must be one-to-one.
+
+```toml
+[[move]]
+rule = "source-file-lines"
+from = "server/crates/old/src/old.rs"
+to = "server/crates/new/src/new.rs"
+```
+
+Add ownership for new workspace members in `quality/crates.d/<lane>.toml`. The checker
+merges these rows into the marked architecture table and rejects duplicate owners or unknown
+dependency targets.
+
+```toml
+[crates.checklist-area]
+area = "The domain or service area the crate owns"
+dependencies = ["checklist-domain"]
+dev-dependencies = []
+```
+
+### Staged commit check
+
+Run this from the root checkout. The export reads the index and the previous caps come from
+`HEAD`. The tracked Swift digest covers `Package.swift`, `Package.resolved`, `Sources/`,
+`Tests/` and `Packages/ChecklistShared/`. Compare the digest to the accepted copy to keep
+the freeze in force through cutover 10B.
+
+```sh
+set -eu
+repo=$(pwd)
+staged=$(mktemp -d "${TMPDIR:-/tmp}/checklist-staged-quality.XXXXXX")
+mkdir "$staged/tree"
+git checkout-index --all --prefix="$staged/tree/"
+git show HEAD:quality/baseline.toml > "$staged/baseline.toml"
+git show HEAD:quality/exceptions.toml > "$staged/exceptions.toml"
+if git cat-file -e HEAD:quality/legacy-swift.sha256 2>/dev/null; then
+    git show HEAD:quality/legacy-swift.sha256 > "$staged/legacy-swift.sha256"
+    cmp "$staged/legacy-swift.sha256" "$staged/tree/quality/legacy-swift.sha256"
+fi
+CARGO_TARGET_DIR="$repo/server/target/lane-quality" CARGO_BUILD_JOBS=4 CARGO_NET_OFFLINE=true \
+    nice -n 10 perl -e 'alarm shift; exec @ARGV or die $!' 1800 \
+    sh "$staged/tree/server/scripts/check-quality.sh" \
+    --previous-baseline "$staged/baseline.toml" \
+    --previous-exceptions "$staged/exceptions.toml" --clippy-assembled
+```
+
+Include installed Linux packaging targets with `--clippy-target`, or supply labelled
+Linux JSON captured from the same export when the host lacks those targets.
 
 ## Exceptions
 

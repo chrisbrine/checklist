@@ -38,13 +38,13 @@ pub(super) struct Settings {
     pub tls_key_file: Option<PathBuf>,
     pub database_url_file: Option<PathBuf>,
     pub database_ca_file: Option<PathBuf>,
-    pub s3_endpoint: Option<String>,
+    s3_endpoint: Option<String>,
     pub s3_ca_file: Option<PathBuf>,
     pub s3_bucket: String,
     pub s3_region: String,
     pub s3_access_key_file: Option<PathBuf>,
     pub s3_secret_key_file: Option<PathBuf>,
-    pub private_compose_dependencies: bool,
+    private_compose_dependencies: bool,
     pub migrate_on_start: bool,
     pub origin: Option<String>,
     pub server_id: Option<checklist_api::registry::Uuid>,
@@ -122,7 +122,7 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn load() -> Result<Self, &'static str> {
+    pub(super) fn load() -> Result<Self, &'static str> {
         let mut config = Figment::new();
         if let Some(path) = env::var_os("CHECKLIST_SERVER_CONFIG") {
             let toml = read_text(Path::new(&path), CONFIG_BYTES, false)
@@ -157,20 +157,28 @@ impl Settings {
         {
             return Err("TLS files require the TLS listener profile");
         }
-        let keys = [&self.identity_key_file, &self.admission_key_file, &self.cursor_key_file];
+        let keys = [
+            &self.identity_key_file,
+            &self.admission_key_file,
+            &self.cursor_key_file,
+        ];
         if keys.iter().any(|file| file.is_some()) && !keys.iter().all(|file| file.is_some())
             || self.server_id.is_some() != self.store_incarnation.is_some()
             || self.key_version < 1
         {
             return Err("incomplete application identity settings");
         }
-        if self.work_dir.as_ref().is_some_and(|path| !path.is_absolute()) {
+        if self
+            .work_dir
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute())
+        {
             return Err("application work directory must be absolute");
         }
         Ok(())
     }
 
-    pub fn database_url(&self) -> Result<Url, &'static str> {
+    pub(super) fn database_url(&self) -> Result<Url, &'static str> {
         let secret = read_secret(&self.database_url_file, "invalid database URL file")?;
         let url = Url::parse(&secret).map_err(|_| "invalid database URL")?;
         if !matches!(url.scheme(), "postgres" | "postgresql")
@@ -187,7 +195,7 @@ impl Settings {
         Ok(url)
     }
 
-    pub fn object_url(&self) -> Result<Url, &'static str> {
+    pub(super) fn object_url(&self) -> Result<Url, &'static str> {
         let url = Url::parse(
             self.s3_endpoint
                 .as_deref()
@@ -210,7 +218,7 @@ impl Settings {
 
     /// Resolve only the intended Compose aliases. Pin the checked address so a
     /// later resolver answer cannot turn a plaintext connection into an external hop.
-    pub async fn compose_dependency(
+    pub(super) async fn compose_dependency(
         &self,
         url: &Url,
         name: &str,

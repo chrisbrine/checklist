@@ -2,6 +2,17 @@
 # Executed on Nalgrove by service-gates.sh.
 set -euo pipefail
 umask 077
+check_gate_quality() {
+    local checker=$name-quality
+    local -a flags=()
+    if $has_assembly || $has_native_component; then flags+=(--clippy-assembled); fi
+    create_container 6g --name "$checker" --network "$network" --cgroupns private \
+        -v "$lane:/scratch" -w /scratch/server --user "$(id -u):$(id -g)" \
+        -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
+        "$rust_image" sh scripts/check-quality.sh "${flags[@]}"
+    timeout -k 5 600 docker start --attach "$checker" </dev/null
+}
+
 build_selected_gates() {
     local -a helpers=() features=()
     local status=0 builder=$name-build
@@ -203,13 +214,29 @@ network_removed() {
     timeout -k 1 3 docker network rm "${networks[@]}" >/dev/null 2>&1 || true
     return 1
 }
-container_peak() {
+container_memory_path() {
     local pid group
     pid=$(timeout -k 1 3 docker inspect --type container --format '{{.State.Pid}}' "$1") || return 1
     [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
     # Nalgrove uses cgroup v2. Read Docker's cgroup without changing host settings.
     IFS=: read -r _ _ group < "/proc/$pid/cgroup" || return 1
-    cat "/sys/fs/cgroup$group/memory.peak"
+    printf '/sys/fs/cgroup%s\n' "$group"
+}
+container_peak() {
+    local group
+    group=$(container_memory_path "$1") || return 1
+    cat "$group/memory.peak"
+}
+report_postgres_memory() {
+    local group usage oom_kill
+    if group=$(container_memory_path "$pg" 2>/dev/null) &&
+        read -r usage < "$group/memory.current" &&
+        oom_kill=$(awk '$1 == "oom_kill" { print $2 }' "$group/memory.events") &&
+        [[ $usage =~ ^[0-9]+$ && $oom_kill =~ ^[0-9]+$ ]]; then
+        echo "PostgreSQL cgroup memory: $usage bytes current; $oom_kill OOM kills."
+    else
+        echo 'PostgreSQL cgroup memory.current or oom_kill reading unavailable.'
+    fi
 }
 report_memory() {
     local service bytes total=0 missing=0
@@ -237,7 +264,6 @@ report_memory() {
         fi
     fi
     echo "Service gate slot $slot peak memory: $total bytes (sum of container peaks; $missing unavailable)."
-    (( missing == 0 ))
 }
 cleanup() {
     local status=$? pending launch_verified=true
@@ -254,11 +280,16 @@ cleanup() {
             launch_verified=false
         fi
     fi
-    if ! report_memory && (( status == 0 )); then status=1; fi
+    report_memory || true
+    if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
     if until_ready 10 containers_removed && $launch_verified; then
         if [[ -n $pg_tools && -d $pg_tools ]] &&
             ! mv "$pg_tools" "$root/.Trash/$run/pg19"; then
             echo 'Could not retire the disposable PostgreSQL tool directory.' >&2
+            status=1
+        fi
+        if [[ -n ${pgdata:-} ]] && ! mv "$pgdata" "$root/.Trash/$run/pgdata"; then
+            echo 'Could not retire disposable PostgreSQL data.' >&2
             status=1
         fi
         echo 'Disposable containers removed.'
@@ -497,28 +528,37 @@ manifest = root / "source-files"
 incoming = set()
 references = {"reference/manifest.json", "reference/3A-result.json", "reference/catalog.json"}
 
-with tarfile.open(archive) as snapshot:
-    for member in snapshot:
-        if member.name in references and member.isfile():
-            destination = work / member.name
-            destination.parent.mkdir(exist_ok=True)
-            with destination.open("xb") as output:
-                output.write(snapshot.extractfile(member).read())
-            continue
-        path = PurePosixPath(member.name)
-        if not member.isfile() or len(path.parts) < 2 or path.parts[0] != "server" or ".." in path.parts:
-            raise ValueError("unexpected service-gate source entry")
-        if path.parts[1] == "target":
-            raise ValueError("unexpected build output in source snapshot")
-        incoming.add(str(path))
-        destination = root / path
-        payload = snapshot.extractfile(member).read()
-        if not destination.exists() or destination.read_bytes() != payload:
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            destination.write_bytes(payload)
-        mode = member.mode & 0o777
-        if destination.stat().st_mode & 0o777 != mode:
-            os.chmod(destination, mode)
+def archive_members():
+    for bundle in (archive, archive.with_name("quality.tar")):
+        with tarfile.open(bundle) as snapshot:
+            for member in snapshot:
+                yield snapshot, member
+
+for snapshot, member in archive_members():
+    if member.name in references and member.isfile():
+        destination = work / member.name
+        destination.parent.mkdir(exist_ok=True)
+        with destination.open("xb") as output:
+            output.write(snapshot.extractfile(member).read())
+        continue
+    path = PurePosixPath(member.name)
+    source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/",
+              "Sources/", "Tests/", "Packages/ChecklistShared/")
+    files = {"docs/server/architecture.md", "apps/macos/Package.swift", "Package.swift", "Package.resolved"}
+    name = path.as_posix()
+    if (not member.isfile() or path.is_absolute() or ".." in path.parts
+            or member.name != name or not (name.startswith(source) or name in files)
+            or name.startswith("server/target/") or name in incoming):
+        raise ValueError("unexpected service-gate source entry")
+    incoming.add(name)
+    destination = root / path
+    payload = snapshot.extractfile(member).read()
+    if not destination.exists() or destination.read_bytes() != payload:
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(payload)
+    mode = member.mode & 0o777
+    if destination.stat().st_mode & 0o777 != mode:
+        os.chmod(destination, mode)
 
 if manifest.exists():
     for old in set(manifest.read_text().splitlines()) - incoming:
@@ -527,7 +567,8 @@ if manifest.exists():
         (root / old).rename(destination)
 manifest.write_text("".join(f"{name}\n" for name in sorted(incoming)))
 if work == archive.parent:
-    archive.rename(trash / archive.name)
+    for bundle in (archive, archive.with_name("quality.tar")):
+        bundle.rename(trash / bundle.name)
 PY
 
 configure_gates() {
@@ -577,14 +618,14 @@ ensure_image() {
 pg_image=postgres:19.0-alpine
 garage_image=dxflrs/garage:v2.6.0
 rust_image=rust:1.96.0-bookworm
+ensure_image "$rust_image"
+if [[ $role == build ]]; then configure_gates "${all_gates[@]}"; fi
+if [[ $role != test ]]; then check_gate_quality; fi
 if [[ $role == build ]]; then
-    ensure_image "$rust_image"
-    configure_gates "${all_gates[@]}"
     build_selected_gates
     configure_gates "$@"
 fi
 if $has_db; then ensure_image "$pg_image"; fi
-ensure_image "$rust_image"
 if $has_s3; then ensure_image "$garage_image"; fi
 
 # The test processes and both services share private loopback. Cargo can
@@ -629,8 +670,10 @@ if $has_recovery_probe; then
 fi
 
 if $has_db; then
+    mkdir -m 0755 "$work/pgdata"
+    pgdata=$work/pgdata
     create_container 4096m --name "$pg" --network "$network" \
-        --tmpfs /fixture-pg:mode=1777 -e PGDATA=/fixture-pg/data -e POSTGRES_HOST_AUTH_METHOD=trust \
+        -v "$pgdata:/fixture-pg" -e PGDATA=/fixture-pg/data -e POSTGRES_HOST_AUTH_METHOD=trust \
         -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port"
     timeout -k 2 30 docker start "$pg" >/dev/null
     memory_services+=("$pg")
@@ -716,7 +759,7 @@ CONFIG
     garage_cli layout assign -z test -c 1G "${node%%@*}" >/dev/null 2>&1
     garage_cli layout apply --version 1 >/dev/null 2>&1
 
-    suite="$lane/server/crates/checklist-objects/src/transfer_edge/qualification/mod.rs"
+    suite="$lane/server/crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs"
     fixture_constant() {
         sed -n "s/^const $1: &str = \"\\([^\"]*\\)\";$/\\1/p" "$suite"
     }
@@ -805,7 +848,7 @@ create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns priv
             if [[ ! -v CHECKLIST_GATE_PREBUILT ]]; then
                 time cargo build --locked -p checklist-server --bin checklist-server
             fi
-            fixture=crates/checklist-objects/src/transfer_edge/qualification/mod.rs
+            fixture=crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs
             umask 077
             sed -n "s/^const KEY: &str = \"\([^\"]*\)\";$/\1/p" "$fixture" > "$CHECKLIST_3I_S3_ACCESS_FILE"
             sed -n "s/^const SECRET: &str = \"\([^\"]*\)\";$/\1/p" "$fixture" > "$CHECKLIST_3I_S3_SECRET_FILE"

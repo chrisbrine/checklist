@@ -147,6 +147,14 @@ class ServiceGateCleanupTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=12,
         )
 
+    def test_missing_peak_keeps_a_successful_gate_successful(self):
+        result = self.run_lifecycle(
+            "retry", "memory_services=(exited); container_peak() { return 1; }",
+        )
+        self.assertEqual(result.returncode, 0, result.stdout)
+        self.assertIn("1 unavailable", result.stdout)
+        self.assertIn("Disposable containers removed.", result.stdout)
+
     def test_interrupt_waits_for_registration_before_listing(self):
         result = self.run_lifecycle("interrupt", "create_container 6g --name cargo")
         self.assertEqual(result.returncode, 130, result.stdout)

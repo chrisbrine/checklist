@@ -1,0 +1,260 @@
+use super::{BucketNames, Error, Locator, keys::push_encoded_key, maintenance_client};
+use aws_sdk_s3::{
+    Client,
+    types::{
+        BucketLifecycleConfiguration, ExpirationStatus, LifecycleExpiration, LifecycleRule,
+        LifecycleRuleFilter,
+    },
+};
+use ring::digest;
+use sqlx::PgPool;
+
+const RELEASED_TRASH: &str = "trash/expire/";
+
+pub struct ObjectProof {
+    pub bytes: u64,
+    pub sha256: [u8; 32],
+}
+
+#[derive(Clone)]
+pub struct Maintenance {
+    client: Client,
+    buckets: BucketNames,
+    primary: PgPool,
+}
+
+impl Maintenance {
+    /// Plain HTTP requires numeric loopback. Other endpoints require verified HTTPS.
+    pub fn new(
+        endpoint: &str,
+        region: &str,
+        key: &str,
+        secret: &str,
+        ca: Option<&[u8]>,
+        buckets: BucketNames,
+        primary: PgPool,
+    ) -> Result<Self, Error> {
+        let client = maintenance_client(endpoint, region, key, secret, ca)?;
+        Ok(Self {
+            client,
+            buckets,
+            primary,
+        })
+    }
+
+    async fn verified(&self, locator: &Locator, expected: &ObjectProof) -> Result<String, Error> {
+        let mut result = self
+            .client
+            .get_object()
+            .bucket(locator.bucket())
+            .key(locator.key())
+            .send()
+            .await
+            .map_err(|e| {
+                if e.as_service_error().is_some_and(|e| e.is_no_such_key()) {
+                    Error::Missing
+                } else {
+                    Error::Store
+                }
+            })?;
+        if result.content_length().and_then(|n| u64::try_from(n).ok()) != Some(expected.bytes)
+            || result.content_range().is_some()
+        {
+            return Err(Error::Unverified);
+        }
+        let tag = result.e_tag().ok_or(Error::Unverified)?.to_owned();
+        let mut hash = digest::Context::new(&digest::SHA256);
+        let mut bytes = 0u64;
+        while let Some(chunk) = result.body.try_next().await.map_err(|_| Error::Store)? {
+            bytes = bytes
+                .checked_add(chunk.len() as u64)
+                .ok_or(Error::Unverified)?;
+            if bytes > expected.bytes {
+                return Err(Error::Unverified);
+            }
+            hash.update(&chunk);
+        }
+        if bytes != expected.bytes || hash.finish().as_ref() != expected.sha256 {
+            return Err(Error::Unverified);
+        }
+        Ok(tag)
+    }
+
+    pub async fn verify(&self, locator: &Locator, expected: &ObjectProof) -> Result<(), Error> {
+        self.verified(locator, expected).await.map(|_| ())
+    }
+
+    /// Bind subsequent conditional metadata reads to the bytes that were just verified.
+    pub async fn verified_etag(
+        &self,
+        locator: &Locator,
+        expected: &ObjectProof,
+    ) -> Result<String, Error> {
+        self.verified(locator, expected).await
+    }
+
+    pub(crate) async fn put_report_staging(
+        &self,
+        locator: &Locator,
+        proof: &ObjectProof,
+        bytes: &[u8],
+    ) -> Result<(), Error> {
+        if locator.bucket() != self.buckets.managed()
+            || locator.staging_upload().is_none()
+            || bytes.len() as u64 != proof.bytes
+            || proof.bytes > 64_000
+            || digest::digest(&digest::SHA256, bytes).as_ref() != proof.sha256
+        {
+            return Err(Error::Unverified);
+        }
+        match self.verify(locator, proof).await {
+            Ok(()) => return Ok(()),
+            Err(Error::Missing) => (),
+            Err(error) => return Err(error),
+        }
+        let _reply = self
+            .client
+            .put_object()
+            .bucket(locator.bucket())
+            .key(locator.key())
+            .if_none_match("*")
+            .checksum_sha256(super::checksum(&proof.sha256))
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()))
+            .send()
+            .await;
+        self.verify(locator, proof).await
+    }
+
+    /// Dispatch one final copy for the durably claimed upload. Package 4A owns authorization,
+    /// the `copying` transition, reconciliation of `copy_dispatched`, and publication.
+    /// An unknown dispatch consumes this key. Reconcile its exact bytes before publishing,
+    /// or reserve a new version. Never set a dispatched upload back to copying.
+    pub async fn finalize(
+        &self,
+        staging: &Locator,
+        final_key: &Locator,
+        expected: &ObjectProof,
+    ) -> Result<(), Error> {
+        let upload = staging.staging_upload().ok_or(Error::InvalidKey)?;
+        if staging.bucket() != self.buckets.managed()
+            || final_key.bucket() != self.buckets.managed()
+            || !final_key.is_final_managed()
+        {
+            return Err(Error::InvalidKey);
+        }
+
+        self.dispatch_copy(upload, staging, final_key, expected)
+            .await?;
+        let tag = self.verified(staging, expected).await?;
+        match self
+            .client
+            .head_object()
+            .bucket(final_key.bucket())
+            .key(final_key.key())
+            .send()
+            .await
+        {
+            Err(error) if error.as_service_error().is_some_and(|e| e.is_not_found()) => {}
+            Ok(_) => return Err(Error::Conflict),
+            Err(_) => return Err(Error::Store),
+        }
+        let source = staging_path(staging);
+        self.client
+            .copy_object()
+            .copy_source(source)
+            .copy_source_if_match(tag)
+            .bucket(final_key.bucket())
+            .key(final_key.key())
+            .send()
+            .await
+            .map_err(|_| Error::Store)?;
+        self.verify(final_key, expected).await
+    }
+
+    async fn dispatch_copy(
+        &self,
+        upload: uuid::Uuid,
+        staging: &Locator,
+        final_key: &Locator,
+        expected: &ObjectProof,
+    ) -> Result<(), Error> {
+        let bytes = i64::try_from(expected.bytes).map_err(|_| Error::Unverified)?;
+        // Garage has no immutable provider version or destination create-only CopyObject.
+        // The unique object locator and this durable one-shot update are the writer fence.
+        // No SQL transaction is retained during Garage I/O.
+        let mut tx = self.primary.begin().await.map_err(|_| Error::Store)?;
+        let object = sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT o.id FROM checklist.objects o JOIN checklist.uploads u ON u.object_id=o.id
+             WHERE u.id=$1 AND o.bucket=$2 AND o.object_key=$3 FOR UPDATE OF o",
+        )
+        .bind(upload)
+        .bind(final_key.bucket())
+        .bind(final_key.key())
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|_| Error::Store)?
+        .ok_or(Error::Conflict)?;
+        let changed = sqlx::query(
+            "UPDATE checklist.uploads u SET state='copy_dispatched', revision=u.revision+1
+             FROM checklist.objects o WHERE u.id=$1 AND u.object_id=o.id AND o.id=$7 AND u.state='copying'
+               AND u.staging_key=$2 AND u.staging_version IS NULL AND u.expires_at > clock_timestamp()
+               AND o.bucket=$3 AND o.object_key=$4 AND o.bucket_role='managed' AND o.state='verifying'
+               AND o.provider_version IS NULL AND o.size=$5 AND o.sha256=$6
+               AND NOT EXISTS (SELECT 1 FROM checklist.uploads other
+                               WHERE other.object_id=o.id AND other.id<>u.id)
+               AND NOT EXISTS (
+                 SELECT 1 FROM checklist.transfer_grants g
+                 JOIN checklist.transfer_admissions a ON a.grant_id=g.id
+                 WHERE g.upload_id=u.id AND a.finished_at IS NULL AND a.deadline > clock_timestamp()
+               )",
+        )
+        .bind(upload).bind(staging.key()).bind(final_key.bucket()).bind(final_key.key())
+        .bind(bytes).bind(expected.sha256.as_slice()).bind(object)
+        .execute(&mut *tx).await.map_err(|_| Error::Store)?;
+        if changed.rows_affected() != 1 {
+            return Err(Error::Conflict);
+        }
+
+        tx.commit().await.map_err(|_| Error::Store)
+    }
+
+    /// Provision this on the dedicated managed bucket. Replaces its lifecycle configuration.
+    pub async fn configure_released_trash_expiry(&self, days: i32) -> Result<(), Error> {
+        if days < 1 {
+            return Err(Error::InvalidConfiguration);
+        }
+        let rule = LifecycleRule::builder()
+            .id("checklist-released-trash")
+            .status(ExpirationStatus::Enabled)
+            .filter(
+                LifecycleRuleFilter::builder()
+                    .prefix(RELEASED_TRASH)
+                    .build(),
+            )
+            .expiration(LifecycleExpiration::builder().days(days).build())
+            .build()
+            .map_err(|_| Error::InvalidConfiguration)?;
+        let config = BucketLifecycleConfiguration::builder()
+            .rules(rule)
+            .build()
+            .map_err(|_| Error::InvalidConfiguration)?;
+        self.client
+            .put_bucket_lifecycle_configuration()
+            .bucket(self.buckets.managed())
+            .lifecycle_configuration(config)
+            .send()
+            .await
+            .map_err(|_| Error::Store)?;
+        Ok(())
+    }
+}
+
+fn staging_path(locator: &Locator) -> String {
+    // CopySource is a wire header with a percent-encoded path, without a query.
+    // The locator forbids raw percent, backslash, traversal and controls.
+    let mut path = String::with_capacity(locator.bucket().len() + locator.key().len() + 1);
+    path.push_str(locator.bucket());
+    path.push('/');
+    push_encoded_key(&mut path, locator.key());
+    path
+}

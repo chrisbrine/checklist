@@ -1,0 +1,25 @@
+[package]
+name = "checklist-transfer-edge"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-object-operations = { path = "../checklist-object-operations" }
+httparse = "1.10.1"
+libc = "0.2"
+reqwest.workspace = true
+ring.workspace = true
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+tokio.workspace = true
+uuid = { workspace = true, features = ["serde"] }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+aws-sdk-s3 = { version = "=1.163.0", default-features = false, features = ["http-1x", "rt-tokio"] }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
+rcgen.workspace = true
+tokio = { workspace = true, features = ["process"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring"] }

@@ -1,0 +1,25 @@
+[package]
+name = "checklist-object-operations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+age = { version = "=0.13.0", default-features = false, features = ["async", "legacy"] }
+aws-sdk-s3 = { version = "=1.163.0", default-features = false, features = ["http-1x", "rt-tokio"] }
+aws-smithy-http-client = { version = "=1.5.3", default-features = false, features = ["rustls-ring"] }
+base64.workspace = true
+futures-util.workspace = true
+libc = "0.2"
+object_store.workspace = true
+reqwest.workspace = true
+ring.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["json", "macros", "time", "uuid"] }
+time = { workspace = true, features = ["formatting", "parsing", "serde"] }
+tokio = { workspace = true, features = ["fs", "io-util"] }
+uuid = { workspace = true, features = ["serde"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }

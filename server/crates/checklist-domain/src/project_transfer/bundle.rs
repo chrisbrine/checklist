@@ -2,6 +2,9 @@ use super::{HISTORICAL, is_digest, project_history, relative_file, sha256, strin
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod records;
+use records::{Records, read_records};
+
 pub const MAX_DOCUMENT: usize = 16 * 1024 * 1024;
 const MAX_FILES: usize = 1_000;
 const MAX_RECORDS: usize = 30_000;
@@ -58,147 +61,17 @@ pub struct Bundle {
 
 impl Bundle {
     pub fn read(stage: Stage, schema: &str) -> Result<Self, &'static str> {
-        if !matches!(
-            schema,
-            "checklist-project/1"
-                | "synthetic-board/1"
-                | "synthetic-client/1"
-                | "synthetic-media/5"
-        ) {
-            return Err("IMPORT_FORMAT_UNSUPPORTED");
-        }
-        if stage.document.len() > MAX_DOCUMENT || stage.files.len() > MAX_FILES {
-            return Err("IMPORT_SHAPE_INVALID");
-        }
-        let raw: Value =
-            serde_json::from_slice(&stage.document).map_err(|_| "IMPORT_SHAPE_INVALID")?;
-        let fields = raw.as_object().ok_or("IMPORT_SHAPE_INVALID")?;
-        let canonical = schema == "checklist-project/1";
-        if canonical {
-            if raw["format"] != "checklist-project"
-                || raw["schema_version"] != 1
-                || !raw["project"].is_object()
-            {
-                return Err("IMPORT_SHAPE_INVALID");
-            }
-        } else if raw["format"] != schema
-            || schema != "synthetic-media/5" && !raw["items"].is_array()
-        {
-            return Err("IMPORT_SHAPE_INVALID");
-        }
-
-        let mut diagnostics = Vec::new();
-        let mut entries = Vec::new();
-        let mut blockers = Vec::new();
-        let mut seen = BTreeSet::new();
-        let mut add = |family: &str, value: &Value, location: String| -> Result<(), &'static str> {
-            if entries.len() == MAX_RECORDS
-                || !value.is_object()
-                || serde_json::to_vec(value)
-                    .map_err(|_| "IMPORT_SHAPE_INVALID")?
-                    .len()
-                    > 2_000_000
-            {
-                return Err("IMPORT_SHAPE_INVALID");
-            }
-            let explicit = string(&value["id"], 512).map(str::to_owned).or_else(|| {
-                (family == "events")
-                    .then(|| value["event_seq"].as_i64())
-                    .flatten()
-                    .map(|n| n.to_string())
-            });
-            if !canonical && family == "task" && explicit.is_none() {
-                return Err("IMPORT_SHAPE_INVALID");
-            }
-            let id = explicit.unwrap_or_else(|| {
-                diagnostics
-                    .push(json!({"code":"source_identity_is_json_location","location":location}));
-                location
-            });
-            if !seen.insert((family.to_owned(), id.clone())) {
-                blockers.push(format!("duplicate_source_identity:{family}:{id}"));
-            }
-            entries.push(Entry {
-                family: family.into(),
-                id,
-                payload: super::portable::record_history(family, value.clone()),
-            });
-            Ok(())
-        };
-        if canonical {
-            add("project", &raw["project"], "/project".into())?;
-            // Unknown object-valued arrays still have a row-level history and
-            // never join the operational mapping.
-            for (family, value) in fields {
-                if let Some(rows) = value.as_array() {
-                    if rows.iter().all(Value::is_object) && family != "file_manifest" {
-                        for (ordinal, row) in rows.iter().enumerate() {
-                            add(family, row, format!("/{family}/{ordinal}"))?;
-                        }
-                    } else if matches!(
-                        family.as_str(),
-                        "task"
-                            | "events"
-                            | "group"
-                            | "status"
-                            | "tag"
-                            | "attachment"
-                            | "relation"
-                            | "task_alias"
-                            | "import_record"
-                            | "import_receipt"
-                    ) {
-                        return Err("IMPORT_SHAPE_INVALID");
-                    }
-                }
-            }
-            for family in [
-                "task",
-                "events",
-                "group",
-                "status",
-                "tag",
-                "attachment",
-                "relation",
-                "task_alias",
-                "import_record",
-                "import_receipt",
-            ] {
-                if fields.get(family).is_some_and(|value| !value.is_array()) {
-                    return Err("IMPORT_SHAPE_INVALID");
-                }
-            }
-        } else {
-            for family in [
-                "items",
-                "events",
-                "work_packages",
-                "verdicts",
-                "completion_evidence",
-                "completion_overrides",
-                "takes",
-                "sound_reviews",
-                "story_reviews",
-            ] {
-                for (ordinal, row) in array(&raw, family)?.iter().enumerate() {
-                    let mapped = if family == "items" { "task" } else { family };
-                    add(mapped, row, format!("/{family}/{ordinal}"))?;
-                }
-            }
-            for (ordinal, item) in array(&raw, "verdict_exports")?.iter().enumerate() {
-                for (index, row) in verdicts(item)?.iter().enumerate() {
-                    add(
-                        "verdict_exports",
-                        row,
-                        format!("/verdict_exports/{ordinal}/{index}"),
-                    )?;
-                }
-            }
-        }
+        let raw = read_document(&stage, schema)?;
+        let Records {
+            entries,
+            mut diagnostics,
+            mut blockers,
+            ..
+        } = read_records(&raw, schema == "checklist-project/1")?;
         if raw["exported_at"].is_null() && raw["meta"]["exported_at"].is_null() {
             diagnostics.push(json!({"code":"source_time_unavailable","location":"/"}));
         }
-        if !fields.contains_key("events") {
+        if raw.get("events").is_none() {
             diagnostics.push(json!({"code":"event_history_unavailable","location":"/events"}));
         }
         inspect_entries(&entries, &mut blockers, &mut diagnostics);
@@ -209,36 +82,7 @@ impl Bundle {
             .map(|entry| entry.id.as_str())
             .collect();
         inspect(&raw, "", 0, &tasks, &mut paths, &mut diagnostics)?;
-        let mut verified = BTreeMap::new();
-        let mut total_bytes = stage.document.len();
-        for file in stage.files {
-            if !paths.contains(&file.path)
-                || !relative_file(&file.path)
-                || !is_digest(&file.sha256)
-                || file.size > MAX_DOCUMENT
-                || verified.contains_key(&file.path)
-            {
-                return Err("IMPORT_SHAPE_INVALID");
-            }
-            total_bytes += file.size;
-            if total_bytes > 64 * 1024 * 1024 {
-                return Err("IMPORT_SHAPE_INVALID");
-            }
-            verified.insert(file.path, (file.sha256, file.size));
-        }
-        let files: Vec<_> = paths
-            .into_iter()
-            .map(|path| {
-                let (sha256, size) = match verified.remove(&path) {
-                    Some((digest, size)) => (Some(digest), Some(size)),
-                    None => {
-                        diagnostics.push(json!({"code":"missing_file","location":path}));
-                        (None, None)
-                    }
-                };
-                File { path, sha256, size }
-            })
-            .collect();
+        let files = staged_files(stage.files, paths, stage.document.len(), &mut diagnostics)?;
         let identity: Vec<_> = files
             .iter()
             .map(|file| (&file.path, file.sha256.as_deref().unwrap_or("unavailable")))
@@ -301,15 +145,69 @@ impl Bundle {
     }
 }
 
-fn array<'a>(doc: &'a Value, key: &str) -> Result<&'a [Value], &'static str> {
-    match doc.get(key) {
-        None => Ok(&[]),
-        Some(value) => value
-            .as_array()
-            .filter(|rows| rows.len() <= 20_000)
-            .map(Vec::as_slice)
-            .ok_or("IMPORT_SHAPE_INVALID"),
+fn read_document(stage: &Stage, schema: &str) -> Result<Value, &'static str> {
+    if !matches!(
+        schema,
+        "checklist-project/1" | "synthetic-board/1" | "synthetic-client/1" | "synthetic-media/5"
+    ) {
+        return Err("IMPORT_FORMAT_UNSUPPORTED");
     }
+    if stage.document.len() > MAX_DOCUMENT || stage.files.len() > MAX_FILES {
+        return Err("IMPORT_SHAPE_INVALID");
+    }
+    let raw: Value = serde_json::from_slice(&stage.document).map_err(|_| "IMPORT_SHAPE_INVALID")?;
+    let canonical = schema == "checklist-project/1";
+    if !raw.is_object() || !schema_matches(&raw, schema, canonical) {
+        return Err("IMPORT_SHAPE_INVALID");
+    }
+    Ok(raw)
+}
+
+fn schema_matches(raw: &Value, schema: &str, canonical: bool) -> bool {
+    if canonical {
+        raw["format"] == "checklist-project"
+            && raw["schema_version"] == 1
+            && raw["project"].is_object()
+    } else {
+        raw["format"] == schema && (schema == "synthetic-media/5" || raw["items"].is_array())
+    }
+}
+
+fn staged_files(
+    staged_files: Vec<StagedFile>,
+    paths: BTreeSet<String>,
+    mut total_bytes: usize,
+    diagnostics: &mut Vec<Value>,
+) -> Result<Vec<File>, &'static str> {
+    let mut verified = BTreeMap::new();
+    for file in staged_files {
+        if !paths.contains(&file.path)
+            || !relative_file(&file.path)
+            || !is_digest(&file.sha256)
+            || file.size > MAX_DOCUMENT
+            || verified.contains_key(&file.path)
+        {
+            return Err("IMPORT_SHAPE_INVALID");
+        }
+        total_bytes += file.size;
+        if total_bytes > 64 * 1024 * 1024 {
+            return Err("IMPORT_SHAPE_INVALID");
+        }
+        verified.insert(file.path, (file.sha256, file.size));
+    }
+    Ok(paths
+        .into_iter()
+        .map(|path| {
+            let (sha256, size) = match verified.remove(&path) {
+                Some((digest, size)) => (Some(digest), Some(size)),
+                None => {
+                    diagnostics.push(json!({"code":"missing_file","location":path}));
+                    (None, None)
+                }
+            };
+            File { path, sha256, size }
+        })
+        .collect())
 }
 
 pub fn strings(value: &Value) -> impl Iterator<Item = &str> {
@@ -405,21 +303,7 @@ fn inspect(
                 return Err("IMPORT_SHAPE_INVALID");
             }
             let child_location = format!("{location}/{key}");
-            if let Some(path) = string(child, 4_000).filter(|_| {
-                matches!(
-                    key.as_str(),
-                    "path" | "original" | "evidence" | "preview_path" | "icon_path"
-                )
-            }) {
-                if relative_file(path) {
-                    paths.insert(path.into());
-                    if paths.len() > MAX_FILES {
-                        return Err("IMPORT_SHAPE_INVALID");
-                    }
-                } else {
-                    diagnostics.push(json!({"code":"missing_file","location":child_location}));
-                }
-            }
+            inspect_path(key, child, &child_location, paths, diagnostics)?;
             if matches!(
                 key.as_str(),
                 "task" | "task_ref" | "target_task_id" | "source_task_id"
@@ -454,148 +338,31 @@ fn inspect(
     Ok(())
 }
 
-fn verdicts(export: &Value) -> Result<Vec<Value>, &'static str> {
-    let invalid = "IMPORT_SHAPE_INVALID";
-    if export["version"] != 1 {
-        return Err(invalid);
+fn inspect_path(
+    key: &str,
+    value: &Value,
+    location: &str,
+    paths: &mut BTreeSet<String>,
+    diagnostics: &mut Vec<Value>,
+) -> Result<(), &'static str> {
+    let Some(path) = string(value, 4_000).filter(|_| {
+        matches!(
+            key,
+            "path" | "original" | "evidence" | "preview_path" | "icon_path"
+        )
+    }) else {
+        return Ok(());
+    };
+    if !relative_file(path) {
+        diagnostics.push(json!({"code":"missing_file","location":location}));
+        return Ok(());
     }
-    let payload = &export["payload"];
-    let fields =
-        |row: &Value, first: &str, second: &str| row[first].is_string() && row[second].is_string();
-    match export["format"].as_str().ok_or(invalid)? {
-        "single-verdict" if fields(payload, "task", "verdict") => Ok(vec![payload.clone()]),
-        "single-verdict" => Err(invalid),
-        "verdict-list" => payload
-            .as_array()
-            .filter(|rows| {
-                rows.iter()
-                    .all(|row| fields(row, "task", "result") || fields(row, "task", "verdict"))
-            })
-            .cloned()
-            .ok_or(invalid),
-        "keyed-verdicts" => payload
-            .as_object()
-            .ok_or(invalid)?
-            .iter()
-            .map(|(task, row)| {
-                row["review"]
-                    .is_string()
-                    .then(|| json!({"task":task,"raw":row}))
-                    .ok_or(invalid)
-            })
-            .collect(),
-        "round-envelope" => payload["rounds"]
-            .as_array()
-            .filter(|rows| {
-                rows.iter().all(|row| {
-                    row["round"].is_number()
-                        && row["verdicts"]
-                            .as_array()
-                            .is_some_and(|items| items.iter().all(Value::is_object))
-                })
-            })
-            .cloned()
-            .ok_or(invalid),
-        "direction-verdicts"
-            if payload["take"].is_string()
-                && payload["round"].is_number()
-                && payload["directions"]
-                    .as_object()
-                    .is_some_and(|rows| rows.values().all(Value::is_object)) =>
-        {
-            Ok(vec![payload.clone()])
-        }
-        "direction-verdicts" => Err(invalid),
-        _ => Err("IMPORT_FORMAT_UNSUPPORTED"),
+    paths.insert(path.into());
+    if paths.len() > MAX_FILES {
+        return Err("IMPORT_SHAPE_INVALID");
     }
+    Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn stage(doc: Value, files: Vec<StagedFile>) -> Stage {
-        Stage {
-            document: serde_json::to_vec(&doc).unwrap(),
-            files,
-        }
-    }
-
-    #[test]
-    fn selected_source_layout_and_file_proof_affect_review() {
-        let doc = json!({
-            "format":"synthetic-board/1",
-            "items":[{"id":"task-1","key":"S-1","aliases":["Legacy"],"original":"files/original.txt"},
-                     {"id":"task-2","key":"s-1","state":"review","depends_on":["absent"]}],
-            "verdict_exports":[{"format":"keyed-verdicts","version":1,"payload":{"task-1":{"review":"pass"}}}],
-        });
-        let missing = Bundle::read(stage(doc.clone(), Vec::new()), "synthetic-board/1").unwrap();
-        assert!(
-            missing
-                .blockers
-                .iter()
-                .any(|reason| reason == "duplicate_alias:s-1")
-        );
-        assert!(
-            missing
-                .diagnostics
-                .iter()
-                .any(|entry| entry["code"] == "unresolved_relation")
-        );
-        assert_eq!(
-            missing
-                .entries
-                .iter()
-                .filter(|row| row.family == "verdict_exports")
-                .count(),
-            1
-        );
-        assert_eq!(
-            missing.files[0].review()["availability"],
-            "unavailable_or_pruned"
-        );
-        let verified = Bundle::read(
-            stage(
-                doc,
-                vec![StagedFile {
-                    path: "files/original.txt".into(),
-                    sha256: sha256(b"fixture"),
-                    size: 7,
-                }],
-            ),
-            "synthetic-board/1",
-        )
-        .unwrap();
-        assert_ne!(verified.source_hash, missing.source_hash);
-        assert_eq!(verified.files[0].review()["availability"], "available");
-    }
-
-    #[test]
-    fn unsafe_paths_and_unexpected_stage_entries_cannot_select_bytes() {
-        let doc =
-            json!({"format":"synthetic-client/1","items":[{"id":"source","path":"../unsafe"}]});
-        let bundle = Bundle::read(stage(doc.clone(), Vec::new()), "synthetic-client/1").unwrap();
-        assert!(bundle.files.is_empty());
-        assert!(bundle.document["items"][0].get("path").is_none());
-        let result = Bundle::read(
-            stage(
-                doc,
-                vec![StagedFile {
-                    path: "../unsafe".into(),
-                    sha256: sha256(b"fixture"),
-                    size: 7,
-                }],
-            ),
-            "synthetic-client/1",
-        );
-        assert_eq!(result.unwrap_err(), "IMPORT_SHAPE_INVALID");
-        let nul = stage(
-            json!({"format":"synthetic-client/1","items":[{"id":"source","detail":"a\0b"}]}),
-            Vec::new(),
-        );
-        assert_eq!(
-            Bundle::read(nul, "synthetic-client/1").unwrap_err(),
-            "IMPORT_SHAPE_INVALID"
-        );
-    }
-}
+mod tests;

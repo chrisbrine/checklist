@@ -1,7 +1,5 @@
 //! Compile the owning route fragment before shared router assembly.
 
-use checklist_api::{base, identity};
-
 mod admission;
 mod gate;
 #[allow(dead_code)]

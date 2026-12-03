@@ -1,0 +1,526 @@
+# Q-api source and symbol moves. Mapped functions include those repaired after moving.
+
+[[move]]
+from = "server/crates/checklist-server/src/base/private_backup.rs::run"
+to = "server/crates/checklist-server/src/base/private_backup.rs::serve_worker"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/stream.rs::Stream::next"
+to = "server/crates/checklist-api-http/src/activity/stream.rs::Stream::next"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/identity/mod.rs::dispatch"
+to = "server/crates/checklist-api-http/src/identity/dispatch.rs::dispatch"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::Registry::bound_receipt"
+to = "server/crates/checklist-api-registry/src/registry/commands/receipt.rs::Registry::bound_receipt"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::Registry::call_tool"
+to = "server/crates/checklist-api-registry/src/registry/mcp/calls.rs::Registry::call_tool"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::exchange"
+to = "server/crates/checklist-api-registry/src/registry/mcp/exchange.rs::exchange"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::restore"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/restore.rs::BackupWorker::restore"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::turn"
+to = "server/crates/checklist-api-registry/src/registry/private_backup.rs::BackupWorker::turn"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/reads.rs::Registry::read_named"
+to = "server/crates/checklist-api-registry/src/registry/reads/named.rs::Registry::read_named"
+rule = "rust-expect:clippy::cognitive_complexity"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/stream.rs::Events::response"
+to = "server/crates/checklist-api-http/src/activity/stream.rs::Events::response"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/stream.rs::Stream::next"
+to = "server/crates/checklist-api-http/src/activity/stream.rs::Stream::next"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/base/mod.rs::<JsonSyntax as Deserialize>::deserialize::<SyntaxVisitor as Visitor>::visit_map"
+to = "server/crates/checklist-api-http/src/base/mod.rs::<JsonSyntax as Deserialize>::deserialize::<SyntaxVisitor as Visitor>::visit_map"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/base/mod.rs::<JsonSyntax as Deserialize>::deserialize::<SyntaxVisitor as Visitor>::visit_seq"
+to = "server/crates/checklist-api-http/src/base/mod.rs::<JsonSyntax as Deserialize>::deserialize::<SyntaxVisitor as Visitor>::visit_seq"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/communication/mod.rs::owner_write_composed"
+to = "server/crates/checklist-api-http/src/communication/mod.rs::owner_write_composed"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/identity/strict_json.rs::<UniqueValue as Visitor>::visit_map"
+to = "server/crates/checklist-api-http/src/identity/strict_json.rs::<UniqueValue as Visitor>::visit_map"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_decisions/mod.rs::route"
+to = "server/crates/checklist-api-http/src/media_decisions/mod.rs::route"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_intake/mod.rs::handle"
+to = "server/crates/checklist-api-http/src/media_intake/mod.rs::handle"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_retention/mod.rs::Routes::apply"
+to = "server/crates/checklist-api-http/src/object_retention/mod.rs::Routes::apply"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_retention/mod.rs::Routes::export"
+to = "server/crates/checklist-api-http/src/object_retention/mod.rs::Routes::export"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::Registry::await_receipt"
+to = "server/crates/checklist-api-registry/src/registry/commands/receipt.rs::Registry::await_receipt"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::Registry::bound_receipt"
+to = "server/crates/checklist-api-registry/src/registry/commands/receipt.rs::Registry::bound_receipt"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::Registry::dispatch_command"
+to = "server/crates/checklist-api-registry/src/registry/commands/dispatch.rs::Registry::dispatch_command"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::Registry::call_tool"
+to = "server/crates/checklist-api-registry/src/registry/mcp/calls.rs::Registry::call_tool"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mod.rs::Registry::raw"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::Registry::raw"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mod.rs::Registry::raw::<RawBytes as AsRef>::as_ref"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::<HeldBytes as AsRef>::as_ref"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::cleanup_turn"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/retention.rs::BackupWorker::cleanup_turn"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::turn"
+to = "server/crates/checklist-api-registry/src/registry/private_backup.rs::BackupWorker::turn"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-server/src/base/listener.rs::tests::pending_https_write_drops_buffered_bytes_when_authority_is_revoked"
+to = "server/crates/checklist-server/src/base/listener_tests.rs::pending_https_write_drops_buffered_bytes_when_authority_is_revoked"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-server/src/base/listener.rs::tests::quiet_https_connection_allows_successive_heartbeat_checks"
+to = "server/crates/checklist-server/src/base/listener_tests.rs::quiet_https_connection_allows_successive_heartbeat_checks"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-server/src/base/listener.rs::tests::stalled_peer_times_out_while_socket_write_is_pending"
+to = "server/crates/checklist-server/src/base/listener_tests.rs::stalled_peer_times_out_while_socket_write_is_pending"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/mod.rs::submit_health_response"
+to = "server/crates/checklist-api-http/src/activity/mod.rs::submit_health_response"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_authoring/mod.rs::refuse"
+to = "server/crates/checklist-api-http/src/media_authoring/mod.rs::refuse"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_intake/mod.rs::error"
+to = "server/crates/checklist-api-http/src/media_intake/mod.rs::error"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/owner_settings_slice/mod.rs::refusal"
+to = "server/crates/checklist-api-http/src/owner_settings_slice/mod.rs::refusal"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/projects/mod.rs::refuse"
+to = "server/crates/checklist-api-http/src/projects/mod.rs::refuse"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::Registry::call_tool"
+to = "server/crates/checklist-api-registry/src/registry/mcp/calls.rs::Registry::call_tool"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::Fixture::rpc"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::Fixture::rpc"
+rule = "rust-expect:clippy::too_many_arguments"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/stream.rs::Events::response"
+to = "server/crates/checklist-api-http/src/activity/stream.rs::Events::response"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/stream.rs::Stream::next"
+to = "server/crates/checklist-api-http/src/activity/stream.rs::Stream::next"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/identity/mod.rs::dispatch"
+to = "server/crates/checklist-api-http/src/identity/dispatch.rs::dispatch"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/identity/mod.rs::handle"
+to = "server/crates/checklist-api-http/src/identity/mod.rs::handle"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/identity/mod.rs::router"
+to = "server/crates/checklist-api-http/src/identity/mod.rs::router"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_authoring/catalog.rs::schema"
+to = "server/crates/checklist-api-http/src/media_authoring/catalog.rs::schema"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_authoring/mod.rs::command"
+to = "server/crates/checklist-api-http/src/media_authoring/mod.rs::command"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_decisions/catalog.rs::schema"
+to = "server/crates/checklist-api-http/src/media_decisions/catalog.rs::schema"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_decisions/mod.rs::route"
+to = "server/crates/checklist-api-http/src/media_decisions/mod.rs::route"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_decisions/mod.rs::wire_receipt"
+to = "server/crates/checklist-api-http/src/media_decisions/mod.rs::wire_receipt"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_intake/catalog.rs::schema"
+to = "server/crates/checklist-api-http/src/media_intake/catalog.rs::schema"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/media_intake/mod.rs::handle"
+to = "server/crates/checklist-api-http/src/media_intake/mod.rs::handle"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_routes/command.rs::Write::apply"
+to = "server/crates/checklist-api-http/src/object_routes/command/write.rs::Write::apply"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_routes/command.rs::admit"
+to = "server/crates/checklist-api-http/src/object_routes/command.rs::admit"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_routes/command.rs::handle"
+to = "server/crates/checklist-api-http/src/object_routes/command.rs::handle"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_routes/command.rs::project_result"
+to = "server/crates/checklist-api-http/src/object_routes/command/projection.rs::project_result"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_routes/command.rs::submit"
+to = "server/crates/checklist-api-http/src/object_routes/command/write.rs::submit"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/owner_settings_slice/mod.rs::save"
+to = "server/crates/checklist-api-http/src/owner_settings_slice/mod.rs::save"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/projects/mod.rs::command"
+to = "server/crates/checklist-api-http/src/projects/commands.rs::command"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/projects/mod.rs::project_receipt"
+to = "server/crates/checklist-api-http/src/projects/receipt.rs::project_receipt"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/projects/mod.rs::query"
+to = "server/crates/checklist-api-http/src/projects/mod.rs::query"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::Input::decode_with_id"
+to = "server/crates/checklist-api-registry/src/registry/commands/input.rs::Input::decode_with_id"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::Registry::dispatch_command"
+to = "server/crates/checklist-api-registry/src/registry/commands/dispatch.rs::Registry::dispatch_command"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs::agent_actions"
+to = "server/crates/checklist-api-registry/src/registry/commands/actions.rs::agent_actions"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/host.rs::dispatch"
+to = "server/crates/checklist-api-registry/src/registry/host.rs::dispatch"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::Registry::call_tool"
+to = "server/crates/checklist-api-registry/src/registry/mcp/calls.rs::Registry::call_tool"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::additional_commands"
+to = "server/crates/checklist-api-registry/src/registry/mcp/schema/additional.rs::additional_commands"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::build_tools"
+to = "server/crates/checklist-api-registry/src/registry/mcp/schema.rs::build_tools"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs::exchange"
+to = "server/crates/checklist-api-registry/src/registry/mcp/exchange.rs::exchange"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::export"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/export.rs::BackupWorker::export"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::restore"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/restore.rs::BackupWorker::restore"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::turn"
+to = "server/crates/checklist-api-registry/src/registry/private_backup.rs::BackupWorker::turn"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/reads.rs::Registry::read_named"
+to = "server/crates/checklist-api-registry/src/registry/reads/named.rs::Registry::read_named"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/reads.rs::router"
+to = "server/crates/checklist-api-registry/src/registry/reads.rs::router"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/routes.rs::deployment_routes"
+to = "server/crates/checklist-api-registry/src/registry/routes.rs::deployment_routes"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::Fixture::agent"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::Fixture::agent"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::Fixture::start"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::Fixture::start"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::assembled_inbox_stops_before_the_next_page_after_refusal"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::assembled_inbox_stops_before_the_next_page_after_refusal"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::assembled_pickup_and_ack_match_live_broker_roles"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::assembled_pickup_and_ack_match_live_broker_roles"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs::assembled_policy_and_session_methods_dispatch_and_enforce_scope"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs::assembled_policy_and_session_methods_dispatch_and_enforce_scope"
+rule = "rust-expect:clippy::too_many_lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/reads.rs::HeldBytes"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::HeldBytes"
+rule = "rust-expect:dead_code"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/stream.rs::Stream::next"
+to = "server/crates/checklist-api-http/src/activity/stream.rs::Stream::wait_for_page"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::cleanup_turn"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/retention.rs::BackupWorker::cleanup_turn"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::export"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/export.rs::BackupWorker::export"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::restore"
+to = "server/crates/checklist-api-registry/src/registry/private_backup.rs::renew_during"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::retire"
+to = "server/crates/checklist-api-registry/src/registry/private_backup/retention.rs::BackupWorker::retire"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs::BackupWorker::turn"
+to = "server/crates/checklist-api-registry/src/registry/private_backup.rs::BackupWorker::turn"
+rule = "rust-expect:unused_variables"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/mod.rs::health_response"
+to = "server/crates/checklist-api-http/src/activity/mod.rs::health_response"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/mod.rs::submit_health_response"
+to = "server/crates/checklist-api-http/src/activity/mod.rs::submit_health_response"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/authority/mod.rs::take_claim_token"
+to = "server/crates/checklist-api-http/src/authority/mod.rs::take_claim_token"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/backup_records/mod.rs::decode_arguments"
+to = "server/crates/checklist-api-http/src/backup_records/mod.rs::decode_arguments"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/communication/mod.rs::owner_write"
+to = "server/crates/checklist-api-http/src/communication/mod.rs::owner_write"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/communication/mod.rs::worker_write"
+to = "server/crates/checklist-api-http/src/communication/mod.rs::worker_write"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/project_transfer/mod.rs::decode_arguments"
+to = "server/crates/checklist-api-http/src/project_transfer/mod.rs::decode_arguments"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mod.rs::use mcp::catalog_capabilities::catalog_capabilities"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::use mcp::catalog_capabilities::catalog_capabilities"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mod.rs::use routes::{Access, Route, deployment_routes}::deployment_routes"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::use routes::{Access, Route, deployment_routes}::deployment_routes"
+rule = "rust-production-test-only"
+
+[[move]]
+from = "server/crates/checklist-api/src/activity/mod.rs::HistoryInput::conversation_id"
+to = "server/crates/checklist-api-http/src/activity/mod.rs::HistoryInput::conversation_id"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-api/src/base/limits.rs::LimitError"
+to = "server/crates/checklist-api-http/src/base/limits.rs::LimitError"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mod.rs::ProjectRaw"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::ProjectRaw"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mod.rs::Routers"
+to = "server/crates/checklist-api-registry/src/registry/mod.rs::Routers"
+rule = "rust-unused-public"
+
+[[move]]
+from = "server/crates/checklist-api/src/object_routes/command.rs"
+to = "server/crates/checklist-api-http/src/object_routes/command.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/projects/mod.rs"
+to = "server/crates/checklist-api-http/src/projects/mod.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/commands.rs"
+to = "server/crates/checklist-api-registry/src/registry/commands.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/mcp.rs"
+to = "server/crates/checklist-api-registry/src/registry/mcp.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/private_backup.rs"
+to = "server/crates/checklist-api-registry/src/registry/private_backup.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/reads.rs"
+to = "server/crates/checklist-api-registry/src/registry/reads.rs"
+rule = "source-file-lines"
+
+[[move]]
+from = "server/crates/checklist-api/src/registry/tests.rs"
+to = "server/crates/checklist-api-registry/src/registry/tests.rs"
+rule = "test-file-lines"

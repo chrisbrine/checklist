@@ -61,7 +61,7 @@ struct Gear {
 fn setting(name: &str) -> &'static str {
     // Match the gate's own public fixture settings without another copy.
     const SUPPORT: &str =
-        include_str!("../../../checklist-objects/src/transfer_edge/qualification/mod.rs");
+        include_str!("../../../checklist-transfer-edge/src/transfer_edge/qualification/mod.rs");
     let prefix = format!("const {name}: &str = \"");
     SUPPORT
         .lines()

@@ -35,23 +35,7 @@ pub(super) async fn configure(settings: &Settings) -> Result<Option<RustlsConfig
     };
     let tls = files.load().await?;
     #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        let mut reload = signal(SignalKind::hangup())
-            .map_err(|_| "could not install certificate reload signal")?;
-        let config = tls.clone();
-        tokio::spawn(async move {
-            while reload.recv().await.is_some() {
-                match files.load().await {
-                    Ok(replacement) => {
-                        config.reload_from_config(replacement.get_inner());
-                        tracing::info!("TLS certificate reloaded");
-                    }
-                    Err(_) => tracing::error!("TLS certificate reload refused"),
-                }
-            }
-        });
-    }
+    reload_on_signal(files, tls.clone())?;
     Ok(Some(tls))
 }
 
@@ -79,4 +63,23 @@ impl TlsFiles {
         config.alpn_protocols = vec![b"http/1.1".to_vec()];
         Ok(RustlsConfig::from_config(Arc::new(config)))
     }
+}
+
+#[cfg(unix)]
+fn reload_on_signal(files: TlsFiles, config: RustlsConfig) -> Result<(), &'static str> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut reload =
+        signal(SignalKind::hangup()).map_err(|_| "could not install certificate reload signal")?;
+    tokio::spawn(async move {
+        while reload.recv().await.is_some() {
+            match files.load().await {
+                Ok(replacement) => {
+                    config.reload_from_config(replacement.get_inner());
+                    tracing::info!("TLS certificate reloaded");
+                }
+                Err(_) => tracing::error!("TLS certificate reload refused"),
+            }
+        }
+    });
+    Ok(())
 }

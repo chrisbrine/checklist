@@ -59,7 +59,6 @@ pub struct VerifiedFiles {
 impl VerifiedFiles {
     /// The broker must have verified alias identity, path resolution and the final
     /// declared link for the whole request. No canonicalization occurs on the server.
-    #[allow(clippy::too_many_arguments)] // one argument per verified host fact
     pub fn from_verified_host(
         workspace: String,
         workspace_revision: i64,
@@ -73,7 +72,7 @@ impl VerifiedFiles {
         if !identifier_valid(storage)
             || !identifier_valid(&workspace)
             || !identifier_valid(&session)
-            || workspace_revision < 1
+            || workspace_revision < crate::revision::INITIAL.cast_signed()
             || generation < 1
             || !absolute(root)
         {

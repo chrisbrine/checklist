@@ -47,67 +47,85 @@ pub fn parse(body: &str) -> Result<Vec<Token<'_>>, InvalidSyntax> {
         return Ok(Vec::new());
     }
     let points: Vec<_> = body.char_indices().collect();
-    let offset = |index: usize| points.get(index).map_or(body.len(), |p| p.0);
     let mut tokens = Vec::new();
     let mut index = 0;
     while let Some(&(_, point)) = points.get(index) {
-        if point == '`' || (point == '~' && fence_start(&points, index)) {
-            let first = preceding(&points, index, '\\');
-            if (index - first).is_multiple_of(2) {
-                let end = run_end(&points, index, point);
-                if point == '`' || end - index >= 3 {
-                    index = literal_end(&points, point, index, end);
-                    continue;
-                }
+        if let Some(end) = literal_at(&points, point, index) {
+            index = end;
+        } else if point == '@' && mention_boundary(&points, index) {
+            let (token, end) = mention_at(body, &points, index)?;
+            if tokens.len() == MAX_MENTIONS {
+                return Err(InvalidSyntax);
             }
-        }
-        if point != '@' {
+            tokens.push(token);
+            index = end;
+        } else {
             index += 1;
-            continue;
         }
-        let before = preceding(&points, index, '\\');
-        let boundary = before == 0 || {
-            let previous = points[before - 1].1;
-            previous.is_whitespace() || "([{\"'".contains(previous)
-        };
-        if !boundary || !(index - before).is_multiple_of(2) {
-            index += 1;
-            continue;
+    }
+    Ok(tokens)
+}
+
+fn mention_at<'a>(
+    body: &'a str,
+    points: &[(usize, char)],
+    start: usize,
+) -> Result<(Token<'a>, usize), InvalidSyntax> {
+    let offset = |index: usize| points.get(index).map_or(body.len(), |p| p.0);
+    let mut index = start + 1;
+    let braced = points.get(index).is_some_and(|p| p.1 == '{');
+    index += usize::from(braced);
+    let query_start = index;
+    while points.get(index).is_some_and(|p| {
+        if braced {
+            !matches!(p.1, '{' | '}' | '\\') && !newline(p.1)
+        } else {
+            bare(p.1)
         }
-        let start = index;
+    }) {
         index += 1;
-        let braced = points.get(index).is_some_and(|p| p.1 == '{');
-        index += usize::from(braced);
-        let query_start = index;
-        while points.get(index).is_some_and(|p| {
-            if braced {
-                !matches!(p.1, '{' | '}' | '\\') && !newline(p.1)
-            } else {
-                bare(p.1)
-            }
-        }) {
-            index += 1;
-        }
-        if index == query_start
-            || (braced
-                && (points.get(index).is_none_or(|p| p.1 != '}')
-                    || points[query_start].1.is_whitespace()
-                    || points[index - 1].1.is_whitespace()))
-        {
-            return Err(InvalidSyntax);
-        }
-        let query = &body[offset(query_start)..offset(index)];
-        if query.len() > 4_000 || tokens.len() == MAX_MENTIONS {
-            return Err(InvalidSyntax);
-        }
-        index += usize::from(braced);
-        tokens.push(Token {
+    }
+    if index == query_start
+        || (braced
+            && (points.get(index).is_none_or(|p| p.1 != '}')
+                || points[query_start].1.is_whitespace()
+                || points[index - 1].1.is_whitespace()))
+    {
+        return Err(InvalidSyntax);
+    }
+    let query = &body[offset(query_start)..offset(index)];
+    if query.len() > 4_000 {
+        return Err(InvalidSyntax);
+    }
+    index += usize::from(braced);
+    Ok((
+        Token {
             start: offset(start),
             end: offset(index),
             query,
-        });
+        },
+        index,
+    ))
+}
+
+fn mention_boundary(points: &[(usize, char)], index: usize) -> bool {
+    let before = preceding(points, index, '\\');
+    let boundary = before == 0 || {
+        let previous = points[before - 1].1;
+        previous.is_whitespace() || "([{\"'".contains(previous)
+    };
+    boundary && (index - before).is_multiple_of(2)
+}
+
+fn literal_at(points: &[(usize, char)], point: char, index: usize) -> Option<usize> {
+    if point != '`' && !(point == '~' && fence_start(points, index)) {
+        return None;
     }
-    Ok(tokens)
+    if !(index - preceding(points, index, '\\')).is_multiple_of(2) {
+        return None;
+    }
+    let end = run_end(points, index, point);
+    (point == '`' || end - index >= 3).then(|| literal_end(points, point, index, end))
 }
 
 fn bare(point: char) -> bool {

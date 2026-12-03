@@ -1,0 +1,23 @@
+[package]
+name = "checklist-quality"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "checklist-quality"
+path = "src/main.rs"
+test = false
+bench = false
+
+[lints]
+workspace = true
+
+[dependencies]
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] }
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "=0.11.3"
+syn = { version = "=2.0.119", features = ["full", "visit"] }
+toml = "=0.8.23"

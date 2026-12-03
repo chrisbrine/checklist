@@ -61,7 +61,7 @@ GATE_PACKAGES = {
     "project_transfer": {"checklist-api", "checklist-domain", "checklist-store"},
     "projects": {"checklist-api", "checklist-store"},
     "review": {"checklist-api", "checklist-domain", "checklist-store"},
-    "s3_backend": {"checklist-objects"},
+    "s3_backend": {"checklist-transfer-edge"},
     "object_lifecycle": {"checklist-api", "checklist-objects", "checklist-store"},
     "object_retention": {"checklist-api", "checklist-objects", "checklist-store"},
     "triages": {"checklist-api", "checklist-store"},
@@ -87,7 +87,7 @@ GATE_PATHS = {
     "move_export": ("crates/checklist-difftest/fixtures/7Aa",),
     "move_import": ("crates/checklist-difftest/fixtures/7Ab",),
     "native_capture": ASSEMBLED_INPUTS + (
-        "crates/checklist-objects/src/transfer_edge/qualification/mod.rs",
+        "crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs",
     ),
     "native_cli": ASSEMBLED_INPUTS,
     "native_desktop": ("crates/checklist-difftest/tests/identity/fixtures.rs",),

@@ -23,11 +23,11 @@ pub mod media_authoring;
 pub mod media_decisions;
 pub mod media_intake;
 
-pub mod triages;
-pub mod authority;
-pub mod review;
-pub mod communication;
-pub mod retention_records;
 pub mod activity;
+pub mod authority;
 pub mod backup_records;
+pub mod communication;
 pub mod project_transfer;
+pub mod retention_records;
+pub mod review;
+pub mod triages;

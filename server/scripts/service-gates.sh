@@ -3,9 +3,12 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-# Hash the exact file names and bytes sent to the fixed Rust build lane.
+# Keep the Rust candidate digest stable. The quality sidecar travels separately
+# because the Swift reference driver can supply its captured Rust archive.
 source_snapshot() {
-    git -C .. ls-files -z --cached --others --exclude-standard -- server |
+    git -C .. ls-files -z --cached --others --exclude-standard -- server quality \
+        docs/server/architecture.md apps/macos/Package.swift apps/macos/Sources apps/macos/Tests \
+        Package.swift Package.resolved Sources Tests Packages/ChecklistShared |
         python3 -c '
 from hashlib import file_digest, sha256
 import io
@@ -18,21 +21,33 @@ import tarfile
 mode, references, expected = sys.argv[1:]
 names = sorted(set(sys.stdin.buffer.read().split(b"\0")) - {b""})
 digest = sha256()
-archive = tarfile.open(fileobj=sys.stdout.buffer, mode="w|") if mode == "pack" else None
+audit = mode.startswith("audit-")
+quality_buffer = io.BytesIO() if mode == "audit-pack" else None
+archive = tarfile.open(fileobj=quality_buffer or sys.stdout.buffer, mode="w|") if mode.endswith("pack") else None
+
+def update_hash(target, name, payload):
+    target.update(len(name).to_bytes(8, "big"))
+    target.update(name)
+    target.update(sha256(payload).digest())
 
 def emit(name, payload, member=None):
-    digest.update(len(name).to_bytes(8, "big"))
-    digest.update(name)
-    digest.update(sha256(payload).digest())
+    update_hash(digest, name, payload)
     if archive:
         member.size = len(payload)
         archive.addfile(member, io.BytesIO(payload))
 
-captured = Path(references) / "candidate.tar" if mode == "pack" and references else None
-if captured and captured.is_file() and not captured.is_symlink():
+captured = Path(references) / "candidate.tar" if references else None
+has_capture = captured and captured.is_file() and not captured.is_symlink()
+manifest = json.loads((captured.parent / "manifest.json").read_bytes()) if has_capture else {}
+recorded_quality = manifest.get("quality_inputs_sha256")
+live_pair = sha256() if audit and has_capture and recorded_quality is None else None
+if audit and has_capture:
+    with tarfile.open(captured, "r") as source:
+        if "server/scripts/check-quality.sh" not in source.getnames():
+            sys.exit("Captured Rust source predates the quality checker. Recapture the paired candidate.")
+if mode == "pack" and has_capture:
     # Keep the pair on the exact Rust bytes observed by the fixed Swift lane
     # even when another package updates the shared checkout after capture.
-    manifest = json.loads((captured.parent / "manifest.json").read_bytes())
     with captured.open("rb") as candidate_file:
         if file_digest(candidate_file, "sha256").hexdigest() != manifest["candidate_archive_sha256"]:
             sys.exit("Captured 3I source archive checksum mismatch")
@@ -49,16 +64,33 @@ if captured and captured.is_file() and not captured.is_symlink():
             prior = name
             with source.extractfile(member) as file:
                 emit(name, file.read(), member)
-else:
-    for name in names:
+for name in names:
+    if live_pair is not None and name.startswith(b"server/"):
         path = Path("..") / os.fsdecode(name)
-        if not path.is_file() or path.is_symlink():
-            continue
-        member = archive.gettarinfo(path, arcname=os.fsdecode(name)) if archive else None
-        emit(name, path.read_bytes(), member)
+        if path.is_file() and not path.is_symlink():
+            update_hash(live_pair, name, path.read_bytes())
+    if audit == name.startswith(b"server/") or (mode == "pack" and has_capture):
+        continue
+    path = Path("..") / os.fsdecode(name)
+    if not path.is_file() or path.is_symlink():
+        continue
+    member = archive.gettarinfo(path, arcname=os.fsdecode(name)) if archive else None
+    emit(name, path.read_bytes(), member)
 candidate = digest.hexdigest()
-if mode == "digest":
+if audit:
+    if recorded_quality is not None and recorded_quality != candidate:
+        sys.exit("Captured quality inputs changed. Recapture the paired candidate.")
+    if live_pair is not None and live_pair.hexdigest() != manifest.get("candidate"):
+        sys.exit("Paired Rust source changed and its capture has no quality digest. Recapture the paired candidate.")
+    if live_pair is not None and mode == "audit-digest":
+        print("Paired capture has no quality digest. Checking current quality inputs against the matching Rust checkout.", file=sys.stderr)
+if mode.endswith("digest"):
     print(candidate)
+elif mode == "audit-pack":
+    if candidate != expected:
+        sys.exit("Quality inputs changed before upload.")
+    archive.close()
+    sys.stdout.buffer.write(quality_buffer.getbuffer())
 elif expected and candidate != expected:
     sys.exit(f"3I source changed: sent {candidate}, expected {expected}")
 elif archive:
@@ -159,7 +191,7 @@ stop_gate_run() {
 }
 
 retire_gate_run() {
-    local status=$? root=$1 run=$2 shared=$1/runs/$2 child
+    local status=$? root=$1 run=$2 shared=$1/runs/$2 child archive
     trap - EXIT
     trap '' HUP INT TERM
     for child in "${!active_workers[@]}"; do kill -TERM "$child" 2>/dev/null || true; done
@@ -168,9 +200,11 @@ retire_gate_run() {
     if [[ -d $shared/artifacts ]]; then
         mv "$shared/artifacts" "$root/.Trash/$run/artifacts"
     fi
-    if [[ -f $shared/source.tar ]]; then
-        mv "$shared/source.tar" "$root/.Trash/$run/source.tar"
-    fi
+    for archive in source quality; do
+        if [[ -f $shared/$archive.tar ]]; then
+            mv "$shared/$archive.tar" "$root/.Trash/$run/$archive.tar"
+        fi
+    done
     exit "$status"
 }
 
@@ -197,7 +231,7 @@ run_gate_groups() {
     trap 'stop_gate_run 129' HUP
     start_gate_group "$parent_run-1" build "${groups[0]}" "$@"
     workers+=("$!")
-    wait_for_gate_build "${workers[0]}" "$shared/ready" "$((lease_wait + 1110))"
+    wait_for_gate_build "${workers[0]}" "$shared/ready" "$((lease_wait + 1710))"
     for ((group=1; group<${#groups[@]}; group++)); do
         start_gate_group "$parent_run-$((group + 1))" test "${groups[group]}"
         workers+=("$!")
@@ -206,11 +240,15 @@ run_gate_groups() {
 }
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
-    echo "Usage: $0 [--all | --base COMMIT | --candidate]"
+    echo "Usage: $0 [--all | --base COMMIT | --candidate | --quality-input-digest]"
     echo 'Run the affected PostgreSQL and Garage gates on Nalgrove.'
     echo 'CHECKLIST_SERVICE_GATE_SLOTS sets the number of slots (1 to 4, default 3).'
     echo 'Multiple gate targets share one build and run in parallel when slots are available.'
     exit 0
+fi
+if [[ $# == 1 && $1 == --quality-input-digest ]]; then
+    source_snapshot audit-digest
+    exit
 fi
 if [[ $# == 1 && $1 == --candidate ]]; then
     source_snapshot digest
@@ -271,6 +309,7 @@ root=/srv/scratch/checklist-gates
 run=$(uuidgen | tr '[:upper:]' '[:lower:]')
 remote=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
 bounded() { perl -e 'alarm shift; exec @ARGV or die $!' "$@"; }
+bounded 600 ./scripts/check-quality.sh --source-only
 
 echo "Nalgrove service gates: ${gates[*]}"
 if [[ -n $candidate ]]; then
@@ -278,6 +317,20 @@ if [[ -n $candidate ]]; then
 fi
 # Ship working-tree sources, including untracked inputs from pending packages.
 # Exclude ignored build outputs and omit locally deleted paths.
+audit_digest=$(source_snapshot audit-digest "$reference_dir")
+quality_receiver=$'from pathlib import Path
+import shutil, sys
+first = sys.stdin.buffer.read(1)
+if not first:
+    sys.exit(1)
+path = Path(sys.argv[1])
+path.parent.mkdir(parents=True, exist_ok=True)
+with path.open("xb") as file:
+    file.write(first)
+    shutil.copyfileobj(sys.stdin.buffer, file)'
+printf -v quality_upload 'umask 077; python3 -c %q %q' "$quality_receiver" "$root/runs/$run/quality.tar"
+source_snapshot audit-pack "$reference_dir" "$audit_digest" |
+    bounded 60 "${remote[@]}" -T Nalgrove "$quality_upload"
 source_snapshot pack "$reference_dir" "$candidate" |
     bounded 60 "${remote[@]}" -T Nalgrove \
         "umask 077; mkdir -p '$root/runs/$run' && cat > '$root/runs/$run/source.tar'"
@@ -290,7 +343,7 @@ printf -v remote_command 'CHECKLIST_3I_PARITY_SCOPE=%q CHECKLIST_3I_CASES=%q CHE
     "$parity_scope" "$assembly_cases" "$candidate" "$slots" "$lease_wait" "$dispatcher" "$root" "$run" "$(cat scripts/service-gates-remote.sh)"
 for gate in "${gates[@]}"; do printf -v remote_command '%s %q' "$remote_command" "$gate"; done
 status=0
-budget=$((1440 + lease_wait))
+budget=$((2040 + lease_wait))
 if (( slots > 1 && ${#gates[@]} > 1 )); then budget=$((budget + 1050)); fi
 bounded "$budget" "${remote[@]}" -tt Nalgrove "$remote_command" || status=$?
 echo "Service gates wall time (including upload): $((SECONDS - started))s"

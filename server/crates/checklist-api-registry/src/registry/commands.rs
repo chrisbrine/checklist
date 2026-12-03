@@ -1,0 +1,221 @@
+mod actions;
+mod dispatch;
+mod input;
+mod receipt;
+
+pub(super) use actions::{COMPATIBILITY_COMMANDS, PROJECT_COMMANDS, agent_actions};
+pub(super) use input::Input;
+pub(super) use receipt::{bulk_wire, is_bulk_receipt, media_error, wire_receipt};
+
+use super::{Registry, bearer, single};
+use axum::{
+    Router,
+    body::to_bytes,
+    extract::{Path, Query, Request, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+pub(super) use checklist_api_http::base::unavailable_receipt;
+use checklist_store::{
+    Error,
+    identity::{AuthError, Mutation, ReceiptLocator},
+    projects::ReadError,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub(super) fn router(registry: Registry) -> Router {
+    Router::new()
+        .route("/v1/commands/{method}", post(command).get(command_status))
+        .route("/v1/operations/{operation_id}", get(operation))
+        .route("/v1/operations/{operation_id}/wait", get(operation_wait))
+        .with_state(registry)
+}
+
+async fn command(
+    State(registry): State<Registry>,
+    Path(method): Path<String>,
+    request: Request,
+) -> Response {
+    let (parts, body) = request.into_parts();
+    let mut command_id = None;
+    let result = async {
+        let access = bearer(&parts.headers)?;
+        if parts.uri.query().is_some()
+            || single(&parts.headers, "content-type")?
+                .and_then(|value| value.split(';').next())
+                .map(str::trim)
+                != Some("application/json")
+        {
+            return Err(Error::InvalidInput.into());
+        }
+        let limit = if method == "message_send" {
+            512 * 1024
+        } else {
+            256 * 1024
+        };
+        let bytes = to_bytes(body, limit)
+            .await
+            .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
+        let input = Input::decode(&method, &bytes, &parts.headers)?;
+        command_id = Some(input.id.clone());
+        let signature = checklist_api_http::identity::owner_headers(&parts.headers)?;
+        let mutation = Mutation {
+            command_id: &input.id,
+            admission: single(&parts.headers, "checklist-command-admission")?,
+            signature: signature.as_ref(),
+        };
+        let receipt = registry
+            .dispatch_command(access, &method, &input, mutation)
+            .await?;
+        let raw = if method == "message_send" {
+            registry
+                .message_wire(access, input.project.as_deref(), &receipt)
+                .await?
+        } else {
+            None
+        };
+        Ok((receipt, raw))
+    }
+    .await;
+    match (result, command_id) {
+        (Ok((receipt, Some(raw))), _) => {
+            registry.raw_receipt(&parts.extensions, raw, &receipt.command_id)
+        }
+        (Ok((receipt, None)), _) => {
+            registry.receipt_response(&parts.extensions, receipt, true, None)
+        }
+        (Err(error), Some(id)) if admission_refusal(&error) => registry.json(
+            &parts.extensions,
+            &admission_refusal_wire(&id),
+            StatusCode::CONFLICT,
+        ),
+        (Err(error), _) => registry.refused_read(&parts.extensions, error),
+    }
+}
+pub(super) fn admission_refusal(error: &ReadError) -> bool {
+    matches!(
+        error,
+        ReadError::Auth(AuthError::Store(Error::AdmissionRequired))
+            | ReadError::Rule("COMMAND_ADMISSION_REQUIRED", _)
+    )
+}
+
+pub(super) fn admission_refusal_wire(command_id: &str) -> Value {
+    json!({"command_id":command_id,"command_outcome":"unknown",
+        "error":{"code":"COMMAND_ADMISSION_REQUIRED","details":{}}})
+}
+
+async fn command_status(
+    State(registry): State<Registry>,
+    Path(id): Path<String>,
+    Query(scope): Query<ReceiptScope>,
+    request: Request,
+) -> Response {
+    let parsed = id.parse().map(ReceiptLocator::Command);
+    observe(registry, request, parsed, scope.project_id, None).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ReceiptScope {
+    project_id: Option<String>,
+}
+
+async fn operation(
+    State(registry): State<Registry>,
+    Path(id): Path<uuid::Uuid>,
+    Query(scope): Query<ReceiptScope>,
+    request: Request,
+) -> Response {
+    observe(
+        registry,
+        request,
+        Ok(ReceiptLocator::Operation(id)),
+        scope.project_id,
+        None,
+    )
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wait {
+    project_id: Option<String>,
+    #[serde(default = "default_wait")]
+    wait_seconds: f64,
+}
+
+fn default_wait() -> f64 {
+    45.0
+}
+
+pub(super) fn wait_duration(seconds: f64) -> Result<Duration, Error> {
+    if !seconds.is_finite() || seconds < 0.0 {
+        return Err(Error::InvalidInput);
+    }
+    Ok(Duration::from_secs_f64(seconds.min(default_wait())))
+}
+
+async fn operation_wait(
+    State(registry): State<Registry>,
+    Path(id): Path<uuid::Uuid>,
+    Query(input): Query<Wait>,
+    request: Request,
+) -> Response {
+    let duration = match wait_duration(input.wait_seconds) {
+        Ok(duration) => duration,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+    observe(
+        registry,
+        request,
+        Ok(ReceiptLocator::Operation(id)),
+        input.project_id,
+        Some(duration),
+    )
+    .await
+}
+
+async fn observe(
+    registry: Registry,
+    request: Request,
+    locator: Result<ReceiptLocator, Error>,
+    project: Option<String>,
+    wait: Option<Duration>,
+) -> Response {
+    let (parts, _) = request.into_parts();
+    let _permit = if wait.is_some() {
+        match registry.0.wait_slots.try_acquire() {
+            Ok(permit) => Some(permit),
+            Err(_) => {
+                return registry.fail(
+                    &parts.extensions,
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "OPERATION_WAIT_BUSY",
+                    json!({}),
+                );
+            }
+        }
+    } else {
+        None
+    };
+    let result = async {
+        let access = bearer(&parts.headers)?;
+        registry
+            .await_receipt(access, locator?, project.as_deref(), wait)
+            .await
+    }
+    .await;
+    match result {
+        Ok((receipt, Some(raw), _, _)) => {
+            registry.raw_receipt(&parts.extensions, raw, &receipt.command_id)
+        }
+        Ok((receipt, None, finished, waiting_reason)) => {
+            registry.receipt_with_wait(&parts.extensions, receipt, false, finished, waiting_reason)
+        }
+        Err(error) => registry.reject(&parts.extensions, error),
+    }
+}

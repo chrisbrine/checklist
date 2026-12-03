@@ -25,7 +25,7 @@ mod tests;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 #[derive(Clone)]
-pub struct Probes {
+pub(super) struct Probes {
     postgres: PgPool,
     objects: Arc<AmazonS3>,
     readiness: Arc<Semaphore>,
@@ -43,7 +43,7 @@ struct Metrics {
 }
 
 impl Probes {
-    pub fn new(postgres: PgPool, objects: AmazonS3, starting: bool) -> Self {
+    pub(super) fn new(postgres: PgPool, objects: AmazonS3, starting: bool) -> Self {
         Self {
             postgres,
             objects: Arc::new(objects),
@@ -59,22 +59,22 @@ impl Probes {
         self.store = Some(store);
     }
 
-    pub fn start_quiescing(&self) {
+    pub(super) fn start_quiescing(&self) {
         self.quiescing.store(true, Ordering::Release);
     }
 
-    pub fn finish_starting(&self) {
+    pub(super) fn finish_starting(&self) {
         self.starting.store(false, Ordering::Release);
     }
 
-    pub fn client_routes(&self) -> Router {
+    pub(super) fn client_routes(&self) -> Router {
         Router::new()
             .route("/health/live", get(liveness).head(unsupported))
             .route("/healthz", get(liveness).head(unsupported))
             .with_state(self.clone())
     }
 
-    pub fn operator_routes(&self) -> Router {
+    pub(super) fn operator_routes(&self) -> Router {
         Router::new()
             .route("/health/ready", get(readiness).head(unsupported))
             .route("/readyz", get(readiness).head(unsupported))
@@ -105,7 +105,9 @@ impl Probes {
             let _permit = permit;
             tokio::join!(
                 timeout(PROBE_TIMEOUT, async {
-                    if let Some(store) = &probes.store && store.public_authority_epoch().await.is_err() {
+                    if let Some(store) = &probes.store
+                        && store.public_authority_epoch().await.is_err()
+                    {
                         return DatabaseReadiness::Unavailable;
                     }
                     database_readiness(&probes.postgres).await
@@ -181,14 +183,16 @@ async fn metrics(State(probes): State<Probes>) -> impl IntoResponse {
         use std::fmt::Write;
         let stats = store.cache_stats();
         let (pool_count, pool_total, pool_max) = store.pool_begin_metrics();
-        let _ = write!(body,
+        let _ = write!(
+            body,
             "# TYPE checklist_cache_hits_total counter\nchecklist_cache_hits_total {}\n\
              # TYPE checklist_cache_misses_total counter\nchecklist_cache_misses_total {}\n\
              # TYPE checklist_cache_retained_bytes gauge\nchecklist_cache_retained_bytes {}\n\
              # TYPE checklist_pool_begin_count_total counter\nchecklist_pool_begin_count_total {pool_count}\n\
              # TYPE checklist_pool_begin_microseconds_total counter\nchecklist_pool_begin_microseconds_total {pool_total}\n\
              # TYPE checklist_pool_begin_microseconds_max gauge\nchecklist_pool_begin_microseconds_max {pool_max}\n",
-            stats.hits, stats.misses, stats.retained_bytes);
+            stats.hits, stats.misses, stats.retained_bytes
+        );
     }
     (
         [

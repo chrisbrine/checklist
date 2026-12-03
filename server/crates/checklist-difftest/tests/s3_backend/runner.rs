@@ -27,7 +27,7 @@ pub(super) fn verify() {
         env::var_os("CHECKLIST_TEST_S3_SCRATCH_DIR").expect("set CHECKLIST_TEST_S3_SCRATCH_DIR");
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let start = Instant::now();
-    let status = Command::new(env!("CARGO"))
+    let output = Command::new(env!("CARGO"))
         .current_dir(workspace)
         .env("CHECKLIST_2C_DATABASE", database)
         .env("CHECKLIST_2C_GARAGE", garage)
@@ -37,17 +37,28 @@ pub(super) fn verify() {
             "test",
             "--locked",
             "-p",
-            "checklist-objects",
+            "checklist-transfer-edge",
             "--lib",
             "transfer_edge::qualification::garage_2c",
             "--",
             "--ignored",
             "--exact",
             "--nocapture",
+            "--format",
+            "terse",
         ])
-        .status()
+        .output()
         .expect("launch linked Garage fixture suite");
-    assert!(status.success(), "Garage 2.6.0 component gate failed");
+    let _ = io::stdout().write_all(&output.stdout);
+    let _ = io::stderr().write_all(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success()
+            && stdout.lines().any(|line| {
+                line.starts_with("test result: ok. 1 passed; 0 failed; 0 ignored;")
+            }),
+        "expected exactly one passing Garage 2.6.0 component test"
+    );
     println!(
         "2C linked gate (including incremental build): {:.2}s",
         start.elapsed().as_secs_f64()

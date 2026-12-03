@@ -30,11 +30,12 @@ pub async fn run() -> Result<(), Box<dyn Error>> {
     serve(Router::new(), Router::new(), true).await
 }
 
-pub async fn run_private_backup_worker(root: Option<std::os::fd::OwnedFd>) -> Result<(), Box<dyn Error>> {
+pub async fn run_private_backup_worker(
+    root: Option<std::os::fd::OwnedFd>,
+) -> Result<(), Box<dyn Error>> {
     private_backup::run(root).await
 }
 
-/// Compose the server infrastructure with ordinary public application routes.
 pub async fn run_with_client_routes(application: Router) -> Result<(), Box<dyn Error>> {
     run_with_routes(application, Router::new()).await
 }
@@ -50,18 +51,7 @@ async fn serve(
     documents: Router,
     composed: bool,
 ) -> Result<(), Box<dyn Error>> {
-    tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .json()
-                .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-                .with_filter(filter_fn(|metadata| {
-                    metadata.target().starts_with("checklist_server::")
-                })),
-        )
-        .init();
-    std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
-
+    initialize_logging();
     let config = Settings::load()?;
     let tls = tls::configure(&config).await?;
     let (postgres, objects) = tokio::try_join!(
@@ -69,51 +59,19 @@ async fn serve(
         dependencies::objects(&config)
     )?;
     let mut probes = Probes::new(postgres.clone(), objects, config.migrate_on_start);
-    let client = TcpListener::bind(config.listen_addr)
-        .await
-        .map_err(|_| "could not bind client listener")?;
-    let operator = TcpListener::bind(config.operator_listen_addr)
-        .await
-        .map_err(|_| "could not bind operator listener")?;
-    let operator_authority = operator.local_addr()?.to_string().parse()?;
-    let client_authority = match &config.authority {
-        Some(authority) => authority.0.clone(),
-        None => client.local_addr()?.to_string().parse::<Authority>()?,
-    };
+    let (client, operator, client_authority, operator_authority) = bind_listeners(&config).await?;
 
     let runtime = if composed {
         application::Application::open(&config, &postgres, &client_authority).await?
     } else {
         None
     };
-    let budget = FrameBudget::default();
-    let (application, documents, streams, mcp) = if let Some(runtime) = &runtime {
-        let routes = runtime.registry.routers();
-        probes.attach_store(runtime.store.clone());
-        probes.finish_starting();
-        let mcp = runtime.registry.protect_mcp(routing::application_ingress(
-            routes.mcp, budget.clone(), FrameKind::Ordinary,
-        ));
-        (application.merge(routes.ordinary), documents.merge(routes.documents), routes.streams, mcp)
-    } else {
-        (application, documents, Router::new(), Router::new())
-    };
-    let client_routes = routing::health_ingress(probes.client_routes())
-        .merge(routing::application_ingress(
-            application,
-            budget.clone(),
-            FrameKind::Ordinary,
-        ))
-        .merge(routing::application_ingress(
-            documents,
-            budget.clone(),
-            FrameKind::Document,
-        ))
-        .merge(routing::stream_ingress(streams, budget))
-        .merge(mcp);
-    let client_routes = routing::authority_ingress(client_routes, client_authority);
-    let operator_routes = routing::authority_ingress(
-        routing::health_ingress(probes.operator_routes()),
+    let (client_routes, operator_routes) = compose_routes(
+        application,
+        documents,
+        &runtime,
+        &mut probes,
+        client_authority,
         operator_authority,
     );
 
@@ -121,37 +79,18 @@ async fn serve(
     let control = Control::new();
     let client = bounded_server(client, CLIENT_CONNECTIONS, &control);
     let operator = bounded_server(operator, OPERATOR_CONNECTIONS, &control);
-    let client = async move {
-        let routes = client_routes.into_make_service_with_connect_info::<TransportOutput>();
-        match tls {
-            Some(tls) => {
-                client
-                    .acceptor(RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT))
-                    .serve(routes)
-                    .await
-            }
-            None => client.serve(routes).await,
-        }
-    };
+    let client = serve_client(client, client_routes, tls);
     let serve = async move {
         tokio::try_join!(client, operator.serve(operator_routes.into_make_service()))
     };
     tokio::pin!(serve);
 
-    if config.migrate_on_start && runtime.is_none() {
-        let probes = probes.clone();
-        tokio::spawn(async move {
-            if matches!(
-                timeout(Duration::from_secs(60), Store::migrate(&postgres)).await,
-                Ok(Ok(()))
-            ) {
-                probes.finish_starting();
-            } else {
-                tracing::error!("startup migration did not complete");
-            }
-        });
-    }
-    tracing::info!("server listening");
+    migrate_probe(
+        config.migrate_on_start && runtime.is_none(),
+        &probes,
+        postgres,
+    );
+    log_listening();
     tokio::select! {
         result = &mut serve => { result?; }
         () = shutdown => {
@@ -162,7 +101,7 @@ async fn serve(
             }
         }
     }
-    tracing::info!("server stopped");
+    log_stopped();
     Ok(())
 }
 
@@ -200,7 +139,134 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()>> {
 
 fn log_interrupt(result: std::io::Result<()>) {
     match result {
-        Ok(()) => tracing::info!(signal = "SIGINT", "shutting down"),
-        Err(_) => tracing::error!("could not listen for SIGINT"),
+        Ok(()) => log_interrupt_received(),
+        Err(_) => log_interrupt_unavailable(),
     }
+}
+
+fn initialize_logging() {
+    tracing_subscriber::registry()
+        .with(
+            tracing_subscriber::fmt::layer()
+                .json()
+                .with_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+                .with_filter(filter_fn(|metadata| {
+                    metadata.target().starts_with("checklist_server::")
+                })),
+        )
+        .init();
+    std::panic::set_hook(Box::new(|_| tracing::error!("server task panicked")));
+}
+
+async fn bind_listeners(
+    config: &Settings,
+) -> Result<(TcpListener, TcpListener, Authority, Authority), Box<dyn Error>> {
+    let client = TcpListener::bind(config.listen_addr)
+        .await
+        .map_err(|_| "could not bind client listener")?;
+    let operator = TcpListener::bind(config.operator_listen_addr)
+        .await
+        .map_err(|_| "could not bind operator listener")?;
+    let operator_authority = operator.local_addr()?.to_string().parse()?;
+    let client_authority = match &config.authority {
+        Some(authority) => authority.0.clone(),
+        None => client.local_addr()?.to_string().parse::<Authority>()?,
+    };
+
+    Ok((client, operator, client_authority, operator_authority))
+}
+
+fn compose_routes(
+    application: Router,
+    documents: Router,
+    runtime: &Option<application::Application>,
+    probes: &mut Probes,
+    client_authority: Authority,
+    operator_authority: Authority,
+) -> (Router, Router) {
+    let budget = FrameBudget::default();
+    let (application, documents, streams, mcp) = if let Some(runtime) = &runtime {
+        let routes = runtime.registry.routers();
+        probes.attach_store(runtime.store.clone());
+        probes.finish_starting();
+        let mcp = runtime.registry.protect_mcp(routing::application_ingress(
+            routes.mcp,
+            budget.clone(),
+            FrameKind::Ordinary,
+        ));
+        (
+            application.merge(routes.ordinary),
+            documents.merge(routes.documents),
+            routes.streams,
+            mcp,
+        )
+    } else {
+        (application, documents, Router::new(), Router::new())
+    };
+    let client_routes = routing::health_ingress(probes.client_routes())
+        .merge(routing::application_ingress(
+            application,
+            budget.clone(),
+            FrameKind::Ordinary,
+        ))
+        .merge(routing::application_ingress(
+            documents,
+            budget.clone(),
+            FrameKind::Document,
+        ))
+        .merge(routing::stream_ingress(streams, budget))
+        .merge(mcp);
+    let client_routes = routing::authority_ingress(client_routes, client_authority);
+    let operator_routes = routing::authority_ingress(
+        routing::health_ingress(probes.operator_routes()),
+        operator_authority,
+    );
+
+    (client_routes, operator_routes)
+}
+
+async fn serve_client(
+    client: Server<Peer>,
+    client_routes: Router,
+    tls: Option<axum_server::tls_rustls::RustlsConfig>,
+) -> std::io::Result<()> {
+    let routes = client_routes.into_make_service_with_connect_info::<TransportOutput>();
+    match tls {
+        Some(tls) => {
+            client
+                .acceptor(RustlsAcceptor::new(tls).handshake_timeout(HANDSHAKE_TIMEOUT))
+                .serve(routes)
+                .await
+        }
+        None => client.serve(routes).await,
+    }
+}
+
+fn migrate_probe(migrate: bool, probes: &Probes, postgres: sqlx::PgPool) {
+    if migrate {
+        let probes = probes.clone();
+        tokio::spawn(async move {
+            if matches!(
+                timeout(Duration::from_secs(60), Store::migrate(&postgres)).await,
+                Ok(Ok(()))
+            ) {
+                probes.finish_starting();
+            } else {
+                tracing::error!("startup migration did not complete");
+            }
+        });
+    }
+}
+
+fn log_listening() {
+    tracing::info!("server listening");
+}
+fn log_stopped() {
+    tracing::info!("server stopped");
+}
+fn log_interrupt_received() {
+    tracing::info!(signal = "SIGINT", "shutting down");
+}
+fn log_interrupt_unavailable() {
+    tracing::error!("could not listen for SIGINT");
 }

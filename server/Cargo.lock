@@ -813,7 +813,32 @@ dependencies = [
 name = "checklist-api"
 version = "0.1.0"
 dependencies = [
+ "checklist-api-http",
+ "checklist-api-registry",
+]
+
+[[package]]
+name = "checklist-api-http"
+version = "0.1.0"
+dependencies = [
  "axum",
+ "checklist-domain",
+ "checklist-objects",
+ "checklist-store",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-api-registry"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "checklist-api-http",
  "checklist-domain",
  "checklist-objects",
  "checklist-store",
@@ -894,7 +919,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "checklist-objects"
+name = "checklist-object-operations"
 version = "0.1.0"
 dependencies = [
  "age",
@@ -902,20 +927,54 @@ dependencies = [
  "aws-smithy-http-client",
  "base64 0.22.1",
  "futures-util",
- "httparse",
  "libc",
  "object_store",
- "rcgen",
  "reqwest",
  "ring",
- "rustls",
  "serde",
  "serde_json",
  "sqlx",
  "time",
  "tokio",
- "tokio-rustls",
  "uuid",
+]
+
+[[package]]
+name = "checklist-object-recovery"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "checklist-object-operations",
+ "futures-util",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-objects"
+version = "0.1.0"
+dependencies = [
+ "checklist-object-operations",
+ "checklist-object-recovery",
+ "checklist-transfer-edge",
+]
+
+[[package]]
+name = "checklist-quality"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "sha2",
+ "syn 2.0.119",
+ "toml 0.8.23",
 ]
 
 [[package]]
@@ -963,6 +1022,27 @@ dependencies = [
  "uuid",
  "zune-core",
  "zune-jpeg",
+]
+
+[[package]]
+name = "checklist-transfer-edge"
+version = "0.1.0"
+dependencies = [
+ "aws-sdk-s3",
+ "checklist-object-operations",
+ "checklist-object-recovery",
+ "httparse",
+ "libc",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "rustls",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "uuid",
 ]
 
 [[package]]

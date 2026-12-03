@@ -1,0 +1,408 @@
+//! Registration fragment for 4A's HTTP resource and MCP tool mappings.
+
+mod command;
+pub use command::{Admitted, AttachmentCommand, admit_commit};
+
+use crate::identity::ProjectResponse;
+use axum::{
+    Router,
+    extract::{Path, Query, Request, State},
+    http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use checklist_domain::identity::{Audience, identifier_valid};
+use checklist_objects::{
+    backend::SignedTransfer,
+    reads::Representation,
+    versions::{Error, Issuer, Objects},
+};
+use checklist_store::{
+    identity::{AuthError, IdentityService, Subject},
+    postgres::Pool,
+};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use uuid::Uuid;
+
+pub const RESERVE_PATH: &str = "/v1/projects/{project_id}/uploads";
+pub const COMMIT_PATH: &str = "/v1/projects/{project_id}/uploads/{upload_id}/commit";
+pub const ATTACHMENT_METADATA_PATH: &str = "/v1/queries/attachment_read";
+pub const ATTACHMENT_READ_PATH: &str = "/v1/commands/attachment_read";
+pub const ATTACHMENT_RELEASE_PATH: &str = "/v1/commands/attachment_read_release";
+
+#[derive(Clone)]
+pub struct ObjectCommands {
+    identity: Arc<IdentityService>,
+    pool: Pool,
+    objects: Arc<Objects>,
+}
+
+#[derive(Clone)]
+struct Routes {
+    commands: ObjectCommands,
+    project_response: ProjectResponse,
+}
+
+impl ObjectCommands {
+    pub fn new(identity: Arc<IdentityService>, pool: Pool, objects: Arc<Objects>) -> Self {
+        Self {
+            identity,
+            pool,
+            objects,
+        }
+    }
+}
+
+pub fn router(
+    identity: Arc<IdentityService>,
+    pool: Pool,
+    objects: Arc<Objects>,
+    project_response: ProjectResponse,
+) -> Router {
+    Router::new()
+        .route(
+            RESERVE_PATH,
+            post(
+                |State(routes): State<Routes>, Path(project): Path<String>, request| async move {
+                    command::handle(routes, command::Action::Reserve(project), request).await
+                },
+            ),
+        )
+        .route(
+            COMMIT_PATH,
+            post(
+                |State(routes): State<Routes>,
+                 Path((project, upload)): Path<(String, Uuid)>,
+                 request| async move {
+                    command::handle(routes, command::Action::Commit(project, upload), request).await
+                },
+            ),
+        )
+        .route(
+            ATTACHMENT_READ_PATH,
+            post(|State(routes): State<Routes>, request| async move {
+                command::handle(routes, command::Action::Read, request).await
+            }),
+        )
+        .route(
+            ATTACHMENT_RELEASE_PATH,
+            post(|State(routes): State<Routes>, request| async move {
+                command::handle(routes, command::Action::Release, request).await
+            }),
+        )
+        .route(ATTACHMENT_METADATA_PATH, get(metadata))
+        .with_state(Routes {
+            commands: ObjectCommands::new(identity, pool, objects),
+            project_response,
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Metadata {
+    project_id: String,
+    attachment_id: String,
+    #[serde(default)]
+    representation: Representation,
+}
+
+async fn metadata(State(routes): State<Routes>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let result = async {
+        let Query(args) =
+            Query::<Metadata>::try_from_uri(&parts.uri).map_err(|_| Failure::invalid())?;
+        if args.representation != Representation::Metadata
+            || !identifier_valid(&args.project_id)
+            || !identifier_valid(&args.attachment_id)
+        {
+            return Err(Failure::invalid());
+        }
+        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
+        let issuer = caller.issuer("attachment_read", false);
+        let mut db = routes
+            .commands
+            .begin(&caller, &issuer, &args.project_id)
+            .await?;
+        let (attachment, etag) = routes
+            .commands
+            .objects
+            .attachment(&mut db, &args.project_id, &issuer, &args.attachment_id)
+            .await?;
+        db.commit().await.map_err(checklist_store::Error::from)?;
+        let unchanged =
+            scalar_header(&parts.headers, header::IF_NONE_MATCH.as_str())?.is_some_and(|values| {
+                values
+                    .split(',')
+                    .map(str::trim)
+                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
+            });
+        let mut response = if unchanged {
+            StatusCode::NOT_MODIFIED.into_response()
+        } else {
+            routes.respond(&parts.extensions, Ok(json!({ "data": attachment })))
+        };
+        if unchanged || response.status().is_success() {
+            response.headers_mut().insert(
+                header::ETAG,
+                HeaderValue::from_str(&etag).expect("ASCII revision and digest"),
+            );
+            response.headers_mut().insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("private, no-cache"),
+            );
+        }
+        Ok(response)
+    }
+    .await;
+    result.unwrap_or_else(|failure| routes.respond(&parts.extensions, Err(failure)))
+}
+
+struct Caller<'a> {
+    access: &'a str,
+    subject: Subject,
+}
+
+impl<'a> Caller<'a> {
+    async fn authenticate(
+        identity: &IdentityService,
+        headers: &'a HeaderMap,
+    ) -> Result<Self, Failure> {
+        let access = scalar_header(headers, "authorization")?
+            .and_then(|value| value.split_once(' '))
+            .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && token.len() <= 128)
+            .map(|(_, token)| token)
+            .ok_or(AuthError::Unauthenticated)?;
+        Self::from_access(identity, access).await
+    }
+
+    async fn from_access(identity: &IdentityService, access: &'a str) -> Result<Self, Failure> {
+        let audience = if access.starts_with("owner.access.") {
+            Audience::Owner
+        } else {
+            Audience::Agent
+        };
+        let subject = identity.authenticate(access, audience).await?;
+        Ok(Self { access, subject })
+    }
+
+    fn issuer(&self, capability: &'static str, write: bool) -> Issuer<'_> {
+        Issuer {
+            id: self.subject.issuer_id(),
+            owner: self.subject.audience() == Audience::Owner,
+            capability,
+            write,
+        }
+    }
+}
+
+impl ObjectCommands {
+    async fn begin(
+        &self,
+        caller: &Caller<'_>,
+        issuer: &Issuer<'_>,
+        project: &str,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
+        let mut db = self.transaction().await?;
+        self.authorize(&mut db, caller, issuer, project).await?;
+        Ok(db)
+    }
+
+    async fn transaction(&self) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, Failure> {
+        let mut db = self
+            .pool
+            .begin()
+            .await
+            .map_err(checklist_store::Error::from)?;
+        sqlx::query("SET LOCAL lock_timeout='500ms';")
+            .execute(&mut *db)
+            .await
+            .map_err(checklist_store::Error::from)?;
+        sqlx::query("SET LOCAL statement_timeout='5s';")
+            .execute(&mut *db)
+            .await
+            .map_err(checklist_store::Error::from)?;
+        Ok(db)
+    }
+
+    async fn authorize(
+        &self,
+        db: &mut sqlx::PgConnection,
+        caller: &Caller<'_>,
+        issuer: &Issuer<'_>,
+        project: &str,
+    ) -> Result<(), Failure> {
+        self.objects.lock_issuer(db, project, issuer).await?;
+        // The 5A credential verification runs under the live generation locks
+        // on the transfer-control connection. No stale access token may cross
+        // revocation and then mint against a successor binding.
+        self.identity
+            .authenticate(caller.access, caller.subject.audience())
+            .await?;
+        Ok(())
+    }
+}
+
+impl Routes {
+    fn respond(&self, ext: &Extensions, result: Result<Value, Failure>) -> Response {
+        let (status, body, location) = match result {
+            Ok(body) => {
+                let location = body["operation_id"]
+                    .as_str()
+                    .and_then(|value| value.parse::<Uuid>().ok())
+                    .map(|id| {
+                        HeaderValue::from_str(&format!("/v1/operations/{id}")).expect("UUID path")
+                    });
+                let status = if location.is_some() {
+                    StatusCode::ACCEPTED
+                } else {
+                    StatusCode::OK
+                };
+                (status, body, location)
+            }
+            Err(fault) => {
+                if fault.code == "RECEIPT_UNAVAILABLE"
+                    && let Some((id, _)) = &fault.command
+                {
+                    return crate::base::receipt_unavailable_response(id);
+                }
+                let mut body = json!({ "error": { "code": fault.code, "message": fault.code, "details": fault.details } });
+                if let Some((id, outcome)) = fault.command {
+                    body["command_id"] = json!(id);
+                    body["command_outcome"] = json!(outcome);
+                }
+                (fault.status, body, None)
+            }
+        };
+        let mut response = (self.project_response)(ext, &body);
+        if response.status().is_success() {
+            *response.status_mut() = status;
+            if let Some(location) = location {
+                response.headers_mut().insert(header::LOCATION, location);
+            }
+        }
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+        response
+    }
+}
+
+fn append_transfer(data: &mut Value, signed: Option<(SignedTransfer, String)>) {
+    let Some((signed, expiry)) = signed else {
+        return;
+    };
+    let headers: serde_json::Map<String, Value> = signed
+        .headers
+        .iter()
+        .map(|(name, header)| {
+            (
+                name.to_string(),
+                json!(header.to_str().expect("ASCII signed transfer header")),
+            )
+        })
+        .collect();
+    data["transfer"] =
+        json!({ "url": signed.url.as_str(), "headers": headers, "expires_at": expiry });
+}
+
+fn scalar_header<'a>(headers: &'a HeaderMap, field: &str) -> Result<Option<&'a str>, Failure> {
+    let mut values = headers.get_all(field).iter();
+    let value = values
+        .next()
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(|_| Failure::invalid())?;
+    if values.next().is_some() {
+        return Err(Failure::invalid());
+    }
+    Ok(value)
+}
+
+#[derive(Debug)]
+pub struct AttachmentCommandFailure {
+    pub status: StatusCode,
+    pub code: String,
+    pub details: Value,
+    pub command: Option<(String, &'static str)>,
+}
+
+type Failure = AttachmentCommandFailure;
+
+impl Failure {
+    fn new(status: StatusCode, code: impl Into<String>) -> Self {
+        Self {
+            status,
+            code: code.into(),
+            details: json!({}),
+            command: None,
+        }
+    }
+
+    fn invalid() -> Self {
+        Self::new(StatusCode::BAD_REQUEST, "INVALID_INPUT")
+    }
+
+    fn with_command(mut self, id: String, outcome: &'static str) -> Self {
+        self.command = Some((id, outcome));
+        self
+    }
+}
+
+impl From<Error> for Failure {
+    fn from(error: Error) -> Self {
+        let status = match error {
+            Error::InvalidInput => StatusCode::BAD_REQUEST,
+            Error::Forbidden | Error::ReferenceRequired => StatusCode::FORBIDDEN,
+            Error::Missing => StatusCode::NOT_FOUND,
+            Error::Unavailable | Error::OriginalUnavailable(_) => StatusCode::GONE,
+            Error::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            Error::Conflict => StatusCode::PRECONDITION_FAILED,
+            Error::InFlight | Error::SourceChanged | Error::AdmissionRequired => {
+                StatusCode::CONFLICT
+            }
+            Error::Store(_) | Error::Backend(_) => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        let mut fault = Self::new(status, error.code());
+        fault.details = match error {
+            Error::TooLarge { size, limit } => json!({ "size_bytes": size, "limit_bytes": limit }),
+            Error::OriginalUnavailable(availability) => json!({ "availability": availability }),
+            _ => fault.details,
+        };
+        fault
+    }
+}
+
+impl From<checklist_store::Error> for Failure {
+    fn from(error: checklist_store::Error) -> Self {
+        use checklist_store::Error;
+        if matches!(error, Error::LeaseLost) {
+            return Self::new(StatusCode::CONFLICT, "OBJECT_TRANSFER_IN_FLIGHT");
+        }
+        if let Error::ReceiptUnavailable { command_id, .. } = error {
+            return Self::new(StatusCode::CONFLICT, "RECEIPT_UNAVAILABLE")
+                .with_command(command_id, "unknown");
+        }
+        let status = match error {
+            Error::InvalidInput => StatusCode::BAD_REQUEST,
+            Error::Unauthorized | Error::OwnerProofRefused => StatusCode::FORBIDDEN,
+            Error::NotFound => StatusCode::NOT_FOUND,
+            Error::ResultExpired => StatusCode::GONE,
+            Error::Conflict | Error::IdempotencyConflict | Error::AdmissionRequired => {
+                StatusCode::CONFLICT
+            }
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        };
+        Self::new(status, error.code())
+    }
+}
+
+impl From<AuthError> for Failure {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::Unauthenticated => Self::new(StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
+            AuthError::Store(error) => error.into(),
+        }
+    }
+}

@@ -13,83 +13,17 @@ const PRIVATE_LOCK: i64 = 0x434c_3349_4230;
 
 pub(super) async fn run(root: Option<OwnedFd>) -> Result<(), Box<dyn Error>> {
     let settings = Settings::load()?;
-    let identity_file = settings
-        .backup_age_identity_file
-        .as_deref()
-        .ok_or("private backup age identity is required")?;
-    let descriptor_mode = root.is_some();
-    let recovery = match root {
-        Some(root) => ExactStorage::backup_root_from_fd(root, identity_file),
-        None => ExactStorage::backup_root_with_identity(
-            settings
-                .backup_root
-                .as_deref()
-                .unwrap_or_else(|| Path::new(DEFAULT_BACKUP_ROOT)),
-            identity_file,
-        ),
-    }
-    .map_err(|_| "private backup root unavailable")?;
+    let (recovery, descriptor_mode) = recovery_storage(&settings, root)?;
     let pool = dependencies::database(&settings).await?;
-    let id = Identity {
-        server_id: settings
-            .server_id
-            .ok_or("private worker requires pinned server identity")?,
-        incarnation: settings
-            .store_incarnation
-            .ok_or("private worker requires pinned installation incarnation")?,
-    };
+    let id = pinned_identity(&settings)?;
     let store = Store::for_verified_primary(
         pool.clone(),
         id,
         AdmissionKey::new(&key(&settings.admission_key_file)?),
     );
     store.public_authority_epoch().await?;
-    let mut guard = pool
-        .acquire()
-        .await
-        .map_err(|_| "private backup guard unavailable")?;
-    guard.close_on_drop();
-    let owned: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(PRIVATE_LOCK)
-        .fetch_one(&mut *guard)
-        .await
-        .map_err(|_| "private backup guard unavailable")?;
-    if !owned {
-        return Err("another private backup worker holds the lane".into());
-    }
-    let endpoint = settings.object_url()?;
-    let access = read_secret(
-        &settings.s3_access_key_file,
-        "invalid private S3 access key file",
-    )?;
-    let secret = read_secret(
-        &settings.s3_secret_key_file,
-        "invalid private S3 secret key file",
-    )?;
-    let ca = settings
-        .s3_ca_file
-        .as_ref()
-        .map(|path| read_file(path, PEM_BYTES, false))
-        .transpose()
-        .map_err(|_| "invalid private S3 CA")?;
-    let managed = ExactStorage::connect(
-        endpoint.as_str().trim_end_matches('/'),
-        &settings.s3_region,
-        &access,
-        &secret,
-        ca.as_deref(),
-        &settings.s3_bucket,
-    )
-    .map_err(|_| "private S3 configuration refused")?;
-    let export = ExactStorage::connect(
-        endpoint.as_str().trim_end_matches('/'),
-        &settings.s3_region,
-        &access,
-        &secret,
-        ca.as_deref(),
-        &settings.s3_export_bucket,
-    )
-    .map_err(|_| "private export S3 configuration refused")?;
+    let mut guard = private_guard(&pool).await?;
+    let storage = worker_storage(&settings, recovery)?;
     let program = settings
         .backup_pg_dump
         .ok_or("private worker requires an absolute pg_dump path")?;
@@ -105,51 +39,51 @@ pub(super) async fn run(root: Option<OwnedFd>) -> Result<(), Box<dyn Error>> {
     // Keep the local owner lock across the process lifetime. A PostgreSQL
     // connection loss alone does not establish that the old writer stopped.
     let _scratch_owner = lock_scratch(&scratch)?;
-    let mut worker = BackupWorker::new(
-        pool,
-        id.incarnation,
-        WorkerStorage {
-            managed,
-            recovery,
-            export,
-        },
-        program,
-        service,
-        scratch,
-    )?;
+    let mut worker = BackupWorker::new(pool, id.incarnation, storage, program, service, scratch)?;
+    serve_worker(&mut worker, &store, &mut guard, descriptor_mode).await
+}
+
+async fn serve_worker(
+    worker: &mut BackupWorker,
+    store: &Store,
+    guard: &mut sqlx::PgConnection,
+    descriptor_mode: bool,
+) -> Result<(), Box<dyn Error>> {
     let shutdown = super::shutdown_signal()?;
     tokio::pin!(shutdown);
-    let worker_loop = async {
-        check_guard(&mut guard).await?;
-        if descriptor_mode {
-            publish_recovery_ready()
-                .await
-                .map_err(|_| "private backup readiness could not be published")?;
-        }
-        loop {
-            let active = match worker.turn(&store).await {
-                Ok(active) => active,
-                Err(error) => {
-                    eprintln!("private worker turn refused [{}]", error.code());
-                    false
-                }
-            };
-            if !active {
-                tokio::time::sleep(Duration::from_secs(5)).await;
-            }
-            check_guard(&mut guard).await?;
-        }
-        #[allow(
-            unreachable_code,
-            reason = "the shutdown future ends private worker service"
-        )]
-        Ok::<(), &'static str>(())
-    };
+    let worker_loop = worker_loop(worker, store, guard, descriptor_mode);
     tokio::select! {
         result = worker_loop => result?,
         () = &mut shutdown => (),
     }
     Ok(())
+}
+
+async fn worker_loop(
+    worker: &mut BackupWorker,
+    store: &Store,
+    guard: &mut sqlx::PgConnection,
+    descriptor_mode: bool,
+) -> Result<(), &'static str> {
+    check_guard(guard).await?;
+    if descriptor_mode {
+        publish_recovery_ready()
+            .await
+            .map_err(|_| "private backup readiness could not be published")?;
+    }
+    loop {
+        let active = match worker.turn(store).await {
+            Ok(active) => active,
+            Err(error) => {
+                eprintln!("private worker turn refused [{}]", error.code());
+                false
+            }
+        };
+        if !active {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        check_guard(guard).await?;
+    }
 }
 
 async fn check_guard(guard: &mut sqlx::PgConnection) -> Result<(), &'static str> {
@@ -187,4 +121,100 @@ fn lock_scratch(scratch: &std::path::Path) -> Result<std::fs::File, Box<dyn Erro
     lock.try_lock()
         .map_err(|_| "private scratch already has a worker")?;
     Ok(lock)
+}
+
+fn worker_storage(
+    settings: &Settings,
+    recovery: ExactStorage,
+) -> Result<WorkerStorage, Box<dyn Error>> {
+    let endpoint = settings.object_url()?;
+    let access = read_secret(
+        &settings.s3_access_key_file,
+        "invalid private S3 access key file",
+    )?;
+    let secret = read_secret(
+        &settings.s3_secret_key_file,
+        "invalid private S3 secret key file",
+    )?;
+    let ca = settings
+        .s3_ca_file
+        .as_ref()
+        .map(|path| read_file(path, PEM_BYTES, false))
+        .transpose()
+        .map_err(|_| "invalid private S3 CA")?;
+    let managed = ExactStorage::connect(
+        endpoint.as_str().trim_end_matches('/'),
+        &settings.s3_region,
+        &access,
+        &secret,
+        ca.as_deref(),
+        &settings.s3_bucket,
+    )
+    .map_err(|_| "private S3 configuration refused")?;
+    let export = ExactStorage::connect(
+        endpoint.as_str().trim_end_matches('/'),
+        &settings.s3_region,
+        &access,
+        &secret,
+        ca.as_deref(),
+        &settings.s3_export_bucket,
+    )
+    .map_err(|_| "private export S3 configuration refused")?;
+    Ok(WorkerStorage {
+        managed,
+        recovery,
+        export,
+    })
+}
+
+fn recovery_storage(
+    settings: &Settings,
+    root: Option<OwnedFd>,
+) -> Result<(ExactStorage, bool), Box<dyn Error>> {
+    let identity_file = settings
+        .backup_age_identity_file
+        .as_deref()
+        .ok_or("private backup age identity is required")?;
+    let descriptor_mode = root.is_some();
+    let recovery = match root {
+        Some(root) => ExactStorage::backup_root_from_fd(root, identity_file),
+        None => ExactStorage::backup_root_with_identity(
+            settings
+                .backup_root
+                .as_deref()
+                .unwrap_or_else(|| Path::new(DEFAULT_BACKUP_ROOT)),
+            identity_file,
+        ),
+    }
+    .map_err(|_| "private backup root unavailable")?;
+    Ok((recovery, descriptor_mode))
+}
+fn pinned_identity(settings: &Settings) -> Result<Identity, Box<dyn Error>> {
+    let id = Identity {
+        server_id: settings
+            .server_id
+            .ok_or("private worker requires pinned server identity")?,
+        incarnation: settings
+            .store_incarnation
+            .ok_or("private worker requires pinned installation incarnation")?,
+    };
+    Ok(id)
+}
+async fn private_guard(
+    pool: &sqlx::PgPool,
+) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, Box<dyn Error>> {
+    let mut guard = pool
+        .acquire()
+        .await
+        .map_err(|_| "private backup guard unavailable")?;
+    guard.close_on_drop();
+    let owned: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        .bind(PRIVATE_LOCK)
+        .fetch_one(&mut *guard)
+        .await
+        .map_err(|_| "private backup guard unavailable")?;
+    if !owned {
+        return Err("another private backup worker holds the lane".into());
+    }
+    Ok(guard)
 }

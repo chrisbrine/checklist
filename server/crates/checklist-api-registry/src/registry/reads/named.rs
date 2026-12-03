@@ -1,0 +1,295 @@
+use super::super::Registry;
+use checklist_store::{
+    Error,
+    identity::{ActivityAuthority, CommunicationProjection, CommunicationRead},
+    projects::{Read, ReadError},
+};
+use serde_json::{Value, json};
+
+impl Registry {
+    pub(in crate::registry) async fn read_named(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, ReadError> {
+        if let Some(value) = self.read_workflow(access, method, args).await? {
+            return Ok(value);
+        }
+        if let Some(value) = self.read_media(access, method, args).await? {
+            return Ok(value);
+        }
+        if let Some(value) = self.read_records(access, method, args).await? {
+            return Ok(value);
+        }
+        self.read_project(access, method, args).await
+    }
+
+    async fn read_workflow(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, ReadError> {
+        let project = args["project_id"].as_str();
+        let scoped = || project.ok_or(Error::InvalidInput);
+        if method == "storage_status" {
+            return Ok(Some(self.0.backups.storage_status(access).await?));
+        }
+        if matches!(method, "policy_preview" | "session_list") {
+            return self
+                .read_compatibility(access, method, args)
+                .await
+                .map(Some);
+        }
+        if let Some(method) = [
+            "task_context",
+            "review_context",
+            "review_prepare",
+            "review_request_get",
+            "batch_list",
+            "batch_get",
+            "review_batch_inputs",
+        ]
+        .into_iter()
+        .find(|name| *name == method)
+        {
+            return self
+                .0
+                .config
+                .identity
+                .workflow_read(access, project, method, args)
+                .await
+                .map(Some);
+        }
+        if method == "project_settings_get" {
+            return Ok(Some(
+                checklist_store::owner_settings_slice::read(
+                    &self.0.config.identity,
+                    access,
+                    scoped()?,
+                )
+                .await?
+                .projection(),
+            ));
+        }
+        Ok(None)
+    }
+
+    async fn read_compatibility(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, ReadError> {
+        let project = args["project_id"].as_str();
+        let scoped = || project.ok_or(Error::InvalidInput);
+        let allowed: &[&str] = if method == "policy_preview" {
+            &["project_id", "policy", "mode"]
+        } else {
+            &["project_id", "task_id"]
+        };
+        if args.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|field| !allowed.contains(&field.as_str()))
+        }) || !checklist_domain::identity::identifier_valid(scoped()?)
+        {
+            return Err(Error::InvalidInput.into());
+        }
+        let identity = &self.0.config.identity;
+        if method == "policy_preview" {
+            identity.policy_preview(access, scoped()?, args).await
+        } else {
+            identity.session_list(access, scoped()?, args).await
+        }
+    }
+
+    async fn read_media(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, ReadError> {
+        let project = args["project_id"].as_str();
+        let scoped = || project.ok_or(Error::InvalidInput);
+        if let Some(method) = checklist_store::media_authoring::METHODS
+            .iter()
+            .find(|m| m.read() && m.name() == method)
+        {
+            return Ok(Some(
+                self.0
+                    .config
+                    .identity
+                    .read_media(access, *method, scoped()?, args)
+                    .await
+                    .map_err(super::super::commands::media_error)?
+                    .data,
+            ));
+        }
+        if let Some(method) = checklist_store::media_intake::METHODS
+            .iter()
+            .find(|m| m.name() == method && m.name() == "media_intake_get")
+        {
+            return Ok(Some(
+                self.0
+                    .intake
+                    .read(access, *method, scoped()?, args)
+                    .await
+                    .map_err(super::super::commands::media_error)?
+                    .data,
+            ));
+        }
+        if let Some(method) = checklist_store::media_decisions::METHODS
+            .iter()
+            .find(|m| m.read() && m.name() == method)
+        {
+            return self
+                .0
+                .decisions
+                .read(access, *method, scoped()?, args)
+                .await
+                .map(Some)
+                .map_err(super::super::commands::media_error);
+        }
+        Ok(None)
+    }
+
+    async fn read_records(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, ReadError> {
+        let project = args["project_id"].as_str();
+        if let Some(data) = self.read_work_activity(access, method, args).await? {
+            return Ok(Some(data));
+        }
+        if let Some(method) = checklist_api_http::backup_records::OWNER_QUERIES
+            .iter()
+            .find(|m| m.name() == method)
+        {
+            return Ok(Some(
+                checklist_api_http::backup_records::read(&self.0.backups, access, project, *method)
+                    .await?,
+            ));
+        }
+        if let Some(method) = checklist_api_http::retention_records::QUERIES
+            .iter()
+            .find(|m| m.name() == method)
+        {
+            let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;
+            fields.remove("project_id");
+            return checklist_api_http::retention_records::read(
+                &self.0.retention,
+                access,
+                project.ok_or(Error::InvalidInput)?,
+                *method,
+                &Value::Object(fields),
+            )
+            .await
+            .map(Some)
+            .map_err(|error| ReadError::Rule(error.code(), json!({})));
+        }
+        if method == "import_receipt_get" {
+            let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;
+            fields.remove("project_id");
+            return Ok(Some(
+                checklist_api_http::project_transfer::receipt(
+                    &self.0.transfer,
+                    access,
+                    project.ok_or(Error::InvalidInput)?,
+                    &Value::Object(fields),
+                )
+                .await?,
+            ));
+        }
+        Ok(None)
+    }
+
+    async fn read_work_activity(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Option<Value>, ReadError> {
+        let project = args["project_id"].as_str();
+        let scoped = || project.ok_or(Error::InvalidInput);
+        if method == "work_health_get" {
+            let auth = ActivityAuthority::new(self.0.config.identity.clone(), access)?;
+            let task = args["task_id"].as_str().ok_or(Error::InvalidInput)?;
+            return Ok(Some(
+                checklist_store::activity::health_get(
+                    &self.0.config.store,
+                    &auth,
+                    &checklist_store::production::Health,
+                    scoped()?,
+                    task,
+                )
+                .await?
+                .data,
+            ));
+        }
+        if method == "message_delivery_list" {
+            let query = CommunicationRead::Deliveries {
+                project: scoped()?,
+                message: args["message_id"].as_str().ok_or(Error::InvalidInput)?,
+                task: args["task_id"].as_str(),
+                triage: args["triage_id"].as_str(),
+            };
+            let CommunicationProjection::Json(data) = self
+                .0
+                .config
+                .identity
+                .communication_read(access, query)
+                .await?
+            else {
+                return Err(Error::Conflict.into());
+            };
+            return Ok(Some(data));
+        }
+        Ok(None)
+    }
+
+    async fn read_project(
+        &self,
+        access: &str,
+        method: &str,
+        args: &Value,
+    ) -> Result<Value, ReadError> {
+        let project = args["project_id"].as_str();
+        let task = || {
+            args["task_id"]
+                .as_str()
+                .or_else(|| args["key"].as_str())
+                .ok_or(Error::InvalidInput)
+        };
+        let read = match method {
+            "project_list" => Read::Projects,
+            "project_resolve" => Read::Resolve,
+            "task_list" => Read::Tickets(project),
+            "task_get" => Read::Ticket(project.ok_or(Error::InvalidInput)?, task()?),
+            "epic_list" => Read::Epics(project.ok_or(Error::InvalidInput)?),
+            "triage_list" => Read::Triages(project.ok_or(Error::InvalidInput)?),
+            "policy_get" => Read::Policy(project.ok_or(Error::InvalidInput)?),
+            "taxonomy_get" => Read::Taxonomy(project.ok_or(Error::InvalidInput)?),
+            "relation_list" => Read::Relations(project.ok_or(Error::InvalidInput)?, task().ok()),
+            _ => return Err(Error::NotFound.into()),
+        };
+        let mut query = args.clone();
+        if let Some(fields) = query.as_object_mut() {
+            fields.remove("project_id");
+            if method == "task_get" {
+                fields.remove("task_id");
+                fields.remove("key");
+            }
+        }
+        Ok(self
+            .0
+            .config
+            .identity
+            .read_project_resource(access, read, &query)
+            .await?
+            .data)
+    }
+}
