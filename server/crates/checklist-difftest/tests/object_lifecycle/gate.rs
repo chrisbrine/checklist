@@ -30,6 +30,7 @@ use uuid::Uuid;
 
 const HOST: &str = "objects.test";
 const ORIGIN: &str = "https://objects.test";
+const CURSOR_KEY: &[u8; 32] = &[61; 32];
 const BASELINE: &str = include_str!("../../../checklist-store-core/migrations/020000_baseline.sql");
 const BASELINE_RESERVATIONS: &str =
     include_str!("../../../checklist-store-core/migrations/020001_baseline_reservations.sql");

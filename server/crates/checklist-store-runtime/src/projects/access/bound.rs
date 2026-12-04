@@ -1,5 +1,7 @@
-use super::operations::{OperationBinding, OperationWorkerPolicy};
 use super::*;
+use checklist_store_project_access::{OperationWorkerPolicy, operation_binding};
+
+mod icon;
 
 impl IdentityService {
     pub(crate) async fn run_bound_operation(
@@ -8,7 +10,7 @@ impl IdentityService {
         services: Option<&crate::production::OperationServices>,
     ) -> Result<(), Error> {
         let id = Uuid::parse_str(&lease.target_id).map_err(|_| Error::InvalidInput)?;
-        let queued = self.project_operation_binding(id).await?;
+        let queued = operation_binding(&self.store.primary, id).await?;
         let method = projects::operation_method(&queued.method)
             .or_else(|| services.and_then(|_| crate::production::production_method(&queued.method)))
             .ok_or(Error::NotFound)?;
@@ -17,19 +19,20 @@ impl IdentityService {
             "agent_session" => Audience::Agent,
             _ => return Err(Error::Unauthorized),
         };
-        let subject = Subject {
+        let subject = Subject::from_credential(checklist_store_identity::CredentialIdentity {
             audience,
             id: queued.issuer,
             principal: queued.principal,
             generation: queued.generation,
             epoch: queued.epoch,
-        };
+        });
         let scope = Scope::Project {
             id: &queued.project,
             grant_generation: queued.grant_generation,
         };
         let policy = OperationWorkerPolicy {
             subject: &subject,
+            project: &queued.project,
             method,
             action: crate::production::transfer_method(method)
                 .map(crate::project_transfer::action)
@@ -54,34 +57,7 @@ impl IdentityService {
             project: &queued.project,
             command_id: &queued.command_id,
         };
-        if let Some(services) = services
-            && bound.dispatch(services, lease).await?
-        {
-            return Ok(());
-        }
-        bound.finish(lease).await
-    }
-    async fn project_operation_binding(&self, id: Uuid) -> Result<OperationBinding, Error> {
-        let (mut tx, _) = self.store.begin(Lane::Read).await?;
-        let queued: OperationBinding = sqlx::query_as(
-            "SELECT o.project_id::text AS project, o.principal::text, o.command_id::text,
-                    o.method, o.grant_generation::bigint,
-                    r.details->'identity'->>'issuer' AS issuer,
-                    r.details->'identity'->>'kind' AS kind,
-                    (r.details->'identity'->>'generation')::bigint AS generation,
-                    (r.details->'identity'->>'authority_epoch')::bigint AS epoch
-             FROM checklist.operations o JOIN checklist.internal_receipts r
-               ON r.subject_id=o.id::text AND r.id='operation-authority:'||o.id::text
-                AND r.family='operation_authority' AND r.project_id=o.project_id
-             WHERE o.id=$1",
-        )
-        .bind(id)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::NotFound)?;
-        tx.commit().await?;
-
-        Ok(queued)
+        bound.run(services, lease).await
     }
 }
 
@@ -96,6 +72,26 @@ struct BoundOperation<'a> {
     command_id: &'a str,
 }
 impl BoundOperation<'_> {
+    async fn run(
+        &self,
+        services: Option<&crate::production::OperationServices>,
+        lease: &mut Lease,
+    ) -> Result<(), Error> {
+        if self.method == "project_icon_import" {
+            return self
+                .import_icon(
+                    services.and_then(|services| services.stages.as_ref()),
+                    lease,
+                )
+                .await;
+        }
+        if let Some(services) = services
+            && self.dispatch(services, lease).await?
+        {
+            return Ok(());
+        }
+        self.finish(lease).await
+    }
     async fn dispatch(
         &self,
         services: &crate::production::OperationServices,
@@ -254,15 +250,7 @@ impl BoundOperation<'_> {
                         &payload
                     }
                 };
-                let proof = self.owner_proof(db, intent).await?;
-                let actor = Actor {
-                    principal: subject.principal().to_owned(),
-                    issuer: subject.issuer_id().to_owned(),
-                    generation: subject.generation(),
-                    key_version: self.service.key_version,
-                    proof,
-                    command_id: self.command_id.to_owned(),
-                };
+                let actor = self.actor(db, intent).await?;
                 if let Some(media) = crate::media_authoring::Method::operation(method) {
                     return self
                         .service
@@ -273,6 +261,16 @@ impl BoundOperation<'_> {
             })
             .await
     }
+    async fn actor(&self, db: &mut sqlx::PgConnection, intent: &Value) -> Result<Actor, Error> {
+        Ok(Actor {
+            principal: self.subject.principal().to_owned(),
+            issuer: self.subject.issuer_id().to_owned(),
+            generation: self.subject.generation(),
+            key_version: self.service.key_version,
+            proof: self.owner_proof(db, intent).await?,
+            command_id: self.command_id.to_owned(),
+        })
+    }
     async fn owner_proof(
         &self,
         db: &mut sqlx::PgConnection,
@@ -282,7 +280,7 @@ impl BoundOperation<'_> {
         let proof = if self.subject.audience() == Audience::Owner {
             let proof: Uuid = serde_json::from_value(intent["owner_proof_id"].clone())
                 .map_err(|_| Error::Unauthorized)?;
-            let command_id = self.command_id.parse::<super::super::CommandId>()?;
+            let command_id = self.command_id.parse::<crate::admission::CommandId>()?;
             let valid: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM checklist.owner_proofs
                      WHERE challenge_id=$1 AND device_id=$2 AND principal=$3 AND command_id=$4 AND

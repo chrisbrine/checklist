@@ -1,6 +1,10 @@
+mod icon;
 mod links;
+mod rejection;
 
-use links::{publish_attachment, replace_link, verify_target};
+pub use rejection::Rejection;
+
+use links::{publish, verify_target};
 
 use super::{Pending, Upload, any_admission, load};
 use crate::{
@@ -18,6 +22,7 @@ pub struct Commit {
     destination: Locator,
     proof: ObjectProof,
     mode: CommitMode,
+    icon: bool,
 }
 
 pub struct ReportStage {
@@ -40,26 +45,10 @@ pub enum CommitOutcome {
     Rejected(Rejection),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Rejection {
-    SourceChanged,
-    TargetChanged,
-    Expired,
-}
-
-impl Rejection {
-    pub fn error(self) -> Error {
-        match self {
-            Self::SourceChanged => Error::SourceChanged,
-            Self::TargetChanged => Error::Conflict,
-            Self::Expired => Error::Unavailable,
-        }
-    }
-}
-
 pub struct CopyResult<'a> {
     commit: &'a Commit,
     state: Option<CopyState>,
+    normalized: Option<ObjectProof>,
 }
 
 impl CopyResult<'_> {
@@ -76,6 +65,7 @@ enum CopyState {
     Verified,
     Unknown,
     Unusable,
+    InvalidIcon(checklist_store_media_inspection::IconError),
 }
 
 pub struct ReportCommit {
@@ -139,6 +129,27 @@ impl Objects {
             .map(|_| ())
     }
 
+    pub async fn claim_attachment_commit(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        (upload, command): (Uuid, Uuid),
+        (ticket, name, sha256, revision): (&str, &str, &[u8], Option<i64>),
+    ) -> Result<(), Error> {
+        let row = claimable(db, project, issuer, upload, command, None).await?;
+        if row.kind != "attachment"
+            || row.previous.is_some()
+            || row.ticket.as_deref() != Some(ticket)
+            || row.name != name
+            || row.proof.sha256.as_slice() != sha256
+            || revision.is_some_and(|revision| row.ticket_revision != Some(revision))
+        {
+            return Err(Error::Conflict);
+        }
+        claim(db, upload, command, row).await.map(|_| ())
+    }
+
     /// Close PUT admission and reserve this commit UUID before any Garage I/O.
     pub async fn claim_commit(
         &self,
@@ -197,17 +208,25 @@ impl Objects {
             destination: row.final_key,
             proof: row.proof,
             mode,
+            icon: row.kind == "project_icon",
         })
     }
 
     /// No PostgreSQL writer is held while Garage sends, copies or verifies bytes.
     pub async fn copy<'a>(&self, commit: &'a Commit) -> Result<CopyResult<'a>, Error> {
+        if commit.icon && matches!(commit.mode, CommitMode::Dispatch) {
+            return icon::copy(&self.maintenance, commit).await;
+        }
         let state = match commit.mode {
             CommitMode::Dispatch => Some(self.dispatch(commit).await?),
             CommitMode::ReadBack => Some(self.read_back(commit).await?),
             CommitMode::Terminal => None,
         };
-        Ok(CopyResult { commit, state })
+        Ok(CopyResult {
+            commit,
+            state,
+            normalized: None,
+        })
     }
 
     async fn dispatch(&self, commit: &Commit) -> Result<CopyState, Error> {
@@ -226,18 +245,7 @@ impl Objects {
     }
 
     async fn read_back(&self, commit: &Commit) -> Result<CopyState, Error> {
-        match self
-            .maintenance
-            .verify(&commit.destination, &commit.proof)
-            .await
-        {
-            Ok(()) => Ok(CopyState::Verified),
-            Err(backend::Error::Unverified) => Ok(CopyState::Unusable),
-            // Another request could still be copying. Missing bytes are not
-            // proof that a dispatched copy has finished.
-            Err(backend::Error::Missing | backend::Error::Store) => Ok(CopyState::Unknown),
-            Err(other) => Err(other.into()),
-        }
+        read_back(&self.maintenance, &commit.destination, &commit.proof).await
     }
 
     /// Compare the original ticket and logical head again. Only publish a
@@ -249,34 +257,32 @@ impl Objects {
         issuer: &Issuer<'_>,
         copied: CopyResult<'_>,
     ) -> Result<CommitOutcome, Error> {
-        let CopyResult { commit, state } = copied;
+        let CopyResult {
+            commit,
+            state,
+            normalized,
+        } = copied;
         let row = locked(db, project, issuer, commit.upload).await?;
+        let expected = if row.state == "copying" {
+            &commit.proof
+        } else {
+            normalized.as_ref().unwrap_or(&commit.proof)
+        };
         if row.command != Some(commit.command)
             || row.final_key != commit.destination
             || row.staging != commit.staged
-            || row.proof.bytes != commit.proof.bytes
-            || row.proof.sha256 != commit.proof.sha256
+            || row.proof != *expected
         {
             return Err(Error::Conflict);
         }
         let rejection = match (row.state.as_str(), state) {
             ("published", _) => return Ok(CommitOutcome::Published(row.receipt(commit.upload))),
             ("quarantined", _) => return cleanup_outcome(db, commit.upload).await,
+            ("copying", Some(CopyState::InvalidIcon(error))) => Some(Rejection::InvalidIcon(error)),
+            ("copying", Some(CopyState::Unusable)) if commit.icon => Some(Rejection::SourceChanged),
             ("copy_dispatched", Some(CopyState::Unusable)) => Some(Rejection::SourceChanged),
             ("copy_dispatched", Some(CopyState::Verified)) | ("copying", _) => {
-                let reason = if row.expired {
-                    Some(Rejection::Expired)
-                } else {
-                    match verify_target(db, &row).await {
-                        Ok(()) => None,
-                        Err(Error::Conflict) => Some(Rejection::TargetChanged),
-                        Err(error) => return Err(error),
-                    }
-                };
-                if reason.is_none() && row.state == "copying" {
-                    return Err(Error::InFlight);
-                }
-                reason
+                check_publication_target(db, &row).await?
             }
             _ => return Err(Error::InFlight),
         };
@@ -285,29 +291,36 @@ impl Objects {
             return Ok(CommitOutcome::Rejected(reason));
         }
 
-        let moved = sqlx::query(
-            "UPDATE checklist.objects o SET state='available',revision=revision+1,updated_at=clock_timestamp(),
-                retain_until=(SELECT t.closed_at+make_interval(days=>p.closed_days)
-                   FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
-                   WHERE t.project_id=o.project_id AND t.id=o.ticket_id)
-             WHERE id=$1 AND state='verifying'",
-        ).bind(row.object).execute(&mut *db).await?;
-        if moved.rows_affected() != 1 {
-            return Err(Error::Conflict);
-        }
-        replace_link(db, project, &row, "object_series", "current").await?;
-        if row.kind == "attachment" {
-            publish_attachment(db, project, &row, issuer.owner).await?;
-        }
-        sqlx::query(
-            "UPDATE checklist.uploads SET state='published',revision=revision+1 WHERE id=$1",
-        )
-        .bind(commit.upload)
-        .execute(db)
-        .await?;
-        let mut receipt = row.receipt(commit.upload);
-        receipt.state = "published".into();
-        Ok(CommitOutcome::Published(receipt))
+        publish(db, project, issuer.owner, &row, commit.upload).await
+    }
+}
+
+async fn read_back(
+    maintenance: &backend::Maintenance,
+    destination: &Locator,
+    proof: &ObjectProof,
+) -> Result<CopyState, Error> {
+    match maintenance.verify(destination, proof).await {
+        Ok(()) => Ok(CopyState::Verified),
+        Err(backend::Error::Unverified) => Ok(CopyState::Unusable),
+        // A publisher could still be writing. Missing bytes prove no outcome.
+        Err(backend::Error::Missing | backend::Error::Store) => Ok(CopyState::Unknown),
+        Err(other) => Err(other.into()),
+    }
+}
+
+async fn check_publication_target(
+    db: &mut PgConnection,
+    row: &Pending,
+) -> Result<Option<Rejection>, Error> {
+    if row.expired {
+        return Ok(Some(Rejection::Expired));
+    }
+    match verify_target(db, row).await {
+        Ok(()) if row.state == "copying" => Err(Error::InFlight),
+        Ok(()) => Ok(None),
+        Err(Error::Conflict) => Ok(Some(Rejection::TargetChanged)),
+        Err(error) => Err(error),
     }
 }
 
@@ -430,12 +443,7 @@ async fn cleanup_outcome(db: &mut PgConnection, upload: Uuid) -> Result<CommitOu
     .fetch_optional(db)
     .await?
     .ok_or(Error::Conflict)?;
-    let reason = match reason.as_str() {
-        "SOURCE_CHANGED" => Rejection::SourceChanged,
-        "REVISION_CONFLICT" => Rejection::TargetChanged,
-        "OBJECT_UNAVAILABLE" => Rejection::Expired,
-        _ => return Err(Error::Conflict),
-    };
+    let reason = Rejection::from_code(&reason).ok_or(Error::Conflict)?;
     Ok(CommitOutcome::Rejected(reason))
 }
 

@@ -25,7 +25,7 @@ impl Preparation {
     }
 
     pub async fn check_role(&self, db: &mut PgConnection, role: &str) -> Result<(), Error> {
-        if self.role(db).await? == role {
+        if shared_finding_role(self.method, role) || self.role(db).await? == role {
             Ok(())
         } else {
             Err(Error::Unauthorized)
@@ -77,5 +77,37 @@ impl Preparation {
         } else {
             "worker"
         })
+    }
+}
+
+// Finding edits have their own author/current-reviewer and policy guards.
+// A role match here never substitutes for the subsequent live grant check.
+fn shared_finding_role(method: &str, role: &str) -> bool {
+    matches!(method, "finding_severity_set" | "finding_waive")
+        && matches!(role, "worker" | "reviewer")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finding_routes_accept_only_worker_and_reviewer_roles() {
+        for method in ["finding_severity_set", "finding_waive"] {
+            for role in ["worker", "reviewer"] {
+                assert!(shared_finding_role(method, role));
+            }
+            for role in ["owner", "orchestrator", "assistant", ""] {
+                assert!(!shared_finding_role(method, role));
+            }
+        }
+    }
+
+    #[test]
+    fn shared_findings_do_not_relax_phase_selected_workflow_routes() {
+        for method in AUTHORITY.iter().chain(REVIEWER).chain(BATCH).chain(TRIAGE) {
+            assert!(!shared_finding_role(method, "worker"));
+            assert!(!shared_finding_role(method, "reviewer"));
+        }
     }
 }

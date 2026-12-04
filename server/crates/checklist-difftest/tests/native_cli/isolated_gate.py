@@ -16,7 +16,7 @@ import threading
 import time
 from uuid import uuid4
 
-from pinned_sources import Protocol, claude_observation, codex_observation, package
+from pinned_sources import Protocol, claude_observation, codex_observation, package, provider_process, reap
 
 
 @contextmanager
@@ -25,13 +25,7 @@ def process(args, workspace, env, stderr=subprocess.DEVNULL, **streams):
     try:
         yield child
     finally:
-        if child.poll() is None:
-            child.terminate()
-        try:
-            child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=3)
+        reap(child)
 
 
 def workload(cgroup, uid, program, args):
@@ -338,8 +332,7 @@ def run(config):
                                cwd=workspace, env={"PATH": "/usr/bin:/bin"}, check=True, timeout=5)
                 (workspace / ".gitignore").write_text("AGENTS.md\n")
                 (workspace / "AGENTS.md").write_text(config["source_instructions"])
-        child = stack.enter_context(process(command(cgroup, uid, binary, *args), workspace, env,
-                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE))
+        child = stack.enter_context(provider_process(command(cgroup, uid, binary, *args), workspace, env))
         wire = Protocol(child)
         capture = (claude_start(wire, session) if provider == "claude"
                    else codex_observation(wire, workspace, profile, version))

@@ -61,11 +61,13 @@ impl Fixture {
         Store::initialize(&pool, identity, InitialMode::Writable)
             .await
             .expect("initialize the fixture");
-        let store = Arc::new(Store::for_verified_primary(
-            pool.clone(),
-            identity,
-            AdmissionKey::new(&[53; 32]),
-        ));
+        let fixture = Self::with_owner(pool, identity, checkouts).await;
+        seed_owner_scope(&fixture.pool).await;
+        fixture
+    }
+
+    pub async fn with_owner(pool: PgPool, identity: Identity, checkouts: Arc<AtomicUsize>) -> Self {
+        let store = fixture_store(pool.clone(), identity);
         let (service, operator) = identity_service(store.clone());
         let owner_key = Key::new();
         let recovery_key = Key::new();
@@ -79,7 +81,6 @@ impl Fixture {
             .await
             .expect("restricted first owner approval");
         let owner = pair(&service, Audience::Owner, &approved, &owner_key).await;
-        seed_owner_scope(&pool).await;
         Self {
             pool,
             store,
@@ -162,7 +163,7 @@ impl Fixture {
     }
 }
 
-fn disposable_endpoint() -> PgConnectOptions {
+pub fn disposable_endpoint() -> PgConnectOptions {
     let test_dsn = env::var_os("CHECKLIST_TEST_DATABASE_URL").unwrap_or_else(|| {
         // Every case in identity and owner_slice opens this fixture. End the
         // gate once, before connecting, including under parallel libtest.
@@ -190,7 +191,7 @@ fn disposable_endpoint() -> PgConnectOptions {
     endpoint
 }
 
-async fn create_disposable_database(endpoint: &PgConnectOptions) -> String {
+pub async fn create_disposable_database(endpoint: &PgConnectOptions) -> String {
     let control = sqlx::postgres::PgPoolOptions::new()
         .max_connections(1)
         .connect_with(endpoint.clone())
@@ -211,7 +212,7 @@ async fn create_disposable_database(endpoint: &PgConnectOptions) -> String {
     database
 }
 
-async fn counted_pool(endpoint: PgConnectOptions) -> (PgPool, Arc<AtomicUsize>) {
+pub async fn counted_pool(endpoint: PgConnectOptions) -> (PgPool, Arc<AtomicUsize>) {
     let checkouts = Arc::new(AtomicUsize::new(0));
     let new_connections = checkouts.clone();
     let reused_connections = checkouts.clone();
@@ -244,15 +245,7 @@ async fn seed_owner_scope(pool: &PgPool) {
             .execute(pool)
             .await
             .expect("synthetic removal fence");
-        sqlx::query(
-            "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
-             VALUES ($1,$2,1,'[]')",
-        )
-        .bind(id)
-        .bind(OWNER_ID)
-        .execute(pool)
-        .await
-        .expect("fixture owner scope");
+        grant_owner_project(pool, id).await;
     }
     sqlx::query(
         "INSERT INTO checklist.human_requests
@@ -261,12 +254,25 @@ async fn seed_owner_scope(pool: &PgPool) {
     ).bind(PROJECT).execute(pool).await.expect("synthetic human request");
 }
 
+pub async fn grant_owner_project(pool: &PgPool, id: &str) {
+    sqlx::query(
+        "INSERT INTO checklist.project_grants (project_id,issuer_id,generation,capabilities)
+             VALUES ($1,$2,1,'[]')",
+    )
+    .bind(id)
+    .bind(OWNER_ID)
+    .execute(pool)
+    .await
+    .expect("fixture owner scope");
+}
+
 pub fn service(pool: &PgPool, identity: Identity) -> (IdentityService, OperatorAuthority) {
-    identity_service(Arc::new(Store::for_verified_primary(
-        pool.clone(),
-        identity,
-        AdmissionKey::new(&[53; 32]),
-    )))
+    identity_service(fixture_store(pool.clone(), identity))
+}
+
+fn fixture_store(pool: PgPool, identity: Identity) -> Arc<Store> {
+    let admissions = AdmissionKey::new(&[53; 32]);
+    Arc::new(Store::for_verified_primary(pool, identity, admissions))
 }
 
 fn identity_service(store: Arc<Store>) -> (IdentityService, OperatorAuthority) {

@@ -1,5 +1,4 @@
 mod clippy;
-mod compiler;
 mod compiler_coverage;
 mod copies;
 mod legacy_swift;
@@ -15,6 +14,7 @@ use std::fs;
 use std::io::BufReader;
 use std::path::Path;
 
+use checklist_quality_compiler as compiler;
 use compiler_coverage::{Coverage, UNLABELLED, configuration, valid_label};
 use registry::{Entry, Registry};
 use tree::Tree;
@@ -127,7 +127,13 @@ fn collect(
         coverage.add(config);
     }
     if let Some(toolchain) = &toolchain {
-        let audit = compiler::Audit::open(&workspace, &metadata, toolchain)?;
+        let audit = compiler::Audit::open(
+            &workspace,
+            &metadata.target_directory,
+            &metadata.workspace_members,
+            metadata.member_directories(),
+            toolchain,
+        )?;
         for (target, assembled) in compiler_jobs(args) {
             let stream = audit.collect(target, assembled, args.strict_clippy)?;
             let config = configuration(target, assembled);

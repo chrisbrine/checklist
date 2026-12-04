@@ -116,15 +116,14 @@ impl Source {
 }
 
 fn file_limit(path: &str, file: &Source) -> Option<Finding> {
-    let (rule, limit) = if file.language == Language::Sql {
-        if !path.split('/').any(|part| part == "migrations") {
-            return None;
+    let (rule, limit) = match file.language {
+        Language::Sql if path.split('/').any(|part| part == "migrations") => {
+            ("migration-lines", 400)
         }
-        ("migration-lines", 400)
-    } else if file.test_only {
-        ("test-file-lines", 700)
-    } else {
-        ("source-file-lines", 500)
+        Language::Sql => return None,
+        _ if file.test_only => ("test-file-lines", 700),
+        Language::Swift => ("source-file-lines", 400),
+        Language::Rust => ("source-file-lines", 500),
     };
     (file.lines > limit).then(|| Finding::new(rule, path, file.lines, limit))
 }
@@ -216,7 +215,7 @@ mod tests {
         for (path, line, limit) in [
             ("server/crates/sample/src/lib.rs", "// prose\n", 500),
             ("server/crates/sample/tests/sample.rs", "// prose\n", 700),
-            ("apps/macos/Sources/App/sample.swift", "// prose\n", 500),
+            ("apps/macos/Sources/App/sample.swift", "// prose\n", 400),
             ("apps/macos/Tests/AppTests/sample.swift", "// prose\n", 700),
             (
                 "server/crates/sample/migrations/sample.sql",

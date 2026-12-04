@@ -288,6 +288,22 @@ All Projects can show an enrolled computer with no session. A project filter
 shows only its eligible links. Labels and observations grant no authority.
 Missing evidence leaves closure unknown.
 
+Show each session's proof method in its detail. Use **Native delivery verified**
+when its binding records exact native delivery and the matching isolated MCP reply. Use
+**Verified launch · MCP pickup** for an independently attested launch that
+receives server messages through authenticated MCP pickup. Label pickup as an
+app-level fallback and preserve its existing receipt. Show **Diagnostics only**
+when the broker cannot prove the conversation binding. Display native transport
+outcome, proof receipt and ordinary message acknowledgment independently.
+
+Show the verified runner, provider and build, approved workspace in authorized
+project views, and the Checklist server origin as separate fields. If verified,
+show the T3 server origin and environment/build separately from the runner and
+Checklist server. Mark agent-supplied names, paths and URLs **Reported** and
+unavailable observations **Unknown**. Reported location is display-only and
+does not supply a route or thread link. Refresh observations on reconnect.
+[Conversation binding](auth.md#machines-and-sessions)
+
 Use the [Agents roster](api.md#agents-roster). For current work, open the
 existing Tickets list filtered to the selected session's actual assignee ID.
 The ticket detail shows its status, claim phase, current and prior attempts,
@@ -454,8 +470,8 @@ commands. [Native handoff contract](api.md#codex-ticket-handoff)
 
 ### Mac app and owner pairing
 
-Pre-fill `https://checklist.nalgrove.home.arpa` and allow one explicit HTTPS
-origin override. Use system TLS verification with the installed Nalgrove CA.
+Pre-fill `https://checklist.nalgrove.home.arpa:8443` and allow one explicit HTTPS
+origin override. Use system TLS verification with the installed Fleet CA.
 Accept only an origin. Pairing and authenticated requests must stay on it.
 The URL selects an endpoint. Pairing and proof follow [auth](auth.md#owner-devices)
 and [command recovery](api.md#command-identity-and-recovery). Keep the
@@ -477,7 +493,7 @@ under `mcpServers`:
 {
   "checklist": {
     "command": "/Applications/Checklist.app/Contents/MacOS/checklist",
-    "args": ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
+    "args": ["--server", "https://checklist.nalgrove.home.arpa:8443", "mcp"]
   }
 }
 ```
@@ -487,7 +503,7 @@ Codex entry in the active config, normally `~/.codex/config.toml`:
 ```toml
 [mcp_servers.checklist]
 command = "/Applications/Checklist.app/Contents/MacOS/checklist"
-args = ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
+args = ["--server", "https://checklist.nalgrove.home.arpa:8443", "mcp"]
 ```
 
 Install one separately enrolled signed machine host as a LaunchAgent in the
@@ -512,7 +528,7 @@ under `mcpServers` in its `shared/mcp.json`:
   "checklist": {
     "type": "stdio",
     "command": "/usr/local/bin/checklist",
-    "args": ["--server", "https://checklist.nalgrove.home.arpa", "mcp"]
+    "args": ["--server", "https://checklist.nalgrove.home.arpa:8443", "mcp"]
   }
 }
 ```

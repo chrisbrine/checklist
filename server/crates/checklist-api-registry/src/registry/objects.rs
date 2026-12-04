@@ -45,9 +45,14 @@ struct Schedule {
 async fn schedule(
     State(registry): State<Registry>,
     Path(project): Path<String>,
-    Query(query): Query<Schedule>,
+    query: Result<Query<Schedule>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let query = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let (parts, _) = request.into_parts();
     let ext = &parts.extensions;
     let Some(service) = &registry.0.object_retention else {
@@ -97,9 +102,14 @@ struct ResultPage {
 async fn result_page(
     State(registry): State<Registry>,
     Path((project, job)): Path<(String, Uuid)>,
-    Query(query): Query<ResultPage>,
+    query: Result<Query<ResultPage>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let query = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let (parts, _) = request.into_parts();
     let result = async {
         let routes = registry.0.object_retention.as_ref().ok_or(Error::Fenced)?;
@@ -213,9 +223,14 @@ struct Part {
 async fn part(
     State(registry): State<Registry>,
     Path((project, export, part)): Path<(String, Uuid, Uuid)>,
-    Query(query): Query<Part>,
+    query: Result<Query<Part>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let query = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let (parts, _) = request.into_parts();
     let result = async {
         let service = registry.0.object_retention.as_ref().ok_or(Error::Fenced)?;
@@ -252,3 +267,6 @@ async fn part(
         Err(error) => registry.reject(&parts.extensions, error),
     }
 }
+
+#[cfg(test)]
+mod query_rejection_tests;

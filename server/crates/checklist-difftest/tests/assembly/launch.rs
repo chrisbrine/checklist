@@ -6,6 +6,7 @@ use checklist_object_operations::backend::BucketNames;
 use checklist_transfer_edge::transfer_edge::{Authority, Edge};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use reqwest::{Client, StatusCode, Url};
+use sqlx::ConnectOptions;
 use std::{
     env, fs,
     net::{SocketAddr, TcpListener},
@@ -15,6 +16,8 @@ use std::{
     time::Duration,
 };
 use uuid::Uuid;
+
+mod transfer_profile;
 
 struct TlsMaterial {
     ca: String,
@@ -84,19 +87,12 @@ impl Ports {
     }
 }
 
-async fn fixture_dsn(db: &Fixture) -> Url {
-    let mut dsn = Url::parse(&env::var("CHECKLIST_TEST_DATABASE_URL").expect("fixture DSN"))
-        .expect("parse fixture DSN");
+fn fixture_dsn(db: &Fixture) -> Url {
+    let mut dsn = db.pool.connect_options().to_url_lossy();
     assert_eq!(dsn.host_str(), Some("127.0.0.1"));
-    let name: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&db.pool)
-        .await
-        .expect("fixture database name");
-    assert!(name.starts_with("identity_"));
-    // The disposable PostgreSQL listener uses trust. The production config
-    // still requires the password slot to be populated.
+    assert!(dsn.path().starts_with("/identity_"));
+    // The disposable listener uses trust; the production profile requires a password slot.
     dsn.set_password(Some("synthetic-fixture")).unwrap();
-    dsn.set_path(&name);
     dsn.set_query(None);
     dsn
 }
@@ -175,7 +171,9 @@ fn server_command(
             put(directory, "postgres", database.dsn.as_str()),
         )
         .env("CHECKLIST_SERVER_S3_ENDPOINT", format!("http://{garage}"))
+        .env("CHECKLIST_SERVER_S3_REGION", "us-east-1")
         .env("CHECKLIST_SERVER_S3_BUCKET", "checklist-managed")
+        .env("CHECKLIST_SERVER_S3_EXPORT_BUCKET", "checklist-exports")
         .env(
             "CHECKLIST_SERVER_S3_ACCESS_KEY_FILE",
             required_path("CHECKLIST_3I_S3_ACCESS_FILE"),
@@ -204,6 +202,7 @@ fn server_command(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    transfer_profile::configure(&mut command, identity);
     command
 }
 
@@ -222,13 +221,13 @@ fn trusted_client(ca: &str) -> Client {
 
 impl Assembly {
     pub async fn start() -> Self {
+        Self::start_with_fixture(Fixture::new().await).await
+    }
+
+    pub async fn start_with_fixture(db: Fixture) -> Self {
         let binary = required_path("CHECKLIST_3I_SERVER");
         report_binary(&binary);
         let scratch = required_path("CHECKLIST_3I_SCRATCH");
-        assert!(
-            env::var_os("CHECKLIST_TEST_DATABASE_URL").is_some(),
-            "3I requires a disposable PostgreSQL fixture"
-        );
         let garage: SocketAddr = env::var("CHECKLIST_TEST_S3_ADDR")
             .expect("3I requires a disposable Garage fixture")
             .parse()
@@ -236,13 +235,12 @@ impl Assembly {
         assert!(garage.ip().is_loopback());
         assert!(scratch.is_dir(), "3I scratch directory must already exist");
 
-        let db = Fixture::new().await;
         let directory = scratch.join(format!("3i-{}", Uuid::new_v4()));
         fs::create_dir(&directory).expect("create a disposable 3I directory");
 
         let tls = TlsMaterial::write(&directory);
         let ports = Ports::reserve().await;
-        let dsn = fixture_dsn(&db).await;
+        let dsn = fixture_dsn(&db);
         let addresses = ports.addresses();
         let transfer_origin = &addresses.transfer_origin;
         let edge_task = start_edge(&db, &dsn, &tls, ports.edge, garage, transfer_origin).await;
@@ -314,6 +312,7 @@ impl Assembly {
                     encode_secret(key),
                 ),
             );
+        transfer_profile::configure(&mut self.server_command, identity);
         self.start_configured_http().await;
     }
 

@@ -151,8 +151,11 @@ owner answer under the existing rules and record their own agent origin.
   session and rollout binding plus process/workspace. The trusted supervisor owns
   the binding records and capture channel outside the workload's write boundary;
   any provider path or registry writable by an agent is corroboration only. Qualify
-  the observed provider source and writer boundary for each pinned build. Sibling
-  conversations in one workload must still prove per-conversation isolation.
+  the observed provider source and writer boundary for each pinned build. Pin each
+  conversation's process generation and MCP endpoint and verify channel ownership
+  at use. A sibling must be unable to use the target's endpoint or descriptor or
+  write its protected launch record. A shared writer leaves the channel
+  diagnostic-only, including when a signed app host serves both conversations.
 - For T3, the enrolled machine host runs `t3 thread start --json` or
   `t3 thread show --json --messages 0` inside the pinned `t3code` container.
   Match the host response to the approved environment, project/workspace and
@@ -162,7 +165,8 @@ owner answer under the existing rules and record their own agent origin.
   channel to that same thread through trusted host-owned evidence. An agent,
   a browser link or a shared mount supplies no identity proof. If this binding
   or per-thread isolation is unavailable, use an independently verified
-  provider session where supported, with MCP pickup and no T3 authority.
+  provider session where supported. Label authenticated MCP pickup as an app-level
+  fallback with no T3 authority.
   Use the existing enrollment challenge and native conversation binding.
   Keep the CLI's host administration context outside agent access.
   See [the adapter and version checks](api.md#t3-code-host-adapter).
@@ -210,6 +214,22 @@ owner answer under the existing rules and record their own agent origin.
   Re-enrollment alone never clears uncertainty. Native Codex creation requires a
   real supported host result. Preserve prepared/unavailable/refused/failed states.
 
+Use the pinned HTTPS origin and incarnation for the Checklist server, the enrolled
+machine for the runner, and broker observations for the provider and approved
+workspace. Record T3 environment details only from a protected binding to the
+backing conversation. Agent-supplied names, paths and URLs carry reported
+provenance and never participate in enrollment or routing.
+
+**Native conversation delivery proof.** The paired machine broker must establish the candidate conversation through a protected provider launch observation and bind it to the isolated MCP peer, its process generation, channel endpoint and approved workspace. A native delivery route may issue one fixed proof message before enrollment under the current machine and workspace grant. The server binds a sealed 32-byte nonce to that candidate, exact native target, delivery attempt, server incarnation and grant generations for at most 60 seconds. Keep plaintext and opening key in trusted server and broker control. The broker may attest the response only after that candidate returns the sealed value on its own MCP channel and the route supplies matching delivery evidence. Validate and consume the nonce atomically with session enrollment.
+
+Delivery evidence records its transport outcome separately from proof of receipt and message acknowledgment. A copied value, caller-selected identity, shared endpoint or ambiguous provider target grants no authority. A separately qualified isolated launch can enroll with the existing attestation and receive messages by authenticated MCP pickup when native delivery is unavailable. Owner reads expose `proven_location` with the native proof method, server origin, machine, provider, approved workspace and worker generation. `reported_location` contains the provider-reported Claude UUID when available. It supplies no enrollment or routing authority.
+
+A Claude Desktop broker derives the canonical conversation UUID from the protected worker process generation and native installation. Each proof target carries that generation and must match the attested canonical binding. The provider-reported UUID stays separate. CLI providers use the conversation ID from their protected launch frame.
+
+A reported Claude UUID can be associated with at most one live worker generation across the installation. A valid proof that collides with the current holder consumes its challenge and appends a receipt to the contender project's owner-only history. Roster records show refusal receipts for the incumbent and any existing contender within a 16 KiB field budget. Project history keeps each receipt. A contender without an existing session receives no session. Confirmed closure releases the live constraint. The original report remains tied to its own generation in history.
+
+Recheck the live binding and current grants on refresh and before every executing send or retry, including after the shim acknowledges dispatch. This also covers broker-owned upload reserve, transfer, commit and registration writes. End admission on peer loss, revocation or failed isolation. Recover uncertain results using the original command ID and fresh proof of the same canonical conversation. Native closure requires independent process and registry evidence.
+
 ### Mac broker control
 
 The signed supervisor gives the private `host` process an enrolled root and
@@ -224,9 +244,24 @@ accepts Claude callbacks on the pinned listener, rejects unrelated kernel
 peers before reading and uses the receipts from its own dispatches.
 
 The repository ships a disabled Mac host template. The signed supervisor
-must supply the private control socket, verified enrollment and dispatch
-and lifecycle triggers before the Mac routes can run. The Linux debug
-fixture uses a separate loopback installation and recorded provider facts.
+must supply the private control socket and protected per-conversation binding
+before a proof message can run. In pending mode the shim handles MCP setup and
+offers only `checklist_conversation_proof`. The initial list triggers one delivery
+attempt. The broker requires a successful pinned relay write, the exact sealed
+value on the same shim, and a fresh supervisor check before signing. The
+supervisor checks isolation again and writes the admission byte after the server
+enrolls the binding. The shim then advertises the normal catalog. Pending mode
+expires within 60 seconds and ends on control or conversation loss, an invalid
+proof call or failed verification. A lost proof-backed refresh requires a fresh
+channel and native proof.
+
+The bundled supervisor refuses until a qualified provider supplies continuous
+isolation and a protected launch observation. The Mac CLI route needs a
+launcher that owns provider stdout and binds its Claude init or Codex start,
+resume or exec frame to one kernel-pinned shim. The broker parser shares the
+existing 6A version pins. Ordinary desktop dispatch and lifecycle reporting require
+verified enrollment and their respective triggers. The Linux debug fixture uses
+a separate loopback installation and recorded provider facts.
 
 Start the broker with `action.kind=desktop` after native enrollment. Pass
 the `BrokerBinding` from the attested enrollment, project ID, canonical
@@ -235,6 +270,10 @@ session ID and recipient generation with the provider fields. Wait for
 `dispatch` or `lifecycle` command and read its reply before sending the
 next command. Keep the same connection for lifecycle observations after
 the original process exits.
+For a generation-bound Claude Desktop registration, provide the original
+provider `reported_uuid` in the private host record. The broker matches the
+signed process to the canonical generation and the native registry to the
+reported UUID. Dispatch and closure use the canonical server target.
 
 ### Codex ticket handoff
 
@@ -279,8 +318,9 @@ preparation, an absent or mismatched event leaves the effect unresolved.
 
 The protected event contract is exercised by fixtures. The checkout contains
 no verified installed Codex emitter for the protected create reply or the
-draft-specific owner input event. The composer remains the available route
-when the broker cannot qualify the source.
+draft-specific owner input event. The composer with owner Send remains an
+app-level handoff fallback when the broker cannot qualify the source. It
+supplies no conversation delivery proof.
 
 The installed supervisor must establish both the enrollment qualification
 connection and the desktop reporting connection for the same provider
@@ -339,12 +379,18 @@ channel reader to adapters after they independently establish native identity
 and isolation. Linux `SO_PEERPIDFD` pins the connection peer. Per-read
 `SCM_CREDENTIALS` require the original sender even
 if a conversation passes the descriptor to another process.
+Before executing or retrying a send, the broker resolves the connected peer
+socket through the kernel and checks that the pinned shim is its sole holder
+across the visible process descriptor tables. The supervisor must place the
+broker where it can enumerate all possible holders and keep the allocation
+isolated between observations. An incomplete inventory refuses execution.
 
 Configure the native MCP process as
 `checklist provider-channel <private-socket-path> <canonical-origin>`.
 The root-owned channel socket accepts only the isolated shim allocated to it.
-The bridge waits for the verified broker before entering the ordinary stdio
-shim. Its catalog has only diagnostics if there is no verified channel.
+The bridge disables dumpability before opening the connection and enters the
+ordinary stdio shim in the same process with a close-on-exec descriptor. The
+catalog has only diagnostics if there is no verified channel.
 The broker rechecks peer and launch identity on reads. It rechecks the
 installation record before enrollment and attested refresh. An
 unrecoverable refresh closes the channel for fresh supervisor provisioning.

@@ -3,15 +3,20 @@
 
 #[cfg(target_os = "linux")]
 mod git;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 mod paths;
 #[cfg(any(target_os = "linux", test))]
 mod registration;
 #[cfg(target_os = "linux")]
 mod snapshot;
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod workspace;
+
 #[cfg(target_os = "linux")]
-pub use snapshot::{BoundWorkspace, CapturedSource, stage};
+pub use snapshot::{CapturedSource, stage};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+pub use workspace::BoundWorkspace;
 
 #[cfg(any(target_os = "linux", test))]
 pub use registration::{MachineProof, SourceSigner};

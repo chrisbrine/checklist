@@ -22,7 +22,7 @@ No project setting changes protected ownership, human authorship, evidence or de
 
 Changing a key prefix affects **new tickets, Triages and Epics only**. Existing keys, aliases, links and external references keep their original values. Separate project-wide monotonic counters for tickets, Triages and Epics never reset on a prefix change, and retired keys are not reused. Prefixes can match across projects because all resolution remains scoped by stable project UUID. Renaming a project or replacing its icon never creates a new project or changes its root binding.
 
-Enrolled workers may import/clear project icons and change archive storage settings while `agent_rule_changes=allowed`. Icon sources must stay inside the actual workspace and enrolled project; the service reads through a checked descriptor. Root moves and the switch itself remain owner actions.
+Enrolled workers may import/clear project icons and change archive storage settings while `agent_rule_changes=allowed`. Agent icon paths must stay inside the actual workspace and enrolled project. The verified native broker reads through a checked descriptor. Root moves and the switch itself remain owner actions.
 
 ## Icons that remain readable and portable
 
@@ -60,6 +60,8 @@ Exports preserve necessary historical assistant labels/opaque identity snapshots
 ## Saving, proposals and validation
 
 Agents apply project settings through `project_settings_save`, `project_edit` and `project_archive` (owner decision, 18 October 2026: Checklist is built for AI agents). Each agent change records agent provenance. The owner can limit a project to app-only changes with the policy switch `agent_rule_changes=owner_only`; only the owner moves that switch. Enrolled agents can import or clear a project icon through `project_icon_import/clear` and manage archive cleanup through `archive_storage_settings` and `cleanup_job_list/get/cancel/retry` while `agent_rule_changes=allowed`, with agent provenance. Icon imports stay within the caller’s actual workspace and project root; cleanup retains every hold and deletion fence. Save with an expected settings revision and a durable command receipt. Conflicts preserve the draft and show changed fields; invalid icons or reference revisions fail without partly changing identity.
+
+An agent's settings save writes ordinary notices to the affected Active tickets in bounded pages within the same save transaction.
 
 The native form saves identity, brief and defaults directly when the workflow matches its saved baseline; it omits the policy proposal and leaves the policy revision unchanged. Workflow changes require a matching preview, then save the settings and previewed policy proposal in one `project_settings_save` transaction. A validation error, stale proposal or revision conflict leaves all of them unchanged. There is no second policy save that can fail after identity already committed. Managed-icon import/replacement remains its own guarded transaction and never removes the Finder original. A prefix change affects future keys, keeps the monotonic counter and leaves existing keys untouched.
 

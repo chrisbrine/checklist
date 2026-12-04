@@ -108,7 +108,126 @@ pub(crate) fn assess_fixture(
 }
 
 const RULE: &str = "rust-expect:clippy::too_many_lines";
+const NESTING: &str = "rust-expect:clippy::excessive_nesting";
 const PATH: &str = "server/test.rs";
+const MAC_DEFAULT: &str = "aarch64-apple-darwin:default";
+const MAC_ASSEMBLED: &str = "aarch64-apple-darwin:assembled-3i";
+const LINUX_DEFAULT: &str = "x86_64-unknown-linux-gnu:default";
+const LINUX_ASSEMBLED: &str = "x86_64-unknown-linux-gnu:assembled-3i";
+const CONFIGURATIONS: [&str; 5] = [
+    MAC_DEFAULT,
+    MAC_ASSEMBLED,
+    LINUX_DEFAULT,
+    LINUX_ASSEMBLED,
+    UNLABELLED,
+];
+
+fn measured_file(rule: &str, path: &str, value: usize, configs: &[&str]) -> Finding {
+    let mut finding = Finding::new(rule, path, value, 3).at(path, 8);
+    finding.clippy = true;
+    finding.compiler_configurations = configs
+        .iter()
+        .filter(|config| **config != UNLABELLED)
+        .map(|config| (*config).into())
+        .collect();
+    finding
+}
+
+fn assess_file_cap(recorded: &Finding, finding: &Finding, configs: &[&str]) -> super::Assessment {
+    let registry = Registry {
+        entries: vec![Entry::from(recorded)],
+    };
+    let mut coverage = Coverage::default();
+    for config in configs {
+        coverage.add(config);
+    }
+    compare(
+        &index(&registry, false).unwrap(),
+        &BTreeMap::new(),
+        std::slice::from_ref(finding),
+        &coverage,
+    )
+}
+
+#[test]
+fn nesting_file_cap_matches_every_compiler_configuration() {
+    let recorded = measured_file(NESTING, PATH, 8, &[MAC_ASSEMBLED]);
+    for config in CONFIGURATIONS {
+        let measured = measured_file(NESTING, PATH, 8, &[config]);
+        let result = assess_file_cap(&recorded, &measured, &[config]);
+        assert!(result.issues.is_empty(), "{config}: {:?}", result.issues);
+        assert_eq!(result.covered, 1, "{config}");
+        assert_eq!(result.clippy_pending, 0, "{config}");
+    }
+}
+
+#[test]
+fn nesting_file_cap_rejects_growth_and_new_files_in_every_configuration() {
+    let recorded = measured_file(NESTING, PATH, 8, &[MAC_ASSEMBLED]);
+    for config in CONFIGURATIONS {
+        let grown = measured_file(NESTING, PATH, 9, &[config]);
+        let result = assess_file_cap(&recorded, &grown, &[config]);
+        assert_eq!(
+            result.issues,
+            [format!(
+                "{NESTING} {PATH}: file total 9 exceeds recorded cap 8"
+            )],
+            "{config}"
+        );
+
+        let other_path = "server/other.rs";
+        let new = measured_file(NESTING, other_path, 4, &[config]);
+        let result = assess_file_cap(&recorded, &new, &[config]);
+        assert!(result.issues.contains(&format!(
+            "{NESTING} {other_path}: file total 4 exceeds recorded cap 0"
+        )));
+    }
+}
+
+#[test]
+fn configuration_dependent_file_caps_require_matching_labels() {
+    let recorded = measured_file(RULE, PATH, 80, &[MAC_ASSEMBLED]);
+    for configs in [&[MAC_ASSEMBLED][..], &[UNLABELLED]] {
+        let measured = measured_file(RULE, PATH, 80, configs);
+        assert!(
+            assess_file_cap(&recorded, &measured, configs)
+                .issues
+                .is_empty()
+        );
+    }
+    for configs in [&[MAC_DEFAULT][..], &[MAC_ASSEMBLED, LINUX_DEFAULT]] {
+        let measured = measured_file(RULE, PATH, 80, configs);
+        let result = assess_file_cap(&recorded, &measured, configs);
+        assert!(result.issues.contains(&format!(
+            "{RULE} {PATH}: file total 80 exceeds recorded cap 0"
+        )));
+    }
+}
+
+#[test]
+fn unseen_nesting_labels_do_not_establish_staleness() {
+    let recorded = measured_file(NESTING, PATH, 8, &[MAC_ASSEMBLED]);
+    let registry = Registry {
+        entries: vec![Entry::from(&recorded)],
+    };
+    let baseline = index(&registry, false).unwrap();
+    let mut coverage = Coverage::default();
+    for config in [None, Some(MAC_DEFAULT)] {
+        if let Some(config) = config {
+            coverage.add(config);
+        }
+        let result = compare(&baseline, &BTreeMap::new(), &[], &coverage);
+        assert_eq!(result.clippy_pending, 1);
+        assert!(result.issues.is_empty());
+    }
+    coverage.add(MAC_ASSEMBLED);
+    let result = compare(&baseline, &BTreeMap::new(), &[], &coverage);
+    assert_eq!(result.clippy_pending, 0);
+    assert_eq!(
+        result.issues,
+        [format!("unmatched registry entry: {NESTING} {PATH}")]
+    );
+}
 
 fn expectation(subject: &str, line: usize) -> Finding {
     let mut finding = Finding::new(RULE, format!("{PATH}::{subject}"), 1, 0).at(PATH, line);
@@ -134,6 +253,31 @@ fn compiler_totals_use_all_recorded_caps_in_the_same_file() {
     assert_eq!(
         assess_fixture(&expectations[..1], &[measured(160)], 80).len(),
         1
+    );
+}
+
+#[test]
+fn explicit_file_cap_includes_item_diagnostics() {
+    let recorded = measured_file(RULE, PATH, 80, &[MAC_DEFAULT]);
+    let baseline = Registry {
+        entries: vec![Entry::from(&recorded)],
+    };
+    let expect = expectation("run", 1);
+    let exceptions = Registry {
+        entries: vec![lint_exception(&expect, 80)],
+    };
+    let measured = measured_file(RULE, PATH, 81, &[MAC_DEFAULT]);
+    let result = compare(
+        &index(&baseline, false).unwrap(),
+        &index(&exceptions, true).unwrap(),
+        &[expect, measured],
+        &complete_coverage(),
+    );
+    assert_eq!(
+        result.issues,
+        [format!(
+            "{RULE} {PATH}: file total 81 exceeds recorded cap 80"
+        )]
     );
 }
 
@@ -185,5 +329,22 @@ fn exceptions_require_a_review_attempt_and_allowed_reason() {
     assert!(index(&reviewed, true).is_ok());
     assert!(
         toml::from_str::<Registry>(&complete.replace("applied-migration", "temporary")).is_err()
+    );
+}
+
+#[test]
+fn rollout_annotation_is_metadata_and_does_not_authorize_ratchet_growth() {
+    let text = r#"entries = [{ rule = "source-file-lines", subject = "a", cap = 401, added = "2026-12-03 limits-2" }]"#;
+    let registry: Registry = toml::from_str(text).unwrap();
+    assert!(
+        registry
+            .serialize()
+            .unwrap()
+            .contains("2026-12-03 limits-2")
+    );
+    let baseline = index(&registry, false).unwrap();
+    assert_eq!(
+        ratchet(&BTreeMap::new(), &baseline, &Moves::default()).len(),
+        1
     );
 }

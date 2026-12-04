@@ -1,0 +1,26 @@
+# The shared maintenance sites used while the application is stopped.
+http://checklist.{$DOMAIN}, http://checklist-objects.{$DOMAIN} {
+	log {
+		output discard
+	}
+	respond 404
+}
+
+checklist.{$DOMAIN}, checklist-objects.{$DOMAIN} {
+	tls internal
+	header X-Checklist-Maintenance closed-v1
+	log {
+		output discard
+	}
+	@outside not remote_ip 192.168.86.0/24 100.64.0.0/10
+	@waiting {
+		host checklist.{$DOMAIN}
+		method GET
+		expression `{http.request.uri} in ['/healthz', '/health/live']`
+	}
+	route {
+		respond @outside 403
+		respond @waiting 503
+		respond 404
+	}
+}

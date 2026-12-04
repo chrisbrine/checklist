@@ -1,5 +1,6 @@
 use super::*;
 use crate::transfer_edge::GLOBAL_LIMIT;
+use std::{future::poll_fn, pin::pin, task::Poll};
 
 mod exact;
 pub(super) use exact::exact;
@@ -32,9 +33,9 @@ async fn fill_issuer_capacity(
     let first_upload = fx.put(&first_issuer, 1_048_576, [0; 32]).await;
     let second_upload = fx.put(&first_issuer, 1_048_576, [0; 32]).await;
     let idle = rss();
-    held.push(stall(fx, front, &first_upload.grant).await);
+    held.push(admitted_stall(fx, front, &first_upload.grant).await);
     fx.wait_admissions(1).await;
-    held.push(stall(fx, peer, &second_upload.grant).await);
+    held.push(admitted_stall(fx, peer, &second_upload.grant).await);
     fx.wait_admissions(2).await;
     let mut replay = stall(fx, peer, &first_upload.grant).await;
     assert_eq!(status(&mut replay).await, 429);
@@ -53,7 +54,7 @@ async fn fill_global_capacity(
         let issuer = fx.issuer().await;
         for edge in [front, peer] {
             let upload = fx.put(&issuer, 1_048_576, [0; 32]).await;
-            held.push(stall(fx, edge, &upload.grant).await);
+            held.push(admitted_stall(fx, edge, &upload.grant).await);
             fx.wait_admissions(held.len() as i64).await;
         }
     }
@@ -72,7 +73,7 @@ async fn verify_capacity_recovery(
 
     drop(held.pop());
     fx.wait_admissions(31).await;
-    let recovery = stall(fx, peer, &extra.grant).await;
+    let recovery = admitted_stall(fx, peer, &extra.grant).await;
     fx.wait_admissions(32).await;
     drop(recovery);
     drop(held);
@@ -109,6 +110,54 @@ pub(super) async fn stall(
         .unwrap();
     tls.write_all(&[0u8; 8192]).await.unwrap();
     tls
+}
+
+pub(super) async fn admitted_stall(
+    fx: &Fixture,
+    gateway: &Gateway,
+    grant: &SignedTransfer,
+) -> TlsStream<TcpStream> {
+    // The two-connection control lane can refuse admission while existing
+    // streams recheck. Retry only a proved pre-admission 429, never an upload
+    // already admitted: its one-shot grant cannot be reused.
+    let admission = async {
+        loop {
+            let mut wire = stall(fx, gateway, grant).await;
+            let Some(refusal) = capacity_refusal(fx, grant, &mut wire).await else {
+                return wire;
+            };
+            assert_eq!(refusal, 429);
+            assert_eq!(fx.admissions(Some(id(grant)), false).await, 0);
+            drop(wire);
+            sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), admission)
+        .await
+        .expect("capacity fixture did not obtain a durable admission")
+}
+
+async fn capacity_refusal(
+    fx: &Fixture,
+    grant: &SignedTransfer,
+    wire: &mut TlsStream<TcpStream>,
+) -> Option<u16> {
+    let mut admission = pin!(wait_grant_admission(fx, grant));
+    let mut refusal = pin!(status(wire));
+    poll_fn(|context| {
+        if admission.as_mut().poll(context).is_ready() {
+            Poll::Ready(None)
+        } else {
+            refusal.as_mut().poll(context).map(Some)
+        }
+    })
+    .await
+}
+
+async fn wait_grant_admission(fx: &Fixture, grant: &SignedTransfer) {
+    while fx.admissions(Some(id(grant)), true).await == 0 {
+        sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn rss() -> u64 {

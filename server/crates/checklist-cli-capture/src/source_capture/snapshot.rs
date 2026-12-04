@@ -1,17 +1,15 @@
 use super::{
     git::Git,
-    paths::{Leaf, Observation, open_root, refused, relative},
+    paths::{Leaf, Observation, refused, relative},
+    workspace::{BoundWorkspace, unnamed_stage},
 };
-use checklist_client::commands::BrokerBinding;
 use ring::digest::{Context, SHA256, digest};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{File, OpenOptions},
+    fs::File,
     io::{self, Read, Seek, Write},
-    os::unix::fs::OpenOptionsExt,
-    path::{Path, PathBuf},
 };
 
 mod instructions;
@@ -22,52 +20,6 @@ const MAX_BYTES: u64 = 500 * 1024 * 1024;
 const MAX_LINKS: usize = 32;
 const MAGIC: &[u8] = b"checklist-source/1\n";
 
-pub struct BoundWorkspace {
-    path: PathBuf,
-    descriptor: File,
-    pin: (u64, u64),
-}
-
-impl BoundWorkspace {
-    /// Call in the trusted host after 6A verifies the process and channel and
-    /// obtains the canonical workspace from the provider's launch observation.
-    pub fn from_observed_root(path: &Path, binding: &BrokerBinding) -> io::Result<Self> {
-        binding.validate().map_err(|_| refused("ROOT_MISMATCH"))?;
-        if !matches!(
-            (binding.provider.as_str(), binding.binding_scope.as_str()),
-            ("codex", "codex_cli") | ("claude", "claude_cli")
-        ) {
-            return Err(refused("ROOT_MISMATCH"));
-        }
-        let descriptor = open_root(path)?;
-        let pin = identity(&descriptor)?;
-        let tuple = (
-            "checklist-cli-workspace-v1",
-            &binding.root_ref,
-            pin.0.to_string(),
-            pin.1.to_string(),
-        );
-        if sha(&serde_jcs::to_vec(&tuple).map_err(io::Error::other)?)
-            != binding.root_fingerprint.to_string()
-        {
-            return Err(refused("ROOT_MISMATCH"));
-        }
-        Ok(Self {
-            path: path.into(),
-            descriptor,
-            pin,
-        })
-    }
-
-    /// Confirm that the observed path still resolves to the pinned workspace root.
-    pub fn verify(&self) -> io::Result<()> {
-        if identity(&open_root(&self.path)?)? != self.pin {
-            return Err(refused("ROOT_MISMATCH"));
-        }
-        Ok(())
-    }
-}
-
 /// Capture into an unnamed file that is released when its last descriptor closes.
 /// The upload starts at offset zero and uses the returned length and digest.
 pub fn stage(
@@ -75,12 +27,7 @@ pub fn stage(
     additional_paths: &[String],
     verify_conversation: impl Fn() -> io::Result<()>,
 ) -> io::Result<(File, CapturedSource)> {
-    let mut archive = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .mode(0o600)
-        .custom_flags(libc::O_TMPFILE | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open("/tmp")?;
+    let mut archive = unnamed_stage()?;
     let metadata = capture(
         workspace,
         additional_paths,
@@ -89,11 +36,6 @@ pub fn stage(
     )?;
     archive.rewind()?;
     Ok((archive, metadata))
-}
-
-fn identity(directory: &File) -> io::Result<(u64, u64)> {
-    let observation = Observation::from(&directory.metadata()?);
-    Ok((observation.device, observation.inode))
 }
 
 /// Object proof and signed metadata. The upload must use this exact length and

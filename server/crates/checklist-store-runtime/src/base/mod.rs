@@ -10,18 +10,17 @@ use sqlx::{PgPool, Postgres, Transaction};
 
 use crate::admission::AdmissionKey;
 
+pub(crate) use checklist_store_core::Lane;
 pub use checklist_store_core::{
     Error, Identity, InitialMode, SqlState, lock_record_order, postgres,
 };
-pub(crate) use checklist_store_core::{Lane, check_identity};
 pub use promotion::CutoverProof;
-pub(crate) use promotion::mark_semantic;
 
 pub struct Store {
     pub(crate) primary: std::sync::Arc<Primary>,
     pub(crate) identity: Identity,
     pub(crate) admission_key: std::sync::Arc<AdmissionKey>,
-    pub(crate) admission: checklist_store_admission::AdmissionStore,
+    pub(crate) admission: std::sync::Arc<checklist_store_admission::AdmissionStore>,
 }
 
 impl Store {
@@ -40,10 +39,10 @@ impl Store {
         let admission_key = std::sync::Arc::new(admission_key);
         Self {
             identity: primary.identity(),
-            admission: checklist_store_admission::AdmissionStore::new(
+            admission: std::sync::Arc::new(checklist_store_admission::AdmissionStore::new(
                 primary.clone(),
                 admission_key.clone(),
-            ),
+            )),
             primary,
             admission_key,
         }

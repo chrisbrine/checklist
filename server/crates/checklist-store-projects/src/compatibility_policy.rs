@@ -159,11 +159,7 @@ fn validate_raw_policy(raw: &Value, current: &Value) -> Result<(), Fault> {
     {
         return Err(Fault::code("INVALID_INPUT"));
     }
-    if let Some(proposed_switch) = raw.get("agent_rule_changes")
-        && proposed_switch != &current["policy"]["agent_rule_changes"]
-    {
-        return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
-    }
+    require_current_rule_switch(raw, current)?;
     if let Some(assistant) = raw.get("assistant_relay_grants")
         && assistant
             .as_object()
@@ -173,6 +169,27 @@ fn validate_raw_policy(raw: &Value, current: &Value) -> Result<(), Fault> {
     }
     validate_policy_values(raw)?;
     validate_lane_capacities(raw)?;
+    Ok(())
+}
+
+pub fn require_current_rule_switch(raw: &Value, current: &Value) -> Result<(), Fault> {
+    if let Some(proposed_switch) = raw.get("agent_rule_changes")
+        && proposed_switch != &current["policy"]["agent_rule_changes"]
+    {
+        return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
+    }
+    Ok(())
+}
+
+pub async fn retire_icon_reference(db: &mut PgConnection, project: &str) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE checklist.object_references SET active=false
+         WHERE project_id=$1 AND ref_id=$1 AND ref_kind IN ('project','project_icon')
+           AND representation='icon' AND active",
+    )
+    .bind(project)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

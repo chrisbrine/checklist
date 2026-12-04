@@ -263,16 +263,8 @@ async fn request_exact_approval(
         "target_attachment_id":artifact,"target_manifest_id":manifest,"review_request_id":human_gate,
         "questions":[{"id":"approve","type":"approval","prompt":format!("Approve the exact original of {artifact}?")}],
     })).await, "request signed approval for the exact artifact").await;
-    let review = || {
-        server.get_query(
-            "/v1/queries/review_context",
-            &server.db.owner,
-            &[
-                ("project_id", PROJECT),
-                ("review_request_id", human_gate.as_str()),
-            ],
-        )
-    };
+    let path = format!("/v1/projects/{PROJECT}/review-requests/{human_gate}/context");
+    let review = || server.get(&path, &server.db.owner);
     let (_, observed) = json_response(review(), StatusCode::OK).await;
     let (_, unchanged) = json_response(review(), StatusCode::OK).await;
     assert_eq!(observed["data"]["target_manifest"]["id"], manifest);

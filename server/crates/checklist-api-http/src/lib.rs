@@ -2,8 +2,15 @@
 
 pub mod agents;
 pub mod desktop_observations;
-pub mod host_attestation;
-pub mod identity;
+pub use checklist_api_identity::host_attestation;
+
+pub mod identity {
+    pub use checklist_api_identity::identity::{
+        OWNER_REAUTH_CHALLENGE, OWNER_REAUTH_FINISH, ProjectResponse, StrictJson, owner_headers,
+        router,
+    };
+    pub(crate) use checklist_api_identity::identity::{bearer, field};
+}
 pub mod native_handoff;
 pub mod owner_inbox;
 pub mod owner_settings_slice;
@@ -55,5 +62,4 @@ pub mod project_transfer;
 pub mod retention_records;
 pub mod review;
 
-pub mod object_retention;
-pub mod object_routes;
+pub use checklist_api_objects::{object_retention, object_routes};

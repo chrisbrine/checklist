@@ -386,11 +386,25 @@ async fn race_move_and_cancel(
         .await
         .unwrap();
     let second = tokio::sync::Notify::new();
-    let moving = server.agent_command("group_membership", &move_args, a, &move_admission);
+    // The external waiter observer can outlast the ordinary 500 ms lock budget.
+    // Give only these two transactions time to reach the controlled race.
+    let moving = server.agent_command(
+        "group_membership",
+        &move_args,
+        a,
+        &move_admission,
+        Some("4s"),
+    );
     let transitioning = async {
         second.notified().await;
         server
-            .agent_command("triage_transition", &stale_args, a, &stale_admission)
+            .agent_command(
+                "triage_transition",
+                &stale_args,
+                a,
+                &stale_admission,
+                Some("4s"),
+            )
             .await
     };
     let release = async {

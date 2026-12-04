@@ -21,17 +21,54 @@ sizes below count only `data`, so their sum is lower than the table's measured t
 | sqlite_sequence | 1 | 6 | 6 | Read the allocated event high-water separately. Set the head to the greater of this value and the greatest retained sequence. Reserve original event IDs; preserve gaps and deleted tails. The schema allocator stays internal. |
 
 Largest examined record identifier width was 79 bytes. Largest examined event actor and
-command principal width was 146 bytes. The cursors and storage indexes are rebuilt from the
-new authority, rows and derived state. For each project, status, tag, group, task,
+command principal width was 146 bytes. Rebuild storage indexes from the imported rows
+and issue new cursors under destination authority. The destination's Agents cursor
+revision frontier starts at zero. Clear `agents_scope_revision` after the import
+triggers build the indexes, leaving no scope revision rows ([index finalization](../../server/crates/checklist-store-records/src/importer/project/indexes.sql#L5-L7)).
+For each project, status, tag, group, task,
 message, request, delivery and media-round deletion receipt, copy SQLite
 `records.rowid` from the fenced snapshot to the target's private `storage_order`.
-Both group kinds use the same source order.
+Both group kinds use the same source order. Command row IDs belong to the separate
+SQLite command table and do not advance the record order or target allocator.
 Keep cross-project order where the projection uses it and keep the original order
 within each project for inbox delivery. Begin shared live allocation above the
 greatest imported ordinal. Publish neither source row IDs nor target ordinals.
 Known events on a scoped project, ticket, Epic or Triage keep project history
 visibility. Conversation events retain the participant boundary. The exporter's
 unknown event variant and events without a proved visible scope stay owner-only.
+
+## Value comparison
+
+The verifier compares typed canonical values. Object key order follows UTF-16
+code units, and array order and duplicate elements are significant. JSON numbers
+compare as exact decimal values, including values outside the IEEE 754 safe
+integer range. Equivalent decimal spellings represent the same JSON number.
+A number, numeric string, boolean, byte string, null and absent member have
+distinct representations. Offset-bearing strings embedded in JSON keep their
+original text.
+
+The following conversions occur at named storage boundaries.
+
+| Rule | Accepted representation | Refused near match |
+| --- | --- | --- |
+| Portable wide integer | The exporter writes source integers with magnitude at least 2^53 as canonical decimal strings. The source-to-export check applies that rule on the SQLite side. | A PostgreSQL JSON number cannot match a string retained from the export. |
+| Typed integer or byte count | The source reader decodes integer fields and canonical base-ten strings for their declared numeric SQL columns, ordinals, sizes and counters. | Reject booleans, fractional numbers, signs on positive strings, leading zeroes and surrounding whitespace. PostgreSQL numeric columns must return JSON integers. |
+| Typed flags | The projected default is false for absent or null optional flags. Compact inventory executable flags use integer 0 or 1 and are decoded before comparison. | Reject storage flags supplied as strings or numbers and compact flags supplied as booleans. |
+| Typed timestamp | A timestamp with `Z` or a numeric offset and up to six fractional digits maps to its UTC instant. The separately declared replay sentinel remains `infinity`. | Reject missing offsets, excess precision and changes to any JSON text timestamp. |
+| PostgreSQL digest column | The PostgreSQL accessor decodes the `\x` prefix and exactly 64 lowercase hexadecimal digits. Source digest text stays exact. | Reject non-hex, wrong lengths, uppercase and unprefixed target values. |
+| UUID column | A dashed UUID can be encoded in either hex case. Its typed destination form is lowercase and dashed. | Reject braces, undashed values and non-UUID text. Legacy identifiers that use text columns keep their exact bytes. |
+| Unordered inventories | Compare row membership and multiplicity independently of retrieval order. Order files and entries by their defined keys before hashing. | Reject a missing, changed or repeated occurrence. Keep the order of JSON arrays, payload parts and source ordinals. |
+
+Swift retention marks use their stored binary64 seconds and the documented
+microsecond rounding before deriving command deadlines. The source policy
+transforms and exact redaction variants below still apply to their named fields.
+
+The destination's typed-record triggers index retained strings and object keys up
+to 512 UTF-8 bytes. Preserved source payloads contribute matches to existing Epic
+IDs under their source identities. The verifier compares all resulting edges,
+including reference tokens used by Epic deletion, attachment retention, object
+cleanup by ID or key, and media deletion. Unprovable payloads keep their separate
+typed proof records.
 
 ## Record types
 
@@ -91,6 +128,22 @@ session, attempts, recipient, orchestration and delegation snapshots. Check cano
 old-current equality before mapping. Mint a strictly newer generation on re-enrollment.
 Unknown generations stay historical/fenced; do not represent them as an active binding.
 
+### Conversation proof at cutover
+
+The legacy store has no native conversation proof state. Preserve the fenced
+session history above and apply [the destination migration](../../server/crates/checklist-store-core/migrations/070201_conversation_proof.sql).
+
+| Destination object | Move disposition |
+|---|---|
+| `sessions.reported_conversation_uuid`, `sessions.conversation_proof_location`, `sessions.reported_uuid_collision` | Require SQL NULL on every imported session. Legacy conversation identifiers remain historical. Fresh destination activity can record proof, reports and collision flags after cutover. |
+| `sessions_live_reported_claude_uuid` | Install and audit the partial unique index. Its imported UUID claim set is empty. |
+| `agents_conversation_proof_location()` and the `agents_roster_sessions.agents_conversation_proof_location` trigger | Install and audit both definitions and pin the routine ACL. With the imported proof fields unset, roster items retain their independent historical projection without proof, report or collision fields. |
+| `sessions.agents_conversation_proof_changed` trigger | Install and audit it. Subsequent proof field updates invoke the existing roster refresh. |
+| `auth_challenges` and `identity_challenge_bindings` | The existing destination challenge tables start empty. UUID claims and collision flags use the session fields above. |
+
+The expected target graph includes the session fields, empty challenge relations,
+derived roster rows, schema definitions and deployment ACLs.
+
 ### Registered families absent from the measured snapshot
 
 These rows complete the 64-family Swift registry. Preserve original IDs, project
@@ -125,6 +178,45 @@ validate before promotion.
 | `media_round_manifest` | media_records, payloads and object_references | Bind exact round version, ordered item/target identities, digests and published refs. Keep immutable proof subject to original deletion rules. |
 | `media_suggestion` | media_records | Bind item, candidate/target and original source, revision, suggestion and immutable authorship. Never imply an owner decision. |
 | `recipient_target` | recipient_targets | Copy stable ID, scoped profile/session and session revision, task scope, principal, sender authorization scope and original incarnation/300 s expiry. Preserve attributable routing history and linked replies. Quarantine every imported target, including unexpired bindings. |
+
+Set `object_references.linked_at` to the sealed capture time for every imported
+object edge, including primary, live and historical references. Primary edges
+use the bundle's `captured_at` directly. Derived edges inherit that time from
+the imported object's `created_at`
+([primary edges](../../server/crates/checklist-store-records/src/importer/project/records/storage/references.rs#L114-L125),
+[media edges](../../server/crates/checklist-store-records/src/importer/project/records/storage/media_links.rs#L247-L256),
+[historical artifact edges](../../server/crates/checklist-store-records/src/importer/project/records/storage/artifact_links.sql#L40-L45)).
+
+Set active media terminal membership (`media_terminal_links` with a null
+`unlinked_at`) to PostgreSQL's `-infinity` for `linked_at`. This is the baseline
+for captured membership without native link history ([index finalization](../../server/crates/checklist-store-records/src/importer/project/indexes.sql#L1-L3)).
+
+The verifier enumerates file authorities from the captured SQLite rows. It binds
+originals, previews, icons, execution output, source captures, deletion and import
+dispositions, and historical catalogs to their exact source records and locators.
+Verify relative locators or resolve absolute locators only against the preserved
+source root and recorded relocation bindings. A rehearsal uses the original
+root recorded in its protected backup when a copied store retains absolute
+locators. Check any allowed file omission
+against the stored loss or cleanup proof. An older snapshot without a managed
+loss protocol may use an `already_missing` descriptor only if the cleanup
+receipt lacks an absence protocol and the descriptor does not mark absence
+without unlink. A capture-side inventory entry cannot
+supply its own owner, path or reason for absence. A matching import job can
+prove retained preview bytes. Its last-known digest and size do not change the
+Swift preview descriptor used to identify a loss or cleanup proof. Uncommitted import bytes,
+pending deletion bytes and retained unavailable originals stay in the verified
+private import namespace. They confer no active application reference. A
+receipt-less finalized import requires exactly one original descriptor. It
+keeps either the separately verified scoped object or its exact recorded loss.
+
+The signed target graph includes the verified schema definitions and pinned
+deployment ACLs for the schema, relations, columns, routines and domains. The
+audit pins the event parent's table defaults and checks each monthly partition
+against them. Garage must list exactly the journaled object keys and namespace
+token with no unfinished uploads.
+Cutover compares a fresh SQL graph digest before promotion under the same lock
+and reads the pre-promotion replay rows in that SQL snapshot.
 
 ## Metadata dispatch
 

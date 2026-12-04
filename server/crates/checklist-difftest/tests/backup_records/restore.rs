@@ -154,7 +154,8 @@ async fn submit_verified_preview(
             },
         )
         .await,
-        "FORBIDDEN",
+        // docs/server/api.md: fresh invalid owner proof refuses before admission.
+        "OWNER_PROOF_REFUSED",
     );
     assert!(
         api::decode_arguments(

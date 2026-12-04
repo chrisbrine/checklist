@@ -4,25 +4,31 @@ set -euo pipefail
 umask 077
 check_gate_quality() {
     local checker=$name-quality
-    local -a flags=()
-    if $has_assembly || $has_native_component; then flags+=(--clippy-assembled); fi
+    local -a flags=(--clippy-assembled)
+    if [[ ${CHECKLIST_GATE_STRICT:-false} == true ]]; then flags+=(--strict-clippy); fi
+    # The rustc metadata probe creates a temporary directory in its cwd.
     create_container 6g --name "$checker" --network "$network" --cgroupns private \
-        -v "$lane:/scratch" -w /scratch/server --user "$(id -u):$(id -g)" \
+        "${external_mounts[@]}" -v "$lane/server:/scratch/server" \
+        -v "$lane/cargo:/scratch/cargo" -w /scratch/server --user "$(id -u):$(id -g)" \
         -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
         "$rust_image" sh scripts/check-quality.sh "${flags[@]}"
-    timeout -k 5 600 docker start --attach "$checker" </dev/null
+    timeout -k 5 600 docker start --attach "$checker" </dev/null &
+    wait "$!"
 }
 
 build_selected_gates() {
     local -a helpers=() features=()
     local status=0 builder=$name-build
     if $has_client; then helpers+=(checklist); fi
+    if $has_stdio_fixture; then helpers+=(checklist-stdio-fixture); fi
     if $has_edge; then helpers+=(checklist-transfer-edge); fi
     if $has_assembly; then helpers+=(checklist-server); fi
+    if $has_native_capture; then helpers+=(native-capture); fi
     if $has_assembly || $has_native_component; then features=(--features assembled-3i); fi
 
     create_container 6g --name "$builder" --network "$network" --cgroupns private \
-        -v "$lane/server:/scratch/server" -v "$lane/cargo:/scratch/cargo" \
+        "${external_mounts[@]}" -v "$lane/server:/scratch/server" \
+        -v "$lane/cargo:/scratch/cargo" \
         -v "$work:/build-run" -w /scratch/server --user "$(id -u):$(id -g)" \
         -e CARGO_HOME=/scratch/cargo -e CARGO_BUILD_JOBS=8 -e CARGO_TERM_COLOR=never \
         -e SQLX_OFFLINE=true -e RUSTUP_TOOLCHAIN=1.96.0 "$rust_image" bash -euc '
@@ -33,17 +39,23 @@ build_selected_gates() {
                 fi
             }
             trap record_build_peak EXIT
+            : > /build-run/cargo-messages.json
             while [[ $1 != -- ]]; do
                 case $1 in
                     checklist) time cargo build --locked -p checklist-cli --bin checklist ;;
+                    checklist-stdio-fixture)
+                        time cargo build --locked -p checklist-cli-host --example checklist-stdio-fixture ;;
                     checklist-transfer-edge) time cargo build --locked -p checklist-objects --bin checklist-transfer-edge ;;
                     checklist-server) time cargo build --locked -p checklist-server --bin checklist-server ;;
+                    native-capture)
+                        time cargo test --locked -p checklist-cli-capture --lib --no-run --message-format=json \
+                            >> /build-run/cargo-messages.json ;;
                 esac
                 shift
             done
             shift
             time cargo test --locked -p checklist-difftest --no-run --message-format=json "$@" \
-                > /build-run/cargo-messages.json
+                >> /build-run/cargo-messages.json
         ' -- "${helpers[@]}" -- "${features[@]}" "${test_flags[@]}"
     builder_started=true
     timeout -k 5 1050 docker start --attach "$builder" </dev/null &
@@ -74,6 +86,27 @@ workspace=/scratch/server
 target=$workspace/target
 cd "$workspace/crates/checklist-difftest"
 export LD_LIBRARY_PATH="$target/debug/deps:$target/debug:$(rustc --print target-libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+run_gate_binary() {
+    local gate=$1
+    shift
+    if [[ $gate == harness ]]; then
+        local -x CHECKLIST_TEST_DATABASE_URL="$CHECKLIST_GATE_DIFFERENTIAL_URL"
+    fi
+    if [[ $gate == native_cli ]]; then
+        local status=0
+        # Only the opt-in pinned cases need root. The shared-host fixture
+        # uses an unprivileged peer socket in the ordinary scratch mount.
+        CHECKLIST_6A_SCRATCH="$CHECKLIST_TEST_S3_SCRATCH_DIR" \
+            setpriv --reuid "${CHECKLIST_GATE_USER%:*}" --regid "${CHECKLIST_GATE_USER#*:}" --clear-groups -- "$@" || status=$?
+        "$@" --ignored || status=$?
+        return "$status"
+    fi
+    if [[ -n ${CHECKLIST_GATE_USER:-} && " $CHECKLIST_GATE_ASSEMBLIES " != *" $gate "* ]]; then
+        setpriv --reuid "${CHECKLIST_GATE_USER%:*}" --regid "${CHECKLIST_GATE_USER#*:}" --clear-groups -- "$@"
+    else
+        "$@"
+    fi
+}
 resolve_parity_cases() {
     local gate binary source listing line case_name matches arg
     local found=' '
@@ -87,7 +120,7 @@ resolve_parity_cases() {
     selected=()
     for gate in "${gates[@]}"; do
         IFS=$'\t' read -r binary source < "/gate-tests/$gate"
-        listing=$("$target/$binary" --list --format terse "${scope_args[@]}") || return
+        listing=$(run_gate_binary "$gate" "$target/$binary" --list --format terse "${scope_args[@]}") || return
         matches=false
         while IFS= read -r line; do
             [[ $line == *": test" ]] || continue
@@ -117,7 +150,7 @@ failed=()
 for gate in "${gates[@]}"; do
     IFS=$'\t' read -r binary source < "/gate-tests/$gate"
     printf '     Running %s (target/%s)\n' "$source" "$binary" >&2
-    "$target/$binary" "$@" || failed+=("$gate")
+    run_gate_binary "$gate" "$target/$binary" "$@" || failed+=("$gate")
 done
 if (( ${#failed[@]} )); then
     if (( ${#gates[@]} == 1 )); then
@@ -145,7 +178,11 @@ selected = set(sys.argv[6 + helper_count:])
 container_target = Path("/scratch/server/target")
 package = Path("/scratch/server/crates/checklist-difftest")
 tests = {}
-binaries = {Path("debug") / name for name in helpers}
+capture_required = "native-capture" in helpers
+capture = None
+binaries = {Path("debug") / name for name in helpers if name not in ("native-capture", "checklist-stdio-fixture")}
+if "checklist-stdio-fixture" in helpers:
+    binaries.add(Path("debug/examples/checklist-stdio-fixture"))
 with messages.open() as stream:
     for line in stream:
         message = json.loads(line)
@@ -154,6 +191,12 @@ with messages.open() as stream:
         if status or message["reason"] != "compiler-artifact" or not message.get("executable"):
             continue
         artifact = message["target"]
+        if (capture_required and artifact["kind"] == ["lib"]
+                and artifact["name"] == "checklist_cli_capture" and message.get("profile", {}).get("test")):
+            if capture is not None:
+                sys.exit("Duplicate native capture fixture executable")
+            capture = Path(message["executable"]).relative_to(container_target)
+            binaries.add(capture)
         if artifact["kind"] == ["test"] and artifact["name"] in selected:
             binary = Path(message["executable"]).relative_to(container_target)
             source = Path(artifact["src_path"]).relative_to(package)
@@ -167,6 +210,8 @@ if status:
     sys.exit(0)
 if tests.keys() != selected:
     sys.exit(f"Missing service gate executables: {', '.join(sorted(selected - tests.keys()))}")
+if capture_required and capture is None:
+    sys.exit("Missing native capture fixture executable")
 for binary in binaries:
     destination = artifacts / "target" / binary
     destination.parent.mkdir(parents=True, exist_ok=True)
@@ -174,6 +219,8 @@ for binary in binaries:
 (artifacts / "tests").mkdir()
 for name, (binary, source) in tests.items():
     (artifacts / "tests" / name).write_text(f"{binary}\t{source}\n")
+if capture is not None:
+    (artifacts / "tests" / "native-capture").write_text(f"{capture}\n")
 PY
 }
 
@@ -226,6 +273,7 @@ create_container() {
     create_resource container create --rm --pull never \
         --memory "$memory" --memory-swap "$memory" \
         --label org.checklist.test=1 \
+        --label "com.docker.compose.project=$name" \
         --label "checklist.service-gates.run=$name" \
         --label "checklist.service-gates.slot=$slot" "$@"
 }
@@ -342,6 +390,11 @@ cleanup() {
         fi
     else
         echo "Could not verify container cleanup for $name." >&2
+        status=1
+    fi
+    if ! timeout -k 2 20 docker compose -p "$name" -f - down -v --remove-orphans \
+        <<< 'services: {cleanup: {image: scratch}}'; then
+        echo "Could not confirm disposable volume cleanup for $name." >&2
         status=1
     fi
     echo "Nalgrove service gates and cleanup: $((SECONDS - started))s"
@@ -485,6 +538,7 @@ slot_reclaimed() {
     local -a containers=() networks=()
     resources=$(slot_resources) || return "$?"
     [[ -n $resources ]] || return 0
+    if [[ ${role:-single} == audit ]]; then return 2; fi
     while read -r kind id; do
         case $kind in
             container) containers+=("$id") ;;
@@ -512,6 +566,7 @@ reserve_slot() {
     done
     if create_resource network network create --driver bridge --subnet "$subnet" \
         --label org.checklist.test=1 \
+        --label "com.docker.compose.project=$name" \
         --label "checklist.service-gates.run=$name" \
         --label "checklist.service-gates.slot=$slot" "$network"; then
         return 0
@@ -622,7 +677,7 @@ retire_stopped_containers() {
     done
 }
 
-retire_stopped_containers
+if [[ $role != audit ]]; then retire_stopped_containers; fi
 lease_started=$SECONDS
 acquire_slot || {
     status=$?
@@ -632,11 +687,13 @@ acquire_slot || {
 echo "Service gate slot $slot acquired after $((SECONDS - lease_started))s (run $run)."
 started=$SECONDS
 
-mkdir -p "$lane/server" "$lane/cargo" "$root/.Trash/$run"
+mkdir -p "$lane/server" "$lane/server/target" "$lane/cargo" "$root/.Trash/$run"
 # Preserve unchanged source mtimes and move obsolete files out of the snapshot
 # without deleting them. Cargo always sees this checkout at /scratch/server.
 python3 - "$lane" "$shared/source.tar" "$work" "$root/.Trash/$run" <<'PY'
 from pathlib import Path, PurePosixPath
+from hashlib import sha256
+import json
 import os
 import sys
 import tarfile
@@ -647,11 +704,36 @@ incoming = set()
 references = {"reference/manifest.json", "reference/3A-result.json", "reference/catalog.json"}
 source = ("server/", "quality/", "apps/macos/Sources/", "apps/macos/Tests/",
           "Sources/", "Tests/", "Packages/ChecklistShared/")
+audit_files = {"docs/server/architecture.md", "apps/macos/Package.swift", "Package.swift", "Package.resolved"}
+reserved = {"cargo", "runs", "slots", "lease", ".Trash", "source-files", "reference", ".git"}
+quality = archive.with_name("quality.tar")
+marker = ".gate-build-inputs.json"
+
+with tarfile.open(quality) as snapshot:
+    markers = [member for member in snapshot if member.name == marker and member.isfile()]
+    if len(markers) != 1:
+        sys.exit("Missing or duplicate service-gate build-input manifest")
+    external = json.load(snapshot.extractfile(markers[0]))
+    if not isinstance(external, dict):
+        sys.exit("Invalid service-gate build-input manifest")
+    for name, expected in external.items():
+        path = PurePosixPath(name)
+        if (not path.parts or path.is_absolute() or path.as_posix() != name or ".." in path.parts
+                or path.parts[0] in reserved or path.parts[0] == "server"):
+            sys.exit(f"Invalid external Rust build input {name}")
+        try:
+            member = snapshot.getmember(name)
+        except KeyError:
+            sys.exit(f"Missing Rust build input {name} in service-gate upload")
+        if not member.isfile() or sha256(snapshot.extractfile(member).read()).hexdigest() != expected:
+            sys.exit(f"Invalid Rust build input {name} in service-gate upload")
 
 def archive_members():
-    for bundle in (archive, archive.with_name("quality.tar")):
+    for bundle in (archive, quality):
         with tarfile.open(bundle) as snapshot:
             for member in snapshot:
+                if bundle == quality and member.name == marker:
+                    continue
                 yield snapshot, member
 
 def retire_empty_folders(scope):
@@ -681,10 +763,9 @@ for snapshot, member in archive_members():
             output.write(snapshot.extractfile(member).read())
         continue
     path = PurePosixPath(member.name)
-    files = {"docs/server/architecture.md", "apps/macos/Package.swift", "Package.swift", "Package.resolved"}
     name = path.as_posix()
     if (not member.isfile() or path.is_absolute() or ".." in path.parts
-            or member.name != name or not (name.startswith(source) or name in files)
+            or member.name != name or not (name.startswith(source) or name in audit_files or name in external)
             or name.startswith("server/target/") or name in incoming):
         raise ValueError("unexpected service-gate source entry")
     incoming.add(name)
@@ -706,15 +787,20 @@ for scope in source:
     retire_empty_folders(root / scope)
 manifest.write_text("".join(f"{name}\n" for name in sorted(incoming)))
 if work == archive.parent:
-    for bundle in (archive, archive.with_name("quality.tar")):
+    for bundle in (archive, quality):
         bundle.rename(trash / bundle.name)
 PY
+external_mounts=()
+while IFS= read -r top; do
+    external_mounts+=(-v "$lane/$top:/scratch/$top:ro")
+done < <(cut -d / -f 1 "$lane/source-files" | sort -u | awk '$0 != "server"')
 echo "Service gate slot $slot synchronized source (run $run)."
 
 configure_gates() {
 has_s3=false
 has_db=false
 has_client=false
+has_stdio_fixture=false
 has_assembly=false
 has_edge=false
 has_pg_tools=false
@@ -722,29 +808,38 @@ has_recovery_probe=false
 has_move_import=false
 has_server_base=false
 has_native_cli=false
+has_native_desktop=false
 has_native_capture=false
 has_native_component=false
 test_flags=()
+root_gates=()
 for gate; do
     case $gate in
-        catalog) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
-        parity_communication|parity_media|parity_storage|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
+        catalog|catalog_scoped) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
+        harness) has_db=true ;;
+        scenarios) has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true; has_move_import=true; has_native_capture=true ;;
+        parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
+        parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
         object_lifecycle|object_retention|media_intake) has_s3=true; has_db=true ;;
         activity|authority|communication|identity|media_authoring|media_decisions|media_decisions_terminal|owner_agents|owner_inbox|owner_slice|project_transfer|projects|retention_records|backup_records|review|store_admission|triages) has_db=true ;;
-        native_cli) has_db=true; has_client=true; has_native_cli=true; has_native_component=true ;;
+        native_cli)
+            has_assembly=true; has_s3=true; has_db=true; has_client=true; has_native_cli=true ;;
         native_capture) has_s3=true; has_db=true; has_client=true; has_native_capture=true; has_native_component=true ;;
         native_desktop)
-            has_db=true; has_native_component=true
-            if [[ $role != single ]]; then has_client=true; fi ;;
+            has_db=true; has_client=true; has_native_desktop=true; has_native_component=true ;;
         native_handoff|native_t3) has_db=true; has_native_component=true ;;
-        client_protocol|move_export) has_client=true ;;
+        client_protocol) has_client=true; has_stdio_fixture=true ;;
+        move_export) has_client=true ;;
         server_base) has_server_base=true ;;
-        move_import) has_s3=true; has_db=true; has_client=true; has_move_import=true ;;
+        move_import|move_verify) has_s3=true; has_db=true; has_client=true; has_move_import=true ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac
     case $gate in
-        parity_communication|parity_media|parity_storage|parity_workflow|object_retention) has_pg_tools=true ;;
+        parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow|object_retention) has_pg_tools=true ;;
+    esac
+    case $gate in
+        catalog|catalog_scoped|scenarios|parity_*|native_cli|native_desktop) root_gates+=("$gate") ;;
     esac
     test_flags+=(--test "$gate")
 done
@@ -762,12 +857,17 @@ rust_image=rust:1.96.0-bookworm
 ensure_image "$rust_image"
 if [[ $role == build ]]; then configure_gates "${all_gates[@]}"; fi
 if [[ $role != test ]]; then check_gate_quality; fi
+if [[ $role == audit ]]; then exit 0; fi
 if [[ $role == build ]]; then
     build_selected_gates
     configure_gates "$@"
 fi
 if $has_db; then ensure_image "$pg_image"; fi
-if $has_s3; then ensure_image "$garage_image"; fi
+if $has_s3; then
+    ensure_image "$garage_image"
+    garage_image_id=$(timeout 10 docker image inspect --format '{{.Id}}' "$garage_image")
+    [[ $garage_image_id =~ ^sha256:[0-9a-f]{64}$ ]]
+fi
 
 # The test processes and both services share private loopback. Cargo can
 # reach the crate registry over the bridge, but no fixture port is published.
@@ -795,26 +895,33 @@ if [[ -f $work/reference/manifest.json ]]; then
     )
 fi
 cargo_mounts=()
+gate_options=()
+fixture_scratch=/gate-run
+if $has_native_cli; then fixture_scratch=/gate-scratch; fi
 if [[ $role != single ]]; then
     cargo_env+=(-e CHECKLIST_GATE_PREBUILT=1)
     cargo_mounts+=(-v "$shared/artifacts/tests:/gate-tests:ro")
 fi
 if [[ $role == test ]]; then
     # Keep copied files out of the slot's warm Cargo target directory.
+    cargo_mounts+=(-v "$lane/server:/scratch/server:ro")
     cargo_mounts+=(-v "$shared/artifacts/target:/scratch/server/target:ro")
     if $has_server_base; then
-        cargo_env+=(-e CHECKLIST_SERVER_BASE_WORK=/gate-run/server-base-fixtures)
+        cargo_env+=(-e "CHECKLIST_SERVER_BASE_WORK=$fixture_scratch/server-base-fixtures")
     fi
+else
+    cargo_mounts+=(-v "$lane/server:/scratch/server")
 fi
 if $has_recovery_probe; then
-    cargo_mounts+=(--tmpfs "/run/checklist-recovery:mode=0700,uid=$(id -u),gid=$(id -g)")
+    cargo_mounts+=(--tmpfs /run/checklist-recovery:mode=0700,uid=0,gid=0)
 fi
 
 if $has_db; then
     mkdir -m 0755 "$work/pgdata"
     pgdata=$work/pgdata
     create_container 4096m --name "$pg" --network "$network" \
-        -v "$pgdata:/fixture-pg" -e PGDATA=/fixture-pg/data -e POSTGRES_HOST_AUTH_METHOD=trust \
+        --tmpfs /var/lib/postgresql -v "$pgdata:/fixture-pg" -e PGDATA=/fixture-pg/data \
+        -e POSTGRES_HOST_AUTH_METHOD=trust \
         -e POSTGRES_DB=checklist_2b "$pg_image" -c listen_addresses=127.0.0.1 -p "$pg_port"
     timeout -k 2 30 docker start "$pg" >/dev/null
     memory_services+=("$pg")
@@ -829,6 +936,11 @@ if $has_db; then
     [[ $version == 19???? ]]
     echo "PostgreSQL server_version_num: $version"
     cargo_env+=(-e "CHECKLIST_TEST_DATABASE_URL=postgresql://postgres@127.0.0.1:$pg_port/checklist_2b?sslmode=disable")
+    if [[ " $* " == *" harness "* ]]; then
+        timeout 10 docker exec "$pg" psql -h 127.0.0.1 -p "$pg_port" \
+            -U postgres -d checklist_2b -v ON_ERROR_STOP=1 -qc 'CREATE DATABASE differential'
+        cargo_env+=(-e "CHECKLIST_GATE_DIFFERENTIAL_URL=postgresql://postgres@127.0.0.1:$pg_port/differential?sslmode=disable")
+    fi
 fi
 
 if $has_pg_tools; then
@@ -863,13 +975,36 @@ fi
 if $has_client; then
     cargo_env+=(-e CHECKLIST_5B_SHIM=/scratch/server/target/debug/checklist)
 fi
+if $has_stdio_fixture; then
+    cargo_env+=(-e CHECKLIST_5B_TEST_SHIM=/scratch/server/target/debug/examples/checklist-stdio-fixture)
+fi
 
+gate_user=$(id -u):$(id -g)
+if [[ -n ${root_gates[*]-} ]]; then
+    [[ $role != single ]] || { echo 'Private root fixtures require prebuilt tests.' >&2; exit 2; }
+    cargo_env+=(-e "CHECKLIST_GATE_USER=$gate_user" -e "CHECKLIST_GATE_ASSEMBLIES=${root_gates[*]}")
+    gate_user=0:0
+fi
+if $has_native_cli || $has_native_desktop; then
+    gate_options+=(--cap-add SYS_PTRACE)
+fi
+if $has_native_cli; then
+    # The pinned binaries and copied shim execute from protected root scratch.
+    # Ordinary fixtures in the same worker have their own writable tmpfs.
+    gate_options+=(--security-opt writable-cgroups=true --tmpfs /gate-run:exec,mode=0755,uid=0,gid=0)
+    gate_options+=(--tmpfs "$fixture_scratch:mode=0700,uid=$(id -u),gid=$(id -g)")
+else
+    gate_options+=(--tmpfs /gate-run)
+fi
 if $has_assembly; then
+    cargo_mounts+=(--tmpfs /run/checklist-transfer-qualification:mode=0755,uid=0,gid=0)
     cargo_env+=(
         -e CHECKLIST_3I_SERVER=/scratch/server/target/debug/checklist-server
         -e CHECKLIST_3I_SCRATCH=/gate-run
         -e CHECKLIST_3I_S3_ACCESS_FILE=/gate-run/s3-access
         -e CHECKLIST_3I_S3_SECRET_FILE=/gate-run/s3-secret
+        -e "CHECKLIST_3I_GARAGE_IMAGE_ID=$garage_image_id"
+        -e "CHECKLIST_3I_GARAGE_CONFIG=/scratch/runs/$run/garage.toml"
     )
 fi
 
@@ -890,7 +1025,7 @@ CONFIG
     GARAGE_RPC_SECRET=$(printf '%064x' 1) create_container \
         512m --name "$garage" --network "$fixture_network" --tmpfs /var/lib/garage \
         -e GARAGE_RPC_SECRET -e RUST_LOG=off \
-        -v "$work/garage.toml:/etc/garage.toml:ro" "$garage_image" /garage server
+        -v "$work/garage.toml:/etc/garage.toml:ro" "$garage_image_id" /garage server
     timeout -k 2 30 docker start "$garage" >/dev/null
     memory_services+=("$garage")
     garage_cli() { timeout 10 docker exec "$garage" /garage "$@"; }
@@ -918,7 +1053,7 @@ CONFIG
     echo 'Garage 2.6.0 initialized.'
     cargo_env+=(
         -e "CHECKLIST_TEST_S3_ADDR=127.0.0.1:$s3_port"
-        -e CHECKLIST_TEST_S3_SCRATCH_DIR=/gate-run
+        -e "CHECKLIST_TEST_S3_SCRATCH_DIR=$fixture_scratch"
     )
     if $has_move_import; then
         cargo_env+=(
@@ -932,7 +1067,7 @@ if $has_native_cli; then
     cargo_env+=(-e CHECKLIST_6A_SCRATCH=/gate-run)
 fi
 if $has_native_capture; then
-    cargo_env+=(-e CHECKLIST_6D_SCRATCH=/gate-run)
+    cargo_env+=(-e "CHECKLIST_6D_SCRATCH=$fixture_scratch")
 fi
 if $has_native_component; then
     cargo_env+=(-e CHECKLIST_3I_NATIVE_COMPONENT=1)
@@ -942,15 +1077,25 @@ if $has_edge; then
 fi
 
 create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns private \
-    --tmpfs /gate-run -v "$lane/server:/scratch/server" -v "$lane/cargo:/scratch/cargo" \
+    "${gate_options[@]}" "${external_mounts[@]}" -v "$lane/cargo:/scratch/cargo" \
     -v "$work:/scratch/runs/$run" "${cargo_mounts[@]}" -w /scratch/server \
     -e "CHECKLIST_GATE_RUN_DIR=/scratch/runs/$run" \
-    --user "$(id -u):$(id -g)" "${cargo_env[@]}" "$rust_image" \
+    --user "$gate_user" "${cargo_env[@]}" "$rust_image" \
     bash -euc '
+        if [[ -v CHECKLIST_GATE_USER ]]; then
+            [[ $EUID == 0 && -f /.dockerenv ]] || { echo "Requires a disposable root container." >&2; exit 2; }
+        fi
+        run_gate_user() {
+            if [[ -n ${CHECKLIST_GATE_USER:-} ]]; then
+                setpriv --reuid "${CHECKLIST_GATE_USER%:*}" --regid "${CHECKLIST_GATE_USER#*:}" --clear-groups -- "$@"
+            else
+                "$@"
+            fi
+        }
         record_cargo_peak() {
             local peak
             if read -r peak < /sys/fs/cgroup/memory.peak; then
-                printf "%s\n" "$peak" > "$CHECKLIST_GATE_RUN_DIR/cargo-memory-peak"
+                run_gate_user tee "$CHECKLIST_GATE_RUN_DIR/cargo-memory-peak" <<< "$peak" >/dev/null
             fi
         }
         trap record_cargo_peak EXIT
@@ -961,6 +1106,9 @@ create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns priv
         if [[ -v CHECKLIST_5B_SHIM && ! -v CHECKLIST_GATE_PREBUILT ]]; then
             time cargo build --locked -p checklist-cli --bin checklist
         fi
+        if [[ -v CHECKLIST_5B_TEST_SHIM && ! -v CHECKLIST_GATE_PREBUILT ]]; then
+            time cargo build --locked -p checklist-cli-host --example checklist-stdio-fixture
+        fi
         if [[ -v CHECKLIST_TEST_S3_EDGE_BIN && ! -v CHECKLIST_GATE_PREBUILT ]]; then
             time cargo build --locked -p checklist-objects --bin checklist-transfer-edge
         fi
@@ -969,8 +1117,18 @@ create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns priv
             features=(--features assembled-3i)
         fi
         if [[ -v CHECKLIST_6D_SCRATCH ]]; then
-            time cargo test --locked -p checklist-cli-capture --lib \
-                source_capture::snapshot::tests::linux_native_git_fixture -- --exact --nocapture
+            if [[ -v CHECKLIST_GATE_PREBUILT ]]; then
+                read -r capture < /gate-tests/native-capture
+                (
+                    cd /scratch/server/crates/checklist-cli-capture
+                    export LD_LIBRARY_PATH="/scratch/server/target/debug/deps:/scratch/server/target/debug:$(rustc --print target-libdir)${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+                    time run_gate_user "/scratch/server/target/$capture" \
+                        source_capture::snapshot::tests::linux_native_git_fixture --exact --nocapture
+                )
+            else
+                time cargo test --locked -p checklist-cli-capture --lib \
+                    source_capture::snapshot::tests::linux_native_git_fixture -- --exact --nocapture
+            fi
         fi
         test_threads=(--test-threads=1)
         case_filters=()

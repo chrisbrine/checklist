@@ -7,8 +7,45 @@ impl CompatibilityWrite {
         current: &Value,
         events: &mut Vec<EventDraft>,
     ) -> Result<Value, Fault> {
+        Self::apply_project_policy(db, &self.project, current, &self.args, &self.actor, events)
+            .await?;
+        Ok(projects::project(db, &self.project).await?)
+    }
+
+    /// Apply the checked policy inside an existing project work transaction.
+    pub async fn apply_project_policy(
+        db: &mut PgConnection,
+        project: &str,
+        current: &Value,
+        args: &Value,
+        actor: &Actor,
+        events: &mut Vec<EventDraft>,
+    ) -> Result<(), Fault> {
+        ProjectPolicy {
+            project,
+            args,
+            actor,
+        }
+        .apply(db, current, events)
+        .await
+    }
+}
+
+struct ProjectPolicy<'a> {
+    project: &'a str,
+    args: &'a Value,
+    actor: &'a Actor,
+}
+
+impl ProjectPolicy<'_> {
+    async fn apply(
+        &self,
+        db: &mut PgConnection,
+        current: &Value,
+        events: &mut Vec<EventDraft>,
+    ) -> Result<(), Fault> {
         let revision = current["revision"].as_i64().ok_or(Error::Conflict)?;
-        projects::revision(&self.args, revision)?;
+        projects::revision(self.args, revision)?;
         if self.actor.proof.is_none() && current["policy"]["agent_rule_changes"] != "allowed" {
             return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
         }
@@ -17,7 +54,7 @@ impl CompatibilityWrite {
         } else {
             None
         };
-        let project = &self.project;
+        let project = self.project;
         let (preview, proposal) = self.policy_proposal_preview(db, current).await?;
         let checkpoint_active = preview["mode"] == "checkpoint_active";
         let active = self.reconciliation_active(&preview)?;
@@ -37,7 +74,7 @@ impl CompatibilityWrite {
             json!({"mode":preview["mode"],"policy_revision":version,"reason":reason,
                 "origin":self.actor.origin(),"external_processes_stopped":false}),
         ));
-        Ok(projects::project(db, project).await?)
+        Ok(())
     }
 
     async fn policy_proposal_preview<'a>(
@@ -45,7 +82,7 @@ impl CompatibilityWrite {
         db: &mut PgConnection,
         current: &Value,
     ) -> Result<(Value, Option<&'a str>), Fault> {
-        let project = &self.project;
+        let project = self.project;
         let proposal = self.args.get("proposal_id").map(projects::id).transpose()?;
         let proposal_args;
         let args = if let Some(proposal) = proposal {
@@ -68,7 +105,7 @@ impl CompatibilityWrite {
             }
             &proposal_args
         } else {
-            &self.args
+            self.args
         };
         let preview = preview_policy(db, project, current, args).await?;
         if proposal.is_some() && preview["digest"] != args["digest"] {
@@ -113,7 +150,7 @@ impl CompatibilityWrite {
         proposal: Option<&str>,
         versions: (i64, i64),
     ) -> Result<(), Fault> {
-        let project = &self.project;
+        let project = self.project;
         let (old_version, version) = versions;
         let policy = &preview["policy"];
         for (revision, policy) in [(old_version, &current["policy"]), (version, policy)] {
@@ -162,7 +199,7 @@ impl CompatibilityWrite {
         checkpoint_active: bool,
         version: i64,
     ) -> Result<(), Fault> {
-        let project = &self.project;
+        let project = self.project;
         for round in active {
             let revoked = round["authority_revoked"] == true;
             if checkpoint_active || revoked {
@@ -185,7 +222,7 @@ impl CompatibilityWrite {
         preview: &Value,
         version: i64,
     ) -> Result<(), Fault> {
-        let project = &self.project;
+        let project = self.project;
         let policy = &preview["policy"];
         let checkpoint_active = preview["mode"] == "checkpoint_active";
         if !checkpoint_active {

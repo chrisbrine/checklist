@@ -30,6 +30,7 @@ pub enum Read<'a> {
     Triages(&'a str),
     Tickets(Option<&'a str>),
     Ticket(&'a str, &'a str),
+    Attachments(&'a str, &'a str),
     Relations(&'a str, Option<&'a str>),
 }
 
@@ -43,6 +44,7 @@ impl<'a> Read<'a> {
             | Self::Epics(p)
             | Self::Triages(p)
             | Self::Ticket(p, _)
+            | Self::Attachments(p, _)
             | Self::Relations(p, _) => Some(p),
         }
     }
@@ -57,6 +59,7 @@ impl<'a> Read<'a> {
             Self::Triages(_) => "triage_list",
             Self::Tickets(_) => "task_list",
             Self::Ticket(_, _) => "task_get",
+            Self::Attachments(_, _) => "attachment_list",
             Self::Relations(_, _) => "relation_list",
         }
     }
@@ -288,6 +291,7 @@ impl From<Fault> for ReadError {
 
 mod actor;
 pub mod compatibility_policy;
+pub mod context;
 pub mod epics;
 
 pub use actor::{Actor, ReadState};

@@ -1,4 +1,4 @@
-use super::super::{Result, paths::parts, refusal, sqlite::Database};
+use super::super::{Result, paths::parts, refusal, sha256, sqlite::Database};
 use super::{ManagedReference, metadata};
 use serde_json::Value;
 
@@ -87,7 +87,10 @@ pub(super) fn reference(db: &Database<'_>, authority: &str) -> Result<ManagedRef
     resolve(db, authority).map(|(reference, _)| reference)
 }
 
-pub(super) fn capture_absent_path(db: &Database<'_>, authority: &str) -> Result<Option<String>> {
+pub(super) fn capture_absent_path(
+    db: &Database<'_>,
+    authority: &str,
+) -> Result<Option<(String, String)>> {
     let (reference, value) = resolve(db, authority)?;
     let capture = match reference.family.as_str() {
         "manifest" => &value["evidence"]["source_capture"],
@@ -108,16 +111,38 @@ pub(super) fn capture_absent_path(db: &Database<'_>, authority: &str) -> Result<
     else {
         return Ok(None);
     };
-    if capture["id"] != id
-        || !capture["files"].as_array().is_some_and(|files| {
-            files
-                .iter()
-                .any(|entry| entry["path"] == file && entry["kind"] == "file")
-        })
-    {
+    if capture["id"] != id {
         return Ok(None);
     }
+    let Some(descriptor) = capture["files"]
+        .as_array()
+        .and_then(|files| files.iter().find(|entry| entry["path"] == file))
+    else {
+        return Ok(None);
+    };
+    let target = match descriptor["kind"].as_str() {
+        Some("file") => "",
+        Some("symlink") => {
+            let target = descriptor["target"]
+                .as_str()
+                .ok_or_else(|| refusal("settled capture link lacks its SQLite link text"))?;
+            validate_link_text(target)?;
+            if descriptor["sha256"] != sha256(target.as_bytes()) {
+                return Err(refusal("settled capture link digest differs"));
+            }
+            target
+        }
+        _ => return Ok(None),
+    };
     let relative = base.split('/').skip(index).collect::<Vec<_>>().join("/") + "/" + file;
     parts(&relative)?;
-    Ok(Some(relative))
+    Ok(Some((relative, target.to_owned())))
+}
+
+pub(super) fn validate_link_text(target: &str) -> Result<()> {
+    if target.is_empty() || target.starts_with('/') || target.contains('\0') || target.len() > 4096
+    {
+        return Err(refusal("unsafe captured link text"));
+    }
+    Ok(())
 }

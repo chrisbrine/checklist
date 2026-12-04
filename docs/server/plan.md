@@ -54,6 +54,15 @@ pinned decision `2f621029` ("local mode stays the default").
     conversation mapping before that prompt. The server refuses the start with `T3_START_UNAVAILABLE`; the app hides the action. **Open in
     T3** is also off in this release: no production path records a verified self-attachment link for a T3 thread, so the owner read reports
     no link and the app hides that action too.
+17. Native conversation proof (owner, 3 December 2026, about 6:50 PM PDT).
+    “for proof honestly it should accept messages from the server, and you can find a way to work with proving it work with tests. But basically can point to the server its on (if we know) and info on where its at.”
+    “Read what I stated and decide what to do with going forward”
+    Qualify a server-issued proof message against the exact native conversation
+    and its isolated MCP reply. Show the proof method and verified location when
+    available. An independently verified launch can use app-level MCP pickup.
+    The owner also authorized short real test conversations using the signed-in
+    Codex and Claude Code CLIs on Nalgrove (3 December 2026, about 6:55 PM PDT).
+    [Auth contract](auth.md#machines-and-sessions) · [Qualification runs](work-breakdown.md#conversation-proof-fix-runs)
 
 ## Facts this plan uses (measured 1 December 2026)
 

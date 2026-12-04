@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.checklist.mac-supervisor</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/Checklist.app/Contents/MacOS/checklist</string>
+		<string>--server</string>
+		<string>https://checklist.nalgrove.home.arpa:8443</string>
+		<string>mac-supervisor</string>
+	</array>
+	<key>Disabled</key>
+	<true/>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>UserName</key>
+	<string>root</string>
+	<key>GroupName</key>
+	<string>wheel</string>
+</dict>
+</plist>

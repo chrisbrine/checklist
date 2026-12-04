@@ -1,6 +1,5 @@
 //! Command and operation admission through the compatibility Store API.
 
-pub(crate) use checklist_store_admission::authority::{CommandScope, check_caller};
 pub use checklist_store_admission::proof::AdmissionKey;
 pub use checklist_store_admission::{
     Access, Admission, Authorize, Caller, Command, CommandDigest, CommandId, CommandOutcome,
@@ -35,23 +34,6 @@ impl Store {
         self.admission.submit(command, policy, apply).await
     }
 
-    pub(crate) async fn submit_in_scope<F>(
-        &self,
-        command: &Command<'_>,
-        scope: CommandScope<'_>,
-        policy: &impl Authorize,
-        apply: F,
-    ) -> Result<Receipt, Error>
-    where
-        F: for<'db> AsyncFnMut(
-            &'db mut PgConnection,
-        ) -> Result<TransactionWork<CommandOutcome>, Error>,
-    {
-        self.admission
-            .submit_in_scope(command, scope, policy, apply)
-            .await
-    }
-
     pub async fn command_status(
         &self,
         caller: Caller<'_>,
@@ -61,18 +43,6 @@ impl Store {
     ) -> Result<Receipt, Error> {
         self.admission
             .command_status(caller, scope, raw_id, policy)
-            .await
-    }
-
-    pub(crate) async fn command_status_in_scope(
-        &self,
-        caller: Caller<'_>,
-        scope: CommandScope<'_>,
-        raw_id: &str,
-        policy: &impl Authorize,
-    ) -> Result<Receipt, Error> {
-        self.admission
-            .command_status_in_scope(caller, scope, raw_id, policy)
             .await
     }
 

@@ -1,25 +1,26 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from affected import (
     GATE_PATHS, PARITY_GATES, SERVICE_GATES, STORE_BASELINE_PREFIX, STORE_LEDGER, WorkspaceRoutes,
-    main, plan,
+    git_changed_paths, main, plan,
 )
 
 
 ROOT = Path("/server")
 
 
-def package(name, dependencies=(), tests=()):
+def package(name, dependencies=(), tests=(), *, root=ROOT):
     return {
         "name": name,
-        "manifest_path": str(ROOT / "crates" / name / "Cargo.toml"),
-        "dependencies": [{"path": str(ROOT / "crates" / dep)} for dep in dependencies],
+        "manifest_path": str(root / "crates" / name / "Cargo.toml"),
+        "dependencies": [{"path": str(root / "crates" / dep)} for dep in dependencies],
         "targets": [
-            {"name": test, "kind": ["test"], "src_path": str(ROOT / "crates" / name / path)}
+            {"name": test, "kind": ["test"], "src_path": str(root / "crates" / name / path)}
             for test, path in tests
         ],
     }
@@ -51,6 +52,10 @@ PACKAGES = [
 DIFF_ROOT = "crates/checklist-difftest"
 FIXTURE_TARGETS = set(SERVICE_GATES) | {"harness"}
 PARITY_FLAGS = [flag for name in sorted(PARITY_GATES) for flag in ("--test", name)]
+CLIENT_FIXTURE_BUILD = [
+    "cargo", "build", "--locked", "-p", "checklist-cli", "-p", "checklist-cli-host",
+    "--bin", "checklist", "--example", "checklist-stdio-fixture",
+]
 
 
 class AffectedTests(unittest.TestCase):
@@ -106,15 +111,26 @@ class AffectedTests(unittest.TestCase):
                 for flag, target in zip(command, command[1:]) if flag == "--test"}
 
     def test_workspace_inputs_report_the_reason(self):
-        for path in ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"):
+        for path in ("Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
+                     ".cargo/config", ".cargo/config.toml"):
             with self.subTest(path=path):
                 reason, commands, gates = plan(ROOT, {path}, "test")
                 self.assertIn(path, reason)
                 self.assertEqual(commands, [
-                    ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist"],
+                    CLIENT_FIXTURE_BUILD,
                     ["cargo", "test", "--locked", "--workspace"],
                 ])
                 self.assertEqual(gates, set(SERVICE_GATES))
+
+    def test_departed_member_manifest_selects_workspace_and_keeps_named_inputs(self):
+        paths = {"crates/departed/Cargo.toml", f"{DIFF_ROOT}/tests/server_base.rs"}
+        routes = WorkspaceRoutes(ROOT, PACKAGES)
+        reason, commands, gates = plan(ROOT, paths, "build", routes=routes)
+        self.assertIn("crates/departed/Cargo.toml", reason)
+        self.assertIn(["cargo", "build", "--locked", "--workspace"], commands)
+        self.assertIn(["cargo", "test", "--locked", "-p", "checklist-difftest",
+                       "--test", "server_base", "--no-run"], commands)
+        self.assertEqual(gates, set(SERVICE_GATES))
 
     def test_docs_only_skips_cargo_metadata(self):
         with patch("affected.workspace_packages") as metadata:
@@ -140,6 +156,81 @@ class AffectedTests(unittest.TestCase):
              "--test", "retention_records", "--test", "server_base",
              "--test", "store_admission"],
         ])
+
+    def test_target_gated_package_dependencies_keep_consumers_on_any_host(self):
+        for kind in (None, "dev", "build"):
+            for system in ("linux", "macos", "windows"):
+                with self.subTest(kind=kind, platform=system):
+                    self.assert_target_dependency(kind, system)
+
+    def assert_target_dependency(self, kind, system):
+        split = package("split")
+        desktop = package("parent", ["split"])
+        diff = package("checklist-difftest", ["parent"], [("catalog", "tests/catalog.rs")])
+        for consumer in (desktop, diff):
+            consumer["dependencies"][0].update(
+                target=f'cfg(target_os = "{system}")', kind=kind, rename="aliased",
+            )
+        routes = WorkspaceRoutes(ROOT, [split, desktop, diff])
+        for mode in ("build", "test", "check"):
+            _, commands, gates = plan(ROOT, {"crates/split/src/lib.rs"}, mode, routes=routes)
+            self.assertEqual(gates, {"catalog"})
+            self.assertTrue(any("parent" in command and "split" in command for command in commands))
+            self.assertTrue(any("catalog" in command and "--test" in command for command in commands))
+
+    def test_split_components_keep_parent_and_differential_consumers(self):
+        for split, parent, gate in (
+            ("checklist-api-identity", "checklist-api", "identity"),
+            ("checklist-cli-native-codex", "checklist-cli-native", "native_desktop"),
+            ("checklist-store-project-access", "checklist-store-runtime", "store_admission"),
+            ("checklist-quality-compiler", "checklist-quality", None),
+        ):
+            with self.subTest(split=split):
+                packages = [package(split), package(parent, [split])]
+                if gate:
+                    packages.append(package("checklist-difftest", [parent], [(gate, f"tests/{gate}.rs")]))
+                routes = WorkspaceRoutes(ROOT, packages)
+                affected, _, gates = routes.for_path(f"crates/{split}/src/lib.rs", build_only=False)
+                self.assertEqual(affected, {split, parent})
+                if gate:
+                    self.assertIn(gate, gates)
+
+    def test_included_paths_select_named_targets_in_each_mode(self):
+        with tempfile.TemporaryDirectory() as checkout:
+            root = Path(checkout) / "server"
+            entries = {
+                f"{DIFF_ROOT}/tests/alpha.rs": 'mod bridge;\n#[path = "shared.rs"] mod shared;',
+                f"{DIFF_ROOT}/tests/bridge/mod.rs":
+                    '#[cfg_attr(target_os = "linux", path = "../beta/owned.rs")] mod elsewhere;',
+                f"{DIFF_ROOT}/tests/gamma.rs": '#[path = "shared.rs"] mod shared;',
+                f"{DIFF_ROOT}/tests/shared.rs": 'include!("../../../../deploy/test_template.rs");',
+            }
+            for filename, content in entries.items():
+                path = root / filename
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            tests = [(name, f"tests/{name}.rs") for name in ("alpha", "beta", "gamma")]
+            routes = WorkspaceRoutes(root, [package("checklist-difftest", tests=tests, root=root)])
+            for mode in ("build", "test", "check"):
+                for path, expected in (
+                    (f"{DIFF_ROOT}/tests/beta/owned.rs", {"alpha", "beta"}),
+                    ("deploy/test_template.rs", {"alpha", "gamma"}),
+                ):
+                    with self.subTest(path=path, mode=mode):
+                        _, commands, _ = plan(root, {path}, mode, routes=routes)
+                        for command in commands:
+                            targets = {value for flag, value in zip(command, command[1:]) if flag == "--test"}
+                            self.assertEqual(targets, expected)
+                        self.assertTrue(commands)
+
+    def test_git_diff_collects_tracked_and_untracked_external_inputs(self):
+        with patch("affected.subprocess.check_output", side_effect=(
+            b"base\n", b"server/Cargo.toml\0deploy/tracked.rs\0", b"deploy/untracked.rs\0",
+        )) as git:
+            self.assertEqual(git_changed_paths(ROOT, "HEAD"), {
+                "Cargo.toml", "deploy/tracked.rs", "deploy/untracked.rs",
+            })
+        self.assertEqual([call.args[0][-1] for call in git.call_args_list[1:]], ["--", "--"])
 
     def test_full_ledger_and_sqlx_route_to_core_and_full_ledger_consumers(self):
         for path in (f"{STORE_LEDGER}/060401_agents_pages_roster_triggers.sql", ".sqlx/query-example.json"):
@@ -298,6 +389,30 @@ class AffectedTests(unittest.TestCase):
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_export"],
         ])
 
+    def test_client_stdio_gate_prebuilds_the_real_and_synthetic_shims(self):
+        packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
+            ("client_protocol", "tests/client_protocol.rs"),
+        ])]
+        with patch("affected.workspace_packages", return_value=packages):
+            _, commands, gates = plan(ROOT, {f"{DIFF_ROOT}/tests/client_protocol/stdio.rs"}, "test")
+        self.assertEqual(gates, {"client_protocol"})
+        self.assertEqual(commands, [
+            CLIENT_FIXTURE_BUILD,
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "client_protocol"],
+        ])
+
+    def test_move_verifier_fixture_selects_its_destination_gate(self):
+        packages = [*PACKAGES[:-1], package("checklist-difftest", tests=[
+            ("move_import", "tests/move_import.rs"), ("move_verify", "tests/move_verify.rs"),
+        ])]
+        with patch("affected.workspace_packages", return_value=packages):
+            _, commands, gates = plan(ROOT, {f"{DIFF_ROOT}/fixtures/7Ac/test_verify.py"}, "test")
+        self.assertEqual(gates, {"move_verify"})
+        self.assertEqual(commands, [
+            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "move_verify"],
+        ])
+
     def test_identity_fixture_selects_consuming_gates(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/tests/identity/fixtures.rs"), [
             ["cargo", "test", "--locked", "-p", "checklist-difftest",
@@ -348,6 +463,17 @@ class AffectedTests(unittest.TestCase):
     def test_build_includes_an_edited_differential_library(self):
         self.assertEqual(self.planned(f"{DIFF_ROOT}/src/lib.rs", "build"), [
             ["cargo", "build", "--locked", "-p", "checklist-difftest"],
+        ])
+
+    def test_build_keeps_library_and_gates_from_the_same_path(self):
+        paths = {f"{DIFF_ROOT}/src/move_verify/storage_projection.py"}
+        difftest = package("checklist-difftest", tests=[("move_verify", "tests/move_verify.rs")])
+        with patch("affected.workspace_packages", return_value=[difftest]):
+            _, commands, _ = plan(ROOT, paths, "build")
+        self.assertEqual(commands, [
+            ["cargo", "build", "--locked", "-p", "checklist-difftest"],
+            ["cargo", "test", "--locked", "-p", "checklist-difftest",
+             "--test", "move_verify", "--no-run"],
         ])
 
     def test_build_keeps_the_differential_library_and_named_test_selections(self):
@@ -414,9 +540,11 @@ class AffectedTests(unittest.TestCase):
                         clear=True):
             _, commands, _ = plan(ROOT, {"Cargo.lock"}, "test")
         self.assertEqual(commands, [
-            ["cargo", "build", "--locked", "-p", "checklist-cli", "--bin", "checklist"],
+            CLIENT_FIXTURE_BUILD,
             ["cargo", "test", "--locked", "--workspace"],
             ["cargo", "test", "--locked", "-p", "checklist-difftest", "--test", "catalog",
+             "--test", "catalog_scoped",
+             "--test", "native_desktop", "--test", "native_handoff", "--test", "parity_projects",
              "--features", "assembled-3i"],
         ])
 

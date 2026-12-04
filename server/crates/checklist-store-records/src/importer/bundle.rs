@@ -13,6 +13,7 @@ use uuid::Uuid;
 
 const MAX_MANIFEST: u64 = 128 * 1024 * 1024;
 const MAX_LINE: usize = 16 * 1024 * 1024;
+mod event;
 mod inventory;
 
 #[derive(Deserialize)]
@@ -224,6 +225,9 @@ impl Line {
         match family.table.as_str() {
             "records" => line.check_record(family)?,
             "commands" => {
+                if line.ordinal()?.is_none() {
+                    return Err(Error::Invalid("legacy command source ordinal"));
+                }
                 if line.disposition != family.label
                     || Uuid::parse_str(text_key(&line.key[1])?).is_err()
                     || !line.body["result"].is_object()
@@ -242,7 +246,7 @@ impl Line {
                     return Err(Error::Invalid("event sequence or UTC time"));
                 }
                 text_key(&line.body["actor"])?;
-                text_key(&line.body["kind"])?;
+                line.known_event()?;
             }
             "sqlite_sequence" => {
                 if line.key[0] != "events" || decimal(text_key(&line.body["seq"])?)? < 0 {
@@ -309,7 +313,9 @@ impl Line {
         {
             return Err(Error::Invalid("missing Epic payload proof"));
         }
-        if family.table != "records" && (!self.source_ordinal.is_null() || !self.revision.is_null())
+        if family.table != "records" && !self.revision.is_null()
+            || !matches!(family.table.as_str(), "records" | "commands")
+                && !self.source_ordinal.is_null()
         {
             return Err(Error::Invalid("unexpected row order or revision"));
         }
@@ -341,6 +347,14 @@ impl Line {
             return Ok(None);
         }
         decimal(text_key(&self.source_ordinal)?).map(Some)
+    }
+
+    pub(super) fn storage_order(&self, family: &Family) -> Result<Option<i64>> {
+        if family.table == "records" {
+            self.ordinal()
+        } else {
+            Ok(None)
+        }
     }
 
     pub(super) fn identity(&self, family: &Family) -> Result<Vec<u8>> {
@@ -435,4 +449,38 @@ pub(super) fn blob_key(target: Uuid, manifest: Digest, object: Digest) -> String
         hex(&manifest),
         hex(&object)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn every_command_disposition_requires_its_signed_source_ordinal() {
+        for disposition in ["retained", "redacted", "tombstoned"] {
+            let family = Family {
+                table: "commands".into(),
+                label: disposition.into(),
+                counts: BTreeMap::from([(disposition.into(), 1)]),
+                sha256: "0".repeat(64),
+                path: None,
+            };
+            let mut value = json!({
+                "key": ["fictional-owner", Uuid::new_v4()],
+                "revision": null, "source_ordinal": null, "source_epic_payload": null,
+                "disposition": disposition, "body": {"legacy_digest": "0".repeat(64), "result": {}}
+            });
+            let frame =
+                |line: &Value| [super::super::canonical(line).unwrap(), vec![b'\n']].concat();
+            assert!(matches!(
+                Line::read(&family, &frame(&value)),
+                Err(Error::Invalid("legacy command source ordinal"))
+            ));
+            value["source_ordinal"] = "9007199254740993".into();
+            let line = Line::read(&family, &frame(&value)).unwrap();
+            assert_eq!(line.ordinal().unwrap(), Some(9_007_199_254_740_993));
+            assert_eq!(line.storage_order(&family).unwrap(), None);
+        }
+    }
 }

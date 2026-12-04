@@ -56,10 +56,8 @@ impl Importer {
         }
         let finished = terminal.unwrap_or(self.bundle.captured_at);
         let deadline = if interruption.is_some() {
-            Some(
-                optional_time(&source["error_expires_at"])?
-                    .unwrap_or(finished + time::Duration::days(30)),
-            )
+            optional_time(&source["error_expires_at"])?
+                .or(terminal.and_then(|at| at.checked_add(time::Duration::days(30))))
         } else {
             None
         };
@@ -71,7 +69,9 @@ impl Importer {
                 (id,principal,command_id,project_id,revision,method,incarnation,legacy_intent_digest,
                  state,outcome_unknown,error_command_id,interruption_code,interruption_replay_until,
                  removal_scope,created_at,started_at,terminal_at)
-             VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)",
+             VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,
+                     CASE WHEN $11::text IS NOT NULL THEN COALESCE($12,'infinity'::timestamptz) END,
+                     $13,$14,$15,$16)",
         ).bind(operation).bind(principal).bind(command).bind(project).bind(method)
             .bind(incarnation).bind(intent_digest).bind(state).bind(uncertain).bind(private_slot)
             .bind(interruption).bind(deadline).bind(input.scope).bind(created).bind(started).bind(finished)

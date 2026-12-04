@@ -1,14 +1,14 @@
 use std::iter::Peekable;
 use std::str::CharIndices;
 
-pub(super) struct Token<'a> {
+pub(crate) struct Token<'a> {
     pub text: &'a str,
     pub line: usize,
     pub pair: Option<usize>,
-    offset: usize,
+    pub(crate) offset: usize,
 }
 
-pub(super) fn tokens(code: &str) -> Vec<Token<'_>> {
+pub(crate) fn tokens(code: &str) -> Vec<Token<'_>> {
     let mut chars = code.char_indices().peekable();
     let mut tokens = Vec::new();
     let mut line = 1;
@@ -64,19 +64,15 @@ fn word(character: char) -> bool {
 
 fn pair_group(tokens: &mut [Token<'_>], groups: &mut Vec<usize>, index: usize) {
     let closing = match tokens[index].text {
-        "(" | "[" | "{" => {
-            groups.push(index);
-            return;
-        }
+        "(" | "[" | "{" => return groups.push(index),
         ")" => "(",
         "]" => "[",
         "}" => "{",
         _ => return,
     };
-    let Some(&open) = groups.last() else {
-        return;
-    };
-    if tokens[open].text == closing {
+    if let Some(&open) = groups.last()
+        && tokens[open].text == closing
+    {
         tokens[open].pair = Some(index);
         tokens[index].pair = Some(open);
         groups.pop();
@@ -107,7 +103,7 @@ pub(super) fn adjacent(left: &Token<'_>, right: &Token<'_>) -> bool {
     left.offset + left.text.len() == right.offset
 }
 
-pub(super) fn next_group(tokens: &[Token<'_>], index: usize) -> usize {
+pub(crate) fn next_group(tokens: &[Token<'_>], index: usize) -> usize {
     match tokens[index].pair {
         Some(end) if end > index => end + 1,
         _ => index + 1,

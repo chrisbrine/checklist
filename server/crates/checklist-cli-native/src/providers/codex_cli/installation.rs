@@ -36,14 +36,7 @@ pub(super) fn verify(
     }
     let profile_key = match provider {
         "claude" => b"CLAUDE_CONFIG_DIR=".as_slice(),
-        "codex" => {
-            let command = read_limited(File::open(format!("/proc/{pid}/cmdline"))?, PROC_LIMIT)?;
-            let args = command.split(|byte| *byte == 0).skip(1);
-            if !args.eq([b"app-server".as_slice(), b"--listen", b"stdio://", b""]) {
-                return Err(proof_refused());
-            }
-            b"CODEX_HOME=".as_slice()
-        }
+        "codex" => b"CODEX_HOME=".as_slice(),
         _ => return Err(proof_refused()),
     };
     let profile = launch_profile(pid, profile_key)?;

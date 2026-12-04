@@ -1,11 +1,11 @@
 use super::{
     operation_result, queued_ticket, seed_project, upload,
-    worker::{PrivateWorker, private_worker},
+    worker::{PrivateWorker, captured_backup, private_worker},
 };
 use crate::{assembly::Assembly, identity_fixture::PROJECT};
 use checklist_domain::identity::Digest;
 use checklist_object_recovery::backups::{ExactStorage, FileProof, StoredObject};
-use reqwest::{StatusCode, Url};
+use reqwest::Url;
 use serde_json::{Value, json};
 use std::{
     env, fs,
@@ -48,15 +48,9 @@ async fn capture_generations(
 ) -> Vec<String> {
     let mut generations = Vec::new();
     for reason in ["first synthetic backup", "second synthetic backup"] {
-        let reply = server
-            .owner_command("backup_create", None, &json!({"reason":reason}))
-            .await;
-        assert_eq!(reply.status(), StatusCode::ACCEPTED);
         worker.ensure_running();
-        let receipt = operation_result(server, reply, None).await;
-        let id = receipt["data"]["backup_id"]
-            .as_str()
-            .expect("verified backup ID");
+        let receipt = captured_backup(server, reason).await;
+        let id = receipt["backup_id"].as_str().expect("verified backup ID");
         generations.push(id.to_owned());
         assert!(root.join("system/backups").join(id).is_dir());
     }

@@ -10,6 +10,55 @@ use tokio::{
 const FIXTURE: &[u8] = include_bytes!("archive.fixture");
 
 #[tokio::test]
+async fn upload_session_refusal_fences_the_broker_but_project_refusal_does_not() {
+    use crate::commands::{Error, read_issuer_reply};
+    use reqwest::StatusCode;
+
+    let mut live = |_| std::future::ready(Ok(None));
+    let mut binding = super::super::LiveBinding::new(None, &mut live);
+    let (request, server) = refusal_response("403 Forbidden", "NOT_AUTHORIZED").await;
+    let reply = binding.send(read_issuer_reply(request)).await.unwrap();
+    server.await.unwrap();
+    assert_eq!(reply["error"]["code"], "NOT_AUTHORIZED");
+    assert!(binding.verify().await.is_ok());
+
+    let (request, server) = refusal_response("401 Unauthorized", "UNAUTHENTICATED").await;
+    let refused = binding.send(read_issuer_reply(request)).await;
+    server.await.unwrap();
+    assert!(matches!(
+        refused,
+        Err(Error::Http(StatusCode::UNAUTHORIZED))
+    ));
+    assert!(binding.verify().await.is_err());
+}
+
+async fn refusal_response(
+    status: &'static str,
+    code: &'static str,
+) -> (reqwest::RequestBuilder, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/fixture", listener.local_addr().unwrap());
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let handle = tokio::spawn(async move {
+        let (socket, _) = listener.accept().await.unwrap();
+        let mut stream = BufReader::new(socket);
+        let mut line = String::new();
+        assert_ne!(stream.read_line(&mut line).await.unwrap(), 0);
+        let body = json!({"error":{"code":code}}).to_string();
+        let response = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream
+            .get_mut()
+            .write_all(response.as_bytes())
+            .await
+            .unwrap();
+    });
+    (client.post(url), handle)
+}
+
+#[tokio::test]
 async fn staged_upload_streams_exact_bytes_and_length() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/archive", listener.local_addr().unwrap());

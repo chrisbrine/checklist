@@ -1,19 +1,22 @@
 //! Project compatibility with verified facade composition.
+mod context_notes;
+
 use crate::{
     Error,
-    admission::{CommandOutcome, Terminal, TransactionWork},
+    admission::{Terminal, TransactionWork},
     events::EventDraft,
 };
-use checklist_domain::identity::Origin;
 pub use checklist_store_core::lock_project_work;
 use checklist_store_project_service::projects as service;
-pub(crate) use checklist_store_projects::{Actor, CommandResult, Fault, ReadState, id, project};
+pub(crate) use checklist_store_projects::{Actor, CommandResult, Fault};
 pub use checklist_store_projects::{Read, ReadError, ResourceView};
 use serde_json::Value;
-pub(crate) use service::{operation_method, read, read_receipt_payload, resource_etag};
+pub(crate) use service::{
+    ProjectIcon, finish_icon, icon_upload, operation_method, read_receipt_payload,
+};
 use sqlx::PgConnection;
 
-struct Hooks;
+pub(crate) struct Hooks;
 impl service::ProjectHooks for Hooks {
     fn settings_changed(&self, args: &Value) -> Result<bool, Error> {
         let patch = crate::owner_settings_slice::SettingsPatch::from_arguments(args)?;
@@ -29,6 +32,31 @@ impl service::ProjectHooks for Hooks {
             let patch = crate::owner_settings_slice::SettingsPatch::from_arguments(args)?;
             crate::owner_settings_slice::apply_settings_patch(db, project, &patch).await
         })
+    }
+    fn apply_policy<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        change: service::PolicyChange<'a>,
+        events: &'a mut Vec<EventDraft>,
+    ) -> service::HookFuture<'a, Result<(), Fault>> {
+        Box::pin(checklist_store_identity_service::assembly::compatibility::CompatibilityWrite::apply_project_policy(
+            db,
+            change.project,
+            change.current,
+            change.args,
+            change.actor,
+            events,
+        ))
+    }
+    fn context_notices<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        project: &'a str,
+        actor: &'a Actor,
+        tickets: &'a [String],
+        events: &'a mut Vec<EventDraft>,
+    ) -> service::HookFuture<'a, Result<(), Fault>> {
+        Box::pin(context_notes::send(db, project, actor, tickets, events))
     }
     fn project_ticket<'a>(
         &'a self,
@@ -51,47 +79,6 @@ impl service::ProjectHooks for Hooks {
     }
 }
 
-pub(crate) async fn write(
-    db: &mut PgConnection,
-    method: &str,
-    pid: Option<&str>,
-    args: &Value,
-    actor: &Actor,
-) -> Result<TransactionWork<CommandOutcome>, Error> {
-    service::write(
-        db,
-        method,
-        pid,
-        args,
-        service::Context {
-            actor,
-            origin: None,
-            hooks: &Hooks,
-        },
-    )
-    .await
-}
-pub(crate) async fn write_with_origin(
-    db: &mut PgConnection,
-    method: &str,
-    pid: Option<&str>,
-    args: &Value,
-    actor: &Actor,
-    t3_origin: Option<&Origin>,
-) -> Result<TransactionWork<CommandOutcome>, Error> {
-    service::write_with_origin(
-        db,
-        method,
-        pid,
-        args,
-        service::Context {
-            actor,
-            origin: t3_origin,
-            hooks: &Hooks,
-        },
-    )
-    .await
-}
 pub(crate) async fn execute(
     db: &mut PgConnection,
     method: &str,
@@ -131,43 +118,6 @@ pub(crate) async fn apply(
             origin: None,
             hooks: &Hooks,
         },
-    )
-    .await
-}
-pub(crate) async fn create(
-    db: &mut PgConnection,
-    args: &Value,
-    actor: &Actor,
-    events: &mut Vec<EventDraft>,
-) -> CommandResult {
-    service::create(
-        db,
-        args,
-        &mut service::Effects {
-            actor,
-            events,
-            origin: None,
-            hooks: &Hooks,
-        },
-    )
-    .await
-}
-pub(crate) async fn project_ticket(
-    db: &mut PgConnection,
-    project: &str,
-    ticket: &mut Value,
-    owner: bool,
-    t3_origin: Option<&Origin>,
-) -> Result<(), Fault> {
-    service::project_ticket(
-        db,
-        project,
-        ticket,
-        service::Projection {
-            owner,
-            origin: t3_origin,
-        },
-        &Hooks,
     )
     .await
 }

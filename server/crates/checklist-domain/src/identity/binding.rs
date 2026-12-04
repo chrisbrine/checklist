@@ -1,6 +1,12 @@
-use super::{Digest, InvalidIdentity};
+use super::{Digest, Envelope, InvalidIdentity, decode_secret, encode_secret};
+use ring::{
+    aead,
+    rand::{SecureRandom, SystemRandom},
+};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::BTreeSet;
+use uuid::Uuid;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -199,6 +205,36 @@ pub struct BrokerBinding {
 }
 
 impl BrokerBinding {
+    /// The protected Claude worker owns the session across shim reconnects.
+    pub fn claude_desktop_worker_generation(
+        installation: &str,
+        pid: u32,
+        (uid, gid): (u32, u32),
+        started: (u64, u64),
+    ) -> Result<Uuid, InvalidIdentity> {
+        if !identifier_valid(installation)
+            || pid <= 1
+            || uid == 0
+            || gid == 0
+            || started.0 == 0
+            || started.1 >= 1_000_000
+        {
+            return Err(InvalidIdentity);
+        }
+        let digest = Digest::canonical(&(
+            "checklist-claude-desktop-worker-v1",
+            installation,
+            pid,
+            uid,
+            gid,
+            started,
+        ))?;
+        let bytes = digest.as_bytes()[..16]
+            .try_into()
+            .expect("fixed digest prefix");
+        Ok(uuid::Builder::from_custom_bytes(bytes).into_uuid())
+    }
+
     pub fn validate(&self) -> Result<(), InvalidIdentity> {
         if ![
             self.native_installation.as_str(),
@@ -222,6 +258,94 @@ impl BrokerBinding {
         {
             return Err(InvalidIdentity);
         }
+        Ok(())
+    }
+
+    pub fn validate_conversation_proof(
+        &self,
+        target: &ConversationProofTarget,
+    ) -> Result<(), InvalidIdentity> {
+        if self.provider != "claude"
+            || self.binding_scope != "claude_desktop"
+            || self.subagent.is_some()
+            || target.worker_generation.get_version() != Some(uuid::Version::Custom)
+            || self.conversation != target.worker_generation.to_string()
+            || target.delivery_attempt.is_nil()
+            || target.reported_uuid.is_some_and(|id| id.is_nil())
+        {
+            return Err(InvalidIdentity);
+        }
+        Ok(())
+    }
+
+    /// Extend the ordinary grant-bound enrollment digest with a closed native target.
+    pub fn conversation_proof_digest(
+        &self,
+        enrollment: Digest,
+        target: &ConversationProofTarget,
+    ) -> Result<Digest, InvalidIdentity> {
+        self.validate_conversation_proof(target)?;
+        Digest::canonical(&json!({"enrollment":enrollment,"conversation_proof":target}))
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConversationProofTarget {
+    pub worker_generation: Uuid,
+    pub channel_pin: Digest,
+    pub native_target: Digest,
+    pub delivery_attempt: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_uuid: Option<Uuid>,
+}
+
+impl Envelope {
+    /// The machine picks a fresh opening key and sends it only over trusted HTTPS.
+    /// The response returns the envelope with an empty nonce until the broker opens it.
+    pub fn seal_conversation_proof(
+        &mut self,
+        opening_key: &[u8; 32],
+    ) -> Result<String, InvalidIdentity> {
+        let mut proof = decode_secret::<32>(&self.challenge_nonce)?.to_vec();
+        self.challenge_nonce.clear();
+        let mut iv = [0; 12];
+        SystemRandom::new()
+            .fill(&mut iv)
+            .map_err(|_| InvalidIdentity)?;
+        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, opening_key)
+            .map_err(|_| InvalidIdentity)?;
+        aead::LessSafeKey::new(key)
+            .seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(iv),
+                aead::Aad::from(self.message()?),
+                &mut proof,
+            )
+            .map_err(|_| InvalidIdentity)?;
+        Ok(encode_secret(&[iv.as_slice(), &proof].concat()))
+    }
+    /// Open a sealed nonce on the original envelope after the pinned return.
+    pub fn open_conversation_proof(
+        &mut self,
+        opening_key: &[u8; 32],
+        sealed: &str,
+    ) -> Result<(), InvalidIdentity> {
+        if !self.challenge_nonce.is_empty() {
+            return Err(InvalidIdentity);
+        }
+        let mut proof = decode_secret::<60>(sealed)?;
+        let (iv, ciphertext) = proof.split_at_mut(12);
+        let iv = iv.try_into().map_err(|_| InvalidIdentity)?;
+        let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, opening_key)
+            .map_err(|_| InvalidIdentity)?;
+        let nonce = aead::LessSafeKey::new(key)
+            .open_in_place(
+                aead::Nonce::assume_unique_for_key(iv),
+                aead::Aad::from(self.message()?),
+                ciphertext,
+            )
+            .map_err(|_| InvalidIdentity)?;
+        self.challenge_nonce = encode_secret(nonce);
         Ok(())
     }
 }

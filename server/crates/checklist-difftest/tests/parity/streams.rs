@@ -1,10 +1,10 @@
-use super::communication::new_worker;
+use super::{communication_fixture::new_worker, owner_events::OwnerEvents};
 use crate::{
     assembly::{Assembly, binding, json_response, send, sign},
     identity_fixture::{Key, OTHER_PROJECT, PROJECT, RECOVERY_TEST_KEY},
 };
 use checklist_client::commands::{
-    Error,
+    Error, Session,
     events::{Event, Events, Start},
 };
 use checklist_domain::identity::{KeyPurpose, Origin};
@@ -14,18 +14,16 @@ use checklist_store_identity::RecoveryFinish;
 use checklist_store_runtime::Store;
 use checklist_store_runtime::identity::IdentityService;
 use futures_util::StreamExt;
-use reqwest::{Method, Response, StatusCode, Url, header};
+use reqwest::{Method, StatusCode, Url, header};
 use serde_json::{Value, json};
 use sqlx::{PgPool, postgres::PgPoolOptions};
 use std::{collections::BTreeSet, path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 use uuid::Uuid;
 
-#[path = "streams/owner_events.rs"]
-mod owner_events;
 #[path = "streams/recovery.rs"]
 mod recovery;
 
-pub(super) use owner_events::OwnerEvents;
+const WORKSPACE_CAPABILITIES: [&str; 3] = ["settings_read", "project_list", "history_list"];
 
 #[derive(Clone, Copy, Debug)]
 enum CursorForm {
@@ -95,8 +93,7 @@ async fn empty_replay_sends_ready_then_live_changes_for_both_cursor_forms() {
 )]
 async fn replay_over_256_changes_and_withheld_tail_emits_one_frontier_for_each_cursor_form() {
     let server = Assembly::start().await;
-    let capabilities = ["settings_read", "project_list", "history_list"];
-    let worker = new_worker(&server, "stream-scoped", &capabilities).await;
+    let worker = new_worker(&server, "stream-scoped", &WORKSPACE_CAPABILITIES).await;
     let session = server.session(&worker);
 
     let (_, reply) = json_response(
@@ -134,11 +131,10 @@ async fn replay_over_256_changes_and_withheld_tail_emits_one_frontier_for_each_c
 async fn assert_paged_frontier(stream: &mut Events, expected: &[Uuid]) {
     let mut seen = Vec::new();
     let mut checkpoint = None;
-    let ready = tokio::time::timeout(Duration::from_secs(20), async {
-        read_paged_frontier(stream, expected.len(), &mut seen, &mut checkpoint).await
-    })
-    .await
-    .expect("paged replay deadline");
+    let read = read_paged_frontier(stream, expected.len(), &mut seen, &mut checkpoint);
+    let ready = tokio::time::timeout(Duration::from_secs(20), read)
+        .await
+        .expect("paged replay deadline");
     assert_eq!(
         seen, expected,
         "replay omitted, duplicated or reordered changes"
@@ -247,23 +243,7 @@ async fn read_expired_replay(stream: &mut OwnerEvents) -> usize {
 )]
 async fn identical_issuer_stops_stream_and_cannot_reopen_after_revocation() {
     let server = Assembly::start().await;
-    let caps = ["settings_read", "project_list", "history_list"];
-    let agent = new_worker(&server, "stream-revoked", &caps).await;
-    let session = server.session(&agent);
-    let mut stream = Events::connect(&session, Start::Current).await.unwrap();
-    let cursor = match next(&mut stream).await {
-        Some(Event::Ready { cursor }) => cursor,
-        _ => panic!("stream did not establish authorized coverage"),
-    };
-
-    server.revoke(&agent, None).await;
-    append(&server, 1, PROJECT).await;
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .unwrap(),
-        Ok(None | Some(Event::Reset)) | Err(Error::Network)
-    ));
+    let (session, cursor) = revoke_stream(&server, "stream-revoked", None).await;
     assert!(matches!(
         Events::connect(&session, Start::Resume(&cursor)).await,
         Err(Error::Http(StatusCode::UNAUTHORIZED))
@@ -277,21 +257,7 @@ async fn identical_issuer_stops_stream_and_cannot_reopen_after_revocation() {
 )]
 async fn project_grant_revocation_stops_visible_replay_for_the_same_issuer() {
     let server = Assembly::start().await;
-    let caps = ["settings_read", "project_list", "history_list"];
-    let agent = new_worker(&server, "stream-grant-revoked", &caps).await;
-    let session = server.session(&agent);
-    let mut stream = Events::connect(&session, Start::Current).await.unwrap();
-    let Some(Event::Ready { cursor }) = next(&mut stream).await else {
-        panic!("stream did not establish authorized coverage");
-    };
-    server.revoke(&agent, Some(PROJECT)).await;
-    append(&server, 1, PROJECT).await;
-    assert!(matches!(
-        tokio::time::timeout(Duration::from_secs(20), stream.next())
-            .await
-            .unwrap(),
-        Ok(None | Some(Event::Reset)) | Err(Error::Network)
-    ));
+    let (session, cursor) = revoke_stream(&server, "stream-grant-revoked", Some(PROJECT)).await;
     for form in CursorForm::BOTH {
         assert!(matches!(
             Events::connect(&session, form.start(&cursor)).await,
@@ -302,13 +268,31 @@ async fn project_grant_revocation_stops_visible_replay_for_the_same_issuer() {
     }
 }
 
+async fn revoke_stream(server: &Assembly, name: &str, project: Option<&str>) -> (Session, String) {
+    let agent = new_worker(server, name, &WORKSPACE_CAPABILITIES).await;
+    let session = server.session(&agent);
+    let mut stream = Events::connect(&session, Start::Current).await.unwrap();
+    let Some(Event::Ready { cursor }) = next(&mut stream).await else {
+        panic!("stream did not establish authorized coverage");
+    };
+    server.revoke(&agent, project).await;
+    append(server, 1, PROJECT).await;
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_secs(20), stream.next())
+            .await
+            .unwrap(),
+        Ok(None | Some(Event::Reset)) | Err(Error::Network)
+    ));
+    (session, cursor)
+}
+
 #[tokio::test]
 #[cfg_attr(
     not(feature = "assembled-3i"),
     ignore = "requires a disposable identity and event journal"
 )]
 async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
-    use checklist_api::activity::Events;
+    use checklist_api::activity::{Events, StreamAuthority};
     use checklist_store_activity::CursorKey;
     use checklist_store_runtime::identity::ActivityAuthority;
 
@@ -323,21 +307,19 @@ async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
         .activity_bootstrap(&auth(), &cursor_key, async |_, _| Ok(()))
         .await
         .unwrap();
-    append(&server, 200, PROJECT).await;
-    sqlx::query(
-        "UPDATE checklist.events SET entity_id=repeat('s',512)
-        WHERE project_id=$1 AND kind='fixture-change'",
-    )
-    .bind(PROJECT)
-    .execute(&server.db.pool)
-    .await
-    .unwrap();
+    seed_large_event_frames(&server).await;
     let (_wakes, receiver) = tokio::sync::watch::channel(());
     let events = Events::new(server.db.store.clone(), cursor_key, receiver);
     let response = events
         .response(auth(), &header::HeaderMap::new(), Some(&cursor))
         .await;
     assert_eq!(response.status(), StatusCode::OK);
+    let transport_proof = response
+        .extensions()
+        .get::<StreamAuthority>()
+        .cloned()
+        .unwrap();
+    assert!(transport_proof.check().await);
     let mut body = response.into_body().into_data_stream();
     let response = events
         .response(auth(), &header::HeaderMap::new(), Some(&cursor))
@@ -358,6 +340,7 @@ async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
     assert!((1..200).contains(&changes));
 
     server.revoke(&worker, Some(PROJECT)).await;
+    assert!(!transport_proof.check().await);
 
     for stream in [&mut body, &mut partial] {
         let output = tokio::time::timeout(Duration::from_secs(5), stream.next())
@@ -368,6 +351,18 @@ async fn replay_rechecks_authority_before_the_prepared_body_is_polled() {
             "revoked scope produced a prepared body frame"
         );
     }
+}
+
+async fn seed_large_event_frames(server: &Assembly) {
+    append(server, 200, PROJECT).await;
+    sqlx::query(
+        "UPDATE checklist.events SET entity_id=repeat('s',512)
+        WHERE project_id=$1 AND kind='fixture-change'",
+    )
+    .bind(PROJECT)
+    .execute(&server.db.pool)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -453,9 +448,7 @@ async fn bootstrap(server: &Assembly) -> String {
 }
 
 fn bootstrap_cursor(reply: &serde_json::Value) -> &str {
-    let top = reply
-        .get("event_cursor")
-        .and_then(serde_json::Value::as_str);
+    let top = reply["event_cursor"].as_str();
     let data = reply["data"]["event_cursor"].as_str();
     if let (Some(top), Some(data)) = (top, data) {
         assert!(top == data, "conflicting workspace bootstrap cursors");

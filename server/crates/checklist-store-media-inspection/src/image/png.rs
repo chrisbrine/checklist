@@ -82,7 +82,7 @@ fn validate_transparency(length: usize, color: u8, palette: usize) -> Option<()>
     valid.then_some(())
 }
 
-fn png_chunk<'a>(chunks: &mut &'a [u8]) -> Option<([u8; 4], &'a [u8])> {
+pub(super) fn png_chunk<'a>(chunks: &mut &'a [u8]) -> Option<([u8; 4], &'a [u8])> {
     let length = be32(chunks, 0)? as usize;
     let (chunk, remaining) = chunks.split_at_checked(length.checked_add(12)?)?;
     let end = chunk.len() - 4;

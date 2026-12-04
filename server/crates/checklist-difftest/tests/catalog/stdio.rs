@@ -218,12 +218,7 @@ async fn rust_stdio_compares_disconnected_and_enrolled_catalogs() {
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
         let actual = initialize_stdio_catalog(&mut stdin, &mut stdout).await;
         if let Some(reference) = swift.as_ref().filter(|_| scope != "worker") {
-            differences += compare_swift_catalog(
-                scope,
-                &actual,
-                &reference[scope]["tools_list"],
-                &BTreeMap::new(),
-            );
+            differences += compare_swift_catalog(scope, &actual, &reference[scope]["tools_list"]);
         }
         if scope == "worker" {
             assert_eq!(
@@ -343,22 +338,30 @@ async fn assert_disconnected_stdio_call(
     stdin: &mut ChildStdin,
     stdout: &mut BufReader<ChildStdout>,
 ) {
-    let denied = exchange(
+    let info = stdio_call(stdin, stdout, 3, "service_info", json!({})).await;
+    assert_eq!(info["result"]["isError"], false);
+    for (id, name) in [(4, "message_send"), (5, "project_create")] {
+        let denied = stdio_call(stdin, stdout, id, name, json!({})).await;
+        assert_eq!(
+            denied["result"]["structuredContent"]["error"]["code"],
+            "BROKER_REQUIRED"
+        );
+    }
+}
+
+async fn stdio_call(
+    stdin: &mut ChildStdin,
+    stdout: &mut BufReader<ChildStdout>,
+    id: u32,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    exchange(
         stdin,
         stdout,
-        rpc(
-            3,
-            "tools/call",
-            json!({
-                "name":"message_send","arguments":{},
-            }),
-        ),
+        rpc(id, "tools/call", json!({"name":name,"arguments":arguments})),
     )
-    .await;
-    assert_eq!(
-        denied["result"]["structuredContent"]["error"]["code"],
-        "BROKER_REQUIRED"
-    );
+    .await
 }
 
 async fn assert_stdio_workspace_setup(
@@ -370,9 +373,9 @@ async fn assert_stdio_workspace_setup(
         actual.keys().map(String::as_str).collect::<Vec<_>>(),
         ["project_create", "service_info"]
     );
-    let call =
-        |id, name, arguments| rpc(id, "tools/call", json!({"name":name,"arguments":arguments}));
-    let denied = exchange(stdin, stdout, call(3, "message_send", json!({}))).await;
+    let info = stdio_call(stdin, stdout, 3, "service_info", json!({})).await;
+    assert_eq!(info["result"]["isError"], false);
+    let denied = stdio_call(stdin, stdout, 4, "message_send", json!({})).await;
     assert_eq!(
         denied["result"]["structuredContent"]["error"]["code"],
         "PROJECT_SETUP_REQUIRED"
@@ -380,19 +383,19 @@ async fn assert_stdio_workspace_setup(
     let command_id = Uuid::new_v4();
     let mut create = json!({"name":"Provisioned workspace","key_prefix":"PS",
         "command_id":command_id,"root_path":"/fixture/other"});
-    let denied = exchange(stdin, stdout, call(4, "project_create", create.clone())).await;
+    let denied = stdio_call(stdin, stdout, 5, "project_create", create.clone()).await;
     assert_eq!(
         denied["result"]["structuredContent"]["error"]["code"],
         "WORKSPACE_MISMATCH"
     );
     create.as_object_mut().unwrap().remove("root_path");
-    let created = exchange(stdin, stdout, call(5, "project_create", create)).await;
+    let created = stdio_call(stdin, stdout, 6, "project_create", create).await;
     assert_eq!(
         created["result"]["structuredContent"]["command_id"],
         json!(command_id)
     );
     assert_eq!(created["result"]["structuredContent"]["connected"], true);
-    let listed = exchange(stdin, stdout, rpc(6, "tools/list", json!({}))).await;
+    let listed = exchange(stdin, stdout, rpc(7, "tools/list", json!({}))).await;
     let mut enrolled = BTreeMap::new();
     append_tools(&mut enrolled, &listed);
     assert!(enrolled.contains_key("project_list"));

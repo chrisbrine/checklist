@@ -1,0 +1,22 @@
+[package]
+name = "checklist-cli-native-codex"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-cli-native-claude.workspace = true
+checklist-cli-native-proof.workspace = true
+checklist-client = { path = "../checklist-client" }
+serde.workspace = true
+serde_json.workspace = true
+time.workspace = true
+tokio.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+libsqlite3-sys = { version = "=0.40.0", features = ["bundled"] }
+
+[lints]
+workspace = true

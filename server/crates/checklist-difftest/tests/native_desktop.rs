@@ -1,8 +1,8 @@
 //! Package 6C. The gate uses a disposable database and synthetic host observations.
 
-#[path = "../../checklist-cli-native/src/providers/claude_desktop/peer.rs"]
+#[path = "../../checklist-cli-native-claude/src/providers/claude_desktop/peer.rs"]
 pub mod claude_peer;
-#[path = "../../checklist-cli-native/src/providers/codex_desktop/policy.rs"]
+#[path = "../../checklist-cli-native-codex/src/providers/codex_desktop/policy.rs"]
 pub mod codex_policy;
 #[cfg(feature = "assembled-3i")]
 #[path = "identity/fixtures.rs"]

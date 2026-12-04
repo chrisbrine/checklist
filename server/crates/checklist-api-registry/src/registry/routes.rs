@@ -1,4 +1,6 @@
-use std::collections::BTreeMap;
+use super::Registry;
+use axum::http::Method;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 macro_rules! route_manifest {
     ($visibility:vis) => {
@@ -28,6 +30,93 @@ macro_rules! route_manifest {
 route_manifest!(pub);
 #[cfg(not(feature = "difftest-fixture"))]
 route_manifest!(pub(crate));
+
+impl Registry {
+    /// Match the request target before the router decodes path parameters.
+    pub fn client_route_allowed(method: &Method, raw_path: &str) -> bool {
+        static ROUTES: OnceLock<Vec<Route>> = OnceLock::new();
+        let routes = ROUTES.get_or_init(|| {
+            deployment_routes()
+                .unwrap_or_default()
+                .into_iter()
+                .filter(public_client_route)
+                .collect()
+        });
+        let method = method.as_str();
+        let exact = routes
+            .binary_search_by(|route| (route.method, route.path.as_str()).cmp(&(method, raw_path)))
+            .is_ok_and(|index| !routes[index].path.contains('{'));
+        exact
+            || routes.iter().any(|route| {
+                route.method == method
+                    && route.path.contains('{')
+                    && path_matches(&route.path, raw_path)
+            })
+    }
+}
+
+fn public_client_route(route: &Route) -> bool {
+    route.access == Access::Client
+        && !matches!(
+            route.path.as_str(),
+            "/health/ready" | "/readyz" | "/metrics"
+        )
+        && !route.path.starts_with("/v1/host/hooks/")
+        && (route.path != "/mcp" || route.method == "POST")
+}
+
+fn path_matches(template: &str, raw_path: &str) -> bool {
+    let mut raw = raw_path.split('/');
+    for part in template.split('/') {
+        let Some(value) = raw.next() else {
+            return false;
+        };
+        if part.starts_with('{') {
+            if !encoded_segment(value.as_bytes()) {
+                return false;
+            }
+        } else if part != value {
+            return false;
+        }
+    }
+    raw.next().is_none()
+}
+
+fn encoded_segment(raw: &[u8]) -> bool {
+    // This is the published ingress segment grammar, in encoded characters.
+    // A leading dot needs a path character immediately after it.
+    let raw = raw.strip_prefix(b".").unwrap_or(raw);
+    let Some(mut rest) = path_char(raw) else {
+        return false;
+    };
+    for _ in 0..510 {
+        rest = match rest {
+            [] => return true,
+            [b'.', tail @ ..] => tail,
+            raw => match path_char(raw) {
+                Some(tail) => tail,
+                None => return false,
+            },
+        };
+    }
+    rest.is_empty()
+}
+
+fn path_char(raw: &[u8]) -> Option<&[u8]> {
+    match raw {
+        [b'%', b'2', b'0', tail @ ..]
+        | [
+            b'%',
+            b'8'..=b'9' | b'A'..=b'F',
+            b'0'..=b'9' | b'A'..=b'F',
+            tail @ ..,
+        ] => Some(tail),
+        [head, tail @ ..] if head.is_ascii_alphanumeric() || b"_~!$&'()+,;=:@-".contains(head) => {
+            Some(tail)
+        }
+        _ => None,
+    }
+}
 
 fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     let mut pairs = BTreeMap::new();
@@ -199,7 +288,12 @@ const GET_PATHS: &[&str] = &[
     "/v1/backups/{backup_id}",
     "/v1/queries/project_resolve",
     "/v1/queries/import_receipt_get",
+    "/v1/queries/diagnostics_summary",
+    "/v1/queries/source_execution_get",
+    "/v1/queries/agent_resolve",
     checklist_api::object_routes::ATTACHMENT_METADATA_PATH,
+    checklist_api::object_routes::ATTACHMENT_MISSING_LIST_PATH,
+    checklist_api::object_routes::STORAGE_MISSING_LIST_PATH,
     super::objects::SCHEDULE,
     super::objects::RESULT,
     super::objects::PART,
@@ -237,6 +331,10 @@ const POST_PATHS: &[&str] = &[
     checklist_api::owner_settings_slice::SAVE_PATH,
     checklist_api::object_routes::RESERVE_PATH,
     checklist_api::object_routes::COMMIT_PATH,
+    checklist_api::object_routes::ATTACHMENT_ADD_PATH,
+    checklist_api::object_routes::ATTACHMENT_UPDATE_PATH,
+    checklist_api::object_routes::ATTACHMENT_MISSING_SETTLE_PATH,
+    checklist_api::object_routes::STORAGE_MISSING_SETTLE_PATH,
     checklist_api::object_routes::ATTACHMENT_READ_PATH,
     checklist_api::object_routes::ATTACHMENT_RELEASE_PATH,
     super::objects::APPLY,
@@ -253,3 +351,85 @@ const POST_PATHS: &[&str] = &[
     "/v1/host/deliveries/{delivery_id}/result",
     checklist_api::review::REVIEW_PREPARE,
 ];
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+
+    fn sample_segment(part: &str) -> &str {
+        if part.starts_with('{') {
+            "id-123"
+        } else {
+            part
+        }
+    }
+
+    #[test]
+    fn public_listener_matches_every_manifest_method_and_path() {
+        for route in deployment_routes().unwrap() {
+            let sample = route
+                .path
+                .split('/')
+                .map(sample_segment)
+                .collect::<Vec<_>>()
+                .join("/");
+            let method = Method::from_bytes(route.method.as_bytes()).unwrap();
+            assert_eq!(
+                Registry::client_route_allowed(&method, &sample),
+                public_client_route(&route),
+                "{method} {sample}",
+            );
+            assert!(!Registry::client_route_allowed(&Method::HEAD, &sample));
+        }
+    }
+
+    #[test]
+    fn public_listener_uses_raw_segments_and_exact_verbs() {
+        for path in [
+            "/mcp/",
+            "//mcp",
+            "/MCP",
+            "/%6Dcp",
+            "/v1/commands/unknown_command",
+            "/v1/host/hooks/codex/confirm",
+        ] {
+            assert!(
+                !Registry::client_route_allowed(&Method::POST, path),
+                "{path}"
+            );
+        }
+        for path in [
+            "/v1/operations/{operation_id}",
+            "/v1/operations/../wait",
+            "/v1/operations/%2F",
+            "/v1/operations/%2E",
+            "/v1/operations/%c3%a9",
+            "/v1/operations/id//wait",
+            "/v1/operations/id/wait/",
+        ] {
+            assert!(
+                !Registry::client_route_allowed(&Method::GET, path),
+                "{path}"
+            );
+        }
+        for path in [
+            "/v1/operations/.id",
+            "/v1/operations/id%20%C3%A9/wait",
+            "/v1/commands/id.1",
+        ] {
+            assert!(Registry::client_route_allowed(&Method::GET, path), "{path}");
+        }
+        assert!(!Registry::client_route_allowed(&Method::GET, "/mcp"));
+        assert!(!Registry::client_route_allowed(&Method::DELETE, "/mcp"));
+        assert!(Registry::client_route_allowed(&Method::POST, "/mcp"));
+        let max = "a".repeat(511);
+        assert!(Registry::client_route_allowed(
+            &Method::GET,
+            &format!("/v1/operations/{max}")
+        ));
+        assert!(!Registry::client_route_allowed(
+            &Method::GET,
+            &format!("/v1/operations/{max}a")
+        ));
+    }
+}

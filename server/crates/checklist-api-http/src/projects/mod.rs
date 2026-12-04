@@ -3,6 +3,7 @@
 mod commands;
 mod receipt;
 
+use crate::base::limits::{ORDINARY_FRAME_BYTES, decoded_json_charge};
 use crate::identity::{ProjectResponse, StrictJson, bearer, field};
 use axum::{
     Router,
@@ -35,6 +36,23 @@ pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router
 pub fn application_router(service: Arc<IdentityService>, project: ProjectResponse) -> Router {
     register(service, project, true)
 }
+
+const PROJECT_WRITES: &[&str] = &[
+    "project_create",
+    "project_edit",
+    "project_archive",
+    "project_icon_import",
+    "epic_create",
+    "epic_edit",
+    "epic_delete",
+    "group_membership",
+    "status_create",
+    "status_edit",
+    "status_retire",
+    "tag_create",
+    "tag_edit",
+    "tag_retire",
+];
 
 fn register(service: Arc<IdentityService>, project: ProjectResponse, composed: bool) -> Router {
     let mut routes = Router::new()
@@ -77,26 +95,25 @@ fn register(service: Arc<IdentityService>, project: ProjectResponse, composed: b
             ),
         );
     }
-    for method in [
-        "project_create",
-        "project_edit",
-        "project_archive",
-        "epic_create",
-        "epic_edit",
-        "epic_delete",
-        "group_membership",
-        "status_create",
-        "status_edit",
-        "status_retire",
-        "tag_create",
-        "tag_edit",
-        "tag_retire",
-    ] {
+    for &method in PROJECT_WRITES {
         if !composed || method != "group_membership" {
             routes = command_route(routes, method);
         }
     }
     crate::tickets::register(routes, composed).with_state(Routes { service, project })
+}
+
+pub(crate) async fn agent_settings_command(
+    service: Arc<IdentityService>,
+    project: ProjectResponse,
+    request: Request,
+) -> Response {
+    command(
+        Routes { service, project },
+        "project_settings_save",
+        request,
+    )
+    .await
 }
 
 pub(crate) fn command_route(routes: Router<Routes>, method: &'static str) -> Router<Routes> {
@@ -206,6 +223,8 @@ fn query_field(key: String, value: String, tickets: bool) -> Result<(String, Val
     }
     let projected = match key.as_str() {
         "view" | "fields" | "keys" | "status_ids" => {
+            decoded_json_charge(value.as_bytes(), ORDINARY_FRAME_BYTES)
+                .map_err(|_| Error::InvalidInput)?;
             serde_json::from_str::<StrictJson>(&value)
                 .map_err(|_| Error::InvalidInput)?
                 .0
@@ -221,6 +240,7 @@ fn query_field(key: String, value: String, tickets: bool) -> Result<(String, Val
 
 fn filter_view(value: &str) -> Result<Value, Error> {
     let bytes = decode_query_filter(value).ok_or(Error::InvalidInput)?;
+    decoded_json_charge(&bytes, ORDINARY_FRAME_BYTES).map_err(|_| Error::InvalidInput)?;
     let StrictJson(filter) = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
     if canonical_query_filter(&filter).as_deref() != Some(bytes.as_slice()) {
         return Err(Error::InvalidInput);
@@ -299,4 +319,38 @@ fn cache(response: &mut Response, value: &'static str) {
     response
         .headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(value));
+}
+
+#[cfg(test)]
+mod query_bounds_tests {
+    use super::*;
+
+    fn nested(depth: usize) -> String {
+        format!("{}0{}", "[".repeat(depth), "]".repeat(depth))
+    }
+
+    #[test]
+    fn each_query_json_field_checks_depth_and_decoded_charge() {
+        for key in ["view", "fields", "keys", "status_ids"] {
+            assert!(query_field(key.into(), nested(64), false).is_ok());
+            assert!(query_field(key.into(), nested(65), false).is_err());
+            let many_nodes = format!("[{}0]", "0,".repeat(5000));
+            assert!(query_field(key.into(), many_nodes, false).is_err());
+        }
+    }
+
+    #[test]
+    fn encoded_filter_checks_the_decoded_json_before_projection() {
+        for depth in [64, 65] {
+            let json = format!("{{\"view\":{{\"nested\":{}}}}}", nested(depth - 2));
+            let wire = checklist_domain::identity::encode_secret(json.as_bytes());
+            assert_eq!(
+                query_field("filter".into(), wire, true).is_ok(),
+                depth == 64
+            );
+        }
+        let many_nodes = format!("{{\"view\":{{\"nested\":[{}0]}}}}", "0,".repeat(5000));
+        let wire = checklist_domain::identity::encode_secret(many_nodes.as_bytes());
+        assert!(query_field("filter".into(), wire, true).is_err());
+    }
 }

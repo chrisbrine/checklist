@@ -7,9 +7,9 @@ use std::sync::OnceLock;
 use serde_json::{Value, json};
 
 use super::{Input, findings};
-use crate::compiler::fixture_force_lints;
 use crate::tree::{Source, Tree};
 use crate::unique;
+use checklist_quality_compiler::flags;
 
 const ROOT: &str = "/checkout";
 const SOURCE: &str = "server/probe.rs";
@@ -480,6 +480,12 @@ fn rustc() -> Command {
     Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
 }
 
+fn fixture_force_lints(edition: Option<&str>) -> Vec<String> {
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let lints = flags::forced_lints(|| Command::new(&rustc), edition).unwrap();
+    flags::force(&lints).map(str::to_owned).collect()
+}
+
 fn compiler_stream_with(source: &str, force: bool, extra_args: &[&str]) -> (Vec<u8>, usize) {
     let lint_arg = if force { "--force-warn" } else { "-D" };
     compile(
@@ -546,4 +552,39 @@ fn finish_stream(stream: &mut Vec<u8>) {
         json!({"reason": "build-finished", "success": true})
     )
     .unwrap();
+}
+
+#[test]
+fn clippy_reports_block_depth_four_but_accepts_three() {
+    let mut compiler = Command::new("clippy-driver")
+        .env(
+            "CLIPPY_CONF_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/../.."),
+        )
+        .args([
+            "--crate-type=lib",
+            "--edition=2024",
+            "--emit=metadata=-",
+            "--error-format=json",
+            "--force-warn=clippy::excessive_nesting",
+            "-",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    compiler.stdin.take().unwrap().write_all(
+        b"pub fn fitting(a: bool) { if a { if a {} } }\npub fn deep(a: bool) { if a { if a { if a {} } } }",
+    ).unwrap();
+    let output = compiler.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let diagnostics = String::from_utf8(output.stderr).unwrap();
+    let nesting: Vec<_> = diagnostics
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .filter(|event| event["code"]["code"] == "clippy::excessive_nesting")
+        .collect();
+    assert_eq!(nesting.len(), 1);
+    assert_eq!(nesting[0]["spans"][0]["line_start"], 2);
 }

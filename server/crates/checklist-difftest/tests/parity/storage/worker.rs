@@ -2,8 +2,6 @@ use super::{backup_identity, operation_result};
 use crate::assembly::Assembly;
 use reqwest::{StatusCode, Url};
 use serde_json::{Value, json};
-#[cfg(target_os = "linux")]
-use std::time::Duration;
 use std::{
     env, fs,
     os::unix::fs::DirBuilderExt,
@@ -11,7 +9,7 @@ use std::{
     process::{Child, Command, Stdio},
 };
 
-pub(super) struct PrivateWorker(Child);
+pub(super) struct PrivateWorker(pub(super) Child);
 
 impl PrivateWorker {
     pub(super) fn ensure_running(&mut self) {
@@ -41,7 +39,7 @@ pub(super) async fn private_worker(server: &Assembly) -> (PrivateWorker, PathBuf
     )
 }
 
-pub(in crate::parity) async fn private_worker_command(
+pub(crate) async fn private_worker_command(
     server: &Assembly,
     descriptor: bool,
 ) -> (Command, PathBuf) {
@@ -171,69 +169,10 @@ pub(super) fn write_private(path: &Path, bytes: &[u8]) {
         .unwrap();
 }
 
-pub(super) async fn captured_backup(server: &Assembly) -> Value {
+pub(super) async fn captured_backup(server: &Assembly, reason: &str) -> Value {
     let reply = server
-        .owner_command(
-            "backup_create",
-            None,
-            &json!({"reason":"storage integration fixture"}),
-        )
+        .owner_command("backup_create", None, &json!({"reason":reason}))
         .await;
     assert_eq!(reply.status(), StatusCode::ACCEPTED);
     operation_result(server, reply, None).await["data"].clone()
-}
-
-#[cfg(target_os = "linux")]
-pub(super) async fn recovery_descriptor_publishes_ready_only_after_lock_verification() {
-    use std::path::Path;
-
-    let server = Assembly::start().await;
-    let marker = Path::new("/run/checklist-recovery/ready");
-    assert!(!marker.exists(), "fresh service-gate tmpfs");
-    let mut lock = server.db.pool.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock($1)")
-        .bind(0x434c_3349_4230_i64)
-        .execute(&mut *lock)
-        .await
-        .unwrap();
-    let (mut refused, _) = private_worker_command(&server, true).await;
-    let mut refused = PrivateWorker(refused.stderr(Stdio::piped()).spawn().unwrap());
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            if let Some(status) = refused.0.try_wait().unwrap() {
-                assert!(!status.success());
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("worker refuses a held advisory lock");
-    use std::io::Read;
-    let mut error = String::new();
-    refused
-        .0
-        .stderr
-        .take()
-        .unwrap()
-        .read_to_string(&mut error)
-        .unwrap();
-    assert!(error.contains("another private backup worker holds the lane"));
-    assert!(!marker.exists());
-    lock.rollback().await.unwrap();
-
-    let (mut worker, _) = private_worker_command(&server, true).await;
-    let mut worker = PrivateWorker(worker.spawn().unwrap());
-    tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            worker.ensure_running();
-            if marker.exists() {
-                assert_eq!(fs::read(marker).unwrap(), b"ready\n");
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await
-    .expect("descriptor worker verifies authority and publishes readiness");
 }

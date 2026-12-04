@@ -1,0 +1,347 @@
+use super::{AgentAction, Permission, Tool, Value, json, read_roles, worker_read};
+use crate::registry::mcp::pickup_actions;
+
+const PICKUP_ROLES: [&str; 3] = ["worker", "reviewer", "orchestrator"];
+
+pub(super) fn extend(tools: &mut Vec<Tool>) {
+    messages(tools);
+    sessions(tools);
+    policy(tools);
+    requests(tools);
+    receipts(tools);
+}
+
+fn messages(tools: &mut Vec<Tool>) {
+    tools.extend([
+        Tool::read("agent_resolve", &["project_id", "name", "agent_profile_id", "task_id"], &["project_id"])
+            .with_actions([AgentAction {
+                capability: "message_send",
+                permission: Permission::Write,
+                ..worker_read("agent_resolve")
+            }]),
+        Tool::command("agent_message_send", &[], &["expected_revision", "recipient_target", "body", "expects_reply", "task_id", "reply_to", "owner_request_ref"])
+            .described("Save a message to a freshly resolved opaque recipient target. Stored pickup is not model acknowledgment."),
+        Tool::write("message_send", &["command_id", "project_id", "task_id", "triage_id", "epic_id", "body", "recipient", "kind", "reply_to", "mention_target", "owner_request_ref", "audience", "correction_of", "content"], &["command_id", "project_id", "body"])
+            .roles(&["worker", "reviewer"])
+            .property("recipient", json!({"type":"object","properties":{"kind":{"const":"session"},"session_id":{"type":"string"}},
+                "required":["kind","session_id"],"additionalProperties":false}))
+            .described("Save a note in the scoped project. Supply a ticket, Triage, Epic or exact recipient session when relevant."),
+        Tool::write("message_mentions_prepare", &["command_id", "project_id", "task_id", "body", "reply_to", "selections"], &["command_id", "project_id", "task_id", "body"]).roles(&["worker", "reviewer"])
+            .described("Resolve ordinary ticket-note tags in the current project and prepare the exact draft for pickup routing.")
+            .property("selections", mention_selections()),
+        Tool::write("message_ack", &["command_id", "project_id", "delivery_id", "stage", "reaction"], &["command_id", "project_id", "delivery_id"]).with_actions(pickup_actions("message_ack")),
+        Tool::read("message_delivery_list", &["project_id", "message_id", "task_id", "triage_id"], &["project_id", "message_id"])
+            .roles(&["worker", "reviewer"]),
+        Tool::read("history_list", &["project_id", "task_id", "triage_id", "epic_id", "conversation_id", "entity", "cursor", "limit"], &["project_id"])
+            .roles(&["worker", "reviewer"]),
+    ]);
+}
+
+fn sessions(tools: &mut Vec<Tool>) {
+    tools.extend([
+        Tool::read("session_inbox", &["project_id"], &[])
+            .with_actions(pickup_actions("session_inbox")),
+        Tool::read("session_list", &["project_id", "task_id"], &["project_id"])
+            .described("List project sessions, optionally scoped to one ticket.")
+            .with_actions(read_roles(worker_read("session_list"), PICKUP_ROLES)),
+        Tool::command("session_attach_task", &["task_id"], &[])
+            .roles(&["worker", "reviewer"])
+            .described("Attach the calling verified session to an open ticket without claiming or assigning it."),
+        Tool::command("session_update", &["expected_revision"], &["state", "observation"]).roles(&PICKUP_ROLES)
+            .described("Record an observation for your verified session at its current revision.")
+            .property("observation", json!({"type":["string","object"]})),
+    ]);
+}
+
+fn policy(tools: &mut Vec<Tool>) {
+    tools.extend([
+        Tool::read("policy_get", &["project_id", "revision"], &["project_id"])
+            .roles(&["worker", "reviewer"]),
+        Tool::read(
+            "policy_preview",
+            &["project_id", "policy", "mode"],
+            &["project_id", "policy"],
+        )
+        .described("Validate project rules and preview their effect without writing."),
+        Tool::command("policy_propose", &["policy"], &["mode"])
+            .described("Save a project policy proposal with its preview digest."),
+        Tool::command(
+            "policy_apply",
+            &["expected_revision", "reason"],
+            &["policy", "mode", "proposal_id", "digest"],
+        )
+        .described(
+            "Apply revised project rules or an unchanged proposal at the current project revision.",
+        ),
+        Tool::command(
+            "policy_acknowledge",
+            &["attempt_id", "claim_token", "reason"],
+            &["task_id", "expected_revision"],
+        )
+        .roles(&["worker", "reviewer"])
+        .described("Acknowledge the pending rules for your claim after a fresh checkpoint."),
+    ]);
+}
+
+fn requests(tools: &mut Vec<Tool>) {
+    tools.extend([
+        Tool::command(
+            "human_request_create",
+            &["title"],
+            &[
+                "task_id",
+                "triage_id",
+                "owner_request_ref",
+                "blocking",
+                "questions",
+                "file_requests",
+                "target_attachment_id",
+                "target_manifest_id",
+                "review_request_id",
+                "target_digest",
+            ],
+        )
+        .roles(&["worker", "reviewer"]),
+        Tool::command(
+            "human_request_revise",
+            &["request_id", "expected_revision"],
+            &[
+                "title",
+                "blocking",
+                "questions",
+                "file_requests",
+                "target_attachment_id",
+                "target_manifest_id",
+                "review_request_id",
+                "target_digest",
+            ],
+        )
+        .roles(&["worker", "reviewer"]),
+        Tool::command(
+            "human_request_snooze",
+            &["request_id", "expected_revision"],
+            &["snooze_until", "reason"],
+        ),
+        Tool::command(
+            "human_request_cancel",
+            &["request_id", "expected_revision"],
+            &["reason"],
+        )
+        .roles(&["worker", "reviewer"]),
+        Tool::command(
+            "direction_waive",
+            &["message_id", "reason"],
+            &["task_id", "review_id", "attempt_id", "manifest_id"],
+        ),
+        Tool::command(
+            "orchestrator_designation_apply_answer",
+            &["request_id", "response_id"],
+            &[],
+        ),
+    ]);
+}
+
+fn receipts(tools: &mut Vec<Tool>) {
+    tools.extend([
+        Tool::read(
+            "command_status",
+            &["command_id", "project_id"],
+            &["command_id"],
+        )
+        .described("Read the durable receipt for the original command UUID.")
+        .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
+        Tool::read(
+            "operation_get",
+            &["operation_id", "project_id"],
+            &["operation_id"],
+        )
+        .described("Read the exact durable operation and its original result.")
+        .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
+        Tool::read(
+            "operation_wait",
+            &["operation_id", "project_id", "timeout_seconds"],
+            &["operation_id"],
+        )
+        .described("Read the exact durable operation and its original result.")
+        .with_actions(read_roles(worker_read("project_list"), PICKUP_ROLES)),
+    ]);
+}
+
+fn mention_selections() -> Value {
+    let identifier = json!({"type":"string","minLength":1,"maxLength":4000});
+    json!({"type":"array","maxItems":50,"items":{
+        "type":"object","required":["start","end","target"],"additionalProperties":false,
+        "properties":{
+            "start":{"type":"integer","minimum":0,"maximum":65536},
+            "end":{"type":"integer","minimum":1,"maximum":65536},
+            "target":{"oneOf":[
+                {"type":"object","required":["kind","task_id"],"additionalProperties":false,
+                 "properties":{"kind":{"const":"ticket"},"task_id":identifier}},
+                {"type":"object","required":["kind","session_id","authorization_generation"],
+                 "additionalProperties":false,
+                 "properties":{"kind":{"const":"session"},"session_id":identifier,
+                               "authorization_generation":identifier}},
+            ]},
+        },
+    }})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn definition(name: &str) -> Value {
+        let mut tools = Vec::new();
+        extend(&mut tools);
+        tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap()
+            .definition()
+    }
+
+    #[test]
+    fn communication_wire_fixtures_keep_exact_routing_and_rich_content() {
+        let send = definition("message_send");
+        let properties = &send["inputSchema"]["properties"];
+        let recipient = &properties["recipient"];
+        assert_eq!(recipient["additionalProperties"], false);
+        assert_eq!(recipient["required"], json!(["kind", "session_id"]));
+        assert_eq!(recipient["properties"]["kind"]["enum"], json!(["session"]));
+        assert_eq!(
+            properties["audience"]["enum"],
+            json!(["all", "holder", "orchestrator"])
+        );
+        assert_eq!(properties["audience"]["default"], "all");
+        assert_eq!(properties["body"]["maxLength"], 65536);
+        assert_eq!(properties["owner_request_ref"]["type"], "object");
+        assert_eq!(
+            properties["content"]["properties"]["blocks"]["maxItems"],
+            32
+        );
+        assert_eq!(send["annotations"]["idempotentHint"], true);
+    }
+
+    #[test]
+    fn communication_wire_fixtures_keep_legacy_forms_and_bounded_wait() {
+        let revise = definition("human_request_revise");
+        let properties = &revise["inputSchema"]["properties"];
+        assert_eq!(properties["patch"]["type"], "object");
+        for field in ["title", "blocking", "questions", "target_digest"] {
+            assert!(properties.get(field).is_none());
+        }
+        let snooze = definition("human_request_snooze");
+        assert_eq!(
+            snooze["inputSchema"]["properties"]["snoozed"]["type"],
+            "boolean"
+        );
+        assert!(
+            snooze["inputSchema"]["properties"]
+                .get("snooze_until")
+                .is_none()
+        );
+        let wait = definition("operation_wait");
+        let timeout = &wait["inputSchema"]["properties"]["timeout_seconds"];
+        assert_eq!(timeout["minimum"], 0);
+        assert_eq!(timeout["maximum"], 45);
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    const FAMILY_CAPS: &[(&str, &str, [bool; 3])] = &[
+        (
+            "agent_message_send",
+            "agent_message_send",
+            [true, false, false],
+        ),
+        ("message_send", "message_send", [true, true, false]),
+        (
+            "message_mentions_prepare",
+            "message_mentions_prepare",
+            [true, true, false],
+        ),
+        ("message_ack", "message_ack", [true, true, true]),
+        (
+            "message_delivery_list",
+            "message_delivery_list",
+            [true, true, false],
+        ),
+        ("history_list", "history_list", [true, true, false]),
+        ("session_inbox", "session_inbox", [true, true, true]),
+        ("session_list", "session_list", [true, true, true]),
+        (
+            "session_attach_task",
+            "session_attach_task",
+            [true, true, false],
+        ),
+        ("session_update", "session_update", [true, true, true]),
+        ("policy_get", "policy_get", [true, true, false]),
+        ("policy_preview", "policy_preview", [true, false, false]),
+        ("policy_propose", "policy_propose", [true, false, false]),
+        ("policy_apply", "policy_apply", [true, false, false]),
+        (
+            "policy_acknowledge",
+            "policy_acknowledge",
+            [true, true, false],
+        ),
+        (
+            "human_request_create",
+            "human_request_create",
+            [true, true, false],
+        ),
+        (
+            "human_request_revise",
+            "human_request_revise",
+            [true, true, false],
+        ),
+        (
+            "human_request_snooze",
+            "human_request_snooze",
+            [true, false, false],
+        ),
+        (
+            "human_request_cancel",
+            "human_request_cancel",
+            [true, true, false],
+        ),
+        ("direction_waive", "direction_waive", [true, false, false]),
+        (
+            "orchestrator_designation_apply_answer",
+            "orchestrator_designation_apply_answer",
+            [true, false, false],
+        ),
+        ("command_status", "project_list", [true, true, true]),
+        ("operation_get", "project_list", [true, true, true]),
+        ("operation_wait", "project_list", [true, true, true]),
+        (
+            "codex_thread_start",
+            "codex_thread_start",
+            [true, false, false],
+        ),
+    ];
+
+    #[test]
+    fn communication_and_host_capability_fixtures_cover_every_family_route() {
+        use crate::registry::catalog_capabilities;
+        for (column, role) in ["worker", "reviewer", "orchestrator"]
+            .into_iter()
+            .enumerate()
+        {
+            let capabilities = catalog_capabilities(role);
+            for (route, capability, expected) in FAMILY_CAPS {
+                assert_eq!(
+                    capabilities.contains(capability),
+                    expected[column],
+                    "{role}/{route}"
+                );
+            }
+        }
+        let assistant = catalog_capabilities("assistant");
+        assert!(
+            FAMILY_CAPS
+                .iter()
+                .all(|(_, cap, _)| !assistant.contains(cap))
+        );
+    }
+}

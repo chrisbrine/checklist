@@ -39,7 +39,7 @@ impl IdentityService {
         let service = checklist_store_identity_service::assembly::review_report::ReportService {
             read: checklist_store_identity_service::assembly::ReadContext {
                 primary: &self.store.primary,
-                credentials: &self.credentials,
+                credentials: self.credentials(),
             },
             admission: &self.store.admission,
         };

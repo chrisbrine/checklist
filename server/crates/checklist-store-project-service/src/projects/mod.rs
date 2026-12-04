@@ -1,6 +1,7 @@
 //! Transactional project records and the shared work fence.
 
 pub use checklist_store_projects::epics;
+mod attachments;
 pub mod cache;
 pub mod taxonomy;
 pub mod ticket_page;
@@ -10,10 +11,12 @@ use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
 use ticket_effects as tickets;
 mod records;
+use checklist_store_projects::compatibility_policy::retire_icon_reference;
 pub use records::create;
-use records::edit;
+pub use records::{ProjectIcon, icon_upload};
+use records::{edit, save_icon, save_settings, validate_settings};
 mod hooks;
-pub use hooks::{Context, Effects, HookFuture, ProjectHooks, Projection};
+pub use hooks::{Context, Effects, HookFuture, PolicyChange, ProjectHooks, Projection};
 pub(crate) mod ticket_effects;
 use checklist_domain::{
     identity::Origin,
@@ -72,6 +75,7 @@ pub async fn read(
         Read::Epics(p) => epics::list(db, p, args, state).await,
         Read::Tickets(_) | Read::Triages(_) => unreachable!("route supplies a content validator"),
         Read::Ticket(p, t) => Ok(tickets::get(db, p, t).await?),
+        Read::Attachments(p, t) => attachments::page(db, p, t, args, state).await,
         Read::Relations(p, t) => Ok(tickets::relation_list(db, p, t).await?),
     }
 }
@@ -83,8 +87,14 @@ pub fn operation_method(method: &str) -> Option<&'static str> {
         "epic_delete" => Some("epic_delete"),
         "media_type_adopt" => Some("media_type_adopt"),
         "media_type_retire" => Some("media_type_retire"),
+        "project_settings_save" => Some("project_settings_save"),
+        "project_icon_import" => Some("project_icon_import"),
         _ => None,
     }
+}
+
+pub fn guards_project_settings(method: &str) -> bool {
+    matches!(method, "project_settings_save" | "project_icon_import")
 }
 
 pub async fn write(
@@ -104,7 +114,18 @@ pub async fn write_with_origin(
     args: &Value,
     context: Context<'_>,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
-    if operation_method(method).is_some() {
+    if requires_operation(method, args) {
+        if guards_project_settings(method) {
+            let result = match guarded_project(db, pid, method, context.actor).await {
+                Ok(current) => validate_guarded_arguments(method, &current, args),
+                Err(fault) => Err(fault),
+            };
+            if let Err(fault) = result {
+                return Ok(TransactionWork::new(CommandOutcome::Complete(failure(
+                    fault,
+                )?)));
+            }
+        }
         let data = json!({"args":args,"owner_proof_id":context.actor.proof});
         let fits: bool = sqlx::query_scalar("SELECT octet_length($1::jsonb::text) <= 262144")
             .bind(&data)
@@ -129,6 +150,52 @@ pub async fn write_with_origin(
         wake_jobs: work.wake_jobs,
         protected_refcount: work.protected_refcount,
     })
+}
+
+fn validate_guarded_arguments(method: &str, current: &Value, args: &Value) -> Result<(), Fault> {
+    if method == "project_icon_import" {
+        icon_upload(args)?;
+        return revision(args, current["revision"].as_i64().ok_or(Error::Conflict)?);
+    }
+    validate_settings(current, args)
+}
+
+pub async fn finish_icon(
+    db: &mut PgConnection,
+    project: &str,
+    args: &Value,
+    actor: &Actor,
+    icon: ProjectIcon<'_>,
+) -> Result<TransactionWork<Terminal>, Error> {
+    let result = async {
+        let current = guarded_project(db, Some(project), "project_icon_import", actor).await?;
+        validate_guarded_arguments("project_icon_import", &current, args)?;
+        save_icon(db, project, &current, icon, actor).await
+    }
+    .await;
+    match result {
+        Ok(work) => Ok(work),
+        Err(fault) => Ok(TransactionWork::new(failure(fault)?)),
+    }
+}
+
+fn failure(fault: Fault) -> Result<Terminal, Error> {
+    match fault {
+        Fault::Rule(code, details) => Ok(Terminal::Failure {
+            code: code.into(),
+            body: Some(ReceiptBody::Inline(details)),
+        }),
+        Fault::Store(error) => Err(error),
+    }
+}
+
+fn requires_operation(method: &str, args: &Value) -> bool {
+    if method == "project_settings_save" {
+        return ["brief", "pinned_decisions", "policy", "policy_proposal_id"]
+            .into_iter()
+            .any(|field| args.get(field).is_some());
+    }
+    operation_method(method).is_some()
 }
 
 pub async fn execute(
@@ -163,10 +230,6 @@ async fn execute_with_origin(
             work.events = events;
             Ok(work)
         }
-        Err(Fault::Rule(code, details)) => Ok(TransactionWork::new(Terminal::Failure {
-            code: code.into(),
-            body: Some(ReceiptBody::Inline(details)),
-        })),
         Err(Fault::Store(error))
             if method == "epic_delete" && matches!(error.sqlstate(), Some("55P03" | "57014")) =>
         {
@@ -175,7 +238,7 @@ async fn execute_with_origin(
                 body: Some(ReceiptBody::Inline(json!({}))),
             }))
         }
-        Err(Fault::Store(error)) => Err(error),
+        Err(fault) => Ok(TransactionWork::new(failure(fault)?)),
     }
 }
 
@@ -196,6 +259,10 @@ async fn apply_with_origin(
     args: &Value,
     effects: &mut Effects<'_>,
 ) -> CommandResult {
+    if method == "project_settings_save" {
+        let current = guarded_project(db, pid, method, effects.actor).await?;
+        return save_settings(db, pid.ok_or(Error::InvalidInput)?, &current, args, effects).await;
+    }
     let indexed = reference_fence(db, method).await?;
     if method == "project_create" {
         if effects.actor.proof.is_none() || pid.is_some() {
@@ -204,12 +271,7 @@ async fn apply_with_origin(
         return create(db, args, effects).await;
     }
     let pid = pid.ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-    lock_project_work(db, pid).await?;
-    let current = project(db, pid).await?;
-    if current["archived"] == true && method != "project_archive" {
-        return Err(Fault::code("PROJECT_ARCHIVED"));
-    }
-    require_rule_change(method, &current, effects.actor)?;
+    let current = guarded_project(db, Some(pid), method, effects.actor).await?;
     if let Some(validator) = args["if_match"].as_str() {
         require_current_tag(db, pid, method, args, validator, effects).await?;
     }
@@ -226,6 +288,22 @@ async fn apply_with_origin(
         "epic_delete" => epics::delete(db, pid, args, effects.actor, effects.events).await,
         _ => tickets::write(db, pid, method, args, effects.actor, effects.events).await,
     }
+}
+
+async fn guarded_project(
+    db: &mut PgConnection,
+    pid: Option<&str>,
+    method: &str,
+    actor: &Actor,
+) -> CommandResult {
+    let pid = pid.ok_or(Error::InvalidInput)?;
+    lock_project_work(db, pid).await?;
+    let current = project(db, pid).await?;
+    if current["archived"] == true && method != "project_archive" {
+        return Err(Fault::code("PROJECT_ARCHIVED"));
+    }
+    require_rule_change(method, &current, actor)?;
+    Ok(current)
 }
 
 pub use checklist_store_core::lock_project_work;

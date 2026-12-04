@@ -1,18 +1,22 @@
 //! Shared Linux process and channel checks. Provider adapters establish the
 //! native conversation and exclusive allocation before sending credentials.
 
-use super::{isolation::Isolation, peer::Peer, proof_refused};
+use super::{
+    holder::ChannelOwner,
+    isolation::Isolation,
+    peer::{Peer, PeerInput},
+    proof_refused,
+};
 use std::{
     io,
-    os::fd::AsRawFd,
     path::PathBuf,
     pin::Pin,
     sync::Arc,
-    task::{Context, Poll, ready},
+    task::{Context, Poll},
 };
 use tokio::{
-    io::{AsyncBufRead, AsyncRead, BufReader, Interest, ReadBuf},
-    net::{UnixStream, unix::OwnedReadHalf, unix::OwnedWriteHalf},
+    io::{AsyncBufRead, AsyncRead, BufReader, ReadBuf},
+    net::{UnixStream, unix::OwnedWriteHalf},
 };
 
 pub(crate) struct Supervisor(Peer);
@@ -37,11 +41,16 @@ pub(crate) struct Launch<'a> {
 
 pub(crate) struct ChannelProof {
     supervisor: Supervisor,
-    peer: Peer,
+    peer: Arc<Peer>,
     isolation: Isolation,
+    owner: ChannelOwner,
 }
 
 impl ChannelProof {
+    pub(crate) fn verify_holder(&self) -> io::Result<()> {
+        self.owner.verify(&self.peer)
+    }
+
     pub(crate) fn verify(&self) -> io::Result<()> {
         self.supervisor.0.live()?;
         self.peer.live()?;
@@ -79,9 +88,11 @@ impl VerifiedChannel {
         )?;
         let proof = Arc::new(ChannelProof {
             supervisor,
-            peer,
+            peer: Arc::new(peer),
             isolation,
+            owner: ChannelOwner::pin(&socket)?,
         });
+        proof.verify_holder()?;
         proof.verify()?;
         Peer::arm(&socket)?;
         Ok(Self { socket, proof })
@@ -93,46 +104,21 @@ impl VerifiedChannel {
 
     pub(crate) fn split(self) -> (VerifiedInput, OwnedWriteHalf) {
         let (reader, writer) = self.socket.into_split();
-        let reader = BufReader::new(PeerInput {
-            reader,
-            proof: self.proof,
-        });
-        (VerifiedInput(reader), writer)
+        let reader = BufReader::new(PeerInput::new(reader, Arc::clone(&self.proof.peer)));
+        (
+            VerifiedInput {
+                reader,
+                proof: self.proof,
+            },
+            writer,
+        )
     }
 }
 
-struct PeerInput {
-    reader: OwnedReadHalf,
+pub(crate) struct VerifiedInput {
+    reader: BufReader<PeerInput>,
     proof: Arc<ChannelProof>,
 }
-
-impl AsyncRead for PeerInput {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        let stream = self.reader.as_ref();
-        loop {
-            ready!(stream.poll_read_ready(cx))?;
-            let result = stream.try_io(Interest::READABLE, || {
-                self.proof
-                    .peer
-                    .read(stream.as_raw_fd(), buf.initialize_unfilled())
-            });
-            match result {
-                Ok(size) => {
-                    buf.advance(size);
-                    return Poll::Ready(Ok(()));
-                }
-                Err(error) if error.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(error) => return Poll::Ready(Err(error)),
-            }
-        }
-    }
-}
-
-pub(crate) struct VerifiedInput(BufReader<PeerInput>);
 
 impl AsyncRead for VerifiedInput {
     fn poll_read(
@@ -140,19 +126,19 @@ impl AsyncRead for VerifiedInput {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
-        self.0.get_ref().proof.verify()?;
-        Pin::new(&mut self.0).poll_read(cx, buf)
+        self.proof.verify()?;
+        Pin::new(&mut self.reader).poll_read(cx, buf)
     }
 }
 
 impl AsyncBufRead for VerifiedInput {
     fn poll_fill_buf(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<&[u8]>> {
-        let reader = &mut self.get_mut().0;
-        reader.get_ref().proof.verify()?;
-        Pin::new(reader).poll_fill_buf(cx)
+        let input = self.get_mut();
+        input.proof.verify()?;
+        Pin::new(&mut input.reader).poll_fill_buf(cx)
     }
 
     fn consume(mut self: Pin<&mut Self>, len: usize) {
-        Pin::new(&mut self.0).consume(len);
+        Pin::new(&mut self.reader).consume(len);
     }
 }

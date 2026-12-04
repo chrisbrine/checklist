@@ -58,6 +58,11 @@ def check_rollback(functions, stack, scope):
     timeout() {
         shift 3
         case "$1" in
+            nft)
+                [[ "$*" == "nft flush set inet fleet_app_access checklist_api_ports" ]] || die 'wrong API gate'
+                printf 'close direct API\n'
+                [[ "$fixture_case" != api-gate-failed ]]
+                ;;
             systemctl) printf 'close %s\n' "$3" ;;
             ip)
                 if [[ "$fixture_case" != not-local ]]; then
@@ -91,7 +96,7 @@ def check_rollback(functions, stack, scope):
     rollback "$fixture_mode"
     """
     stop_ingress = [
-        "close checklist-object-listener.service", "close checklist-private-ingress.service", "route",
+        "close direct API", "close checklist-object-listener.service", "close checklist-private-ingress.service", "route",
         "probe checklist.example.invalid https GET /health/live",
         "probe checklist.example.invalid https POST /mcp",
         "probe checklist-objects.example.invalid https PUT /checklist-managed/staging/rollback-probe",
@@ -118,6 +123,7 @@ def check_rollback(functions, stack, scope):
             f"shared enabled\nobjects 127.0.0.1 {object_port}\nprivate-hooks 127.0.0.1 {private_port}\n"
         )
         expect(rollback("exposed-backup"), 1, [])
+        expect(rollback("api-gate-failed"), 1, ["close direct API"])
         result = rollback("both-open")
         expect(result, 1, ready_to_fence)
         assert "object ingress is closed" in result.stderr and "private ingress is closed" in result.stderr
@@ -128,16 +134,16 @@ def check_rollback(functions, stack, scope):
         private.close()
         expect(rollback("both-closed", "isolate"), 0, ready_to_fence + fenced)
         expect(rollback("both-closed"), 0, ready_to_fence + fenced + ["start compatible"])
-        expect(rollback("shared-open"), 1, stop_ingress[:6])
+        expect(rollback("shared-open"), 1, stop_ingress[:7])
         expect(rollback("fence-failed"), 1, ready_to_fence + [fenced[0]])
-        expect(rollback("missing-unit"), 1, stop_ingress[:1])
+        expect(rollback("missing-unit"), 1, stop_ingress[:2])
         expect(rollback("wildcard"), 1, stop_ingress + listener_probes[:1])
         expect(rollback("not-local"), 1, stop_ingress)
         config.write_text((stack / "ingress.conf.example").read_text())
-        expect(rollback("disabled-listeners"), 0, stop_ingress[2:] + fenced + ["start compatible"])
+        expect(rollback("disabled-listeners"), 0, stop_ingress[:1] + stop_ingress[3:] + fenced + ["start compatible"])
         config.write_text("shared enabled\nobjects 127.0.0.999 443\nprivate-hooks disabled\n")
         expect(rollback("bad-address"), 1, [])
-    return 13
+    return 14
 
 
 def check_route_noop(functions, stack):
@@ -175,6 +181,7 @@ def check_schema(functions):
 def check_startup(functions):
     fixture = r"""
     backup=/synthetic/backup
+    CHECKLIST_SETTINGS_DIR=/synthetic/settings
     topology=api
     die() { printf '%s\n' "$*" >&2; exit 1; }
     check_backup() {
@@ -183,6 +190,10 @@ def check_startup(functions):
         [[ "$fixture_case" != exposure-after-api || "$api_ready" != yes ]] || die 'backup exposed'
     }
     verify_backup_identity() { [[ "$fixture_case" != missing-key ]] || die 'backup key missing'; }
+    stage_api_certificate() {
+        printf 'stage TLS %s\n' "$1"
+        [[ "$fixture_case" != invalid-tls ]] || die 'TLS staging refused'
+    }
     compose() { printf 'compose %s\n' "$*"; }
     stop_services() { printf 'stop %s\n' "$*"; }
     runtime_compose() {
@@ -195,6 +206,10 @@ def check_startup(functions):
     attach_network() { :; }
     timeout() {
         shift 3
+        if [[ "$*" == "nft flush set inet fleet_app_access checklist_api_ports" ]]; then
+            printf 'close direct API\n'
+            return
+        fi
         case "$2:$3" in
             exec:server-container)
                 [[ "$fixture_case" != api-unready ]] || return 1
@@ -225,20 +240,125 @@ def check_startup(functions):
     start_runtime compatible
     """
     paths = [
-        "check backup /synthetic/backup", "compose up -d --wait --wait-timeout 70 --no-deps postgres garage",
-        "compose create server recovery", "compose up -d --no-deps server",
-        "check backup /synthetic/backup",
-        "compose up -d --no-deps recovery",
+        "close direct API", "check backup /synthetic/backup", "stage TLS /synthetic/settings/server",
+        "compose up -d --wait --wait-timeout 70 --no-deps postgres garage", "compose create server recovery",
+        "compose up -d --no-deps server", "check backup /synthetic/backup", "compose up -d --no-deps recovery",
     ]
     expect(run("bash", functions + fixture, ["ready"]), 0, paths)
-    expect(run("bash", functions + fixture, ["api-unready"]), 1, paths[:4])
-    expect(run("bash", functions + fixture, ["incompatible"]), 1, paths[:2] + ["stop postgres garage"])
+    expect(run("bash", functions + fixture, ["api-unready"]), 1, paths[:6])
+    expect(run("bash", functions + fixture, ["incompatible"]), 1, paths[:4] + ["stop postgres garage"])
     expect(run("bash", functions + fixture, ["process-only"]), 1, paths + ["stop server recovery"])
     expect(run("bash", functions + fixture, ["worker-exits"]), 1, paths + ["stop server recovery"])
-    expect(run("bash", functions + fixture, ["exposed-backup"]), 1, paths[:1])
-    expect(run("bash", functions + fixture, ["missing-key"]), 1, paths[:1])
-    expect(run("bash", functions + fixture, ["exposure-after-api"]), 1, paths[:5] + ["stop server recovery"])
-    return 8
+    expect(run("bash", functions + fixture, ["exposed-backup"]), 1, paths[:2])
+    expect(run("bash", functions + fixture, ["missing-key"]), 1, paths[:2])
+    expect(run("bash", functions + fixture, ["invalid-tls"]), 1, paths[:3])
+    expect(run("bash", functions + fixture, ["exposure-after-api"]), 1, paths[:7] + ["stop server recovery"])
+    return 9
+
+
+def check_tls_reload(functions):
+    fixture = r"""
+    SECRETS_DIR=/synthetic/fleet
+    die() { printf '%s\n' "$*" >&2; exit 1; }
+    runtime_compose() {
+        [[ "$*" == "ps --status running --quiet server" ]] || die 'wrong service'
+        if [[ "$case_name" != stopped ]]; then printf 'api-container\n'; fi
+    }
+    stage_api_certificate() {
+        printf 'stage TLS %s\n' "$1"
+        [[ "$case_name" != rejected ]] || die 'TLS staging refused'
+        staged=yes
+    }
+    verify_api_certificate() {
+        [[ "${signalled:-}" == yes ]] || die 'verification ran before SIGHUP'
+        printf 'verify TLS %s %s\n' "$1" "$2"
+        [[ "$case_name" != reload-failed ]]
+    }
+    timeout() {
+        shift 3
+        case "$1:$2:$3:$5" in
+            docker:inspect:--format:api-container)
+                if [[ "$case_name" == wrong-mount ]]; then
+                    printf '/wrong/server\n'
+                else
+                    printf '%s/checklist/runtime/slot/server\n' "$SECRETS_DIR"
+                fi
+                ;;
+            docker:kill:--signal:api-container)
+                [[ "$4" == HUP ]] || die 'wrong signal'
+                [[ "${staged:-}" == yes ]] || die 'SIGHUP ran before staging'
+                signalled=yes
+                printf 'signal HUP\n' >&2
+                ;;
+            *) die 'unexpected command' ;;
+        esac
+    }
+    case_name="$1"
+    reload_api_certificate
+    """
+    relative = "/synthetic/fleet/checklist/runtime/slot/server"
+    stage = f"stage TLS {relative}"
+    verified = [stage, f"verify TLS api-container {relative}"]
+    for case, code, lines, signalled in (
+        ("rotated", 0, verified, True),
+        ("reload-failed", 1, verified, True),
+        ("rejected", 1, [stage], False),
+        ("stopped", 0, [], False),
+        ("wrong-mount", 1, [], False),
+    ):
+        result = run("bash", functions + fixture, [case])
+        expect(result, code, lines)
+        assert ("signal HUP" in result.stderr) == signalled
+    return 5
+
+
+def check_api_open(functions):
+    fixture = r"""
+    api_host=checklist.nalgrove.home.arpa
+    api_port=8443
+    case_name="$1"
+    die() { printf '%s\n' "$*" >&2; exit 1; }
+    ok() { printf '%s\n' "$*"; }
+    runtime_compose() {
+        [[ "$case_name" != stopped ]] || return 0
+        printf '%s-container\n' "$5"
+    }
+    running_api_settings() { printf '/synthetic/settings\n'; }
+    verify_api_certificate() { [[ "$case_name" != certificate ]]; }
+    wait_recovery_ready() {
+        [[ "$case_name" != recovery && "$1" == recovery-container ]] || return 1
+        ready=yes
+    }
+    timeout() {
+        shift 3
+        case "$1:$2" in
+            systemctl:is-active)
+                [[ "$case_name" != watch && "$4" == checklist-api-cert.path ]]
+                ;;
+            docker:exec)
+                [[ "$3" == server-container ]] || die 'wrong API container'
+                case "${*: -1}" in
+                    https://checklist.nalgrove.home.arpa:8443/healthz) [[ "$case_name" != live ]] ;;
+                    http://127.0.0.1:8081/readyz) [[ "$case_name" != operator ]] ;;
+                    *) die 'wrong API health URL' ;;
+                esac
+                ;;
+            nft:add)
+                [[ "$*" == "nft add element inet fleet_app_access checklist_api_ports { 8443 }" &&
+                    "${ready:-}" == yes ]] || die 'wrong API gate or opened before recovery checks'
+                printf 'open direct API\n'
+                ;;
+            *) die 'unexpected command' ;;
+        esac
+    }
+    open_api
+    """
+    expect(run("bash", functions + fixture, ["ready"]), 0, [
+        "open direct API", "Checklist API is open on checklist.nalgrove.home.arpa:8443",
+    ])
+    for name in ("stopped", "watch", "certificate", "live", "operator", "recovery"):
+        expect(run("bash", functions + fixture, [name]), 1, [])
+    return 7
 
 
 def check_backup_format(stack, scope):
@@ -423,6 +543,8 @@ def main():
             check_route_noop(functions, stack),
             check_schema(functions),
             check_startup(functions),
+            check_tls_reload(functions),
+            check_api_open(functions),
             check_backup_format(stack, scope),
             check_backup_views(stack),
             check_candidate_receipt(functions, scope),

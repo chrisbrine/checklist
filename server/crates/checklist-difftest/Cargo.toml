@@ -9,6 +9,18 @@ name = "checklist-difftest"
 test = false
 bench = false
 
+[[test]]
+name = "move_verify"
+path = "tests/move_verify.rs"
+
+[[test]]
+name = "parity_storage_access"
+path = "tests/parity_storage_access.rs"
+
+[[test]]
+name = "parity_streams"
+path = "tests/parity_streams.rs"
+
 [features]
 # Enable the promotion tests when the production 3I server can be launched.
 assembled-3i = []

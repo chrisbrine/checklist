@@ -9,6 +9,7 @@ pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, up
         fixture.pool.clone(),
         fixture.service.clone(),
         |_, body| Json(body.clone()).into_response(),
+        CURSOR_KEY,
     );
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await

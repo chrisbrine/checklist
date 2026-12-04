@@ -1,0 +1,50 @@
+{
+  "agents_received_rows": [
+    "checklist-store-agent-service/src/agents/evidence.sql",
+    "checklist-store-agent-service/src/agents/received_page.sql"
+  ],
+  "agents_roster_computers": [
+    "checklist-store-agent-service/src/agents/roster.sql"
+  ],
+  "agents_roster_sessions": [
+    "checklist-store-agent-service/src/agents/mod.rs",
+    "checklist-store-agent-service/src/agents/roster.sql"
+  ],
+  "agents_scope_revision": [
+    "checklist-store-agent-service/src/agents/scope_revision.sql",
+    "checklist-store-records/src/importer/project/indexes.sql"
+  ],
+  "agents_ticket_recipients": [],
+  "cleanup_backup_generations": [
+    "checklist-store-operations/src/maintenance/mod.rs",
+    "checklist-store-retention/src/retention_records/bytes.rs",
+    "checklist-store-retention/src/retention_records/objects.sql"
+  ],
+  "epic_incoming_refs": [
+    "checklist-store-media-decisions/src/engine/deletion_edges.sql",
+    "checklist-store-projects/src/epics/delete.rs",
+    "checklist-store-retention/src/retention_records/objects.sql",
+    "checklist-store-retention/src/retention_records/purge_edges.sql"
+  ],
+  "epic_unproven_sources": [
+    "checklist-store-media-decisions/src/engine/deletion_edges.sql",
+    "checklist-store-projects/src/epics/delete.rs",
+    "checklist-store-retention/src/retention_records/large_record_refs.sql",
+    "checklist-store-retention/src/retention_records/objects.sql",
+    "checklist-store-retention/src/retention_records/purge/graph.rs"
+  ],
+  "media_deletion_journal_members": [
+    "checklist-store-media-decisions/src/engine/deletion/history/selection.rs",
+    "checklist-store-media-decisions/src/engine/deletion_edges.sql"
+  ],
+  "media_terminal_links": [
+    "checklist-store-media-decisions/src/engine/terminal/processing.rs",
+    "checklist-store-media-decisions/src/engine/terminal.rs"
+  ],
+  "operation_semantic_commits": [
+    "checklist-store-admission/src/lib.rs"
+  ],
+  "ticket_search_grams": [
+    "checklist-store-retention/src/retention_records/purge.rs"
+  ]
+}

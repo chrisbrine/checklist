@@ -1,12 +1,14 @@
 use super::Record;
 use crate::importer::{
-    Error, Importer, Result,
+    Importer, Result,
     project::{Page, epic_proof},
 };
-use serde_json::Value;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 
 mod deletion;
+pub(super) mod jobs;
+mod media_links;
+mod pages;
 mod references;
 
 impl Importer {
@@ -17,22 +19,17 @@ impl Importer {
         for entry in &self.bundle.managed {
             self.project_reference(tx, entry).await?;
         }
+        media_links::project(tx).await?;
+        sqlx::raw_sql(include_str!("storage/artifact_links.sql"))
+            .execute(&mut **tx)
+            .await?;
         self.project_holds(tx).await?;
-        let mut page = Page::new("records/records--storage_job.ndjson");
-        while let Some(lines) = page.next(tx).await? {
-            for row in lines {
-                let record = Record::new(&row)?;
-                match record.body["cause"].as_str() {
-                    Some("media_round_delete") => self.project_deletion(tx, &record).await?,
-                    Some("descriptor_page") => continue,
-                    _ if record.body["kind"] == "archive_cleanup_cursor" => continue,
-                    _ => self.project_job(tx, &record).await?,
-                }
-                epic_proof(tx, "record", record.id, record.project, &row, record.body).await?;
-            }
-        }
+        self.project_storage_jobs(tx).await?;
         self.project_cleanup_previews(tx).await?;
         self.project_cleanup_metadata(tx).await?;
+        sqlx::raw_sql(include_str!("storage/cleanup_links.sql"))
+            .execute(&mut **tx)
+            .await?;
         sqlx::query(
             "UPDATE checklist.objects o SET retain_until=t.closed_at + make_interval(days=>p.closed_days)
              FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
@@ -42,28 +39,21 @@ impl Importer {
         ).execute(&mut **tx).await?;
         Ok(())
     }
-}
 
-pub(super) async fn insert_items(
-    db: &mut PgConnection,
-    job: &str,
-    section: &str,
-    offset: i64,
-    value: &Value,
-) -> Result<i64> {
-    let items = value
-        .as_array()
-        .ok_or(Error::Invalid("ordered media descriptors"))?;
-    for (index, descriptor) in items.iter().enumerate() {
-        if !descriptor.is_object() {
-            return Err(Error::Invalid("media descriptor fields"));
+    async fn project_storage_jobs(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+        let mut page = Page::new("records/records--storage_job.ndjson");
+        while let Some(lines) = page.next(tx).await? {
+            for row in lines {
+                let record = Record::new(&row)?;
+                match record.body["cause"].as_str() {
+                    Some("media_round_delete") => self.project_deletion(tx, &record).await?,
+                    Some("descriptor_page") => continue,
+                    _ if record.body["kind"] == "archive_cleanup_cursor" => continue,
+                    _ => jobs::project_job(tx, &record, false).await?,
+                }
+                epic_proof(tx, "record", record.id, record.project, &row, record.body).await?;
+            }
         }
-        sqlx::query(
-            "INSERT INTO checklist.storage_job_items (job_id,section,ordinal,state,reason,descriptor)
-             VALUES ($1,$2,$3,$4,$5,$6)",
-        ).bind(job).bind(section).bind(offset+index as i64)
-            .bind(descriptor["state"].as_str().or(descriptor["status"].as_str()))
-            .bind(descriptor["reason"].as_str()).bind(descriptor).execute(&mut *db).await?;
+        Ok(())
     }
-    Ok(items.len() as i64)
 }

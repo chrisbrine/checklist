@@ -1,5 +1,6 @@
 use super::{
     installation,
+    launch::ObservedCommand,
     linux_broker::{ChannelProof, Launch, Supervisor, VerifiedChannel},
     observation::Capture,
     proof_refused,
@@ -19,9 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
     io,
-    os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -55,8 +54,10 @@ struct Provision {
 struct VerifiedLaunch {
     proof: Arc<ChannelProof>,
     workspace: BoundWorkspace,
+    file_user: (u32, u32),
     provider_pid: i32,
     provider: &'static str,
+    command: ObservedCommand,
     profile: Option<PathBuf>,
     executable_sha256: String,
     native_installation: String,
@@ -66,6 +67,7 @@ impl VerifiedLaunch {
     fn verify(&self) -> io::Result<()> {
         self.proof.verify()?;
         self.workspace.verify()?;
+        self.command.verify(self.provider_pid)?;
         installation::verify(
             self.provider_pid,
             self.provider,
@@ -73,7 +75,28 @@ impl VerifiedLaunch {
             &self.executable_sha256,
             &self.native_installation,
         )
-        .inspect_err(|_| eprintln!("Checklist provider installation could not be verified."))
+        .inspect_err(|_| eprintln!("Checklist provider installation could not be verified."))?;
+        self.proof.verify()
+    }
+
+    fn stage_workload_file(
+        &self,
+        path: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> io::Result<(std::fs::File, u64, String)> {
+        let (uid, gid) = self.file_user;
+        self.workspace.stage_file(
+            path,
+            limit,
+            || enter_workload_filesystem(uid, gid),
+            || {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other("SOURCE_CAPTURE_TIMEOUT"));
+                }
+                Ok(())
+            },
+        )
     }
 }
 
@@ -111,25 +134,42 @@ impl SourceCapture for BrokerSource {
             .map_err(|_| io::Error::other("LAUNCH_CHANGED"))
     }
 
+    fn stage_file(
+        &self,
+        path: &str,
+        limit: u64,
+        deadline: Instant,
+    ) -> io::Result<(std::fs::File, u64, String)> {
+        let _staging = self
+            .staging
+            .try_lock()
+            .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
+        self.verify_launch()?;
+        let staged = std::thread::scope(|scope| {
+            scope
+                .spawn(|| self.launch.stage_workload_file(path, limit, deadline))
+                .join()
+                .map_err(|_| io::Error::other("FILE_ACCESS_REQUIRED"))?
+        })?;
+        self.verify_launch()?;
+        Ok(staged)
+    }
+
     fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value> {
         self.signer.registration(project, command, proof, report)
     }
 }
 
 pub(super) async fn run() -> io::Result<()> {
-    // SAFETY: geteuid has no arguments or preconditions.
-    if unsafe { libc::geteuid() } != 0 {
-        return Err(proof_refused());
-    }
-    protect_credentials()?;
-    let control = root_control()?;
-    let supervisor = Supervisor::identify(&control)?;
+    let (supervisor, control) = verified_supervisor_control()?;
     let (reader, _control_writer) = control.into_split();
     let mut control = BufReader::new(reader);
     let mut provision = read_provision(&mut control).await?;
     let socket = checklist_cli_host::inherited_stream(provision.channel_fd)?;
+    let file_user = (provision.workload_uid, socket.peer_cred()?.gid());
     let (provider, scope) = provision.capture.provider();
     let observed_profile = provision.capture.profile().map(Path::to_path_buf);
+    let command = ObservedCommand::for_capture(&provision.capture);
     let observed = provision.capture.root()?;
     let binding = provision.binding;
     require_root_binding(&binding, provider, scope, observed.conversation)?;
@@ -148,8 +188,10 @@ pub(super) async fn run() -> io::Result<()> {
     let launch = Arc::new(VerifiedLaunch {
         proof,
         workspace,
+        file_user,
         provider_pid: provision.provider_pid,
         provider,
+        command,
         profile: observed_profile,
         executable_sha256: provision.executable_sha256,
         native_installation: binding.native_installation.clone(),
@@ -173,6 +215,29 @@ pub(super) async fn run() -> io::Result<()> {
         source,
     );
     supervised(&mut control, conversation).await
+}
+
+fn enter_workload_filesystem(uid: u32, gid: u32) -> io::Result<()> {
+    if uid == 0 {
+        return Err(io::Error::other("FILE_ACCESS_REQUIRED"));
+    }
+    // SAFETY: this dedicated OS thread exits immediately after staging.
+    // The raw syscall clears only this thread's supplemental group access.
+    let groups = unsafe { libc::syscall(libc::SYS_setgroups, 0, std::ptr::null::<libc::gid_t>()) };
+    if groups != 0 {
+        return Err(io::Error::other("FILE_ACCESS_REQUIRED"));
+    }
+    // SAFETY: Linux filesystem credentials are per-thread. The sentinel -1
+    // returns the current value without making a change.
+    let switched = unsafe {
+        libc::setfsgid(gid);
+        libc::setfsuid(uid);
+        libc::setfsgid(u32::MAX) as u32 == gid && libc::setfsuid(u32::MAX) as u32 == uid
+    };
+    if !switched {
+        return Err(io::Error::other("FILE_ACCESS_REQUIRED"));
+    }
+    Ok(())
 }
 
 async fn supervised(
@@ -292,6 +357,7 @@ async fn serve_conversation(
     if hello != json!({"origin":origin}) {
         return Err(proof_refused());
     }
+    launch.proof.verify_holder()?;
     launch.verify()?;
     serve_with_workspace_and_source(
         machine,
@@ -299,6 +365,7 @@ async fn serve_conversation(
         &mut input,
         &mut writer,
         async |_| {
+            launch.proof.verify_holder()?;
             launch.verify()?;
             // A lost refresh needs fresh authenticated provisioning. The
             // supervisor can reopen the channel with its current machine credential.
@@ -341,21 +408,32 @@ async fn read_protected_frame(input: &mut (impl AsyncBufRead + Unpin)) -> io::Re
         .ok_or_else(proof_refused)
 }
 
-fn root_control() -> io::Result<UnixStream> {
+fn verified_supervisor_control() -> io::Result<(Supervisor, UnixStream)> {
+    // SAFETY: geteuid has no arguments or preconditions.
+    if unsafe { libc::geteuid() } != 0 {
+        return Err(proof_refused());
+    }
+    protect_credentials()?;
     // FD 0 is a provisioned Unix connection, consumed by the host only.
     // SAFETY: fcntl validates FD 0 and returns an owned close-on-exec duplicate.
     let fd = unsafe { libc::fcntl(0, libc::F_DUPFD_CLOEXEC, 3) };
     if fd < 0 {
         return Err(proof_refused());
     }
-    checklist_cli_host::inherited_stream(fd)
+    let control = checklist_cli_host::inherited_stream(fd)?;
+    let supervisor = Supervisor::identify(&control)?;
+    Ok((supervisor, control))
 }
 
-pub(super) async fn exec_shim(socket: &Path, origin: &str) -> io::Result<()> {
+pub(super) async fn open_shim(
+    socket: &Path,
+    origin: &str,
+) -> io::Result<checklist_cli_host::shim::Channel> {
     validate_origin(origin).map_err(io::Error::other)?;
     if !socket.is_absolute() {
         return Err(proof_refused());
     }
+    protect_credentials()?;
     let mut socket = timeout(Duration::from_secs(2), UnixStream::connect(socket)).await??;
     if socket.peer_cred()?.uid() != 0 {
         return Err(proof_refused());
@@ -363,56 +441,11 @@ pub(super) async fn exec_shim(socket: &Path, origin: &str) -> io::Result<()> {
     if timeout(Duration::from_secs(20), socket.read_u8()).await?? != CHANNEL_PRELUDE {
         return Err(proof_refused());
     }
-    let fd = socket.as_raw_fd();
-    if fd < 3 {
-        return Err(proof_refused());
-    }
-    // SAFETY: socket owns this descriptor through exec. It is the sole
-    // descriptor passed to the existing shim through its broker FD interface.
-    if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Err(Command::new("/proc/self/exe")
-        .args(["--server", origin, "mcp"])
-        .env("CHECKLIST_BROKER_FD", fd.to_string())
-        .exec())
+    // Keep the socket close-on-exec and retain the process's dumpability fence.
+    Ok(checklist_cli_host::shim::Channel::from_verified_stream(
+        socket, origin,
+    ))
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn refuses_to_read_credentials_while_dumpable() {
-        const CHILD: &str = "CHECKLIST_6A_TEST_DUMPABLE_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let result = Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "providers::host::tests::refuses_to_read_credentials_while_dumpable",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(result.status.success(), "{result:?}");
-            assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
-            return;
-        }
-
-        let (one, zero): (libc::c_ulong, libc::c_ulong) = (1, 0);
-        // SAFETY: the isolated test process changes only its own dumpability.
-        assert_eq!(
-            unsafe { libc::prctl(libc::PR_SET_DUMPABLE, one, zero, zero, zero) },
-            0
-        );
-        let mut input = &b"synthetic bootstrap frame\n"[..];
-        let error = read_protected_frame(&mut input).await.unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(input, b"synthetic bootstrap frame\n");
-        protect_credentials().unwrap();
-        assert_eq!(
-            read_protected_frame(&mut input).await.unwrap(),
-            b"synthetic bootstrap frame"
-        );
-    }
-}
+mod tests;

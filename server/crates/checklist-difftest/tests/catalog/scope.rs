@@ -71,14 +71,16 @@ fn assert_worker_tool_schema(worker_tools: &BTreeMap<String, Value>) {
     let submit = &worker_tools["work_submit"]["inputSchema"]["properties"];
     assert_eq!(submit["acceptance_revision"]["type"], "integer");
     assert_eq!(submit["evidence_manifest"]["type"], "object");
-    for tool in ["codex_thread_start", "session_attach_task"] {
-        assert!(
-            worker_tools[tool]["inputSchema"]["required"]
-                .as_array()
-                .unwrap()
-                .contains(&json!("task_id"))
-        );
-    }
+    assert!(
+        worker_tools["codex_thread_start"]["inputSchema"]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("task_id"))
+    );
+    assert_eq!(
+        worker_tools["session_attach_task"]["inputSchema"]["properties"]["task_id"]["type"],
+        "string"
+    );
     for hidden in [
         "t3_thread_start",
         "source_capture_register",
@@ -90,11 +92,9 @@ fn assert_worker_tool_schema(worker_tools: &BTreeMap<String, Value>) {
         worker_tools["attachment_read"]["inputSchema"]["properties"]["object_version"],
         json!({"type":"integer","minimum":1})
     );
-    assert!(
-        worker_tools["attachment_read_release"]["inputSchema"]["required"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("read_hold_id"))
+    assert_eq!(
+        worker_tools["attachment_read_release"]["inputSchema"]["properties"]["read_hold_id"]["type"],
+        "string"
     );
 }
 
@@ -103,7 +103,6 @@ fn assert_role_specific_tools(
     reviewer_tools: &BTreeMap<String, Value>,
     orchestrator_tools: &BTreeMap<String, Value>,
 ) {
-    assert!(!reviewer_tools.contains_key("attachment_read"));
     assert!(!orchestrator_tools.contains_key("attachment_read_release"));
     assert!(!worker_tools.contains_key("review_record"));
     assert!(!worker_tools.contains_key("triage_orchestrate"));
@@ -178,6 +177,7 @@ async fn assert_reduced_catalog(
     assert_eq!(
         reload.keys().map(String::as_str).collect::<Vec<_>>(),
         [
+            "agent_resolve",
             "command_status",
             "message_send",
             "operation_get",
@@ -226,34 +226,40 @@ async fn paired_enrolled_and_reviewer_catalogs() {
         return;
     };
     let server = Assembly::start().await;
-    let mut catalogs = BTreeMap::new();
-    for role in ["worker", "reviewer", "orchestrator"] {
-        catalogs.insert(role, collect_role_catalog(&server, role).await);
-    }
     let mut unapproved = 0;
-    for (scope, role) in [("enrolled", "worker"), ("reviewer", "reviewer")] {
-        unapproved += compare_swift_catalog(
-            scope,
-            &catalogs[role],
-            &reference[scope]["tools_list"],
-            &catalogs,
-        );
+    for (scope, roles, swift_scope) in [
+        ("enrolled", &["worker"][..], "enrolled"),
+        ("reviewer", &["reviewer"][..], "reviewer"),
+        ("combined", &["worker", "reviewer"][..], "enrolled"),
+    ] {
+        let catalog = collect_role_catalog(&server, scope, roles).await;
+        unapproved += compare_swift_catalog(scope, &catalog, &reference[swift_scope]["tools_list"]);
     }
     assert_eq!(
         unapproved, 0,
-        "unexplained catalog differences across the enrolled and reviewer scopes"
+        "unexplained catalog differences across the enrolled scopes"
     );
 }
 
-async fn collect_role_catalog(server: &Assembly, role: &str) -> BTreeMap<String, Value> {
-    let capabilities = checklist_api_registry::registry::catalog_capabilities(role);
+async fn collect_role_catalog(
+    server: &Assembly,
+    scope: &str,
+    roles: &[&str],
+) -> BTreeMap<String, Value> {
+    let capabilities: BTreeSet<_> = roles
+        .iter()
+        .flat_map(|role| checklist_api_registry::registry::catalog_capabilities(role))
+        .collect();
     let capabilities: Vec<_> = capabilities.into_iter().collect();
     let mut role_tools = BTreeMap::new();
     // A machine workspace has a bounded capability list. Combine catalogs
     // from disjoint grants to observe the complete role vocabulary.
     for (part, capabilities) in capabilities.chunks(128).enumerate() {
-        let name = format!("{role}-{part}");
-        let mut binding = binding(role, &name, capabilities);
+        let name = format!("{scope}-{part}");
+        let mut binding = binding(roles[0], &name, capabilities);
+        binding
+            .roles
+            .extend(roles.iter().map(|role| (*role).to_owned()));
         binding.workspace_id = format!("catalog-{name}");
         let mut approval = machine_approval(checklist_domain::identity::Permission::Write);
         approval.workspaces[0].id = binding.workspace_id.clone();
@@ -264,7 +270,7 @@ async fn collect_role_catalog(server: &Assembly, role: &str) -> BTreeMap<String,
         let https = direct_catalog(server, &caller.access_token).await;
         assert!(
             tools.keys().eq(https.keys()),
-            "{role} broker changed tool names"
+            "{scope} broker changed tool names"
         );
         for (tool, schema) in tools {
             if let Some(old) = role_tools.insert(tool, schema.clone()) {

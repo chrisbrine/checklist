@@ -24,7 +24,11 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         Ok(bytes) => bytes,
         Err(response) => return response,
     };
-    Exchange {
+    let authority = match registry.mcp_response_authority(access).await {
+        Ok(authority) => authority,
+        Err(error) => return registry.reject(ext, error),
+    };
+    let mut response = Exchange {
         registry: &registry,
         ext,
         headers,
@@ -32,7 +36,9 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         subject: &subject,
     }
     .handle(version, &bytes)
-    .await
+    .await;
+    protect_response(&mut response, authority);
+    response
 }
 
 fn request_version<'a>(
@@ -113,12 +119,11 @@ impl Exchange<'_> {
         let Ok(rpc) = serde_json::from_slice::<Rpc<'_>>(bytes) else {
             return invalid();
         };
-        if rpc.jsonrpc != "2.0"
-            || rpc
-                .id
-                .as_ref()
-                .is_some_and(|id| !id.is_string() && !id.is_i64() && !id.is_u64())
-        {
+        let valid_id = rpc
+            .id
+            .as_ref()
+            .is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64());
+        if rpc.jsonrpc != "2.0" || !valid_id {
             return invalid();
         }
         let raw = rpc.params.map_or("{}", RawValue::get);
@@ -133,7 +138,7 @@ impl Exchange<'_> {
             );
         };
         let params = Value::Object(params);
-        if version == Some(MODERN) {
+        let legacy = if version == Some(MODERN) {
             if !modern_headers(headers, rpc.method, &params) {
                 return rpc_error(
                     registry,
@@ -144,15 +149,23 @@ impl Exchange<'_> {
                     StatusCode::BAD_REQUEST,
                 );
             }
+            None
         } else if rpc.method == "initialize" {
             return initialize(registry, ext, headers, subject, rpc.id, &params);
-        } else if let Err(error) = registry.0.mcp.check(headers, subject, false) {
-            return registry.reject(ext, error.into());
-        }
+        } else {
+            match registry.0.mcp.check(headers, subject, false) {
+                Ok(binding) => Some(binding),
+                Err(error) => return registry.reject(ext, error.into()),
+            }
+        };
         let Some(id) = rpc.id else {
             return StatusCode::ACCEPTED.into_response();
         };
-        self.dispatch(id, rpc.method, &params, raw).await
+        let mut response = self.dispatch(id, rpc.method, &params, raw).await;
+        if let Some(legacy) = legacy {
+            protect_response(&mut response, legacy.authority(registry.clone()));
+        }
+        response
     }
 
     async fn dispatch(&self, id: Value, method: &str, params: &Value, raw: &str) -> Response {
@@ -261,7 +274,7 @@ impl Exchange<'_> {
             .0
             .config
             .identity
-            .agent_has_action(access, read_action("project_list"))
+            .agent_has_action(access, worker_read("project_list"))
             .await;
         let mut resources = vec![resource(STATUS_URI, "Checklist connection status")];
         match tools {

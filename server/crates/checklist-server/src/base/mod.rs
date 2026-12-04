@@ -16,7 +16,7 @@ use checklist_store_runtime::Store;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
-use settings::Settings;
+use settings::{Profile, Settings};
 use std::{error::Error, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
@@ -64,14 +64,17 @@ async fn serve(
     } else {
         None
     };
-    let (client_routes, operator_routes) = compose_routes(
+    let (mut client_routes, operator_routes) = compose_routes(
         application,
         documents,
         &runtime,
         &mut probes,
-        client_authority,
         operator_authority,
     );
+    if composed && config.profile == Profile::Tls {
+        client_routes = routing::client_allowlist(client_routes);
+    }
+    let client_routes = routing::authority_ingress(client_routes, client_authority);
 
     let shutdown = shutdown_signal()?;
     let control = Control::new();
@@ -179,7 +182,6 @@ fn compose_routes(
     documents: Router,
     runtime: &Option<application::Application>,
     probes: &mut Probes,
-    client_authority: Authority,
     operator_authority: Authority,
 ) -> (Router, Router) {
     let budget = FrameBudget::default();
@@ -214,7 +216,7 @@ fn compose_routes(
         ))
         .merge(routing::stream_ingress(streams, budget))
         .merge(mcp);
-    let client_routes = routing::authority_ingress(client_routes, client_authority);
+    let client_routes = routing::client_egress(client_routes);
     let operator_routes = routing::authority_ingress(
         routing::health_ingress(probes.operator_routes()),
         operator_authority,

@@ -25,6 +25,7 @@ use checklist_store_triage::{
 };
 use reqwest::Client;
 use serde_json::{Value, json};
+use sqlx::PgConnection;
 use std::{sync::Arc, time::Duration};
 
 struct Server {
@@ -136,6 +137,7 @@ impl Server {
         args: &Value,
         caller: &Credentials,
         admission: &Admission,
+        fixture_lock_timeout: Option<&str>,
     ) -> Value {
         let action = AgentAction {
             method,
@@ -165,6 +167,7 @@ impl Server {
                     args,
                 },
                 async |db| {
+                    set_fixture_lock_timeout(db, fixture_lock_timeout).await?;
                     let attribution = WorkAttribution {
                         principal: &caller.issuer_id,
                         session: Some((
@@ -246,7 +249,8 @@ impl Server {
         }
         if let Some(caller) = caller {
             let admission = self.admission(caller).await;
-            self.agent_command(method, &args, caller, &admission).await
+            self.agent_command(method, &args, caller, &admission, None)
+                .await
         } else {
             let signed = sign_command(&self.fixture, method, Some(&self.project), &args).await;
             self.signed_triage(method, &args, &signed).await
@@ -426,6 +430,19 @@ fn transition_args(group: &Value, tasks: &[&Value], action: &str) -> Value {
         .map(|task| (id(task).to_owned(), task["revision"].clone()))
         .collect();
     json!({"triage_id":id(group),"expected_revision":group["revision"],"expected_member_revisions":revisions,"action":action})
+}
+
+async fn set_fixture_lock_timeout(
+    db: &mut PgConnection,
+    duration: Option<&str>,
+) -> Result<(), Error> {
+    if let Some(duration) = duration {
+        sqlx::query("SELECT set_config('lock_timeout', $1, true)")
+            .bind(duration)
+            .execute(db)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn send(request: reqwest::RequestBuilder) -> Value {

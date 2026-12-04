@@ -1,5 +1,6 @@
-use super::streams::OwnerEvents;
 use super::{
+    communication_fixture::{enroll_worker, new_worker, owner_project_json},
+    owner_events::OwnerEvents,
     tickets::{queued_ticket, seed_project},
     work_fence::wait_for_work_waiters,
 };
@@ -36,33 +37,8 @@ const CAPS: &[&str] = &[
     "history_list",
 ];
 
-pub(super) async fn new_worker(server: &Assembly, session: &str, caps: &[&str]) -> Credentials {
-    enroll_worker(server, &server.machine(caps).await, session, caps).await
-}
-
-async fn enroll_worker(
-    server: &Assembly,
-    (key, machine): &(Key, Credentials),
-    session: &str,
-    caps: &[&str],
-) -> Credentials {
-    server
-        .enroll(machine, key, &binding("worker", session, caps))
-        .await
-}
-
 fn communication_baseline() -> Value {
     crate::assembly::reference::fixture("3E", include_str!("../../fixtures/3E/scenarios.json"))
-}
-
-pub(super) async fn owner_project_json(
-    server: &Assembly,
-    method: &str,
-    args: &Value,
-    status: StatusCode,
-) -> Value {
-    let reply = server.owner_command(method, Some(PROJECT), args).await;
-    crate::assembly::response_json(reply, status).await.1
 }
 
 #[tokio::test]

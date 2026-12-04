@@ -118,14 +118,14 @@ The pending approval selector is reserved for an actual pending proposal.
 
 ### Deployment route set
 
-Generate the client Caddy allowlist from only the **Client** method/path pairs in the
-resource table, auth list and manifest. A placeholder is one validated path segment.
-The **Manifest** aliases above generate no entries. **Operator** HTTP paths are
-served on the internal listener. **Shim private** paths are served only on the
-private host ingress. The exported route registry must reject conflicting class
-assignments for an exact pair. Keep the auth checks on each forwarded pair, including
-the legacy MCP condition. A prefix glob grants no forwarding. Each auth path below
-has class **Client** and allows only POST.
+The server TLS listener serves only **Client** method/path pairs from the
+resource table, auth list and manifest. A placeholder is one validated path
+segment. The **Manifest** aliases above add no entries. **Operator** HTTP paths
+stay on the internal listener, and **Shim private** paths stay on the private
+host ingress. The route registry rejects conflicting class assignments for an
+exact pair. Keep each pair's auth checks. Nalgrove serves only `POST /mcp`.
+Match the raw path before decoding and reject alternate encoded route aliases.
+Each auth path below has class **Client** and allows only POST.
 
 - `/v1/auth/owner/pair/challenge`, `/v1/auth/owner/pair/finish`, `/v1/auth/owner/challenges`, `/v1/auth/owner/enrollments`
 - `/v1/auth/owner/reauth/challenge`, `/v1/auth/owner/reauth/finish`
@@ -749,6 +749,15 @@ the supervisor's dispatch and lifecycle triggers.
 | Same path, `lease.action=release` with `delivery_id` and `lease` | Release an unadmitted lease. Another pass can retry after 30 s. |
 | `POST /v1/host/deliveries/{delivery_id}/result`, `effect` with `lease`, `intent` and tagged `result` | Exact outcome. Codex uses `provider_accepted` with optional `item_id`. Claude uses `transport_written`. Either uses `refused` for proved no-effect and `uncertain` when the effect may have happened. Exact result replay is safe. |
 | `POST /v1/host/observations` with tagged `observation` | An exact Codex item observation, open evidence or [ticket handoff result](#codex-ticket-handoff), an exact Claude status or reply, or a closure observation. |
+
+On the verified conversation channel, `attachment_add` accepts a path or a
+`source.kind=workspace_file` path. `project_icon_import` accepts a path.
+The signed Mac supervisor supplies the canonical enrolled workspace path on
+the private control channel. The host checks its directory fingerprint against
+the binding.
+The Linux broker uses its existing launch-proved path. Both use the scoped
+upload edge, forward the staged reference, and use the ordinary command and
+operation receipts. See [local file staging](objects.md#local-file-staging).
 
 The Codex route checks the original note time again at admission. Eligible notes
 are at most 1 hour old, created at or after activation, and at most 60 s ahead

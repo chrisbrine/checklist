@@ -5,8 +5,15 @@ mod codex_handoff;
 #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
 mod desktop;
 #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
-#[path = "providers/codex_desktop/mod.rs"]
-mod desktop_providers;
+mod desktop_providers {
+    pub(crate) use checklist_cli_native_claude::desktop as claude;
+    pub(crate) use checklist_cli_native_codex::desktop_providers as codex;
+    pub(crate) use checklist_cli_native_proof::desktop::{
+        Dispatch, DispatchError, Provider, Target,
+    };
+}
+#[cfg(target_os = "macos")]
+pub mod mac_supervisor;
 mod machine_host;
 #[path = "providers/codex_cli/mod.rs"]
 mod providers;

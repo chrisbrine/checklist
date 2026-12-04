@@ -108,14 +108,27 @@ impl ClearSchedules {
         filter: &Filter,
         limit: Option<i32>,
     ) -> Result<Page, Error> {
-        let limit = page_limit(limit)?;
         let mut tx = self.primary.begin().await?;
-        primary(&mut tx, self.incarnation).await?;
-        let scope = owner_scope(&mut tx, issuer, project).await?;
-        let summary = freeze(&mut tx, project, &scope, filter).await?;
-        let page = self.read_rows(&mut tx, summary, 0, limit, scope).await?;
+        let page = self
+            .create_on(&mut tx, issuer, project, filter, limit)
+            .await?;
         tx.commit().await?;
         Ok(page)
+    }
+
+    pub async fn create_on(
+        &self,
+        db: &mut PgConnection,
+        issuer: &Issuer<'_>,
+        project: &str,
+        filter: &Filter,
+        limit: Option<i32>,
+    ) -> Result<Page, Error> {
+        let limit = page_limit(limit)?;
+        primary(db, self.incarnation).await?;
+        let scope = owner_scope(db, issuer, project).await?;
+        let summary = freeze(db, project, &scope, filter).await?;
+        self.read_rows(db, summary, 0, limit, scope).await
     }
 
     pub async fn page(
@@ -125,13 +138,28 @@ impl ClearSchedules {
         cursor: &str,
         limit: Option<i32>,
     ) -> Result<Page, Error> {
+        let mut tx = self.primary.begin().await?;
+        let page = self
+            .page_on(&mut tx, issuer, project, cursor, limit)
+            .await?;
+        tx.commit().await?;
+        Ok(page)
+    }
+
+    pub async fn page_on(
+        &self,
+        db: &mut PgConnection,
+        issuer: &Issuer<'_>,
+        project: &str,
+        cursor: &str,
+        limit: Option<i32>,
+    ) -> Result<Page, Error> {
         let limit = page_limit(limit)?;
         let parsed = self.open(cursor)?;
-        let mut tx = self.primary.begin().await?;
-        primary(&mut tx, self.incarnation)
+        primary(db, self.incarnation)
             .await
             .map_err(|_| Error::CursorReset)?;
-        let scope = owner_scope(&mut tx, issuer, project)
+        let scope = owner_scope(db, issuer, project)
             .await
             .map_err(|err| match err {
                 Error::Forbidden => Error::CursorReset,
@@ -149,13 +177,12 @@ impl ClearSchedules {
         .bind(parsed.id)
         .bind(project)
         .bind(scope.as_slice())
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *db)
         .await?
         .ok_or(Error::CursorReset)?;
         let page = self
-            .read_rows(&mut tx, summary, parsed.ordinal, limit, scope)
+            .read_rows(db, summary, parsed.ordinal, limit, scope)
             .await?;
-        tx.commit().await?;
         Ok(page)
     }
 

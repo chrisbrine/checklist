@@ -1,7 +1,10 @@
 use super::{IMAGE_BYTES, read};
 use zune_core::{bytestream::ZCursor, options::DecoderOptions};
 
+mod icon;
 mod png;
+
+pub use icon::{IconError, normalize_project_icon};
 
 const IMAGE_PIXELS: u32 = 16_000_000;
 
@@ -23,12 +26,14 @@ fn bounded_options(width: u32, height: u32, frames: u32) -> Option<DecoderOption
     if frames == 0 || pixels == 0 || pixels > IMAGE_PIXELS / frames {
         return None;
     }
-    Some(
-        DecoderOptions::new_safe()
-            .set_strict_mode(true)
-            .set_max_width(width as usize)
-            .set_max_height(height as usize),
-    )
+    Some(jpeg_options(width, height))
+}
+
+fn jpeg_options(width: u32, height: u32) -> DecoderOptions {
+    DecoderOptions::new_safe()
+        .set_strict_mode(true)
+        .set_max_width(width as usize)
+        .set_max_height(height as usize)
 }
 
 fn decode_jpeg(bytes: &[u8]) -> Option<()> {

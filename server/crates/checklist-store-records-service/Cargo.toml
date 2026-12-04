@@ -5,6 +5,8 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-store-identity-access.workspace = true
+ring.workspace = true
 checklist-domain = { path = "../checklist-domain" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }

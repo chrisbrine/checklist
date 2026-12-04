@@ -1,16 +1,18 @@
 use std::{
     ffi::{CStr, CString, OsStr},
-    fs::{self, File, Metadata, OpenOptions},
+    fs::{self, File, Metadata},
     io,
     os::{
         fd::{AsRawFd, FromRawFd},
-        unix::{
-            ffi::OsStrExt,
-            fs::{MetadataExt, OpenOptionsExt},
-        },
+        unix::{ffi::OsStrExt, fs::MetadataExt},
     },
     path::{Component, Path},
 };
+
+#[cfg(target_os = "linux")]
+const SEARCH_DIRECTORY: i32 = libc::O_PATH | libc::O_DIRECTORY;
+#[cfg(target_os = "macos")]
+const SEARCH_DIRECTORY: i32 = libc::O_SEARCH;
 
 pub(super) fn refused(reason: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, reason)
@@ -35,13 +37,29 @@ fn name(value: &OsStr) -> io::Result<CString> {
 }
 
 pub(super) fn open_root(path: &Path) -> io::Result<File> {
+    open_directory(path, SEARCH_DIRECTORY)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn open_git_root(path: &Path) -> io::Result<File> {
+    // Retain the readable directory descriptor used by the Linux Git sandbox.
+    open_directory(path, libc::O_RDONLY | libc::O_DIRECTORY)
+}
+
+fn open_directory(path: &Path, access: i32) -> io::Result<File> {
     if !path.is_absolute() || path.as_os_str() != fs::canonicalize(path)?.as_os_str() {
         return Err(refused("ROOT_MISMATCH"));
     }
     let mut dir = File::open("/")?;
-    for part in path.components() {
+    let mut parts = path.components().peekable();
+    while let Some(part) = parts.next() {
         if let Component::Normal(part) = part {
-            dir = open_at(&dir, &name(part)?, libc::O_RDONLY | libc::O_DIRECTORY)?;
+            let flags = if parts.peek().is_some() {
+                SEARCH_DIRECTORY
+            } else {
+                access
+            };
+            dir = open_at(&dir, &name(part)?, flags | libc::O_NOFOLLOW)?;
         }
     }
     Ok(dir)
@@ -49,13 +67,7 @@ pub(super) fn open_root(path: &Path) -> io::Result<File> {
 
 fn open_at(dir: &File, leaf: &CStr, flags: i32) -> io::Result<File> {
     // SAFETY: the owned directory descriptor and NUL-terminated name live through the call.
-    let fd = unsafe {
-        libc::openat(
-            dir.as_raw_fd(),
-            leaf.as_ptr(),
-            flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )
-    };
+    let fd = unsafe { libc::openat(dir.as_raw_fd(), leaf.as_ptr(), flags | libc::O_CLOEXEC) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
     }
@@ -65,6 +77,7 @@ fn open_at(dir: &File, leaf: &CStr, flags: i32) -> io::Result<File> {
 
 // Resolve the whole relative path from the pinned root in one lookup. NO_XDEV
 // rejects bind mounts even when their device matches the root.
+#[cfg(target_os = "linux")]
 fn open_beneath(root: &File, path: &CStr, flags: i32) -> io::Result<File> {
     const RESOLVE_NO_XDEV: u64 = 1;
     const RESOLVE_NO_SYMLINKS: u64 = 4;
@@ -97,6 +110,42 @@ fn open_beneath(root: &File, path: &CStr, flags: i32) -> io::Result<File> {
     Ok(unsafe { File::from_raw_fd(fd as i32) })
 }
 
+#[cfg(target_os = "macos")]
+fn open_beneath(root: &File, path: &CStr, flags: i32) -> io::Result<File> {
+    // Check each ancestor for a mounted volume. Open the whole selector from
+    // the pinned root with the kernel's all-component no-follow flag.
+    let device = root.metadata()?.dev();
+    let mut parent = root.try_clone()?;
+    let mut parts = path.to_bytes().split(|&byte| byte == b'/').peekable();
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            break;
+        }
+        parent = mac_open_at(
+            &parent,
+            &name(OsStr::from_bytes(part))?,
+            SEARCH_DIRECTORY,
+            device,
+        )?;
+    }
+    mac_open_at(root, path, flags, device)
+}
+
+#[cfg(target_os = "macos")]
+fn mac_open_at(dir: &File, path: &CStr, flags: i32, device: u64) -> io::Result<File> {
+    let file = open_at(dir, path, flags | libc::O_NOFOLLOW_ANY).map_err(|error| {
+        if error.raw_os_error() == Some(libc::ELOOP) {
+            refused("SOURCE_PATH_OUTSIDE_SCOPE")
+        } else {
+            error
+        }
+    })?;
+    if file.metadata()?.dev() != device {
+        return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE"));
+    }
+    Ok(file)
+}
+
 pub(super) struct Leaf<'a> {
     root: &'a File,
     path: CString,
@@ -111,7 +160,11 @@ impl<'a> Leaf<'a> {
     }
 
     fn pin(&self) -> io::Result<File> {
-        open_beneath(self.root, &self.path, libc::O_PATH | libc::O_NOFOLLOW)
+        #[cfg(target_os = "linux")]
+        let flags = libc::O_PATH | libc::O_NOFOLLOW;
+        #[cfg(target_os = "macos")]
+        let flags = libc::O_EVTONLY | libc::O_NONBLOCK;
+        open_beneath(self.root, &self.path, flags)
     }
 
     pub(super) fn stat(&self) -> io::Result<Observation> {
@@ -126,6 +179,7 @@ impl<'a> Leaf<'a> {
         Ok(file)
     }
 
+    #[cfg(target_os = "linux")]
     pub(super) fn read_link(&self, expected: &Observation) -> io::Result<String> {
         let leaf = self.pin()?;
         if Observation::from(&leaf.metadata()?) != *expected {
@@ -166,8 +220,12 @@ pub(super) struct Observation {
 }
 
 impl Observation {
-    pub(super) fn kind(&self) -> u32 {
-        self.mode & libc::S_IFMT
+    pub(super) fn kind(&self) -> libc::mode_t {
+        #[cfg(target_os = "linux")]
+        let mode = self.mode;
+        #[cfg(target_os = "macos")]
+        let mode = self.mode as libc::mode_t;
+        mode & libc::S_IFMT
     }
 }
 
@@ -185,7 +243,9 @@ impl From<&Metadata> for Observation {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub(super) fn trusted_node(path: &Path, owner: u32, flags: i32) -> io::Result<File> {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(flags | libc::O_NOFOLLOW)
@@ -195,4 +255,53 @@ pub(super) fn trusted_node(path: &Path, owner: u32, flags: i32) -> io::Result<Fi
         return Err(refused("SOURCE_GIT_UNTRUSTED"));
     }
     Ok(file)
+}
+
+pub(super) fn copy_file(
+    root: &File,
+    path: &str,
+    destination: &mut File,
+    limit: u64,
+    live: impl Fn() -> io::Result<()>,
+) -> io::Result<(u64, String)> {
+    use io::{Read as _, Write as _};
+    use ring::digest;
+    let leaf = Leaf::at(root, path)?;
+    let expected = leaf.stat()?;
+    if expected.kind() != libc::S_IFREG || expected.links != 1 {
+        return Err(refused("FILE_ACCESS_REQUIRED"));
+    }
+    if expected.size > limit {
+        return Err(refused("FILE_TOO_LARGE"));
+    }
+    let mut source = leaf.open_file(&expected)?;
+    let mut hash = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0_u8; 64 * 1024];
+    let mut size = 0;
+    loop {
+        live()?;
+        let read = source.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        if size > expected.size {
+            return Err(refused("SOURCE_CHANGED"));
+        }
+        hash.update(&buffer[..read]);
+        destination.write_all(&buffer[..read])?;
+    }
+    if size != expected.size
+        || leaf.stat()? != expected
+        || Observation::from(&source.metadata()?) != expected
+    {
+        return Err(refused("SOURCE_CHANGED"));
+    }
+    let checksum = hash
+        .finish()
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Ok((size, checksum))
 }

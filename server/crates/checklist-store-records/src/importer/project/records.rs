@@ -50,6 +50,14 @@ impl Importer {
         for &family in ORDERED_FAMILIES {
             self.project_family(tx, family).await?;
         }
+        // Group payloads can reference Epics that sort after the source group.
+        let mut groups = Page::new("records/records--group.ndjson");
+        while let Some(rows) = groups.next(tx).await? {
+            for line in rows {
+                let record = Record::new(&line)?;
+                epic_proof(tx, "record", record.id, record.project, &line, record.body).await?;
+            }
+        }
         for family in self.bundle.families.iter().filter(|f| f.table == "records") {
             if !ORDERED_FAMILIES.contains(&family.label.as_str())
                 && !matches!(
@@ -70,7 +78,7 @@ impl Importer {
             for line in rows {
                 let record = Record::new(&line)?;
                 project_family_record(db, family, &record).await?;
-                epic_proof(db, "record", record.id, record.project, &line, record.body).await?;
+                project_legacy_references(db, family, &line, &record).await?;
             }
         }
         Ok(())
@@ -106,6 +114,18 @@ impl Importer {
         }
         Ok(())
     }
+}
+
+async fn project_legacy_references(
+    db: &mut PgConnection,
+    family: &str,
+    line: &Line,
+    record: &Record<'_>,
+) -> Result<()> {
+    if family == "group" {
+        return Ok(());
+    }
+    epic_proof(db, "record", record.id, record.project, line, record.body).await
 }
 
 async fn project_family_record(
@@ -326,7 +346,8 @@ async fn request(db: &mut PgConnection, record: &Record<'_>) -> Result<()> {
     let default_form =
         json!({"questions": body["questions"], "file_requests": body["file_requests"]});
     let form = body.get("form").unwrap_or(&default_form);
-    let target = opt_pg_text(&body["target_digest"])?
+    let target = opt_pg_text(&body["target_sha256"])?
+        .or(opt_pg_text(&body["target_digest"])?)
         .map(digest_text)
         .transpose()?;
     sqlx::query(
@@ -406,7 +427,7 @@ async fn workflow(db: &mut PgConnection, family: &str, record: &Record<'_>) -> R
     .bind(record.revision)
     .bind(opt_pg_text(&body[parent_field])?)
     .bind(state)
-    .bind(opt_pg_text(&body["actor"])?)
+    .bind(opt_pg_text(&body["actor"])?.or(opt_pg_text(&body["principal"])?))
     .bind(at)
     .bind(inline)
     .bind(payload)

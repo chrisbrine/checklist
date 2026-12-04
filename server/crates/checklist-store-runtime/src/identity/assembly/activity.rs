@@ -24,7 +24,7 @@ impl AuthorizeActivity for ActivityAuthority {
     ) -> Result<Coverage, Error> {
         let context = checklist_store_identity_service::assembly::ReadContext {
             primary: &self.identity.store.primary,
-            credentials: &self.identity.credentials,
+            credentials: self.identity.credentials(),
         };
         context
             .authorize_activity(db, &self.access, self.audience, request)

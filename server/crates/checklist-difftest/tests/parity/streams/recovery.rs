@@ -1,4 +1,4 @@
-use super::super::communication::owner_project_json;
+use super::super::communication_fixture::owner_project_json;
 use super::*;
 use crate::assembly::Admission;
 use checklist_store_admission::promotion::{

@@ -1,5 +1,9 @@
 use super::*;
-use checklist_store_identity_service::assembly::source_archives::SourceArchiveInput;
+use crate::identity::owner::credential_identity;
+use checklist_store_identity_service::assembly::{
+    live_actions::{owner_task_project, workflow_grant},
+    source_archives::SourceArchiveInput,
+};
 
 impl IdentityService {
     pub async fn workflow_read(
@@ -12,16 +16,16 @@ impl IdentityService {
         let archives = if let Some(project) = project
             && crate::review::source_workflow(method)
         {
-            let action = AgentAction {
-                role: "reviewer",
-                ..read_action(method)
-            };
+            let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
+            let action =
+                workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
+            tx.commit().await?;
             self.prepare_source_archives(SourceArchiveInput {
                 access,
                 project,
                 method,
                 args,
-                action: Some(action),
+                action,
                 command: None,
             })
             .await
@@ -46,33 +50,20 @@ impl IdentityService {
         let audience = audience(access)?;
         let owner = audience == Audience::Owner;
         let (mut tx, subject) = self.scoped_snapshot(access, audience).await?;
+        let credential = credential_identity(&subject);
         let task_id = args["task_id"].as_str();
         let resolved;
         let project = match project {
             Some(project) => project,
             None if owner && method == "task_context" => {
-                let rows: Vec<String> = sqlx::query_scalar(
-                    "SELECT t.project_id::text FROM checklist.tickets t JOIN checklist.project_grants g
-                      ON g.project_id=t.project_id AND g.issuer_id=$1 AND g.revoked_at IS NULL
-                     WHERE t.id=$2 AND NOT t.purged ORDER BY t.project_id LIMIT 2",
-                ).bind(subject.issuer_id()).bind(task_id.ok_or(Error::InvalidInput)?).fetch_all(&mut *tx).await?;
-                resolved = match rows.as_slice() {
-                    [only] => only.clone(),
-                    [] => return Err(Error::NotFound.into()),
-                    _ => return Err(Error::Conflict.into()),
-                };
+                resolved =
+                    owner_task_project(&mut tx, &credential, task_id.ok_or(Error::InvalidInput)?)
+                        .await?;
                 &resolved
             }
             None => return Err(Error::InvalidInput.into()),
         };
-        let action = match method {
-            "review_context" | "review_prepare" | "review_batch_inputs" => AgentAction {
-                role: "reviewer",
-                ..read_action(method)
-            },
-            _ => read_action(method),
-        };
-        grants(&mut tx, &subject, Some(project), Some(action)).await?;
+        workflow_grant(&mut tx, &credential, project, method).await?;
         let input = WorkflowRead {
             owner,
             subject: &subject,
@@ -114,31 +105,17 @@ impl IdentityService {
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
     ) -> Result<Value, ReadError> {
-        let WorkflowRead {
-            owner,
-            subject,
-            project,
-            method: _,
-            args,
-            archives: _,
-        } = *input;
-
-        let mut ticket = self
-            .store
-            .cached_ticket(
-                db,
-                project,
-                args["task_id"].as_str().ok_or(Error::InvalidInput)?,
-            )
-            .await?;
+        let project = input.project;
+        let task = input.args["task_id"].as_str().ok_or(Error::InvalidInput)?;
+        let mut ticket = self.store.cached_ticket(db, project, task).await?;
         let id = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
-        let cursor = if owner {
+        let cursor = if input.owner {
             crate::review::owner_direction_cursor(
                 &self.store,
                 db,
                 project,
                 &id,
-                subject.principal(),
+                input.subject.principal(),
             )
             .await?
         } else {
@@ -147,7 +124,7 @@ impl IdentityService {
         };
         crate::native_handoff::project_ticket(db, project, &mut ticket).await?;
         let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project});
-        if owner {
+        if input.owner {
             result["owner_note_destination"] =
                 crate::communication::owner_note_destination(db, project, &id, true).await?;
             result["task"]["t3"] =
@@ -160,32 +137,29 @@ impl IdentityService {
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
     ) -> Result<Value, ReadError> {
-        let WorkflowRead {
-            owner,
-            subject: _,
-            project,
-            method,
-            args,
-            archives,
-        } = *input;
-
-        let request = args["review_request_id"]
+        let request = input.args["review_request_id"]
             .as_str()
             .ok_or(Error::InvalidInput)?;
-        if owner {
+        if input.owner {
             return self.owner_review_projection(db, input, request).await;
         }
-        if method == "review_prepare" {
-            crate::review::prepare_review_with_archives(db, project, args, &input.agent(), archives)
-                .await
+        if input.method == "review_prepare" {
+            crate::review::prepare_review_with_archives(
+                db,
+                input.project,
+                input.args,
+                &input.agent(),
+                input.archives,
+            )
+            .await
         } else {
             crate::review::context_with_archives(
                 db,
-                project,
+                input.project,
                 request,
-                args,
+                input.args,
                 &input.agent(),
-                archives,
+                input.archives,
             )
             .await
         }
@@ -196,39 +170,26 @@ impl IdentityService {
         input: &WorkflowRead<'_>,
         request: &str,
     ) -> Result<Value, ReadError> {
-        let WorkflowRead {
-            subject,
-            project,
-            method,
-            args,
-            archives,
-            ..
-        } = *input;
-        if method == "review_context"
-            && args.as_object().is_some_and(|args| {
+        let principal = input.subject.principal();
+        if input.method == "review_context"
+            && input.args.as_object().is_some_and(|args| {
                 args.keys()
                     .all(|key| matches!(key.as_str(), "review_request_id" | "project_id"))
             })
         {
-            crate::owner_inbox::review_context(
-                &self.store,
-                db,
-                project,
-                request,
-                subject.principal(),
-            )
-            .await
+            crate::owner_inbox::review_context(&self.store, db, input.project, request, principal)
+                .await
         } else {
             let mut result = crate::review::owner_context_with_archives(
                 db,
-                project,
+                input.project,
                 request,
-                args,
-                subject.principal(),
-                archives,
+                input.args,
+                principal,
+                input.archives,
             )
             .await?;
-            if method == "review_prepare" {
+            if input.method == "review_prepare" {
                 result["mode"] = json!("copy_instruction");
             }
             Ok(result)
@@ -239,32 +200,23 @@ impl IdentityService {
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
     ) -> Result<Value, ReadError> {
-        let WorkflowRead {
-            owner,
-            subject: _,
-            project,
-            method,
-            args,
-            archives,
-        } = *input;
-
-        if owner {
-            crate::review::batches::owner_projection(db, project, method, args).await
+        if input.owner {
+            crate::review::batches::owner_projection(db, input.project, input.method, input.args)
+                .await
         } else {
             crate::review::batches::read_with_archives(
                 db,
-                project,
-                method,
-                args,
+                input.project,
+                input.method,
+                input.args,
                 input.agent(),
-                archives,
+                input.archives,
             )
             .await
         }
     }
 }
 
-#[derive(Clone, Copy)]
 struct WorkflowRead<'a> {
     owner: bool,
     subject: &'a Subject,

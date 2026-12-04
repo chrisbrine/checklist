@@ -41,7 +41,7 @@ pub async fn save_with_settings(
 ) -> Result<Receipt, AuthError> {
     let service::Prepared {
         args,
-        prepare_work,
+        prepare_work: _,
         change,
     } = service::prepare(
         service::SettingsInput {
@@ -70,7 +70,7 @@ pub async fn save_with_settings(
         removes_content: false,
     };
     identity
-        .submit_owner_with_work_fence(access, command, prepare_work, move |db, owner| {
+        .submit_owner_with_work_fence(access, command, true, move |db, owner| {
             Box::pin(service::apply(db, change.clone(), owner))
         })
         .await

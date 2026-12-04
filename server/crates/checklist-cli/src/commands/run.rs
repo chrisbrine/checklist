@@ -1,9 +1,15 @@
+#[cfg(not(test))]
 use super::{Command, ServerCommand};
+#[cfg(not(test))]
 use checklist_cli_host::shim::{self, Channel};
+#[cfg(not(test))]
 use checklist_client::commands::mcp::channel::write_frame;
 use serde_json::{Value, json};
-use std::{io, process::ExitCode};
+use std::io;
+#[cfg(not(test))]
+use std::process::ExitCode;
 
+#[cfg(not(test))]
 pub(crate) async fn run(
     server: &str,
     command: Command,
@@ -16,15 +22,21 @@ pub(crate) async fn run(
             println!("ok");
         }
         Command::Mcp { tool_timeout_secs } => {
-            let channel = match Channel::discover(server) {
-                Ok(channel) => channel,
-                Err(error) => {
-                    eprintln!("Checklist broker unavailable: {error}");
-                    None
-                }
-            };
-            shim::run(channel, tool_timeout_secs).await?;
+            run_mcp(Channel::discover(server), tool_timeout_secs).await?;
         }
+        Command::SupervisedMcp { tool_timeout_secs } => {
+            run_mcp(
+                Channel::supervised(server, tool_timeout_secs).await,
+                tool_timeout_secs,
+            )
+            .await?;
+        }
+        #[cfg(target_os = "macos")]
+        Command::MacSupervisor(mode) => {
+            checklist_cli_native::mac_supervisor::run(server, mode).await?
+        }
+        #[cfg(target_os = "macos")]
+        Command::MacWorkspaceStage => checklist_cli_native::mac_supervisor::stage_workspace()?,
         Command::Host => checklist_cli_native::run_machine_host(server).await?,
         command => {
             let mut channel = Channel::discover(server)?.ok_or_else(|| {
@@ -43,6 +55,19 @@ pub(crate) async fn run(
     Ok(ExitCode::SUCCESS)
 }
 
+#[cfg(not(test))]
+async fn run_mcp(channel: io::Result<Option<Channel>>, tool_timeout_secs: u32) -> io::Result<()> {
+    let channel = match channel {
+        Ok(channel) => channel,
+        Err(error) => {
+            eprintln!("Checklist broker unavailable: {error}");
+            None
+        }
+    };
+    shim::run(channel, tool_timeout_secs).await
+}
+
+#[cfg(not(test))]
 async fn authorized(channel: &mut Channel, command: Command) -> io::Result<Value> {
     match command {
         Command::Connect => call(channel, 1, "service_info", json!({})).await,
@@ -109,6 +134,7 @@ fn check_wait(seconds: Option<f64>) -> io::Result<Option<f64>> {
     Ok(seconds.map(|seconds| seconds.min(45.0)))
 }
 
+#[cfg(not(test))]
 async fn operation(
     channel: &mut Channel,
     id: u64,
@@ -116,15 +142,24 @@ async fn operation(
     project: Option<&str>,
     wait: Option<f64>,
 ) -> io::Result<Value> {
+    let (name, args) = operation_request(operation, project, wait);
+    call(channel, id, name, args).await
+}
+
+fn operation_request(
+    operation: &str,
+    project: Option<&str>,
+    wait: Option<f64>,
+) -> (&'static str, Value) {
     let mut args = json!({"operation_id":operation});
     add_project(&mut args, project);
     let name = if let Some(seconds) = wait {
-        args["wait_seconds"] = json!(seconds);
+        args["timeout_seconds"] = json!(seconds);
         "operation_wait"
     } else {
         "operation_get"
     };
-    call(channel, id, name, args).await
+    (name, args)
 }
 
 fn add_project(args: &mut Value, project: Option<&str>) {
@@ -133,6 +168,7 @@ fn add_project(args: &mut Value, project: Option<&str>) {
     }
 }
 
+#[cfg(not(test))]
 async fn call(channel: &mut Channel, id: u64, name: &str, args: Value) -> io::Result<Value> {
     exchange(
         channel,
@@ -143,6 +179,7 @@ async fn call(channel: &mut Channel, id: u64, name: &str, args: Value) -> io::Re
     .await
 }
 
+#[cfg(not(test))]
 async fn exchange(
     channel: &mut Channel,
     id: u64,
@@ -156,4 +193,44 @@ async fn exchange(
         return Ok(result.take());
     }
     Err(io::Error::other("Checklist returned an MCP protocol error"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operation_read_omits_wait_fields_and_preserves_scope() {
+        for project in [None, Some("project")] {
+            let (name, args) = operation_request("operation", project, None);
+            assert_eq!(name, "operation_get");
+            let mut expected = json!({"operation_id":"operation"});
+            add_project(&mut expected, project);
+            assert_eq!(args, expected);
+        }
+    }
+
+    #[test]
+    fn operation_wait_uses_mcp_timeout_for_every_bounded_duration() {
+        for (input, expected) in [(0.0, 0.0), (0.25, 0.25), (45.0, 45.0), (90.0, 45.0)] {
+            for project in [None, Some("project")] {
+                let wait = check_wait(Some(input)).unwrap();
+                let (name, args) = operation_request("operation", project, wait);
+                assert_eq!(name, "operation_wait");
+                let mut expected = json!({
+                    "operation_id":"operation", "timeout_seconds":expected
+                });
+                add_project(&mut expected, project);
+                assert_eq!(args, expected);
+            }
+        }
+    }
+
+    #[test]
+    fn wait_refuses_negative_and_nonfinite_durations() {
+        assert_eq!(check_wait(None).unwrap(), None);
+        for seconds in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert!(check_wait(Some(seconds)).is_err());
+        }
+    }
 }

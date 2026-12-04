@@ -4,6 +4,8 @@ use checklist_store_runtime::identity::AgentAction;
 pub(in crate::registry) const PROJECT_COMMANDS: &[&str] = &[
     "project_create",
     "project_edit",
+    "project_icon_import",
+    "project_settings_save",
     "project_archive",
     "epic_create",
     "epic_edit",
@@ -34,32 +36,17 @@ pub(in crate::registry) const COMPATIBILITY_COMMANDS: &[&str] = &[
 ];
 
 pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
+    if let Some(actions) = super::super::mcp::registered_command_actions(method) {
+        return actions;
+    }
+    // Dispatch and receipt recovery also serve typed actions outside model MCP.
     if method == checklist_api::source_capture::METHOD {
         return vec![checklist_api::source_capture::ACTION];
     }
     if let Some(action) = checklist_api::native_handoff::agent_action(method) {
         return vec![action];
     }
-    if method == "message_ack" {
-        return checklist_store_runtime::communication::pickup_actions("message_ack").into();
-    }
-    if let Some(&method) = COMPATIBILITY_COMMANDS.iter().find(|&&name| name == method) {
-        let roles: &[&str] = match method {
-            "policy_acknowledge" => &["worker", "reviewer"],
-            "session_update" => &["worker", "reviewer", "orchestrator"],
-            _ => &["worker"],
-        };
-        return roles
-            .iter()
-            .map(|role| AgentAction {
-                method,
-                capability: method,
-                role,
-                permission: Permission::Write,
-            })
-            .collect();
-    }
-    if let Some(actions) = alias_or_attachment(method) {
+    if let Some(actions) = upload_actions(method) {
         return actions;
     }
     if let Some(worker) = checklist_api::authority::agent_action(method, false) {
@@ -91,57 +78,21 @@ pub(in crate::registry) fn agent_actions(method: &str) -> Vec<AgentAction> {
     registered_action(method)
 }
 
-fn alias_or_attachment(method: &str) -> Option<Vec<AgentAction>> {
-    let alias = match method {
-        "group_edit" => Some(("group_edit", &["epic_edit", "triage_edit"][..])),
-        "triage_save" => Some(("triage_save", &["triage_create", "triage_edit"][..])),
-        "triage_membership" => Some(("triage_membership", &["group_membership"][..])),
-        _ => None,
-    };
-    if let Some((name, capabilities)) = alias {
-        return Some(
-            capabilities
-                .iter()
-                .map(|capability| AgentAction {
-                    method: name,
-                    capability,
-                    role: "worker",
-                    permission: Permission::Write,
-                })
-                .collect(),
-        );
-    }
-    if let Some(name) = [
-        "upload_reserve",
-        "upload_commit",
-        "attachment_read",
-        "attachment_read_release",
-    ]
-    .into_iter()
-    .find(|name| *name == method)
-    {
-        let scope = match name {
-            "upload_reserve" => &["attachment_add", "import_preview"][..],
-            "upload_commit" => &["attachment_add", "import_preview"][..],
-            _ => std::slice::from_ref(&name),
-        };
-        return Some(
-            scope
-                .iter()
-                .map(|capability| AgentAction {
-                    method: name,
-                    capability,
-                    role: "worker",
-                    permission: if name == "attachment_read" {
-                        Permission::Read
-                    } else {
-                        Permission::Write
-                    },
-                })
-                .collect(),
-        );
-    }
-    None
+fn upload_actions(method: &str) -> Option<Vec<AgentAction>> {
+    let name = ["upload_reserve", "upload_commit"]
+        .into_iter()
+        .find(|name| *name == method)?;
+    Some(
+        ["attachment_add", "import_preview", "project_icon_import"]
+            .into_iter()
+            .map(|capability| AgentAction {
+                method: name,
+                capability,
+                role: "worker",
+                permission: Permission::Write,
+            })
+            .collect(),
+    )
 }
 
 fn registered_action(method: &str) -> Vec<AgentAction> {

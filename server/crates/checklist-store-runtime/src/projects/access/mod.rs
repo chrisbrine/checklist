@@ -1,37 +1,59 @@
-//! Apply 5A's actual credential and grant checks to package 3A's fragment.
+//! Runtime composition for project access and production operation dispatch.
 
-use super::{
-    AgentAction, IdentityService, OwnerCommand, Subject, check_agent_project, project_generation,
-};
 use crate::{
     Error,
-    admission::{
-        Access, Authorize, Caller, OperationState, Receipt, ReceiptBody, ReceiptOutcome,
-        RemovalScope, Scope, Terminal,
-    },
+    admission::{Caller, Receipt, ReceiptBody, Scope, Terminal},
     base::Lane,
-    identity::{AuthError, Mutation},
-    projects::{self, Actor, Read, ReadError, ReadState, ResourceView},
+    identity::{AgentAction, AuthError, IdentityService, Mutation, Subject},
+    projects::{self, Actor, Read, ReadError, ResourceView},
     queues::Lease,
 };
 use checklist_domain::identity::{Audience, Permission};
-use serde_json::{Value, json};
+use checklist_store_project_access::ProjectAccess;
+use serde_json::Value;
 use uuid::Uuid;
 
 mod bound;
-mod operations;
-mod reads;
-mod writes;
 
-fn request_audience(access: &str) -> Result<Audience, AuthError> {
-    // Token kind and scope are rechecked by authentication. Prefix only picks
-    // which existing admission path verifies the token.
-    if access.starts_with("owner.access.") {
-        Ok(Audience::Owner)
-    } else if access.starts_with("agent.access.") {
-        Ok(Audience::Agent)
-    } else {
-        Err(AuthError::Unauthenticated)
+impl IdentityService {
+    fn project_access(&self) -> ProjectAccess<'_> {
+        ProjectAccess {
+            primary: &self.store.primary,
+            identity: self,
+            origin: self.t3_origin(),
+            key_version: self.key_version,
+            hooks: &projects::Hooks,
+        }
+    }
+
+    pub async fn read_project_resource(
+        &self,
+        access: &str,
+        read: Read<'_>,
+        args: &Value,
+    ) -> Result<ResourceView, ReadError> {
+        self.project_access()
+            .read_project_resource(access, read, args)
+            .await
+    }
+
+    pub fn write_project_resource<'a>(
+        &'a self,
+        access: &'a str,
+        method: &'static str,
+        project: Option<&'a str>,
+        args: &'a Value,
+        mutation: Mutation<'a>,
+    ) -> futures_util::future::BoxFuture<'a, Result<Receipt, AuthError>> {
+        Box::pin(async move {
+            self.project_access()
+                .write_project_resource(access, method, project, args, mutation)
+                .await
+        })
+    }
+
+    pub async fn project_operation(&self, access: &str, id: Uuid) -> Result<Receipt, AuthError> {
+        self.project_access().project_operation(access, id).await
     }
 }
 

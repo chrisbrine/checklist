@@ -9,6 +9,7 @@ mod parity {
     mod projects;
     mod protected_copy;
     mod storage;
+    mod storage_cases;
     mod tickets;
     mod upload;
 }

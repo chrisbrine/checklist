@@ -227,7 +227,7 @@ impl PackagePaths {
             .iter()
             .map(|file| tree.files[file].lines_for(false))
             .sum();
-        let mut findings = over("rust-crate-lines", package, source_lines, 10_000)
+        let mut findings = over("rust-crate-lines", package, source_lines, 5_000)
             .into_iter()
             .collect::<Vec<_>>();
         findings.extend(self.test_sources.iter().filter_map(|(name, files)| {
@@ -456,7 +456,7 @@ mod tests {
     fn tests_crate_and_test_binary_caps_separately() {
         let path = "server/crates/a/src/lib.rs";
         let mut source = Source::parse(path, "").unwrap();
-        source.lines = 10_001;
+        source.lines = 5_001;
         let mut tree = Tree {
             files: BTreeMap::from([(path.into(), source)]),
         };

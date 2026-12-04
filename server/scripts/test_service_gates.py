@@ -89,6 +89,7 @@ set -euo pipefail
 root=/srv/scratch/checklist-gates
 slots=3
 slot=0
+role=single
 lease_wait=10
 run=11111111-1111-4111-8111-111111111111
 name=checklist-gates-$run
@@ -217,6 +218,9 @@ timeout() {
                     ;;
                 *) return 99 ;;
             esac
+            ;;
+        compose)
+            [[ $* == "compose -p $name -f - down -v --remove-orphans" ]]
             ;;
         *) return 99 ;;
     esac
@@ -410,6 +414,21 @@ run "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "single: activity\n")
 
+    def test_single_assembly_target_uses_the_prebuilt_dispatcher(self):
+        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage"):
+            with self.subTest(gate=gate):
+                result = self.run_selection("success", gate)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"compile: {gate}\nbuild: {gate}\n")
+
+    def test_capture_gates_can_use_read_only_test_workers(self):
+        result = self.run_selection("success", "object_lifecycle", "native_capture", "scenarios")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertCountEqual(result.stdout.splitlines(), [
+            "compile: object_lifecycle native_capture scenarios", "build: object_lifecycle",
+            "test: native_capture", "test: scenarios",
+        ])
+
     def test_build_failure_starts_no_consumers(self):
         result = self.run_selection("build-fails", "activity", "object_lifecycle", "projects")
         self.assertEqual(result.returncode, 42, result.stderr)
@@ -454,8 +473,10 @@ class ServiceGateWarmSyncTests(unittest.TestCase):
         source = fixture / "source.tar"
         with tarfile.open(source, "w") as archive:
             archive.add(fixture / "Cargo.toml", arcname=str(kept))
-        with tarfile.open(fixture / "quality.tar", "w"):
-            pass
+        marker = fixture / ".gate-build-inputs.json"
+        marker.write_text("{}")
+        with tarfile.open(fixture / "quality.tar", "w") as archive:
+            archive.add(marker, arcname=marker.name)
 
         sync = REMOTE.split('# without deleting them.', 1)[1].split("\nPY\n", 1)[0]
         sync = sync.split("<<'PY'\n", 1)[1]
@@ -488,7 +509,7 @@ class ServiceGateArtifactTests(unittest.TestCase):
                 expected_edge = "true" if gate == "s3_backend" else "false"
                 self.assertEqual(result.stdout, f"true true {expected_edge}\n")
 
-    def stage(self, *names):
+    def stage(self, *names, capture=False, copies=1, stdio=False):
         self.assertTrue("\nstage_gate_artifacts() {" in REMOTE, "missing Cargo artifact staging")
         function = REMOTE[REMOTE.index("\nstage_gate_artifacts() {"):REMOTE.index("\nroot=$1")]
         messages = [
@@ -499,6 +520,12 @@ class ServiceGateArtifactTests(unittest.TestCase):
             }
             for name in names
         ]
+        if capture:
+            messages.extend([{
+                "reason": "compiler-artifact", "profile": {"test": True},
+                "target": {"kind": ["lib"], "name": "checklist_cli_capture"},
+                "executable": "/scratch/server/target/debug/deps/checklist_cli_capture-exact",
+            }] * copies)
         shim = r'''
 import io
 from pathlib import Path
@@ -515,9 +542,14 @@ with patch.object(Path, "open", return_value=io.StringIO(messages)), \
 '''
         payload = "\n".join(map(json.dumps, messages))
         stub = f"python3() {{ shift; command python3 -B -c {quote(shim)} {quote(payload)} \"$@\"; }}\n"
+        helpers = ["checklist-server"]
+        if capture:
+            helpers.append("native-capture")
+        if stdio:
+            helpers.append("checklist-stdio-fixture")
+        stage = f"stage_gate_artifacts 0 {len(helpers)} {' '.join(helpers)} activity projects"
         return subprocess.run(
-            ["bash", "-ec", stub + function + '\nlane=/fixed; shared=/run; work=/leader\n'
-             'stage_gate_artifacts 0 1 checklist-server activity projects'],
+            ["bash", "-ec", stub + function + '\nlane=/fixed; shared=/run; work=/leader\n' + stage],
             capture_output=True, text=True, timeout=12,
         )
 
@@ -543,12 +575,91 @@ with patch.object(Path, "open", return_value=io.StringIO(messages)), \
                 self.assertIn(message, result.stderr)
                 self.assertEqual(result.stdout, "")
 
+    def test_client_gate_stages_the_synthetic_stdio_example(self):
+        result = self.stage("activity", "projects", stdio=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/fixed/server/target/debug/examples/checklist-stdio-fixture "
+                      "/run/artifacts/target/debug/examples/checklist-stdio-fixture\n", result.stdout)
+
+    def test_capture_fixture_is_staged_with_its_exact_executable_path(self):
+        result = self.stage("activity", "projects", capture=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("/run/artifacts/tests/native-capture debug/deps/checklist_cli_capture-exact\n", result.stdout)
+        self.assertIn("/fixed/server/target/debug/deps/checklist_cli_capture-exact "
+                      "/run/artifacts/target/debug/deps/checklist_cli_capture-exact\n", result.stdout)
+        for copies, message in ((0, "Missing"), (2, "Duplicate")):
+            with self.subTest(copies=copies):
+                result = self.stage("activity", "projects", capture=True, copies=copies)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn(f"{message} native capture fixture executable", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_capture_builder_compiles_the_library_fixture_without_running_it(self):
+        body = REMOTE.split(': > /build-run/cargo-messages.json', 1)[1].split("\n        ' --", 1)[0]
+        body = body.replace("/build-run/cargo-messages.json", "/dev/null")
+        stub = 'cargo() { printf "%s\\n" "$*" >&2; }; trap() { :; };\n'
+        result = subprocess.run(
+            ["bash", "-euc", stub + body, "--", "native-capture", "--", "--test", "scenarios"],
+            capture_output=True, text=True, timeout=12,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("test --locked -p checklist-cli-capture --lib --no-run --message-format=json", result.stderr)
+        self.assertEqual(result.stderr.count("test --locked -p checklist-cli-capture"), 1)
+        self.assertNotIn("linux_native_git_fixture", result.stderr)
+
+    def test_capture_runs_the_same_fixture_on_every_worker_role(self):
+        block = REMOTE.split('        if [[ -v CHECKLIST_6D_SCRATCH ]]; then', 1)[1].split('        test_threads=', 1)[0]
+        block = 'if [[ -v CHECKLIST_6D_SCRATCH ]]; then' + block
+        for variable in ("CHECKLIST_6D_SCRATCH", "CHECKLIST_GATE_PREBUILT"):
+            block = block.replace(f"[[ -v {variable} ]]", f"[[ -n ${{{variable}+x}} ]]")
+        block = block.replace('read -r capture < /gate-tests/native-capture',
+                              "read -r capture <<< debug/deps/checklist_cli_capture-exact")
+        stub = r'''
+CHECKLIST_6D_SCRATCH=/gate-run
+cd() { printf 'cwd=%s\n' "$1"; }
+rustc() { printf '/rust/lib\n'; }
+run_gate_user() { printf 'fixture=%s\n' "$*"; return "${fixture_status:-0}"; }
+cargo() { printf 'cargo=%s\n' "$*"; }
+'''
+        for role in ("single", "build", "test"):
+            with self.subTest(role=role):
+                prebuilt = "" if role == "single" else "CHECKLIST_GATE_PREBUILT=1\n"
+                result = subprocess.run(["bash", "-euc", stub + prebuilt + block],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("source_capture::snapshot::tests::linux_native_git_fixture", result.stdout)
+                if role == "single":
+                    self.assertIn("cargo=test --locked -p checklist-cli-capture --lib", result.stdout)
+                else:
+                    self.assertNotIn("cargo=", result.stdout)
+                    self.assertIn("cwd=/scratch/server/crates/checklist-cli-capture", result.stdout)
+                    self.assertIn("fixture=/scratch/server/target/debug/deps/checklist_cli_capture-exact", result.stdout)
+        result = subprocess.run(["bash", "-euc", stub + "CHECKLIST_GATE_PREBUILT=1\nfixture_status=49\n" + block],
+                                capture_output=True, text=True, timeout=12)
+        self.assertEqual(result.returncode, 49, result.stderr)
+
+    def test_split_catalog_and_move_verifier_gates_register_their_dependencies(self):
+        config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\nconfigure_gates", 1)[0]
+        for gate, flags in (("catalog_scoped", "true true true true false false"),
+                            ("move_verify", "true true true false true false"),
+                            ("parity_projects", "true true false true false false"),
+                            ("native_capture", "true true true false false true"),
+                            ("scenarios", "true true true true true true")):
+            with self.subTest(gate=gate):
+                script = ("configure_gates() {" + config + '\nrole=test\nconfigure_gates "$@"\n'
+                          'echo "$has_s3 $has_db $has_client $has_assembly $has_move_import $has_native_capture"\n'
+                          'echo "${test_flags[*]}"')
+                result = subprocess.run(["bash", "-euc", script, "--", gate],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f"{flags}\n--test {gate}\n")
+
     def test_prebuilt_tests_keep_case_filters_and_continue_after_failure(self):
         marker = "cat > \"$shared/artifacts/tests/run\" <<'SCRIPT'\n"
         self.assertTrue(marker in REMOTE, "missing copied binary runner")
         runner = REMOTE.split(marker, 1)[1].split("\nSCRIPT\n", 1)[0]
         runner = runner.replace('< "/gate-tests/$gate"', '< <(manifest "$gate")')
-        runner = runner.replace('"$target/$binary" "$@"', 'run_case "$target/$binary" "$@"')
+        runner = runner.replace('"$target/$binary" "$@" ||', 'run_case "$target/$binary" "$@" ||')
         stub = r'''
 cd() { [[ $1 == /scratch/server/crates/checklist-difftest ]]; }
 rustc() { printf '%s\n' /rust/lib; }
@@ -569,6 +680,31 @@ run_case() {
             for name in ("activity", "projects")
         ])
         self.assertIn("    `-p checklist-difftest --test activity`\n", result.stderr)
+
+    def test_only_assembly_binaries_keep_fixture_root(self):
+        source = REMOTE.split("\nrun_gate_binary() {", 1)[1].split("\nresolve_parity_cases()", 1)[0]
+        harness = r'''
+CHECKLIST_GATE_USER=42:43
+CHECKLIST_GATE_ASSEMBLIES='catalog_scoped scenarios parity_storage'
+setpriv() { printf 'dropped %s\n' "$*"; }
+probe() { printf 'direct %s\n' "$*"; }
+run_gate_binary scenarios probe exact-scenario
+run_gate_binary catalog probe ordinary-catalog
+run_gate_binary parity_storage probe exact-parity
+run_gate_binary native_capture probe capture
+unset CHECKLIST_GATE_USER
+run_gate_binary client_protocol probe ordinary
+'''
+        result = subprocess.run(["bash", "-euc", "run_gate_binary() {" + source + harness],
+                                capture_output=True, text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), [
+            "direct exact-scenario",
+            "dropped --reuid 42 --regid 43 --clear-groups -- probe ordinary-catalog",
+            "direct exact-parity",
+            "dropped --reuid 42 --regid 43 --clear-groups -- probe capture",
+            "direct ordinary",
+        ])
 
     def test_partial_case_output_cannot_interrupt_another_slot_line(self):
         start = REMOTE.index('\nrunner=(timeout -k 5 1050 docker start')

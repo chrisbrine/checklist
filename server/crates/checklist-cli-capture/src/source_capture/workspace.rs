@@ -1,0 +1,162 @@
+use super::paths::{Observation, open_root, refused, relative};
+use checklist_client::commands::{BrokerBinding, Digest};
+use std::{
+    fs::File,
+    io::{self, Seek},
+    path::{Path, PathBuf},
+};
+
+pub struct BoundWorkspace {
+    path: PathBuf,
+    pub(super) descriptor: File,
+    pin: (u64, u64),
+}
+
+impl BoundWorkspace {
+    /// Call in the trusted host after 6A verifies the process and channel and
+    /// obtains the canonical workspace from the provider's launch observation.
+    pub fn from_observed_root(path: &Path, binding: &BrokerBinding) -> io::Result<Self> {
+        binding.validate().map_err(|_| refused("ROOT_MISMATCH"))?;
+        if path.parent().is_none() {
+            return Err(refused("ROOT_MISMATCH"));
+        }
+        if !matches!(
+            (binding.provider.as_str(), binding.binding_scope.as_str()),
+            ("codex", "codex_cli" | "codex_desktop") | ("claude", "claude_cli" | "claude_desktop")
+        ) {
+            return Err(refused("ROOT_MISMATCH"));
+        }
+        #[cfg(target_os = "linux")]
+        let descriptor = super::paths::open_git_root(path)?;
+        #[cfg(target_os = "macos")]
+        let descriptor = open_root(path)?;
+        let pin = identity(&descriptor)?;
+        let tuple = (
+            "checklist-cli-workspace-v1",
+            &binding.root_ref,
+            pin.0.to_string(),
+            pin.1.to_string(),
+        );
+        if Digest::hash(&serde_jcs::to_vec(&tuple).map_err(io::Error::other)?)
+            != binding.root_fingerprint
+        {
+            return Err(refused("ROOT_MISMATCH"));
+        }
+        Ok(Self {
+            path: path.into(),
+            descriptor,
+            pin,
+        })
+    }
+
+    /// Confirm that the observed path still resolves to the pinned workspace root.
+    pub fn verify(&self) -> io::Result<()> {
+        if identity(&open_root(&self.path)?)? != self.pin {
+            return Err(refused("ROOT_MISMATCH"));
+        }
+        Ok(())
+    }
+
+    pub fn stage_file(
+        &self,
+        path: &str,
+        limit: u64,
+        enter: impl FnOnce() -> io::Result<()>,
+        live: impl Fn() -> io::Result<()>,
+    ) -> io::Result<(File, u64, String)> {
+        let relative = self.relative_selector(path)?;
+        let mut file = unnamed_stage()?;
+        enter()?;
+        let (size, checksum) = self.copy_stage(relative, limit, &mut file, live)?;
+        file.rewind()?;
+        Ok((file, size, checksum))
+    }
+
+    /// Open the anonymous output before giving it to the unprivileged staging process.
+    #[cfg(target_os = "macos")]
+    pub fn staging_output() -> io::Result<File> {
+        unnamed_stage()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn write_stage(
+        &self,
+        path: &str,
+        limit: u64,
+        output: &mut File,
+        live: impl Fn() -> io::Result<()>,
+    ) -> io::Result<(u64, String)> {
+        self.copy_stage(self.relative_selector(path)?, limit, output, live)
+    }
+
+    fn relative_selector<'a>(&self, path: &'a str) -> io::Result<&'a str> {
+        let path = Path::new(path);
+        let path = if path.is_absolute() {
+            path.strip_prefix(&self.path)
+                .map_err(|_| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?
+        } else {
+            path
+        };
+        let relative_path = path
+            .to_str()
+            .ok_or_else(|| refused("SOURCE_PATH_OUTSIDE_SCOPE"))?;
+        relative(relative_path)?;
+        Ok(relative_path)
+    }
+
+    fn copy_stage(
+        &self,
+        relative: &str,
+        limit: u64,
+        output: &mut File,
+        live: impl Fn() -> io::Result<()>,
+    ) -> io::Result<(u64, String)> {
+        live()?;
+        self.verify()?;
+        let copy = super::paths::copy_file(&self.descriptor, relative, output, limit, &live)?;
+        self.verify()?;
+        live()?;
+        Ok(copy)
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn unnamed_stage() -> io::Result<File> {
+    use std::{fs::OpenOptions, os::unix::fs::OpenOptionsExt};
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .mode(0o600)
+        .custom_flags(libc::O_TMPFILE | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open("/tmp")
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn unnamed_stage() -> io::Result<File> {
+    use std::os::fd::FromRawFd;
+
+    unsafe extern "C" {
+        fn mkostemp(template: *mut libc::c_char, flags: libc::c_int) -> libc::c_int;
+    }
+    let mut template = *b"/private/tmp/checklist-stage.XXXXXXXX\0";
+    // SAFETY: the writable template is NUL-terminated and mkostemp changes only its X characters.
+    let fd = unsafe { mkostemp(template.as_mut_ptr().cast(), libc::O_CLOEXEC) };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: mkostemp returned an owned mode-0600 descriptor and the resulting name is terminated.
+    let file = unsafe { File::from_raw_fd(fd) };
+    // SAFETY: the stack buffer holds the name just created by mkostemp.
+    if unsafe { libc::unlink(template.as_ptr().cast()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
+pub(super) fn identity(directory: &File) -> io::Result<(u64, u64)> {
+    let observation = Observation::from(&directory.metadata()?);
+    Ok((observation.device, observation.inode))
+}
+
+#[cfg(test)]
+mod tests;

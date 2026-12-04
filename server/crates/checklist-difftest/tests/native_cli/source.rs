@@ -32,7 +32,12 @@ use tokio::{
 };
 use uuid::Uuid;
 
+#[path = "../assembly/launch/transfer_profile.rs"]
+mod transfer_profile;
+
 const INSTRUCTIONS: &[u8] = b"Synthetic native capture instructions.\n";
+const MANAGED_BUCKET: &str = "checklist-managed";
+const EXPORT_BUCKET: &str = "checklist-exports";
 
 #[tokio::test]
 #[ignore = "requires a disposable root Linux gate with private cgroups, PostgreSQL and Garage"]
@@ -247,7 +252,7 @@ async fn source_edge(fixture: &Fixture, dsn: &str, address: &SourceAddress<'_>) 
             authority,
             address.garage,
             address.transfer_origin,
-            BucketNames::new("checklist-managed", "checklist-exports").unwrap(),
+            BucketNames::new(MANAGED_BUCKET, EXPORT_BUCKET).unwrap(),
             tls.get_inner().as_ref().clone(),
         )
         .unwrap(),
@@ -288,19 +293,6 @@ fn source_command(
             private_file(root, "postgres", dsn),
         )
         .env(
-            "CHECKLIST_SERVER_S3_ENDPOINT",
-            format!("http://{}", address.garage),
-        )
-        .env("CHECKLIST_SERVER_S3_BUCKET", "checklist-managed")
-        .env(
-            "CHECKLIST_SERVER_S3_ACCESS_KEY_FILE",
-            env("CHECKLIST_3I_S3_ACCESS_FILE"),
-        )
-        .env(
-            "CHECKLIST_SERVER_S3_SECRET_KEY_FILE",
-            env("CHECKLIST_3I_S3_SECRET_FILE"),
-        )
-        .env(
             "CHECKLIST_SERVER_IDENTITY_KEY_FILE",
             private_file(root, "identity", encode_secret(RECOVERY_TEST_KEY)),
         )
@@ -315,9 +307,27 @@ fn source_command(
         .env("CHECKLIST_SERVER_WORK_DIR", root)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .kill_on_drop(true);
+    configure_source_backend(&mut command, address.garage);
+    transfer_profile::configure(command.as_std_mut(), installation);
     command
+}
+
+fn configure_source_backend(command: &mut Command, garage: SocketAddr) {
+    command
+        .env("CHECKLIST_SERVER_S3_ENDPOINT", format!("http://{garage}"))
+        .env("CHECKLIST_SERVER_S3_REGION", "us-east-1")
+        .env("CHECKLIST_SERVER_S3_BUCKET", MANAGED_BUCKET)
+        .env("CHECKLIST_SERVER_S3_EXPORT_BUCKET", EXPORT_BUCKET)
+        .env(
+            "CHECKLIST_SERVER_S3_ACCESS_KEY_FILE",
+            required_path("CHECKLIST_3I_S3_ACCESS_FILE"),
+        )
+        .env(
+            "CHECKLIST_SERVER_S3_SECRET_KEY_FILE",
+            required_path("CHECKLIST_3I_S3_SECRET_FILE"),
+        );
 }
 
 async fn source_ready(server: &mut Child, origin: &str, ca: &str) {
@@ -346,6 +356,12 @@ async fn source_ready(server: &mut Child, origin: &str, ca: &str) {
 
 fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("the disposable source gate needs {name}"))
+}
+
+fn required_path(name: &str) -> PathBuf {
+    std::env::var_os(name)
+        .unwrap_or_else(|| panic!("the disposable source gate needs {name}"))
+        .into()
 }
 
 fn private_file(root: &Path, name: &str, value: impl AsRef<[u8]>) -> PathBuf {

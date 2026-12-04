@@ -1,6 +1,10 @@
 //! Run the private broker binary against the assembled HTTPS registry.
 //! The host effects and the provider event connections are recorded fixtures.
 
+#[path = "../scenario_support/desktop_broker.rs"]
+mod desktop_broker;
+use desktop_broker::{Broker, Connection, Frames, registration};
+
 use super::{Case, DesktopProvider, TASK, active_claim, delivery, projection, receipt};
 use crate::identity_fixture::{Fixture, Key, PROJECT, RECOVERY_TEST_KEY, sign_command};
 use axum::{
@@ -11,12 +15,13 @@ use axum::{
 use axum_server::tls_rustls::RustlsConfig;
 use checklist_api_registry::registry::{Config, Registry};
 use checklist_client::commands::mcp::channel::{
-    dispatch_acknowledgment, dispatched_command, read_value, stamp_deadline, write_frame,
+    dispatch_acknowledgment, dispatched_command, stamp_deadline,
 };
 use checklist_domain::identity::{BrokerBinding, Origin};
 use checklist_store_native_service::desktop_observations::Target;
 use checklist_store_runtime::identity::IdentityService;
 use checklist_store_runtime::native_handoff::{PREPARE, START};
+use futures_util::future::{Either, select};
 use rcgen::{BasicConstraints, CertificateParams, CertifiedIssuer, IsCa, KeyPair};
 use ring::{
     rand::SystemRandom,
@@ -24,30 +29,25 @@ use ring::{
 };
 use serde_json::{Value, json};
 use std::{
-    io,
     net::TcpListener,
     os::{
-        fd::{AsRawFd, OwnedFd, RawFd},
+        fd::AsRawFd,
         linux::net::SocketAddrExt,
         unix::net::{SocketAddr, UnixListener, UnixStream as StdStream},
     },
-    path::PathBuf,
-    process::Stdio,
+    pin::pin,
     sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::{
-    io::{AsyncWriteExt, BufReader},
-    net::UnixStream,
-    process::{Child, Command},
+    io::AsyncWriteExt,
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     task::JoinHandle,
-    time::{Instant, timeout},
+    time::Instant,
 };
 use uuid::Uuid;
 
 const REPORT: &str = "codex_handoff_report";
-const IO_LIMIT: Duration = Duration::from_secs(35);
 
 struct Service {
     origin: String,
@@ -130,106 +130,12 @@ fn reserve(_: &Extensions, size: usize) -> Option<OwnedSemaphorePermit> {
         .ok()
 }
 
-struct Frames(BufReader<UnixStream>);
-
-impl Frames {
-    fn new(stream: StdStream) -> Self {
-        stream.set_nonblocking(true).unwrap();
-        Self(BufReader::new(UnixStream::from_std(stream).unwrap()))
+fn connection<'a>(service: &'a Service, case: &Case) -> Connection<'a> {
+    Connection {
+        origin: &service.origin,
+        ca: &service.ca,
+        identity: case.fixture.store.identity(),
     }
-
-    async fn send(&mut self, value: &Value) {
-        timeout(IO_LIMIT, write_frame(self.0.get_mut(), value))
-            .await
-            .expect("fixture write deadline")
-            .expect("fixture frame write");
-    }
-
-    async fn receive(&mut self) -> Value {
-        timeout(IO_LIMIT, read_value(&mut self.0))
-            .await
-            .expect("fixture read deadline")
-            .expect("fixture frame read")
-    }
-}
-
-struct Broker {
-    control: Frames,
-    child: Child,
-}
-
-impl Broker {
-    async fn spawn(
-        service: &Service,
-        case: &Case,
-        pkcs8: &[u8],
-        action: Value,
-        fds: &[RawFd],
-    ) -> Self {
-        let (control, child) = StdStream::pair().unwrap();
-        let fds = fds.to_vec();
-        let mut command = Command::new(binary());
-        command
-            .env_clear()
-            .args(["--server", &service.origin, "host"])
-            .stdin(Stdio::from(OwnedFd::from(child)))
-            .stdout(Stdio::null())
-            .kill_on_drop(true);
-        // SAFETY: the child only changes the descriptor flags on the supplied
-        // owned fixture sockets before exec. It touches no parent state.
-        unsafe {
-            command.pre_exec(move || {
-                const F_SETFD: i32 = 2;
-                unsafe extern "C" {
-                    fn fcntl(fd: i32, cmd: i32, arg: i32) -> i32;
-                }
-                for &fd in &fds {
-                    if fcntl(fd, F_SETFD, 0) == -1 {
-                        return Err(io::Error::last_os_error());
-                    }
-                }
-                Ok(())
-            });
-        }
-        let child = command
-            .spawn()
-            .expect("spawn only the disposable host fixture");
-        let mut control = Frames::new(control);
-        let installation = case.fixture.store.identity();
-        control.send(&json!({
-            "origin":service.origin, "ca_pem":service.ca,
-            "installation":{"server_id":installation.server_id,"incarnation":installation.incarnation},
-            "attestor_pkcs8":pkcs8,"enrollment":{"kind":"resume","credentials":case.machine},
-            "action":action,
-        })).await;
-        Self { control, child }
-    }
-
-    async fn control(&mut self, command: Value) -> Value {
-        self.control.send(&command).await;
-        self.control.receive().await
-    }
-
-    async fn finish(mut self) {
-        drop(self.control);
-        let status = timeout(IO_LIMIT, self.child.wait()).await.unwrap().unwrap();
-        assert!(status.success(), "disposable broker exited with {status}");
-    }
-}
-
-fn binary() -> PathBuf {
-    std::env::var_os("CHECKLIST_5B_SHIM").map_or_else(
-        || {
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("checklist")
-        },
-        PathBuf::from,
-    )
 }
 
 async fn setup(provider: DesktopProvider) -> (Case, Service, Vec<u8>) {
@@ -251,13 +157,6 @@ async fn setup(provider: DesktopProvider) -> (Case, Service, Vec<u8>) {
     (case, service, pkcs8)
 }
 
-fn registration(target: &Target, binding: &BrokerBinding, host: Value) -> Value {
-    json!({"kind":"desktop","registration":{
-        "binding":binding,"project_id":target.project_id,"session_id":target.session_id,
-        "recipient_generation":target.recipient_generation,"host":host,
-    }})
-}
-
 #[tokio::test]
 async fn codex_dispatch_claims_an_eligible_note_and_shared_closure_stays_unknown() {
     let (case, service, key) = setup(DesktopProvider::Codex).await;
@@ -266,7 +165,14 @@ async fn codex_dispatch_claims_an_eligible_note_and_shared_closure_stays_unknown
         &case.binding,
         json!({"provider":"fixture_codex"}),
     );
-    let mut broker = Broker::spawn(&service, &case, &key, action, &[]).await;
+    let mut broker = Broker::spawn(
+        connection(&service, &case),
+        &case.machine,
+        &key,
+        action,
+        &[],
+    )
+    .await;
     assert_eq!(broker.control.receive().await["ready"], true);
     assert_eq!(
         broker.control(json!({"kind":"dispatch"})).await["dispatch"],
@@ -302,7 +208,14 @@ async fn claude_dispatch_receives_callback_and_closure_releases_claim() {
         &case.binding,
         json!({"provider":"fixture_claude","listener_fd":fd}),
     );
-    let mut broker = Broker::spawn(&service, &case, &key, action, &[fd]).await;
+    let mut broker = Broker::spawn(
+        connection(&service, &case),
+        &case.machine,
+        &key,
+        action,
+        &[fd],
+    )
+    .await;
     assert_eq!(broker.control.receive().await["ready"], true);
     let note = case.note(true).await;
     assert_eq!(
@@ -316,11 +229,7 @@ async fn claude_dispatch_receives_callback_and_closure_releases_claim() {
         "orig_msg_id":note["id"],"status":"held"}))
         .await;
     // EOF is emitted when the broker has finished the bounded callback handler.
-    let closed = timeout(IO_LIMIT, read_value(&mut callback.0))
-        .await
-        .unwrap()
-        .unwrap_err();
-    assert_eq!(closed.kind(), io::ErrorKind::UnexpectedEof);
+    callback.expect_eof().await;
     let inbox = case.inbox().await;
     let held = inbox["deliveries"]
         .as_array()
@@ -368,9 +277,9 @@ async fn start_from_shim(
         "peer_pid":std::process::id(),"binding":binding,
         "handoff":{"kind":"fixture","fd":events.as_raw_fd()},
     });
-    let broker = Broker::spawn(
-        service,
-        case,
+    let mut broker = Broker::spawn(
+        connection(service, case),
+        &case.machine,
         key,
         action,
         &[worker.as_raw_fd(), events.as_raw_fd()],
@@ -379,19 +288,7 @@ async fn start_from_shim(
     shim.send(&json!({"origin":service.origin})).await;
     qualify(&mut provider, valid).await;
     assert_eq!(shim.receive().await, json!({"ready":true}));
-    let mut request = json!({"id":1,"jsonrpc":"2.0","method":"tools/call",
-        "params":{"name":START,"arguments":{"project_id":PROJECT,"task_id":TASK}}});
-    stamp_deadline(&mut request, Instant::now() + Duration::from_secs(20)).unwrap();
-    shim.send(&request).await;
-    let response = loop {
-        let frame = shim.receive().await;
-        if let Some(command) = dispatched_command(&frame, &json!(1)).unwrap() {
-            shim.send(&dispatch_acknowledgment(&json!(1), command))
-                .await;
-        } else {
-            break frame;
-        }
-    };
+    let response = request_start(&mut shim, &mut broker.control, &binding).await;
     assert_eq!(response["result"]["isError"], false, "{response}");
     let target = target_for(case, &binding).await;
     shim.0.get_mut().shutdown().await.unwrap();
@@ -401,6 +298,29 @@ async fn start_from_shim(
         binding,
         response["result"]["structuredContent"]["data"].clone(),
     )
+}
+
+async fn request_start(shim: &mut Frames, control: &mut Frames, binding: &BrokerBinding) -> Value {
+    let mut request = json!({"id":1,"jsonrpc":"2.0","method":"tools/call",
+        "params":{"name":START,"arguments":{"project_id":PROJECT,"task_id":TASK}}});
+    stamp_deadline(&mut request, Instant::now() + Duration::from_secs(20)).unwrap();
+    shim.send(&request).await;
+    let notice = shim.receive().await;
+    let command = dispatched_command(&notice, &json!(1))
+        .unwrap()
+        .flatten()
+        .unwrap_or_else(|| panic!("expected durable start dispatch, received {notice}"));
+    shim.send(&dispatch_acknowledgment(&json!(1), Some(command)))
+        .await;
+    let mut reply = pin!(shim.receive());
+    loop {
+        let request = match select(reply.as_mut(), pin!(control.receive())).await {
+            Either::Left((response, _)) => return response,
+            Either::Right((request, _)) => request,
+        };
+        assert_eq!(request, json!({"verify_binding":true,"reenroll":false}));
+        control.send(&json!({"verified_binding":binding})).await;
+    }
 }
 
 async fn target_for(case: &Case, binding: &BrokerBinding) -> Target {
@@ -439,7 +359,8 @@ async fn handoff_broker(
         binding,
         json!({"provider":"fixture_codex","handoff":{"kind":"fixture","fd":fd}}),
     );
-    let mut broker = Broker::spawn(service, case, key, action, &[fd]).await;
+    let mut broker =
+        Broker::spawn(connection(service, case), &case.machine, key, action, &[fd]).await;
     let scope = qualify(&mut provider, true).await;
     assert_eq!(
         broker.control.receive().await,

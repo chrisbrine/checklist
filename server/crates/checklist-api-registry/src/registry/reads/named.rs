@@ -13,6 +13,23 @@ impl Registry {
         method: &str,
         args: &Value,
     ) -> Result<Value, ReadError> {
+        super::validation::validate(method, args)?;
+        if matches!(method, "diagnostics_summary" | "source_execution_get") {
+            let method = if method == "diagnostics_summary" {
+                "diagnostics_summary"
+            } else {
+                "source_execution_get"
+            };
+            return self
+                .0
+                .config
+                .identity
+                .compatibility_read(access, args["project_id"].as_str(), method, args)
+                .await;
+        }
+        if method == "agent_resolve" {
+            return self.disabled_assistant_resolve(access, args).await;
+        }
         if let Some(value) = self.read_workflow(access, method, args).await? {
             return Ok(value);
         }
@@ -23,6 +40,31 @@ impl Registry {
             return Ok(value);
         }
         self.read_project(access, method, args).await
+    }
+
+    async fn disabled_assistant_resolve(
+        &self,
+        access: &str,
+        args: &Value,
+    ) -> Result<Value, ReadError> {
+        use checklist_domain::identity::Permission;
+        use checklist_store_runtime::identity::AgentAction;
+        let project = args["project_id"].as_str().ok_or(Error::InvalidInput)?;
+        if args.get("name").is_some() == args.get("agent_profile_id").is_some() {
+            return Err(Error::InvalidInput.into());
+        }
+        let actions = ["worker"].map(|role| AgentAction {
+            method: "agent_resolve",
+            capability: "message_send",
+            role,
+            permission: Permission::Write,
+        });
+        self.0
+            .config
+            .identity
+            .agent_project_action(access, project, &actions)
+            .await?;
+        Ok(json!({"state":"not_found","candidates":[]}))
     }
 
     async fn read_workflow(
@@ -269,6 +311,7 @@ impl Registry {
             "project_resolve" => Read::Resolve,
             "task_list" => Read::Tickets(project),
             "task_get" => Read::Ticket(project.ok_or(Error::InvalidInput)?, task()?),
+            "attachment_list" => Read::Attachments(project.ok_or(Error::InvalidInput)?, task()?),
             "epic_list" => Read::Epics(project.ok_or(Error::InvalidInput)?),
             "triage_list" => Read::Triages(project.ok_or(Error::InvalidInput)?),
             "policy_get" => Read::Policy(project.ok_or(Error::InvalidInput)?),
@@ -279,7 +322,7 @@ impl Registry {
         let mut query = args.clone();
         if let Some(fields) = query.as_object_mut() {
             fields.remove("project_id");
-            if method == "task_get" {
+            if matches!(method, "task_get" | "attachment_list") {
                 fields.remove("task_id");
                 fields.remove("key");
             }

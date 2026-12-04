@@ -6,8 +6,8 @@ use super::super::{
 };
 use super::{
     Capture, MAX_MANIFEST, ManagedReference,
-    authority::{capture_absent_path, reference},
-    coverage::{Coverage, exists, verify_managed_coverage},
+    authority::{capture_absent_path, reference, validate_link_text},
+    coverage::{Coverage, verify_managed_coverage},
     is_digest,
 };
 use serde::Serialize;
@@ -116,13 +116,17 @@ impl Capture {
 
 fn record_missing_paths(db: &Database<'_>, index: &Database<'_>) -> Result<()> {
     let mut absences = index.query("SELECT authority,reason FROM absences ORDER BY id")?;
-    let mut missing = index.query("INSERT OR IGNORE INTO missing_paths VALUES (?1)")?;
+    let mut missing = index.query("INSERT OR IGNORE INTO missing_paths VALUES (?1,?2)")?;
     while let Some(row) = absences.next()? {
         if matches!(row.text(1)?, "managed_file_loss" | "evidence_cleaned")
-            && let Some(path) = capture_absent_path(db, row.text(0)?)?
+            && let Some((path, target)) = capture_absent_path(db, row.text(0)?)?
         {
             missing.bind(1, &path)?;
+            missing.bind(2, &target)?;
             missing.run()?;
+            if missing_target(index, &path)?.as_deref() != Some(&target) {
+                return Err(refusal("contradictory settled capture paths"));
+            }
         }
     }
     Ok(())
@@ -248,6 +252,13 @@ fn validate_object(object: &Object, index: &Database<'_>) -> Result<()> {
 }
 
 fn validate_link(initial: &str, index: &Database<'_>) -> Result<()> {
+    validate_link_chain(initial, |path| next_link(index, path))
+}
+
+fn validate_link_chain(
+    initial: &str,
+    mut link: impl FnMut(&str) -> Result<Option<String>>,
+) -> Result<()> {
     let base: Vec<_> = initial.split('/').take(4).collect();
     if !matches!(base.as_slice(), ["source-captures", _, _, "source"]) {
         return Err(refusal("captured links must stay within a source capture"));
@@ -258,35 +269,9 @@ fn validate_link(initial: &str, index: &Database<'_>) -> Result<()> {
         if !visited.insert(path.clone()) {
             return Err(refusal("captured link cycle"));
         }
-        let mut item = index.query("SELECT descriptor,digest,size FROM objects WHERE path=?1")?;
-        item.bind(1, &path)?;
-        let Some(item) = item.next()? else {
-            if exists(index, "SELECT 1 FROM missing_paths WHERE path=?1", &path)? {
-                return Ok(());
-            }
-            return Err(refusal(
-                "captured link target is not in the verified inventory",
-            ));
-        };
-        let item = object_row(&item)?;
-        if item.descriptor.kind == "file" {
+        let Some(target) = link(&path)? else {
             return Ok(());
-        }
-        let target = item
-            .descriptor
-            .link_target
-            .as_deref()
-            .ok_or_else(|| refusal("missing captured link text"))?;
-        if target.is_empty()
-            || target.starts_with('/')
-            || target.contains('\0')
-            || target.len() > 4096
-            || target.len() as u64 != item.size
-            || item.descriptor.expected_sha256.as_deref() != Some(&item.sha256)
-            || sha256(target.as_bytes()) != item.sha256
-        {
-            return Err(refusal("unsafe captured link text"));
-        }
+        };
         let mut components: Vec<_> = path.split('/').collect();
         components.pop();
         for component in target.split('/') {
@@ -306,4 +291,63 @@ fn validate_link(initial: &str, index: &Database<'_>) -> Result<()> {
         parts(&path)?;
     }
     Err(refusal("captured link chain exceeds 32 hops"))
+}
+
+fn missing_target(index: &Database<'_>, path: &str) -> Result<Option<String>> {
+    let mut missing = index.query("SELECT target FROM missing_paths WHERE path=?1")?;
+    missing.bind(1, path)?;
+    missing
+        .next()?
+        .map(|row| Ok(row.text(0)?.to_owned()))
+        .transpose()
+}
+
+fn next_link(index: &Database<'_>, path: &str) -> Result<Option<String>> {
+    let mut query = index.query("SELECT descriptor,digest,size FROM objects WHERE path=?1")?;
+    query.bind(1, path)?;
+    let Some(row) = query.next()? else {
+        return missing_target(index, path)?
+            .map(|target| (!target.is_empty()).then_some(target))
+            .ok_or_else(|| refusal("captured link target is not in the verified inventory"));
+    };
+    let item = object_row(&row)?;
+    if item.descriptor.kind == "file" {
+        return Ok(None);
+    }
+    let target = item
+        .descriptor
+        .link_target
+        .ok_or_else(|| refusal("missing captured link text"))?;
+    validate_link_text(&target)?;
+    if target.len() as u64 != item.size
+        || item.descriptor.expected_sha256.as_deref() != Some(&item.sha256)
+        || sha256(target.as_bytes()) != item.sha256
+    {
+        return Err(refusal("captured link text differs from its sealed bytes"));
+    }
+    Ok(Some(target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn captured_links_follow_settled_missing_intermediates_to_a_known_terminal() {
+        let initial = "source-captures/project/capture/source/retained";
+        let complete = |path: &str| match path.rsplit('/').next() {
+            Some("retained") => Ok(Some("omitted".into())),
+            Some("omitted") => Ok(Some("leaf".into())),
+            Some("leaf") => Ok(None),
+            _ => Err(refusal("unknown capture descriptor")),
+        };
+        validate_link_chain(initial, complete).unwrap();
+        for invalid in ["retained", "../other-capture", "unknown"] {
+            let changed = |path: &str| match path.rsplit('/').next() {
+                Some("omitted") => Ok(Some(invalid.into())),
+                _ => complete(path),
+            };
+            assert!(validate_link_chain(initial, changed).is_err());
+        }
+    }
 }

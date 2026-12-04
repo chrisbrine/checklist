@@ -5,6 +5,7 @@ mod budget;
 mod bundle;
 mod files;
 mod identity;
+mod measurements;
 mod objects;
 mod operator;
 mod project;
@@ -15,7 +16,7 @@ mod stage;
 pub use identity::{IdentityLink, LinkIssuer, WorkerLineage};
 pub use objects::ImportStorage;
 pub use operator::run_private_operator;
-pub use proof::{CaptureProof, CutoverApproval, IndependentVerification, Signed};
+pub use proof::{CaptureProof, CutoverApproval, CutoverOwner, IndependentVerification, Signed};
 pub use restore::{RestoreVerification, fence_restored_application};
 
 use bundle::Bundle;
@@ -191,6 +192,40 @@ pub struct Importer {
     staging_budget: i64,
 }
 
+const MOVE_TIMEOUTS: &[&str] = &[
+    "transaction_timeout",
+    "statement_timeout",
+    "lock_timeout",
+    "idle_in_transaction_session_timeout",
+    "idle_session_timeout",
+    "tcp_keepalives_idle",
+    "tcp_keepalives_interval",
+    "tcp_keepalives_count",
+    "tcp_user_timeout",
+    "client_connection_check_interval",
+];
+
+const MOVE_FORMAT: &[(&str, &str)] = &[
+    ("array_nulls", "on"),
+    ("backslash_quote", "safe_encoding"),
+    ("bytea_output", "hex"),
+    ("client_encoding", "UTF8"),
+    ("datestyle", "ISO,MDY"),
+    ("extra_float_digits", "1"),
+    ("intervalstyle", "postgres"),
+    ("lc_monetary", "C"),
+    ("lc_numeric", "C"),
+    ("lc_time", "C"),
+    ("quote_all_identifiers", "off"),
+    ("search_path", "pg_catalog,pg_temp"),
+    ("standard_conforming_strings", "on"),
+    ("timezone", "UTC"),
+    ("timezone_abbreviations", "Default"),
+    ("transform_null_equals", "off"),
+    ("xmlbinary", "base64"),
+    ("xmloption", "content"),
+];
+
 impl Importer {
     pub fn open(
         pool: PgPool,
@@ -208,6 +243,16 @@ impl Importer {
             return Err(Error::StagingBudget);
         }
         let (fence, capture_manifest) = proof::SourceFence::prove(capture, &bundle)?;
+        // Startup overrides cover acquisition, the admission lock and the connection
+        // holding the mover's advisory lock while the importer waits on Garage.
+        let timeouts = MOVE_TIMEOUTS.iter().map(|name| (*name, "0"));
+        let options = pool
+            .connect_options()
+            .as_ref()
+            .clone()
+            .extra_float_digits(None)
+            .options(timeouts.chain(MOVE_FORMAT.iter().copied()));
+        let pool = pool.options().clone().connect_lazy_with(options);
         Ok(Self {
             pool,
             objects,
@@ -231,8 +276,10 @@ impl Importer {
     }
 
     async fn stage_all(&self) -> Result<()> {
+        let started = std::time::Instant::now();
         self.pin().await?;
         self.verify_namespace(true).await?;
+        measurements::observe(|stats| stats.stage_recheck += started.elapsed());
         for family in &self.bundle.families {
             if let Some(path) = &family.path {
                 self.stage_stream(family, &self.bundle.files[path]).await?;
@@ -264,19 +311,37 @@ impl Importer {
 
     async fn begin(&self) -> Result<(Transaction<'static, Postgres>, String)> {
         let mut tx = checklist_store_core::begin_exclusive(&self.pool).await?;
-        sqlx::raw_sql("SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '20min'")
+        sqlx::raw_sql("SET LOCAL statement_timeout = 0; SET LOCAL synchronous_commit = on; SET LOCAL DateStyle = 'ISO, MDY'")
             .execute(&mut *tx)
             .await?;
-        let mode = sqlx::query_scalar(
-            "SELECT admission_mode FROM checklist.installation
-             WHERE server_id=$1 AND incarnation=$2 AND NOT pg_is_in_recovery() FOR UPDATE",
+        let (mode, true): (String, bool) = sqlx::query_as(
+            "SELECT admission_mode, current_setting('fsync')='on' AND current_setting('full_page_writes')='on'
+             FROM checklist.installation WHERE server_id=$1 AND incarnation=$2
+             AND NOT pg_is_in_recovery() FOR UPDATE",
         )
         .bind(self.destination.server)
         .bind(self.destination.incarnation)
         .fetch_optional(&mut *tx)
         .await?
-        .ok_or(Error::Fenced)?;
+        .ok_or(Error::Fenced)? else {
+            return Err(Error::Unproved("destination does not support durable commits"));
+        };
+        sqlx::query(
+            "SELECT pg_catalog.set_config(name, '0', true) FROM unnest($1::text[]) AS name",
+        )
+        .bind(MOVE_TIMEOUTS)
+        .execute(&mut *tx)
+        .await?;
         Ok((tx, mode))
+    }
+
+    async fn begin_importing(&self) -> Result<Transaction<'static, Postgres>> {
+        let (mut tx, mode) = self.begin().await?;
+        self.require_capture(&mut tx).await?;
+        if mode != "importing" {
+            return Err(Error::Fenced);
+        }
+        Ok(tx)
     }
 
     async fn require_capture(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
@@ -300,11 +365,8 @@ impl Importer {
         .bind(self.staging_budget)
         .fetch_one(&mut **tx)
         .await?;
-        if !matched {
-            return Err(Error::Conflict(
-                "capture, build, destination or object namespace",
-            ));
-        }
-        Ok(())
+        matched.then_some(()).ok_or(Error::Conflict(
+            "capture, build, destination or object namespace",
+        ))
     }
 }

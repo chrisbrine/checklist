@@ -119,7 +119,7 @@ impl IdentityService {
     ) -> SourceArchives {
         let context = checklist_store_identity_service::assembly::ReadContext {
             primary: &self.store.primary,
-            credentials: &self.credentials,
+            credentials: self.credentials(),
         };
         let prepare: HoldPreparation<'_> =
             Box::pin(context.prepare_source_archives(self.source_maintenance.as_deref(), input));
@@ -133,7 +133,7 @@ impl IdentityService {
     pub(super) async fn release_source_archives(&self, archives: SourceArchives) {
         let context = checklist_store_identity_service::assembly::ReadContext {
             primary: &self.store.primary,
-            credentials: &self.credentials,
+            credentials: self.credentials(),
         };
         context.release_source_archives(archives.held).await;
     }

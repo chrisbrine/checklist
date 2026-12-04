@@ -90,7 +90,7 @@ impl CredentialsStore {
         attempt: &OwnerAttempt<'_>,
         grant_generation: Option<i64>,
     ) -> Result<(), Error> {
-        let headers = attempt.signature.ok_or(Error::Unauthorized)?;
+        let headers = attempt.signature.ok_or(Error::OwnerProofRefused)?;
         let (envelope, key) = self
             .verify_owner(db, subject, attempt, grant_generation)
             .await

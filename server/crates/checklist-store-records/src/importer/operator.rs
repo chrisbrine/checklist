@@ -1,8 +1,8 @@
 //! Local process entry point. The profile is provisioned outside application ingress.
 
 use super::{
-    CaptureProof, Destination, Error, ImportStorage, Importer, RestoreVerification, Result, Signed,
-    digest_text, fence_restored_application, files::Root, hex, parse,
+    CaptureProof, CutoverOwner, Destination, Error, ImportStorage, Importer, RestoreVerification,
+    Result, Signed, digest_text, fence_restored_application, files::Root, hex, parse,
 };
 use serde::Deserialize;
 use std::{
@@ -22,6 +22,16 @@ struct Profile {
     staging_budget_bytes: Option<i64>,
     verification_key_file: PathBuf,
     continuity_key_file: Option<PathBuf>,
+    cutover_owner: Option<OwnerProfile>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OwnerProfile {
+    device: String,
+    principal: String,
+    signing_key_file: PathBuf,
+    recovery_key_file: PathBuf,
 }
 
 #[derive(Deserialize)]
@@ -56,15 +66,11 @@ pub async fn run_private_operator(args: &[OsString]) -> Result<()> {
     }
     let (importer, fence) = open_importer(&profile, &mut flags)?;
     match operation.as_str() {
-        "stage" => {
+        "stage" | "project" => {
             flags.finish()?;
-            importer.stage().await?;
-            println!("{}", hex(&importer.snapshot()));
+            run_import_phase(&importer, &operation).await?;
         }
-        "project" => {
-            flags.finish()?;
-            println!("{}", hex(&importer.project().await?));
-        }
+        "begin-verification" => start_private_verification(&importer, flags).await?,
         "link-identity" => {
             let linked = flags.signed("link-receipt")?;
             let authority = read_private(&flags.take("present-authority-signature")?, 64)?;
@@ -77,17 +83,76 @@ pub async fn run_private_operator(args: &[OsString]) -> Result<()> {
             )?;
             importer.link_identity(&key, &linked, &authority).await?;
         }
-        "promote" => {
-            let verification = flags.signed("verification")?;
-            let approval = flags.signed("owner-approval")?;
-            flags.finish()?;
-            let key = public_key(&profile.verification_key_file)?;
-            importer
-                .promote(&key, &fence, &verification, &approval)
-                .await?;
-        }
+        "promote" => promote_private(&profile, &importer, &fence, flags).await?,
         _ => return Err(Error::Invalid("private importer operation")),
     }
+    Ok(())
+}
+
+async fn promote_private(
+    profile: &Profile,
+    importer: &Importer,
+    fence: &Path,
+    mut flags: Invocation,
+) -> Result<()> {
+    let verification = flags.signed("verification")?;
+    let approval = flags.signed("owner-approval")?;
+    flags.finish()?;
+    let key = public_key(&profile.verification_key_file)?;
+    let owner = profile
+        .cutover_owner
+        .as_ref()
+        .ok_or(Error::Invalid("pinned cutover owner profile"))?;
+    let owner = CutoverOwner::new(
+        owner.device.clone(),
+        owner.principal.clone(),
+        &public_key(&owner.signing_key_file)?,
+        &public_key(&owner.recovery_key_file)?,
+    )?;
+    importer
+        .promote(&key, fence, Some(&owner), &verification, &approval)
+        .await
+}
+
+async fn start_private_verification(importer: &Importer, mut flags: Invocation) -> Result<()> {
+    let digest = flags.take("verifier-build")?;
+    flags.finish()?;
+    let build = digest
+        .to_str()
+        .ok_or(Error::Invalid("verifier build digest"))?;
+    let (run_id, binding) = importer.begin_verification(digest_text(build)?).await?;
+    println!(
+        "{}",
+        serde_json::json!({
+            "run_id": run_id, "verifier_build": build, "binding": hex(&binding),
+        })
+    );
+    Ok(())
+}
+
+async fn run_import_phase(importer: &Importer, operation: &str) -> Result<()> {
+    let Ok(invocation) = std::env::var("MOVE_VERIFY_INVOCATION") else {
+        if operation == "stage" {
+            importer.stage().await?;
+            println!("{}", hex(&importer.snapshot()));
+        } else {
+            println!("{}", hex(&importer.project().await?));
+        }
+        return Ok(());
+    };
+    let invocation =
+        uuid::Uuid::parse_str(&invocation).map_err(|_| Error::Invalid("rehearsal invocation"))?;
+    let phase = "db_import";
+    if operation != "project" || std::env::var("MOVE_VERIFY_PHASE").as_deref() != Ok(phase) {
+        return Err(Error::Invalid("measured import phase"));
+    }
+    let (digest, stats) = super::measurements::record(importer.project()).await?;
+    let mut measurement = stats.json();
+    measurement["invocation"] = serde_json::json!(invocation);
+    measurement["phase"] = phase.into();
+    measurement["manifest_sha256"] = hex(&importer.bundle.manifest).into();
+    measurement["digest"] = hex(&digest).into();
+    println!("{measurement}");
     Ok(())
 }
 

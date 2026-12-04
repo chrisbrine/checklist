@@ -1,17 +1,32 @@
 #[path = "assembly/mod.rs"]
 pub mod assembly;
+#[path = "catalog/attachment_fixture.rs"]
+mod attachment_fixture;
+#[path = "catalog/communication.rs"]
+mod communication;
+#[path = "catalog/exceptions.rs"]
+mod exceptions;
 #[path = "identity_support/core.rs"]
 pub mod identity_fixture;
 #[path = "catalog/stdio.rs"]
 mod stdio;
+#[path = "catalog/storage.rs"]
+mod storage;
+#[path = "catalog/support.rs"]
+mod support;
 
 use assembly::{Assembly, binding, json_response, send};
+use attachment_fixture::{EVIDENCE_TOOLS, evidence_caller};
 use checklist_client::commands::mcp::{Mcp, PROTOCOL};
 use checklist_store_identity::Credentials;
 use identity_fixture::{Key, OTHER_PROJECT, PROJECT, machine_approval};
 use reqwest::{Method, RequestBuilder, StatusCode, header};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use support::{
+    append_tools, assert_assembled_refusal, catalog_ticket, catalog_tool, direct_catalog,
+    list_params, metadata_tool, modern, rpc,
+};
 
 const PRIVATE_HOOKS: &[&str] = &["codex_hook_confirm", "codex_hook_pickup"];
 const OWNER_ONLY: &[&str] = &[
@@ -170,20 +185,7 @@ fn metadata_message(
     proof: Option<&str>,
     arguments: Value,
 ) -> RequestBuilder {
-    let mut metadata = json!({"checklist/command-id":id});
-    if let Some(proof) = proof {
-        metadata["checklist/command-admission"] = json!(proof);
-    }
-    modern(
-        server,
-        access,
-        "tools/call",
-        json!({
-            "name":"message_send","arguments":arguments,
-            "_meta":metadata,
-        }),
-    )
-    .header("Mcp-Name", "message_send")
+    metadata_tool(server, access, "message_send", id, proof, arguments)
 }
 
 async fn assert_one_metadata_command(server: &Assembly, ids: [uuid::Uuid; 3]) {
@@ -303,25 +305,6 @@ async fn broker_challenge_rejects_copied_binding_without_key() {
     .await;
 }
 
-fn rpc(id: u32, method: &str, params: Value) -> Value {
-    json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
-}
-
-fn modern(server: &Assembly, bearer: &str, method: &str, mut params: Value) -> RequestBuilder {
-    params["_meta"]["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
-    params["_meta"]["io.modelcontextprotocol/clientInfo"] =
-        json!({"name":"checklist-3i","version":"1"});
-    params["_meta"]["io.modelcontextprotocol/clientCapabilities"] = json!({});
-    server
-        .request(Method::POST, "/mcp")
-        .bearer_auth(bearer)
-        .header("Mcp-Protocol-Version", PROTOCOL)
-        .header("Mcp-Method", method)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ACCEPT, "application/json, text/event-stream")
-        .body(rpc(1, method, params).to_string())
-}
-
 fn legacy(server: &Assembly, bearer: &str, body: &Value) -> RequestBuilder {
     server
         .request(Method::POST, "/mcp")
@@ -329,14 +312,6 @@ fn legacy(server: &Assembly, bearer: &str, body: &Value) -> RequestBuilder {
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream")
         .body(body.to_string())
-}
-
-fn list_params(cursor: &Value) -> Value {
-    if cursor.is_null() {
-        json!({})
-    } else {
-        json!({"cursor":cursor})
-    }
 }
 
 async fn modern_catalog(mcp: &mut Mcp) -> BTreeMap<String, Value> {
@@ -356,70 +331,7 @@ async fn modern_catalog(mcp: &mut Mcp) -> BTreeMap<String, Value> {
     panic!("modern catalog exceeds 16 pages");
 }
 
-async fn direct_catalog(server: &Assembly, bearer: &str) -> BTreeMap<String, Value> {
-    let mut items = BTreeMap::new();
-    let mut cursor = Value::Null;
-    for _ in 0..16 {
-        let (_, out) = json_response(
-            modern(server, bearer, "tools/list", list_params(&cursor)),
-            StatusCode::OK,
-        )
-        .await;
-        let next = append_tools(&mut items, &out);
-        if next.is_null() {
-            return items;
-        }
-        assert_ne!(next, cursor, "HTTPS catalog cursor made no progress");
-        cursor = next;
-    }
-    panic!("HTTPS catalog exceeds 16 pages");
-}
-
-fn append_tools(entries: &mut BTreeMap<String, Value>, reply: &Value) -> Value {
-    assert_eq!(reply["jsonrpc"], "2.0");
-    assert!(
-        reply.get("error").is_none(),
-        "catalog returned a protocol error"
-    );
-    let result = &reply["result"];
-    for tool in result["tools"].as_array().expect("catalog tools array") {
-        let name = tool["name"].as_str().expect("tool name");
-        assert!(
-            entries.insert(name.to_owned(), tool.clone()).is_none(),
-            "duplicate tool {name}"
-        );
-    }
-    if let Some(cursor) = result["nextCursor"].as_str() {
-        assert!(!cursor.is_empty());
-    }
-    result["nextCursor"].clone()
-}
-
 include!("catalog/comparison.rs");
-
-async fn assert_assembled_refusal(
-    server: &Assembly,
-    bearer: &str,
-    tool: &str,
-    args: Value,
-    code: &str,
-) {
-    let (_, reply) = json_response(
-        modern(
-            server,
-            bearer,
-            "tools/call",
-            json!({"name":tool,"arguments":args}),
-        )
-        .header("Mcp-Name", tool),
-        StatusCode::OK,
-    )
-    .await;
-    assert!(reply.get("error").is_none(), "expected an MCP tool error");
-    assert_eq!(reply["result"]["isError"], true);
-    assert_eq!(reply["result"]["structuredContent"]["error"]["code"], code);
-    assert_eq!(reply["result"]["content"][0]["type"], "text");
-}
 
 #[test]
 fn catalog_pages_preserve_case_sensitive_names_and_complete_tool_schema() {

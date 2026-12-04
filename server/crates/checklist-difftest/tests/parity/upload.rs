@@ -1,12 +1,16 @@
 use crate::{
-    assembly::operation_wait::{ROUTE, error_code},
-    assembly::{Assembly, json_response, response_json, send, sign},
+    assembly::{Admission, Assembly, response_json, send, sign},
     identity_fixture::PROJECT,
 };
 use checklist_domain::identity::Digest;
 use reqwest::{Method, RequestBuilder, Response, StatusCode, header};
 use serde_json::{Value, json};
 use std::{future::Future, time::Duration};
+
+#[path = "upload/operation_result.rs"]
+mod operation_result;
+
+pub(super) use operation_result::operation_result;
 
 pub(super) async fn upload(
     server: &Assembly,
@@ -101,10 +105,21 @@ pub(super) async fn signed_at(
     logical: &Value,
     body: Value,
 ) -> Response {
+    let admission = server.mint(&server.db.owner).await;
+    signed_at_with_admission(server, method, path, logical, body, &admission).await
+}
+
+pub(super) async fn signed_at_with_admission(
+    server: &Assembly,
+    method: &str,
+    path: &str,
+    logical: &Value,
+    body: Value,
+    admission: &Admission,
+) -> Response {
     let owner = &server.db.owner;
-    let admission = server.mint(owner).await;
     let envelope = server
-        .owner_headers(method, Some(PROJECT), logical, &admission)
+        .owner_headers(method, Some(PROJECT), logical, admission)
         .await;
     let request = server
         .request(Method::POST, path)
@@ -114,41 +129,4 @@ pub(super) async fn signed_at(
         .header(header::CONTENT_TYPE, "application/json")
         .body(body.to_string());
     send(sign(request, owner, &envelope, &server.db.owner_key)).await
-}
-
-pub(super) async fn operation_result(
-    server: &Assembly,
-    reply: Response,
-    project: Option<&str>,
-) -> Value {
-    let status = reply.status();
-    let path = reply.url().path().to_owned();
-    let (_, body) = response_json(reply, status).await;
-    assert!(
-        matches!(status, StatusCode::OK | StatusCode::ACCEPTED),
-        "{path}: command returned {status} {}",
-        body["error"]["code"].as_str().unwrap_or("no-code")
-    );
-    if status == StatusCode::OK {
-        return body;
-    }
-    let owner = &server.db.owner;
-    let result = server.wait_for_terminal(owner, project, &body).await;
-    assert!(
-        result["error"].is_null(),
-        "{ROUTE}: {}",
-        error_code(&result)
-    );
-    let id = body["command_id"].as_str().unwrap();
-    let (_, receipt) = json_response(
-        server.get(&format!("/v1/commands/{id}"), owner),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(receipt["command_id"], id);
-    assert!(
-        receipt["error"].is_null(),
-        "command receipt carries a failure"
-    );
-    receipt
 }

@@ -1,0 +1,131 @@
+# Baseline keys for the room splits. Caps and origins carry forward.
+
+[[move]]
+from = "server/crates/checklist-api-http/src/base/limits.rs"
+to = "server/crates/checklist-api-base/src/limits.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-http/src/identity/mod.rs"
+to = "server/crates/checklist-api-identity/src/identity/mod.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-http/src/identity/strict_json.rs"
+to = "server/crates/checklist-api-identity/src/identity/strict_json.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-http/src/object_retention/mod.rs"
+to = "server/crates/checklist-api-objects/src/object_retention/mod.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-http/src/object_routes/command/projection.rs"
+to = "server/crates/checklist-api-objects/src/object_routes/command/projection.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-api-http/src/object_routes/mod.rs"
+to = "server/crates/checklist-api-objects/src/object_routes/mod.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli-native/src/providers/claude_desktop/mod.rs"
+to = "server/crates/checklist-cli-native-claude/src/providers/claude_desktop/mod.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos.rs"
+to = "server/crates/checklist-cli-native-codex/src/providers/codex_desktop/macos.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli-native/src/providers/codex_desktop/macos/registry.rs"
+to = "server/crates/checklist-cli-native-codex/src/providers/codex_desktop/macos/registry.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-cli-native/src/providers/codex_desktop/policy.rs"
+to = "server/crates/checklist-cli-native-codex/src/providers/codex_desktop/policy.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-quality/src/compiler/dep_info.rs"
+to = "server/crates/checklist-quality-compiler/src/dep_info.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-quality/src/compiler/receipt.rs"
+to = "server/crates/checklist-quality-compiler/src/receipt.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/backup_records/mod.rs"
+to = "server/crates/checklist-store-records-service/src/backup_records/authenticated.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/identity/assembly/compatibility.rs"
+to = "server/crates/checklist-store-identity-access/src/compatibility.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/identity/owner/agent.rs"
+to = "server/crates/checklist-store-identity-access/src/owner/agent.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/identity/owner/enrollment.rs"
+to = "server/crates/checklist-store-identity-access/src/owner/enrollment.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/identity/owner/policy.rs"
+to = "server/crates/checklist-store-identity-access/src/owner/policy.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/media_authoring/access/write.rs"
+to = "server/crates/checklist-store-media-service/src/media_authoring/access/write.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/media_decisions/service.rs"
+to = "server/crates/checklist-store-media-service/src/media_decisions/access.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/media_intake/service.rs"
+to = "server/crates/checklist-store-media-service/src/media_intake/access.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/native_handoff/mod.rs"
+to = "server/crates/checklist-store-identity-access/src/native_handoff/mod.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/project_transfer/access.rs"
+to = "server/crates/checklist-store-project-access/src/transfer/access.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/projects/access/operations.rs"
+to = "server/crates/checklist-store-project-access/src/operations.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/projects/access/reads.rs"
+to = "server/crates/checklist-store-project-access/src/reads.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/projects/access/writes.rs"
+to = "server/crates/checklist-store-project-access/src/writes.rs"
+rule = "rust-expect:clippy::excessive_nesting"
+
+[[move]]
+from = "server/crates/checklist-store-runtime/src/retention_records/service.rs"
+to = "server/crates/checklist-store-records-service/src/retention_records/access.rs"
+rule = "rust-expect:clippy::excessive_nesting"

@@ -1,11 +1,8 @@
 //! JSON-line framing and session renewal on the private broker channel.
 
 use crate::commands::{BrokerBinding, Enrollment, Error, FRAME_BYTES, Machine};
-use checklist_domain::identity::WorkspaceSetup;
-use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{
-    fs::File,
     io,
     pin::pin,
     sync::Arc,
@@ -19,20 +16,26 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{Mcp, rpc_error, tool_error, unknown_outcome};
-use source::{broker_exchange, source_enabled};
-
+use source::broker_exchange;
 mod frames;
+mod liveness;
+mod local_asset;
+mod proof;
+pub use proof::{proof_acceptance, serve_pending_proof, serve_proven_channel};
+#[cfg(test)]
+mod refresh_tests;
 mod setup;
 mod source;
 mod source_upload;
-
-use setup::serve_setup;
-
+use frames::refresh_frame;
 pub use frames::{decode_frame, read_frame, read_frame_into, read_value, write_frame};
-
+pub(super) use liveness::LiveBinding;
+pub(super) use local_asset::StageReceipts;
+pub use proof::CONVERSATION_PROOF_TOOL;
+pub use source::{ChannelOptions, SourceCapture};
 const REQUEST_BUDGET: Duration = Duration::from_secs(46);
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
-const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
+pub(super) const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
 const DEADLINE: &str = "broker_deadline_ms";
 
 /// Convert the time left on the shim's monotonic cutoff to a same-host timestamp.
@@ -89,18 +92,6 @@ pub async fn serve_with_workspace(
     .await
 }
 
-/// Source capture is supplied only by the Linux host after proving the launch.
-pub trait SourceCapture: Send + Sync + 'static {
-    fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(File, Value)>;
-    fn verify_launch(&self) -> io::Result<()>;
-    fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value>;
-}
-
-pub struct ChannelOptions<'a> {
-    pub verified_workspace: Option<&'a str>,
-    pub source: Option<Arc<dyn SourceCapture>>,
-}
-
 pub async fn serve_with_workspace_and_source(
     machine: &mut Machine,
     binding: &BrokerBinding,
@@ -110,25 +101,36 @@ pub async fn serve_with_workspace_and_source(
     options: ChannelOptions<'_>,
 ) -> io::Result<()> {
     let verify = &mut verify_binding;
-    let ChannelOptions {
-        verified_workspace,
-        source,
-    } = options;
+    let verified_workspace = options.verified_workspace;
     let mut io = BrokerIo {
         reader,
         writer,
         buffer: Vec::new(),
     };
-    let Some(mut enrolled) = io
+    let Some(enrolled) = io
         .enroll(machine, binding, verified_workspace, verify)
         .await?
     else {
         return Ok(());
     };
+    serve_admitted(machine, enrolled, &mut io, verify, options).await
+}
+
+async fn serve_admitted(
+    machine: &mut Machine,
+    mut enrolled: Enrollment,
+    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+    verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    options: ChannelOptions<'_>,
+) -> io::Result<()> {
+    let ChannelOptions {
+        verified_workspace,
+        source,
+    } = options;
     // Setup may narrow the attested roles to worker for the new project.
     // Renew against the binding actually admitted on this channel.
     let binding = enrolled.binding.clone();
-    let source = source.filter(|_| verified_workspace.is_some() && source_enabled(&binding));
+    let source = source.filter(|_| verified_workspace.is_some());
     let mut refresh_at = refresh_deadline(&enrolled);
     let mut mcp = Mcp::new(enrolled.session.clone());
     let mut renewal = Renewal {
@@ -139,7 +141,16 @@ pub async fn serve_with_workspace_and_source(
         at: &mut refresh_at,
     };
 
-    while let Some(frame) = io.read(&mut mcp, &mut renewal).await? {
+    serve_requests(io, &mut mcp, &mut renewal, source.as_ref()).await
+}
+
+async fn serve_requests(
+    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+    mcp: &mut Mcp,
+    renewal: &mut Renewal<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    source: Option<&Arc<dyn SourceCapture>>,
+) -> io::Result<()> {
+    while let Some(frame) = io.read(mcp, renewal).await? {
         let request = decode_frame(&frame)?;
         if request == cancel_request(&request["cancel_request_id"]) {
             // A cancellation can cross a reply that was already sent.
@@ -157,7 +168,13 @@ pub async fn serve_with_workspace_and_source(
             deadline,
         };
         let Some((response, close)) = io
-            .exchange(&mut mcp, &binding, source.as_ref(), request, window)
+            .exchange(
+                mcp,
+                renewal.binding,
+                (source, &mut *renewal.verify),
+                request,
+                window,
+            )
             .await?
         else {
             return Ok(());
@@ -196,58 +213,30 @@ struct BrokerIo<'a, R, W> {
 }
 
 impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
-    async fn enroll(
-        &mut self,
-        machine: &mut Machine,
-        binding: &BrokerBinding,
-        workspace: Option<&str>,
-        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
-    ) -> io::Result<Option<Enrollment>> {
-        match (machine.enroll(binding).await, workspace) {
-            (Ok(enrollment), _) => {
-                self.reply(&json!({"ready":true})).await?;
-                Ok(Some(enrollment))
-            }
-            (Err(Error::Http(StatusCode::FORBIDDEN)), Some(workspace_path)) => {
-                let setup = WorkspaceSetup {
-                    binding: binding.clone(),
-                    workspace_path: workspace_path.into(),
-                };
-                timeout(FRAME_WRITE_BUDGET, verify(false)).await??;
-                machine
-                    .check_project_setup(&setup)
-                    .await
-                    .map_err(io::Error::other)?;
-                self.reply(&json!({"ready":true})).await?;
-                serve_setup(machine, &setup, self.reader, self.writer, verify).await
-            }
-            (Err(error), _) => Err(io::Error::other(error)),
-        }
-    }
-
     async fn read(
         &mut self,
         mcp: &mut Mcp,
         renewal: &mut Renewal<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> io::Result<Option<Vec<u8>>> {
         let mut next = pin!(read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer));
-        loop {
+        let error = loop {
             tokio::select! {
                 biased;
-                _ = sleep_until(*renewal.at) => {
-                    if let Err(error) = renewal.refresh(mcp).await {
-                        eprintln!("Checklist conversation credential refresh failed: {error}");
-                        if let Some(frame) = next.await? {
-                            let request = decode_frame(&frame)?;
-                            let response = refresh_failure(&request);
-                            timeout(FRAME_WRITE_BUDGET, write_frame(self.writer, &response)).await??;
-                        }
-                        return Ok(None);
-                    }
-                }
+                _ = sleep_until(*renewal.at) => {}
                 _frame = &mut next => return _frame,
             }
+            match renewal.refresh(mcp).await {
+                Ok(()) => (),
+                Err(error) => break error,
+            }
+        };
+        eprintln!("Checklist conversation credential refresh failed: {error}");
+        if let Some(frame) = refresh_frame(next.as_mut()).await? {
+            let request = decode_frame(&frame)?;
+            let response = refresh_failure(&request);
+            timeout(FRAME_WRITE_BUDGET, write_frame(self.writer, &response)).await??;
         }
+        Ok(None)
     }
 
     async fn reply(&mut self, response: &Value) -> io::Result<()> {
@@ -258,17 +247,29 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
         &mut self,
         mcp: &mut Mcp,
         binding: &BrokerBinding,
-        source: Option<&Arc<dyn SourceCapture>>,
+        (source, verify): (
+            Option<&Arc<dyn SourceCapture>>,
+            &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+        ),
         request: Value,
         window: RequestWindow,
     ) -> io::Result<Option<BrokerReply>> {
+        if let Some(reply) = proof::reject_after_enrollment(&request) {
+            return Ok(Some((reply, false)));
+        }
         let (announce, notice) = oneshot::channel();
         let (acknowledge, acknowledged) = oneshot::channel();
         let dispatch = async move |command| {
             announce.send(command).map_err(|_| Error::Network)?;
             acknowledged.await.map_err(|_| Error::Network)
         };
-        let exchange = broker_exchange(mcp, binding, source, request, window.deadline, dispatch);
+        let deadline = window.deadline;
+        let exchange = async {
+            let mut check = LiveBinding::new(source, verify);
+            let response =
+                broker_exchange(mcp, binding, &mut check, request, deadline, dispatch).await;
+            (response, check.lost)
+        };
         let mut dispatch = DispatchExchange {
             window,
             notice,
@@ -280,13 +281,13 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
             tokio::select! {
                 biased;
                 _ = sleep_until(dispatch.window.deadline) => return Ok(Some(dispatch.timed_out())),
-                _control = read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer), if dispatch.acknowledge.is_some() => {
+                _control = read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer) => {
                     let Some(frame) = _control? else { return Ok(None); };
                     if let Some(reply) = dispatch.control(decode_frame(&frame)?)? {
                         return Ok(Some(reply));
                     }
                 }
-                _response = &mut exchange => return Ok(Some((_response, false))),
+                _response = &mut exchange => return Ok(Some(_response)),
                 _command = &mut dispatch.notice, if dispatch.announced.is_none() => {
                     let command = _command.map_err(io::Error::other)?;
                     let frame = json!({"id":dispatch.window.id,"dispatch_command_id":command});
@@ -327,6 +328,11 @@ impl DispatchExchange {
 
     fn control(&mut self, control: Value) -> io::Result<Option<BrokerReply>> {
         let id = &self.window.id;
+        if self.acknowledge.is_none() {
+            return Err(io::Error::other(
+                "unexpected control after Checklist dispatch",
+            ));
+        }
         if control == cancel_request(id) {
             return Ok(Some((
                 rpc_error(id.clone(), -32800, "Checklist request cancelled."),

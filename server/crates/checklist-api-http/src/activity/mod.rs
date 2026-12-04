@@ -125,7 +125,9 @@ pub async fn submit_health_response(
     let subject = identity
         .authenticate(access, checklist_domain::identity::Audience::Agent)
         .await?;
-    let action = health_action();
+    let action = identity
+        .agent_project_action(access, project, &health_actions())
+        .await?;
     identity
         .submit_agent(
             access,
@@ -152,12 +154,15 @@ pub async fn submit_registry_health(
     let subject = identity
         .authenticate(access, checklist_domain::identity::Audience::Agent)
         .await?;
+    let action = identity
+        .agent_project_action(access, project, &health_actions())
+        .await?;
     identity
         .submit_agent_boxed(
             access,
             checklist_store_runtime::identity::AgentCommand {
                 project,
-                action: health_action(),
+                action,
                 mutation,
                 args: &normalized,
             },
@@ -176,14 +181,13 @@ pub async fn submit_registry_health(
         .await
 }
 
-fn health_action() -> checklist_store_runtime::identity::AgentAction {
-    let method = "work_health_respond";
-    checklist_store_runtime::identity::AgentAction {
-        method,
-        capability: method,
-        role: "worker",
+fn health_actions() -> [checklist_store_runtime::identity::AgentAction; 2] {
+    ["worker", "reviewer"].map(|role| checklist_store_runtime::identity::AgentAction {
+        method: "work_health_respond",
+        capability: "work_health_respond",
+        role,
         permission: checklist_domain::identity::Permission::Write,
-    }
+    })
 }
 
 fn command_answer(
@@ -243,4 +247,50 @@ async fn apply_answer(
     )));
     receipt.events = work.events;
     Ok(receipt)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn health_answer_actions_require_exact_write_capability_for_each_role() {
+        let actions = health_actions();
+        assert_eq!(actions.map(|action| action.role), ["worker", "reviewer"]);
+        for action in actions {
+            assert_eq!(action.method, "work_health_respond");
+            assert_eq!(action.capability, action.method);
+            assert!(action.permission == checklist_domain::identity::Permission::Write);
+        }
+    }
+
+    #[test]
+    fn health_answer_normalization_preserves_the_exact_task_and_request() {
+        let mutation = checklist_store_runtime::identity::Mutation {
+            command_id: "synthetic-command",
+            admission: None,
+            signature: None,
+        };
+        for answer in [
+            json!({"progress":"captured progress"}),
+            json!({"known_wait":"fixture wait"}),
+        ] {
+            let mut args = answer;
+            args["expected_revision"] = json!(7);
+            args["request_id"] = json!("health-request");
+            let mut explicit = args.clone();
+            explicit["task_id"] = json!("task-one");
+            for supplied in [&args, &explicit] {
+                let (normalized, answer) = command_answer("task-one", supplied, &mutation).unwrap();
+                assert_eq!(normalized["task_id"], "task-one");
+                assert_eq!(answer.request_id, "health-request");
+                assert_eq!(answer.expected_revision, 7);
+            }
+            args["task_id"] = json!("other-task");
+            assert!(matches!(
+                command_answer("task-one", &args, &mutation),
+                Err(Error::InvalidInput)
+            ));
+        }
+    }
 }

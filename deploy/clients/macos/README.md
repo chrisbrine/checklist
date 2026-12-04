@@ -7,9 +7,9 @@ Preserve other providers' entries. Save the existing Checklist entry or its
 absence for rollback. Stop if the existing entry differs from the expected
 configuration. Restore the saved entry or absence to roll back.
 
-The default origin is `https://checklist.nalgrove.home.arpa`. An override must
+The default origin is `https://checklist.nalgrove.home.arpa:8443`. An override must
 be a canonical HTTPS origin and must have its own enrollment. Install the
-approved CA through system trust. Keep bearer tokens, pairing codes and private
+approved Fleet CA through system trust. Keep bearer tokens, pairing codes and private
 keys out of both configuration files.
 
 The machine host plist is disabled. The signed provider supervisor supplies
@@ -23,6 +23,13 @@ write replay.
 Deploy the shim and machine host from the same build. The templates give
 the shim 60 seconds per stdio request. If you change the caller's tool
 timeout, set its shim argument `--tool-timeout-secs` to the same value.
+A qualified launcher can provision a pending native proof on the same socket.
+The shim advertises only `checklist_conversation_proof` until the supervisor
+sends the admission byte and the broker confirms enrollment. The pending phase
+lasts at most 60 seconds. Keep provider stdout under the native supervisor and
+bind it to the one accepted shim. The bundled supervisor keeps unqualified
+providers in diagnostics.
+
 The deadline starts when the shim receives the request. The handshake,
 catalog lookup, dispatch and reply share it. The shim reserves one second
 for the reply. The host can stop earlier and requires the shim to
@@ -38,6 +45,15 @@ Reply with `{"verified_binding":<current BrokerBinding>}` after that check. The
 host checks for the exact original binding and waits up to two seconds for the
 reply. If verification fails, refuse the request or close the control socket.
 Each renewal uses a fresh signed server challenge.
+
+For workspace files, include `workspace_path` in the protected `serve`
+provisioning action. Use the canonical directory verified for the workload,
+with the enrolled `root_fingerprint` computed from the directory descriptor.
+The host pins that directory and performs staging under the isolated channel
+peer's effective UID and primary GID. The supervisor confirms the exact
+binding again before staging, transfer and final dispatch. Omit `workspace_path`
+for channels that have no local-file authority.
+See [CLI workspace approval](../../../docs/server/auth.md#isolated-linux-cli-broker).
 
 After a lost refresh reply, the host asks for verification again with
 `"reenroll":true`. Include the supervisor's current machine credentials in

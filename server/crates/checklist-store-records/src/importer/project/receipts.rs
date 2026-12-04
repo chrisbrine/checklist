@@ -1,4 +1,4 @@
-use super::{Page, opt_pg_text, pg_text, split};
+use super::{Page, opt_pg_text, pg_text, read_projected_line, split};
 use crate::importer::{
     Error, Importer, Result,
     bundle::{Line, timestamp},
@@ -6,17 +6,31 @@ use crate::importer::{
 };
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
+use std::collections::HashSet;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+fn receipt_ordinal(row: &Line, ordinals: &mut HashSet<i64>) -> Result<i64> {
+    let ordinal = row
+        .ordinal()?
+        .ok_or(Error::Invalid("legacy command source ordinal"))?;
+    if !ordinals.insert(ordinal) {
+        return Err(Error::Conflict("duplicate legacy command source ordinal"));
+    }
+    Ok(ordinal)
+}
+
 mod operations;
+mod retention;
 
 impl Importer {
     pub(super) async fn project_receipts(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
+        let marks = retention::Marks::read(tx).await?;
         sqlx::query(
             "CREATE TEMP TABLE move_receipt_names (id uuid PRIMARY KEY,name text COLLATE \"C\" NOT NULL)
              ON COMMIT DROP",
         ).execute(&mut **tx).await?;
+        let mut command_ordinals = HashSet::new();
         for family in self
             .bundle
             .families
@@ -26,7 +40,8 @@ impl Importer {
             let Some(path) = &family.path else {
                 continue;
             };
-            self.project_receipt_stream(tx, path).await?;
+            self.project_receipt_stream(tx, path, &marks, &mut command_ordinals)
+                .await?;
         }
         Ok(())
     }
@@ -35,17 +50,26 @@ impl Importer {
         &self,
         tx: &mut Transaction<'_, Postgres>,
         path: &str,
+        marks: &retention::Marks,
+        ordinals: &mut HashSet<i64>,
     ) -> Result<()> {
         let mut page = Page::new(path);
         while let Some(lines) = page.next(tx).await? {
             for row in lines {
-                self.project_receipt(tx, &row).await?;
+                let ordinal = receipt_ordinal(&row, ordinals)?;
+                self.project_receipt(tx, &row, marks, ordinal).await?;
             }
         }
         Ok(())
     }
 
-    async fn project_receipt(&self, tx: &mut Transaction<'_, Postgres>, row: &Line) -> Result<()> {
+    async fn project_receipt(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        row: &Line,
+        marks: &retention::Marks,
+        ordinal: i64,
+    ) -> Result<()> {
         let command = pg_text(&row.key[1])?;
         let principal = pg_text(&row.key[0])?;
         reserve(tx, command).await?;
@@ -59,6 +83,11 @@ impl Importer {
         let legacy_digest = pg_text(&row.body["legacy_digest"])?;
         let outcome = opt_pg_text(&result["error"]["code"])?;
         let expired = row.disposition == "tombstoned";
+        let deadline = if expired {
+            None
+        } else {
+            marks.deadline(Some(ordinal))?
+        };
         let (state, committed) = if expired {
             ("expired", result["pruned"] == true)
         } else if outcome.is_some() {
@@ -78,11 +107,10 @@ impl Importer {
                         "INSERT INTO checklist.commands
                             (principal,command_id,project_id,method,legacy_digest,incarnation,state,result,
                              payload_id,outcome_code,semantic_committed,replay_until)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,
-                                 CASE WHEN $7='expired' THEN NULL ELSE clock_timestamp() + interval '30 days' END)",
+                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
                     ).bind(principal).bind(command).bind(scope).bind(method).bind(legacy_digest)
                         .bind(self.bundle.incarnation).bind(state).bind(inline).bind(parts).bind(outcome)
-                        .bind(committed).execute(&mut **tx).await?;
+                        .bind(committed).bind(deadline).execute(&mut **tx).await?;
         Ok(())
     }
 
@@ -93,6 +121,7 @@ impl Importer {
                 self.project_backup_generation(db, &row).await?;
             }
         }
+        project_backup_catalogs(db).await?;
         Ok(())
     }
 
@@ -125,6 +154,26 @@ impl Importer {
     }
 }
 
+async fn project_backup_catalogs(db: &mut PgConnection) -> Result<()> {
+    let mut page = Page::new("records/metadata--backup-historical-catalog.ndjson");
+    while let Some(rows) = page.next(db).await? {
+        for row in rows {
+            let key = pg_text(&row.key[0])?;
+            let body = &row.body["value"];
+            if !key.starts_with("backup-historical-catalog:") || !body.is_object() {
+                return Err(Error::Invalid("historical backup catalog receipt"));
+            }
+            let (inline, payload) = split(db, body).await?;
+            sqlx::query(
+                "INSERT INTO checklist.internal_receipts (id,family,revision,state,details,payload_id)
+                 VALUES ($1,'legacy_backup_catalog',1,'historical',COALESCE($2,'{}'::jsonb),$3)",
+            )
+            .bind(key).bind(inline).bind(payload).execute(&mut *db).await?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn read_metadata(
     db: &mut PgConnection,
     label: &str,
@@ -138,7 +187,7 @@ pub(super) async fn read_metadata(
     .bind(identity)
     .fetch_optional(db)
     .await?;
-    body.map(|raw| crate::importer::parse::<Line>(&raw).map(|mut row| row.body["value"].take()))
+    body.map(|raw| read_projected_line(&raw).map(|mut row| row.body["value"].take()))
         .transpose()
 }
 
@@ -202,5 +251,31 @@ pub(super) fn optional_time(value: &Value) -> Result<Option<OffsetDateTime>> {
         Ok(None)
     } else {
         timestamp(pg_text(value)?).map(Some)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, HashSet, Line, receipt_ordinal};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn command_row_ids_are_unique_within_their_own_namespace() {
+        let mut seen = HashSet::new();
+        let mut row = Line {
+            key: Vec::new(),
+            revision: Value::Null,
+            disposition: "retained".into(),
+            source_ordinal: json!("4"),
+            source_epic_payload: Value::Null,
+            body: Value::Null,
+        };
+        let record_order = 4;
+        assert_eq!(receipt_ordinal(&row, &mut seen).unwrap(), record_order);
+        row.disposition = "tombstoned".into();
+        assert!(matches!(
+            receipt_ordinal(&row, &mut seen),
+            Err(Error::Conflict("duplicate legacy command source ordinal"))
+        ));
     }
 }

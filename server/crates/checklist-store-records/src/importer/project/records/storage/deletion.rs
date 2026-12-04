@@ -1,11 +1,13 @@
-use super::{Record, insert_items};
+use super::{
+    Record,
+    jobs::{Job, insert_item, insert_items},
+    pages::DescriptorPages,
+};
 use crate::importer::{
-    Error, Importer, Result,
-    bundle::decimal,
-    canonical,
+    Error, Importer, Result, canonical,
     project::{
         opt_pg_text, pg_text,
-        receipts::{Saved, optional_time, read_metadata, read_receipt},
+        receipts::{Saved, read_metadata, read_receipt},
         split,
     },
 };
@@ -183,41 +185,37 @@ impl<'a> Deletion<'a> {
     ) -> Result<(Value, i64)> {
         let Self {
             record,
-            project,
             round,
             state,
-            principal,
-            command,
+            ..
         } = *self;
         let body = record.body;
-        let generation = opt_pg_text(&body["descriptor_page_generation"])?;
-        let (watermark, retry) = cleanup_history(db, record.id).await?;
+        let pages = DescriptorPages::from_record(record)?;
         let mut audit = body["deletion"].clone();
         audit["byte_deletion_receipt_id"] = json!(record.id);
         audit["legacy_first_reply"] = json!(first_reply);
         audit["legacy_graph_cleanup_state"] = body["media_graph_cleanup_state"].clone();
-        let item_count = if generation.is_some() {
-            body["descriptor_count"]
-                .as_i64()
-                .ok_or(Error::Invalid("deletion descriptor count"))?
+        let item_count = if let Some(pages) = &pages {
+            pages.count
         } else {
             body["objects"]
                 .as_array()
                 .ok_or(Error::Invalid("inline deletion descriptors"))?
                 .len() as i64
         };
-        sqlx::query(
-            "INSERT INTO checklist.storage_jobs (id,project_id,cause,media_round_id,descriptor_page_generation,
-              storage_order,revision,kind,state,parent_principal,parent_command_id,created_at,updated_at,
-              completed_at,details,legacy_backup_seen_rowid,legacy_copy_retry_consumed,item_count)
-             VALUES ($1,$2,'media_round_delete',$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)",
-        ).bind(record.id).bind(project).bind(round).bind(generation).bind(record.ordinal)
-            .bind(record.revision).bind(pg_text(&body["kind"])?).bind(state).bind(principal).bind(command)
-            .bind(optional_time(&body["created_at"])?).bind(optional_time(&body["updated_at"])?)
-            .bind(optional_time(&body["completed_at"])?).bind(&audit).bind(watermark).bind(retry).bind(item_count)
-            .execute(&mut *db).await?;
-        if let Some(generation) = generation {
-            deletion_pages(db, record.id, project, generation, body).await?;
+        Job {
+            kind: pg_text(&body["kind"])?,
+            state,
+            ticket: None,
+            round: Some(round),
+            generation: pages.as_ref().map(|pages| pages.generation),
+            item_count: Some(item_count),
+            archive: None,
+        }
+        .insert(db, record, &audit)
+        .await?;
+        if let Some(pages) = pages {
+            pages.project(db, true).await?;
         } else {
             let initial = first_reply
                 .and_then(|reply| reply.get("files"))
@@ -303,92 +301,7 @@ async fn reply_items(
     Ok(items)
 }
 
-async fn cleanup_history(db: &mut PgConnection, id: &str) -> Result<(Option<i64>, bool)> {
-    let seen = read_metadata(
-        db,
-        "ticket-cleanup-backup-seen",
-        &format!("ticket-cleanup-backup-seen:{id}"),
-    )
-    .await?
-    .map(|value| decimal(value.as_str().unwrap_or("")))
-    .transpose()?;
-    let retry = read_metadata(
-        db,
-        "ticket-cleanup-copy-retry-seen",
-        &format!("ticket-cleanup-copy-retry-seen:{id}"),
-    )
-    .await?
-    .is_some_and(|value| value == true);
-    Ok((seen, retry))
-}
-
-async fn deletion_pages(
-    db: &mut PgConnection,
-    job: &str,
-    project: &str,
-    generation: &str,
-    parent: &Value,
-) -> Result<()> {
-    let prefix = pg_text(&parent["descriptor_page_prefix"])?;
-    let expected = parent["descriptor_count"]
-        .as_i64()
-        .ok_or(Error::Invalid("deletion descriptor count"))?;
-    if parent["objects"].as_array().is_none_or(|v| !v.is_empty()) {
-        return Err(Error::Conflict("paged deletion also claims inline objects"));
-    }
-    let mut offset = 0i64;
-    while offset < expected {
-        let id = format!("{prefix}{offset:016x}");
-        let identity = canonical(&("records", [&id]))?;
-        let raw: Vec<u8> = sqlx::query_scalar(
-            "SELECT line FROM checklist.move_import_rows
-             WHERE part='records/records--storage_job.ndjson' AND identity=$1",
-        )
-        .bind(identity)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or(Error::Unproved("missing deletion descriptor page"))?;
-        let line: crate::importer::bundle::Line = crate::importer::parse(&raw)?;
-        let page = Record::new(&line)?;
-        let body = page.body;
-        if page.project != Some(project)
-            || body["cause"] != "descriptor_page"
-            || body["page_parent"] != job
-            || body["page_generation"] != generation
-            || body["page_offset"].as_i64() != Some(offset)
-        {
-            return Err(Error::Conflict(
-                "descriptor page scope, offset or generation",
-            ));
-        }
-        let count = deletion_items(
-            db,
-            job,
-            offset,
-            &body["objects"],
-            &body["media_initial_files"],
-        )
-        .await?;
-        if count == 0 {
-            return Err(Error::Conflict("empty deletion descriptor page"));
-        }
-        let (watermark, retry) = cleanup_history(db, &id).await?;
-        sqlx::query(
-            "INSERT INTO checklist.storage_job_descriptor_pages
-             (project_id,job_id,page_id,page_generation,first_item,item_count,
-              legacy_backup_seen_rowid,legacy_copy_retry_consumed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
-        ).bind(project).bind(job).bind(&id).bind(generation).bind(offset)
-            .bind(i32::try_from(count).map_err(|_| Error::Invalid("descriptor page size"))?)
-            .bind(watermark).bind(retry).execute(&mut *db).await?;
-        offset += count;
-    }
-    if offset != expected {
-        return Err(Error::Conflict("deletion descriptor count"));
-    }
-    Ok(())
-}
-
-async fn deletion_items(
+pub(super) async fn deletion_items(
     db: &mut PgConnection,
     job: &str,
     offset: i64,
@@ -422,11 +335,15 @@ async fn deletion_items(
             Some("retained" | "kept") => "retained",
             _ => "held",
         };
-        sqlx::query(
-            "INSERT INTO checklist.storage_job_items (job_id,section,ordinal,state,reason,descriptor)
-             VALUES ($1,'files',$2,$3,$4,$5)",
-        ).bind(job).bind(offset + index as i64).bind(state)
-            .bind(original["reason"].as_str()).bind(original).execute(&mut *db).await?;
+        insert_item(
+            db,
+            job,
+            "files",
+            offset + index as i64,
+            Some(state),
+            original,
+        )
+        .await?;
     }
     if let Some(initial) = initial {
         insert_items(db, job, "initial_files", offset, &json!(initial)).await?;

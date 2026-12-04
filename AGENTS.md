@@ -63,17 +63,21 @@ Owner: "maximum file sizes, maximum complexity, to avoid dead code, and reuse co
 for builds where exceptions can only be done where needed not just for easier adjustments" and "a crate should have proper limits too".
 These limits apply to all code in `server/` and `apps/macos/`. The build fails on a violation; a run never hands in a violation.
 
-| Unit | Hard limit |
-| --- | --- |
-| Source file (Rust, Swift) | 500 lines |
-| Test file (Rust `tests/` or test module file, Swift `Tests/`) | 700 lines |
-| SQL migration file | 400 lines |
-| Function or method | 60 code lines (clippy `too_many_lines`) |
-| Cognitive complexity of one function | 15 |
-| Function arguments | 6 |
-| Block nesting depth | 4 |
-| Library crate or Swift module, non-test source | 10,000 lines |
-| One test target (one test binary) | 5,000 lines |
+| Unit | Rust | Swift | Basis |
+| --- | --- | --- | --- |
+| Source file | 500 lines | 400 lines | Keep the Rust limit. SwiftLint warns at 400. |
+| Test file | 700 lines | 700 lines | Keep the project limit. |
+| SQL migration file | 400 lines | | Keep the project limit. |
+| Function or method | 60 code lines | 50 code lines | Keep Rust below Clippy's 100. SwiftLint warns at 50. |
+| Cognitive complexity per function | 15 | 15 | SonarSource uses 15. Clippy defaults to 25. |
+| Cyclomatic complexity per function | | 10 | SwiftLint warns at 10. |
+| Function arguments | 6 | 5 | Keep Rust below Clippy's 7. SwiftLint warns at 5. |
+| Block nesting depth | 3 | 3 | Clippy documents 3 as an example. Apply the same ceiling to Swift. |
+| Type body | | 250 code lines | SwiftLint warns at 250. |
+| Type nesting depth | | 1 | SwiftLint warns above one enclosing type. |
+| Function nesting depth | | 2 | SwiftLint warns above two enclosing functions. |
+| Crate or module, non-test source | 5,000 lines | 5,000 lines | The measured median was 2,562 lines and 43 of 53 Rust crates were below 5,000. |
+| Test target | 5,000 lines | 5,000 lines | Keep the project limit. |
 
 - Crates: one crate owns one area. Area crates depend only on the core crates and the dependencies listed in the crate map of
   `docs/server/architecture.md`; the checker refuses any other workspace dependency. No grab-bag `utils` or `common` crate.

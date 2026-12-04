@@ -1,16 +1,21 @@
 use super::*;
-use crate::base::{bounded_server, framing::FrameBudget, routing::stream_ingress};
+use crate::base::{
+    bounded_server,
+    framing::FrameBudget,
+    routing::{authority_ingress, client_allowlist, client_egress, stream_ingress},
+};
 use axum::{
     Router,
     body::{Body, Bytes},
     extract::ConnectInfo,
-    response::Response,
-    routing::get,
+    response::{IntoResponse, Response},
+    routing::{MethodFilter, get, on, post},
 };
 use axum_server::{
     Control,
     tls_rustls::{RustlsAcceptor, RustlsConfig},
 };
+use reqwest::{Method, StatusCode, header};
 use rustls::pki_types::{CertificateDer, pem::PemObject};
 use std::{
     convert::Infallible,
@@ -55,6 +60,7 @@ async fn fill_socket(stream: &mut LimitedStream) -> io::Result<()> {
 
 async fn serve_https(
     router: Router,
+    method: Method,
     path: &str,
 ) -> (
     Control,
@@ -72,7 +78,12 @@ async fn serve_https(
     let socket = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = socket.local_addr().unwrap().port();
     let control = Control::new();
-    let routes = stream_ingress(router, FrameBudget::default());
+    let routes = if path == "/v1/events" {
+        stream_ingress(router, FrameBudget::default())
+    } else {
+        router
+    };
+    let routes = client_egress(routes);
     let server = tokio::spawn(
         bounded_server(socket, 1, &control)
             .acceptor(RustlsAcceptor::new(tls))
@@ -81,7 +92,7 @@ async fn serve_https(
     (
         control,
         server,
-        client.get(format!("https://localhost:{port}{path}")),
+        client.request(method, format!("https://localhost:{port}{path}")),
     )
 }
 
@@ -95,15 +106,19 @@ async fn https_receipt_wait_survives_socket_idle_deadline() {
                 let deadline = Instant::now() + CONNECTION_IDLE + Duration::from_secs(1);
                 let _wait = output.receipt_wait.begin();
                 tokio::time::sleep_until(deadline).await;
-                axum::http::StatusCode::ACCEPTED
+                let mut response = StatusCode::ACCEPTED.into_response();
+                response
+                    .extensions_mut()
+                    .insert(StreamAuthority::new(|| async { true }));
+                response
             },
         ),
     );
-    let (control, server, request) = serve_https(router, path).await;
+    let (control, server, request) = serve_https(router, Method::GET, path).await;
     let reply = request.send().await;
     control.graceful_shutdown(Some(Duration::from_secs(1)));
     server.await.unwrap().unwrap();
-    assert_eq!(reply.unwrap().status(), axum::http::StatusCode::ACCEPTED);
+    assert_eq!(reply.unwrap().status(), StatusCode::ACCEPTED);
 }
 
 #[tokio::test]
@@ -196,7 +211,7 @@ async fn pending_https_write_drops_buffered_bytes_when_authority_is_revoked() {
             stream_response(output, probes, authority)
         }),
     );
-    let (control, server, request) = serve_https(router, "/v1/events").await;
+    let (control, server, request) = serve_https(router, Method::GET, "/v1/events").await;
     let mut reply = request.send().await.unwrap();
     assert!(reply.status().is_success());
     let probe = probe.recv().await.unwrap();
@@ -239,7 +254,7 @@ async fn heartbeat_response() -> Response {
 #[tokio::test]
 async fn quiet_https_connection_allows_successive_heartbeat_checks() {
     let router = Router::new().route("/v1/events", get(heartbeat_response));
-    let (control, server, request) = serve_https(router, "/v1/events").await;
+    let (control, server, request) = serve_https(router, Method::GET, "/v1/events").await;
     let mut response = request.send().await.unwrap();
     for _ in 0..3 {
         let bytes = timeout(Duration::from_secs(18), response.chunk())
@@ -252,6 +267,185 @@ async fn quiet_https_connection_allows_successive_heartbeat_checks() {
     drop(response);
     control.shutdown();
     server.await.unwrap().unwrap();
+}
+
+#[derive(Default)]
+struct PausedProof {
+    paused: AtomicBool,
+    reached: Notify,
+    retired: Notify,
+}
+
+impl PausedProof {
+    fn authority(self: &Arc<Self>) -> StreamAuthority {
+        let proof = self.clone();
+        StreamAuthority::new(move || proof.clone().check())
+    }
+
+    async fn check(self: Arc<Self>) -> bool {
+        if !self.paused.load(Ordering::Acquire) {
+            return true;
+        }
+        self.reached.notify_one();
+        self.retired.notified().await;
+        false
+    }
+}
+
+#[tokio::test]
+async fn finite_https_outputs_require_current_authority_at_the_socket() {
+    for (method, path, format, status) in [
+        (Method::POST, "/mcp", "application/json", StatusCode::OK),
+        (Method::POST, "/mcp", "text/event-stream", StatusCode::OK),
+        (
+            Method::POST,
+            "/mcp",
+            "application/json",
+            StatusCode::ACCEPTED,
+        ),
+        (
+            Method::POST,
+            "/mcp",
+            "text/event-stream",
+            StatusCode::ACCEPTED,
+        ),
+        (
+            Method::GET,
+            "/v1/operations/test/wait",
+            "application/json",
+            StatusCode::ACCEPTED,
+        ),
+        (
+            Method::GET,
+            "/v1/operations/test",
+            "application/json",
+            StatusCode::OK,
+        ),
+        (
+            Method::GET,
+            "/v1/commands/test",
+            "application/json",
+            StatusCode::CONFLICT,
+        ),
+    ] {
+        assert_fenced_response(method, path, format, status).await;
+    }
+}
+
+async fn assert_fenced_response(
+    method: Method,
+    path: &str,
+    format: &'static str,
+    status: StatusCode,
+) {
+    let proof = Arc::new(PausedProof::default());
+    let authority = proof.authority();
+    let marker = "fixture receipt body";
+    let handler = move || async move {
+        let mut response = (status, [(header::CONTENT_TYPE, format)], marker).into_response();
+        response.extensions_mut().insert(authority);
+        response
+    };
+    let filter = MethodFilter::try_from(method.clone()).unwrap();
+    let router = Router::new().route(path, on(filter, handler));
+    let (control, server, request) = serve_https(router, method, path).await;
+    let allowed = request.try_clone().unwrap().send().await.unwrap();
+    assert_eq!(allowed.status(), status);
+    assert_eq!(allowed.headers()[header::CONNECTION], "close");
+    assert_eq!(allowed.text().await.unwrap(), marker);
+
+    proof.paused.store(true, Ordering::Release);
+    let pending = tokio::spawn(request.send());
+    timeout(Duration::from_secs(3), proof.reached.notified())
+        .await
+        .expect("the TLS socket did not reach the response proof");
+    proof.retired.notify_one();
+    let refused = timeout(Duration::from_secs(3), pending)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        refused.is_err(),
+        "{path} delivered a response after refusal"
+    );
+    control.shutdown();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn protected_success_without_a_proof_discards_its_body() {
+    let path = "/v1/commands/test";
+    let router = Router::new().route(path, get(|| async { "missing proof" }));
+    let (control, server, request) = serve_https(router, Method::GET, path).await;
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(response.headers()[header::CONNECTION], "close");
+    assert!(response.bytes().await.unwrap().is_empty());
+    control.shutdown();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
+async fn client_tls_ingress_checks_host_target_encoding_and_proxy_headers() {
+    let hostname = "api.fixture.test";
+    let router = Router::new().route("/mcp", post(client_ingress_probe));
+    let router = authority_ingress(client_allowlist(router), hostname.parse().unwrap());
+    let (control, server, request) = serve_https(router, Method::POST, "/mcp").await;
+    assert_ingress_status(
+        request
+            .try_clone()
+            .unwrap()
+            .header(header::HOST, "wrong.fixture.test"),
+        StatusCode::MISDIRECTED_REQUEST,
+    )
+    .await;
+    let request = request.header(header::HOST, hostname);
+    let (client, long_target) = request.try_clone().unwrap().build_split();
+    let mut long_target = long_target.unwrap();
+    long_target.url_mut().set_query(Some(
+        &"x".repeat(checklist_api::base::limits::MAX_REQUEST_TARGET),
+    ));
+    assert_eq!(
+        client.execute(long_target).await.unwrap().status(),
+        StatusCode::URI_TOO_LONG,
+    );
+    assert_ingress_status(
+        request
+            .try_clone()
+            .unwrap()
+            .header(header::CONTENT_ENCODING, "gzip"),
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+    )
+    .await;
+    assert_ingress_status(
+        request
+            .header("x-forwarded-user", "forged")
+            .header("remote-user", "forged")
+            .header("x-authelia-groups", "forged")
+            .header(header::ORIGIN, "https://api.fixture.test")
+            .header("mcp-protocol-version", "2026-07-28"),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    control.shutdown();
+    server.await.unwrap().unwrap();
+}
+
+async fn assert_ingress_status(request: reqwest::RequestBuilder, status: StatusCode) {
+    assert_eq!(request.send().await.unwrap().status(), status);
+}
+
+async fn client_ingress_probe(headers: axum::http::HeaderMap) -> Response {
+    for field in ["x-forwarded-user", "remote-user", "x-authelia-groups"] {
+        assert!(!headers.contains_key(field));
+    }
+    assert_eq!(headers[header::ORIGIN], "https://api.fixture.test");
+    assert_eq!(headers["mcp-protocol-version"], "2026-07-28");
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    response
+        .extensions_mut()
+        .insert(StreamAuthority::new(|| async { true }));
+    response
 }
 
 async fn synthetic_tls() -> (RustlsConfig, reqwest::Certificate) {

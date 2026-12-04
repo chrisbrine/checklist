@@ -161,7 +161,10 @@ fn process(pid: i32, uid: u32) -> io::Result<Process> {
     };
     let expected = uid.to_string();
     let uids: Vec<_> = status("Uid:")?.split_whitespace().collect();
-    if uids != [expected.as_str(); 4] || status("NoNewPrivs:")? != "1" {
+    if uids != [expected.as_str(); 4]
+        || status("NoNewPrivs:")? != "1"
+        || status("TracerPid:")? != "0"
+    {
         return Err(proof_refused());
     }
     for key in ["CapPrm:", "CapEff:", "CapAmb:"] {

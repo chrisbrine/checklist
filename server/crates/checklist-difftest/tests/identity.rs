@@ -1,3 +1,5 @@
+#[path = "identity/bounds.rs"]
+mod bounds;
 #[path = "identity/fixtures.rs"]
 pub mod fixtures;
 #[path = "identity/gates.rs"]

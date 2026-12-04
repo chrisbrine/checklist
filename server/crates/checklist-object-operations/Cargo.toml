@@ -12,6 +12,7 @@ age = { version = "=0.13.0", default-features = false, features = ["async", "leg
 aws-sdk-s3 = { version = "=1.163.0", default-features = false, features = ["http-1x", "rt-tokio"] }
 aws-smithy-http-client = { version = "=1.5.3", default-features = false, features = ["rustls-ring"] }
 base64.workspace = true
+checklist-store-media-inspection = { path = "../checklist-store-media-inspection" }
 futures-util.workspace = true
 libc = "0.2"
 object_store.workspace = true

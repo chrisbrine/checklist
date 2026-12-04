@@ -79,6 +79,14 @@ pub(crate) async fn read_reply(request: RequestBuilder) -> Result<Value, Error> 
     reply_value(send(request.timeout(REQUEST_TIME)).await?).await
 }
 
+pub(crate) async fn read_issuer_reply(request: RequestBuilder) -> Result<Value, Error> {
+    let response = send(request.timeout(REQUEST_TIME)).await?;
+    if response.status() == StatusCode::UNAUTHORIZED {
+        return Err(Error::Http(StatusCode::UNAUTHORIZED));
+    }
+    reply_value(response).await
+}
+
 async fn reply_value(response: Response) -> Result<Value, Error> {
     let status = response.status();
     if status.is_success() {

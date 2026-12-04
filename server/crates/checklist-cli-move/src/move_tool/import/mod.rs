@@ -110,7 +110,9 @@ fn import_command() -> Parser {
                 .value_parser(sha256)
                 .help("Approved digest of the exact marker supplied to the exporter"),
         )
-        .subcommand(Parser::new("stage").about("Stage or resume the exact capture"))
+        .subcommand(
+            Parser::new("stage").about("Stage the exact capture in the isolated destination"),
+        )
         .subcommand(
             Parser::new("project")
                 .about("Project the sealed rows into an isolated read-only destination"),

@@ -3,17 +3,23 @@ use std::{
     io,
     mem::{size_of, zeroed},
     os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
+    pin::Pin,
+    sync::Arc,
+    task::{Context, Poll, ready},
 };
-use tokio::net::UnixStream;
+use tokio::{
+    io::{AsyncRead, Interest, ReadBuf},
+    net::{UnixStream, unix::OwnedReadHalf},
+};
 
-pub(super) struct Peer {
+pub(crate) struct Peer {
     pub(super) pid: i32,
     pub(super) uid: u32,
     process: OwnedFd,
 }
 
 impl Peer {
-    pub(super) fn identify(socket: &UnixStream) -> io::Result<Self> {
+    pub(crate) fn identify(socket: &UnixStream) -> io::Result<Self> {
         let credential = socket.peer_cred()?;
         let mut fd: libc::c_int = -1;
         let mut size = size_of::<libc::c_int>() as libc::socklen_t;
@@ -39,7 +45,7 @@ impl Peer {
         })
     }
 
-    pub(super) fn live(&self) -> io::Result<()> {
+    pub(crate) fn live(&self) -> io::Result<()> {
         let mut fd = libc::pollfd {
             fd: self.process.as_raw_fd(),
             events: libc::POLLIN,
@@ -52,7 +58,7 @@ impl Peer {
         Ok(())
     }
 
-    pub(super) fn arm(socket: &UnixStream) -> io::Result<()> {
+    pub(crate) fn arm(socket: &UnixStream) -> io::Result<()> {
         let enabled: libc::c_int = 1;
         // SAFETY: enabled is a correctly sized, live socket-option value.
         let result = unsafe {
@@ -70,7 +76,7 @@ impl Peer {
         Ok(())
     }
 
-    pub(super) fn read(&self, socket: RawFd, buffer: &mut [u8]) -> io::Result<usize> {
+    fn read(&self, socket: RawFd, buffer: &mut [u8]) -> io::Result<usize> {
         // SAFETY: CMSG_SPACE is arithmetic on one fixed Linux ucred record.
         const CONTROL_BYTES: u16 =
             unsafe { libc::CMSG_SPACE(size_of::<libc::ucred>() as u32) } as u16;
@@ -148,10 +154,72 @@ unsafe fn close_received_fds(data: *const RawFd, length: u64) {
     }
 }
 
+pub(crate) struct PeerInput {
+    reader: OwnedReadHalf,
+    peer: Arc<Peer>,
+}
+
+impl PeerInput {
+    pub(crate) fn new(reader: OwnedReadHalf, peer: Arc<Peer>) -> Self {
+        Self { reader, peer }
+    }
+}
+
+impl AsyncRead for PeerInput {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.peer.live()?;
+        poll_peer_read(&self.peer, self.reader.as_ref(), cx, buf)
+    }
+}
+
+fn poll_peer_read(
+    peer: &Peer,
+    stream: &UnixStream,
+    cx: &mut Context<'_>,
+    buf: &mut ReadBuf<'_>,
+) -> Poll<io::Result<()>> {
+    loop {
+        ready!(stream.poll_read_ready(cx))?;
+        let fd = stream.as_raw_fd();
+        let bytes = buf.initialize_unfilled();
+        let result = stream.try_io(Interest::READABLE, || peer.read(fd, bytes));
+        if result
+            .as_ref()
+            .is_err_and(|error| error.kind() == io::ErrorKind::WouldBlock)
+        {
+            continue;
+        }
+        buf.advance(result?);
+        return Poll::Ready(Ok(()));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tokio::io::{AsyncWriteExt, Interest};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt, Interest};
+
+    #[tokio::test]
+    async fn linux_broker_legacy_reader_requires_the_pinned_sender() {
+        let (receiver, mut sender) = UnixStream::pair().unwrap();
+        let peer = Arc::new(Peer::identify(&receiver).unwrap());
+        Peer::arm(&receiver).unwrap();
+        let (reader, _writer) = receiver.into_split();
+        let mut reader = PeerInput::new(reader, peer);
+        sender.write_all(b"one").await.unwrap();
+        let mut result = [0; 3];
+        reader.read_exact(&mut result).await.unwrap();
+        assert_eq!(&result, b"one");
+
+        Arc::get_mut(&mut reader.peer).unwrap().pid = 0;
+        sender.write_all(b"two").await.unwrap();
+        let error = reader.read_exact(&mut result).await.unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    }
 
     #[tokio::test]
     async fn socket_frames_require_the_original_kernel_sender() {

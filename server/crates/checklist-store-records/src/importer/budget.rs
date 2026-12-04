@@ -20,7 +20,7 @@ impl Importer {
             )?;
         }
         for entry in &self.bundle.managed {
-            if entry.state == "captured" && entry.source.family != "metadata" {
+            if entry.state == "captured" && !entry.staging_only() {
                 let bytes = super::bundle::decimal(
                     entry
                         .bytes

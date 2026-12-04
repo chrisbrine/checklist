@@ -55,6 +55,12 @@ earlier versions and hashes.
    references, expiry and revision in the transaction that exposes the finalized
    version. Any orphan stays unexposed and has an exact cleanup receipt. The
    repository must never overwrite an already published immutable key.
+   For `project_icon`, the staging proof covers the original still PNG, JPEG or
+   WebP (up to 5 MiB and 4,096 pixels per edge). Fit the image to a metadata-free
+   PNG with a 256-pixel maximum edge. Persist the normalized proof with the
+   one-shot dispatch fence and verify the final PNG before publication. The
+   upload receipt and project icon retain that normalized SHA-256. Recovery of
+   a dispatched upload reads only the final key with its saved proof.
 3. A metadata read returns safe availability. Before emitting a presigned GET, lock
    the object/ticket fence and reserve an exact-version hold. The edge admits a
    bounded full owner read or one canonical agent byte range of at most 8 MiB.
@@ -104,6 +110,20 @@ immutable locator, plus a server-bound grant with expiry and authorized byte lim
 Accept neither redirects nor a fallback to a less constrained operation. Before
 issuing a grant, the API must know that the selected edge/backend profile has passed
 the exact transfer tests for its deployment. Refuse an unsupported transfer.
+
+The trusted launcher supplies the current composed profile SHA-256 in
+`CHECKLIST_SERVER_TRANSFER_PROFILE_SHA256` and the absolute receipt path in
+`CHECKLIST_SERVER_TRANSFER_QUALIFICATION_FILE`. The profile digest covers the
+selected Caddy guard, transfer edge and Garage builds and effective settings.
+Only the deployment controller may write the receipt or its parent directories.
+After qualifying that exact profile, the controller provisions a root-owned JSON
+receipt of at most 4 KiB with `schema: "checklist-transfer-qualification/1"`,
+`outcome: "passed"`, and the exact `profile_sha256`, `transfer_origin`,
+`server_id`, `store_incarnation`, `s3_endpoint`, `s3_region`, `s3_bucket`, and
+`s3_export_bucket`. The server checks these against its startup configuration and
+verified store identity. Missing or mismatched evidence disables grant signing and
+transfer discovery. Close the serving profile before changing a measured component
+and restart with evidence for its replacement.
 
 Before forwarding a PUT, require one signed exact `Content-Length` and the allowed
 checksum header if enforced by the backend. Refuse alternate length, compressed,
@@ -357,11 +377,17 @@ under its receipt fence in the same transaction. A partial backup is never a
 verified proof. Test either ordering of removal or capture admission, a check
 racing cleanup, and crash between delete and receipt.
 
+### Local file staging
+
 For managed imports, start from an owned verified directory descriptor. Open each
 descendant by descriptor relative lookup with no-follow, directory/type and inode
 checks. Reject symlinked ancestors, unsafe files, redirects and unapproved mounts
 before file reads. Hash, verify and copy bytes from the same opened regular-file
 descriptor. For an authorized captured link, read the link text using its verified
 parent descriptor and never follow it. Preserve expected settled-missing state.
-Keep external paths as inert pointers unless the authorized owning machine performs
-a new exact capture. See [migration](migration.md#export-format-and-inputs).
+The macOS and Linux brokers use the same local-path staging flow for
+`attachment_add` and `project_icon_import`. Each opens under the pinned enrolled
+workspace, checks file type and length, then stages the exact bytes as the
+workload identity. The broker rechecks the current binding before sending
+bytes and before forwarding the staged command. Keep external paths as inert
+pointers unless the authorized owning machine performs a new exact capture. See [migration](migration.md#export-format-and-inputs).

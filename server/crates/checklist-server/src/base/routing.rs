@@ -6,7 +6,7 @@ use axum::{
     Router,
     body::{Body, Bytes, HttpBody},
     extract::{ConnectInfo, Request},
-    http::{HeaderValue, Method, StatusCode, header, uri::Authority},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header, uri::Authority},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
@@ -14,6 +14,7 @@ use checklist_api::{
     activity::StreamAuthority,
     base::limits::{MAX_REQUEST_TARGET, ORDINARY_OUTPUT_BYTES},
 };
+use checklist_api_registry::registry::Registry;
 use std::{future::poll_fn, pin::Pin, sync::Arc};
 use tokio::sync::OwnedSemaphorePermit;
 
@@ -55,21 +56,9 @@ async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> 
     let Ok(permit) = budget.reserve(ORDINARY_OUTPUT_BYTES) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
-    let transport = request
-        .extensions()
-        .get::<ConnectInfo<TransportOutput>>()
-        .map(|connection| connection.0.clone());
-    let mut response = next.run(request).await;
+    let response = next.run(request).await;
     if !response.status().is_success() {
         return response;
-    }
-    if let Some(authority) = response.extensions_mut().remove::<StreamAuthority>() {
-        if !transport.is_some_and(|output| output.install(authority)) {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        response
-            .headers_mut()
-            .insert(header::CONNECTION, HeaderValue::from_static("close"));
     }
     let permit = Arc::new(permit);
     let (parts, body) = response.into_parts();
@@ -82,6 +71,57 @@ async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> 
         })
     });
     Response::from_parts(parts, Body::from_stream(stream))
+}
+
+pub(super) fn client_egress(router: Router) -> Router {
+    router.layer(middleware::from_fn(fence_response))
+}
+
+async fn fence_response(request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let streaming = request.method() == Method::GET && matches!(path, "/v1/events" | "/mcp");
+    let proof_required = streaming
+        || match *request.method() {
+            Method::POST => path == "/mcp",
+            Method::GET => path.starts_with("/v1/commands/") || path.starts_with("/v1/operations/"),
+            _ => false,
+        };
+    let transport = request
+        .extensions()
+        .get::<ConnectInfo<TransportOutput>>()
+        .cloned();
+    let mut response = next.run(request).await;
+    let Some(authority) = response.extensions_mut().remove::<StreamAuthority>() else {
+        if !proof_required || !response.status().is_success() {
+            return response;
+        }
+        return closed_response(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    };
+    if !transport.is_some_and(|ConnectInfo(output)| output.install(authority, streaming)) {
+        return closed_response(StatusCode::SERVICE_UNAVAILABLE.into_response());
+    }
+    closed_response(response)
+}
+
+fn closed_response(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CONNECTION, HeaderValue::from_static("close"));
+    response
+}
+
+pub(super) fn client_allowlist(router: Router) -> Router {
+    router.layer(middleware::from_fn(
+        |request: Request, next: Next| async move {
+            if let Err(error) = check_encoding(request.headers()) {
+                return error.status().into_response();
+            }
+            if !Registry::client_route_allowed(request.method(), request.uri().path()) {
+                return StatusCode::NOT_FOUND.into_response();
+            }
+            next.run(request).await
+        },
+    ))
 }
 
 struct StreamBytes {
@@ -237,26 +277,28 @@ pub(super) fn authority_ingress(router: Router, authority: Authority) -> Router 
                 if let Err(status) = check_authority(&request, &authority) {
                     return status.into_response();
                 }
-                for field in [
-                    "forwarded",
-                    "x-forwarded-for",
-                    "x-forwarded-host",
-                    "x-forwarded-port",
-                    "x-forwarded-proto",
-                    "x-forwarded-client-cert",
-                    "x-real-ip",
-                    "remote-user",
-                    "remote-groups",
-                    "remote-name",
-                    "remote-email",
-                    "x-authelia-user",
-                ] {
-                    request.headers_mut().remove(field);
-                }
+                strip_proxy_headers(request.headers_mut());
                 next.run(request).await
             }
         },
     ))
+}
+
+fn strip_proxy_headers(headers: &mut HeaderMap) {
+    let forged: Vec<_> = headers
+        .keys()
+        .filter(|name| {
+            let name = name.as_str();
+            matches!(name, "forwarded" | "x-real-ip")
+                || name.starts_with("x-forwarded-")
+                || name.starts_with("remote-")
+                || name.starts_with("x-authelia-")
+        })
+        .cloned()
+        .collect();
+    for name in forged {
+        headers.remove(name);
+    }
 }
 
 fn check_authority(request: &Request, expected: &Authority) -> Result<(), StatusCode> {

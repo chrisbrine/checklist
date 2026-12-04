@@ -1,3 +1,7 @@
+mod pending_channel;
+#[cfg(target_os = "macos")]
+pub mod supervised;
+
 use checklist_client::commands::{
     FRAME_BYTES,
     mcp::{
@@ -9,8 +13,9 @@ use checklist_client::commands::{
         rpc_error, tool_error, unknown_outcome,
     },
 };
+use pending_channel::listen;
 use serde_json::{Value, json};
-use std::{collections::VecDeque, future::pending, io, time::Duration};
+use std::{collections::VecDeque, io, time::Duration};
 use tokio::{
     io::{BufReader, Stdin},
     net::unix::{OwnedReadHalf, OwnedWriteHalf},
@@ -33,9 +38,24 @@ pub struct Channel {
     buffer: Vec<u8>,
     hello_sent: bool,
     ready: bool,
+    pending_proof: bool,
+    refresh_catalog: bool,
 }
 
 impl Channel {
+    pub async fn supervised(origin: &str, tool_timeout: u32) -> io::Result<Option<Self>> {
+        #[cfg(target_os = "macos")]
+        if std::env::var_os("CHECKLIST_BROKER_FD").is_none() {
+            let socket = supervised::connect_and_exec(origin, tool_timeout).await?;
+            let mut channel = Self::from_verified_stream(socket, origin);
+            channel.pending_proof = true;
+            return Ok(Some(channel));
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = tool_timeout;
+        Self::discover(origin)
+    }
+
     pub fn discover(origin: &str) -> io::Result<Option<Self>> {
         let Some(value) = std::env::var_os("CHECKLIST_BROKER_FD") else {
             return Ok(None);
@@ -44,16 +64,26 @@ impl Channel {
             .to_str()
             .and_then(|s| s.parse().ok())
             .ok_or_else(|| io::Error::other("invalid Checklist broker descriptor"))?;
-        let socket = crate::inherited_stream(fd)?;
+        let socket = crate::machine::broker_stream(fd)?;
+        #[cfg(target_os = "macos")]
+        supervised::verify_supervisor(&socket)?;
+        Ok(Some(Self::from_verified_stream(socket, origin)))
+    }
+
+    /// Supply a channel after its caller verified the peer, or an explicitly
+    /// injected synthetic transport. Discovery always performs native checks.
+    pub fn from_verified_stream(socket: tokio::net::UnixStream, origin: &str) -> Self {
         let (input, output) = socket.into_split();
-        Ok(Some(Self {
+        Self {
             input: BufReader::new(input),
             output,
             origin: origin.to_owned(),
             buffer: Vec::new(),
             hello_sent: false,
             ready: false,
-        }))
+            pending_proof: false,
+            refresh_catalog: false,
+        }
     }
 
     pub async fn exchange(&mut self, request: &Value) -> io::Result<Value> {
@@ -68,6 +98,11 @@ impl Channel {
         deadline: Instant,
         mut stdio: Option<&mut StdioInput>,
     ) -> io::Result<(Option<Value>, bool)> {
+        if self.pending_proof {
+            return self
+                .pending_exchange(request, deadline - STDOUT_MARGIN, stdio)
+                .await;
+        }
         let mut dispatched = None;
         let mut cancelled = false;
         let cutoff = deadline - REPLY_MARGIN;
@@ -226,7 +261,7 @@ impl StdioInput {
                 .await?
                 .map(|frame| Request {
                     deadline: Instant::now() + self.budget,
-                    value: serde_json::from_slice(&frame),
+                    value: pending_channel::decode_stdio_request(&frame),
                     bytes: frame.len(),
                 }),
         )
@@ -272,31 +307,6 @@ fn cancellation(notification: &Value) -> Option<&Value> {
     }
 }
 
-// Keep pipelined requests in order, with their original arrival deadlines.
-// A partial frame survives when the broker branch wins the select.
-async fn listen(stdio: &mut Option<&mut StdioInput>, id: Option<&Value>) -> io::Result<()> {
-    let Some(stdio) = stdio else {
-        return pending().await;
-    };
-    loop {
-        tokio::task::consume_budget().await;
-        let Some(request) = stdio.read().await? else {
-            return pending().await;
-        };
-        if let Some(notification) = notification(&request) {
-            if stdio.cancel_notification(notification, id) {
-                return Ok(());
-            }
-            continue;
-        }
-        if stdio.queued.len() == MAX_QUEUED || stdio.queued_bytes + request.bytes > FRAME_BYTES {
-            return Err(io::Error::other("too many pending Checklist requests"));
-        }
-        stdio.queued_bytes += request.bytes;
-        stdio.queued.push_back(request);
-    }
-}
-
 pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Result<()> {
     let mut input = StdioInput {
         reader: BufReader::new(tokio::io::stdin()),
@@ -328,10 +338,16 @@ pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Re
                 )
                 .await
             }
-            Err(_) => Some(rpc_error(Value::Null, -32700, "Parse error")),
+            Err(_) => Some(pending_channel::invalid_request(&mut channel)),
         };
         if let Some(reply) = reply {
             timeout_at(deadline, write_frame(&mut output, &reply)).await??;
+        }
+        if let Some(channel) = &mut channel
+            && std::mem::take(&mut channel.refresh_catalog)
+        {
+            let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
+            timeout_at(deadline, write_frame(&mut output, &notice)).await??;
         }
     }
 }
@@ -353,7 +369,7 @@ async fn handle(
     }
     request.get("id")?;
     if method == "initialize" {
-        return initialize(request, id, initialized, channel.is_some());
+        return initialize(request, id, initialized, channel.as_ref());
     }
     if !*initialized
         && request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] != PROTOCOL
@@ -393,7 +409,7 @@ fn initialize(
     request: &Value,
     id: Value,
     initialized: &mut bool,
-    connected: bool,
+    channel: Option<&Channel>,
 ) -> Option<Value> {
     let Some(requested) = request["params"]["protocolVersion"].as_str() else {
         return Some(rpc_error(id, -32602, "Missing protocolVersion"));
@@ -403,15 +419,20 @@ fn initialize(
         _ => PROTOCOL,
     };
     *initialized = true;
-    let instructions = if connected {
+    let instructions = if channel.is_some() {
         INSTRUCTIONS.to_owned()
     } else {
         format!("{INSTRUCTIONS} {DISCONNECTED}")
     };
+    let tools = if channel.is_some_and(|channel| channel.pending_proof) {
+        json!({"listChanged":true})
+    } else {
+        json!({})
+    };
     Some(json!({"jsonrpc":"2.0","id":id,"result":{
         "protocolVersion":version,
         "serverInfo":{"name":"Checklist","version":env!("CARGO_PKG_VERSION")},
-        "capabilities":{"tools":{},"resources":{}},
+        "capabilities":{"tools":tools,"resources":{}},
         "instructions":instructions
     }}))
 }

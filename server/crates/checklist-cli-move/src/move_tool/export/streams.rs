@@ -19,6 +19,9 @@ use std::{
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
+#[cfg(test)]
+mod tests;
+
 const RECORDS: &str = "
     attachment attempt batch batch_claim batch_disposition checkpoint cleanup_job cleanup_preview
     conversation delegation delivery direction_disposition finding finding_resolution group handoff
@@ -320,7 +323,8 @@ fn record_streams<'a>(db: &Database<'_>, output: &Directory) -> Result<BTreeMap<
 fn command_streams<'a>(db: &Database<'_>, output: &Directory) -> Result<BTreeMap<&'a str, Stream>> {
     let mut streams = BTreeMap::new();
     let mut rows = db.query(
-        "SELECT principal, command_id, digest, result FROM commands ORDER BY principal, command_id",
+        "SELECT principal, command_id, digest, result, rowid
+         FROM commands ORDER BY principal, command_id",
     )?;
     let mut previous = None::<(String, String)>;
     while let Some(row) = rows.next()? {
@@ -355,11 +359,12 @@ fn command_streams<'a>(db: &Database<'_>, output: &Directory) -> Result<BTreeMap
         } else {
             class
         };
-        let line = Line::new(
+        let mut line = Line::new(
             vec![principal.into(), id.into()],
             disposition,
             json!({"legacy_digest":digest, "result":value}),
         );
+        line.source_ordinal = Some(row.integer(4)?.to_string());
         streams
             .entry(disposition)
             .or_insert_with(|| Stream::new("commands", disposition))

@@ -181,6 +181,7 @@ impl CompatibilityWrite {
         }
         let revision = current["revision"].as_i64().ok_or(Error::Conflict)?;
         projects::revision(&self.args, revision)?;
+        projects::compatibility_policy::retire_icon_reference(db, &self.project).await?;
         sqlx::query(
             "UPDATE checklist.projects SET revision=revision+1,updated_at=statement_timestamp(),
                details=details-'icon_path'-'icon_asset' WHERE id=$1",

@@ -23,6 +23,20 @@ impl Coverage {
     }
 }
 
+pub(crate) fn matches_measurement(
+    recorded: &BTreeSet<String>,
+    measured: &BTreeSet<String>,
+) -> bool {
+    // An unlabelled replay declares complete coverage. Legacy caps with no labels
+    // came from the default Apple Silicon profile.
+    measured.is_empty()
+        || if recorded.is_empty() {
+            measured.len() == 1 && measured.contains(PHASE_A)
+        } else {
+            measured.is_subset(recorded)
+        }
+}
+
 pub(crate) fn valid_label(label: &str) -> bool {
     let Some((triple, feature)) = label.split_once(':') else {
         return false;

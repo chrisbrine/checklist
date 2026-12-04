@@ -3,6 +3,22 @@ use std::collections::BTreeSet;
 
 const EMPTY_DIGEST: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+impl Managed {
+    pub(in crate::importer) fn staging_only(&self) -> bool {
+        self.source.family == "metadata"
+            || (self.source.family == "storage_job"
+                && matches!(
+                    self.source.representation.as_str(),
+                    "pending_deletion"
+                        | "stage:original"
+                        | "stage:preview"
+                        | "final:preview"
+                        | "uncommitted_recovery:original"
+                        | "uncommitted_recovery:preview"
+                ))
+    }
+}
+
 impl Bundle {
     pub(super) fn check_inventory(&self) -> Result<()> {
         let mut named_files = BTreeSet::new();
@@ -101,6 +117,10 @@ impl Bundle {
         let mut seen_refs = BTreeSet::new();
         for item in &self.managed {
             let source = &item.source;
+            let deletion_path = match (source.family.as_str(), source.representation.as_str()) {
+                ("storage_job", "pending_deletion") => item.source_locator.as_deref(),
+                _ => None,
+            };
             if source.family.is_empty()
                 || source.source_ref.is_empty()
                 || (source.ticket_id.is_some() && source.project_id.is_none())
@@ -110,6 +130,7 @@ impl Bundle {
                     &source.representation,
                     &source.project_id,
                     &source.ticket_id,
+                    deletion_path,
                 ))
             {
                 return Err(Error::Invalid("invalid or duplicate managed reference"));

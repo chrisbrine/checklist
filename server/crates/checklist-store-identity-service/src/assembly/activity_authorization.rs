@@ -1,4 +1,4 @@
-use super::{AgentAction, ReadContext, authorization::grants};
+use super::{AgentAction, ReadContext, authorization::grants, messages::role_grants};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_activity_service::activity::{ActivityRequest, ActivitySubject, Coverage};
 use checklist_store_core::Error;
@@ -33,8 +33,19 @@ impl ReadContext<'_> {
             role: "worker",
             permission: Permission::Read,
         };
-        let permitted = grants(db, &subject, request.project, Some(action)).await?;
-        let permitted = event_projects(db, &subject, audience, &request, action, permitted).await?;
+        let permitted = if matches!(request.method, "history_list" | "work_health_get") {
+            role_grants(
+                db,
+                &subject,
+                request.project,
+                action,
+                &["worker", "reviewer"],
+            )
+            .await?
+        } else {
+            let permitted = grants(db, &subject, request.project, Some(action)).await?;
+            event_projects(db, &subject, audience, &request, action, permitted).await?
+        };
         let designation = activity_designation(db, &subject, audience, &permitted).await?;
         let subject = ActivitySubject {
             audience: subject.audience,
@@ -67,13 +78,10 @@ async fn event_projects(
         )
         .await?;
         if !permitted.is_empty() {
-            break;
+            return Ok(permitted);
         }
     }
-    if permitted.is_empty() {
-        return Err(Error::Unauthorized);
-    }
-    Ok(permitted)
+    Err(Error::Unauthorized)
 }
 
 async fn activity_designation(

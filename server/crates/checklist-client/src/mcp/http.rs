@@ -1,12 +1,62 @@
-use super::PROTOCOL;
+use super::{Mcp, PROTOCOL, channel, existing_id, known_outcome};
 use crate::commands::{
     Error, FRAME_BYTES, Session, events::Sse, media_type, read_json, send, with_json,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
-use std::time::Duration;
-use tokio::time::Instant;
+use std::{pin::pin, time::Duration};
+use tokio::time::{Instant, timeout};
+use uuid::Uuid;
+
+const WRITE_ATTEMPT: Duration = Duration::from_secs(22);
+const LIVE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
+
+impl Mcp {
+    pub(super) async fn pending_reply(
+        &self,
+        id: &Value,
+        params: &Value,
+        command: Uuid,
+        deadline: Option<Instant>,
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
+    ) -> Result<Value, Error> {
+        let attempt = post(
+            &self.session,
+            id,
+            "tools/call",
+            params,
+            WRITE_ATTEMPT,
+            deadline,
+        );
+        let mut attempt = pin!(attempt);
+        let reply = loop {
+            match timeout(LIVE_CHECK_INTERVAL, attempt.as_mut()).await {
+                Ok(reply) => break reply,
+                Err(_) => check.verify().await.map_err(|_| Error::Unknown(command))?,
+            }
+        };
+        let reply = reply.inspect_err(|error| check.fence_http(error))?;
+        let result = &reply["result"];
+        let data = &result["structuredContent"];
+        if let Some(server_id) = data.get("command_id")
+            && existing_id(Some(server_id)).ok() != Some(Some(command))
+        {
+            return Err(Error::Protocol("command reply has a different ID"));
+        }
+        if known_outcome(data, command).is_none()
+            && data["command_outcome"] != "unknown"
+            && result["isError"] != true
+            && reply["error"]["code"] != -32602
+        {
+            return Err(Error::Protocol("missing command outcome"));
+        }
+        Ok(reply)
+    }
+}
 
 pub(super) async fn post(
     session: &Session,

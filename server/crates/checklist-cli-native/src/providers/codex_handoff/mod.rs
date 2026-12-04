@@ -131,7 +131,7 @@ impl Protected {
                 _pid,
                 _start_micros,
                 ..
-            } => crate::desktop_providers::macos::handoff_peer(socket, _pid, _start_micros),
+            } => crate::desktop_providers::codex::macos::handoff_peer(socket, _pid, _start_micros),
             #[cfg(not(target_os = "macos"))]
             Source::Native { .. } => false,
             #[cfg(all(target_os = "linux", debug_assertions))]

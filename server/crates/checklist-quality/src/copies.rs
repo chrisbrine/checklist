@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
+use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use crate::Finding;
 use crate::lexical::fingerprint;
@@ -48,13 +48,10 @@ fn duplicates(sources: &[(&str, Lines<'_>)]) -> Vec<Finding> {
 }
 
 fn windows(lines: Lines<'_>) -> impl Iterator<Item = u64> {
+    let hasher = BuildHasherDefault::<DefaultHasher>::default();
     let hashes: Vec<_> = lines
         .iter()
-        .map(|(_, line)| {
-            let mut hasher = DefaultHasher::new();
-            line.hash(&mut hasher);
-            hasher.finish()
-        })
+        .map(|(_, line)| hasher.hash_one(line))
         .collect();
     let base_power = BASE.wrapping_pow(WINDOW as u32);
     let mut hash = 0_u64;

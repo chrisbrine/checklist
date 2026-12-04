@@ -7,15 +7,16 @@ use axum::{
     http::{Extensions, HeaderValue, StatusCode, header},
     response::Response,
 };
+use checklist_api::activity::StreamAuthority;
 use checklist_store_admission::{OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
-use checklist_store_runtime::identity::ReceiptLocator;
+use checklist_store_runtime::identity::{AgentAction, ReceiptAddress, ReceiptLocator};
 use serde_json::{Value, json};
 use std::{
     future::{Future, poll_fn},
     pin::pin,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     task::Poll,
     time::Duration,
 };
@@ -53,12 +54,21 @@ impl Registry {
         protection: &ReceiptWaitProtection<'_>,
     ) -> Result<BoundReceipt, AuthError> {
         let identity = &self.0.config.identity;
-        let address = identity.receipt_address(access, locator).await?;
+        let address = Arc::new(identity.receipt_address(access, locator).await?);
         let project = address.project.as_deref();
         if project_hint.is_some_and(|hint| Some(hint) != project) {
             return Err(Error::NotFound.into());
         }
-        let (mut receipt, action) = if access.starts_with("owner.access.") {
+        let owner = access.starts_with("owner.access.");
+        let actions: Arc<[_]> = if owner {
+            Vec::new()
+        } else {
+            agent_actions(&address.method)
+        }
+        .into();
+        self.cover_receipt(access, &address, &actions, protection, owner)
+            .await?;
+        let (mut receipt, action) = if owner {
             (
                 identity
                     .owner_receipt(access, project, &address.command_id)
@@ -71,13 +81,14 @@ impl Registry {
                 access,
                 project.ok_or(Error::Unauthorized)?,
                 &address,
+                &actions,
             )
             .await?
         };
         if let ReceiptLocator::Operation(expected) = locator
             && !matches!(&receipt.outcome, ReceiptOutcome::Operation(operation) if operation.id == expected)
         {
-            let error = if access.starts_with("owner.access.") {
+            let error = if owner {
                 Error::receipt_unavailable(&receipt.command_id, Error::NotFound)
             } else {
                 Error::NotFound
@@ -100,6 +111,36 @@ impl Registry {
         Ok((receipt, raw, waiting_reason))
     }
 
+    async fn cover_receipt(
+        &self,
+        access: &str,
+        address: &Arc<ReceiptAddress>,
+        actions: &Arc<[AgentAction]>,
+        protection: &ReceiptWaitProtection<'_>,
+        owner: bool,
+    ) -> Result<(), AuthError> {
+        if protection.proof.get().is_some() {
+            return Ok(());
+        }
+        match self
+            .receipt_response_authority(access, address.clone(), Some(actions.clone()))
+            .await
+        {
+            Ok(authority) => {
+                protection.proof.get_or_init(|| authority);
+                Ok(())
+            }
+            Err(AuthError::Store(Error::Unauthorized)) if owner => {
+                let authority = self
+                    .receipt_response_authority(access, address.clone(), None)
+                    .await?;
+                protection.proof.get_or_init(|| authority);
+                Err(Error::receipt_unavailable(&address.command_id, Error::Unauthorized).into())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     pub(in crate::registry) async fn await_receipt(
         &self,
         access: &str,
@@ -107,13 +148,21 @@ impl Registry {
         project: Option<&str>,
         wait: Option<Duration>,
         transport: Option<&ReceiptWaitDeadline>,
-    ) -> Result<WaitedReceipt, AuthError> {
+    ) -> (Result<WaitedReceipt, AuthError>, Option<StreamAuthority>) {
         let protection = ReceiptWaitProtection::new(wait, transport);
-        wait_for_receipt(
+        let result = wait_for_receipt(
             || self.bound_receipt(access, locator, project, &protection),
             wait,
         )
-        .await
+        .await;
+        let proof = protection.proof.into_inner();
+        let result = match result {
+            Err(AuthError::Store(Error::ReceiptUnavailable { cause, .. })) if proof.is_none() => {
+                Err((*cause).into())
+            }
+            result => result,
+        };
+        (result, proof)
     }
 
     pub(in crate::registry) fn receipt_response(
@@ -178,6 +227,7 @@ type WaitedReceipt = (Receipt, Option<String>, Option<bool>, Option<&'static str
 struct ReceiptWaitProtection<'a> {
     transport: Option<&'a ReceiptWaitDeadline>,
     active: OnceLock<ActiveReceiptWait<'a>>,
+    proof: OnceLock<StreamAuthority>,
 }
 
 impl<'a> ReceiptWaitProtection<'a> {
@@ -185,6 +235,7 @@ impl<'a> ReceiptWaitProtection<'a> {
         Self {
             transport: transport.filter(|_| wait.is_some_and(|duration| !duration.is_zero())),
             active: OnceLock::new(),
+            proof: OnceLock::new(),
         }
     }
 
@@ -267,17 +318,12 @@ async fn agent_receipt(
     identity: &checklist_store_runtime::identity::IdentityService,
     access: &str,
     project: &str,
-    address: &checklist_store_runtime::identity::ReceiptAddress,
-) -> Result<
-    (
-        Receipt,
-        Option<checklist_store_runtime::identity::AgentAction>,
-    ),
-    AuthError,
-> {
+    address: &ReceiptAddress,
+    actions: &[AgentAction],
+) -> Result<(Receipt, Option<AgentAction>), AuthError> {
     let mut result = Err(Error::Unauthorized);
     let ambiguous_alias = matches!(address.method.as_str(), "group_edit" | "triage_save");
-    for action in agent_actions(&address.method) {
+    for &action in actions {
         result = identity
             .agent_receipt(access, project, action, &address.command_id)
             .await

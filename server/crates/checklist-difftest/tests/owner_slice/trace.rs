@@ -89,7 +89,8 @@ async fn check_refused_saves(
     for (request, code) in [
         (
             routes.save(owner, intended, disable),
-            "HUMAN_CHANNEL_REQUIRED",
+            // docs/server/api.md: fresh invalid owner proof refuses before admission.
+            "OWNER_PROOF_REFUSED",
         ),
         (
             routes.save(worker, &worker_intent, disable),
@@ -128,6 +129,27 @@ async fn check_refused_saves(
             assert!(denied.get("command_id").is_none());
         }
     }
+    check_no_receipts(f, [intended.id, worker_intent.id]).await;
+    check_invalid_save_shape(f, routes, intended, disable).await;
+}
+
+async fn check_no_receipts(f: &Fixture, ids: [Uuid; 2]) {
+    let commands: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM checklist.commands WHERE command_id=ANY($1)")
+            .bind(ids.map(|id| id.to_string()))
+            .fetch_one(&f.pool)
+            .await
+            .expect("refused saves have no command receipts");
+    assert_eq!(commands, 0);
+}
+
+async fn check_invalid_save_shape(
+    f: &Fixture,
+    routes: &Routes,
+    intended: &Intent,
+    disable: &Value,
+) {
+    let owner = &f.owner.access_token;
     let (_, missing) = response(
         routes.save(owner, intended, &json!({"policy":disable["policy"]})),
         428,

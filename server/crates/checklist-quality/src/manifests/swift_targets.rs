@@ -3,6 +3,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::lexical::{self, Language};
+use crate::swift::scan::{next_group, tokens};
 use crate::tree::{Tree, join};
 use crate::{Finding, Result};
 
@@ -34,12 +35,12 @@ pub(super) fn findings(root: &Path, tree: &mut Tree) -> Result<Vec<Finding>> {
                 .filter(|(file, _)| target.contains(file))
                 .map(|(_, source)| source.lines)
                 .sum();
-            let (rule, cap) = if target.test {
-                ("swift-test-target-lines", 5_000)
+            let rule = if target.test {
+                "swift-test-target-lines"
             } else {
-                ("swift-module-lines", 10_000)
+                "swift-module-lines"
             };
-            over(rule, &target.name, lines, cap)
+            over(rule, &target.name, lines, 5_000)
         })
         .collect())
 }
@@ -102,7 +103,7 @@ fn target_list(source: &str) -> Result<&str> {
         .ok_or("missing Swift Package declaration")?
         + "Package".len();
     let declaration = &source[start..];
-    let end = closing(declaration, b'(', b')').ok_or("unterminated Swift Package declaration")?;
+    let end = closing(declaration).ok_or("unterminated Swift Package declaration")?;
     let field = list(&declaration[1..end])
         .into_iter()
         .find_map(|part| part.strip_prefix("targets:"))
@@ -111,7 +112,7 @@ fn target_list(source: &str) -> Result<&str> {
     if !field.starts_with('[') {
         return Err("Swift targets must be declared in a literal array".into());
     }
-    let end = closing(field, b'[', b']').ok_or("unterminated Swift targets array")?;
+    let end = closing(field).ok_or("unterminated Swift targets array")?;
     if !field[end + 1..].trim().is_empty() {
         return Err("Swift targets array cannot include a computed expression".into());
     }
@@ -137,20 +138,10 @@ fn parse_target(source: &str) -> Result<Target> {
     Target::from_fields(&fields, test)
 }
 
-fn closing(source: &str, open: u8, close: u8) -> Option<usize> {
-    let mut depth = 0;
-    for (offset, token) in separators(source) {
-        if token == open {
-            depth += 1;
-        }
-        if token == close {
-            depth -= 1;
-            if depth == 0 {
-                return Some(offset);
-            }
-        }
-    }
-    None
+fn closing(source: &str) -> Option<usize> {
+    let code = lexical::scan(source, Language::Swift).code;
+    let tokens = tokens(&code);
+    Some(tokens[tokens.first()?.pair?].offset)
 }
 
 fn paths(raw: Option<&str>, base: &str) -> Result<Vec<String>> {
@@ -176,31 +167,21 @@ fn decode(raw: &str) -> Result<String> {
 }
 
 fn list(source: &str) -> Vec<&str> {
+    let code = lexical::scan(source, Language::Swift).code;
+    let tokens = tokens(&code);
     let mut parts = Vec::new();
+    let mut index = 0;
     let mut start = 0;
-    let mut depth = 0_i32;
-    for (offset, token) in separators(source) {
-        match token {
-            b'(' | b'[' | b'{' => depth += 1,
-            b')' | b']' | b'}' => depth -= 1,
-            b',' if depth == 0 => {
-                parts.push(source[start..offset].trim());
-                start = offset + 1;
-            }
-            _ => (),
+    while let Some(token) = tokens.get(index) {
+        if token.text == "," {
+            parts.push(source[start..token.offset].trim());
+            start = token.offset + 1;
         }
+        index = next_group(&tokens, index);
     }
     parts.push(source[start..].trim());
-    parts.into_iter().filter(|part| !part.is_empty()).collect()
-}
-
-fn separators(source: &str) -> Vec<(usize, u8)> {
-    let blanked = lexical::scan(source, Language::Swift).code;
-    blanked
-        .bytes()
-        .enumerate()
-        .filter(|(_, byte)| b"()[]{},.".contains(byte))
-        .collect()
+    parts.retain(|part| !part.is_empty());
+    parts
 }
 
 #[cfg(test)]
@@ -228,8 +209,8 @@ mod tests {
         assert!(targets[2].test);
         assert!(targets[2].contains("apps/macos/Tests/FeatureTests/Only.swift"));
         assert!(!targets[2].contains("apps/macos/Tests/FeatureTests/Other.swift"));
-        assert!(over("swift-module-lines", "App", 10_000, 10_000).is_none());
-        assert!(over("swift-module-lines", "App", 10_001, 10_000).is_some());
+        assert!(over("swift-module-lines", "App", 5_000, 5_000).is_none());
+        assert!(over("swift-module-lines", "App", 5_001, 5_000).is_some());
         assert!(over("swift-test-target-lines", "FeatureTests", 5_000, 5_000).is_none());
         assert!(over("swift-test-target-lines", "FeatureTests", 5_001, 5_000).is_some());
     }

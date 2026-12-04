@@ -6,7 +6,7 @@ use object_store::{GetOptions, ObjectStore, path::Path};
 mod image;
 mod movie;
 
-pub use image::image;
+pub use image::{IconError, image, normalize_project_icon};
 
 const HEADER_LIMIT: u64 = 256;
 const IMAGE_BYTES: u64 = 16 * 1024 * 1024;

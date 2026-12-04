@@ -76,7 +76,7 @@ async fn fill_native_capacity(fx: &Fixture, gateway: &Gateway) -> Vec<TlsStream<
         let issuer = fx.issuer().await;
         for _ in 0..2 {
             let upload = fx.put(&issuer, 1_048_576, [0; 32]).await;
-            held.push(cases::stall(fx, gateway, &upload.grant).await);
+            held.push(cases::admitted_stall(fx, gateway, &upload.grant).await);
             fx.wait_admissions(held.len() as i64).await;
         }
     }

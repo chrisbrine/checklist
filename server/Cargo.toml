@@ -23,6 +23,15 @@ edition = "2024"
 rust-version = "1.96"
 
 [workspace.dependencies]
+checklist-api-base = { path = "crates/checklist-api-base" }
+checklist-api-identity = { path = "crates/checklist-api-identity" }
+checklist-api-objects = { path = "crates/checklist-api-objects" }
+checklist-cli-native-claude = { path = "crates/checklist-cli-native-claude" }
+checklist-cli-native-codex = { path = "crates/checklist-cli-native-codex" }
+checklist-cli-native-proof = { path = "crates/checklist-cli-native-proof" }
+checklist-quality-compiler = { path = "crates/checklist-quality-compiler" }
+checklist-store-identity-access = { path = "crates/checklist-store-identity-access" }
+checklist-store-project-access = { path = "crates/checklist-store-project-access" }
 crc32fast = "=1.5.6"
 zune-core = { version = "=0.5.4", default-features = false }
 zune-jpeg = { version = "=0.5.15", default-features = false, features = ["std", "x86", "neon"] }

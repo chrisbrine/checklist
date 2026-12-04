@@ -1,4 +1,6 @@
 use super::*;
+use crate::identity::owner::credential_identity;
+use checklist_store_identity_service::assembly::live_actions::authorize_deliveries;
 
 impl IdentityService {
     pub async fn communication_read(
@@ -29,13 +31,7 @@ impl IdentityService {
                 task,
                 triage,
             } => {
-                grants(
-                    &mut tx,
-                    &subject,
-                    Some(project),
-                    Some(read_action("message_delivery_list")),
-                )
-                .await?;
+                authorize_deliveries(&mut tx, &credential_identity(&subject), project).await?;
                 CommunicationProjection::Json(
                     comm::delivery_list(&mut tx, project, message, task, triage, &subject).await?,
                 )
@@ -48,7 +44,7 @@ impl IdentityService {
                 )
             }
             CommunicationRead::Received(query) => {
-                let key = self.credentials.received_cursor_key();
+                let key = self.credentials().received_cursor_key();
                 CommunicationProjection::View(
                     comm::received(&mut tx, &subject, query, key.as_ref())
                         .await?

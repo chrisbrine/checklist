@@ -5,7 +5,6 @@ pub mod identity_fixture;
 
 mod parity {
     mod delivery;
-    mod projects;
     mod review_evidence;
     mod tickets;
     mod work;

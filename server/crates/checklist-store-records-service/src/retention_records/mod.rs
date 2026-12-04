@@ -7,3 +7,6 @@ pub use lifecycle::{
 };
 pub use queued::Queued;
 pub use reads::{ReadContext, grant_generation, read};
+
+mod access;
+pub use access::{Retention, RetentionError};

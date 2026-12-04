@@ -1,0 +1,9 @@
+{
+  "origin": "https://checklist.nalgrove.home.arpa:8443",
+  "installation": {
+    "server_id": "00000000-0000-0000-0000-000000000000",
+    "incarnation": "00000000-0000-0000-0000-000000000000"
+  },
+  "ca_pem": null,
+  "grants": []
+}

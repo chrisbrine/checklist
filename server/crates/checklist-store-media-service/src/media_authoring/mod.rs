@@ -67,3 +67,6 @@ pub async fn scope<'a>(
         grant_generation,
     })
 }
+
+mod access;
+pub use access::AuthoringAccess;

@@ -1,4 +1,7 @@
+mod conversation_proof;
 mod project_setup;
+
+pub use conversation_proof::{PendingConversationProof, validate_conversation_proof_reply};
 
 use super::{Error, Server, Session, bearer, read_reply, read_success, safe_segment, with_json};
 pub use checklist_domain::identity::BrokerBinding;

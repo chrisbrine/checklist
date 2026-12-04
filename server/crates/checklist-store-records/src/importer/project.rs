@@ -1,6 +1,8 @@
+use super::measurements::observe;
 use super::{Digest, Error, Importer, Result, bundle::Line, canonical, digest};
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 mod metadata;
 mod receipts;
@@ -19,6 +21,32 @@ impl Importer {
 
     async fn project_locked(&self) -> Result<Digest> {
         self.stage_all().await?;
+        let started = Instant::now();
+        let existing = self.existing_projection().await?;
+        observe(|stats| stats.database += started.elapsed());
+        if let Some(projected) = existing {
+            observe(|stats| stats.projection_reused = true);
+            return Ok(projected);
+        }
+        self.prepare_managed_references().await?;
+
+        let started = Instant::now();
+        let projected = self.projection_digest()?;
+        let charge = self.projection_charge()?;
+        let mut tx = self.begin_importing().await?;
+        self.reserve(&mut tx, charge).await?;
+        tx.commit().await?;
+
+        let mut tx = self.begin_importing().await?;
+        self.project_sources(&mut tx).await?;
+        self.record_projection(&mut tx, projected).await?;
+        self.fence.recheck()?;
+        tx.commit().await?;
+        observe(|stats| stats.database += started.elapsed());
+        Ok(projected)
+    }
+
+    async fn existing_projection(&self) -> Result<Option<Digest>> {
         let (mut tx, mode) = self.begin().await?;
         self.require_capture(&mut tx).await?;
         self.require_parts(&mut tx).await?;
@@ -30,35 +58,20 @@ impl Importer {
             if mode != "read_only" {
                 return Err(Error::Fenced);
             }
-            return projected
+            let digest = projected
                 .try_into()
-                .map_err(|_| Error::Unproved("projection digest"));
+                .map_err(|_| Error::Unproved("projection digest"))?;
+            if digest != self.projection_digest()? {
+                return Err(Error::Conflict("stored projection version or inputs"));
+            }
+            tx.commit().await?;
+            return Ok(Some(digest));
         }
         if mode != "importing" {
             return Err(Error::Fenced);
         }
         tx.commit().await?;
-        self.prepare_managed_references().await?;
-        let mut tx = self.begin_importing_projection().await?;
-        self.reserve(&mut tx, self.projection_charge()?).await?;
-        tx.commit().await?;
-
-        let mut tx = self.begin_importing_projection().await?;
-        self.project_sources(&mut tx).await?;
-        let projected = self.projection_digest()?;
-        self.record_projection(&mut tx, projected).await?;
-        self.fence.recheck()?;
-        tx.commit().await?;
-        Ok(projected)
-    }
-
-    async fn begin_importing_projection(&self) -> Result<Transaction<'static, Postgres>> {
-        let (mut tx, mode) = self.begin().await?;
-        self.require_capture(&mut tx).await?;
-        if mode != "importing" {
-            return Err(Error::Fenced);
-        }
-        Ok(tx)
+        Ok(None)
     }
 
     async fn project_sources(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
@@ -91,6 +104,9 @@ impl Importer {
         self.project_storage(tx)
             .await
             .map_err(|error| error.at("storage references"))?;
+        sqlx::raw_sql(include_str!("project/indexes.sql"))
+            .execute(&mut **tx)
+            .await?;
         sqlx::query("SET CONSTRAINTS ALL IMMEDIATE")
             .execute(&mut **tx)
             .await?;
@@ -113,7 +129,7 @@ impl Importer {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(digest(&canonical(&(
-            "checklist-move-projection-v1",
+            "checklist-move-projection-v6",
             self.destination,
             self.bundle.manifest,
             self.bundle.snapshot,
@@ -146,25 +162,37 @@ impl Importer {
     async fn project_events(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
         let mut page = Page::new("records/events--events.ndjson");
         let mut months = BTreeMap::new();
+        let roles = partition_roles(tx).await?;
         while let Some(lines) = page.next(tx).await? {
             for row in lines {
-                project_event(tx, &row, &mut months).await?;
+                project_event(tx, &row, &mut months, roles.as_ref()).await?;
             }
         }
         Ok(())
     }
 }
 
+async fn partition_roles(db: &mut PgConnection) -> Result<Option<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT pg_get_userbyid(relowner)::text,current_setting('role')
+         FROM pg_class WHERE oid='checklist.events'::regclass
+           AND pg_get_userbyid(relowner)<>current_user",
+    )
+    .fetch_optional(db)
+    .await?)
+}
+
 async fn project_event(
     tx: &mut Transaction<'_, Postgres>,
     row: &Line,
     months: &mut BTreeMap<(i32, time::Month), ()>,
+    roles: Option<&(String, String)>,
 ) -> Result<()> {
     use super::bundle::{integer, text_key, timestamp};
     let at = timestamp(text_key(&row.body["occurred_at"])?)?;
     let month = (at.year(), at.month());
     if let std::collections::btree_map::Entry::Vacant(entry) = months.entry(month) {
-        create_month(tx, month).await?;
+        create_month(tx, month, roles).await?;
         entry.insert(());
     }
     let seq = integer(&row.key[0])?;
@@ -179,9 +207,7 @@ async fn project_event(
         .ok_or(Error::Invalid("event payload object"))?;
     // Swift can scope an event to a project without an entity, as
     // with backup history. Conversations need a participant check.
-    let known = !(data.len() == 2
-        && data.get("result_redacted").and_then(|v| v.as_bool()) == Some(true)
-        && data.get("reason").and_then(|v| v.as_str()) == Some("unrecognized_event_variant"));
+    let known = row.known_event()?;
     if data.get("origin").and_then(|v| v.as_str()) == Some("owner_verified") {
         data.insert("origin".into(), "legacy_human".into());
     }
@@ -210,7 +236,11 @@ async fn project_event(
     Ok(())
 }
 
-async fn create_month(db: &mut PgConnection, (year, month): (i32, time::Month)) -> Result<()> {
+async fn create_month(
+    db: &mut PgConnection,
+    (year, month): (i32, time::Month),
+    roles: Option<&(String, String)>,
+) -> Result<()> {
     use time::{Date, Month};
     if !(1..=9998).contains(&year) {
         return Err(Error::Invalid("event partition year"));
@@ -226,7 +256,25 @@ async fn create_month(db: &mut PgConnection, (year, month): (i32, time::Month)) 
         "CREATE TABLE IF NOT EXISTS checklist.{table} PARTITION OF checklist.events
             FOR VALUES FROM ('{first} 00:00:00+00') TO ('{next} 00:00:00+00')",
     );
-    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl)).execute(db).await?;
+    // PostgreSQL chooses the creation ACL from the effective role. Scope
+    // the switch to the DDL and let transaction rollback undo it on failure.
+    if let Some((owner, _)) = roles {
+        set_partition_role(db, owner).await?;
+    }
+    sqlx::raw_sql(sqlx::AssertSqlSafe(ddl))
+        .execute(&mut *db)
+        .await?;
+    if let Some((_, previous)) = roles {
+        set_partition_role(db, previous).await?;
+    }
+    Ok(())
+}
+
+async fn set_partition_role(db: &mut PgConnection, role: &str) -> Result<()> {
+    sqlx::query("SELECT set_config('role',$1,true)")
+        .bind(role)
+        .execute(db)
+        .await?;
     Ok(())
 }
 
@@ -259,10 +307,18 @@ impl Page {
         };
         self.after = *last;
         rows.into_iter()
-            .map(|(_, line)| super::parse(&line))
+            .map(|(_, line)| read_projected_line(&line))
             .collect::<Result<Vec<_>>>()
             .map(Some)
     }
+}
+
+fn read_projected_line(line: &[u8]) -> Result<Line> {
+    observe(|stats| {
+        stats.projection_rows += 1;
+        stats.projection_read_bytes += line.len() as u64;
+    });
+    super::parse(line)
 }
 
 pub(super) fn pg_text(value: &serde_json::Value) -> Result<&str> {
@@ -312,6 +368,10 @@ pub(super) async fn split<'a>(
         .bind(data)
         .execute(&mut *db)
         .await?;
+        observe(|stats| {
+            stats.payload_bytes += data.len() as u64;
+            stats.database_part(data.len());
+        });
     }
     Ok((None, Some(id)))
 }
@@ -331,11 +391,14 @@ async fn epic_proof(
             serde_json::Value::Array(items) => pending.extend(items),
             serde_json::Value::Object(fields) => {
                 pending.extend(fields.values());
-                candidates.extend(fields.keys().map(String::as_str).filter(|s| s.len() <= 512));
+                candidates.extend(
+                    fields
+                        .keys()
+                        .map(String::as_str)
+                        .filter(|s| literal_reference(s)),
+                );
             }
-            serde_json::Value::String(text) if text.len() <= 512 && !text.contains('\0') => {
-                candidates.push(text)
-            }
+            serde_json::Value::String(text) if literal_reference(text) => candidates.push(text),
             _ => {}
         }
     }
@@ -349,7 +412,8 @@ async fn epic_proof(
     if let Some(reason) = reason {
         sqlx::query(
             "INSERT INTO checklist.epic_unproven_sources (source_kind,source_id,source_project_id,reason)
-             VALUES ($1,$2,$3,$4)",
+             VALUES ($1,$2,$3,$4)
+             ON CONFLICT (source_project_id,source_kind,source_id) DO UPDATE SET reason=EXCLUDED.reason",
         ).bind(kind).bind(id).bind(project).bind(reason).execute(&mut *db).await?;
     }
     if !candidates.is_empty() {
@@ -360,4 +424,8 @@ async fn epic_proof(
         ).bind(kind).bind(id).bind(project).bind(&candidates).execute(db).await?;
     }
     Ok(())
+}
+
+fn literal_reference(value: &str) -> bool {
+    !value.is_empty() && value.len() <= 512 && !value.contains('\0')
 }

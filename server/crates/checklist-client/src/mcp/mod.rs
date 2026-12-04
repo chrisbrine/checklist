@@ -11,14 +11,13 @@ use crate::commands::{
 use http::post;
 use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 use tokio::time::Instant;
 use uuid::Uuid;
 
 pub const PROTOCOL: &str = "2026-07-28";
 const COMMAND_ID: &str = "checklist/command-id";
 const COMMAND_ADMISSION: &str = "checklist/command-admission";
-const WRITE_ATTEMPT: Duration = Duration::from_secs(22);
 const MAX_PENDING: usize = 32;
 
 pub fn rpc_error(id: Value, code: i64, message: &str) -> Value {
@@ -110,6 +109,7 @@ pub struct Mcp {
     session: Session,
     catalog: HashMap<String, Tool>,
     pending: HashMap<Uuid, Pending>,
+    stages: channel::StageReceipts,
 }
 
 impl Mcp {
@@ -118,12 +118,19 @@ impl Mcp {
             session,
             catalog: HashMap::new(),
             pending: HashMap::new(),
+            stages: channel::StageReceipts::default(),
         }
     }
 
     pub async fn exchange(&mut self, request: Value) -> Value {
-        self.exchange_with_dispatch(request, None, async |_| Ok(()))
-            .await
+        let mut verify = async |_| Ok(None);
+        self.exchange_with_dispatch(
+            request,
+            None,
+            async |_| Ok(()),
+            &mut channel::LiveBinding::new(None, &mut verify),
+        )
+        .await
     }
 
     async fn exchange_with_dispatch(
@@ -131,6 +138,10 @@ impl Mcp {
         request: Value,
         deadline: Option<Instant>,
         dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
     ) -> Value {
         let id = request.get("id").cloned().unwrap_or(Value::Null);
         let method = request["method"].as_str().unwrap_or("");
@@ -142,7 +153,7 @@ impl Mcp {
             return rpc_error(id, -32602, "Invalid params");
         }
         let outcome = match method {
-            "tools/call" => self.tool(&id, &mut params, deadline, dispatch).await,
+            "tools/call" => self.tool(&id, &mut params, deadline, dispatch, check).await,
             "tools/list" => self.catalog_page(&id, &params, deadline).await,
             "resources/list" | "resources/read" | "ping" => {
                 self.http(&id, method, &params, deadline).await
@@ -172,32 +183,27 @@ impl Mcp {
         params: &mut Value,
         deadline: Option<Instant>,
         dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
     ) -> Result<Value, Error> {
+        if attachment_metadata_call(params) {
+            dispatch(None).await?;
+            check.verify().await?;
+            return self.http(id, "tools/call", params, deadline).await;
+        }
         let ToolIntent {
             name,
             logical_args,
             arg_field,
             prior_id,
         } = ToolIntent::parse(params)?;
-        let explicit_write = prior_id.filter(|_| !channel::receipt_read(&name));
-        let prior = prior_id.and_then(|command| self.pending.get(&command));
-        let tool = match prior.filter(|pending| pending.name == name) {
-            Some(pending) => Tool {
-                read_only: false,
-                id_in_arguments: pending.id_in_arguments,
-            },
-            None => match self.tool_spec(&name, deadline).await {
-                Ok(Some(tool)) if !tool.read_only => tool,
-                Ok(None) if let Some(command) = explicit_write => {
-                    return Err(Error::Unknown(command));
-                }
-                Err(error) => return Err(explicit_write.map_or(error, Error::Unknown)),
-                // Forward reads and absent names for the server's scoped decision.
-                _ => {
-                    dispatch(None).await?;
-                    return self.http(id, "tools/call", params, deadline).await;
-                }
-            },
+        let Some(tool) = self.write_spec(&name, prior_id, deadline).await? else {
+            // Forward reads and absent names for the server's scoped decision.
+            dispatch(None).await?;
+            check.verify().await?;
+            return self.http(id, "tools/call", params, deadline).await;
         };
 
         if let Some(command) = prior_id
@@ -209,7 +215,10 @@ impl Mcp {
             dispatch(Some(command))
                 .await
                 .map_err(|_| Error::Unknown(command))?;
-            let reply = self.pending_reply(id, params, command, deadline).await;
+            check.verify().await.map_err(|_| Error::Unknown(command))?;
+            let reply = self
+                .pending_reply(id, params, command, deadline, check)
+                .await;
             return proven_reply(reply, command);
         }
 
@@ -226,12 +235,38 @@ impl Mcp {
         dispatch(Some(command))
             .await
             .map_err(|error| prior_id.map_or(error, Error::Unknown))?;
+        check
+            .verify()
+            .await
+            .map_err(|error| prior_id.map_or(error, Error::Unknown))?;
         if let Some(pending) = new_pending {
             self.pending.insert(command, pending);
         }
 
-        self.finish_write(id, params, command, deadline, prior_id.is_some())
+        self.finish_write(id, params, command, (deadline, prior_id.is_some()), check)
             .await
+    }
+
+    async fn write_spec(
+        &mut self,
+        name: &str,
+        prior_id: Option<Uuid>,
+        deadline: Option<Instant>,
+    ) -> Result<Option<Tool>, Error> {
+        let prior = prior_id.and_then(|command| self.pending.get(&command));
+        if let Some(pending) = prior.filter(|pending| pending.name == name) {
+            return Ok(Some(Tool {
+                read_only: false,
+                id_in_arguments: pending.id_in_arguments,
+            }));
+        }
+        let explicit_write = prior_id.filter(|_| !channel::receipt_read(name));
+        match self.tool_spec(name, deadline).await {
+            Ok(Some(tool)) => Ok((!tool.read_only).then_some(tool)),
+            Ok(None) if let Some(command) = explicit_write => Err(Error::Unknown(command)),
+            Ok(None) => Ok(None),
+            Err(error) => Err(explicit_write.map_or(error, Error::Unknown)),
+        }
     }
 
     async fn admission(
@@ -282,13 +317,20 @@ impl Mcp {
         id: &Value,
         params: &Value,
         command: Uuid,
-        deadline: Option<Instant>,
-        replay: bool,
+        (deadline, replay): (Option<Instant>, bool),
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
     ) -> Result<Value, Error> {
-        let first = self.pending_reply(id, params, command, deadline).await;
+        let first = self
+            .pending_reply(id, params, command, deadline, check)
+            .await;
         let lost = first.as_ref().is_err_and(Error::uncertain);
         let reply = if lost {
-            self.pending_reply(id, params, command, deadline).await
+            check.verify().await.map_err(|_| Error::Unknown(command))?;
+            self.pending_reply(id, params, command, deadline, check)
+                .await
         } else {
             first
         };
@@ -314,39 +356,6 @@ impl Mcp {
         reply
     }
 
-    async fn pending_reply(
-        &self,
-        id: &Value,
-        params: &Value,
-        command: Uuid,
-        deadline: Option<Instant>,
-    ) -> Result<Value, Error> {
-        let reply = post(
-            &self.session,
-            id,
-            "tools/call",
-            params,
-            WRITE_ATTEMPT,
-            deadline,
-        )
-        .await?;
-        let result = &reply["result"];
-        let data = &result["structuredContent"];
-        if let Some(server_id) = data.get("command_id")
-            && existing_id(Some(server_id)).ok() != Some(Some(command))
-        {
-            return Err(Error::Protocol("command reply has a different ID"));
-        }
-        if known_outcome(data, command).is_none()
-            && data["command_outcome"] != "unknown"
-            && result["isError"] != true
-            && reply["error"]["code"] != -32602
-        {
-            return Err(Error::Protocol("missing command outcome"));
-        }
-        Ok(reply)
-    }
-
     async fn http(
         &self,
         id: &Value,
@@ -355,6 +364,69 @@ impl Mcp {
         deadline: Option<Instant>,
     ) -> Result<Value, Error> {
         post(&self.session, id, method, params, REQUEST_TIME, deadline).await
+    }
+}
+
+fn asset_replay_reply(reply: Value, replay: Option<Uuid>) -> Value {
+    let code = reply["result"]["structuredContent"]["error"]["code"].as_str();
+    if let Some(command) = replay
+        && matches!(
+            code,
+            Some("FILE_ACCESS_REQUIRED" | "NOT_AUTHORIZED" | "SOURCE_CAPTURE_FAILED")
+        )
+    {
+        return unknown_outcome(reply["id"].clone(), command);
+    }
+    reply
+}
+
+#[cfg(test)]
+#[test]
+fn local_asset_replay_keeps_the_command_id_when_access_is_lost() {
+    let command = Uuid::from_u128(42);
+    let reply = tool_error(json!(1), "FILE_ACCESS_REQUIRED", "asset unavailable", None);
+    assert_eq!(
+        asset_replay_reply(reply.clone(), Some(command)),
+        unknown_outcome(json!(1), command)
+    );
+    assert_eq!(asset_replay_reply(reply.clone(), None), reply);
+}
+
+fn attachment_metadata_call(params: &Value) -> bool {
+    params["name"] == "attachment_read"
+        && params["arguments"]
+            .get("representation")
+            .is_none_or(|value| value == "metadata")
+}
+
+#[cfg(test)]
+#[test]
+fn attachment_metadata_bypasses_broker_command_admission() {
+    for (name, args, read) in [
+        ("attachment_read", json!({"attachment_id":"a"}), true),
+        (
+            "attachment_read",
+            json!({"representation":"metadata"}),
+            true,
+        ),
+        (
+            "attachment_read",
+            json!({"representation":"original"}),
+            false,
+        ),
+        (
+            "attachment_read",
+            json!({"representation":"preview"}),
+            false,
+        ),
+        ("attachment_read", json!({"representation":null}), false),
+        ("attachment_read_release", json!({}), false),
+    ] {
+        assert_eq!(
+            attachment_metadata_call(&json!({"name":name,"arguments":args})),
+            read,
+            "{name}: {args}"
+        );
     }
 }
 

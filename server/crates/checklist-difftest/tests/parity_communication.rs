@@ -5,8 +5,10 @@ pub mod identity_fixture;
 
 mod parity {
     mod communication;
+    mod communication_fixture;
     mod delivery;
-    mod streams;
+    #[path = "streams/owner_events.rs"]
+    mod owner_events;
     mod tickets;
     mod upload;
     mod work_fence;

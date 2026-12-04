@@ -92,15 +92,22 @@ pub(super) struct Peer {
 
 #[derive(Clone, Default)]
 pub(super) struct TransportOutput {
-    authority: Arc<OnceLock<StreamAuthority>>,
+    authority: Arc<OnceLock<ResponseAuthority>>,
     pub(super) receipt_wait: ReceiptWaitDeadline,
     #[cfg(test)]
     probe: Arc<tests::WriteProbe>,
 }
 
+struct ResponseAuthority {
+    check: StreamAuthority,
+    streaming: bool,
+}
+
 impl TransportOutput {
-    pub(super) fn install(&self, authority: StreamAuthority) -> bool {
-        self.authority.set(authority).is_ok()
+    pub(super) fn install(&self, check: StreamAuthority, streaming: bool) -> bool {
+        self.authority
+            .set(ResponseAuthority { check, streaming })
+            .is_ok()
     }
 }
 
@@ -138,7 +145,12 @@ impl LimitedStream {
     }
 
     fn record_activity(&mut self) {
-        let idle = if self.output.authority.get().is_some() {
+        let idle = if self
+            .output
+            .authority
+            .get()
+            .is_some_and(|authority| authority.streaming)
+        {
             STREAM_IDLE
         } else {
             CONNECTION_IDLE
@@ -175,12 +187,15 @@ impl LimitedStream {
         // Wait for socket capacity before checking the primary. Never reuse
         // that check after WouldBlock, including for ciphertext held by TLS.
         let writable = self.stream.poll_write_ready(context);
-        #[cfg(test)]
         if writable.is_pending() {
+            self.write_check = None;
+            #[cfg(test)]
             self.output.probe.blocked.notify_one();
         }
         ready!(writable)?;
-        let check = self.write_check.get_or_insert_with(|| authority.check());
+        let check = self
+            .write_check
+            .get_or_insert_with(|| authority.check.check());
         let allowed = ready!(check.as_mut().poll(context));
         self.write_check = None;
         if !allowed {
@@ -286,8 +301,13 @@ impl AsyncWrite for LimitedStream {
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        self.check_write(context)?;
-        Pin::new(&mut self.stream).poll_flush(context)
+        let flush = match self.authorize_write(context) {
+            Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_flush(context),
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => Poll::Pending,
+        };
+        let pending = flush.is_pending();
+        self.record_write(context, flush, pending)
     }
 
     fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {

@@ -145,16 +145,23 @@ It hashes the ordered server source and fixture paths and their contents.
 Set `CHECKLIST_3I_REFERENCE_DIR` and `CHECKLIST_3I_CANDIDATE` on the
 service-gate invocation to send the reference manifest and output to its disposable runner.
 The upload refuses a changed source digest. Use `CHECKLIST_SERVICE_GATE=catalog` for
-`catalog.json`. For `3A-result.json`, select one of `parity_communication`,
-`parity_media`, `parity_storage` or `parity_workflow`.
+`catalog.json`. For `3A-result.json`, select `parity` or an individual parity target.
 
-The legacy `CHECKLIST_SERVICE_GATE=parity` selector runs all four targets. For a focused
+The legacy `CHECKLIST_SERVICE_GATE=parity` selector runs all seven targets.
+`parity_projects` holds the assembled project and ticket cases. For a focused
 parity run, `CHECKLIST_3I_CASES` takes comma-separated exact libtest names. The runner
 resolves those names against the selected binaries and rejects unknown names before any
 case starts. `CHECKLIST_3I_PARITY_SCOPE` still filters by original libtest module names
 for `core` and `media-storage`. The exact-case helper accepts the same parity selectors.
-Catalog, projects, activity, communication, authority and review also accept exact case
-filters. A focused rerun records only the cases it selected.
+The helper also accepts `catalog_scoped` for scoped catalog calls and `scenarios` for
+the end-to-end cycles. A focused rerun records only the cases it selected.
+
+The assembled runner supplies the pinned disposable Garage image and configuration to
+the fixture launcher. Each launch provisions a protected transfer receipt for its exact
+TLS origin and store identity. The assembled test binaries run as root in their test
+container to write the receipt. Cargo and the other test binaries use the slot user.
+Local stdio protocol cases use the `checklist-stdio-fixture` example linked to the shim
+library. Native discovery and signed Mac supervisor checks have separate fixtures.
 
 The database-only `media_decisions_terminal` gate contains the two terminal cases
 previously in `media_decisions`. It uses the shared media round fixtures.

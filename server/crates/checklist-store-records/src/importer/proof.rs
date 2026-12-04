@@ -15,6 +15,11 @@ use std::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+mod enrollment;
+mod verification;
+pub use enrollment::CutoverOwner;
+use verification::verification_target;
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Signed<T> {
@@ -47,7 +52,7 @@ pub(super) fn verify(key: &[u8], message: &[u8], signature: &[u8]) -> Result<()>
         .map_err(|_| Error::Unproved("signature"))
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct IndependentVerification {
     pub destination: Destination,
@@ -56,6 +61,7 @@ pub struct IndependentVerification {
     pub source_fence: Uuid,
     pub source_fence_digest: Digest,
     pub manifest_digest: Digest,
+    /// Digest of the committed projection and the current verification identity.
     pub projected_digest: Digest,
     pub target_graph_digest: Digest,
     pub discrepancies: u64,
@@ -68,6 +74,7 @@ pub struct CutoverApproval {
     pub destination: Destination,
     pub owner_device: String,
     pub owner_generation: i64,
+    /// Legacy signed field retained for wire compatibility. It does not gate promotion.
     pub expires_at: String,
 }
 
@@ -79,6 +86,7 @@ impl Importer {
         &self,
         independent_verifier_key: &[u8],
         source_fence: &Path,
+        setup: Option<&CutoverOwner>,
         verification: &Signed<IndependentVerification>,
         approval: &Signed<CutoverApproval>,
     ) -> Result<()> {
@@ -105,32 +113,15 @@ impl Importer {
         self.verify_namespace(false).await?;
         let (mut tx, mode) = self.begin().await?;
         self.require_capture(&mut tx).await?;
-        let (principal, owner_key) =
-            owner_key(&mut tx, &owner.owner_device, owner.owner_generation).await?;
-        if owner_key == independent_verifier_key || principal.is_empty() {
-            return Err(Error::Unproved(
-                "independent verifier must be distinct from owner device",
-            ));
-        }
-        approval.verify("owner-cutover-approval", &owner_key)?;
         let exact = digest(&canonical(&(verification, approval))?);
-        let recorded: (Option<Vec<u8>>, Option<Vec<u8>>) = sqlx::query_as(
-            "SELECT projected_digest::bytea,approved_evidence::bytea FROM checklist.move_import FOR UPDATE",
-        ).fetch_one(&mut *tx).await?;
-        if recorded.0.as_deref() != Some(&seal.projected_digest[..]) {
-            return Err(Error::Unproved("destination projection digest"));
+        let recorded = verification_target(&mut tx).await?;
+        if recorded.binding != seal.projected_digest {
+            return Err(Error::Unproved("current verification run and namespace"));
         }
-        if mode == "writable" {
-            if recorded.1.as_deref() == Some(&exact[..]) {
-                tx.commit().await?;
-                return Ok(());
-            }
-            return Err(Error::Conflict("different promotion receipt"));
-        }
-        if mode != "read_only" || recorded.1.is_some() {
+        if mode != "read_only" || recorded.approved.is_some() {
             return Err(Error::Fenced);
         }
-        require_fresh(&mut tx, &owner.expires_at).await?;
+        approve_owner(&mut tx, setup, approval, independent_verifier_key).await?;
         self.record_promotion(&mut tx, exact).await?;
         fence.recheck()?;
         tx.commit().await?;
@@ -142,25 +133,65 @@ impl Importer {
             .bind(&exact[..])
             .execute(&mut *db)
             .await?;
-        let promoted = sqlx::query(
+        let promoted: Option<time::OffsetDateTime> = sqlx::query_scalar(
             "UPDATE checklist.promotion_boundary SET promoted_at=clock_timestamp()
              WHERE source_snapshot_id=$1 AND source_fence_id=$2 AND target_incarnation=$3
                AND promoted_at IS NULL AND NOT semantic_write_seen AND NOT external_effect_admitted
-               AND NOT EXISTS (SELECT FROM checklist.events_default)",
+               AND NOT EXISTS (SELECT FROM checklist.events_default)
+             RETURNING promoted_at",
         )
         .bind(&self.bundle.snapshot[..])
         .bind(self.bundle.fence)
         .bind(self.destination.incarnation)
-        .execute(&mut *db)
+        .fetch_optional(&mut *db)
         .await?;
-        if promoted.rows_affected() != 1 {
-            return Err(Error::Unproved("intact target promotion boundary"));
-        }
+        let cutover = promoted.ok_or(Error::Unproved("intact target promotion boundary"))?;
+        start_cutover_replay(db, cutover).await?;
         sqlx::query("UPDATE checklist.installation SET admission_mode='writable'")
             .execute(&mut *db)
             .await?;
         Ok(())
     }
+}
+
+async fn approve_owner(
+    db: &mut PgConnection,
+    setup: Option<&CutoverOwner>,
+    approval: &Signed<CutoverApproval>,
+    verifier: &[u8],
+) -> Result<()> {
+    if let Some(owner) = setup {
+        return owner.enroll(db, approval, verifier).await;
+    }
+    let decision = &approval.statement;
+    let (principal, key) = owner_key(db, &decision.owner_device, decision.owner_generation).await?;
+    if key == verifier || principal.is_empty() {
+        return Err(Error::Unproved(
+            "independent verifier must be distinct from owner device",
+        ));
+    }
+    approval.verify("owner-cutover-approval", &key)
+}
+
+async fn start_cutover_replay(db: &mut PgConnection, cutover: time::OffsetDateTime) -> Result<()> {
+    let deadline = cutover
+        .checked_add(time::Duration::days(30))
+        .ok_or(Error::Invalid("cutover replay deadline overflow"))?;
+    sqlx::query(
+        "UPDATE checklist.commands SET replay_until=$1
+         WHERE legacy_digest IS NOT NULL AND state IN ('succeeded','failed') AND replay_until IS NULL",
+    )
+    .bind(deadline)
+    .execute(&mut *db)
+    .await?;
+    sqlx::query(
+        "UPDATE checklist.operations SET interruption_replay_until=$1
+         WHERE legacy_intent_digest IS NOT NULL AND interruption_replay_until='infinity'::timestamptz",
+    )
+    .bind(deadline)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn owner_key(

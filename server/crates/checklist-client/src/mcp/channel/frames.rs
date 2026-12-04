@@ -1,6 +1,6 @@
 use crate::commands::FRAME_BYTES;
 use serde_json::Value;
-use std::io;
+use std::{future::poll_fn, io, pin::pin, task::Poll};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 pub async fn read_frame(
@@ -43,6 +43,20 @@ pub async fn read_value(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<V
         .await?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "Checklist channel closed"))?;
     decode_frame(&bytes)
+}
+
+pub(super) async fn refresh_frame(
+    next: impl Future<Output = io::Result<Option<Vec<u8>>>>,
+) -> io::Result<Option<Vec<u8>>> {
+    // Drain an already queued frame without waiting for an idle revoked caller.
+    let mut next = pin!(next);
+    poll_fn(|context| {
+        Poll::Ready(match next.as_mut().poll(context) {
+            Poll::Ready(frame) => frame,
+            Poll::Pending => Ok(None),
+        })
+    })
+    .await
 }
 
 pub fn decode_frame(bytes: &[u8]) -> io::Result<Value> {

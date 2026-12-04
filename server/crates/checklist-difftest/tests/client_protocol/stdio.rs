@@ -44,7 +44,10 @@ impl Shim {
         socket: Option<&StdUnixStream>,
         args: &[&str],
     ) -> Self {
-        let mut command = Command::new(binary);
+        // Native discovery rejects this user-owned socket on every platform.
+        // Inject it only in the standalone fixture using the same shim engine.
+        let injected = socket.map(|_| injected_binary());
+        let mut command = Command::new(injected.as_deref().unwrap_or(binary));
         command
             .args(["--server", origin, "mcp"])
             .args(args)
@@ -148,15 +151,27 @@ pub(super) fn binary() -> PathBuf {
                 .unwrap()
                 .join("checklist")
         });
-    if !path.is_file() {
-        // Same convention as the other service gates: skip, and let service-gates.sh run it.
-        use std::io::Write;
-        let _ = writeln!(
-            std::io::stderr(),
-            "client_protocol skipped: CHECKLIST_5B_SHIM unset and no built checklist binary"
-        );
-        std::process::exit(0);
-    }
+    assert!(
+        path.is_file(),
+        "build the Checklist binary or set CHECKLIST_5B_SHIM: {}",
+        path.display()
+    );
+    path
+}
+
+fn injected_binary() -> PathBuf {
+    let path = std::env::var_os("CHECKLIST_5B_TEST_SHIM")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            binary()
+                .with_file_name("examples")
+                .join("checklist-stdio-fixture")
+        });
+    assert!(
+        path.is_file(),
+        "build the production-linked synthetic shim and set CHECKLIST_5B_TEST_SHIM: {}",
+        path.display()
+    );
     path
 }
 

@@ -1,8 +1,11 @@
 use super::*;
+use crate::source_capture::{paths::open_git_root as open_root, workspace::identity};
+use checklist_client::commands::BrokerBinding;
 use serde_json::json;
 use std::{
     fs::{self, OpenOptions},
     os::unix::fs::{PermissionsExt, symlink},
+    path::PathBuf,
     process::Command,
 };
 use uuid::Uuid;

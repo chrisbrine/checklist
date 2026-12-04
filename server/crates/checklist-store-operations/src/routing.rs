@@ -17,6 +17,8 @@ const PROJECT_METHODS: &[&str] = &[
     "epic_delete",
     "media_type_adopt",
     "media_type_retire",
+    "project_settings_save",
+    "project_icon_import",
 ];
 
 const PRODUCTION_METHODS: &[&str] = &[

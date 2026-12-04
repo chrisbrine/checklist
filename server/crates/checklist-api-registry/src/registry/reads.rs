@@ -1,5 +1,9 @@
 mod communication;
 mod named;
+pub(in crate::registry) mod query;
+mod validation;
+
+pub(super) use query::typed_query;
 
 pub(super) use communication::{all_inbox, project_inbox};
 use communication::{deliveries, human_request};
@@ -17,7 +21,7 @@ use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
 use checklist_store_runtime::identity::ActivityAuthority;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 pub(super) const SESSION_LIST: &str = "/v1/projects/{project_id}/sessions";
 pub(super) const POLICY_PREVIEW: &str = "/v1/commands/policy_preview";
@@ -63,16 +67,8 @@ fn workflow_routes(mut router: Router<Registry>) -> Router<Registry> {
             get(
                 move |State(registry): State<Registry>,
                       Path((project, value)): Path<(String, String)>,
-                      Query(query): Query<Vec<(String, String)>>,
                       request: Request| {
-                    workflow(
-                        registry,
-                        request,
-                        method,
-                        project,
-                        Some((selector, value)),
-                        query,
-                    )
+                    workflow(registry, request, method, project, Some((selector, value)))
                 },
             ),
         );
@@ -80,11 +76,8 @@ fn workflow_routes(mut router: Router<Registry>) -> Router<Registry> {
     router.route(
         checklist_api::review::BATCH_LIST,
         get(
-            |State(registry): State<Registry>,
-             Path(project): Path<String>,
-             Query(query): Query<Vec<(String, String)>>,
-             request: Request| {
-                workflow(registry, request, "batch_list", project, None, query)
+            |State(registry): State<Registry>, Path(project): Path<String>, request: Request| {
+                workflow(registry, request, "batch_list", project, None)
             },
         ),
     )
@@ -96,11 +89,10 @@ async fn workflow(
     method: &'static str,
     project: String,
     selector: Option<(&'static str, String)>,
-    query: Vec<(String, String)>,
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let mut fields = query_arguments(query)?;
+        let mut fields = validation::query_arguments(&parts.uri, method)?;
         if fields
             .get("project_id")
             .is_some_and(|value| value != &project)
@@ -130,12 +122,11 @@ async fn workflow(
 async fn session_list(
     State(registry): State<Registry>,
     Path(project): Path<String>,
-    Query(query): Query<Vec<(String, String)>>,
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let mut fields = query_arguments(query)?;
+        let mut fields = validation::query_arguments(&parts.uri, "session_list")?;
         if fields.get("project_id").is_some() {
             return Err(Error::InvalidInput.into());
         }
@@ -281,9 +272,14 @@ struct Resume {
 
 async fn events(
     State(registry): State<Registry>,
-    Query(query): Query<Resume>,
+    query: Result<Query<Resume>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let query = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let (parts, _) = request.into_parts();
     let mut response = match bearer(&parts.headers)
         .and_then(|access| ActivityAuthority::new(registry.0.config.identity.clone(), access))
@@ -307,9 +303,17 @@ async fn events(
 async fn history(
     State(registry): State<Registry>,
     Path(project): Path<String>,
-    Query(input): Query<checklist_api::activity::HistoryInput>,
+    query: Result<
+        Query<checklist_api::activity::HistoryInput>,
+        axum::extract::rejection::QueryRejection,
+    >,
     request: Request,
 ) -> Response {
+    let input = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let (parts, _) = request.into_parts();
     let ext = &parts.extensions;
     let result = async {
@@ -346,9 +350,14 @@ struct TriageQuery {
 async fn triages(
     State(registry): State<Registry>,
     Path(project): Path<String>,
-    Query(args): Query<TriageQuery>,
+    query: Result<Query<TriageQuery>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let args = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let (parts, _) = request.into_parts();
     let result = async {
         let access = bearer(&parts.headers)?;
@@ -417,12 +426,11 @@ async fn backup_receipt(
 async fn query(
     State(registry): State<Registry>,
     Path(method): Path<String>,
-    Query(raw): Query<Vec<(String, String)>>,
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let args = query_arguments(raw)?;
+        let args = validation::query_arguments(&parts.uri, &method)?;
         if matches!(method.as_str(), "policy_preview" | "session_list") {
             return Err(Error::NotFound.into());
         }
@@ -437,19 +445,8 @@ async fn query(
     }
 }
 
-fn query_arguments(query: Vec<(String, String)>) -> Result<Value, Error> {
-    let mut fields = serde_json::Map::new();
-    for (key, raw) in query {
-        let value = match key.as_str() {
-            "limit" | "revision" => json!(raw.parse::<i64>().map_err(|_| Error::InvalidInput)?),
-            "archived" | "include_archived" => {
-                json!(raw.parse::<bool>().map_err(|_| Error::InvalidInput)?)
-            }
-            _ => json!(raw),
-        };
-        if fields.insert(key, value).is_some() {
-            return Err(Error::InvalidInput);
-        }
-    }
-    Ok(Value::Object(fields))
-}
+#[cfg(test)]
+mod query_rejection_tests;
+
+#[cfg(test)]
+mod validation_tests;

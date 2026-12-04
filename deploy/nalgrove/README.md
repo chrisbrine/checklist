@@ -17,6 +17,7 @@ rsync -rlc --chmod=Dgo+rx,Fgo+r --rsync-path='sudo rsync' \
 (cd stacks/checklist && shasum -a 256 compose.yml garage.toml init.sh manage.sh \
   ingress.conf.example managed-lifecycle.json prep.caddy probe.sh \
   recovery-entrypoint.sh recovery-guard.c check-backup.py install-age.py \
+  checklist-api-cert.path checklist-api-cert.service stage-api-tls.py test-api-tls.py \
   kuma.md kuma-monitors.cjs README.md) |
   ssh Nalgrove 'cd /opt/fleet/stacks/checklist && sha256sum -c'
 ssh Nalgrove sudo chmod 0755 /opt/fleet/stacks/checklist/init.sh /opt/fleet/stacks/checklist/manage.sh
@@ -165,13 +166,15 @@ FROM public._sqlx_migrations ORDER BY version;
 ```
 
 Keep ingress closed during runtime startup. Use the Fleet helper for every
-runtime start, including after a host reboot.
+runtime start, including after a host reboot. Install the rendered Fleet firewall
+first. Its direct API gate starts closed and closes on each firewall reload.
 
 ```sh
 ssh Nalgrove sudo /opt/fleet/stacks/checklist/manage.sh start RELEASE_SHA256 SETTINGS_SLOT
 ```
 
-The helper verifies the release, settings and guard digests. After API
+The helper verifies the release, settings and guard digests. It stages the
+verified Fleet leaf before starting the published API container. After API
 readiness it rechecks backup confidentiality, starts recovery and waits for
 the worker's readiness signal. The mount check is a point-in-time gate at
 startup.
@@ -180,32 +183,55 @@ runtime profiles and reports failure. Docker does not restart recovery
 automatically. Use the helper in place of direct
 Compose create, up, start or restart for the runtime profiles.
 
-The helper attaches Caddy to the API ingress bridge and Kuma to the
-monitoring bridge. Make both attachments persistent for the rollout. Only
-those services join the respective bridge from outside the stack. Provision the three
+The helper attaches Kuma to the monitoring bridge. Provision the three
 Kuma push files and resume the monitors as described in Fleet's `kuma.md`.
-Readiness stays on operator loopback. Do not proxy that path to clients.
+Readiness stays on operator loopback.
 
-Export the exact reviewed `deployment_routes()` registry to JSON records
-with `method`, `path` and `access` fields. From this checkout render the
-candidate API site.
+The API origin is `https://checklist.nalgrove.home.arpa:8443`. Set
+`authority = "checklist.nalgrove.home.arpa:8443"` in the verified
+`server/server.toml`. Keep the TLS listener on `0.0.0.0:8443` and point
+both TLS PEM settings to `/run/fleet/client-tls.pem`. Provision
+`server/client-ca.pem` with the trusted Fleet public CA used by Caddy.
+The root-owned certificate helper checks the name, validity, CA chain and
+key, then atomically replaces the matched PEM bundle with mode `0600` for
+UID `65532`. The API settings directory is mounted read-only. The root
+systemd path unit invokes `manage.sh reload-cert` on Caddy leaf changes.
+It signals the running API after staging and checks the served fingerprint
+on container loopback. Run the activation steps in the Fleet stack README.
+
+Docker publishes the existing LAN address on TCP 8443 to container TCP
+8443. The firewall admits the LAN, the approved tailnet subnet path and
+`fl-r-*` agent bridges through kernel DNAT. Run `manage.sh api-open` at
+the approved qualification step. Run `manage.sh api-close` to fence both
+directions of the direct route. Shared Caddy continues to serve maintenance
+on 443 for the Checklist names.
+
+Both render profiles use the same closed site and need only Fleet's
+`prep.caddy`.
 
 ```sh
-python3 deploy/nalgrove/render-api-site.py /path/to/Fleet/stacks/checklist/prep.caddy \
-  < deployment-routes.json > checklist-client.caddy
+python3 deploy/nalgrove/render-api-site.py --profile application /path/to/Fleet/stacks/checklist/prep.caddy
+python3 deploy/nalgrove/render-api-site.py --profile recovery /path/to/Fleet/stacks/checklist/prep.caddy
 ```
 
-The renderer emits only Client pairs, with 1 MiB ordinary and 8 MiB
-document wire ceilings, a 16 KiB request target ceiling, identity
-encoding and a request header allowlist. It leaves legacy MCP and the
-object origin closed. The Rust server enforces the lower per-route and
-decoded request limits. Qualify the rendered site, install it under
-`/opt/fleet/stacks/checklist/`, and pass that path to `manage.sh route`.
-That command validates the shared Caddy configuration before any reload.
+Both full Caddyfiles discard site access logs and exclude access, reverse-proxy,
+HTTP error and handler trace namespaces from the default runtime sink at every
+level. The HTTP error logger can hold the original request, and the reverse-proxy
+logger can hold the forwarded headers and URI. For a Fleet import, add the line
+from `python3 deploy/nalgrove/render-api-site.py --log-exclude` to `log default`
+in Fleet's global options and to every other persistent runtime sink. Check
+that no more specific include re-enables these namespaces. These exclusions
+also affect the other sites in that Caddy process. Qualify the merged config
+as part of the 8A qualification. Fleet's `manage.sh route` installs the same
+maintenance site from its stack and validates the shared configuration before
+reload.
 
 The object origin needs a dedicated IP:443, a compatible Caddy build with
 `checklist_transfer_guard`, the dedicated Unix socket and Rust edge. The
-ordinary DNS wildcard points to Fleet Caddy today. Qualify the dedicated
+shared profiles serve no object GET or PUT. The dedicated edge owns TLS and
+enforces the 15 min transfer deadline, the 64 KiB two-hop pending-output cap
+and authority checks before each write.
+The ordinary DNS wildcard points to Fleet Caddy today. Qualify the dedicated
 listener, certificate, firewall and database authority before enabling
 `transfer_origin`. Use `checklist-object-listener.service` for the dedicated
 listener and `checklist-transfer-edge@RELEASE_SHA256_SETTINGS_SLOT.service`
@@ -278,7 +304,8 @@ the operator shell.
 ssh Nalgrove sudo /opt/fleet/stacks/checklist/manage.sh rollback compatible RELEASE_SHA256 SETTINGS_SLOT
 ```
 
-The script reads ingress from the current deployment inventory. It stops
+The script reads ingress from the current deployment inventory and closes the
+direct API firewall gate in both directions. It stops
 each configured dedicated listener and requires closure at its own
 address. If shared ingress is enabled, it installs the maintenance site and
 checks both shared hosts over HTTP and HTTPS at the shared address.

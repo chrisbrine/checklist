@@ -8,6 +8,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use checklist_api::activity::StreamAuthority;
 use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_activity_service::activity::HistoryQuery;
@@ -38,40 +39,6 @@ const SESSION_LIMIT: usize = 128;
 const STATUS_URI: &str = "checklist://service/status";
 const PROJECTS_URI: &str = "checklist://projects";
 
-const READS: &[&str] = &[
-    "project_list",
-    "project_resolve",
-    "project_settings_get",
-    "policy_get",
-    "policy_preview",
-    "taxonomy_get",
-    "task_list",
-    "task_get",
-    "task_context",
-    "epic_list",
-    "triage_list",
-    "relation_list",
-    "session_inbox",
-    "session_list",
-    "message_delivery_list",
-    "review_context",
-    "review_prepare",
-    "review_request_get",
-    "history_list",
-    "work_health_get",
-    "batch_list",
-    "batch_get",
-    "review_batch_inputs",
-    "import_receipt_get",
-    "ticket_cleanup_receipts",
-    "cleanup_job_list",
-    "cleanup_job_get",
-    "backup_retention_status",
-    "command_status",
-    "operation_get",
-    "operation_wait",
-];
-
 #[derive(Default)]
 pub(super) struct Sessions(Mutex<BTreeMap<Uuid, Session>>);
 
@@ -82,8 +49,15 @@ struct Session {
     touched: Instant,
 }
 
+struct LegacyBinding {
+    id: Uuid,
+    issuer: String,
+    generation: i64,
+    protocol: &'static str,
+}
+
 impl Sessions {
-    fn open(&self, subject: &Subject, protocol: &'static str) -> Result<Uuid, Error> {
+    fn open(&self, subject: &Subject, protocol: &'static str) -> Result<LegacyBinding, Error> {
         let mut sessions = self.0.lock().map_err(|_| Error::Conflict)?;
         sessions.retain(|_, session| session.touched.elapsed() < IDLE);
         if sessions.len() >= SESSION_LIMIT {
@@ -99,10 +73,20 @@ impl Sessions {
                 touched: Instant::now(),
             },
         );
-        Ok(id)
+        Ok(LegacyBinding {
+            id,
+            issuer: subject.issuer_id().into(),
+            generation: subject.generation(),
+            protocol,
+        })
     }
 
-    fn check(&self, headers: &HeaderMap, subject: &Subject, close: bool) -> Result<(), Error> {
+    fn check(
+        &self,
+        headers: &HeaderMap,
+        subject: &Subject,
+        close: bool,
+    ) -> Result<LegacyBinding, Error> {
         let id = single(headers, "mcp-session-id")?
             .ok_or(Error::NotFound)?
             .parse::<Uuid>()
@@ -119,12 +103,39 @@ impl Sessions {
         if protocol.is_some_and(|protocol| protocol != session.protocol) {
             return Err(Error::InvalidInput);
         }
+        let binding = LegacyBinding {
+            id,
+            issuer: session.issuer.clone(),
+            generation: session.generation,
+            protocol: session.protocol,
+        };
         if close {
             sessions.remove(&id);
         } else {
             session.touched = Instant::now();
         }
-        Ok(())
+        Ok(binding)
+    }
+
+    fn current(&self, binding: &LegacyBinding) -> bool {
+        self.0.lock().is_ok_and(|sessions| {
+            sessions.get(&binding.id).is_some_and(|session| {
+                session.issuer == binding.issuer
+                    && session.generation == binding.generation
+                    && session.protocol == binding.protocol
+                    && session.touched.elapsed() < IDLE
+            })
+        })
+    }
+}
+
+impl LegacyBinding {
+    fn authority(self, registry: Registry) -> StreamAuthority {
+        let binding = std::sync::Arc::new(self);
+        StreamAuthority::new(move || {
+            let allowed = registry.0.mcp.current(&binding);
+            async move { allowed }
+        })
     }
 }
 
@@ -141,13 +152,8 @@ struct Rpc<'a> {
 struct ToolOutput {
     raw: Option<String>,
     receipt_id: Option<String>,
+    authority: Option<StreamAuthority>,
 }
-struct Tool {
-    name: &'static str,
-    read_only: bool,
-    schema: Value,
-}
-
 mod transport;
 use transport::*;
 pub(super) use transport::{protect, router, stream_router};
@@ -155,18 +161,56 @@ mod exchange;
 use exchange::*;
 mod output;
 use output::*;
+mod families;
 mod schema;
-use schema::*;
+pub(super) use families::registered_command_actions;
+use families::{Tool, find_tool, tools, worker_read};
 mod catalog;
 pub use catalog::catalog_capabilities;
-use catalog::*;
 mod calls;
 use calls::ToolCall;
 mod reads;
 
+pub(super) fn named_read_schema(method: &str) -> Option<&'static Value> {
+    find_tool(method)
+        .filter(|tool| tool.read_only)
+        .map(|tool| &tool.schema)
+}
+
 #[cfg(test)]
 mod integration_regressions {
     use super::*;
+
+    #[test]
+    fn legacy_egress_proof_does_not_extend_the_session_or_survive_its_end() {
+        let sessions = Sessions::default();
+        let binding = LegacyBinding {
+            id: Uuid::new_v4(),
+            issuer: "legacy-agent".into(),
+            generation: 4,
+            protocol: LEGACY[0],
+        };
+        let touched = Instant::now();
+        let session = Session {
+            issuer: binding.issuer.clone(),
+            generation: binding.generation,
+            protocol: binding.protocol,
+            touched,
+        };
+        sessions.0.lock().unwrap().insert(binding.id, session);
+        assert!(sessions.current(&binding));
+        assert_eq!(sessions.0.lock().unwrap()[&binding.id].touched, touched);
+        sessions
+            .0
+            .lock()
+            .unwrap()
+            .get_mut(&binding.id)
+            .unwrap()
+            .generation += 1;
+        assert!(!sessions.current(&binding));
+        sessions.0.lock().unwrap().remove(&binding.id);
+        assert!(!sessions.current(&binding));
+    }
 
     #[test]
     fn policy_and_session_contract_pairs_are_registered() {
@@ -214,9 +258,7 @@ mod integration_regressions {
             let tool = tools().iter().find(|tool| tool.name == name).expect(name);
             assert_eq!(tool.read_only, read_only, "{name}");
             assert!(
-                tool_actions(tool)
-                    .iter()
-                    .any(|action| action.role == "worker"),
+                tool.actions.iter().any(|action| action.role == "worker"),
                 "{name}"
             );
         }

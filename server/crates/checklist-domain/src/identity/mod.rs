@@ -4,9 +4,9 @@ mod binding;
 mod proof;
 
 pub use binding::{
-    Audience, BrokerBinding, EnrollmentPurpose, EnrollmentTarget, KeyPurpose, MachineApproval,
-    PROJECT_SETUP, PROJECT_SETUP_METHOD, Permission, WorkspaceApproval, WorkspaceSetup,
-    capabilities_valid, identifier_valid,
+    Audience, BrokerBinding, ConversationProofTarget, EnrollmentPurpose, EnrollmentTarget,
+    KeyPurpose, MachineApproval, PROJECT_SETUP, PROJECT_SETUP_METHOD, Permission,
+    WorkspaceApproval, WorkspaceSetup, capabilities_valid, identifier_valid,
 };
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
 

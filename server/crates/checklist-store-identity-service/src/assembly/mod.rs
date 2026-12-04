@@ -1,6 +1,9 @@
 mod activity_authorization;
+pub mod attachment_sources;
 pub mod authorization;
 pub mod compatibility;
+mod compatibility_reads;
+pub mod live_actions;
 mod messages;
 mod projection;
 mod receipts;

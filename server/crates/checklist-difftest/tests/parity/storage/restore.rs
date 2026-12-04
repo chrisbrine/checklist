@@ -1,5 +1,6 @@
 use super::{
-    operation_result, queued_ticket, seed_project, upload,
+    backup_paths::create_verified_restore,
+    queued_ticket, seed_project, upload,
     worker::{captured_backup, private_worker},
 };
 use crate::{
@@ -46,7 +47,7 @@ pub(super) async fn signed_managed_restore_reaches_original_receipt_and_fences_a
     )
     .await;
     let (_worker, root) = private_worker(&server).await;
-    let backup = captured_backup(&server).await;
+    let backup = captured_backup(&server, "storage integration fixture").await;
     let backup_id = backup["backup_id"].as_str().unwrap();
     let backup_dir = root.join("system/backups").join(backup_id);
     let encrypted = fs::read_dir(backup_dir.join("manifest"))
@@ -64,43 +65,6 @@ pub(super) async fn signed_managed_restore_reaches_original_receipt_and_fences_a
     let receipt = create_verified_restore(&server, &backup).await;
     check_restored_store(&server, &root, &receipt, &ticket, &original).await;
     check_refused_restore_sources(&server, &backup, &encrypted).await;
-}
-
-async fn create_verified_restore(server: &Assembly, backup: &Value) -> Value {
-    let backup_id = backup["backup_id"].as_str().unwrap();
-    let preview = server
-        .owner_command("restore_preview", None, &json!({"backup_id":backup_id}))
-        .await;
-    assert_eq!(preview.status(), StatusCode::ACCEPTED);
-    let preview = operation_result(server, preview, None).await;
-    assert_eq!(
-        preview["data"]["manifest_sha256"],
-        backup["manifest_sha256"]
-    );
-    assert_eq!(preview["data"]["project_count"], 2);
-    assert_eq!(preview["data"]["managed_files"], 1);
-    assert_eq!(
-        preview["data"]["store_id"],
-        server.db.store.identity().server_id.to_string()
-    );
-
-    let create = server
-        .owner_command(
-            "restore_create",
-            None,
-            &json!({
-                "backup_id":backup_id,"manifest_sha256":preview["data"]["manifest_sha256"]
-            }),
-        )
-        .await;
-    assert_eq!(create.status(), StatusCode::ACCEPTED);
-    let created = operation_result(server, create, None).await;
-    let receipt = &created["data"];
-    assert_eq!(receipt["status"], "complete");
-    assert_eq!(receipt["dispatch"], "quarantined");
-    assert_eq!(receipt["existing_store_preserved"], true);
-    assert_eq!(receipt["manifest_sha256"], backup["manifest_sha256"]);
-    receipt.clone()
 }
 
 async fn check_restored_store(

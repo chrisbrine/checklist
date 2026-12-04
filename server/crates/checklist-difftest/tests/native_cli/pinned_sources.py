@@ -1,6 +1,7 @@
 """Capture only native launch fields from the two published Linux pins."""
 
 import base64
+from contextlib import contextmanager
 import hashlib
 import json
 import os
@@ -10,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+from tempfile import TemporaryFile
 import time
 from urllib.request import urlopen
 from uuid import uuid4
@@ -54,6 +56,36 @@ def package(root, provider):
             shutil.copyfileobj(contents, out)
     binary.chmod(0o755)
     return binary, version
+
+
+def reap(child):
+    if child.poll() is None:
+        child.terminate()
+    try:
+        return child.wait(timeout=3)
+    except subprocess.TimeoutExpired:
+        child.kill()
+        return child.wait(timeout=3)
+
+
+@contextmanager
+def provider_process(args, workspace, env):
+    with TemporaryFile() as stderr, subprocess.Popen(
+        args, cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=stderr,
+    ) as child:
+        try:
+            yield child
+        except Exception as error:
+            running = child.poll() is None
+            status = reap(child)
+            fd = stderr.fileno()
+            size = os.fstat(fd).st_size
+            tail = os.pread(fd, 8192, max(0, size - 8192))
+            diagnostic = tail.decode(errors="replace").strip() or "(empty)"
+            stopped = " after cleanup" if running else ""
+            raise RuntimeError(f"{error}; provider exit status {status}{stopped}; stderr:\n{diagnostic}") from error
+        finally:
+            reap(child)
 
 
 class Protocol:
@@ -134,22 +166,11 @@ def capture(root, provider):
     version_text = subprocess.check_output([binary, "--version"], env=env, cwd=workspace, timeout=10)
     if version not in version_text.decode().split():
         raise RuntimeError(f"{provider} binary did not report its pin")
-    child = subprocess.Popen(
-        [binary, *args], env=env, cwd=workspace,
-        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-    )
-    try:
+    with provider_process([binary, *args], workspace, env) as child:
         wire = Protocol(child)
         if provider == "claude":
             return claude_observation(wire, session)
         return codex_observation(wire, workspace, profile, version)
-    finally:
-        child.terminate()
-        try:
-            child.wait(timeout=3)
-        except subprocess.TimeoutExpired:
-            child.kill()
-            child.wait(timeout=3)
 
 
 if __name__ == "__main__":

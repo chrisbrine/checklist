@@ -5,7 +5,9 @@ use super::{
 use checklist_store_admission::Receipt;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
-use checklist_store_runtime::identity::{AgentCommand, CompatibilityRequest, Mutation};
+use checklist_store_runtime::identity::{
+    AgentAction, AgentCommand, CompatibilityRequest, Mutation,
+};
 use serde_json::json;
 
 #[derive(Clone, Copy)]
@@ -46,6 +48,9 @@ impl Registry {
                 input,
                 mutation: &mutation,
             };
+            if method == "agent_message_send" {
+                return self.disabled_assistant_send(command).await;
+            }
             if let Some(receipt) = self.dispatch_identity(command).await? {
                 return Ok(receipt);
             }
@@ -57,6 +62,27 @@ impl Registry {
             }
             self.dispatch_work(command).await
         })
+    }
+
+    async fn disabled_assistant_send(&self, command: Command<'_>) -> Result<Receipt, ReadError> {
+        let project = command
+            .input
+            .project
+            .as_deref()
+            .ok_or(Error::InvalidInput)?;
+        self.0
+            .config
+            .identity
+            .agent_project_action(command.access, project, &agent_actions(command.method))
+            .await?;
+        let args = &command.input.args;
+        if args["recipient_target"].as_str().is_none_or(str::is_empty)
+            || args["body"].as_str().is_none_or(str::is_empty)
+        {
+            return Err(Error::InvalidInput.into());
+        }
+        // Personal-assistant targets are unavailable while the integration is disabled.
+        Err(Error::NotFound.into())
     }
 
     async fn dispatch_identity(&self, command: Command<'_>) -> Result<Option<Receipt>, ReadError> {
@@ -176,12 +202,9 @@ impl Registry {
             method,
             input.communication.as_deref().ok_or(Error::InvalidInput)?,
         )?;
-        if method == "message_ack" && !access.starts_with("owner.access.") {
-            return self.worker_ack(command, project, &parsed).await;
-        }
-        Ok(if access.starts_with("owner.access.") {
+        if access.starts_with("owner.access.") {
             let inspection = self.inspect_answer(command, project).await?;
-            checklist_api::communication::owner_write_composed(
+            return Ok(checklist_api::communication::owner_write_composed(
                 identity,
                 access,
                 project,
@@ -192,25 +215,32 @@ impl Registry {
                     inspection,
                 }),
             )
-            .await?
-        } else {
-            checklist_api::communication::worker_write_composed(
-                identity,
-                access,
-                require_project()?,
-                &parsed,
-                mutation,
-                Some(self.0.config.store.clone()),
-            )
-            .await?
-        })
+            .await?);
+        }
+        let project = require_project()?;
+        let actions = agent_actions(method);
+        if actions.len() > 1 {
+            return self
+                .scoped_communication(command, project, &parsed, &actions)
+                .await;
+        }
+        Ok(checklist_api::communication::worker_write_composed(
+            identity,
+            access,
+            project,
+            &parsed,
+            mutation,
+            Some(self.0.config.store.clone()),
+        )
+        .await?)
     }
 
-    async fn worker_ack(
+    async fn scoped_communication(
         &self,
         command: Command<'_>,
-        project: Option<&str>,
+        project: &str,
         parsed: &checklist_api::communication::CommandArgs<'_>,
+        actions: &[AgentAction],
     ) -> Result<Receipt, ReadError> {
         let access = command.access;
         let mutation = command.mutation();
@@ -218,10 +248,9 @@ impl Registry {
         if mutation.signature.is_some() {
             return Err(Error::InvalidInput.into());
         }
-        let project = project.ok_or(Error::InvalidInput)?;
-        let actions = agent_actions("message_ack");
+        let store = (command.method != "message_ack").then(|| self.0.config.store.clone());
         Ok(match identity
-            .agent_project_action(access, project, &actions)
+            .agent_project_action(access, project, actions)
             .await
         {
             Ok(action) => {
@@ -234,13 +263,13 @@ impl Registry {
                             mutation,
                             args: parsed.normalized(),
                         },
-                        None,
+                        store,
                     )
                     .await
             }
             Err(AuthError::Store(Error::Unauthorized)) => {
                 checklist_api::communication::worker_write_composed(
-                    identity, access, project, parsed, mutation, None,
+                    identity, access, project, parsed, mutation, store,
                 )
                 .await
             }

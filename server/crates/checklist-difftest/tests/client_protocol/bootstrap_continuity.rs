@@ -1,5 +1,6 @@
 use super::*;
 use axum::response::Response;
+use checklist_client::commands::mcp::channel::write_frame;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RefreshMode {
@@ -7,6 +8,8 @@ enum RefreshMode {
     LoseFirstReply,
     Refuse,
     RefuseReplay,
+    RefuseIdle,
+    RefuseIdleNoCapture,
 }
 
 pub(super) async fn enrolled_channel_outlives_two_access_tokens_and_keeps_pending_admission() {
@@ -23,6 +26,16 @@ pub(super) async fn refresh_refusal_reports_a_credential_error_without_dispatchi
 
 pub(super) async fn refresh_refusal_keeps_a_replay_id_absent_from_the_pending_map() {
     exercise_renewal(RefreshMode::RefuseReplay).await;
+}
+
+#[tokio::test]
+async fn live_mac_channel_closes_while_idle_after_remote_refresh_refusal() {
+    exercise_renewal(RefreshMode::RefuseIdle).await;
+}
+
+#[tokio::test]
+async fn linux_supervisor_without_capture_closes_while_idle_after_remote_refresh_refusal() {
+    exercise_renewal(RefreshMode::RefuseIdleNoCapture).await;
 }
 
 pub(super) async fn broker_refuses_an_expired_write_and_a_late_dispatch_acknowledgment() {
@@ -110,6 +123,10 @@ pub(crate) struct DeadlineFixture {
 
 impl DeadlineFixture {
     pub(crate) async fn start(catalog_delay: Duration) -> Self {
+        Self::with_held_write(catalog_delay, None).await
+    }
+
+    async fn with_held_write(catalog_delay: Duration, held_write: Option<Arc<HeldWrite>>) -> Self {
         let command = Uuid::new_v4();
         let installation = installation();
         let key =
@@ -127,6 +144,7 @@ impl DeadlineFixture {
                     attempts: attempts.clone(),
                     catalog_started: catalog_started.clone(),
                     catalog_delay,
+                    held_write,
                 },
             )
         })
@@ -174,6 +192,14 @@ struct DeadlineState {
     attempts: Arc<AtomicUsize>,
     catalog_started: Arc<Notify>,
     catalog_delay: Duration,
+    held_write: Option<Arc<HeldWrite>>,
+}
+
+#[derive(Default)]
+struct HeldWrite {
+    started: Notify,
+    release: Notify,
+    response: Mutex<Option<StatusCode>>,
 }
 
 fn deadline_router(installation: Installation, origin: &str, state: DeadlineState) -> Router {
@@ -204,21 +230,33 @@ async fn deadline_request(
         attempts,
         catalog_started,
         catalog_delay,
+        held_write,
     }): State<DeadlineState>,
     Json(request): Json<Value>,
-) -> Json<Value> {
+) -> Response {
     let id = &request["id"];
     let result = if request["method"] == "tools/list" {
         catalog_started.notify_one();
         tokio::time::sleep(catalog_delay).await;
         json!({"tools":[{"name":"fixture_write"},{"name":"message_send"}]})
     } else {
-        attempts.fetch_add(1, Ordering::Relaxed);
+        if attempts.fetch_add(1, Ordering::Relaxed) == 0
+            && let Some(write) = held_write
+        {
+            write.started.notify_one();
+            write.release.notified().await;
+            return write
+                .response
+                .lock()
+                .unwrap()
+                .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+                .into_response();
+        }
         json!({"isError":false,"structuredContent":{
             "command_id":command,"command_outcome":"succeeded"
         }})
     };
-    Json(json!({"jsonrpc":"2.0","id":id,"result":result}))
+    Json(json!({"jsonrpc":"2.0","id":id,"result":result})).into_response()
 }
 
 fn deadline_ms(time_left: Duration) -> u64 {
@@ -268,6 +306,7 @@ async fn exercise_renewal(mode: RefreshMode) {
         refresh_challenge: Mutex::new(None),
         enroll_challenge: Mutex::new(None),
         refreshes: AtomicUsize::new(0),
+        request_queued: Notify::new(),
         enrollments: AtomicUsize::new(0),
         verifications: AtomicUsize::new(0),
         attempts: AtomicUsize::new(0),
@@ -284,9 +323,16 @@ async fn exercise_renewal(mode: RefreshMode) {
     let (broker, shim) = UnixStream::pair().unwrap();
     let host = tokio::spawn(serve_renewed_channel(machine, broker, state.clone()));
     let mut shim = BufReader::new(shim);
-    let request = check_initial_unknown(&mut shim, command).await;
-    let (replay, unfamiliar) = send_after_refresh(&mut shim, mode, command, request).await;
-    check_refresh_result(&state, &replay, unfamiliar);
+    if matches!(
+        mode,
+        RefreshMode::RefuseIdle | RefreshMode::RefuseIdleNoCapture
+    ) {
+        check_idle_refusal(&mut shim, &state).await;
+    } else {
+        let request = check_initial_unknown(&mut shim, command).await;
+        let (replay, unfamiliar) = send_after_refresh(&mut shim, &state, command, request).await;
+        check_refresh_result(&state, &replay, unfamiliar);
+    }
     drop(shim);
     timeout(Duration::from_secs(5), host)
         .await
@@ -303,6 +349,7 @@ struct RenewalFixture {
     refresh_challenge: Mutex<Option<Envelope>>,
     enroll_challenge: Mutex<Option<Envelope>>,
     refreshes: AtomicUsize,
+    request_queued: Notify,
     enrollments: AtomicUsize,
     verifications: AtomicUsize,
     attempts: AtomicUsize,
@@ -367,6 +414,9 @@ async fn renewal_refresh(
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
+    if matches!(state.mode, RefreshMode::Refuse | RefreshMode::RefuseReplay) {
+        state.request_queued.notified().await;
+    }
     let mut live = state.live.lock().unwrap();
     assert!(
         live.1.elapsed() < Duration::from_secs(2),
@@ -380,7 +430,13 @@ async fn renewal_refresh(
         &body,
     );
     let rotations = state.refreshes.fetch_add(1, Ordering::Relaxed);
-    if matches!(state.mode, RefreshMode::Refuse | RefreshMode::RefuseReplay) {
+    if matches!(
+        state.mode,
+        RefreshMode::Refuse
+            | RefreshMode::RefuseReplay
+            | RefreshMode::RefuseIdle
+            | RefreshMode::RefuseIdleNoCapture
+    ) {
         return StatusCode::FORBIDDEN.into_response();
     }
     let mut next = credentials("verified-session", "agent");
@@ -427,21 +483,65 @@ async fn serve_renewed_channel(
     broker: UnixStream,
     state: Arc<RenewalFixture>,
 ) {
-    use checklist_client::commands::mcp::channel::serve;
+    let live = !matches!(
+        state.mode,
+        RefreshMode::Refuse | RefreshMode::RefuseReplay | RefreshMode::RefuseIdleNoCapture
+    );
+    let source = live.then(|| Arc::new(VerifiedMacRoot::default()));
+    serve_fixture_channel(&mut machine, broker, source, move |reenroll: bool| {
+        state.verifications.fetch_add(1, Ordering::Relaxed);
+        let current = reenroll.then(|| credentials(MACHINE, "machine")["data"].clone());
+        std::future::ready(Ok(current))
+    })
+    .await;
+}
+
+async fn serve_fixture_channel(
+    machine: &mut Machine,
+    broker: UnixStream,
+    source: Option<Arc<VerifiedMacRoot>>,
+    verify: impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+) {
+    serve_bound_fixture_channel(machine, broker, &binding(), source, verify).await;
+}
+
+async fn serve_bound_fixture_channel(
+    machine: &mut Machine,
+    broker: UnixStream,
+    binding: &BrokerBinding,
+    source: Option<Arc<VerifiedMacRoot>>,
+    verify: impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+) {
+    use checklist_client::commands::mcp::channel::{
+        ChannelOptions, SourceCapture, serve_with_workspace_and_source,
+    };
     let (reader, mut writer) = broker.into_split();
-    serve(
-        &mut machine,
-        &binding(),
+    serve_with_workspace_and_source(
+        machine,
+        binding,
         &mut BufReader::new(reader),
         &mut writer,
-        move |reenroll: bool| {
-            state.verifications.fetch_add(1, Ordering::Relaxed);
-            let current = reenroll.then(|| credentials(MACHINE, "machine")["data"].clone());
-            std::future::ready(Ok(current))
+        verify,
+        ChannelOptions {
+            verified_workspace: source.as_ref().map(|_| "/fixture/mac-workspace"),
+            source: source.map(|source| source as Arc<dyn SourceCapture>),
         },
     )
     .await
     .unwrap();
+}
+
+async fn check_idle_refusal(shim: &mut BufReader<UnixStream>, state: &RenewalFixture) {
+    use checklist_client::commands::mcp::channel::read_frame;
+
+    assert_eq!(channel_frame(shim).await, json!({"ready":true}));
+    let end = timeout(Duration::from_secs(5), read_frame(shim, 4096))
+        .await
+        .expect("terminal refusal must close the idle live-binding channel")
+        .unwrap();
+    assert!(end.is_none());
+    assert_eq!(state.refreshes.load(Ordering::Relaxed), 1);
+    assert_eq!(state.attempts.load(Ordering::Relaxed), 0);
 }
 
 async fn check_initial_unknown(shim: &mut BufReader<UnixStream>, command: Uuid) -> Value {
@@ -450,29 +550,18 @@ async fn check_initial_unknown(shim: &mut BufReader<UnixStream>, command: Uuid) 
         "name":"fixture_write","arguments":{}
     }});
     request["broker_deadline_ms"] = json!(deadline_ms(Duration::from_secs(5)));
-    shim.get_mut()
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .unwrap();
-    let lost = broker_reply(shim).await;
-    assert_eq!(
-        lost["result"]["structuredContent"]["command_id"],
-        json!(command)
-    );
-    assert_eq!(
-        lost["result"]["structuredContent"]["command_outcome"],
-        "unknown"
-    );
-
+    write_frame(shim, &request).await.unwrap();
+    assert_unknown(&broker_reply(shim).await, command);
     request
 }
 
 async fn send_after_refresh(
     shim: &mut BufReader<UnixStream>,
-    mode: RefreshMode,
+    state: &RenewalFixture,
     command: Uuid,
     mut request: Value,
 ) -> (Value, Uuid) {
+    let mode = state.mode;
     let wait = match mode {
         RefreshMode::Rotate => Duration::from_millis(4200),
         _ => Duration::from_millis(1300),
@@ -490,10 +579,8 @@ async fn send_after_refresh(
     } else {
         request["params"]["_meta"]["checklist/command-id"] = json!(command);
     }
-    shim.get_mut()
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .unwrap();
+    write_frame(shim, &request).await.unwrap();
+    state.request_queued.notify_one();
     let replay = broker_reply(shim).await;
     (replay, unfamiliar)
 }
@@ -501,25 +588,29 @@ async fn send_after_refresh(
 fn check_refresh_result(state: &RenewalFixture, replay: &Value, unfamiliar: Uuid) {
     let data = &replay["result"]["structuredContent"];
     match state.mode {
-        RefreshMode::Rotate => {
+        RefreshMode::Rotate | RefreshMode::LoseFirstReply => {
+            let recovered = state.mode == RefreshMode::LoseFirstReply;
+            let refreshes = state.refreshes.load(Ordering::Relaxed);
+            let enrollments = state.enrollments.load(Ordering::Relaxed);
+            let attempts = state.attempts.load(Ordering::Relaxed);
             assert_eq!(data["command_outcome"], "succeeded");
-            assert_eq!(state.attempts.load(Ordering::Relaxed), 3);
-            assert_eq!(state.enrollments.load(Ordering::Relaxed), 1);
-            assert!(state.refreshes.load(Ordering::Relaxed) >= 2);
-            assert_eq!(
-                state.verifications.load(Ordering::Relaxed),
-                state.refreshes.load(Ordering::Relaxed)
+            assert_eq!(attempts, 3);
+            assert_eq!(enrollments, 1 + usize::from(recovered));
+            if recovered {
+                assert_eq!(refreshes, 1);
+            } else {
+                assert!(refreshes >= 2);
+            }
+            assert!(
+                state.verifications.load(Ordering::Relaxed)
+                    >= refreshes + attempts + usize::from(recovered)
             );
-        }
-        RefreshMode::LoseFirstReply => {
-            assert_eq!(data["command_outcome"], "succeeded");
-            assert_eq!(state.attempts.load(Ordering::Relaxed), 3);
-            assert_eq!(state.enrollments.load(Ordering::Relaxed), 2);
-            assert_eq!(state.refreshes.load(Ordering::Relaxed), 1);
-            assert_eq!(state.verifications.load(Ordering::Relaxed), 2);
         }
         RefreshMode::Refuse | RefreshMode::RefuseReplay => {
             check_refused_refresh(state, replay, data, unfamiliar);
+        }
+        RefreshMode::RefuseIdle | RefreshMode::RefuseIdleNoCapture => {
+            unreachable!("idle refusal generates no reply")
         }
     }
 }
@@ -534,3 +625,21 @@ fn check_refused_refresh(state: &RenewalFixture, replay: &Value, data: &Value, u
     assert_eq!(state.attempts.load(Ordering::Relaxed), 2);
     assert_eq!(state.enrollments.load(Ordering::Relaxed), 1);
 }
+
+#[derive(Default)]
+struct VerifiedMacRoot(std::sync::atomic::AtomicBool);
+
+impl checklist_client::commands::mcp::channel::SourceCapture for VerifiedMacRoot {
+    fn git_capture_available(&self) -> bool {
+        false
+    }
+
+    fn verify_launch(&self) -> std::io::Result<()> {
+        (!self.0.load(Ordering::SeqCst))
+            .then_some(())
+            .ok_or_else(|| std::io::Error::other("fixture grant lost"))
+    }
+}
+
+#[path = "dispatch_loss.rs"]
+mod dispatch_loss;

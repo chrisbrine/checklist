@@ -1,7 +1,7 @@
 use super::{Commit, CommitOutcome, CopyResult, Upload};
 use crate::versions::{Error, Issuer, Objects, hash_text};
 use ring::digest::{SHA256, digest};
-use serde_json::json;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -97,7 +97,9 @@ impl Objects {
             return Ok(());
         }
         let outcome = match self.finish_commit(db, project, issuer, copied).await {
-            Ok(CommitOutcome::Published(upload)) => Ok(upload),
+            Ok(CommitOutcome::Published(upload)) => {
+                Ok(published_result(db, project, &upload, &pending).await?)
+            }
             Ok(CommitOutcome::Rejected(reason)) => Err(reason.error()),
             Err(error) => return Err(error),
         };
@@ -109,6 +111,8 @@ struct PendingOperation {
     principal: String,
     proof_digest: String,
     running: bool,
+    attachment_add: bool,
+    description: Option<String>,
 }
 
 async fn pending(
@@ -119,15 +123,17 @@ async fn pending(
 ) -> Result<Option<PendingOperation>, Error> {
     lock_commit_scope(db, project).await?;
     let current = issuer.lock(db, project).await?;
-    let pending = sqlx::query_as::<_, (String, bool)>(
-        "SELECT o.intent->>'proof_digest',o.state='running' FROM checklist.commands c
+    let pending = sqlx::query_as::<_, (String, bool, bool, Option<String>)>(
+        "SELECT o.intent->>'proof_digest',o.state='running',c.method='attachment_add',o.intent->>'description'
+         FROM checklist.commands c
          JOIN checklist.operations o USING(principal,command_id)
          JOIN checklist.internal_receipts a ON a.id='operation-authority:' || o.id::text
          JOIN checklist.project_removal_fences f ON f.project_id=o.project_id
          JOIN checklist.worker_jobs j ON j.kind='operation' AND j.target_id=o.id::text
              AND j.dedupe_key=j.target_id AND j.project_id=o.project_id
          WHERE o.id=$1 AND c.command_id=$2 AND c.principal=$3
-           AND c.method='upload_commit' AND o.method=c.method
+           AND (c.method='upload_commit' OR (c.method='attachment_add' AND $12='attachment_add'))
+           AND o.method=c.method
            AND c.project_id=$4 AND o.project_id=c.project_id
            AND c.receipt_kind='command' AND c.state='accepted'
            AND o.state IN ('queued','running') AND o.incarnation=$5 AND c.incarnation=o.incarnation
@@ -151,20 +157,25 @@ async fn pending(
     .bind(current.issuer_generation)
     .bind(current.epoch)
     .bind(if issuer.owner { "owner_device" } else { "agent_session" })
+    .bind(issuer.capability)
     .fetch_optional(db)
     .await?;
-    Ok(pending.map(|(proof_digest, running)| PendingOperation {
-        principal: current.principal,
-        proof_digest,
-        running,
-    }))
+    Ok(pending.map(
+        |(proof_digest, running, attachment_add, description)| PendingOperation {
+            principal: current.principal,
+            proof_digest,
+            running,
+            attachment_add,
+            description,
+        },
+    ))
 }
 
 async fn complete(
     db: &mut PgConnection,
     principal: &str,
     operation: CommitOperation,
-    outcome: Result<Upload, Error>,
+    outcome: Result<Value, Error>,
 ) -> Result<(), Error> {
     let (state, error_slot) = complete_receipt(db, principal, operation.command, outcome).await?;
     sqlx::query(
@@ -188,14 +199,44 @@ async fn complete(
     Ok(())
 }
 
+async fn published_result(
+    db: &mut PgConnection,
+    project: &str,
+    upload: &Upload,
+    pending: &PendingOperation,
+) -> Result<Value, Error> {
+    if !pending.attachment_add {
+        return Ok(json!(upload));
+    }
+    let attachment = sqlx::query_scalar(
+        "UPDATE checklist.attachments SET details=details||
+            jsonb_build_object('description',COALESCE($3::text,''))
+         WHERE project_id=$1 AND id=$2 AND mode='managed' AND availability='available'
+         RETURNING jsonb_build_object(
+             'id',id,'project_id',project_id,'task_id',task_id,'artifact_id',artifact_id,
+             'name',name,'description',details->>'description','mode',mode,'availability',availability,
+             'size',size,'sha256',encode(sha256,'hex'),'revision',revision,'keep_original',keep_original,
+             'unlinked',unlinked,'author',details->>'author','origin',details->>'origin',
+             'created_at',created_at,'object_version',$4::bigint,'object_id',$5::uuid)",
+    )
+    .bind(project)
+    .bind(upload.object_series_id.to_string())
+    .bind(pending.description.as_deref())
+    .bind(upload.object_version)
+    .bind(upload.object_id)
+    .fetch_one(db)
+    .await?;
+    Ok(attachment)
+}
+
 async fn complete_receipt(
     db: &mut PgConnection,
     principal: &str,
     command: Uuid,
-    outcome: Result<Upload, Error>,
+    outcome: Result<Value, Error>,
 ) -> Result<(&'static str, Option<String>), Error> {
     Ok(match outcome {
-        Ok(upload) => {
+        Ok(data) => {
             sqlx::query(
                 "UPDATE checklist.commands
                  SET state='succeeded',semantic_committed=true,result=$3,terminal_at=statement_timestamp(),
@@ -204,7 +245,7 @@ async fn complete_receipt(
             )
             .bind(principal)
             .bind(command.to_string())
-            .bind(json!(upload))
+            .bind(data)
             .execute(&mut *db)
             .await?;
             sqlx::query(

@@ -1,4 +1,3 @@
-#[cfg(not(test))]
 mod run;
 
 use checklist_cli_host::shim;
@@ -33,6 +32,13 @@ pub(crate) enum Command {
     Mcp {
         tool_timeout_secs: u32,
     },
+    SupervisedMcp {
+        tool_timeout_secs: u32,
+    },
+    #[cfg(target_os = "macos")]
+    MacSupervisor(checklist_cli_native::mac_supervisor::Mode),
+    #[cfg(target_os = "macos")]
+    MacWorkspaceStage,
     Host,
 }
 
@@ -42,7 +48,8 @@ pub(crate) enum ServerCommand {
 
 impl Command {
     pub(crate) fn configure(cli: Parser) -> Parser {
-        cli.subcommand(server())
+        let cli = cli
+            .subcommand(server())
             .subcommand(
                 Parser::new("connect")
                     .about("Open the trusted conversation connection and read its status"),
@@ -84,22 +91,16 @@ impl Command {
                     .arg(project_id())
                     .arg(wait()),
             )
-            .subcommand(
-                Parser::new("mcp")
-                    .about("Serve MCP over standard input and output")
-                    .arg(
-                        Arg::new("tool_timeout_secs")
-                            .long("tool-timeout-secs")
-                            .value_name("TOOL_TIMEOUT_SECS")
-                            .default_value(DEFAULT_TOOL_TIMEOUT.as_str())
-                            .value_parser(value_parser!(u32).range(2..))
-                            .help("Match the MCP caller's per-tool timeout, in seconds"),
-                    ),
-            )
+            .subcommand(mcp())
             .subcommand(
                 Parser::new("host")
                     .about("Run a provisioned machine host under its trusted supervisor"),
-            )
+            );
+        #[cfg(target_os = "macos")]
+        let cli = cli
+            .subcommand(mac_supervisor())
+            .subcommand(Parser::new("mac-workspace-stage").hide(true));
+        cli
     }
 
     pub(crate) fn from_matches(mut cli: ArgMatches) -> Self {
@@ -133,15 +134,68 @@ impl Command {
                 project_id: args.remove_one("project_id"),
                 wait: args.remove_one("wait"),
             },
-            "mcp" => Self::Mcp {
-                tool_timeout_secs: args
+            "mcp" => {
+                let tool_timeout_secs = args
                     .remove_one("tool_timeout_secs")
-                    .expect("default MCP tool timeout"),
-            },
+                    .expect("default MCP tool timeout");
+                if args.get_flag("supervised") {
+                    Self::SupervisedMcp { tool_timeout_secs }
+                } else {
+                    Self::Mcp { tool_timeout_secs }
+                }
+            }
+            #[cfg(target_os = "macos")]
+            "mac-supervisor" => {
+                use checklist_cli_native::mac_supervisor::Mode;
+                Self::MacSupervisor(if args.get_flag("initialize") {
+                    Mode::Initialize
+                } else if args.get_flag("pair") {
+                    Mode::Pair
+                } else {
+                    Mode::Listen
+                })
+            }
+            #[cfg(target_os = "macos")]
+            "mac-workspace-stage" => Self::MacWorkspaceStage,
             "host" => Self::Host,
             _ => unreachable!("Clap validates the subcommand"),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_supervisor() -> Parser {
+    Parser::new("mac-supervisor")
+        .about("Run the signed Mac machine supervisor")
+        .arg(
+            Arg::new("initialize")
+                .long("initialize")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("pair")
+                .long("pair")
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with("initialize"),
+        )
+}
+
+fn mcp() -> Parser {
+    Parser::new("mcp")
+        .about("Serve MCP over standard input and output")
+        .arg(
+            Arg::new("supervised")
+                .long("supervised")
+                .action(clap::ArgAction::SetTrue),
+        )
+        .arg(
+            Arg::new("tool_timeout_secs")
+                .long("tool-timeout-secs")
+                .value_name("TOOL_TIMEOUT_SECS")
+                .default_value(DEFAULT_TOOL_TIMEOUT.as_str())
+                .value_parser(value_parser!(u32).range(2..))
+                .help("Match the MCP caller's per-tool timeout, in seconds"),
+        )
 }
 
 fn server() -> Parser {
@@ -176,4 +230,56 @@ fn wait() -> Arg {
         .require_equals(true)
         .default_missing_value("45")
         .value_parser(value_parser!(f64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: Vec<&str>) -> Command {
+        Command::from_matches(
+            Command::configure(Parser::new("checklist"))
+                .try_get_matches_from(args)
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn mcp_and_supervised_shim_carry_their_tool_timeouts() {
+        assert!(matches!(
+            parse(vec!["checklist", "mcp"]),
+            Command::Mcp {
+                tool_timeout_secs: 60
+            }
+        ));
+        assert!(matches!(
+            parse(vec!["checklist", "mcp", "--supervised"]),
+            Command::SupervisedMcp {
+                tool_timeout_secs: 60
+            }
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_supervisor_commands_have_distinct_entry_points() {
+        use checklist_cli_native::mac_supervisor::Mode;
+
+        assert!(matches!(
+            parse(vec!["checklist", "mac-supervisor"]),
+            Command::MacSupervisor(Mode::Listen)
+        ));
+        assert!(matches!(
+            parse(vec!["checklist", "mac-supervisor", "--pair"]),
+            Command::MacSupervisor(Mode::Pair)
+        ));
+        assert!(matches!(
+            parse(vec!["checklist", "mac-supervisor", "--initialize"]),
+            Command::MacSupervisor(Mode::Initialize)
+        ));
+        assert!(matches!(
+            parse(vec!["checklist", "mac-workspace-stage"]),
+            Command::MacWorkspaceStage
+        ));
+    }
 }

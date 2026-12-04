@@ -1,5 +1,5 @@
 use super::{
-    opt_pg_text, pg_text,
+    Page, opt_pg_text, pg_text,
     receipts::{optional_time, read_metadata},
     split,
 };
@@ -44,6 +44,7 @@ impl Importer {
             )
             .await?;
         }
+        project_managed_loss(db).await?;
         Ok(())
     }
 
@@ -159,6 +160,30 @@ impl Importer {
         .await?;
         Ok(())
     }
+}
+
+async fn project_managed_loss(db: &mut PgConnection) -> Result<()> {
+    let mut page = Page::new("records/metadata--storage-managed-loss.ndjson");
+    while let Some(rows) = page.next(db).await? {
+        for row in rows {
+            let key = pg_text(&row.key[0])?;
+            let body = &row.body["value"];
+            if !key.starts_with("storage-managed-loss:") || !body.is_object() {
+                return Err(Error::Invalid("managed loss history"));
+            }
+            let (inline, payload) = split(db, body).await?;
+            sqlx::query(
+                "INSERT INTO checklist.workflow_records
+                 (id,project_id,task_id,family,revision,state,details,payload_id)
+                 SELECT $1,p.id,t.id,'legacy_managed_loss',1,'historical',COALESCE($4,'{}'::jsonb),$5
+                 FROM (SELECT 1) source
+                 LEFT JOIN checklist.projects p ON p.id=$2
+                 LEFT JOIN checklist.tickets t ON (t.project_id,t.id)=(p.id,$3)",
+            ).bind(key).bind(opt_pg_text(&body["project_id"])?).bind(opt_pg_text(&body["task_id"])?)
+                .bind(inline).bind(payload).execute(&mut *db).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn designation_home(

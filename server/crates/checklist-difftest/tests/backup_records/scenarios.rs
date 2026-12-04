@@ -52,6 +52,10 @@ use restore::restore_and_retention;
 mod consent;
 use consent::consent;
 
+#[path = "owner_proof.rs"]
+mod owner_proof;
+pub(crate) use owner_proof::owner_commands_refuse_invalid_proof_before_admission;
+
 struct Runner;
 
 impl Authorize for Runner {

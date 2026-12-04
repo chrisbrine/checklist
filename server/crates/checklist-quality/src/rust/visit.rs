@@ -41,6 +41,9 @@ impl Analyzer {
     }
 
     fn within(&mut self, attrs: &[Attribute], span: Span, visit: impl FnOnce(&mut Self)) {
+        if attrs.is_empty() {
+            return visit(self);
+        }
         let was_test_only = self.test_only;
         self.test_only |= symbols::test_only(attrs);
         if self.test_only && !was_test_only {
@@ -68,6 +71,16 @@ impl Analyzer {
                 .filter(|attr| matches!(attr.style, syn::AttrStyle::Outer))
                 .map(|attr| (Location::of(attr.span()).start, leaf)),
         );
+    }
+
+    fn item_scope(
+        &mut self,
+        name: &str,
+        attrs: &[Attribute],
+        span: Span,
+        visit: impl FnOnce(&mut Self),
+    ) {
+        self.within(attrs, span, |this| this.named(name, visit));
     }
 
     fn declare_when(
@@ -205,11 +218,9 @@ impl<'ast> Visit<'ast> for Analyzer {
         let serde_fields = matches!(item, Item::Struct(_) | Item::Enum(_))
             && symbols::has_serde_derive(info.attrs);
         let previous_serde_fields = std::mem::replace(&mut self.serde_fields, serde_fields);
-        self.within(info.attrs, span, |this| {
-            this.named(&info.name, |this| {
-                this.declare_when(info.candidate, &info.name, span, info.public, false);
-                visit::visit_item(this, item);
-            });
+        self.item_scope(&info.name, info.attrs, span, |this| {
+            this.declare_when(info.candidate, &info.name, span, info.public, false);
+            visit::visit_item(this, item);
         });
         self.serde_fields = previous_serde_fields;
     }
@@ -292,11 +303,9 @@ impl<'ast> Visit<'ast> for Analyzer {
         };
         let span = item.span();
         self.mark_leaf(info.attrs, span);
-        self.within(info.attrs, span, |this| {
-            this.named(&info.name, |this| {
-                this.declare_when(!this.trait_impl, &info.name, span, info.public, false);
-                visit::visit_impl_item(this, item);
-            });
+        self.item_scope(&info.name, info.attrs, span, |this| {
+            this.declare_when(!this.trait_impl, &info.name, span, info.public, false);
+            visit::visit_impl_item(this, item);
         });
     }
 
@@ -311,10 +320,8 @@ impl<'ast> Visit<'ast> for Analyzer {
         if matches!(item, TraitItem::Const(_) | TraitItem::Fn(_)) {
             self.mark_leaf(attrs, span);
         }
-        self.within(attrs, span, |this| {
-            this.named(&ident_name(name), |this| {
-                visit::visit_trait_item(this, item)
-            });
+        self.item_scope(&ident_name(name), attrs, span, |this| {
+            visit::visit_trait_item(this, item)
         });
     }
 
@@ -329,11 +336,9 @@ impl<'ast> Visit<'ast> for Analyzer {
         if matches!(item, ForeignItem::Fn(_) | ForeignItem::Static(_)) {
             self.mark_leaf(info.attrs, span);
         }
-        self.within(info.attrs, span, |this| {
-            this.named(&info.name, |this| {
-                this.declare(&info.name, span, info.public, false);
-                visit::visit_foreign_item(this, item);
-            });
+        self.item_scope(&info.name, info.attrs, span, |this| {
+            this.declare(&info.name, span, info.public, false);
+            visit::visit_foreign_item(this, item);
         });
     }
 
@@ -343,20 +348,21 @@ impl<'ast> Visit<'ast> for Analyzer {
         };
         let span = field.span();
         let public = matches!(field.vis, Visibility::Public(_));
-        self.within(&field.attrs, span, |this| {
-            this.named(&name, |this| {
-                this.declare_when(public, &name, span, public, this.serde_fields);
-                visit::visit_field(this, field);
-            });
+        self.item_scope(&name, &field.attrs, span, |this| {
+            this.declare_when(public, &name, span, public, this.serde_fields);
+            visit::visit_field(this, field);
         });
     }
 
     fn visit_variant(&mut self, variant: &'ast syn::Variant) {
-        self.within(&variant.attrs, variant.span(), |this| {
-            this.named(&ident_name(&variant.ident), |this| {
+        self.item_scope(
+            &ident_name(&variant.ident),
+            &variant.attrs,
+            variant.span(),
+            |this| {
                 visit::visit_variant(this, variant);
-            });
-        });
+            },
+        );
     }
 
     fn visit_attribute(&mut self, attribute: &'ast Attribute) {
@@ -423,27 +429,18 @@ impl<'ast> Visit<'ast> for Analyzer {
     }
 
     fn visit_local(&mut self, local: &'ast syn::Local) {
-        if local.attrs.is_empty() {
-            return visit::visit_local(self, local);
-        }
         self.within(&local.attrs, local.span(), |this| {
             visit::visit_local(this, local)
         });
     }
 
     fn visit_stmt_macro(&mut self, statement: &'ast syn::StmtMacro) {
-        if statement.attrs.is_empty() {
-            return visit::visit_stmt_macro(self, statement);
-        }
         self.within(&statement.attrs, statement.span(), |this| {
             visit::visit_stmt_macro(this, statement);
         });
     }
 
     fn visit_expr_block(&mut self, expression: &'ast syn::ExprBlock) {
-        if expression.attrs.is_empty() {
-            return visit::visit_expr_block(self, expression);
-        }
         self.within(&expression.attrs, expression.span(), |this| {
             visit::visit_expr_block(this, expression);
         });

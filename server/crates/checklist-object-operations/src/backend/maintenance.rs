@@ -11,6 +11,7 @@ use sqlx::PgPool;
 #[cfg(feature = "difftest-fixture")]
 const RELEASED_TRASH: &str = "trash/expire/";
 
+#[derive(PartialEq, Eq)]
 pub struct ObjectProof {
     pub bytes: u64,
     pub sha256: [u8; 32],
@@ -53,6 +54,15 @@ impl Maintenance {
     }
 
     async fn verified(&self, locator: &Locator, expected: &ObjectProof) -> Result<String, Error> {
+        self.verify_stream(locator, expected, |_| {}).await
+    }
+
+    async fn verify_stream(
+        &self,
+        locator: &Locator,
+        expected: &ObjectProof,
+        mut accept: impl FnMut(&[u8]),
+    ) -> Result<String, Error> {
         let mut result = self
             .client
             .get_object()
@@ -83,6 +93,7 @@ impl Maintenance {
                 return Err(Error::Unverified);
             }
             hash.update(&chunk);
+            accept(&chunk);
         }
         if bytes != expected.bytes || hash.finish().as_ref() != expected.sha256 {
             return Err(Error::Unverified);
@@ -92,6 +103,40 @@ impl Maintenance {
 
     pub async fn verify(&self, locator: &Locator, expected: &ObjectProof) -> Result<(), Error> {
         self.verified(locator, expected).await.map(|_| ())
+    }
+
+    /// Metadata-only observation of an immutable managed key. An unsupported
+    /// provider version or a transport/authority error never establishes absence.
+    pub(crate) async fn present(&self, locator: &Locator) -> Result<bool, Error> {
+        if locator.bucket() != self.buckets.managed() || !locator.is_final_managed() {
+            return Err(Error::InvalidKey);
+        }
+        let observed = self
+            .client
+            .head_object()
+            .bucket(locator.bucket())
+            .key(locator.key())
+            .send()
+            .await;
+        match observed {
+            Ok(_) => Ok(true),
+            Err(error)
+                if error
+                    .as_service_error()
+                    .is_some_and(|error| error.is_not_found()) =>
+            {
+                // HEAD can use the same 404 shape for a missing bucket and a
+                // missing key. The managed bucket must answer independently.
+                self.client
+                    .head_bucket()
+                    .bucket(locator.bucket())
+                    .send()
+                    .await
+                    .map_err(|_| Error::Store)?;
+                Ok(false)
+            }
+            Err(_) => Err(Error::Store),
+        }
     }
 
     /// Bind subsequent conditional metadata reads to the bytes that were just verified.
@@ -122,6 +167,45 @@ impl Maintenance {
             Err(Error::Missing) => (),
             Err(error) => return Err(error),
         }
+        self.put_fresh(locator, proof, bytes.to_vec()).await
+    }
+
+    pub(crate) async fn read_staging(
+        &self,
+        locator: &Locator,
+        proof: &ObjectProof,
+        limit: u64,
+    ) -> Result<Vec<u8>, Error> {
+        if locator.bucket() != self.buckets.managed()
+            || locator.staging_upload().is_none()
+            || proof.bytes > limit
+        {
+            return Err(Error::Unverified);
+        }
+        let mut bytes = Vec::with_capacity(proof.bytes as usize);
+        self.verify_stream(locator, proof, |part| bytes.extend_from_slice(part))
+            .await?;
+        Ok(bytes)
+    }
+
+    pub(crate) async fn finalize_icon(
+        &self,
+        (staging, destination): (&Locator, &Locator),
+        (original, normalized): (&ObjectProof, &ObjectProof),
+        bytes: Vec<u8>,
+    ) -> Result<(), Error> {
+        let upload = self.copy_upload(staging, destination)?;
+        self.dispatch_copy(upload, staging, destination, original, Some(normalized))
+            .await?;
+        self.put_fresh(destination, normalized, bytes).await
+    }
+
+    async fn put_fresh(
+        &self,
+        locator: &Locator,
+        proof: &ObjectProof,
+        bytes: Vec<u8>,
+    ) -> Result<(), Error> {
         let _reply = self
             .client
             .put_object()
@@ -129,7 +213,7 @@ impl Maintenance {
             .key(locator.key())
             .if_none_match("*")
             .checksum_sha256(super::checksum(&proof.sha256))
-            .body(aws_sdk_s3::primitives::ByteStream::from(bytes.to_vec()))
+            .body(aws_sdk_s3::primitives::ByteStream::from(bytes))
             .send()
             .await;
         self.verify(locator, proof).await
@@ -145,15 +229,8 @@ impl Maintenance {
         final_key: &Locator,
         expected: &ObjectProof,
     ) -> Result<(), Error> {
-        let upload = staging.staging_upload().ok_or(Error::InvalidKey)?;
-        if staging.bucket() != self.buckets.managed()
-            || final_key.bucket() != self.buckets.managed()
-            || !final_key.is_final_managed()
-        {
-            return Err(Error::InvalidKey);
-        }
-
-        self.dispatch_copy(upload, staging, final_key, expected)
+        let upload = self.copy_upload(staging, final_key)?;
+        self.dispatch_copy(upload, staging, final_key, expected, None)
             .await?;
         let tag = self.verified(staging, expected).await?;
         match self
@@ -181,12 +258,23 @@ impl Maintenance {
         self.verify(final_key, expected).await
     }
 
+    fn copy_upload(&self, staging: &Locator, destination: &Locator) -> Result<uuid::Uuid, Error> {
+        if staging.bucket() != self.buckets.managed()
+            || destination.bucket() != self.buckets.managed()
+            || !destination.is_final_managed()
+        {
+            return Err(Error::InvalidKey);
+        }
+        staging.staging_upload().ok_or(Error::InvalidKey)
+    }
+
     async fn dispatch_copy(
         &self,
         upload: uuid::Uuid,
         staging: &Locator,
         final_key: &Locator,
         expected: &ObjectProof,
+        normalized: Option<&ObjectProof>,
     ) -> Result<(), Error> {
         let bytes = i64::try_from(expected.bytes).map_err(|_| Error::Unverified)?;
         // Garage has no immutable provider version or destination create-only CopyObject.
@@ -223,6 +311,23 @@ impl Maintenance {
         .execute(&mut *tx).await.map_err(|_| Error::Store)?;
         if changed.rows_affected() != 1 {
             return Err(Error::Conflict);
+        }
+
+        if let Some(proof) = normalized {
+            let bytes = i64::try_from(proof.bytes).map_err(|_| Error::Unverified)?;
+            let changed = sqlx::query(
+                "UPDATE checklist.objects SET size=$2,sha256=$3,revision=revision+1,updated_at=clock_timestamp()
+                 WHERE id=$1 AND kind='project_icon'",
+            )
+            .bind(object)
+            .bind(bytes)
+            .bind(proof.sha256.as_slice())
+            .execute(&mut *tx)
+            .await
+            .map_err(|_| Error::Store)?;
+            if changed.rows_affected() != 1 {
+                return Err(Error::Conflict);
+            }
         }
 
         tx.commit().await.map_err(|_| Error::Store)

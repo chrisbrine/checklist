@@ -10,7 +10,7 @@ mod tests;
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
-use proc_macro2::{LineColumn, Span};
+use proc_macro2::Span;
 use syn::visit::Visit;
 
 use crate::{Finding, Result, tree::Tree};
@@ -97,12 +97,11 @@ struct Location {
 
 impl Location {
     fn of(span: Span) -> Self {
-        let LineColumn { line, column } = span.start();
-        let start = (line, column);
-        let LineColumn { line, column } = span.end();
+        let start = span.start();
+        let end = span.end();
         Self {
-            start,
-            end: (line, column),
+            start: (start.line, start.column),
+            end: (end.line, end.column),
         }
     }
 

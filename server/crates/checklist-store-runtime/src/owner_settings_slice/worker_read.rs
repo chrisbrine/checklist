@@ -1,4 +1,7 @@
-use super::{AgentAction, AuthError, IdentityService, check_agent_project, project_generation};
+use super::{
+    AgentAction, AuthError, IdentityService,
+    owner::{check_agent_project, project_generation},
+};
 use crate::{
     admission::Scope,
     base::Lane,
@@ -25,21 +28,32 @@ impl IdentityService {
             )
             .await?;
         let grant_generation = project_generation(&mut tx, &subject, project).await?;
-        check_agent_project(
-            &mut tx,
-            &subject,
-            Scope::Project {
-                id: project,
-                grant_generation,
-            },
-            AgentAction {
-                method: GET,
-                capability: "settings_read",
-                role: "worker",
-                permission: Permission::Read,
-            },
-        )
-        .await?;
+        let action = AgentAction {
+            method: GET,
+            capability: "settings_read",
+            role: "worker",
+            permission: Permission::Read,
+        };
+        let scope = Scope::Project {
+            id: project,
+            grant_generation,
+        };
+        match check_agent_project(&mut tx, &subject, scope, action).await {
+            Ok(()) => (),
+            Err(crate::Error::Unauthorized) => {
+                check_agent_project(
+                    &mut tx,
+                    &subject,
+                    scope,
+                    AgentAction {
+                        role: "reviewer",
+                        ..action
+                    },
+                )
+                .await?;
+            }
+            Err(error) => return Err(error.into()),
+        }
         let settings = view(&mut tx, project, subject.issuer_id()).await?;
         tx.commit().await?;
         Ok(settings)

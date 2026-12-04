@@ -1,4 +1,5 @@
 mod startup;
+mod transfer_profile;
 use super::{
     dependencies,
     framing::FrameBudget,
@@ -15,6 +16,7 @@ use checklist_object_operations::{
     versions::Objects,
 };
 use checklist_store_activity_service::events::{Wake, WakeListener};
+use checklist_store_core::Identity;
 use checklist_store_runtime::Store;
 use checklist_store_runtime::identity::IdentityService;
 use checklist_store_runtime::media_decisions::MediaDecisions;
@@ -82,12 +84,15 @@ impl Application {
         } = startup;
         let (identity_service, worker_identity) =
             bind_identities(settings, &store, &worker_store, &origin, &verifier)?;
-        let (objects, bucket) = object_services(settings, pool).await?;
-        let identity_service = identity_service.with_source_maintenance(
-            objects
-                .as_ref()
-                .map(|services| services.maintenance.clone()),
-        );
+        let ObjectAssembly {
+            objects,
+            bucket,
+            transfer_origin,
+        } = object_services(settings, pool, store.identity()).await?;
+        let source_maintenance = objects
+            .as_ref()
+            .map(|services| services.maintenance.clone());
+        let identity_service = identity_service.with_source_maintenance(source_maintenance);
         let services = operation_services(
             settings,
             &worker_store,
@@ -106,7 +111,7 @@ impl Application {
                 cursor_key,
                 key_version: settings.key_version,
                 origin,
-                transfer_origin: settings.transfer_origin.clone(),
+                transfer_origin,
                 objects,
             },
             wakes.clone(),
@@ -172,15 +177,23 @@ pub(super) fn key(path: &Option<PathBuf>) -> Result<[u8; 32], &'static str> {
     decode_secret(&value).map_err(|_| "invalid application key encoding")
 }
 
+#[derive(Default)]
+struct ObjectAssembly {
+    objects: Option<ObjectServices>,
+    bucket: Option<AmazonS3>,
+    transfer_origin: Option<String>,
+}
+
 async fn object_services(
     settings: &Settings,
     pool: &PgPool,
-) -> Result<(Option<ObjectServices>, Option<AmazonS3>), &'static str> {
+    identity: Identity,
+) -> Result<ObjectAssembly, &'static str> {
     let endpoint = settings.object_url()?;
     if endpoint.scheme() == "http" && !numeric_loopback(&endpoint) {
         // The base Compose health profile can still check its pinned internal
         // object endpoint. The byte clients require verified TLS or loopback.
-        return Ok((None, None));
+        return Ok(ObjectAssembly::default());
     }
     let access = read_secret(&settings.s3_access_key_file, "invalid S3 access key file")?;
     let secret = read_secret(&settings.s3_secret_key_file, "invalid S3 secret key file")?;
@@ -204,38 +217,34 @@ async fn object_services(
         pool.clone(),
     )
     .map_err(|_| "invalid application object configuration")?;
-    let signer = settings
-        .transfer_origin
-        .as_ref()
+    let signer = transfer_profile::qualified_origin(settings, identity, &endpoint)
         .map(|origin| {
             Signer::new(
-                origin,
+                origin.as_str(),
                 &settings.s3_region,
                 &access,
                 &secret,
                 buckets.clone(),
             )
-            .map_err(|_| "invalid qualified transfer origin")
         })
-        .transpose()?;
+        .transpose()
+        .map_err(|_| "invalid qualified transfer signer configuration")?;
+    let transfer_origin = signer
+        .as_ref()
+        .map(|signer| signer.advertised_origin().to_owned());
     let bucket = dependencies::object_client(settings, false).await?;
-    Ok((
-        Some(ObjectServices {
-            objects: Arc::new(Objects::new(
-                buckets.clone(),
-                maintenance.clone(),
-                signer.clone(),
-            )),
-            media: Arc::new(MediaObjects::new(
-                Arc::new(maintenance.clone()),
-                bucket.clone(),
-                buckets,
-                signer,
-            )),
-            maintenance: Arc::new(maintenance),
+    let objects = Objects::new(buckets.clone(), maintenance.clone(), signer.clone());
+    let maintenance = Arc::new(maintenance);
+    let media = MediaObjects::new(maintenance.clone(), bucket.clone(), buckets, signer);
+    Ok(ObjectAssembly {
+        objects: Some(ObjectServices {
+            objects: Arc::new(objects),
+            media: Arc::new(media),
+            maintenance,
         }),
-        Some(bucket),
-    ))
+        bucket: Some(bucket),
+        transfer_origin,
+    })
 }
 
 fn project_json(extensions: &Extensions, data: &Value) -> Response {

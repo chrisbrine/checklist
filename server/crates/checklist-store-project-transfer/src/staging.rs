@@ -8,7 +8,10 @@ use object_store::{ObjectStore, ObjectStoreExt, path::Path};
 use std::sync::Arc;
 use uuid::Uuid;
 
-/// Resolve a published 4A project-import upload. The configured client can
+mod asset;
+pub use asset::StagedIcon;
+
+/// Resolve a published project-scoped upload. The configured client can
 /// read the managed bucket. Neither the input argument nor the document can
 /// designate a bucket, URL, local path or service credential.
 pub struct ObjectStageReader {
@@ -36,18 +39,16 @@ impl ObjectStageReader {
 impl ObjectStageReader {
     async fn read_exact(
         &self,
-        project: &str,
-        bucket: &str,
-        key: &str,
-        size: i64,
-        digest: &str,
-    ) -> Result<Stage, Error> {
+        (project, kind): (&str, &str),
+        (bucket, key, size, digest): (&str, &str, i64, &str),
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, Error> {
         let size = usize::try_from(size)
             .ok()
-            .filter(|size| *size <= MAX_DOCUMENT)
+            .filter(|size| *size <= max_bytes)
             .ok_or(Error::InvalidInput)?;
         let locator = Locator::new(bucket, key).map_err(|_| Error::InvalidInput)?;
-        let prefix = format!("projects/{project}/shared/project_import/");
+        let prefix = format!("projects/{project}/shared/{kind}/");
         if locator.bucket() != self.buckets.managed()
             || !locator.is_final_managed()
             || !key.starts_with(&prefix)
@@ -70,10 +71,7 @@ impl ObjectStageReader {
         if document.len() != size || sha256(&document) != digest {
             return Err(Error::Conflict);
         }
-        Ok(Stage {
-            document,
-            files: Vec::new(),
-        })
+        Ok(document)
     }
 }
 
@@ -127,6 +125,16 @@ impl StageReader for ObjectStageReader {
         .ok_or(Error::NotFound)?;
         db.commit().await?;
 
-        self.read_exact(project, &bucket, &key, size, &digest).await
+        let document = self
+            .read_exact(
+                (project, "project_import"),
+                (&bucket, &key, size, &digest),
+                MAX_DOCUMENT,
+            )
+            .await?;
+        Ok(Stage {
+            document,
+            files: Vec::new(),
+        })
     }
 }

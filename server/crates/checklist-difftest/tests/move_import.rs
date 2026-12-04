@@ -6,8 +6,12 @@ mod fixture;
 pub mod identity_fixture;
 #[path = "move_import/review_findings.rs"]
 mod review_findings;
+#[path = "move_import/storage_history.rs"]
+mod storage_history;
 
-use checklist_store_records::importer::{Digest, Error, Importer};
+use checklist_store_records::importer::{
+    CutoverApproval, Digest, Error, Importer, IndependentVerification, Signed,
+};
 use fixture::{Key, Services, Synthetic, Target};
 
 #[tokio::test]
@@ -64,6 +68,151 @@ async fn exact_capture_resume_and_conflicting_receipts() {
     check_capture_conflicts(&services, &target, &synthetic).await;
 }
 
+#[tokio::test]
+async fn tagged_capture_preserves_signed_sort_order() {
+    let Some(services) = Services::load() else {
+        return;
+    };
+    let source = Synthetic::projection(&services, "exportable-tags");
+    let target = services.target().await;
+    target.open(&source).project().await.unwrap();
+    let order: i64 = target
+        .scalar("SELECT sort_order FROM checklist.tags WHERE id='fictional-tag'")
+        .await;
+    assert_eq!(order, -9_007_199_254_740_993);
+    source.verify_source_unchanged();
+}
+
+#[tokio::test]
+async fn unrecognized_move_events_are_inert_or_refused() {
+    let Some(services) = Services::load() else {
+        return;
+    };
+    let source = Synthetic::projection(&services, "unknown-event-redacted");
+    let target = services.target().await;
+    target.open(&source).project().await.unwrap();
+    assert!(
+        target
+            .scalar::<bool>(
+                "SELECT visibility='owner' AND visibility_key IS NULL
+        FROM checklist.events WHERE id='unknown-event'"
+            )
+            .await
+    );
+    for case in [
+        "unknown-event-unredacted",
+        "unknown-event-extra-field",
+        "unknown-event-wrong-flag",
+    ] {
+        let source = Synthetic::projection(&services, case);
+        let target = services.target().await;
+        assert_eq!(
+            target.open(&source).project().await,
+            Err(Error::Unproved("unknown event redaction"))
+        );
+        assert_eq!(target.mode().await, "importing");
+    }
+}
+
+#[tokio::test]
+async fn replay_clock_starts_at_cutover_only_for_unproved_live_receipts() {
+    let Some(services) = Services::load() else {
+        return;
+    };
+    let source = Synthetic::projection(&services, "replay-cutover");
+    let mut target = services.target().await;
+    require_unbounded_durable_import_transactions(&mut target).await;
+    let importer = target.open(&source);
+    importer.project().await.unwrap();
+    assert_eq!(
+        target
+            .scalar::<i64>("SELECT count(*) FROM checklist.commands WHERE replay_until IS NULL")
+            .await,
+        5
+    );
+    assert!(
+        target
+            .scalar::<bool>("SELECT interruption_replay_until='infinity' FROM checklist.operations")
+            .await
+    );
+    let owner = Key::new();
+    let verifier = Key::new();
+    target.seed_owner(&owner).await;
+    let (_, binding) = importer.begin_verification([0x43; 32]).await.unwrap();
+    let proof = verifier.signed(
+        "independent-verification",
+        target.verification(&source, importer.snapshot(), binding),
+    );
+    let approval = owner.signed("owner-cutover-approval", target.approval(&proof));
+    source
+        .promote(&importer, &verifier, &proof, &approval)
+        .await
+        .unwrap();
+    assert_cutover_replay_deadlines(&target).await;
+}
+
+async fn require_unbounded_durable_import_transactions(target: &mut Target) {
+    sqlx::raw_sql(
+        "CREATE FUNCTION public.require_move_policy() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             IF current_setting('synchronous_commit') <> 'on'
+                 OR current_setting('statement_timeout') <> '0'
+                 OR current_setting('transaction_timeout') <> '0'
+                 OR current_setting('lock_timeout') <> '0' THEN
+                 RAISE EXCEPTION 'incorrect move transaction settings';
+             END IF;
+             IF current_setting('idle_in_transaction_session_timeout') <> '0'
+                 OR current_setting('idle_session_timeout') <> '0'
+                 OR current_setting('client_connection_check_interval') <> '0' THEN
+                 RAISE EXCEPTION 'incorrect move session settings';
+             END IF;
+             RETURN NEW;
+         END $$;
+         CREATE CONSTRAINT TRIGGER require_move_policy AFTER INSERT OR UPDATE ON checklist.move_import
+         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION public.require_move_policy()",
+    )
+    .execute(&target.pool)
+    .await
+    .unwrap();
+    let options = target.pool.connect_options().as_ref().clone().options([
+        ("synchronous_commit", "off"),
+        ("statement_timeout", "500ms"),
+        ("transaction_timeout", "750ms"),
+        ("lock_timeout", "500ms"),
+        ("idle_in_transaction_session_timeout", "500ms"),
+        ("idle_session_timeout", "1min"),
+        ("client_connection_check_interval", "1s"),
+        ("tcp_user_timeout", "500ms"),
+        ("tcp_keepalives_idle", "5s"),
+        ("tcp_keepalives_interval", "5s"),
+        ("tcp_keepalives_count", "4"),
+    ]);
+    target.pool.close().await;
+    target.pool = sqlx::PgPool::connect_with(options).await.unwrap();
+    assert_eq!(
+        target.scalar::<String>("SHOW synchronous_commit").await,
+        "off"
+    );
+    assert_eq!(
+        target.scalar::<String>("SHOW statement_timeout").await,
+        "500ms"
+    );
+}
+
+async fn assert_cutover_replay_deadlines(target: &Target) {
+    for (query, expected) in [
+        ("SELECT count(*) FROM checklist.commands WHERE state='succeeded' AND
+          replay_until=(SELECT promoted_at FROM checklist.promotion_boundary) + interval '720 hours'", 3),
+        ("SELECT count(*) FROM checklist.commands WHERE state='succeeded' AND
+          replay_until='2026-12-31T20:00:00Z'", 1),
+        ("SELECT count(*) FROM checklist.commands WHERE state IN ('expired','accepted') AND replay_until IS NULL", 2),
+        ("SELECT count(*) FROM checklist.operations WHERE interruption_replay_until=
+          (SELECT promoted_at FROM checklist.promotion_boundary) + interval '720 hours'", 1),
+    ] {
+        assert_eq!(target.scalar::<i64>(query).await, expected, "{query}");
+    }
+}
+
 async fn check_capture_conflicts(services: &Services, target: &Target, synthetic: &Synthetic) {
     let other = Synthetic::projection(services, "normal");
     assert!(matches!(
@@ -113,14 +262,27 @@ async fn historical_effects_identity_links_and_signed_promotion() {
         &target, &synthetic, &importer, snapshot, &machine, &verifier,
     )
     .await;
+    check_signed_promotion(&target, &synthetic, &importer, &owner, &verifier).await;
+    assert_eq!(target.mode().await, "writable");
+    synthetic.verify_source_unchanged();
+}
 
-    let statement = target.verification(&synthetic, snapshot, projected);
+async fn check_signed_promotion(
+    target: &Target,
+    synthetic: &Synthetic,
+    importer: &Importer,
+    owner: &Key,
+    verifier: &Key,
+) {
+    let snapshot = importer.snapshot();
+    let (_, binding) = importer.begin_verification([0x43; 32]).await.unwrap();
+    let statement = target.verification(synthetic, snapshot, binding);
     let receipt = verifier.signed("independent-verification", statement);
     let approval = target.approval(&receipt);
     let invalid = verifier.signed("owner-cutover-approval", approval);
     assert!(matches!(
-        importer
-            .promote(verifier.public(), &synthetic.fence, &receipt, &invalid)
+        synthetic
+            .promote(importer, verifier, &receipt, &invalid)
             .await,
         Err(Error::Unproved(_))
     ));
@@ -132,16 +294,51 @@ async fn historical_effects_identity_links_and_signed_promotion() {
     );
     synthetic.verify_source_unchanged();
     let approval = owner.signed("owner-cutover-approval", target.approval(&receipt));
-    importer
-        .promote(verifier.public(), &synthetic.fence, &receipt, &approval)
+    let rebound =
+        refuse_prior_verification(target, synthetic, importer, verifier, &receipt, &approval).await;
+    let receipt = verifier.signed(
+        "independent-verification",
+        target.verification(synthetic, snapshot, rebound),
+    );
+    let mut decision = target.approval(&receipt);
+    decision.expires_at = "2000-01-01T00:00:00Z".into();
+    let approval = owner.signed("owner-cutover-approval", decision);
+    synthetic
+        .promote(importer, verifier, &receipt, &approval)
         .await
         .unwrap();
-    importer
-        .promote(verifier.public(), &synthetic.fence, &receipt, &approval)
-        .await
-        .unwrap();
-    assert_eq!(target.mode().await, "writable");
-    synthetic.verify_source_unchanged();
+    assert_eq!(
+        synthetic
+            .promote(importer, verifier, &receipt, &approval)
+            .await,
+        Err(Error::Fenced)
+    );
+}
+
+async fn refuse_prior_verification(
+    target: &Target,
+    synthetic: &Synthetic,
+    importer: &Importer,
+    verifier: &Key,
+    receipt: &Signed<IndependentVerification>,
+    approval: &Signed<CutoverApproval>,
+) -> Digest {
+    let marker = "SELECT details::text FROM checklist.internal_receipts
+                  WHERE family='move_verification'";
+    let before = target.scalar::<String>(marker).await;
+    assert!(matches!(
+        importer.begin_verification([0; 32]).await,
+        Err(Error::Unproved(_))
+    ));
+    assert_eq!(target.scalar::<String>(marker).await, before);
+    let (_, rebound) = importer.begin_verification([0x43; 32]).await.unwrap();
+    assert!(matches!(
+        synthetic
+            .promote(importer, verifier, receipt, approval)
+            .await,
+        Err(Error::Unproved("current verification run and namespace"))
+    ));
+    rebound
 }
 
 async fn check_historical_projection(target: &Target) {

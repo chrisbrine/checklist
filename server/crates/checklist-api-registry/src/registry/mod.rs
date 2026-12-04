@@ -7,7 +7,6 @@ mod mcp;
 mod objects;
 pub mod private_backup;
 mod reads;
-#[cfg(any(test, feature = "difftest-fixture"))]
 mod routes;
 #[cfg(test)]
 mod tests;

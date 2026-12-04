@@ -168,13 +168,13 @@ impl Policy {
         };
         Ok(Self {
             method,
-            subject: Subject {
+            subject: Subject::from_credential(checklist_store_identity::CredentialIdentity {
                 audience,
                 id: binding.issuer.clone(),
                 principal: binding.principal.clone(),
                 generation: binding.generation,
                 epoch: binding.epoch,
-            },
+            }),
         })
     }
 }

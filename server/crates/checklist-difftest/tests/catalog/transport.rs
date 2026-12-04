@@ -26,7 +26,7 @@ async fn transport_profiles_and_private_hooks() {
             .await;
         let legacy_tools = legacy_catalog(&server, access, version, &session).await;
         assert_catalogs("legacy versus modern HTTPS", &actual, &legacy_tools);
-        assert_legacy_session_closes(&server, &worker, version, &session, &list).await;
+        assert_tls_exposes_legacy_post_only(&server, &worker, version, &session, &list).await;
     }
     assert_transport_resources(&server, access).await;
     assert_private_hooks_are_hidden(&server, &worker).await;
@@ -60,11 +60,34 @@ async fn modern_https_catalog(server: &Assembly, worker: &Credentials) -> BTreeM
             .header("Mcp-Protocol-Version", PROTOCOL),
     )
     .await;
-    assert_eq!(modern_get.status(), StatusCode::METHOD_NOT_ALLOWED);
+    assert_eq!(modern_get.status(), StatusCode::NOT_FOUND);
     let modern_reply = send(modern(server, access, "tools/list", json!({}))).await;
     assert_eq!(modern_reply.status(), StatusCode::OK);
+    assert_eq!(modern_reply.headers()[header::CONNECTION], "close");
     assert!(!modern_reply.headers().contains_key("mcp-session-id"));
+    let json_catalog: Value = serde_json::from_slice(&modern_reply.bytes().await.unwrap()).unwrap();
+    assert_request_sse_catalog(server, access, &json_catalog).await;
     direct_catalog(server, access).await
+}
+
+async fn assert_request_sse_catalog(server: &Assembly, access: &str, json_catalog: &Value) {
+    let (client, request) = modern(server, access, "tools/list", json!({})).build_split();
+    let mut request = request.unwrap();
+    request.headers_mut().insert(
+        header::ACCEPT,
+        header::HeaderValue::from_static("text/event-stream"),
+    );
+    let reply = client.execute(request).await.unwrap();
+    assert_eq!(reply.status(), StatusCode::OK);
+    assert_eq!(reply.headers()[header::CONTENT_TYPE], "text/event-stream");
+    assert_eq!(reply.headers()[header::CONNECTION], "close");
+    let body = reply.bytes().await.unwrap();
+    let body = std::str::from_utf8(&body).unwrap();
+    let data = body
+        .strip_prefix("event: message\ndata: ")
+        .unwrap()
+        .trim_end();
+    assert_eq!(&serde_json::from_str::<Value>(data).unwrap(), json_catalog);
 }
 
 async fn initialize_legacy_session(server: &Assembly, access: &str, version: &str) -> String {
@@ -142,7 +165,7 @@ async fn legacy_catalog(
     items
 }
 
-async fn assert_legacy_session_closes(
+async fn assert_tls_exposes_legacy_post_only(
     server: &Assembly,
     worker: &Credentials,
     version: &str,
@@ -162,39 +185,25 @@ async fn assert_legacy_session_closes(
     )
     .await;
     assert_eq!(invalid_cursor["error"]["code"], -32602);
-    let mut stream = send(
-        server
-            .get("/mcp", worker)
-            .header(header::ACCEPT, "text/event-stream")
-            .header("Mcp-Protocol-Version", version)
-            .header("Mcp-Session-Id", session),
-    )
-    .await;
-    assert_eq!(stream.status(), StatusCode::OK);
-    assert_eq!(stream.headers()[header::CONTENT_TYPE], "text/event-stream");
-    let heartbeat = tokio::time::timeout(std::time::Duration::from_secs(2), stream.chunk())
-        .await
-        .expect("legacy GET first frame")
-        .expect("legacy frame read")
-        .expect("legacy stream opened");
-    assert!(heartbeat.starts_with(b":"));
-    drop(stream);
-    let deleted = send(
-        server
-            .request(Method::DELETE, "/mcp")
-            .bearer_auth(access)
-            .header("Mcp-Protocol-Version", version)
-            .header("Mcp-Session-Id", session),
-    )
-    .await;
-    assert!(deleted.status().is_success());
-    let removed = send(
+    for method in [Method::GET, Method::DELETE] {
+        let reply = send(
+            server
+                .request(method, "/mcp")
+                .bearer_auth(access)
+                .header(header::ACCEPT, "text/event-stream")
+                .header("Mcp-Protocol-Version", version)
+                .header("Mcp-Session-Id", session),
+        )
+        .await;
+        assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+    }
+    let listed = send(
         legacy(server, access, list)
             .header("Mcp-Protocol-Version", version)
             .header("Mcp-Session-Id", session),
     )
     .await;
-    assert_eq!(removed.status(), StatusCode::NOT_FOUND);
+    assert_eq!(listed.status(), StatusCode::OK);
 }
 
 async fn assert_transport_resources(server: &Assembly, access: &str) {

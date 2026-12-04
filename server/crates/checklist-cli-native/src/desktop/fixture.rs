@@ -2,11 +2,14 @@
 
 use super::{ClaudeRegistration, Lifecycle};
 use crate::desktop_providers::{
-    CodexHost, DispatchError, OpenEvidence, OpenResult, QueueItem, QueueWrite, Target,
+    DispatchError, Target,
     claude::{self, ClaudeHost, Endpoint, PeerWrite, Receipts, peer::Peer},
-    lifecycle::{self, Bound, Process, Registry},
+};
+use checklist_cli_native_codex::desktop_providers::{
+    CodexHost, OpenEvidence, OpenResult, QueueItem, QueueWrite,
     policy::{self, HostIdentity, Inspection, ProcessRole, ProcessScan, Queue, Thread},
 };
+use checklist_cli_native_proof::desktop::lifecycle::{self, Bound, Process, Registry};
 use checklist_client::commands::Machine;
 use serde_json::Value;
 use std::io;

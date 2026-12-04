@@ -1,0 +1,270 @@
+//! Role and capability selection for authenticated read snapshots.
+use super::{
+    AgentAction, Audience, CredentialIdentity, Error, Permission, PgConnection, Value, grants,
+};
+use checklist_store_identity::broker::workspace_permits;
+
+#[derive(Eq, PartialEq)]
+pub struct LiveAgentActions {
+    pub project: String,
+    pub generation: i64,
+    permission: String,
+    roles: Value,
+    capabilities: [Value; 4],
+}
+
+fn contains_capability(values: &Value, name: &str) -> bool {
+    values.get(name).is_some()
+        || values
+            .as_array()
+            .is_some_and(|values| values.iter().any(|value| value == name))
+}
+
+impl LiveAgentActions {
+    pub fn permits(&self, action: AgentAction) -> bool {
+        contains_capability(&self.roles, action.role)
+            && workspace_permits(&self.permission, action.permission)
+            && self
+                .capabilities
+                .iter()
+                .all(|caps| contains_capability(caps, action.capability))
+    }
+}
+
+/// Read the capability intersection after validating the live broker binding
+/// in this same transaction.
+pub async fn live_agent_actions(
+    db: &mut PgConnection,
+    issuer: &str,
+    project: Option<&str>,
+) -> Result<Option<LiveAgentActions>, Error> {
+    #[derive(sqlx::FromRow)]
+    struct Grants {
+        project: String,
+        generation: i64,
+        permission: String,
+        roles: Value,
+        attested: Value,
+        agent: Value,
+        workspace: Value,
+        machine: Value,
+    }
+    let row: Option<Grants> = sqlx::query_as(
+        "SELECT w.project_id::text AS project,g.generation::bigint,w.permission,b.attestation->'roles' AS roles,
+            b.attestation->'capabilities' AS attested,g.capabilities AS agent,
+            wc.capabilities AS workspace,m.capabilities AS machine
+         FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id
+         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
+         JOIN checklist.project_grants g ON g.project_id=w.project_id AND g.workspace_id=w.id
+         JOIN checklist.project_grants m ON m.project_id=w.project_id AND m.issuer_id=w.machine_id
+         WHERE b.session_id=$1 AND g.issuer_id=b.session_id AND ($2::text IS NULL OR w.project_id=$2)
+           AND g.revoked_at IS NULL AND w.revoked_at IS NULL AND m.revoked_at IS NULL",
+    )
+    .bind(issuer)
+    .bind(project)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| LiveAgentActions {
+        project: row.project,
+        generation: row.generation,
+        permission: row.permission,
+        roles: row.roles,
+        capabilities: [row.attested, row.agent, row.workspace, row.machine],
+    }))
+}
+
+pub fn read_action(method: &'static str) -> AgentAction {
+    AgentAction {
+        method,
+        capability: method,
+        role: "worker",
+        permission: Permission::Read,
+    }
+}
+
+pub async fn authorize_session_list(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: &str,
+) -> Result<(), Error> {
+    if subject.audience == Audience::Owner {
+        grants(db, subject, Some(project), None).await?;
+    } else {
+        let live = live_agent_actions(db, &subject.id, Some(project)).await?;
+        let permitted = live.is_some_and(|live| {
+            ["worker", "reviewer", "orchestrator"]
+                .into_iter()
+                .any(|role| {
+                    live.permits(AgentAction {
+                        role,
+                        ..read_action("session_list")
+                    })
+                })
+        });
+        if !permitted {
+            return Err(Error::Unauthorized);
+        }
+    }
+    Ok(())
+}
+
+pub async fn authorize_deliveries(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: &str,
+) -> Result<(), Error> {
+    if subject.audience == Audience::Owner {
+        grants(db, subject, Some(project), None).await?;
+    } else {
+        let live = live_agent_actions(db, &subject.id, Some(project)).await?;
+        if !live.is_some_and(|live| {
+            ["worker", "reviewer"].into_iter().any(|role| {
+                live.permits(AgentAction {
+                    role,
+                    ..read_action("message_delivery_list")
+                })
+            })
+        }) {
+            return Err(Error::Unauthorized);
+        }
+    }
+    Ok(())
+}
+
+pub async fn owner_task_project(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    task: &str,
+) -> Result<String, Error> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT t.project_id::text FROM checklist.tickets t JOIN checklist.project_grants g
+          ON g.project_id=t.project_id AND g.issuer_id=$1 AND g.revoked_at IS NULL
+         WHERE t.id=$2 AND NOT t.purged ORDER BY t.project_id LIMIT 2",
+    )
+    .bind(&subject.id)
+    .bind(task)
+    .fetch_all(db)
+    .await?;
+    match rows.as_slice() {
+        [only] => Ok(only.clone()),
+        [] => Err(Error::NotFound),
+        _ => Err(Error::Conflict),
+    }
+}
+
+// Discovery and archive preparation are advisory. The projection chooses and
+// checks the live role again in its own scoped snapshot before reading data.
+pub async fn workflow_grant(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: &str,
+    method: &'static str,
+) -> Result<Option<AgentAction>, Error> {
+    let action = if subject.audience == Audience::Owner {
+        None
+    } else {
+        let live = live_agent_actions(db, &subject.id, Some(project))
+            .await?
+            .ok_or(Error::Unauthorized)?;
+        Some(workflow_action(&live, method).ok_or(Error::Unauthorized)?)
+    };
+    grants(db, subject, Some(project), action).await?;
+    Ok(action)
+}
+
+fn workflow_action(live: &LiveAgentActions, method: &'static str) -> Option<AgentAction> {
+    workflow_actions(method)
+        .into_iter()
+        .find(|action| live.permits(*action))
+}
+
+fn workflow_actions(method: &'static str) -> Vec<AgentAction> {
+    let roles: &[&str] = match method {
+        "task_context"
+        | "batch_get"
+        | "batch_list"
+        | "review_request_get"
+        | "review_context"
+        | "review_prepare"
+        | "review_batch_inputs" => &["worker", "reviewer"],
+        _ => &["worker"],
+    };
+    roles
+        .iter()
+        .map(|&role| AgentAction {
+            role,
+            ..read_action(method)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const METHODS: [&str; 7] = [
+        "task_context",
+        "batch_get",
+        "batch_list",
+        "review_request_get",
+        "review_context",
+        "review_prepare",
+        "review_batch_inputs",
+    ];
+
+    #[test]
+    fn each_workflow_read_keeps_its_exact_capability_and_explicit_roles() {
+        for method in METHODS {
+            let actions = workflow_actions(method);
+            assert_eq!(actions.len(), 2, "{method}");
+            for (action, role) in actions.iter().zip(["worker", "reviewer"]) {
+                assert_eq!(action.method, method);
+                assert_eq!(action.capability, method);
+                assert_eq!(action.role, role);
+                assert!(matches!(action.permission, Permission::Read));
+            }
+        }
+        assert_eq!(workflow_actions("unregistered")[0].role, "worker");
+    }
+
+    fn live(role: &str, method: &str) -> LiveAgentActions {
+        LiveAgentActions {
+            project: "synthetic-project".into(),
+            generation: 1,
+            permission: "read".into(),
+            roles: json!([role]),
+            capabilities: std::array::from_fn(|_| json!([method])),
+        }
+    }
+
+    fn assert_grant_layers(role: &str, method: &'static str) {
+        assert!(
+            workflow_action(&live(role, method), method).is_some(),
+            "{role}/{method}"
+        );
+        for denied in 0..4 {
+            let mut fixture = live(role, method);
+            fixture.capabilities[denied] = json!([]);
+            assert!(
+                workflow_action(&fixture, method).is_none(),
+                "{role}/{method}/{denied}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_workflow_read_requires_each_capability_intersection_and_explicit_role() {
+        for method in METHODS {
+            for role in ["worker", "reviewer"] {
+                assert_grant_layers(role, method);
+            }
+            for role in ["assistant", "orchestrator"] {
+                assert!(
+                    workflow_action(&live(role, method), method).is_none(),
+                    "{role}/{method}"
+                );
+            }
+        }
+    }
+}

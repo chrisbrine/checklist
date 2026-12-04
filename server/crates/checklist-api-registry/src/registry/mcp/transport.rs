@@ -85,25 +85,15 @@ async fn legacy_stream(State(registry): State<Registry>, request: Request) -> Re
         Ok(value) => value,
         Err(error) => return registry.reject(&parts.extensions, error),
     };
-    if let Err(error) = registry.0.mcp.check(&parts.headers, &subject, false) {
-        return registry.reject(&parts.extensions, error.into());
-    }
-    let check = {
-        let access = std::sync::Arc::<str>::from(access);
-        let headers = std::sync::Arc::new(parts.headers);
-        checklist_api::activity::StreamAuthority::new(move || {
-            let (registry, access, headers) = (registry.clone(), access.clone(), headers.clone());
-            async move {
-                registry
-                    .0
-                    .config
-                    .identity
-                    .authenticate(&access, Audience::Agent)
-                    .await
-                    .is_ok_and(|subject| registry.0.mcp.check(&headers, &subject, false).is_ok())
-            }
-        })
+    let binding = match registry.0.mcp.check(&parts.headers, &subject, false) {
+        Ok(binding) => binding.authority(registry.clone()),
+        Err(error) => return registry.reject(&parts.extensions, error.into()),
     };
+    let authority = match registry.mcp_response_authority(access).await {
+        Ok(authority) => authority,
+        Err(error) => return registry.reject(&parts.extensions, error),
+    };
+    let check = combined_authority(authority, binding);
     let body = Body::from_stream(futures_util::stream::unfold(
         (check.clone(), true),
         |(check, first)| async move {
@@ -179,7 +169,7 @@ pub(super) fn initialize(
             StatusCode::BAD_REQUEST,
         );
     };
-    let Ok(session) = registry.0.mcp.open(subject, protocol) else {
+    let Ok(binding) = registry.0.mcp.open(subject, protocol) else {
         return registry.fail(
             ext,
             StatusCode::TOO_MANY_REQUESTS,
@@ -195,8 +185,9 @@ pub(super) fn initialize(
     }), StatusCode::OK);
     response.headers_mut().insert(
         "mcp-session-id",
-        HeaderValue::from_str(&session.to_string()).expect("UUID header"),
+        HeaderValue::from_str(&binding.id.to_string()).expect("UUID header"),
     );
+    protect_response(&mut response, binding.authority(registry.clone()));
     response
 }
 

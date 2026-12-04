@@ -56,6 +56,9 @@ impl IdentityService {
             role,
             permission: Permission::Write,
         };
+        let action = self
+            .finding_action(access, project, audience, action)
+            .await?;
         let source = self
             .prepare_source_archives(SourceArchiveInput {
                 access,
@@ -77,6 +80,24 @@ impl IdentityService {
             .await;
         self.release_source_archives(source).await;
         result
+    }
+
+    async fn finding_action(
+        &self,
+        access: &str,
+        project: &str,
+        audience: Audience,
+        action: AgentAction,
+    ) -> Result<AgentAction, AuthError> {
+        if audience == Audience::Owner {
+            return Ok(action);
+        }
+        let candidates = finding_actions(action);
+        if candidates.len() == 1 {
+            return Ok(action);
+        }
+        self.agent_project_action(access, project, &candidates)
+            .await
     }
 
     async fn submit_workflow(
@@ -198,5 +219,63 @@ impl IdentityService {
                 |db, run| Box::pin(run.clone().apply(db, None)),
             )
             .await?)
+    }
+}
+
+fn finding_actions(worker: AgentAction) -> Vec<AgentAction> {
+    let mut actions = vec![worker];
+    if matches!(worker.method, "finding_severity_set" | "finding_waive") {
+        actions.push(AgentAction {
+            role: "reviewer",
+            ..worker
+        });
+    }
+    actions
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finding_admission_keeps_worker_first_and_exact_reviewer_write_action() {
+        for method in ["finding_severity_set", "finding_waive"] {
+            let actions = finding_actions(AgentAction {
+                method,
+                capability: method,
+                role: "worker",
+                permission: Permission::Write,
+            });
+            assert_eq!(
+                actions.iter().map(|a| a.role).collect::<Vec<_>>(),
+                ["worker", "reviewer"]
+            );
+            for action in actions {
+                assert_eq!(action.method, method);
+                assert_eq!(action.capability, method);
+                assert!(action.permission == Permission::Write);
+            }
+        }
+    }
+
+    #[test]
+    fn finding_admission_does_not_change_phase_selected_roles() {
+        for (method, role) in [
+            ("work_claim", "worker"),
+            ("work_claim", "reviewer"),
+            ("review_record", "reviewer"),
+            ("batch_release", "reviewer"),
+            ("triage_orchestrate", "orchestrator"),
+            ("work_submit", "worker"),
+        ] {
+            let actions = finding_actions(AgentAction {
+                method,
+                capability: method,
+                role,
+                permission: Permission::Write,
+            });
+            assert_eq!(actions.len(), 1);
+            assert_eq!(actions[0].role, role);
+        }
     }
 }

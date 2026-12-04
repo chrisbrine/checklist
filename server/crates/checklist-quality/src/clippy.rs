@@ -407,7 +407,7 @@ fn measure(code: &str, message: &str, depth: usize) -> Result<(usize, usize)> {
                 .ok_or_else(|| format!("unrecognized measured Clippy diagnostic: {message}"))?;
             Ok((actual.parse()?, limit.parse()?))
         }
-        "clippy::excessive_nesting" => Ok((depth.max(5), 4)),
+        "clippy::excessive_nesting" => Ok((depth.max(4), 3)),
         _ => Ok((1, 0)),
     }
 }

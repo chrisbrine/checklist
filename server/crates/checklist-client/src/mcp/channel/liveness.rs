@@ -1,0 +1,102 @@
+use super::{FRAME_WRITE_BUDGET, SourceCapture};
+use crate::commands::Error;
+use reqwest::StatusCode;
+use serde_json::Value;
+use std::{io, sync::Arc};
+use tokio::time::timeout;
+
+pub(in crate::commands::mcp) struct LiveBinding<'a, V> {
+    pub(super) source: Option<&'a Arc<dyn SourceCapture>>,
+    pub(super) lost: bool,
+    supervisor: &'a mut V,
+}
+
+impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
+    pub(in crate::commands::mcp) fn new(
+        source: Option<&'a Arc<dyn SourceCapture>>,
+        supervisor: &'a mut V,
+    ) -> Self {
+        Self {
+            source,
+            lost: false,
+            supervisor,
+        }
+    }
+
+    pub(in crate::commands::mcp) async fn verify(&mut self) -> Result<(), Error> {
+        let local = self
+            .source
+            .map_or(Ok(()), |capture| capture.verify_launch());
+        self.lost |= local.is_err();
+        self.verify_supervisor().await
+    }
+
+    pub(in crate::commands::mcp) fn fence_http(&mut self, error: &Error) {
+        self.lost |= matches!(
+            error,
+            Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)
+        );
+    }
+
+    pub(super) async fn send<T>(
+        &mut self,
+        effect: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        self.verify().await?;
+        self.observe_issuer(effect.await)
+    }
+
+    pub(super) fn observe_issuer<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+        self.lost |= matches!(result, Err(Error::Http(StatusCode::UNAUTHORIZED)));
+        result
+    }
+
+    pub(super) async fn verify_supervisor(&mut self) -> Result<(), Error> {
+        self.lost = self.lost
+            || !timeout(FRAME_WRITE_BUDGET, (self.supervisor)(false))
+                .await
+                .is_ok_and(|result| result.is_ok());
+        if self.lost {
+            return Err(Error::Http(StatusCode::FORBIDDEN));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[tokio::test]
+    async fn staged_writes_check_the_binding_at_send_and_fence_later_effects() {
+        let current = AtomicBool::new(true);
+        let mut supervisor = |_| std::future::ready(observe(&current));
+        let mut check = LiveBinding::new(None, &mut supervisor);
+        let reply = check
+            .send(std::future::ready(Ok("reserved")))
+            .await
+            .unwrap();
+        assert_eq!(reply, "reserved");
+        current.store(false, Ordering::SeqCst);
+        refused_effect(&mut check).await;
+        current.store(true, Ordering::SeqCst);
+        refused_effect(&mut check).await;
+    }
+
+    fn observe(current: &AtomicBool) -> io::Result<Option<Value>> {
+        current
+            .load(Ordering::SeqCst)
+            .then_some(None)
+            .ok_or_else(|| io::Error::other("fixture launch ended"))
+    }
+
+    async fn refused_effect(
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    ) {
+        let reply: Result<(), Error> = check
+            .send(async { panic!("unverified effect executed") })
+            .await;
+        assert!(matches!(reply, Err(Error::Http(StatusCode::FORBIDDEN))));
+    }
+}

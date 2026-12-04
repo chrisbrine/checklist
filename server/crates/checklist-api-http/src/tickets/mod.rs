@@ -17,6 +17,9 @@ pub(crate) fn register(mut routes: Router<Routes>, composed: bool) -> Router<Rou
         .route("/v1/projects/{project_id}/tickets/{task_ref}",get(|State(s):State<Routes>,Path((p,t)):Path<(String,String)>,request|async move {
             read(s,Read::Ticket(&p,&t),request).await
         }))
+        .route("/v1/projects/{project_id}/tickets/{task_id}/attachments",get(|State(s):State<Routes>,Path((p,t)):Path<(String,String)>,request|async move {
+            read(s,Read::Attachments(&p,&t),request).await
+        }))
         .route("/v1/projects/{project_id}/relations",get(|State(s):State<Routes>,Path(p):Path<String>,request|async move {
             read(s,Read::Relations(&p,None),request).await
         }))

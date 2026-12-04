@@ -9,6 +9,8 @@ difftest-fixture = ["checklist-store-admission/difftest-fixture", "checklist-sto
 media-intake-test-support = ["checklist-store-media-intake/media-intake-test-support", "checklist-store-media-service/media-intake-test-support"]
 
 [dependencies]
+checklist-store-project-access.workspace = true
+checklist-store-identity-access.workspace = true
 checklist-store-identity = { path = "../checklist-store-identity" }
 checklist-store-identity-service = { path = "../checklist-store-identity-service" }
 checklist-store-agent-service = { path = "../checklist-store-agent-service" }
@@ -22,8 +24,6 @@ checklist-store-triage = { path = "../checklist-store-triage" }
 checklist-store-communication = { path = "../checklist-store-communication" }
 checklist-store-communication-service = { path = "../checklist-store-communication-service" }
 checklist-store-routing = { path = "../checklist-store-routing" }
-checklist-store-native = { path = "../checklist-store-native" }
-checklist-store-native-service = { path = "../checklist-store-native-service" }
 checklist-store-review-mutations = { path = "../checklist-store-review-mutations" }
 checklist-store-media-intake = { path = "../checklist-store-media-intake" }
 checklist-store-media-service = { path = "../checklist-store-media-service" }
@@ -42,7 +42,6 @@ checklist-store-retention-effects = { path = "../checklist-store-retention-effec
 checklist-object-operations = { path = "../checklist-object-operations" }
 futures-util.workspace = true
 object_store.workspace = true
-serde.workspace = true
 ring.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sqlx = { workspace = true, features = ["migrate", "macros", "uuid", "time", "json"] }

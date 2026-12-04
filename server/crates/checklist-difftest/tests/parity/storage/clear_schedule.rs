@@ -22,29 +22,11 @@ pub(super) async fn clear_schedule_pages_stay_frozen_and_signed_apply_rechecks_c
 }
 
 async fn age_uploaded_objects(server: &Assembly, ticket: &str) {
-    let first = upload(
-        server,
-        Some(ticket),
-        "first.txt",
-        "attachment",
-        b"exact one",
-    )
-    .await;
-    let second = upload(
-        server,
-        Some(ticket),
-        "second.txt",
-        "attachment",
-        b"exact two",
-    )
-    .await;
-    let objects: Vec<uuid::Uuid> = [
-        first["object_id"].as_str().unwrap(),
-        second["object_id"].as_str().unwrap(),
-    ]
-    .into_iter()
-    .map(|id| uuid::Uuid::parse_str(id).unwrap())
-    .collect();
+    let mut objects = Vec::new();
+    for (name, bytes) in [("first.txt", b"exact one"), ("second.txt", b"exact two")] {
+        let upload = upload(server, Some(ticket), name, "attachment", bytes).await;
+        objects.push(uuid::Uuid::parse_str(upload["object_id"].as_str().unwrap()).unwrap());
+    }
     // Model an aged historical import without falsifying a backup or read lease.
     sqlx::query(
         "UPDATE checklist.objects SET retain_until=statement_timestamp()-interval '1 day'
@@ -114,25 +96,19 @@ async fn apply_clear_schedule(server: &Assembly, route: &str, page: &Value) -> S
         .as_str()
         .expect("exact clear schedule digest");
     let path = format!("{route}/{id}/apply");
-    let method = "clear_schedule_apply";
-    let tampered = "0".repeat(64);
-    let wrong = signed_at(
-        server,
-        method,
-        &path,
-        &json!({"schedule_id":id,"digest":tampered}),
-        json!({"digest":tampered}),
-    )
-    .await;
+    let apply = async |digest: &str| {
+        signed_at(
+            server,
+            "clear_schedule_apply",
+            &path,
+            &json!({"schedule_id":id,"digest":digest}),
+            json!({"digest":digest}),
+        )
+        .await
+    };
+    let wrong = apply(&"0".repeat(64)).await;
     assert!(!wrong.status().is_success());
-    let exact = signed_at(
-        server,
-        method,
-        &path,
-        &json!({"schedule_id":id,"digest":digest}),
-        json!({"digest":digest}),
-    )
-    .await;
+    let exact = apply(digest).await;
     let (_, receipt) = response_json(exact, StatusCode::OK).await;
     let job = receipt["data"]["job_id"]
         .as_str()

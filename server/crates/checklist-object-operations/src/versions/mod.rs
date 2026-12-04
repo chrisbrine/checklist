@@ -1,5 +1,8 @@
 //! Managed object identities and the shared ticket/object fence.
 
+pub mod attachment_changes;
+pub mod missing;
+
 use crate::backend::{self, BucketNames, Locator, Maintenance, SignedTransfer, Signer, Transfer};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
@@ -21,6 +24,7 @@ pub enum Error {
     Unavailable,
     OriginalUnavailable(String),
     ReferenceRequired,
+    Rule(&'static str),
     TooLarge { size: u64, limit: u64 },
     Conflict,
     InFlight,
@@ -39,6 +43,7 @@ impl Error {
             Self::Unavailable => "OBJECT_UNAVAILABLE",
             Self::OriginalUnavailable(_) => "ORIGINAL_CLEANED",
             Self::ReferenceRequired => "ATTACHMENT_REFERENCE_REQUIRED",
+            Self::Rule(code) => code,
             Self::TooLarge { .. } => "FILE_TOO_LARGE",
             Self::Conflict => "REVISION_CONFLICT",
             Self::InFlight => "OBJECT_TRANSFER_IN_FLIGHT",
@@ -81,7 +86,41 @@ pub struct Authority {
 }
 
 impl Issuer<'_> {
+    /// Role alternatives share the same capability and permission checks.
+    /// Evidence reading and lease release never grant storage administration.
+    pub fn roles(&self) -> &'static [&'static str] {
+        match self.capability {
+            "attachment_read" | "attachment_read_release" => &["worker", "reviewer"],
+            "review_evidence_add" => &["reviewer"],
+            _ => &["worker"],
+        }
+    }
+
+    async fn role(&self, db: &mut PgConnection) -> Result<&'static str, Error> {
+        let roles = self.roles();
+        if self.owner || roles.len() == 1 {
+            return Ok(roles[0]);
+        }
+        let attested: serde_json::Value = sqlx::query_scalar(
+            "SELECT attestation->'roles' FROM checklist.identity_broker_sessions WHERE session_id=$1",
+        )
+        .bind(self.id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Forbidden)?;
+        roles
+            .iter()
+            .copied()
+            .find(|role| {
+                attested
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(*role)))
+            })
+            .ok_or(Error::Forbidden)
+    }
+
     pub async fn lock(&self, db: &mut PgConnection, project: &str) -> Result<Authority, Error> {
+        let role = self.role(db).await?;
         let (principal, issuer_generation, grant_generation, epoch, incarnation) = sqlx::query_as(
             "SELECT principal,issuer_generation,grant_generation,epoch,incarnation
              FROM checklist.object_authority($1,$2,$3,$4,$5,$6)",
@@ -89,16 +128,15 @@ impl Issuer<'_> {
         .bind(self.id)
         .bind(project)
         .bind(self.owner)
-        .bind(if self.capability == "review_evidence_add" {
-            "reviewer"
-        } else {
-            "worker"
-        })
+        .bind(role)
         .bind(self.capability)
         .bind(self.write)
-        .fetch_optional(db)
+        .fetch_optional(&mut *db)
         .await?
         .ok_or(Error::Forbidden)?;
+        if self.role(db).await? != role {
+            return Err(Error::Forbidden);
+        }
         Ok(Authority {
             principal,
             issuer_generation,
@@ -139,10 +177,12 @@ impl Kind {
         }
     }
 
-    pub(crate) fn valid_scope(self, ticket: Option<&str>, owner: bool) -> bool {
+    pub(crate) fn valid_scope(self, ticket: Option<&str>, issuer: &Issuer<'_>) -> bool {
         match self {
             Self::Attachment | Self::Evidence | Self::SourceCapture => ticket.is_some(),
-            Self::ProjectIcon => ticket.is_none() && owner,
+            Self::ProjectIcon => {
+                ticket.is_none() && (issuer.owner || issuer.capability == "project_icon_import")
+            }
             Self::ProjectImport => ticket.is_none(),
             Self::Media => true,
         }
@@ -230,8 +270,11 @@ impl Objects {
             )
             .await?;
         if !grant.issuer.owner {
+            // object_authority holds the broker attestation row FOR SHARE until
+            // this transaction ends. The role used for authorization therefore
+            // cannot change before it is bound into this transfer grant.
             signed.binding.agent_scope = Some(backend::AgentScope {
-                role: "worker".into(),
+                role: grant.issuer.role(db).await?.into(),
                 capability: grant.issuer.capability.into(),
             });
         }

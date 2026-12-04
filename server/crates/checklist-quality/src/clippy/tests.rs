@@ -196,11 +196,11 @@ fn measures_complexity_and_other_diagnostic_counts() {
     assert!(measure("clippy::cognitive_complexity", "malformed", 0).is_err());
     assert_eq!(
         measure("clippy::excessive_nesting", "too nested", 7).unwrap(),
-        (7, 4)
+        (7, 3)
     );
     assert_eq!(
         measure("clippy::excessive_nesting", "too nested", 4).unwrap(),
-        (5, 4)
+        (4, 3)
     );
 }
 

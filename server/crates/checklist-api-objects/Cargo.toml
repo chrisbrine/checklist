@@ -1,0 +1,26 @@
+[package]
+name = "checklist-api-objects"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-api-base.workspace = true
+checklist-api-identity.workspace = true
+axum.workspace = true
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-queues = { path = "../checklist-store-queues" }
+checklist-store-records = { path = "../checklist-store-records" }
+checklist-store-records-service = { path = "../checklist-store-records-service" }
+checklist-store-runtime = { path = "../checklist-store-runtime" }
+serde.workspace = true
+serde_json = { workspace = true, features = ["raw_value"] }
+sqlx = { workspace = true, features = ["uuid"] }
+uuid = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

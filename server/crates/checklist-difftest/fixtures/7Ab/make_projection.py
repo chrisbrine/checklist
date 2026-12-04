@@ -87,6 +87,73 @@ specified = {
     "attachment": [record(attachment, task_id=ticket, name="test.txt",
                           mode="managed", availability="available", size=len(attachment_bytes), sha256=file_hash)],
 }
+if case == "exportable-tags":
+    specified["tag"] = [record("fictional-tag", 4, name="Fictional tag", sort_order=-9_007_199_254_740_993)]
+    specified["storage_hold"] = [record("fictional-hold", kind="media_reference", owner_id="fictional-hold-owner",
+                                        state="active", attachment_id=attachment,
+                                        sha256=file_hash, size=len(attachment_bytes))]
+if case == "exportable-received":
+    specified["message"][0]["body"]["data"]["delivery_omissions"] = [
+        dict(recipient_session_id=worker, binding_authorization_generation=3,
+             state="not_delivered_binding_stale", project_id=project, message_id="fictional-message"),
+    ]
+    specified["delivery"][0]["body"]["data"]["recipient_authorization_generation"] = "3"
+
+
+def storage_history():
+    inline, paged, archive = "fictional-inline", "fictional-paged", "fictional-archive"
+    kind = "ticket_object_delete"
+    generation = "fictional-generation"
+    plan = digest(b"synthetic archive plan")
+    descriptor = dict(size=17, sha256=file_hash, relative_path="objects/old.txt", state="removed")
+    jobs = [
+        record(inline, 20, kind=kind, task_id=ticket, state="completed", selected_bytes="9007199254740993",
+               retained_bytes=23, item_count=1, last_error_code="FICTIONAL_ERROR", cleared_bytes=17,
+               processed_count=1, summary={"removed_bytes": 17}, objects=[descriptor]),
+        record(paged, 21, kind=kind, task_id=ticket, state="pending", descriptor_page_generation=generation,
+               descriptor_page_prefix="fictional-page:", descriptor_count=2, objects=[]),
+        record("fictional-cursor", 22, kind="archive_cleanup_cursor", task_id=ticket, state="active"),
+        record("fictional-finalized", 27, kind="attachment_import", task_id=ticket, state="finalized",
+               objects=[dict(representation="original", final="objects/test.txt", size=len(attachment_bytes),
+                             sha256=file_hash)]),
+    ]
+    for offset in range(2):
+        jobs.append(record(f"fictional-page:{offset:016x}", 23 + offset, kind=kind, cause="descriptor_page",
+            state="descriptor_page", page_parent=paged, page_generation=generation, page_offset=offset,
+            objects=[descriptor | {"size": 17 + offset, "state": "retained"}]))
+    specified["storage_job"] = sorted(jobs, key=lambda line: line["key"])
+    specified["cleanup_job"] = [record(archive, 25, schema_version=1, record_type="cleanup_job",
+        task_id=ticket, task_revision=1, settings_revision=1, state="completed", preview_id="fictional-preview",
+        plan_sha256=plan, enqueued_at_ms=1796155200000, not_before_ms=1796155230120,
+        items=[dict(attachment_id=attachment, attachment_revision=1, logical_bytes=17, sha256=file_hash,
+                    state="removed", holds=[], same_failure_count=0)])]
+    specified["cleanup_preview"] = [record("fictional-preview-row", 26, task_id=ticket,
+        task_revision=1, settings_revision=1, cleanup_preview_id="fictional-preview", plan_fingerprint=plan,
+        cleanup_job_plan_sha256=plan, created_at=at)]
+    loss = dict(format=1, authority=f"attachment:{attachment}:preview", family="attachment_preview",
+                record_id=attachment, project_id=project, task_id=ticket, relative_path="objects/missing-preview",
+                kind="file", executable=False, last_known_size=17, last_known_sha256=file_hash, found_at=at)
+    loss_key = "storage-managed-loss:" + digest("\0".join([
+        loss["authority"], loss["relative_path"], loss["kind"], "", "", "0", "",
+    ]).encode())
+    catalog = seal({"objects": []})
+    catalog_hash = digest(catalog)
+    catalog_path = f"managed/{catalog_hash}"
+    (bundle / catalog_path).write_bytes(catalog)
+    files.append(dict(path=catalog_path, bytes=str(len(catalog)), sha256=catalog_hash, record_count=0))
+    return [
+        ("backup-historical-catalog:", [metadata("backup-historical-catalog:fictional",
+            dict(path="objects/backup-catalogs/fictional", sha256=catalog_hash, size=len(catalog), object_count=0))]),
+        ("storage-managed-loss:", [metadata(loss_key, loss)]),
+        ("ticket-cleanup-first:", [metadata(f"ticket-cleanup-first:{project}", "fictional-retired-receipt")]),
+        ("ticket-cleanup-backup-seen:", [metadata(f"ticket-cleanup-backup-seen:{job}", value) for job, value in [
+            (archive, "124"), (inline, "123"), ("fictional-page:0000000000000001", "125"),
+        ]]),
+        ("ticket-cleanup-copy-retry-seen:", [metadata(f"ticket-cleanup-copy-retry-seen:{job}", True)
+                                            for job in (inline, "fictional-page:0000000000000001")]),
+    ]
+
+
 if case.startswith("exportable"):
     import sqlite3
 
@@ -224,14 +291,20 @@ if case.startswith("exportable"):
         db.execute("INSERT INTO commands VALUES (?,?,?,?)",
             (owner, command_id, command_digest, seal(dict(_media_deletion_receipt=receipt,
                                                         project_id=project, round_id=round_id)).decode()))
-    export_records = ["project", "status", "group", "task", "attachment", "session", "storage_job"]
-    for name in export_records:
-        for line in specified.get(name, []):
-            data = line["body"]["data"]
-            if name == "attachment" and data["mode"] == "managed":
-                data["path"] = "objects/test.txt"
-            db.execute("INSERT INTO records(rowid,id,project_id,type,revision,data) VALUES (?,?,?,?,?,?)",
-                       (line["source_ordinal"], line["key"][0], project, name, line["revision"], seal(data).decode()))
+    if case == "exportable-tags":
+        replay = "00000000-0000-4000-8000-000000000079"
+        db.execute("INSERT INTO commands(rowid,principal,command_id,digest,result) VALUES (?,?,?,?,?)",
+                   (4, owner, replay, digest(replay.encode()),
+                    seal(dict(project_id=project, method="ticket_get", data={"id": ticket})).decode()))
+    # Reserve all explicit SQLite record rowids before allocating fixture-only
+    # rows without storage order, including rows preceding the explicit IDs.
+    rows = [(name, line) for name, lines in specified.items() for line in lines]
+    for name, line in sorted(rows, key=lambda entry: entry[1]["source_ordinal"] is None):
+        data = line["body"]["data"]
+        if name == "attachment" and data["mode"] == "managed":
+            data["path"] = "objects/test.txt"
+        db.execute("INSERT INTO records(rowid,id,project_id,type,revision,data) VALUES (?,?,?,?,?,?)",
+                   (line["source_ordinal"], line["key"][0], project, name, line["revision"], seal(data).decode()))
     db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                (9, "fictional-unknown-event", project, ticket, owner, "future_event_variant", at,
                 seal(dict(key="FIC-1")).decode()))
@@ -249,7 +322,8 @@ if case.startswith("exportable"):
                                  authorities=[f"attachment:{attachment}:original"]),
                  sha256=file_hash, size=len(attachment_bytes))
     snapshot = dict(format=1, kind="checklist-store-snapshot", operationID=fixture_capture,
-                    storeID=fixture_store, sourceRoot="/fictional/swift/exportable-source", schema=6,
+                    storeID=fixture_store, sourceRoot=sys.argv[3] if len(sys.argv) > 3
+                    else "/fictional/swift/exportable-source", schema=6,
                     databaseSize=db_file.stat().st_size, databaseSHA256=digest(db_file.read_bytes()),
                     objects=[asset], unavailable=[], externalReferences=sorted(external), tableRows=counts,
                     recordFamilies=record_families, capturedAt=at, managedLossProtocol=1)
@@ -307,6 +381,12 @@ commands = [
 ]
 events = [event(10, "historical-event", "task_created", {"task_id": ticket}, ticket)]
 metas = [("command-operation:", [metadata(f"command-operation:{operation}", op, command_anchor=anchor)])]
+if case == "storage-history":
+    metas.extend(storage_history())
+if case == "object-references":
+    from object_references import add_object_records
+
+    additional_objects = add_object_records(bundle, files, specified, record, at)
 retired = []
 if case in ("committed-backup", "foreign-backup"):
     backup = "00000000-0000-4000-8000-00000000001b"
@@ -329,24 +409,28 @@ if case in ("committed-backup", "foreign-backup"):
                            {"command_id": interrupted, "operation_id": backup, "manifest_sha256": manifest}))
     if case == "foreign-backup":
         proof["source_incarnation"] = "00000000-0000-4000-8000-00000000002b"
-if case == "settled-deletion":
+if case in ("settled-deletion", "settled-deletion-inline"):
     receipt = "fictional-deletion"
     round_id = "fictional-deleted-round"
     page_generation = "fictional-page-generation"
     page_prefix = "fictional-page:"
     page_id = f"{page_prefix}{0:016}"
     delete_command = "00000000-0000-4000-8000-0000000000da"
-    descriptor = dict(relative_path="objects/fictional-old", representation="original", state="removed")
+    descriptor = dict(relative_path="objects/fictional-old", representation="original", state="removed",
+                      size=17, sha256=file_hash)
     initial = dict(descriptor, status="held", reason="pending_cleanup", reasons=["pending_cleanup"])
-    commands.append(command(owner, delete_command, {"_media_deletion_receipt": receipt,
-                                  "project_id": project, "round_id": round_id}))
+    reply = {"_media_deletion_receipt": receipt, "project_id": project, "round_id": round_id}
+    if case == "settled-deletion-inline":
+        reply["files"] = [initial]
+    commands.append(command(owner, delete_command, reply))
     rows = [
         record(receipt, 12, kind="ticket_object_delete", cause="media_round_delete", state="completed",
                round_id=round_id, task_id=round_id, parent_principal=owner, parent_command_id=delete_command,
                intent_digest=digest(delete_command.encode()), descriptor_page_generation=page_generation,
                descriptor_page_prefix=page_prefix, descriptor_count=1, media_graph_cleanup_state="pending",
-               objects=[], deletion={"project_id": project, "round_id": round_id, "deleted": True,
-                                     "kept_attachment_count": 1}),
+               objects=[], selected_bytes=17, retained_bytes=0, cleared_bytes=17, processed_count=1,
+               summary={"removed_bytes": 17},
+               deletion={"project_id": project, "round_id": round_id, "deleted": True, "kept_attachment_count": 1}),
         record(page_id, kind="ticket_object_delete", cause="descriptor_page", state="descriptor_page",
                page_parent=receipt, page_generation=page_generation, page_offset=0,
                objects=[descriptor], media_initial_files=[initial]),
@@ -358,24 +442,72 @@ if case == "settled-deletion":
         ("ticket-cleanup-backup-seen:", [metadata(f"ticket-cleanup-backup-seen:{receipt}", "82")]),
         ("ticket-cleanup-copy-retry-seen:", [metadata(f"ticket-cleanup-copy-retry-seen:{page_id}", True)]),
     ])
+    if case == "settled-deletion-inline":
+        header = rows[0]["body"]["data"]
+        for key in ("descriptor_page_generation", "descriptor_page_prefix", "descriptor_count"):
+            del header[key]
+        header["objects"] = [descriptor]
+        specified["storage_job"] = rows[:1]
+        metas.pop()
 
+if case.startswith("unknown-event-"):
+    marker = {"result_redacted": True, "reason": "unrecognized_event_variant"}
+    disposition = "redacted"
+    if case == "unknown-event-unredacted":
+        disposition = "retained"
+    if case == "unknown-event-extra-field":
+        marker["extra"] = True
+    if case == "unknown-event-wrong-flag":
+        marker["result_redacted"] = 1
+    events.append(event(11, "unknown-event", "future_legacy_kind", marker) | {"disposition": disposition})
+if case == "replay-cutover":
+    metas.append(("command_retention_marks", [metadata("command_retention_marks", [[1796155200, 1]])]))
+    op["state"] = "queued"
+    del op["finished_at"], op["error"]
+    retired.append(command(owner, "00000000-0000-4000-8000-000000000078", {"pruned": True}, "tombstoned"))
+
+redacted = [command(owner, retained, {"data": {}}, "redacted")] if case == "conflicting-receipt" else []
+for ordinal, receipt in enumerate(commands + retired + redacted, 1):
+    receipt["source_ordinal"] = str(ordinal)
 family("commands", "retained", sorted(commands, key=lambda line: line["key"]))
 if retired:
     family("commands", "tombstoned", retired)
-if case == "conflicting-receipt":
-    family("commands", "redacted", [command(owner, retained, {"data": {}}, "redacted")])
+if redacted:
+    family("commands", "redacted", redacted)
 family("cursors", "excluded", [], 1)
 family("events", "events", events)
 for label, rows in metas:
     family("metadata", label, rows)
+ordered_records = {"project", "status", "tag", "group", "task", "message", "request", "delivery"}
 for name in sorted(registry.read_text().split()):
-    family("records", name, specified.get(name, []))
+    records = specified.get(name, [])
+    for line in records:
+        ordered = name in ordered_records or (
+            name == "storage_job" and line["body"]["data"].get("cause") == "media_round_delete"
+        )
+        if ordered and line["source_ordinal"] is None:
+            raise ValueError(f"fixture lacks a SQLite row ID for {name}")
+        if not ordered:
+            line["source_ordinal"] = None
+    family("records", name, records)
 family("sqlite_sequence", "events", [row(["events"], {"seq": event_high_water})])
 
 inventory = [dict(state="captured", source_locator="objects/test.txt", executable=False,
                   kind="file", bytes=str(len(attachment_bytes)), sha256=file_hash, locator=file_path,
                   source=dict(family="attachment", source_ref=attachment, representation="original",
                               project_id=project, ticket_id=ticket))]
+if case == "storage-history":
+    catalog = next(rows[0]["body"]["value"] for label, rows in metas if label == "backup-historical-catalog:")
+    inventory.extend([
+        inventory[0] | {"source": dict(family="storage_job", source_ref="fictional-finalized",
+            representation="final:original", project_id=project, ticket_id=ticket)},
+        dict(state="captured", source_locator=catalog["path"], executable=False, kind="file",
+             bytes=str(catalog["size"]), sha256=catalog["sha256"], locator=f"managed/{catalog['sha256']}",
+             source=dict(family="metadata", source_ref="backup-historical-catalog:fictional",
+                         representation="historical_catalog", project_id=None, ticket_id=None)),
+    ])
+if case == "object-references":
+    inventory.extend(additional_objects)
 capture = root / "capture"
 capture.mkdir()
 capture_manifest = dict(storeID="00000000-0000-4000-8000-00000000006a",
@@ -389,7 +521,8 @@ fingerprint = digest(seal(dict(store_id=capture_manifest["storeID"],
 lines = dict(families=families, files=sorted(files, key=lambda f: f["path"]), managed_inventory=inventory,
              source_fence_id=fence_id, source_fingerprint=fingerprint, source_incarnation=source)
 manifest = dict(lines, format="checklist-move", version=1, schema_version=6, captured_at=at,
-                exporter_build="7Ab-fictional-fixture", event_head="10", sqlite_event_high_water=event_high_water,
+                exporter_build="7Ab-fictional-fixture", event_head=str(events[-1]["key"][0]),
+                sqlite_event_high_water=event_high_water,
                 source_snapshot_id=digest(seal(lines)))
 (bundle / "manifest.json").write_bytes(seal(manifest) + b"\n")
 marker = dict(format="checklist-source-fence", version=1, fence_id=fence_id,

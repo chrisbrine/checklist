@@ -18,6 +18,62 @@ const PROJECT: &str = "fictional-project";
 const BUDGET: i64 = 1024 * 1024 * 1024;
 
 #[tokio::test]
+async fn importer_refuses_a_second_actor_at_the_admission_lock() {
+    let Some(services) = Services::load() else {
+        return;
+    };
+    let source = Synthetic::projection(&services, "replay-cutover");
+    let target = services.target().await;
+    let held = checklist_store_core::begin_exclusive(&target.pool)
+        .await
+        .unwrap();
+    let importer = target.open(&source);
+    assert_eq!(
+        importer.project().await,
+        Err(Error::Database(Some("55P03".into())))
+    );
+    held.rollback().await.unwrap();
+    importer.project().await.unwrap();
+}
+
+#[tokio::test]
+async fn importer_pins_text_settings_on_the_connection_that_writes() {
+    let Some(services) = Services::load() else {
+        return;
+    };
+    let source = Synthetic::projection(&services, "replay-cutover");
+    let target = services.target().await;
+    sqlx::raw_sql(
+        "CREATE FUNCTION checklist.fixture_move_format() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            IF current_setting('bytea_output') <> 'hex' OR current_setting('datestyle') <> 'ISO, MDY'
+                OR current_setting('intervalstyle') <> 'postgres' OR current_setting('extra_float_digits') <> '1'
+                OR current_setting('timezone') <> 'UTC' OR current_setting('quote_all_identifiers') <> 'off'
+                OR replace(current_setting('search_path'), ' ', '') <> 'pg_catalog,pg_temp' THEN
+              RAISE EXCEPTION 'move session formatting drift';
+            END IF;
+            RETURN NEW;
+          END $$;
+         CREATE TRIGGER fixture_move_format BEFORE INSERT ON checklist.move_import
+         FOR EACH ROW EXECUTE FUNCTION checklist.fixture_move_format()",
+    )
+    .execute(&target.pool)
+    .await
+    .unwrap();
+    let inherited = target.pool.connect_options().as_ref().clone().options([
+        ("bytea_output", "escape"),
+        ("datestyle", "German,DMY"),
+        ("intervalstyle", "sql_standard"),
+        ("extra_float_digits", "-3"),
+        ("timezone", "America/Vancouver"),
+        ("quote_all_identifiers", "on"),
+        ("search_path", "public"),
+    ]);
+    target.pool.set_connect_options(inherited);
+    target.open(&source).project().await.unwrap();
+}
+
+#[tokio::test]
 async fn real_export_projects_hexadecimal_descriptor_page_ids() {
     let Some(services) = Services::load() else {
         return;
@@ -378,32 +434,19 @@ async fn promotion_refuses_another_capture_marker_and_same_named_bucket_on_anoth
     let source = Synthetic::projection(&services, "exportable");
     let target = services.target().await;
     let importer = target.open(&source);
-    let projected = importer.project().await.unwrap();
+    importer.project().await.unwrap();
     let owner = Key::new();
     let verifier = Key::new();
     target.seed_owner(&owner).await;
-    let bogus = source.root.join("different-capture-fence.json");
-    let mut changed: Value = serde_json::from_slice(&fs::read(&source.fence).unwrap()).unwrap();
-    changed["source_manifest_sha256"] =
-        checklist_store_records::importer::hex(&digest(b"different capture")).into();
-    fs::write(&bogus, serde_json::to_vec(&changed).unwrap()).unwrap();
-    assert!(matches!(
-        target.open_with_inputs(
-            &source,
-            source.manifest,
-            &bogus,
-            BUDGET,
-            target.objects.clone()
-        ),
-        Err(Error::Unproved(_))
-    ));
-    let mut verification = target.verification(&source, importer.snapshot(), projected);
+    let bogus = refused_foreign_fence(&source, &target);
+    let (_, binding) = importer.begin_verification([0x43; 32]).await.unwrap();
+    let mut verification = target.verification(&source, importer.snapshot(), binding);
     verification.source_fence_digest = file_digest(&bogus);
     let signed = verifier.signed("independent-verification", verification);
     let approval = owner.signed("owner-cutover-approval", target.approval(&signed));
     assert!(matches!(
         importer
-            .promote(verifier.public(), &bogus, &signed, &approval)
+            .promote(verifier.public(), &bogus, None, &signed, &approval)
             .await,
         Err(Error::Unproved(_))
     ));
@@ -412,7 +455,7 @@ async fn promotion_refuses_another_capture_marker_and_same_named_bucket_on_anoth
 
     let signed = verifier.signed(
         "independent-verification",
-        target.verification(&source, importer.snapshot(), projected),
+        target.verification(&source, importer.snapshot(), binding),
     );
     let approval = owner.signed("owner-cutover-approval", target.approval(&signed));
     let storage = same_bucket_at_other_endpoint();
@@ -420,18 +463,36 @@ async fn promotion_refuses_another_capture_marker_and_same_named_bucket_on_anoth
         .open_with_inputs(&source, source.manifest, &source.fence, BUDGET, storage)
         .unwrap();
     assert!(matches!(
-        different
-            .promote(verifier.public(), &source.fence, &signed, &approval)
+        source
+            .promote(&different, &verifier, &signed, &approval)
             .await,
         Err(Error::Conflict(_))
     ));
     assert_eq!(target.mode().await, "read_only");
-    importer
-        .promote(verifier.public(), &source.fence, &signed, &approval)
+    source
+        .promote(&importer, &verifier, &signed, &approval)
         .await
         .unwrap();
     assert_eq!(target.mode().await, "writable");
     source.verify_source_unchanged();
+}
+
+fn refused_foreign_fence(source: &Synthetic, target: &Target) -> std::path::PathBuf {
+    let bogus = source.root.join("different-capture-fence.json");
+    let mut changed: Value = serde_json::from_slice(&fs::read(&source.fence).unwrap()).unwrap();
+    changed["source_manifest_sha256"] = hex(&digest(b"different capture")).into();
+    fs::write(&bogus, serde_json::to_vec(&changed).unwrap()).unwrap();
+    assert!(matches!(
+        target.open_with_inputs(
+            source,
+            source.manifest,
+            &bogus,
+            BUDGET,
+            target.objects.clone()
+        ),
+        Err(Error::Unproved(_))
+    ));
+    bogus
 }
 
 async fn check_reencoded_fence(source: &Synthetic, target: &Target) {
@@ -502,12 +563,15 @@ async fn persistent_budget_refuses_repeated_multipart_attempts_before_the_limit(
     fs::write(&file, vec![b'A'; bad_size as usize]).unwrap();
     let reservation = "SELECT reserved_bytes FROM checklist.move_import";
     let pending_upload = "SELECT upload_id IS NOT NULL FROM checklist.move_import_objects";
-    for _ in 0..2 {
+    for attempt in 0..2 {
         assert!(matches!(
             target.open_with_budget(&source, limit).stage().await,
             Err(Error::Conflict(_))
         ));
         assert!(target.scalar::<bool>(pending_upload).await);
+        if attempt == 0 {
+            check_lost_multipart_id(&target, &source, limit).await;
+        }
     }
     let charged = target.scalar::<i64>(reservation).await;
     fs::rename(&file, source.root.join("failed-managed-bytes")).unwrap();
@@ -521,4 +585,42 @@ async fn persistent_budget_refuses_repeated_multipart_attempts_before_the_limit(
     assert_eq!(target.scalar::<i64>(reservation).await, charged);
     assert_eq!(target.mode().await, "importing");
     source.verify_source_unchanged();
+}
+
+async fn check_lost_multipart_id(target: &Target, source: &Synthetic, limit: i64) {
+    let pending = "checklist:multipart-initiation-pending";
+    let read_id = "SELECT upload_id FROM checklist.move_import_objects";
+    let known = target.scalar::<String>(read_id).await;
+    assert_ne!(known, pending);
+    let set_id = "UPDATE checklist.move_import_objects SET upload_id=$1 WHERE upload_id=$2";
+    assert_eq!(
+        sqlx::query(set_id)
+            .bind(pending)
+            .bind(&known)
+            .execute(&target.pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
+    assert!(
+        target
+            .open_with_budget(source, limit)
+            .stage()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("Garage multipart initiation outcome")
+    );
+    assert_eq!(target.scalar::<String>(read_id).await, pending);
+    assert_eq!(
+        sqlx::query(set_id)
+            .bind(known)
+            .bind(pending)
+            .execute(&target.pool)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
 }

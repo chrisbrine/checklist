@@ -1,9 +1,8 @@
 use crate::{
     codex_handoff::{Expected, Protected, Source},
-    desktop_providers::{
-        self as codex, CodexHost, Dispatch, DispatchError, Provider, Target, claude,
-    },
+    desktop_providers::{Dispatch, DispatchError, Provider, Target, claude, codex},
 };
+use checklist_cli_native_codex::desktop_providers::CodexHost;
 use checklist_client::commands::{
     BrokerBinding, Machine,
     mcp::channel::{read_frame_into, write_frame},
@@ -51,6 +50,7 @@ enum NativeHost {
         start_micros: u64,
         workspace: std::path::PathBuf,
         listener_fd: RawFd,
+        reported_uuid: Option<Uuid>,
     },
     #[cfg(all(target_os = "linux", debug_assertions))]
     FixtureCodex { handoff: Option<Source> },
@@ -128,6 +128,7 @@ pub(crate) async fn run(
             start_micros,
             workspace,
             listener_fd,
+            reported_uuid,
         } => {
             let target = registration.target(Provider::Claude)?;
             let (listener, host) = claude_start(*listener_fd, output, |listener| {
@@ -135,6 +136,7 @@ pub(crate) async fn run(
                     target.clone(),
                     *pid,
                     *start_micros,
+                    *reported_uuid,
                     workspace,
                     listener,
                 )

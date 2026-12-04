@@ -1,0 +1,232 @@
+use super::{Caller, Failure, ObjectCommands, Routes, audience, command};
+use axum::{
+    Router,
+    extract::{Query, Request, State},
+    http::StatusCode,
+    response::Response,
+    routing::{get, post},
+};
+use checklist_domain::identity::identifier_valid;
+use checklist_object_operations::versions::{
+    Authority, Issuer, Objects,
+    missing::{self, Lists, Observation, Selection},
+};
+use checklist_store_core::{AuthError, Error, Identity, Lane, check_identity};
+use checklist_store_runtime::identity::IdentityService;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+
+pub const ATTACHMENT_MISSING_LIST_PATH: &str = "/v1/queries/attachment_missing_list";
+pub const ATTACHMENT_MISSING_SETTLE_PATH: &str = "/v1/commands/attachment_missing_settle";
+pub const STORAGE_MISSING_LIST_PATH: &str = "/v1/queries/storage_missing_list";
+pub const STORAGE_MISSING_SETTLE_PATH: &str = "/v1/commands/storage_missing_settle";
+
+pub(super) fn router() -> Router<Routes> {
+    Router::new()
+        .route(
+            ATTACHMENT_MISSING_LIST_PATH,
+            get(|State(routes), request| census(routes, request, true)),
+        )
+        .route(
+            STORAGE_MISSING_LIST_PATH,
+            get(|State(routes), request| census(routes, request, false)),
+        )
+        .route(
+            ATTACHMENT_MISSING_SETTLE_PATH,
+            post(|State(routes), request| {
+                command::handle(routes, command::Action::SettleOriginal, request)
+            }),
+        )
+        .route(
+            STORAGE_MISSING_SETTLE_PATH,
+            post(|State(routes), request| {
+                command::handle(routes, command::Action::SettleStorage, request)
+            }),
+        )
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CensusQuery {
+    project_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    after_attachment_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    include_global: Option<bool>,
+}
+
+async fn census(routes: Routes, request: Request, original: bool) -> Response {
+    let (parts, _) = request.into_parts();
+    let result = async {
+        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
+        let Query(query) =
+            Query::<CensusQuery>::try_from_uri(&parts.uri).map_err(|_| Failure::invalid())?;
+        let mut args = serde_json::to_value(&query).map_err(|_| Failure::invalid())?;
+        args.as_object_mut()
+            .expect("serialized census object")
+            .remove("project_id");
+        let key = (!original).then_some(&routes.cursor_key);
+        let data = routes
+            .commands
+            .missing_census(caller.access, &query.project_id, args, key)
+            .await?;
+        Ok(json!({"data":data}))
+    }
+    .await;
+    routes.respond(&parts.extensions, result)
+}
+
+impl ObjectCommands {
+    pub async fn missing_originals(
+        &self,
+        access: &str,
+        project: &str,
+        args: Value,
+    ) -> Result<Value, Failure> {
+        self.missing_census(access, project, args, None).await
+    }
+
+    pub async fn missing_storage(
+        &self,
+        access: &str,
+        project: &str,
+        args: Value,
+        key: &[u8; 32],
+    ) -> Result<Value, Failure> {
+        self.missing_census(access, project, args, Some(key)).await
+    }
+
+    async fn missing_census(
+        &self,
+        access: &str,
+        project: &str,
+        args: Value,
+        key: Option<&[u8; 32]>,
+    ) -> Result<Value, Failure> {
+        let method = if key.is_some() {
+            "storage_missing_list"
+        } else {
+            "attachment_missing_list"
+        };
+        let scope = self.census_scope(access, project, method).await?;
+        let issuer = Issuer {
+            id: &scope.issuer_id,
+            owner: scope.owner,
+            capability: method,
+            write: false,
+        };
+        let list = Lists::parse(args, key.is_none())?;
+        let mut db = self.census_snapshot(&scope).await?;
+        let page = missing::census(
+            &self.objects,
+            &mut db,
+            project,
+            (&scope.authority, &issuer),
+            list,
+            key,
+        )
+        .await;
+        let committed = db.commit().await.map_err(Error::from);
+        let current = self.census_scope(access, project, method).await?;
+        if scope != current {
+            return Err(Error::Unauthorized.into());
+        }
+        committed?;
+        Ok(page?)
+    }
+
+    async fn census_scope(
+        &self,
+        access: &str,
+        project: &str,
+        method: &'static str,
+    ) -> Result<CensusScope, Failure> {
+        let (mut db, subject) = self
+            .identity
+            .authenticate_transaction(access, audience(access))
+            .await
+            .map_err(census_lane)?;
+        if !identifier_valid(project) {
+            return Err(Failure::invalid());
+        }
+        let caller = Caller { access, subject };
+        let issuer = caller.issuer(method, false);
+        let authority = issuer.lock(&mut db, project).await?;
+        let server_id =
+            sqlx::query_scalar("SELECT server_id FROM checklist.installation WHERE singleton")
+                .fetch_one(&mut *db)
+                .await
+                .map_err(Error::from)?;
+        let store = Identity {
+            server_id,
+            incarnation: authority.incarnation,
+        };
+        db.commit().await.map_err(Error::from)?;
+        Ok(CensusScope {
+            store,
+            authority,
+            issuer_id: issuer.id.to_owned(),
+            owner: issuer.owner,
+        })
+    }
+
+    async fn census_snapshot(
+        &self,
+        scope: &CensusScope,
+    ) -> Result<Transaction<'static, Postgres>, Failure> {
+        // Keep inventory on the verified store view without locking the
+        // bearer, issuer, workspace or project grants during object HEADs.
+        let mut db = self.transaction().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *db)
+            .await
+            .map_err(Error::from)?;
+        let installation = check_identity(&mut db, scope.store, Some(Lane::Snapshot))
+            .await
+            .map_err(|error| census_lane(error.into()))?;
+        if installation.authority_epoch != scope.authority.epoch {
+            return Err(Error::Unauthorized.into());
+        }
+        Ok(db)
+    }
+}
+
+#[derive(Eq, PartialEq)]
+struct CensusScope {
+    store: Identity,
+    authority: Authority,
+    issuer_id: String,
+    owner: bool,
+}
+
+fn census_lane(error: AuthError) -> Failure {
+    match error {
+        AuthError::Store(Error::Unauthorized) | AuthError::Unauthenticated => error.into(),
+        AuthError::Store(_) => Failure::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "STORAGE_CENSUS_READ_LANE_UNAVAILABLE",
+        ),
+    }
+}
+
+pub(super) async fn observe(
+    identity: &IdentityService,
+    objects: &Objects,
+    caller: &Caller<'_>,
+    issuer: &Issuer<'_>,
+    project: &str,
+    selection: &Selection,
+) -> Result<Observation, Failure> {
+    let (mut db, _) = identity
+        .authenticate_transaction(caller.access, caller.subject.audience())
+        .await?;
+    let authority = issuer.lock(&mut db, project).await?;
+    let target = missing::prepare_observation(&mut db, project, selection).await?;
+    db.commit().await.map_err(Error::from)?;
+    Ok(target.inspect(objects, project, authority).await)
+}

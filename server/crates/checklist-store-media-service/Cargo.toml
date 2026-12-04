@@ -8,6 +8,11 @@ rust-version.workspace = true
 media-intake-test-support = ["checklist-store-media-intake/media-intake-test-support"]
 
 [dependencies]
+checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-store-communication-service = { path = "../checklist-store-communication-service" }
+checklist-store-identity-access.workspace = true
+checklist-store-identity-service = { path = "../checklist-store-identity-service" }
+checklist-store-project-service = { path = "../checklist-store-project-service" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }

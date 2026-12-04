@@ -109,9 +109,14 @@ pub(super) fn admission_refusal_wire(command_id: &str) -> Value {
 async fn command_status(
     State(registry): State<Registry>,
     Path(id): Path<String>,
-    Query(scope): Query<ReceiptScope>,
+    query: Result<Query<ReceiptScope>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let scope = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let parsed = id.parse().map(ReceiptLocator::Command);
     observe(registry, request, parsed, scope.project_id, None).await
 }
@@ -125,9 +130,14 @@ struct ReceiptScope {
 async fn operation(
     State(registry): State<Registry>,
     Path(id): Path<uuid::Uuid>,
-    Query(scope): Query<ReceiptScope>,
+    query: Result<Query<ReceiptScope>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let scope = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     observe(
         registry,
         request,
@@ -160,9 +170,14 @@ pub(super) fn wait_duration(seconds: f64) -> Result<Duration, Error> {
 async fn operation_wait(
     State(registry): State<Registry>,
     Path(id): Path<uuid::Uuid>,
-    Query(input): Query<Wait>,
+    query: Result<Query<Wait>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let input = match super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     let duration = match wait_duration(input.wait_seconds) {
         Ok(duration) => duration,
         Err(error) => return registry.reject(request.extensions(), error.into()),
@@ -200,20 +215,22 @@ async fn observe(
     } else {
         None
     };
-    let result = async {
-        let access = bearer(&parts.headers)?;
-        registry
-            .await_receipt(
-                access,
-                locator?,
-                project.as_deref(),
-                wait,
-                parts.extensions.get(),
-            )
-            .await
-    }
-    .await;
-    match result {
+    let (result, authority) = match bearer(&parts.headers).and_then(|access| Ok((access, locator?)))
+    {
+        Ok((access, locator)) => {
+            registry
+                .await_receipt(
+                    access,
+                    locator,
+                    project.as_deref(),
+                    wait,
+                    parts.extensions.get(),
+                )
+                .await
+        }
+        Err(error) => (Err(error), None),
+    };
+    let mut response = match result {
         Ok((receipt, Some(raw), _, _)) => {
             registry.raw_receipt(&parts.extensions, raw, &receipt.command_id)
         }
@@ -221,5 +238,12 @@ async fn observe(
             registry.receipt_with_wait(&parts.extensions, receipt, false, finished, waiting_reason)
         }
         Err(error) => registry.reject(&parts.extensions, error),
+    };
+    if let Some(authority) = authority {
+        response.extensions_mut().insert(authority);
     }
+    response
 }
+
+#[cfg(test)]
+mod query_rejection_tests;

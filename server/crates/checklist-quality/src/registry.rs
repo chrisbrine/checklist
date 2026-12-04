@@ -24,6 +24,8 @@ pub(crate) struct Entry {
     rule: String,
     subject: String,
     cap: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    added: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     origin: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -56,6 +58,7 @@ impl From<&Finding> for Entry {
             rule: finding.rule.clone(),
             subject: finding.subject.clone(),
             cap: finding.value,
+            added: None,
             origin: finding.clippy.then(|| "clippy".into()),
             compiler_configurations: finding.compiler_configurations.clone(),
             location: finding.location.clone(),
@@ -176,6 +179,7 @@ impl Entry {
         }
         if exception {
             return key
+                && self.added.is_none()
                 && self.rule != "rust-allow"
                 && !invalid_expectation(&self.rule)
                 && self.origin.is_none()
@@ -239,7 +243,7 @@ fn compare(
         let recorded = entries.remove(&key);
         result.record(finding, recorded, coverage, &mut lint_caps);
     }
-    result.issues.extend(lint_caps.issues());
+    lint_caps.assess(&mut entries, &mut result);
     for ((rule, subject), entry) in entries {
         if entry.origin.as_deref() == Some("clippy")
             && !coverage.covers(&entry.compiler_configurations)

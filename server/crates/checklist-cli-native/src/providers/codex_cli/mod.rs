@@ -4,22 +4,23 @@
 use std::process::ExitCode;
 
 #[cfg(any(target_os = "linux", test))]
-#[path = "../claude_cli/mod.rs"]
-mod claude_cli;
+pub(crate) mod holder;
 #[cfg(target_os = "linux")]
 mod host;
 #[cfg(target_os = "linux")]
 mod installation;
 #[cfg(target_os = "linux")]
 mod isolation;
+#[cfg(any(target_os = "linux", test))]
+mod launch;
 #[cfg(target_os = "linux")]
 pub(crate) mod linux_broker;
-#[cfg(any(target_os = "linux", test))]
-mod observation;
 #[cfg(target_os = "linux")]
-mod peer;
+pub(crate) mod peer;
+#[cfg(target_os = "linux")]
+use checklist_cli_native_codex::observation;
 #[cfg(any(target_os = "linux", test))]
-use observation::{ObservedRoot, canonical_id, proof_refused};
+use checklist_cli_native_proof::cli::proof_refused;
 
 pub async fn dispatch() -> Option<ExitCode> {
     use std::ffi::OsStr;
@@ -40,13 +41,10 @@ pub async fn dispatch() -> Option<ExitCode> {
         }
     } else if action == OsStr::new("provider-channel") {
         #[cfg(target_os = "linux")]
-        if let (Some(socket), Some(origin), None) = (args.next(), args.next(), args.next())
-            && let Some(origin) = origin.to_str()
-        {
-            // A successful exec does not return. The same executable becomes the stdio shim.
-            let _ = host::exec_shim(socket.as_ref(), origin).await;
-        }
-        checklist_cli_host::shim::run(None, checklist_cli_host::shim::DEFAULT_TIMEOUT).await
+        let channel = shim_channel(args).await;
+        #[cfg(not(target_os = "linux"))]
+        let channel = None;
+        checklist_cli_host::shim::run(channel, checklist_cli_host::shim::DEFAULT_TIMEOUT).await
     } else {
         return None;
     };
@@ -57,4 +55,16 @@ pub async fn dispatch() -> Option<ExitCode> {
             ExitCode::FAILURE
         }
     })
+}
+
+#[cfg(target_os = "linux")]
+async fn shim_channel(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Option<checklist_cli_host::shim::Channel> {
+    let (Some(socket), Some(origin), None) = (args.next(), args.next(), args.next()) else {
+        return None;
+    };
+    host::open_shim(socket.as_ref(), origin.to_str()?)
+        .await
+        .ok()
 }

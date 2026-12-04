@@ -1,17 +1,19 @@
-use super::*;
+use crate::assembly::Assembly;
+use checklist_client::commands::{
+    Error,
+    events::{Event, Start},
+};
+use reqwest::{Response, header};
 
 /// The Rust agent client refuses owner credentials. Use the signed app's
 /// wire contract directly for the owner SSE cases.
-pub(in super::super) struct OwnerEvents {
+pub(super) struct OwnerEvents {
     response: Response,
     buffer: Vec<u8>,
 }
 
 impl OwnerEvents {
-    pub(in super::super) async fn connect(
-        server: &Assembly,
-        start: Start<'_>,
-    ) -> Result<Self, Error> {
+    pub(super) async fn connect(server: &Assembly, start: Start<'_>) -> Result<Self, Error> {
         let response = Self::request(server, start)
             .header(header::ACCEPT, "text/event-stream")
             .send()
@@ -50,7 +52,7 @@ impl OwnerEvents {
         }
     }
 
-    pub(in super::super) async fn next(&mut self) -> Result<Option<Event>, Error> {
+    pub(super) async fn next(&mut self) -> Result<Option<Event>, Error> {
         loop {
             let Some(end) = self.frame_end().await? else {
                 return Ok(None);

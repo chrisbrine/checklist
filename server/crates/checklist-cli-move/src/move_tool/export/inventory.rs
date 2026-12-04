@@ -58,7 +58,7 @@ pub(super) fn stage(db: &Database<'_>, source: impl Read, format: u32) -> Result
         CREATE TABLE absences (id INTEGER PRIMARY KEY, authority TEXT NOT NULL, reason TEXT NOT NULL);
         CREATE INDEX absence_authority ON absences(authority, id);
         CREATE TABLE external (id INTEGER PRIMARY KEY, authority TEXT NOT NULL UNIQUE);
-        CREATE TABLE missing_paths (path TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE missing_paths (path TEXT PRIMARY KEY, target TEXT NOT NULL) WITHOUT ROWID;
         CREATE TABLE inventory (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
         BEGIN;
     ")?;

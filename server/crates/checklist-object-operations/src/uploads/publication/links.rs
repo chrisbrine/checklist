@@ -1,6 +1,8 @@
-use super::super::{Pending, head};
+use super::super::head;
+use super::{CommitOutcome, Pending};
 use crate::versions::{Error, removing};
 use sqlx::PgConnection;
+use uuid::Uuid;
 
 pub(super) async fn verify_target(db: &mut PgConnection, row: &Pending) -> Result<(), Error> {
     let revision: Option<i64> = sqlx::query_scalar(
@@ -93,4 +95,34 @@ pub(super) async fn publish_attachment(
         }
     }
     replace_link(db, project, row, "attachment", "original").await
+}
+
+pub(super) async fn publish(
+    db: &mut PgConnection,
+    project: &str,
+    owner: bool,
+    row: &Pending,
+    upload: Uuid,
+) -> Result<CommitOutcome, Error> {
+    let moved = sqlx::query(
+            "UPDATE checklist.objects o SET state='available',revision=revision+1,updated_at=clock_timestamp(),
+                retain_until=(SELECT t.closed_at+make_interval(days=>p.closed_days)
+                   FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
+                   WHERE t.project_id=o.project_id AND t.id=o.ticket_id)
+             WHERE id=$1 AND state='verifying'",
+        ).bind(row.object).execute(&mut *db).await?;
+    if moved.rows_affected() != 1 {
+        return Err(Error::Conflict);
+    }
+    replace_link(db, project, row, "object_series", "current").await?;
+    if row.kind == "attachment" {
+        publish_attachment(db, project, row, owner).await?;
+    }
+    sqlx::query("UPDATE checklist.uploads SET state='published',revision=revision+1 WHERE id=$1")
+        .bind(upload)
+        .execute(db)
+        .await?;
+    let mut receipt = row.receipt(upload);
+    receipt.state = "published".into();
+    Ok(CommitOutcome::Published(receipt))
 }

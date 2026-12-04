@@ -1,43 +1,42 @@
 //! Media intake and publication service composition.
 
-mod service;
-
-use checklist_object_operations::{
-    backend::{BucketNames, Maintenance, Signer},
-    s3::Bucket,
-};
-use checklist_store_media_intake as engine;
+use crate::{Store, identity::IdentityService};
+use checklist_store_media_service::media_intake as service;
 use std::sync::Arc;
 
-pub use engine::{Fault, METHODS, Method, OriginalRead, manifest_member_page};
+pub use checklist_store_media_intake::{
+    Fault, METHODS, Method, OriginalRead, manifest_member_page,
+};
 #[cfg(feature = "media-intake-test-support")]
-pub use engine::{FileVerifier, MediaFile, MediaInspection};
-pub use service::{MediaIntake, OperationInput, PreparedSelection};
+pub use checklist_store_media_intake::{FileVerifier, MediaFile, MediaInspection};
+pub use service::{MediaObjects, OperationInput, PreparedSelection};
 
-pub struct MediaObjects {
-    inner: engine::MediaObjects,
-}
-
-impl MediaObjects {
+#[derive(Clone)]
+pub struct MediaIntake(service::MediaIntake);
+impl MediaIntake {
     pub fn new(
-        maintenance: Arc<Maintenance>,
-        bucket: Bucket,
-        buckets: BucketNames,
-        signer: Option<Signer>,
+        identity: Arc<IdentityService>,
+        store: Arc<Store>,
+        verifier: &[u8; 32],
+        key_version: i32,
+        objects: Option<Arc<MediaObjects>>,
     ) -> Self {
-        Self {
-            inner: engine::MediaObjects::new(maintenance, bucket, buckets, signer),
-        }
+        Self(service::MediaIntake::new(
+            identity.access_handle(),
+            store.primary.clone(),
+            verifier,
+            key_version,
+            objects,
+        ))
     }
-
-    pub async fn verify_approval(&self, attachment: &crate::identity::ApprovalAttachment) -> bool {
-        self.inner
-            .verify_approval(
-                &attachment.bucket,
-                &attachment.key,
-                attachment.size,
-                &attachment.digest,
-            )
-            .await
+    #[cfg(feature = "media-intake-test-support")]
+    pub fn with_test_file_verifier(self, verifier: Arc<dyn FileVerifier>) -> Self {
+        Self(self.0.with_test_file_verifier(verifier))
+    }
+}
+impl std::ops::Deref for MediaIntake {
+    type Target = service::MediaIntake;
+    fn deref(&self) -> &Self::Target {
+        &self.0
     }
 }

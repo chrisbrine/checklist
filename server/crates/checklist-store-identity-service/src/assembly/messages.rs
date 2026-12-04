@@ -40,16 +40,17 @@ impl ReadContext<'_> {
             command_id,
         )
         .await?;
-        grants(
+        role_grants(
             &mut tx,
             &subject,
             Some(project),
-            Some(AgentAction {
+            AgentAction {
                 method: "message_send",
                 capability: "message_send",
                 role: "worker",
                 permission: Permission::Write,
-            }),
+            },
+            &["worker", "reviewer"],
         )
         .await?;
         if audience == Audience::Owner {
@@ -75,4 +76,30 @@ impl ReadContext<'_> {
         tx.commit().await?;
         Ok(body)
     }
+}
+
+pub(super) async fn role_grants(
+    db: &mut PgConnection,
+    subject: &CredentialIdentity,
+    project: Option<&str>,
+    action: AgentAction,
+    roles: &[&'static str],
+) -> Result<Vec<(String, i64)>, Error> {
+    if subject.audience == Audience::Owner {
+        return grants(db, subject, project, Some(action)).await;
+    }
+    let mut permitted = Vec::new();
+    for &role in roles {
+        match grants(db, subject, project, Some(AgentAction { role, ..action })).await {
+            Ok(projects) => permitted.extend(projects),
+            Err(Error::Unauthorized) => (),
+            Err(error) => return Err(error),
+        }
+    }
+    permitted.sort_unstable();
+    permitted.dedup();
+    if project.is_some() && permitted.is_empty() {
+        return Err(Error::Unauthorized);
+    }
+    Ok(permitted)
 }

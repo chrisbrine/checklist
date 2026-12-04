@@ -112,8 +112,13 @@ impl Objects {
 
         let series = args.object_series_id.unwrap_or_else(Uuid::new_v4);
         let version = next_version(db, project, series, args).await?;
+        let final_name = if args.kind == Kind::ProjectIcon {
+            "icon.png"
+        } else {
+            &args.name
+        };
         let final_key =
-            self.final_key(project, ticket, args.kind, (series, version), &args.name)?;
+            self.final_key(project, ticket, args.kind, (series, version), final_name)?;
         let upload = Uuid::new_v4();
         let object = Uuid::new_v4();
         let staging = Locator::new(
@@ -213,7 +218,8 @@ fn validate_reservation(issuer: &Issuer<'_>, args: &Reserve) -> Result<[u8; 32],
         });
     }
     let ticket = args.task_id.as_deref();
-    if !args.kind.valid_scope(ticket, issuer.owner)
+    if args.name.contains('/')
+        || !args.kind.valid_scope(ticket, issuer)
         || (args.object_series_id.is_some() != args.expected_object_id.is_some())
     {
         return Err(Error::InvalidInput);
@@ -389,4 +395,34 @@ async fn load(
     .bind(current.grant_generation).bind(current.epoch).bind(current.incarnation).bind(issuer.capability)
     .fetch_optional(db).await?;
     row.map(Pending::from_row).transpose()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_reservation_checks_that_the_original_display_name_is_one_segment() {
+        let issuer = Issuer {
+            id: "fixture",
+            owner: false,
+            capability: "project_icon_import",
+            write: true,
+        };
+        let mut input = Reserve {
+            task_id: None,
+            kind: Kind::ProjectIcon,
+            object_series_id: None,
+            expected_object_id: None,
+            name: "photo.webp".into(),
+            size: 120,
+            sha256: "00".repeat(32),
+        };
+        assert!(validate_reservation(&issuer, &input).is_ok());
+        input.name = "nested/photo.webp".into();
+        assert!(matches!(
+            validate_reservation(&issuer, &input),
+            Err(Error::InvalidInput)
+        ));
+    }
 }

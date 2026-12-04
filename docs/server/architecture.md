@@ -28,7 +28,7 @@ store or routes the action to a different server.
 | checklist-store-media-decisions | Media decisions, rework, successor selection, terminal evaluation and deletion journal transactions. | checklist-domain, checklist-store-admission, checklist-store-communication, checklist-store-core, checklist-store-events, checklist-store-media-authoring, checklist-store-projects, checklist-store-queues, checklist-store-retention-effects |
 | checklist-store-media-inspection | Bounded inspection of exact-version PCM, image and ISO movie bytes. |  |
 | checklist-store-media-intake | Media intake plans, capture and publication transaction fragments. | checklist-domain, checklist-object-operations, checklist-store-admission, checklist-store-core, checklist-store-media-authoring, checklist-store-media-inspection, checklist-store-projects |
-| checklist-store-media-service | Scoped media command composition, intake selection, decisions and leased media changes. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-projects |
+| checklist-store-media-service | Scoped media command composition, intake selection, decisions and leased media changes. | checklist-domain, checklist-object-operations, checklist-store-admission, checklist-store-communication-service, checklist-store-core, checklist-store-events, checklist-store-identity-access, checklist-store-identity-service, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-project-service, checklist-store-projects |
 | checklist-store-native | Native source capture, handoff, trusted desktop models and source archive verification. | checklist-domain, checklist-object-operations, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-projects |
 | checklist-store-native-service | Native provider dispatch, witnessed observations and handoff reports. | checklist-domain, checklist-store-admission, checklist-store-authority, checklist-store-communication-service, checklist-store-core, checklist-store-events, checklist-store-native, checklist-store-projects, checklist-store-queues, checklist-store-routing |
 | checklist-store-operations | Background method routing, maintenance records and work health SQL. | checklist-domain, checklist-object-recovery, checklist-store-activity, checklist-store-core, checklist-store-queues |
@@ -40,13 +40,15 @@ store or routes the action to a different server.
 | checklist-store-projects | Project metadata, effective policy, Epics and transaction-local project attribution. | checklist-domain, checklist-store-core, checklist-store-cursors, checklist-store-events |
 | checklist-store-queues | Durable job enqueueing on the admitted domain transaction. | checklist-store-core |
 | checklist-store-records | Portable import, backup and protected restore records. | checklist-domain, checklist-object-recovery, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-queues |
-| checklist-store-records-service | Admitted backup, restore and retention operations and runner transactions. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-records, checklist-store-retention, checklist-store-retention-effects |
+| checklist-store-records-service | Admitted backup, restore and retention operations and runner transactions. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-identity-access, checklist-store-records, checklist-store-retention, checklist-store-retention-effects |
 | checklist-store-retention | Archive, purge and retention plan execution over a scoped transaction. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-cursors, checklist-store-events, checklist-store-project-transfer, checklist-store-projects, checklist-store-retention-effects, checklist-store-tickets |
 | checklist-store-retention-effects | Retention policies, removal fences, cancellation and cleanup preview updates. | checklist-domain, checklist-store-core |
 | checklist-store-review | Review claim and evidence validation fragments. | checklist-domain, checklist-store-core, checklist-store-projects |
 | checklist-store-review-mutations | Review claims, signed response application, evidence, batch verdicts and completion. | checklist-domain, checklist-store-admission, checklist-store-authority, checklist-store-communication, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-media-decisions, checklist-store-native, checklist-store-projects, checklist-store-retention, checklist-store-review, checklist-store-tickets, checklist-store-triage |
 | checklist-store-routing | Live session routing, receive grants and designation fences. | checklist-domain, checklist-store-core, checklist-store-projects |
-| checklist-store-runtime | Store service composition and bound runtime types. | checklist-domain, checklist-object-operations, checklist-store-activity-service, checklist-store-admission, checklist-store-agent-service, checklist-store-authority, checklist-store-communication, checklist-store-communication-service, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-identity-service, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-media-service, checklist-store-native, checklist-store-native-service, checklist-store-operations, checklist-store-owner-service, checklist-store-production-service, checklist-store-project-service, checklist-store-project-transfer, checklist-store-projects, checklist-store-records, checklist-store-records-service, checklist-store-retention, checklist-store-retention-effects, checklist-store-review-mutations, checklist-store-routing, checklist-store-triage, dev:checklist-store-activity-service, dev:checklist-store-admission |
+| checklist-store-identity-access | Credential-bound store admission, broker requests and receipt access. | checklist-domain, checklist-store-admission, checklist-store-agent-service, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-identity-service, checklist-store-media-decisions, checklist-store-native, checklist-store-native-service, checklist-store-project-service, checklist-store-projects, checklist-store-triage |
+| checklist-store-project-access | Bound project reads, writes, and project transfer requests. | checklist-domain, checklist-store-admission, checklist-store-communication-service, checklist-store-core, checklist-store-identity-access, checklist-store-identity-service, checklist-store-project-service, checklist-store-project-transfer, checklist-store-projects, checklist-store-triage |
+| checklist-store-runtime | Store service composition and bound runtime types. | checklist-domain, checklist-object-operations, checklist-store-activity-service, checklist-store-admission, checklist-store-agent-service, checklist-store-authority, checklist-store-communication, checklist-store-communication-service, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-identity-access, checklist-store-identity-service, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-media-service, checklist-store-native, checklist-store-native-service, checklist-store-operations, checklist-store-owner-service, checklist-store-production-service, checklist-store-project-access, checklist-store-project-service, checklist-store-project-transfer, checklist-store-projects, checklist-store-records, checklist-store-records-service, checklist-store-retention, checklist-store-retention-effects, checklist-store-review-mutations, checklist-store-routing, checklist-store-triage, dev:checklist-store-activity-service, dev:checklist-store-admission |
 | checklist-store-tickets | Ticket and prerequisite projections, relation and ticket mutations. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-projects, checklist-store-retention-effects |
 | checklist-store-triage | Triage membership, orchestration, projections and session authority reconciliation. | checklist-domain, checklist-store-core, checklist-store-events, checklist-store-projects, checklist-store-tickets |
 | checklist-objects | Compatibility imports and transfer-edge binary entry point. | checklist-object-operations, checklist-object-recovery, checklist-transfer-edge |
@@ -54,34 +56,84 @@ store or routes the action to a different server.
 | checklist-client | HTTP, SSE and MCP client adapters, retry and scoped cache metadata. | checklist-domain |
 | checklist-cli | Command parsing and dispatch for the CLI executable. | checklist-cli-host, checklist-cli-move, checklist-cli-native, checklist-client |
 | checklist-difftest | Fixtures, baseline driver, normalized traces and comparisons. | dev:checklist-api, dev:checklist-api-registry, dev:checklist-client, dev:checklist-domain, dev:checklist-object-operations, dev:checklist-object-recovery, dev:checklist-server, dev:checklist-store-activity, dev:checklist-store-activity-service, dev:checklist-store-admission, dev:checklist-store-agent-service, dev:checklist-store-authority, dev:checklist-store-communication, dev:checklist-store-communication-service, dev:checklist-store-core, dev:checklist-store-events, dev:checklist-store-identity, dev:checklist-store-identity-service, dev:checklist-store-media-authoring, dev:checklist-store-media-decisions, dev:checklist-store-media-intake, dev:checklist-store-media-service, dev:checklist-store-native, dev:checklist-store-native-service, dev:checklist-store-owner-service, dev:checklist-store-project-service, dev:checklist-store-project-transfer, dev:checklist-store-projects, dev:checklist-store-records, dev:checklist-store-records-service, dev:checklist-store-retention, dev:checklist-store-runtime, dev:checklist-store-triage, dev:checklist-transfer-edge |
-| checklist-api | HTTP resources, authorization, and admission | checklist-domain, checklist-object-operations, checklist-object-recovery, checklist-store-activity-service, checklist-store-admission, checklist-store-agent-service, checklist-store-communication-service, checklist-store-core, checklist-store-identity, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-native, checklist-store-owner-service, checklist-store-projects, checklist-store-queues, checklist-store-records, checklist-store-records-service, checklist-store-runtime |
+| checklist-api | HTTP route composition, authorization and admission | checklist-api-base, checklist-api-identity, checklist-api-objects, checklist-domain, checklist-store-activity-service, checklist-store-admission, checklist-store-agent-service, checklist-store-communication-service, checklist-store-core, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-native, checklist-store-owner-service, checklist-store-projects, checklist-store-records, checklist-store-runtime |
+| checklist-api-base | HTTP transport bounds, JSON framing and bounded responses |  |
+| checklist-api-identity | Identity and host attestation HTTP dispatch | checklist-api-base, checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-identity, checklist-store-runtime |
+| checklist-api-objects | Object command, upload, download and retention HTTP handlers | checklist-api-base, checklist-api-identity, checklist-domain, checklist-object-operations, checklist-object-recovery, checklist-store-admission, checklist-store-core, checklist-store-queues, checklist-store-records, checklist-store-records-service, checklist-store-runtime |
 | checklist-api-registry | Command dispatch, MCP registry and catalog | checklist-api, checklist-domain, checklist-object-operations, checklist-object-recovery, checklist-store-activity-service, checklist-store-admission, checklist-store-agent-service, checklist-store-communication-service, checklist-store-core, checklist-store-media-authoring, checklist-store-media-decisions, checklist-store-media-intake, checklist-store-owner-service, checklist-store-projects, checklist-store-records, checklist-store-runtime |
 | checklist-cli-host | Trusted machine host provisioning and MCP stdio shim | checklist-client |
-| checklist-cli-native | Native provider observations, broker dispatch and desktop relay | checklist-cli-capture, checklist-cli-host, checklist-client |
+| checklist-cli-native | Machine broker dispatch, supervision and desktop routing | checklist-cli-capture, checklist-cli-host, checklist-cli-native-claude, checklist-cli-native-codex, checklist-cli-native-proof, checklist-client |
+| checklist-cli-native-claude | Claude CLI and desktop observations and relay transport | checklist-cli-native-proof, checklist-client |
+| checklist-cli-native-codex | Codex CLI and desktop observations and capability checks | checklist-cli-native-claude, checklist-cli-native-proof, checklist-client |
+| checklist-cli-native-proof | Shared desktop lifecycle proof and macOS process observations | checklist-client |
 | checklist-cli-capture | Source capture and machine-signed registration | checklist-client, dev:checklist-client |
 | checklist-cli-move | Offline legacy store export and migration import |  |
-| checklist-object-operations | Versioned object operations, exact storage, and file proof |  |
+| checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
-| checklist-quality | Source policy and the quality ratchet. |  |
+| checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler |
+| checklist-quality-compiler | Clippy execution and compiler receipt validation |  |
 <!-- /quality-crate-map -->
 
 The compiler audit refuses any resolved path package outside workspace membership before compiling and audits every workspace member unit.
 It checks rustc dep-info for every Cargo artifact, including fresh units, and refuses missing or unreadable dep-info or unaudited reads of any repository file. It identifies repository ancestry by filesystem identity and excludes the unit's own Cargo build output and registry cache sources.
 
-The runtime composes the store area crates. The core crate owns and applies the migration ledger.
+The runtime composes the store area crates. Credential-bound project access calls the project and
+transfer services. The core crate owns and applies the migration ledger.
 The registry and two reserved difftest files still use the remaining façade paths during the
 listener hand-in. Other callers use the area crates directly.
 The checker reads the marked rows. The `dev:` prefix limits an edge to a dev-dependency.
 
-The CLI delegates to `checklist-cli-host` for trusted provisioning and the MCP stdio shim,
-`checklist-cli-native` for native provider observations and relay, and `checklist-cli-move`
-for offline legacy-store transfer. The native crate uses `checklist-cli-capture` for pinned
-workspace capture and signed source registration.
+HTTP route composition delegates identity dispatch and object transport to their surface
+crates. Both use the same HTTP framing and bounds.
+
+The CLI delegates trusted provisioning and the MCP stdio shim to `checklist-cli-host`,
+native broker and desktop routing to `checklist-cli-native`, and offline legacy-store
+transfer to `checklist-cli-move`. Native routing uses the Codex and Claude observation
+crates and shares desktop lifecycle proof and macOS process checks with them.
+`checklist-cli-capture` owns pinned workspace capture and signed source registration.
+
+The quality checker owns source analysis and the ratchet. Its compiler crate collects
+Clippy diagnostics and validates compiler receipts.
 
 Workspace metadata and the toolchain pin live under `server/`. Shared domain DTOs have
 separate modules from persistence and HTTP. Swift needs no Rust library or direct database
 driver. The Swift build stays at repository root until cutover.
+
+
+## Code quality limits
+
+| Measurement | Rust | Swift | Basis |
+| --- | --- | --- | --- |
+| Source file | 500 | 400 | Keep the Rust limit. SwiftLint warns at 400. |
+| Test file | 700 | 700 | Keep the project limit. |
+| SQL migration file | 400 | | Keep the project limit. |
+| Function or method code lines | 60 | 50 | Keep Rust below Clippy's 100. SwiftLint warns at 50. |
+| Cognitive complexity | 15 | 15 | SonarSource uses 15. Clippy defaults to 25. |
+| Cyclomatic complexity | | 10 | SwiftLint warns at 10. |
+| Function arguments | 6 | 5 | Keep Rust below Clippy's 7. SwiftLint warns at 5. |
+| Block nesting depth | 3 | 3 | Clippy documents 3 as an example. Apply the same ceiling to Swift. |
+| Type body code lines | | 250 | SwiftLint warns at 250. |
+| Type nesting depth | | 1 | SwiftLint warns above one enclosing type. |
+| Function nesting depth | | 2 | SwiftLint warns above two enclosing functions. |
+| Crate or module non-test lines | 5,000 | 5,000 | The measured median was 2,562 lines and 43 of 53 Rust crates were below 5,000. |
+| Test target lines | 5,000 | 5,000 | Keep the project limit. |
+
+Sources checked 3 December 2026. [Clippy configuration](https://doc.rust-lang.org/clippy/lint_configuration.html),
+[Clippy nesting example](https://rust-lang.github.io/rust-clippy/master/index.html#excessive_nesting),
+[SwiftLint metrics](https://realm.github.io/SwiftLint/rule-directory.html),
+[SonarSource cognitive complexity](https://www.sonarsource.com/docs/CognitiveComplexity.pdf).
+
+Rust nesting uses Clippy diagnostics. The Swift checker measures block depth inside a callable body and
+counts enclosing type and function declarations separately. It counts code inside type bodies, including
+extensions and protocols. Swift cyclomatic complexity counts control-flow branches and adjusts for
+switch fallthrough. The existing Swift cognitive-complexity measurement also counts logical and ternary
+operators.
+
+The owner approved a one-time baseline for findings captured at the start of the 3 December 2026 limits-2
+run. The corresponding entries carry `added = "2026-12-03 limits-2"` and individually measured caps. The
+ratchet rejects later growth. The staged comparison uses the reviewed baseline for this transition and
+returns to comparing against the previous committed baseline after landing.
 
 ## Request and worker flow
 
@@ -177,10 +229,10 @@ does not change observable behavior.
 
 | Surface | Local | Nalgrove |
 |---|---|---|
-| Server | `deploy/local/` Compose. HTTPS on loopback (trusted local CA or operator-supplied certificate). | `deploy/nalgrove/` Fleet source. Caddy serves the HTTPS origin. Private backend network. |
+| Server | `deploy/local/` Compose. HTTPS on loopback (trusted local CA or operator-supplied certificate). | `deploy/nalgrove/` Fleet source. Checklist serves TLS directly on TCP 8443. The backend network is private. |
 | Database | Private Compose network and persistent PostgreSQL volume. | Private PostgreSQL service and SSD volume. Only the server and backup operator role can connect. |
 | Objects | The local bundle uses Garage 2.6.0 on a private network. The loopback TLS transfer profile must qualify before serving real objects. | Separate Caddy object origin and enforcing transfer edge with a restricted SigV4 surface. Caddy preserves the signed authority, path, query and headers. PostgreSQL and raw S3 ports remain private. |
-| Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use HTTPS on Caddy 443. Authelia may protect operator views. Client API/S3 routes use Checklist/SigV4 authentication without a browser login redirect. |
+| Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use the same HTTPS API on TCP 8443. Authelia may protect operator views. Client API/S3 routes use Checklist/SigV4 authentication without a browser login redirect. |
 | Operations | Named volumes, configurable private backup root and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Give the recovery worker its own identity and mount the backup root at `/mnt/pool/backups/checklist` on the HDD pool, separate from the live SSD volumes. Backrest's nightly `/srv/appdata` snapshot covers configuration. Phase 8 qualifies the mount, reachability and denied access. |
 
 The recovery worker publishes a PostgreSQL dump, its matching object copies and
@@ -235,18 +287,20 @@ addresses, signing material or private host diagnostics. See [decisions](decisio
 
 ### Network route and log boundary
 
-Pin Nalgrove client origins to `checklist.nalgrove.home.arpa:443` for the API and
-`checklist-objects.nalgrove.home.arpa:443` for transfers. Provision DNS/TLS and
-qualify the actual names before use. Direct IPv4/IPv6 backend, raw database, Garage,
-transfer edge, readiness, metrics and admin socket routes are private. No public
-default site forwards to Checklist. Local TLS uses configured loopback origins and
-the same method allowlist.
+Pin Nalgrove clients to `https://checklist.nalgrove.home.arpa:8443`.
+The existing Fleet DNS answer is the host LAN IPv4 address. Docker DNAT
+publishes TCP 8443 to the Checklist TLS listener on container TCP 8443. The
+firewall admits the home LAN, approved Tailscale subnet route and Fleet agent
+bridges. The API server owns the client connection and checks authority at
+egress. Fleet's private CA signs a leaf with the exact API DNS SAN. The shared
+Caddy site on TCP 443 serves maintenance and cleartext requests receive a refusal.
+Local TLS uses configured loopback origins.
 
-| Caddy host | Exact forwards with no Authelia redirect |
+| Surface | Route boundary |
 |---|---|
-| Checklist API | Generate only **Client** method/path pairs from the [deployment route set](api.md#deployment-route-set), including the exact resource, auth and manifest entries. Reject an unlisted command, query, template or method. |
-| Checklist API, MCP | `POST /mcp`. `GET /mcp` and `DELETE /mcp` only for the enabled negotiated legacy transport with valid session headers. |
-| Checklist objects | `PUT /checklist-managed/staging/<upload-id>/<name>`; `GET /checklist-managed/projects/<encoded-exact-key>`; owner export `GET /checklist-exports/portable/<export-id>/<part-id>`. Each requires its signed method, host, exact locator and current grant at the proxy and edge. |
+| Checklist API | The server enforces the exact **Client** method/path pairs from the [deployment route set](api.md#deployment-route-set), including resources and auth. Reject an unlisted command, query, template or method. |
+| Checklist API, MCP | `POST /mcp` on the API origin. |
+| Checklist objects | The [qualified separate origin](objects.md#serving-path) at `checklist-objects.nalgrove.home.arpa:443` serves `PUT /checklist-managed/staging/<upload-id>/<name>`, `GET /checklist-managed/projects/<encoded-exact-key>` and owner export `GET /checklist-exports/portable/<export-id>/<part-id>`. Each requires its signed method, host, exact locator and current grant at the transfer guard and edge. |
 
 Keep `GET /health/ready`, `GET /readyz`, `GET /metrics`, every operator/admin
 and all nontransfer S3 routes on the internal listener or network. Apply Authelia
@@ -262,15 +316,12 @@ credentials for it at the client API/signer, Caddy or transfer edge. The API can
 schedule authorized capture or restore work and read safe receipts. Only the
 isolated recovery worker holds the restricted storage credentials.
 
-Match exact hosts and templates,
-and reject any alternate encoded route alias. Do not forward caller-supplied
-application identity, forwarded client address, proxy-client certificate or
-Authelia identity headers. Overwrite required proxy metadata from the trusted hop
-and forward only the app credentials and protocol headers required by the matched
-route. Forward command admission proof on execution routes. Preserve the signed
-S3 authority, path, query and required headers only
-on the internal transfer path. The Caddy transfer guard and serving edge enforce
-bounded downstream writes against current authority and the absolute deadline.
+The API matches exact authority and raw path templates and rejects encoded
+aliases. Checklist uses its own verified credentials, protocol headers and
+command admission proof. It discards caller-supplied proxy and Authelia identity
+headers. The transfer-only path preserves signed S3 authority, path, query and
+required headers. Its guard and serving edge enforce bounded downstream writes
+against current authority and the absolute deadline.
 They share a single durable transfer admission and its buffer charge. Admit up
 to 32 transfers across the deployment and 2 per issuer, with at most 2 MiB of
 pending output across both hops. Reserve capacity before upstream I/O.
@@ -283,7 +334,7 @@ raw URI, path, filenames, query, internal addresses, request bodies, credentials
 command admission proof, forwarded-identity headers, signed URL and scope/filter values. Errors,
 metrics and upstream traces obey the same rule. Phase 8 probes all allowed and
 denied host/method combinations, including operator and private hook paths
-refused at the client origin and working on their own ingress. Probe identity-header stripping, legacy MCP and
+refused at the client origin and working on their own ingress. Probe identity-header stripping, refusal of legacy MCP and
 synthetic markers in every log hop. [Caddy log filtering](https://caddyserver.com/docs/caddyfile/directives/log)
 and [proxy headers](https://caddyserver.com/docs/caddyfile/directives/reverse_proxy#headers)
 checked 1 December 2026.

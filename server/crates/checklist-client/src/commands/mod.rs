@@ -9,14 +9,18 @@ pub mod events;
 #[path = "../mcp/mod.rs"]
 pub mod mcp;
 
-pub use checklist_domain::identity::{Digest, encode_secret};
-pub use identity::{Attestor, BrokerBinding, Enrollment, Installation, Machine};
+pub use checklist_domain::identity::{ConversationProofTarget, Digest, encode_secret};
+pub use identity::{
+    Attestor, BrokerBinding, Enrollment, Installation, Machine, PendingConversationProof,
+    validate_conversation_proof_reply,
+};
 pub use projection::Projection;
 
 use checklist_domain::identity::Origin;
 use http::read_command_reply;
 pub(crate) use http::{
-    check_encoding, media_type, read_json, read_reply, read_success, send, with_json,
+    check_encoding, media_type, read_issuer_reply, read_json, read_reply, read_success, send,
+    with_json,
 };
 use reqwest::{
     Certificate, Client, Method, RequestBuilder, StatusCode, Url,
@@ -34,7 +38,7 @@ use uuid::Uuid;
 
 use crate::transport::Trust;
 
-pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa";
+pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
 pub const FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub(crate) const REQUEST_TIME: Duration = Duration::from_secs(55);
 
@@ -168,6 +172,14 @@ fn parse_origin(origin: &str) -> Result<Url, Error> {
     Ok(url)
 }
 
+#[cfg(test)]
+#[test]
+fn default_origin_uses_direct_api_port() {
+    let origin = parse_origin(DEFAULT_ORIGIN).unwrap();
+    assert_eq!(origin.host_str(), Some("checklist.nalgrove.home.arpa"));
+    assert_eq!(origin.port(), Some(8443));
+}
+
 pub(crate) fn bearer(audience: &str, kind: &str, value: &str) -> Result<HeaderValue, Error> {
     let mut fields = value.split('.');
     let invalid = Error::Invalid("invalid credential audience or format");
@@ -283,6 +295,15 @@ impl Session {
         project_id: Option<&str>,
         wait: Option<Duration>,
     ) -> Result<Value, Error> {
+        read_reply(self.operation_request(id, project_id, wait)?).await
+    }
+
+    pub(crate) fn operation_request(
+        &self,
+        id: &str,
+        project_id: Option<&str>,
+        wait: Option<Duration>,
+    ) -> Result<RequestBuilder, Error> {
         safe_segment(id)?;
         let mut path = vec!["v1", "operations", id];
         if wait.is_some() {
@@ -298,7 +319,7 @@ impl Session {
                 wait.as_secs_f64().min(45.0).to_string(),
             ));
         }
-        read_reply(self.request_with_query(Method::GET, &path, &query)).await
+        Ok(self.request_with_query(Method::GET, &path, &query))
     }
 
     pub async fn query(&self, name: &str, query: &[(String, String)]) -> Result<Value, Error> {

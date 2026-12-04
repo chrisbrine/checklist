@@ -155,6 +155,21 @@ pub fn inherited_stream(fd: RawFd) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
+pub(crate) fn broker_stream(fd: RawFd) -> io::Result<UnixStream> {
+    let socket = inherited_stream(fd)?;
+    verify_broker_peer(socket.peer_cred()?.uid())?;
+    Ok(socket)
+}
+
+fn verify_broker_peer(uid: u32) -> io::Result<()> {
+    // The isolated workload must not select its broker through an environment
+    // descriptor alone. Only the root supervisor owns the broker endpoint.
+    if uid != 0 {
+        return Err(io::Error::other("unverified Checklist broker peer"));
+    }
+    Ok(())
+}
+
 fn connected_stream(fd: RawFd) -> io::Result<UnixStream> {
     // SAFETY: fcntl validates the supplied descriptor and returns a new owned FD.
     let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
@@ -199,4 +214,47 @@ fn restrict_core_dumps() -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::{AsRawFd, IntoRawFd};
+
+    #[test]
+    fn broker_peer_requires_root_identity() {
+        assert!(verify_broker_peer(0).is_ok());
+        for uid in [1, 501, 1000, u32::MAX] {
+            assert!(verify_broker_peer(uid).is_err(), "uid {uid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn broker_stream_checks_kernel_peer_before_protocol_io() {
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let result = broker_stream(socket.into_raw_fd());
+        // SAFETY: geteuid has no arguments or error case.
+        assert_eq!(result.is_ok(), unsafe { libc::geteuid() } == 0);
+    }
+
+    #[tokio::test]
+    async fn inherited_workload_stream_does_not_require_a_root_peer() {
+        let (socket, _peer) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(inherited_stream(socket.into_raw_fd()).is_ok());
+    }
+
+    #[test]
+    fn broker_stream_refuses_standard_and_invalid_descriptors() {
+        for fd in [-1, 0, 1, 2, i32::MAX] {
+            assert!(broker_stream(fd).is_err(), "fd {fd}");
+        }
+    }
+
+    #[tokio::test]
+    async fn broker_stream_refuses_nonstream_descriptors() {
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert!(broker_stream(file.as_raw_fd()).is_err());
+        let (socket, _peer) = std::os::unix::net::UnixDatagram::pair().unwrap();
+        assert!(broker_stream(socket.as_raw_fd()).is_err());
+    }
 }

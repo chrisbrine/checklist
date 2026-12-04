@@ -20,7 +20,6 @@ pub use base::postgres;
 pub use base::{Error, Store};
 
 pub mod projects;
-pub mod tickets;
 
 pub mod triages;
 

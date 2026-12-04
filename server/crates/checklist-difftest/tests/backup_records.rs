@@ -7,6 +7,11 @@ pub mod identity_fixture;
 mod scenarios;
 
 #[tokio::test]
+async fn owner_commands_refuse_invalid_proof_before_admission() {
+    scenarios::owner_commands_refuse_invalid_proof_before_admission().await;
+}
+
+#[tokio::test]
 async fn backup_component_and_swift_cases() {
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/3Hb/scenarios.json")).unwrap();

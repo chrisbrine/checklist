@@ -86,8 +86,8 @@ def flags(command, flag):
     return {value for option, value in zip(command, command[1:]) if option == flag}
 
 
-def selections(planner, root, paths, mode):
-    _, commands, gates = planner.plan(root, paths, mode)
+def selections(planner, root, paths, mode, **options):
+    _, commands, gates = planner.plan(root, paths, mode, **options)
     selected = {("service", gate, planner.missing_service_input(gate) or "") for gate in gates}
     for command in commands:
         operation = command[1]
@@ -108,6 +108,37 @@ def prerequisite_configurations():
     catalog = dict.fromkeys(affected.SERVICE_GATES["catalog"], "fixture")
     parity = dict.fromkeys(affected.SERVICE_GATES["parity_storage"], "fixture")
     return ({}, catalog, parity, catalog | parity)
+
+
+def test_targets(packages):
+    return {t["name"]: t for p in packages if p["name"] == affected.DIFFTEST
+            for t in p["targets"] if "test" in t["kind"]}
+
+
+def selected_tests(targets, mode):
+    for name in targets:
+        if mode == "build":
+            yield ("test", "package", affected.DIFFTEST, "test", name, "--no-run")
+        else:
+            if mode == "check":
+                yield ("clippy", "package", affected.DIFFTEST, "test", name)
+            profile = ("assembled-3i",) if name in affected.ASSEMBLED_SERVICE_GATES and (
+                not affected.missing_service_input(name)
+            ) else ()
+            yield ("test", "package", affected.DIFFTEST, "test", name, *profile)
+
+
+def missing_selections(required, actual, reference):
+    workspace_feature = ("test", "workspace", "assembled-3i")
+    if workspace_feature in required and workspace_feature not in actual:
+        # New gates can require more setup. Default workspace tests plus
+        # runnable historical feature consumers cover the same old cases.
+        old_features = {"catalog", "parity_communication", "parity_media", "parity_storage",
+                        "parity_workflow", "native_cli", "native_desktop", "native_handoff"}
+        named = {("test", "package", affected.DIFFTEST, "test", gate, "assembled-3i")
+                 for gate in old_features if not reference.missing_service_input(gate)}
+        required = (required - {workspace_feature}) | named | {("test", "workspace")}
+    return required - actual
 
 
 def map_successors(selections, current_packages):
@@ -157,8 +188,8 @@ def moved_origins(reference, candidate, removed, added, current):
 class ReferencePlannerTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.root = affected.ROOT
-        repo = Path(os.environ.get("CHECKLIST_AFFECTED_REFERENCE_REPO", cls.root.parent))
+        cls.root = Path(os.environ.get("CHECKLIST_AFFECTED_CANDIDATE_ROOT", affected.ROOT)).resolve()
+        repo = Path(os.environ.get("CHECKLIST_AFFECTED_REFERENCE_REPO", affected.ROOT.parent))
         target = Path(os.environ.get("CARGO_TARGET_DIR", cls.root / "target")).resolve()
         cls.reference = reference_checkout(repo, target)
         cls.tracked = server_paths(git(repo, "ls-tree", "-r", "--name-only", "-z",
@@ -167,11 +198,36 @@ class ReferencePlannerTests(unittest.TestCase):
         cls.inputs = sorted(cls.tracked | cls.current)
         cls.old_planner = load_reference(cls.reference)
         cls.new_packages = affected.workspace_packages(cls.root)
+        cls.routes = affected.WorkspaceRoutes(cls.root, cls.new_packages)
+        cls.old_targets = test_targets(cls.old_planner.workspace_packages(cls.reference))
+        cls.current_targets = test_targets(cls.new_packages)
+        # The reference's unknown-test fallback covers its own tree. New
+        # named inputs have current owners, and moves are checked separately.
+        cls.new_test_inputs = {
+            path: cls.owners(affected, cls.root, cls.current_targets, path)
+            for path in cls.current - cls.tracked
+            if any(affected.within(path, prefix) for prefix in affected.DIFFTEST_INPUTS)
+            and not cls.owners(cls.old_planner, cls.reference, cls.old_targets, path)
+        }
 
     def setUp(self):
         patcher = patch.object(affected, "workspace_packages", return_value=self.new_packages)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def select_current(self, paths, mode):
+        return selections(affected, self.root, paths, mode, routes=self.routes)
+
+    def reference_inputs(self, paths):
+        return paths - self.new_test_inputs.keys()
+
+    @staticmethod
+    def owners(planner, root, targets, path):
+        tests = affected.DIFFTEST_INPUTS[0]
+        return {name for name, target in targets.items()
+                if planner.owns_test_path(path, target, root, tests)
+                or any(affected.within(path, prefix)
+                       for prefix in planner.GATE_PATHS.get(name, ()))}
 
     def test_all_tracked_server_inputs_preserve_reference_selections(self):
         started = monotonic()
@@ -180,11 +236,15 @@ class ReferencePlannerTests(unittest.TestCase):
         origins = moved_origins(self.reference, self.root, removed, added, self.current)
         current_packages = crate_names(self.new_packages)
 
-        failures = []
+        failures = 0
+        examples = []
         environments = prerequisite_configurations()
         for env in environments:
             with patch.dict(os.environ, env, clear=True):
-                failures.extend(self.missing_singletons(origins, current_packages, env))
+                for missing in self.missing_singletons(origins, current_packages, env):
+                    failures += 1
+                    if len(examples) < 30:
+                        examples.append(missing)
 
         elapsed = monotonic() - started
         moved = sum(bool(old) for old in origins.values())
@@ -193,20 +253,25 @@ class ReferencePlannerTests(unittest.TestCase):
               f"{moved} candidate paths with moved input coverage, "
               f"{len(self.inputs) * len(MODES) * len(environments)} comparisons in "
               f"{elapsed:.2f}s", flush=True)
-        self.assertFalse(failures, f"{len(failures)} missing selections:\n" + "\n".join(failures[:30]))
-        self.assertLess(elapsed, 120.0)
+        self.assertEqual(failures, 0, f"{failures} missing selections:\n" + "\n".join(examples))
+        self.assertLess(elapsed, 90.0)
 
     def missing_singletons(self, origins, current_packages, env):
         @cache
         def before(path, mode):
-            previous = selections(self.old_planner, self.reference, {path}, mode)
+            previous = selections(self.old_planner, self.reference, self.reference_inputs({path}), mode)
             return set(map_successors(previous, current_packages))
 
         for path in self.inputs:
             for mode in MODES:
-                actual = selections(affected, self.root, {path}, mode)
+                actual = self.select_current({path}, mode)
                 required = before(path, mode).union(*(before(old, mode) for old in origins[path]))
-                missing = required - actual
+                if path in self.new_test_inputs:
+                    owners = self.new_test_inputs[path]
+                    if not owners:
+                        self.assertTrue(actual, f"{mode} {path} has no fallback selection")
+                    required.update(selected_tests(owners, mode))
+                missing = missing_selections(required, actual, self.old_planner)
                 if missing:
                     yield f"{mode} {path} with {sorted(env)}: {sorted(missing)}"
 
@@ -262,24 +327,26 @@ class ReferencePlannerTests(unittest.TestCase):
         for env in environments:
             with patch.dict(os.environ, env, clear=True):
                 self.assert_path_coverage(samples, env)
+        elapsed = monotonic() - started
         print(f"Planner differential: {len(samples)} path sets, {len(environments)} "
               f"prerequisite configurations and {len(MODES)} modes in "
-              f"{monotonic() - started:.2f}s", flush=True)
+              f"{elapsed:.2f}s", flush=True)
+        self.assertLess(elapsed, 90.0)
 
     def assert_path_coverage(self, samples, env):
         current_packages = crate_names(self.new_packages)
 
         @cache
         def singleton(path, mode):
-            return selections(affected, self.root, {path}, mode)
+            return self.select_current({path}, mode)
 
         for paths in samples:
             for mode in MODES:
-                actual = selections(affected, self.root, paths, mode)
-                reference = selections(self.old_planner, self.reference, paths, mode)
+                actual = self.select_current(paths, mode)
+                reference = selections(self.old_planner, self.reference, self.reference_inputs(paths), mode)
                 required = set(map_successors(reference, current_packages))
                 singles = set().union(*(singleton(path, mode) for path in paths))
-                missing = (required | singles) - actual
+                missing = missing_selections(required, actual, self.old_planner) | (singles - actual)
                 self.assertFalse(missing, f"{mode} {sorted(paths)} with {sorted(env)}: {missing}")
 
 

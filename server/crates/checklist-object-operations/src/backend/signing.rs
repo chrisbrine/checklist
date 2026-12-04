@@ -57,6 +57,9 @@ pub struct SignedTransfer {
 }
 
 impl Signer {
+    /// Construct a signing primitive for a qualification fixture or an already
+    /// qualified deployment. This validates URL shape only; it supplies no proof
+    /// that an edge/backend profile passed deployment transfer qualification.
     pub fn new(
         advertised_origin: &str,
         region: &str,
@@ -74,6 +77,10 @@ impl Signer {
             origin,
             buckets,
         })
+    }
+
+    pub fn advertised_origin(&self) -> &str {
+        self.origin.as_str().trim_end_matches('/')
     }
 
     /// Called after the API has checked the deployment profile, authorization and hold/reservation.
@@ -189,6 +196,20 @@ impl Signer {
 mod tests {
     use super::*;
     use crate::backend::ReadRange;
+
+    #[test]
+    fn signing_origin_requires_exact_https_origin_shape() {
+        for origin in [
+            "http://objects.test",
+            "https://objects.test/path",
+            "https://objects.test?profile=approved",
+            "https://fixture@objects.test",
+            "https://objects.test#qualified",
+        ] {
+            let buckets = BucketNames::new("checklist-managed", "checklist-exports").unwrap();
+            assert!(Signer::new(origin, "fixture", "fixture", "fixture", buckets).is_err());
+        }
+    }
 
     #[tokio::test]
     async fn exact_headers_are_signed() {

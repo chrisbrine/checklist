@@ -1,9 +1,4 @@
-fn compare_swift_catalog(
-    role: &str,
-    rust: &BTreeMap<String, Value>,
-    swift: &Value,
-    role_catalogs: &BTreeMap<&str, BTreeMap<String, Value>>,
-) -> usize {
+fn compare_swift_catalog(role: &str, rust: &BTreeMap<String, Value>, swift: &Value) -> usize {
     let mut baseline = BTreeMap::new();
     assert!(
         append_tools(&mut baseline, swift).is_null(),
@@ -37,8 +32,8 @@ fn compare_swift_catalog(
         );
     }
     let mut unexplained = 0;
-    for (name, path, old, new) in &differences {
-        let reason = catalog_difference_reason(role, name, path, *old, *new, role_catalogs);
+    for difference @ (name, path, old, new) in &differences {
+        let reason = exceptions::reason(role, difference, rust.get(*name));
         unexplained += usize::from(reason.is_none());
         let difference = json!({
             "scope":role,"tool":name,"field":if path.is_empty() { "/" } else { path },
@@ -54,61 +49,6 @@ fn compare_swift_catalog(
         differences.len()
     );
     unexplained
-}
-
-fn catalog_difference_reason(
-    role: &str,
-    name: &str,
-    path: &str,
-    old: Option<&Value>,
-    new: Option<&Value>,
-    role_catalogs: &BTreeMap<&str, BTreeMap<String, Value>>,
-) -> Option<&'static str> {
-    if path.is_empty() && new.is_none() && OWNER_ONLY.contains(&name) {
-        Some("owner actions use the signed owner HTTP route (server API authentication)")
-    } else if path.is_empty()
-        && new.is_none()
-        && role_catalogs.values().any(|tools| tools.contains_key(name))
-    {
-        Some("the Rust catalog restricts this tool to another role (server API MCP scope)")
-    } else if matches!(role, "enrolled" | "reviewer")
-        && path == "/inputSchema/properties/command_id/description"
-        && new.and_then(Value::as_str).is_some_and(|description| {
-            description
-                .starts_with("Omit for a new command so the broker can obtain a server-issued ID.")
-        })
-    {
-        Some(
-            "the Rust broker supplies a server-issued command ID for new writes (server command admission)",
-        )
-    } else if matches!(role, "enrolled" | "reviewer")
-        && path == "/inputSchema/required"
-        && let (Some(old), Some(new)) =
-            (old.and_then(Value::as_array), new.and_then(Value::as_array))
-    {
-        required_schema_difference(old, new)
-    } else {
-        intended_catalog_change(role, name, path, old.is_some(), new.is_some())
-    }
-}
-
-fn required_schema_difference(old: &[Value], new: &[Value]) -> Option<&'static str> {
-    let old_required: BTreeSet<_> = old.iter().filter_map(Value::as_str).collect();
-    let new_required: BTreeSet<_> = new.iter().filter_map(Value::as_str).collect();
-    if old_required == new_required {
-        Some("JSON Schema required properties are an unordered set")
-    } else if old_required
-        .difference(&new_required)
-        .copied()
-        .eq(["command_id"])
-        && new_required.is_subset(&old_required)
-    {
-        Some(
-            "the Rust broker supplies a server-issued command ID for new writes (server command admission)",
-        )
-    } else {
-        None
-    }
 }
 
 type CatalogDifference<'a> = (&'a str, String, Option<&'a Value>, Option<&'a Value>);
@@ -140,30 +80,6 @@ fn catalog_differences<'a>(
         }
     } else {
         differences.push((tool, pointer.to_owned(), old, new));
-    }
-}
-
-fn intended_catalog_change(
-    role: &str,
-    name: &str,
-    path: &str,
-    swift: bool,
-    rust: bool,
-) -> Option<&'static str> {
-    match (role, name, path, swift, rust) {
-        ("disconnected" | "setup", "service_info", "/description", true, true) => Some(
-            "legacy local bootstrap and Rust verified-machine setup use different connection guidance",
-        ),
-        ("enrolled" | "reviewer", "project_create", "", true, false) => Some(
-            "the broker exposes first-project creation only in verified setup; the owner has a signed HTTP route",
-        ),
-        (_, "source_review_execute", "", true, false) => {
-            Some("the server API retires the Swift source execution tool")
-        }
-        (_, "session_register", "", true, false) => {
-            Some("session registration requires the machine-attested enrollment endpoint")
-        }
-        _ => None,
     }
 }
 
@@ -210,4 +126,52 @@ fn swift_catalog() -> Option<Value> {
         }
         receipt["states"].clone()
     })
+}
+
+#[test]
+#[ignore = "requires a registry snapshot and the recorded Swift catalog"]
+fn in_process_catalog_matches_recorded_swift() {
+    let path = std::env::var_os("CHECKLIST_CATALOG_IN_PROCESS").expect("registry snapshot path");
+    let log = std::fs::read_to_string(path).expect("registry snapshot log");
+    let line = log
+        .lines()
+        .find_map(|line| line.strip_prefix("CATALOG_FAMILY_SNAPSHOT "))
+        .expect("in-process snapshot");
+    let tools: Vec<Value> = serde_json::from_str(line).expect("registry snapshot definitions");
+    let swift = swift_catalog().expect("recorded Swift catalog");
+    let mut unexplained = 0;
+    for (scope, roles, baseline) in [
+        ("enrolled", &["worker"][..], "enrolled"),
+        ("reviewer", &["reviewer"][..], "reviewer"),
+        ("combined", &["worker", "reviewer"][..], "enrolled"),
+    ] {
+        let rust = in_process_scope(&tools, roles);
+        unexplained += compare_swift_catalog(scope, &rust, &swift[baseline]["tools_list"]);
+    }
+    assert_eq!(unexplained, 0, "unexplained in-process catalog rows");
+}
+
+fn in_process_scope(tools: &[Value], roles: &[&str]) -> BTreeMap<String, Value> {
+    tools
+        .iter()
+        .filter_map(|tool| {
+            let name = tool["name"].as_str().expect("registered tool name");
+            let granted = tool["roles"].as_array().expect("registered tool roles");
+            if name != "service_info" && !granted.iter().any(|role| roles.iter().any(|r| role == r))
+            {
+                return None;
+            }
+            let mut tool = tool.clone();
+            tool.as_object_mut().unwrap().remove("roles");
+            let admitted = tool["annotations"]["readOnlyHint"] == false;
+            let schema = &mut tool["inputSchema"];
+            if admitted && let Some(command_id) = schema["properties"].get_mut("command_id") {
+                command_id["description"] = json!(exceptions::BROKER_COMMAND_ID);
+                if let Some(required) = schema["required"].as_array_mut() {
+                    required.retain(|key| key != "command_id");
+                }
+            }
+            Some((name.to_owned(), tool))
+        })
+        .collect()
 }

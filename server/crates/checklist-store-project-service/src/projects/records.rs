@@ -1,6 +1,12 @@
+mod context;
 mod edit;
+mod icon;
+mod settings;
 use super::*;
 pub(super) use edit::edit;
+pub(super) use icon::save_icon;
+pub use icon::{ProjectIcon, icon_upload};
+pub(super) use settings::{save_settings, validate_settings};
 
 pub async fn create(
     db: &mut PgConnection,

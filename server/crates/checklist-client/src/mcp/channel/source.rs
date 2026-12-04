@@ -1,17 +1,54 @@
 use super::super::{Mcp, rpc_error, tool_error, unknown_outcome};
-use super::{SourceCapture, requested_write_id, setup_result, source_upload::StagedCapture};
-use crate::commands::{BrokerBinding, Digest, Error, Session};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use super::{
+    local_asset::Asset,
+    requested_write_id, setup_result,
+    source_upload::{StagedCapture, upload_source},
+};
+use crate::commands::{BrokerBinding, Error, Session};
 use checklist_domain::identity::identifier_valid;
-use reqwest::{Method, RequestBuilder, StatusCode, Url, header};
+use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
+    fs::File,
     io,
     sync::{Arc, atomic::AtomicBool},
 };
 use tokio::time::Instant;
 use uuid::Uuid;
+
+/// The native broker supplies a proved local workspace. Linux also supports Git capture.
+pub trait SourceCapture: Send + Sync + 'static {
+    fn git_capture_available(&self) -> bool {
+        true
+    }
+    fn stage(&self, _paths: &[String], _deadline: Instant) -> io::Result<(File, Value)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    fn verify_launch(&self) -> io::Result<()>;
+    fn sign(
+        &self,
+        _project: &str,
+        _command: Uuid,
+        _proof: &str,
+        _report: Value,
+    ) -> io::Result<Value> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    fn stage_file(
+        &self,
+        _path: &str,
+        _limit: u64,
+        _deadline: Instant,
+    ) -> io::Result<(File, u64, String)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+}
+
+pub struct ChannelOptions<'a> {
+    pub verified_workspace: Option<&'a str>,
+    pub source: Option<Arc<dyn SourceCapture>>,
+}
 
 const SOURCE_TOOL: &str = "work_source_capture";
 
@@ -30,27 +67,51 @@ pub(super) fn source_enabled(binding: &BrokerBinding) -> bool {
 pub(super) async fn broker_exchange(
     mcp: &mut Mcp,
     binding: &BrokerBinding,
-    source: Option<&Arc<dyn SourceCapture>>,
+    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     request: Value,
     deadline: Instant,
     dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
 ) -> Value {
+    let source = check.source;
     let params = &request["params"];
-    if let Some(source) = source
+    if let Some(asset) = Asset::local_call(&request) {
+        let replay = source.and(requested_write_id(&request));
+        let reply = asset
+            .exchange(mcp, binding, check, request, (deadline, dispatch))
+            .await;
+        return super::super::asset_replay_reply(reply, replay);
+    }
+    let git = source.filter(|source| source.git_capture_available() && source_enabled(binding));
+    if let Some(source) = git
         && request["method"] == "tools/call"
         && params["name"] == SOURCE_TOOL
     {
-        return source_exchange(mcp, binding, source, &request, deadline, dispatch).await;
+        return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check)).await;
+    }
+    if request["method"] != "tools/call" && check.verify_supervisor().await.is_err() {
+        return tool_error(
+            request["id"].clone(),
+            "NOT_AUTHORIZED",
+            "Conversation binding changed.",
+            None,
+        );
     }
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
     let mut reply = mcp
-        .exchange_with_dispatch(request, Some(deadline), dispatch)
+        .exchange_with_dispatch(request, Some(deadline), dispatch, check)
         .await;
-    if source.is_some()
+    check.lost |= remote_denial(&reply);
+    if git.is_some()
         && first_tool_page
         && let Some(tools) = reply["result"]["tools"].as_array_mut()
     {
-        tools.push(json!({
+        tools.push(source_tool());
+    }
+    reply
+}
+
+fn source_tool() -> Value {
+    json!({
             "name":SOURCE_TOOL,
             "description":"Capture the enrolled Git workspace for the current implementation attempt.",
             "inputSchema":{"type":"object","additionalProperties":false,
@@ -65,9 +126,16 @@ pub(super) async fn broker_exchange(
                 }
             },
             "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
-        }));
-    }
-    reply
+    })
+}
+
+fn remote_denial(reply: &Value) -> bool {
+    let denied = reply["result"]["structuredContent"]["error"]["code"] == "NOT_AUTHORIZED";
+    let rpc_denial = reply["error"]["code"] == -32000
+        && [StatusCode::UNAUTHORIZED, StatusCode::FORBIDDEN]
+            .iter()
+            .any(|status| reply["error"]["message"] == Error::Http(*status).to_string());
+    denied || rpc_denial
 }
 
 async fn source_exchange(
@@ -76,14 +144,26 @@ async fn source_exchange(
     source: &Arc<dyn SourceCapture>,
     request: &Value,
     deadline: Instant,
-    dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+    (dispatch, verify): (
+        impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+        &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    ),
 ) -> Value {
     let id = request["id"].clone();
     let selection = match parse_selection(request, &id) {
         Ok(selection) => selection,
         Err(error) => return error,
     };
-    match capture_source(&mcp.session, binding, source, selection, deadline, dispatch).await {
+    match capture_source(
+        &mcp.session,
+        binding,
+        source,
+        selection,
+        deadline,
+        (dispatch, verify),
+    )
+    .await
+    {
         Ok(reply) => json!({"jsonrpc":"2.0","id":id,"result":setup_result(reply)}),
         Err(CaptureFailure::Upstream(Error::Unknown(command))) => unknown_outcome(id, command),
         Err(failure) => {
@@ -101,52 +181,27 @@ async fn source_exchange(
 
 fn parse_selection(request: &Value, id: &Value) -> Result<SourceSelection, Value> {
     let params = &request["params"];
+    let invalid_input = |message| tool_error(id.clone(), "INVALID_INPUT", message, None);
     if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Err(rpc_error(id.clone(), -32600, "Invalid Request"));
     }
+    let meta = &params["_meta"];
     if params.get("_meta").is_some_and(|meta| !meta.is_object()) {
         return Err(rpc_error(id.clone(), -32602, "Invalid params"));
     }
-    if params["_meta"]
-        .get(super::super::COMMAND_ADMISSION)
-        .is_some()
-    {
-        return Err(tool_error(
-            id.clone(),
-            "INVALID_INPUT",
-            "The broker supplies admission.",
-            None,
-        ));
+    if meta.get(super::super::COMMAND_ADMISSION).is_some() {
+        return Err(invalid_input("The broker supplies admission."));
     }
     if let Some(command) = requested_write_id(request) {
         return Err(unknown_outcome(id.clone(), command));
     }
-    if params["_meta"].get(super::super::COMMAND_ID).is_some() {
-        return Err(tool_error(
-            id.clone(),
-            "INVALID_INPUT",
-            "Invalid command ID.",
-            None,
-        ));
+    if meta.get(super::super::COMMAND_ID).is_some() {
+        return Err(invalid_input("Invalid command ID."));
     }
-    let Ok(selection) = serde_json::from_value::<SourceSelection>(params["arguments"].clone())
-    else {
-        return Err(tool_error(
-            id.clone(),
-            "INVALID_INPUT",
-            "Invalid source selection.",
-            None,
-        ));
-    };
-    if !selection.valid() {
-        return Err(tool_error(
-            id.clone(),
-            "INVALID_INPUT",
-            "Invalid source selection.",
-            None,
-        ));
-    }
-    Ok(selection)
+    serde_json::from_value::<SourceSelection>(params["arguments"].clone())
+        .ok()
+        .filter(SourceSelection::valid)
+        .ok_or_else(|| invalid_input("Invalid source selection."))
 }
 
 #[derive(Deserialize)]
@@ -201,51 +256,48 @@ async fn capture_source(
     source: &Arc<dyn SourceCapture>,
     selection: SourceSelection,
     deadline: Instant,
-    dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+    (dispatch, check): (
+        impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+        &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    ),
 ) -> Result<Value, CaptureFailure> {
+    check.verify().await?;
     let capture = Arc::clone(source);
-    let SourceSelection {
-        project_id,
-        task_id,
-        attempt_id,
-        ticket_revision,
-        attempt_revision,
-        additional_paths,
-    } = selection;
+    let paths = selection.additional_paths;
     let staged = tokio::task::spawn_blocking(move || {
-        let (file, details) = capture
-            .stage(&additional_paths, deadline)
-            .map_err(stage_failure)?;
+        let (file, details) = capture.stage(&paths, deadline).map_err(stage_failure)?;
         StagedCapture::from_file(file, details)
     })
     .await
     .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
 
-    let verify = || {
-        source
-            .verify_launch()
-            .map_err(|_| refusal("LAUNCH_CHANGED"))
-    };
-    verify()?;
-    let admission = session.admit().await?;
+    check.verify().await?;
+    let admission = check.observe_issuer(session.admit().await)?;
     let command = admission.command_id;
     // Announce the registration admission before the first write. If the
     // connection drops later, this ID is safe to use for receipt lookup.
     dispatch(Some(command)).await?;
-    verify()?;
-    let (object, details) =
-        upload_source(session, &project_id, &task_id, staged, deadline, verify).await?;
+    check.verify().await?;
+    let project = &selection.project_id;
+    let (object, details) = upload_source(
+        session,
+        project,
+        &selection.task_id,
+        staged,
+        deadline,
+        check,
+    )
+    .await?;
     let report = json!({
-        "task_id":task_id,"attempt_id":attempt_id,"ticket_revision":ticket_revision,
-        "attempt_revision":attempt_revision,"workspace_id":binding.workspace_id,
-        "root_fingerprint":binding.root_fingerprint,"object_id":object.id,
-        "object_version":object.version,"capture":details
+        "task_id":selection.task_id,"attempt_id":selection.attempt_id,
+        "ticket_revision":selection.ticket_revision,"attempt_revision":selection.attempt_revision,
+        "workspace_id":binding.workspace_id,"root_fingerprint":binding.root_fingerprint,
+        "object_id":object.id,"object_version":object.version,"capture":details
     });
-    verify()?;
     let mut args = source
-        .sign(&project_id, command, admission.proof(), report)
+        .sign(project, command, admission.proof(), report)
         .map_err(|_| refusal("SOURCE_ATTESTATION_REFUSED"))?;
-    args["project_id"] = json!(project_id);
+    args["project_id"] = json!(project);
     let pending = crate::commands::PendingCommand {
         session,
         admission,
@@ -254,152 +306,14 @@ async fn capture_source(
         id_in_body: false,
         sent: AtomicBool::new(false),
     };
-    verify()?;
-    let reply = pending.send().await?;
+    let reply = check.send(pending.send()).await?;
     match crate::commands::known_outcome(&reply, command) {
         Some("succeeded" | "committed") => Ok(reply),
         _ => Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED")),
     }
 }
 
-#[derive(Deserialize, PartialEq)]
-struct SourceObject {
-    #[serde(rename = "object_id")]
-    id: Uuid,
-    #[serde(rename = "object_version")]
-    version: i64,
-    size: u64,
-    sha256: Digest,
-}
-
-async fn upload_source(
-    session: &Session,
-    project: &str,
-    task: &str,
-    staged: StagedCapture,
-    deadline: Instant,
-    verify_launch: impl Fn() -> Result<(), CaptureFailure>,
-) -> Result<(SourceObject, Value), CaptureFailure> {
-    let path = ["v1", "projects", project, "uploads"];
-    let size = staged.size;
-    let reserve = upload_command(session, &path, json!({
-        "task_id":task,"kind":"source_capture","name":"source.archive","size":size,"sha256":staged.digest
-    })).await?;
-    if reserve["command_outcome"] != "succeeded" {
-        return Err(receipt_failure(&reserve, "SOURCE_UPLOAD_REFUSED"));
-    }
-    let data = &reserve["data"];
-    let object: SourceObject =
-        serde_json::from_value(data.clone()).map_err(|_| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    if object.size != size
-        || object.sha256 != staged.digest
-        || object.version != 1
-        || object.id.is_nil()
-    {
-        return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-    }
-    let upload_id = data["upload_id"]
-        .as_str()
-        .filter(|id| crate::commands::canonical_id(id).is_ok())
-        .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    let request = transfer_request(session, &data["transfer"], size, object.sha256)?;
-    let (put, details) = staged.into_upload(request);
-    verify_launch()?;
-    if !crate::commands::send(put).await?.status().is_success() {
-        return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-    }
-
-    verify_launch()?;
-    let path = ["v1", "projects", project, "uploads", upload_id, "commit"];
-    let mut commit = upload_command(session, &path, json!({})).await?;
-    if commit["command_outcome"] == "accepted" {
-        let operation = commit["operation_id"]
-            .as_str()
-            .filter(|id| crate::commands::canonical_id(id).is_ok())
-            .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
-        let wait = deadline.saturating_duration_since(Instant::now());
-        let terminal = session
-            .operation(operation, Some(project), Some(wait))
-            .await?;
-        if terminal["command_id"] != commit["command_id"] {
-            return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-        }
-        commit = terminal;
-    }
-    if commit["command_outcome"] != "succeeded" {
-        return Err(receipt_failure(&commit, "SOURCE_UPLOAD_REFUSED"));
-    }
-    let published: SourceObject = serde_json::from_value(commit["data"].clone())
-        .map_err(|_| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    if published != object || commit["data"]["state"] != "published" {
-        return Err(refusal("SOURCE_UPLOAD_REFUSED"));
-    }
-    Ok((published, details))
-}
-
-async fn upload_command(session: &Session, path: &[&str], args: Value) -> Result<Value, Error> {
-    let admission = session.admit().await?;
-    let mut proof = header::HeaderValue::from_str(admission.proof())
-        .map_err(|_| Error::Protocol("invalid server command admission"))?;
-    proof.set_sensitive(true);
-    let request = session
-        .request(Method::POST, path)
-        .header("checklist-command-id", admission.command_id.to_string())
-        .header("checklist-command-admission", proof);
-    let reply = crate::commands::read_reply(crate::commands::with_json(request, &args)?).await?;
-    if crate::commands::known_outcome(&reply, admission.command_id).is_none()
-        && !(reply.get("command_id").is_none() && reply["error"].is_object())
-    {
-        return Err(Error::Protocol("invalid upload command receipt"));
-    }
-    Ok(reply)
-}
-
-fn transfer_request(
-    session: &Session,
-    transfer: &Value,
-    size: u64,
-    digest: Digest,
-) -> Result<RequestBuilder, CaptureFailure> {
-    let refused = || refusal("SOURCE_UPLOAD_REFUSED");
-    let url = transfer["url"]
-        .as_str()
-        .and_then(|url| Url::parse(url).ok())
-        .filter(|url| {
-            url.scheme() == "https"
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-                && url.query().is_some()
-        })
-        .ok_or_else(refused)?;
-    let headers = transfer["headers"].as_object().ok_or_else(refused)?;
-    let length = size.to_string();
-    let checksum = STANDARD.encode(digest.as_bytes());
-    let grant = headers
-        .get("x-checklist-grant")
-        .and_then(Value::as_str)
-        .filter(|grant| crate::commands::canonical_id(grant).is_ok())
-        .ok_or_else(refused)?;
-    if headers.len() != 3
-        || headers.get("content-length").and_then(Value::as_str) != Some(&length)
-        || headers.get("x-amz-checksum-sha256").and_then(Value::as_str) != Some(&checksum)
-    {
-        return Err(refused());
-    }
-    // Use the configured roots and no-redirect policy without the agent bearer.
-    let mut grant = header::HeaderValue::from_str(grant).map_err(|_| refused())?;
-    grant.set_sensitive(true);
-    Ok(session
-        .server
-        .client
-        .put(url)
-        .header("x-amz-checksum-sha256", checksum)
-        .header("x-checklist-grant", grant))
-}
-
-fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {
+pub(super) fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {
     let code = reply["error"]["code"].as_str().filter(|code| {
         !code.is_empty()
             && code.len() <= 64

@@ -8,7 +8,7 @@
     <array>
         <string>/Applications/Checklist.app/Contents/MacOS/checklist</string>
         <string>--server</string>
-        <string>https://checklist.nalgrove.home.arpa</string>
+        <string>https://checklist.nalgrove.home.arpa:8443</string>
         <string>host</string>
     </array>
     <key>Disabled</key>

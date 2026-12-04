@@ -2,10 +2,12 @@ use super::{
     Error, Importer, Result,
     budget::stream_charge,
     bundle::{self, Blob, Family, Line},
+    measurements::observe,
+    objects::ObjectPhase,
 };
 use ring::digest::{Context, SHA256};
 use sqlx::{Postgres, Transaction, postgres::PgCopyIn};
-use std::{collections::BTreeMap, fs::File, io::BufReader};
+use std::{collections::BTreeMap, fs::File, io::BufReader, time::Instant};
 
 impl Importer {
     pub(super) async fn pin(&self) -> Result<()> {
@@ -61,39 +63,53 @@ impl Importer {
     }
 
     pub(super) async fn stage_stream(&self, family: &Family, blob: &Blob) -> Result<()> {
+        let started = Instant::now();
         let (mut tx, mode) = self.begin().await?;
         self.require_capture(&mut tx).await?;
         let mut source = self.bundle.root.file(&blob.path)?;
         if part_present(&mut tx, blob, None).await? {
             bundle::verify_file(&mut source, blob)?;
-        } else {
-            if mode != "importing" {
-                return Err(Error::Fenced);
-            }
-            self.reserve(&mut tx, stream_charge(blob)?).await?;
             tx.commit().await?;
-            let (mut tx, mode) = self.begin().await?;
-            self.require_capture(&mut tx).await?;
-            if mode != "importing" {
-                return Err(Error::Fenced);
-            }
-            save_part(&mut tx, blob, None).await?;
-            let mut copy = tx.copy_in_raw(
-                "COPY checklist.move_import_rows (part,ordinal,identity,source_order,line) FROM STDIN BINARY",
-            ).await?;
-            let result = send_stream(&mut copy, source, family, blob, &self.bundle).await;
-            if let Err(error) = result {
-                copy.abort("move stream failed verification").await?;
-                return Err(error);
-            }
-            let count = copy.finish().await?;
-            if count != blob.record_count as u64 {
-                return Err(Error::Conflict("COPY row count"));
-            }
-            tx.commit().await?;
+            let bytes = blob.bytes()? as u64;
+            observe(|stats| {
+                stats.stage_recheck += started.elapsed();
+                stats.staged_read_bytes += bytes;
+            });
             return Ok(());
         }
+        if mode != "importing" {
+            return Err(Error::Fenced);
+        }
+        self.reserve(&mut tx, stream_charge(blob)?).await?;
         tx.commit().await?;
+        self.copy_stream(family, blob, source, started).await
+    }
+
+    async fn copy_stream(
+        &self,
+        family: &Family,
+        blob: &Blob,
+        source: File,
+        started: Instant,
+    ) -> Result<()> {
+        let mut tx = self.begin_importing().await?;
+        save_part(&mut tx, blob, None).await?;
+        let mut copy = tx.copy_in_raw(
+            "COPY checklist.move_import_rows (part,ordinal,identity,source_order,line) FROM STDIN BINARY",
+        ).await?;
+        if let Err(error) = send_stream(&mut copy, source, family, blob, &self.bundle).await {
+            copy.abort("move stream failed verification").await?;
+            return Err(error);
+        }
+        let count = copy.finish().await?;
+        if count != blob.record_count as u64 {
+            return Err(Error::Conflict("COPY row count"));
+        }
+        tx.commit().await?;
+        observe(|stats| {
+            stats.initial_copy += started.elapsed();
+            stats.copy_rows += count;
+        });
         Ok(())
     }
 
@@ -103,7 +119,8 @@ impl Importer {
             self.bundle.manifest,
             blob.digest()?,
         );
-        self.ensure_object(blob, &key).await?;
+        self.ensure_object(blob, &key, ObjectPhase::Staging).await?;
+        let started = Instant::now();
         let (mut tx, mode) = self.begin().await?;
         self.require_capture(&mut tx).await?;
         if !part_present(&mut tx, blob, Some(&key)).await? {
@@ -113,6 +130,7 @@ impl Importer {
             save_part(&mut tx, blob, Some(&key)).await?;
         }
         tx.commit().await?;
+        observe(|stats| stats.stage_recheck += started.elapsed());
         Ok(())
     }
 
@@ -122,6 +140,17 @@ impl Importer {
             .await?;
         if usize::try_from(count).ok() != Some(self.bundle.files.len()) {
             return Err(Error::Unproved("complete family and object journal"));
+        }
+        let obsolete_order: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM checklist.move_import_rows
+               WHERE part LIKE 'records/commands--%' AND source_order IS NOT NULL)",
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        if obsolete_order {
+            return Err(Error::Conflict(
+                "command ordinal occupies record order; discard the disposable target",
+            ));
         }
         for blob in self.bundle.files.values() {
             let key = if blob.path.starts_with("managed/") {
@@ -220,7 +249,7 @@ async fn send_stream(
         {
             return Err(Error::Conflict("event allocation high-water"));
         }
-        let source_order = row.ordinal()?;
+        let source_order = row.storage_order(family)?;
         let identity = row.identity(family)?;
         *counts.entry(row.disposition).or_default() += 1;
         write_row(
@@ -232,7 +261,7 @@ async fn send_stream(
             &raw,
         );
         if output.len() >= FRAME {
-            copy.send(output.as_slice()).await?;
+            send_frame(copy, &output).await?;
             output.clear();
         }
     }
@@ -245,7 +274,16 @@ async fn send_stream(
         return Err(Error::Conflict("family digest, count or event head"));
     }
     output.extend_from_slice(&(-1i16).to_be_bytes());
-    copy.send(output.as_slice()).await?;
+    send_frame(copy, &output).await?;
+    Ok(())
+}
+
+async fn send_frame(copy: &mut PgCopyIn<&mut sqlx::PgConnection>, frame: &[u8]) -> Result<()> {
+    copy.send(frame).await?;
+    observe(|stats| {
+        stats.copy_bytes += frame.len() as u64;
+        stats.database_part(frame.len());
+    });
     Ok(())
 }
 

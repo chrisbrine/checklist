@@ -3,7 +3,7 @@ use super::{
     FRAME_WRITE_BUDGET, broker_deadline, cancel_request, decode_frame, dispatch_acknowledgment,
     read_frame, request_timeout, requested_write_id, setup_result, write_frame,
 };
-use crate::commands::{Enrollment, Error, FRAME_BYTES, Machine};
+use crate::commands::{BrokerBinding, Enrollment, Error, FRAME_BYTES, Machine};
 use checklist_domain::identity::WorkspaceSetup;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -213,5 +213,36 @@ fn project_reply(
             (reply, None)
         }
         _ => (unknown_outcome(id, command), None),
+    }
+}
+
+impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> super::BrokerIo<'_, R, W> {
+    pub(super) async fn enroll(
+        &mut self,
+        machine: &mut Machine,
+        binding: &BrokerBinding,
+        workspace: Option<&str>,
+        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    ) -> io::Result<Option<Enrollment>> {
+        match (machine.enroll(binding).await, workspace) {
+            (Ok(enrollment), _) => {
+                self.reply(&json!({"ready":true})).await?;
+                Ok(Some(enrollment))
+            }
+            (Err(Error::Http(StatusCode::FORBIDDEN)), Some(workspace_path)) => {
+                let setup = WorkspaceSetup {
+                    binding: binding.clone(),
+                    workspace_path: workspace_path.into(),
+                };
+                timeout(FRAME_WRITE_BUDGET, verify(false)).await??;
+                machine
+                    .check_project_setup(&setup)
+                    .await
+                    .map_err(io::Error::other)?;
+                self.reply(&json!({"ready":true})).await?;
+                serve_setup(machine, &setup, self.reader, self.writer, verify).await
+            }
+            (Err(error), _) => Err(io::Error::other(error)),
+        }
     }
 }

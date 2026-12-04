@@ -1,27 +1,13 @@
 use super::*;
 
 pub(in crate::review) fn applicable_decisions(work: &Review<'_>) -> Result<Vec<Value>> {
+    use checklist_store_projects::context;
     let kind = work.ticket["kind"].as_str().unwrap_or("work");
     let tags = work.ticket["tag_ids"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let pins = input(array(&work.settings, "pinned_decisions", 100))?;
-    let mut selected = Vec::new();
-    for (index, pin) in pins.iter().enumerate() {
-        if let Some(body) = pin.as_str() {
-            selected.push(json!({"id":format!("legacy-{index}"),"body":body,"revision":1}));
-            continue;
-        }
-        let kinds = input(array(pin, "task_kinds", 100))?;
-        let required_tags = input(array(pin, "tag_ids", 100))?;
-        if (kinds.is_empty() || kinds.iter().any(|value| value == kind))
-            && (required_tags.is_empty() || required_tags.iter().any(|tag| tags.contains(tag)))
-        {
-            selected.push(pin.clone());
-        }
-    }
-    Ok(selected)
+    context::applicable_decisions(context::pins(&work.settings)?, kind, tags)
 }
 
 pub(in crate::review) fn contract(

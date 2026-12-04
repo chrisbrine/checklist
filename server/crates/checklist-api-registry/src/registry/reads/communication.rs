@@ -37,9 +37,14 @@ pub(super) struct DeliveryQuery {
 pub(in crate::registry) async fn deliveries(
     State(registry): State<Registry>,
     Path((project, message)): Path<(String, String)>,
-    Query(query): Query<DeliveryQuery>,
+    query: Result<Query<DeliveryQuery>, axum::extract::rejection::QueryRejection>,
     request: Request,
 ) -> Response {
+    let query = match super::super::reads::typed_query(query) {
+        Ok(value) => value,
+        Err(error) => return registry.reject(request.extensions(), error.into()),
+    };
+
     communication(
         registry,
         request,
@@ -147,3 +152,6 @@ fn held_response(
     no_store(&mut response);
     response
 }
+
+#[cfg(test)]
+mod query_rejection_tests;

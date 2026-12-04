@@ -7,16 +7,18 @@ bundle, the original database generation and exact managed files for rollback.
 
 ## Export format and inputs
 
-Use the Swift service's verified, filesystem-inclusive backup path or a packaging
-procedure that takes its write/storage fences and proves the same manifest. A copied
-active SQLite file, page count or SQL-only rehearsal is insufficient. Rehearse the
+Use a verified, filesystem-inclusive capture of the stopped Swift store. Before
+capture, stop the legacy service and prevent its launch agents, shims and maintenance
+processes from reopening it. The store must be checkpointed and have no SQLite
+WAL, shared-memory or rollback-journal sidecars. A rehearsal uses an owned copy of
+the newest protected backup. Rehearse the
 full startup/pre-upgrade backup path with the exact staged source and actual retained
 families on the owned copy. Read backup SQLite in immutable mode and use the required
 `checklist_storage_v2` collation. The exporter pins a verified root descriptor and traverses every component using
 descriptor-relative no-follow/type checks. Verify and copy the same open descriptor.
 Reject swapped/symlinked ancestors, unexpected file types, and paths outside the
-verified root. Fence filesystem mutations and finalize or record unknown native
-effects before capture.
+verified root. Finish or record uncertain native effects before stopping the
+service, and keep the original store unchanged throughout the move.
 
 ### Media deletion capture gate
 
@@ -54,6 +56,9 @@ canonical JSON, LF terminated with no extra whitespace. Decimal strings carry SQ
 order-bearing family in the [mapping](data-mapping.md#sqlite-tables),
 `source_ordinal` is the exact signed decimal `records.rowid` from the same fenced
 snapshot. Include it in the family hash and validate uniqueness across those rows.
+Every command disposition carries its exact signed decimal `commands.rowid`
+([command exporter](../../server/crates/checklist-cli-move/src/move_tool/export/streams.rs#L322-L369),
+[import validation](../../server/crates/checklist-store-records/src/importer/bundle.rs#L225-L238)).
 For other lines it is null. For source records and events, attest
 `source_epic_payload` as `valid`, `invalid_payload` or `payload_too_large` on the
 original logical JSON before canonicalization, redaction or splitting. Use the
@@ -103,8 +108,7 @@ sources. Record counts and reasons for exclusions. Store no secret in a move bun
    allocation above the greatest imported ordinal and retain the verified
    enrollment order for eligible inbox projects.
 2. Stage and independently verify new object keys, versions, sizes and digests.
-   Journal each imported family and object by stable source digest/locator; a repeat
-   with the same sealed manifest resumes incomplete batches. Changed content refuses.
+   Journal each imported family and object by stable source digest and locator.
    Use the same immutable file and object semantics described in [objects](objects.md).
    No object inferred from a filesystem or bucket listing becomes a live reference.
 3. The verifier independently rereads target projections and generates counts and
@@ -194,66 +198,172 @@ sources. Record counts and reasons for exclusions. Store no secret in a move bun
    the target to `read_only` for projection checks. Produce a signed verification
    receipt referencing immutable source and destination hashes and every discrepancy.
 
-Keep the quarantined target on a failed verify. A retry uses original IDs and exact
-manifest. Do not mutate or repair the input copy. No destructive promotion step applies
-to an unverified target.
+A failed attempt discards its isolated destination and attempt directory.
 
 ## Rehearsal, cutover and rollback
 
-Record wall-clock and monotonic times for freeze/drain, protected capture, export,
-object copy/verify, DB import, target verification, re-enrollment and first successful
-answer. Count bytes/rows, largest parts, S3 retries, RSS and offline duration on the
-actual-size owned copy. Use that measured result to propose the phase-10 window.
-A pre-seed can pre-copy immutable object digests before the freeze; validate the
-final captured set and hash after freeze. The acceptance window starts when the
-first Swift mutation is refused and ends on the first production answered call
-and authorized agent reconnect. Bound each command and keep failure fallback tested.
+### Cutover threat model
 
-### Promotion journal
+The move process is the only writer from preflight through durable promotion.
+Before capture, the legacy Mac service is stopped and its launch agent is
+disabled. Before import, every destination PostgreSQL role except the mover
+has `NOLOGIN` or lacks `CONNECT`, and no other client is connected. The
+Checklist service container stays stopped until promotion ends. The Garage
+bucket is new for each attempt and only the mover key can write to it. The
+driver checks these conditions at the start of the run and refuses a mismatch.
+The mover must be able to set `synchronous_commit=on`, and PostgreSQL must
+have `fsync` and `full_page_writes` enabled. The mover and verifier must be
+able to clear inherited PostgreSQL session deadlines. Garage must use the
+checked single-node deployment with synchronous block and metadata settings
+and a confirmed flush on both backing filesystems before promotion.
+The owner hook confirms the verified graph over HTTPS inside the locked run.
+The signing endpoint has no access to the mover's filesystem, credentials or
+private service network. The driver sends the proof to sign. An operator or root
+user who edits the source or destination during the run is outside this model.
 
-Before taking the final protected capture, durably fence source writes and external
-dispatch. Drain or reconcile admitted source work. Keep an out-of-store source fence
-marker under the operator's ownership with snapshot lineage and a unique fence ID.
-Enforce read-only protection on the exact preserved source store and prevent old
-service, launchd, shim or maintenance startup from bypassing it. Verify after a
-source restart. Record the exact marker and snapshot digest on the target before
-it leaves importing. Keep target semantic writes and external dispatch fenced
-while in read-only setup. Setup allows only explicitly listed credentials, health
-and migration bookkeeping. It cannot deliver messages or change business state.
+Record graph, object bytes, schema and grants must match exactly. The bucket
+must contain only journaled objects and no unfinished uploads. The source
+must stay unchanged from capture through promotion. Completion requires a
+durable cutover marker. A failed gate discards the attempt. Timing is reported
+and is never a completion gate.
 
-Promotion locks `promotion_boundary`, verifies the durable source fence, approved
-snapshot, immutable verification and owner decision, and atomically sets the
-promotion time and target writability for that incarnation. A crash resolves from
-the persisted mode and matching source fence. Never infer a writable target from
-client configuration. Every target semantic write marks `semantic_write_seen` in
-its committing transaction. Each external dispatch must first commit the
-`external_effect_admitted` mark with its intent, before any provider or object
-effect that changes user state. These monotonic flags cannot be reset by restart
-or restored ambiguity. A later primary switch within the same incarnation requires
-proof of every committed transaction and every published cursor frontier, including
-lost command replies. Cutover flags or event head alone cannot supply that proof.
-Use the fenced explicit recovery path and rotate incarnation, command admission
-keys and cursors when proof is missing. Reopen writes only under the new
-command admission proof gate. See [database recovery](cache.md#database-switch-and-recovery).
-Check boundary state before worker lease/admission and
-before any effect. A signed answer with a lost response still crosses the boundary.
-Document the first production call and authorized agent reconnect.
+#### Environment
+
+The owner moves the preserved Mac store from APFS into the Nalgrove deployment
+described by `deploy/nalgrove/`, with its rendered Garage paths and PostgreSQL roles.
+Use an owner-private workspace below `~/Library/Application Support/Checklist Move`
+on macOS or `/srv/appdata/checklist/move` on the Nalgrove ext4 host. Local synthetic
+rehearsals on Nalgrove also use ext4 for the source. Admission allows these native
+filesystem types only. The owner's storage below the filesystems, including disks,
+RAID and controller caches, is trusted and outside the move's threat model.
+
+### Forward run
+
+One invocation holds an exclusive workspace lock from source preflight through
+completion or cleanup. Before creating workspace files, it compares directory
+identities throughout both trees and along both sets of ancestors. It refuses
+overlaps, shared file inodes, repeated directory identities and mounts inside either
+tree. It establishes the
+quiescent source baseline before the first fresh write.
+It checks the fresh destination before capture, captures
+the quiescent source, exports to a new directory, imports into the destination, and
+independently verifies the imported graph. A cutover then obtains the exact
+owner approval, compares the current SQL graph digest under the same lock,
+reads the replay rows in the same snapshot, promotes the destination, and
+checks promotion's changes. Import and promotion force synchronous local WAL
+flush at commit. The mover and verifier clear statement, transaction, idle
+transaction and idle session deadlines at connection start. The mover keeps a
+bounded lock wait only on admission. Both clients pin PostgreSQL text rendering
+and parsing settings. The grant digest includes the database ACL, relevant role
+attributes, membership options, and the roles each relevant role can inherit or
+assume. The verifier checks grants and performs a
+ticket read as the disabled service role at the end of the same promotion
+readback snapshot. Completion requires `cutover.json` and a matching
+`cutover.fsync.json` digest record written after the marker's directory sync.
+On macOS the driver uses `F_FULLFSYNC` for these file and directory flushes.
+A cutover retry checks the completed database identity and re-reads the
+journaled Garage inventory, namespace and object bytes before reporting
+completion. If that check fails, the driver retains the completed records and
+destination for investigation. A rehearsal discards its disposable destination
+after verification.
+
+Garage preflight reads the running container's mounted configuration and checks
+its provisioned bucket and one live storage node. The Nalgrove move accepts
+Garage 2.6.0 with replication factor 1, consistent mode, SQLite metadata and
+both `metadata_fsync` and `data_fsync` enabled. The block writer can reuse an
+existing file, and Garage's SQLite WAL `NORMAL` mode can acknowledge metadata
+before a power-safe commit. The move checks that both configured directories
+use writable ext4 with barriers. It checks the open SQLite database and WAL
+against that configuration and walks the storage trees once to refuse links.
+It holds the original filesystem descriptors through the final sync after object
+readback, when it rechecks the live deployment, mounted configuration, directory
+identities and SQLite handles. Start Garage with the rendered configuration
+before the move. Apply configuration changes with a restart before admission.
+
+Each failed or interrupted attempt discards the whole destination, including
+its database, namespace and unfinished uploads, and deletes its private attempt
+directory. If the process cannot execute cleanup, the next invocation discards
+both before starting any work. Each new attempt runs from capture. The cleanup
+operation uses the attempt identity and never targets an active installation.
+A retry syncs the attempt directory before reading either completion record.
+Discard unlinks the witness if present and syncs its directory before dropping
+the destination. It removes local attempt files after the drop is confirmed.
+
+Log the elapsed run and offline intervals when available, with best-effort
+phase timers and import work counters. The durable record contains observations
+available before its write. Retry uses the marker and sync record. First
+production service and authorized agent reconnect are observed separately.
+
+### Schema and derived reads
+
+The verifier inventories relations and routines from the destination catalogs.
+It follows every relation attached to a Checklist relation across schemas. It
+compares the definition, exposed columns and options of every view, and the
+definition of every function and aggregate, against a reference generated by
+replaying the reviewed destination migrations. The audit includes table and
+column definitions, triggers and enabled modes, constraints, indexes and their
+validity, defaults, sequence configuration, row policies, domains, collations
+and rewrite rules. Monthly event partitions must have their exact UTC bounds
+and match the checked partition template. Each monthly child must have the
+parent's owner and the table ACL PostgreSQL assigns at creation. The audit pins
+that owner's global and Checklist-schema table defaults and checks every month
+against them. It also checks that monthly columns have no explicit grants.
+The mover uses the parent owner's role for partition creation and restores its
+prior role for the remaining import.
+Unsupported catalog kinds fail closed.
+A new view needs an independent
+result rule. Compare the exact rows, including duplicates, of
+`operation_semantic_commits`, `cleanup_backup_generations` and
+`media_deletion_journal_members` from their underlying checked records.
+The same check covers derived terminal-media and Agents rows. Application
+projection checks and literal reference checks remain separate read comparisons.
+The literal proof compares every stored edge and unproved source, including
+keys and values that identify attachments, objects, object keys, events, Epics
+and media. The [generated SQL reader inventory](../../server/crates/checklist-difftest/fixtures/7Ac/schema_readers.json)
+lists the store consumers of each derived read model.
+The signed target graph includes the verified schema definition inventory hash
+and the deployment's pinned schema, relation, column, routine and domain grants.
+See [value comparison](data-mapping.md#value-comparison).
+
+### Source and promotion boundaries
+
+Establish a preserved-file baseline from the quiescent store before capture.
+The baseline covers the database, managed bytes, link text, directory entries
+and file modes under the preserved root. Hash the database after the tree walk
+and after the last SQLite connection is closed. Recheck the baseline and sealed
+capture before publishing verification and exposing the promoted destination.
+Bind the marker to the manifest generated in this attempt. Compare all selected
+SQLite schema and table values, including row IDs, to the preserved store. The
+capture uses a rollback-mode header and the preserved checkpointed database may
+retain its WAL-mode header. Both files are opened immutable and in query-only mode.
+
+Verify the pristine graph before owner enrollment. Owner approval signs the
+exact verifier receipt for this attempt, including its manifest and final graph.
+The legacy signed `expires_at` field remains part of the receipt format and is
+observational. Promotion enrolls the pinned owner device, signing key and
+recovery key in the promotion transaction. The verifier checks these exact
+authority rows after the transaction. Worker re-enrollment and legacy principal
+links use their normal authority proof after cutover. Compare the
+same scoped authorities, the exact approved-evidence hash and admission mode.
+Derive the exact command and interruption replay deadlines from the committed
+promotion timestamp. Check both write flags before exposing the target.
+All other values in those relations stay exact. SQL schema and derived-reference
+checks remain part of graph verification.
+
+Promotion takes the installation lock and verifies the signed receipt, source
+marker and current owner approval against the fresh fenced destination. Until
+the invocation succeeds, keep production routes and workers disconnected.
+Once the destination is exposed, each semantic write marks
+`semantic_write_seen` in its committing transaction. Each external dispatch
+commits `external_effect_admitted` before the provider or object effect. A lost
+response still crosses the boundary.
 
 ### Rollback cutoff
 
-For possible pre-write rollback, durably fence target admission and dispatch first.
-Drain target transactions/workers and prove that both boundary flags remain false,
-there is no prior admitted semantic or external effect and the unchanged source
-snapshot/fence still matches. Keep the target fenced before reopening Swift. Restore
-only the preserved source admission and deliberately reconcile old pending effects.
-Verify one successful legacy call. With either flag set, uncertain effect, missing
-journal or unavailable proof, keep both sides fenced and fix forward on the canonical
-target. A return to Swift then needs a separately approved and tested reconciliation
-of new records/files/receipts or explicit owner acceptance of exact loss. The
-uncertain-effect rule includes imported deliveries that remain quarantined without
-a native effect-attempt record. Keep
-the pre-upgrade backup and rollback material until verification of the upgraded
-installation. Then apply the [backup count and holds](objects.md#backup-and-migration).
+Before the first write or admitted external effect on the new server, fence and
+discard that target and start the legacy service again on the unchanged store.
+After the first write or admitted external effect there is no rollback. If the
+boundary is uncertain, keep the legacy service stopped and recover forward.
 
 ## Private importer hand-in
 
@@ -268,11 +378,20 @@ PostgreSQL installation in `importing` mode and an isolated Garage namespace.
 The journal pins both manifest digests, the exact marker digest, the source and
 destination incarnations, target build and Garage endpoint and bucket. The importer
 also writes a unique namespace token under the private import prefix and verifies
-its bytes on resume and promotion. A changed input needs a separate destination.
+its bytes during independent verification and promotion.
+For projection v6, export again from the sealed capture and run the projection
+in a fresh disposable PostgreSQL installation and isolated Garage namespace.
+SQLite allocates record row IDs and command row IDs independently. The staged
+record-order column contains only record orders. The importer validates command
+orders in their own namespace from the sealed frames and derives replay
+retention from those original row IDs. The verifier checks both routes. An
+older partial target with command orders in the record-order column needs an
+empty disposable target.
+
+The importer and verifier compute the v6 digest independently.
 Within a family, binary COPY sends bounded buffers in one transaction. The digest,
 ordered identities, counts and final event head must agree before that family
-commits. A restart rereads completed source streams and resumes with the first
-uncommitted unit. A large interrupted family is reread from its start.
+commits.
 
 Set `staging_budget_bytes` in the private operator profile. Provision isolated
 PostgreSQL and Garage volumes with independent capacity limits and leave headroom
@@ -286,11 +405,8 @@ or row. A charge that would reach the limit is refused before the write starts.
 Managed bytes stage under `system/imports/<incarnation>/<manifest-sha256>/<sha256>`.
 The importer opens the source read-only under a pinned directory. It reads back
 a staged S3 object to verify its length and digest before recording progress.
-A restart can adopt an already verified copy at that exact key. Unexpected
-bytes at a reserved key require reconciliation. Multipart uploads use parts of at
-most 8 MiB. The importer commits the exact upload ID before sending any parts.
-A retry aborts an incomplete recorded upload before it starts a new attempt. A
-failure between the multipart create and journaling can leave an empty upload.
+Unexpected bytes at a reserved key refuse the attempt. Multipart uploads use
+parts of at most 8 MiB. The importer records the upload ID before sending parts.
 The importer finishes final object transfer and verification before taking the
 projection transaction. Projected references derive from verified source scope
 and inventory and require a matching final object journal entry.
@@ -302,8 +418,11 @@ The independent verifier signs the target graph digest, the exact source fence
 digest and all capture and destination identities. Two different public keys
 must validate that receipt and its exact owner approval. During promotion the
 importer holds a shared lock on the source fence marker and verifies the current
-owner signing key in PostgreSQL. Failed verification leaves the target
-unpromoted. The importer has no source write handle.
+pinned destination owner signing key. The private operator profile names the
+owner device, principal, and public signing and recovery key files. The forward
+driver supplies the signed
+verification and approval from its private attempt directory. The importer reads
+the source marker without write access.
 
 The private recovery worker may pass independently verified restored PostgreSQL
 and managed bytes to the application recovery boundary after isolating and

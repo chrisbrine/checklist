@@ -175,7 +175,7 @@ final class LoopbackHTTPS: @unchecked Sendable {
                 let first = lines[0].split(separator: " ")
                 guard first.count == 3 else { connection.cancel(); return }
                 if isProxy {
-                    guard first[0] == "CONNECT", first[1] == "checklist.nalgrove.home.arpa:443" else {
+                    guard first[0] == "CONNECT", first[1] == "checklist.nalgrove.home.arpa:8443" else {
                         Reply(connection: connection).send(403)
                         return
                     }

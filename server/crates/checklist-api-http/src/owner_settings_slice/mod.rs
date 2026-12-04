@@ -131,6 +131,16 @@ enum ApplyMode {
 }
 
 async fn save(State(routes): State<Routes>, request: Request) -> Response {
+    if routes.extended
+        && bearer(request.headers()).is_ok_and(|token| token.starts_with("agent.access."))
+    {
+        return crate::projects::agent_settings_command(routes.identity, routes.project, request)
+            .await;
+    }
+    save_owner(routes, request).await
+}
+
+async fn save_owner(routes: Routes, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let mut command_id = None;
     let result = async {

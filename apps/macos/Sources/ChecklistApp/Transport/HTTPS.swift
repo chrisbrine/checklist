@@ -26,7 +26,7 @@ public enum ClientError: Error, Equatable, Sendable {
 }
 
 public struct ServerOrigin: Hashable, Codable, Sendable, CustomStringConvertible {
-    public static let prefilled = "https://checklist.nalgrove.home.arpa"
+    public static let prefilled = "https://checklist.nalgrove.home.arpa:8443"
     public static let defaultTransfer = "https://checklist-objects.nalgrove.home.arpa"
     public let description: String
 

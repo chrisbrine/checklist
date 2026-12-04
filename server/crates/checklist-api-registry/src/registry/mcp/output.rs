@@ -17,6 +17,7 @@ impl Registry {
         result: Value,
         output: ToolOutput,
     ) -> Response {
+        let authority = output.authority;
         let mut response = match output.raw {
             Some(raw) => self.raw(ext, rpc_result(id, &raw, sse)),
             None if sse => self.raw(ext, rpc_result(id, &result.to_string(), true)),
@@ -45,8 +46,30 @@ impl Registry {
         if sse && response.status().is_success() {
             sse_headers(&mut response);
         }
+        if let Some(authority) = authority {
+            protect_response(&mut response, authority);
+        }
         response
     }
+}
+
+pub(super) fn protect_response(response: &mut Response, authority: StreamAuthority) {
+    let extensions = response.extensions_mut();
+    let authority = match extensions.remove::<StreamAuthority>() {
+        Some(other) => combined_authority(authority, other),
+        None => authority,
+    };
+    extensions.insert(authority);
+}
+
+pub(super) fn combined_authority(
+    first: StreamAuthority,
+    second: StreamAuthority,
+) -> StreamAuthority {
+    StreamAuthority::new(move || {
+        let (first, second) = (first.clone(), second.clone());
+        async move { first.check().await && second.check().await }
+    })
 }
 
 pub(super) fn projection_refusal(result: &Value, receipt_id: Option<&str>) -> Option<Value> {
@@ -89,4 +112,22 @@ pub(super) fn raw_tool_result(data: &str) -> String {
     format!(
         "{{\"isError\":false,\"content\":[{{\"type\":\"text\",\"text\":{text}}}],\"structuredContent\":{data}}}"
     )
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn composed_egress_checks_every_captured_authority() {
+    for (outer, inner) in [(true, true), (true, false), (false, true)] {
+        let mut response = Response::new(Body::from("bounded response"));
+        protect_response(
+            &mut response,
+            StreamAuthority::new(move || async move { inner }),
+        );
+        protect_response(
+            &mut response,
+            StreamAuthority::new(move || async move { outer }),
+        );
+        let proof = response.extensions().get::<StreamAuthority>().unwrap();
+        assert_eq!(proof.check().await, outer && inner);
+    }
 }

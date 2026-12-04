@@ -1,0 +1,203 @@
+{
+  "tag": "rust-v0.173.0-alpha.4.1",
+  "checked_on": "2026-12-03",
+  "sources": {
+    "codex-rs/core/config.schema.json": {
+      "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/core/config.schema.json",
+      "sha256": "707f6e03aa9a6c5eac9859b8e42ee2fa98d781600fbadd71808b5053d922ee7a"
+    },
+    "codex-rs/features/src/lib.rs": {
+      "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/features/src/lib.rs",
+      "sha256": "83ae1489c3dbf604eb2e0d137174a3ff18062d92bbb98bf484283e2c5389133b"
+    },
+    "codex-rs/app-server-protocol/src/protocol/v2/thread.rs": {
+      "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/app-server-protocol/src/protocol/v2/thread.rs",
+      "sha256": "fdbf8384186b3b92216fb7431ba6a1b43d78edeb4dfe606b61bb596e07ec47de"
+    },
+    "codex-rs/state/src/runtime/queued_items.rs": {
+      "url": "https://raw.githubusercontent.com/openai/codex/rust-v0.173.0-alpha.4.1/codex-rs/state/src/runtime/queued_items.rs",
+      "sha256": "3296b37044ebc00e92f47f794b689af469498e8f15b0b8fcec94e4f5bd4761b6"
+    }
+  },
+  "server_config_schema": {
+    "additionalProperties": false,
+    "description": "Raw MCP config shape used for deserialization and supported-field JSON Schema generation.\n\nFields that are accepted only to produce targeted validation errors should be skipped in the generated schema.\n\nKeep `TryFrom<RawMcpServerConfig> for McpServerConfig` exhaustively destructuring this struct so new TOML fields cannot be added here without updating the validation/mapping logic that produces [`McpServerConfig`].",
+    "properties": {
+      "args": {
+        "default": null,
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "auth": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/McpServerAuth"
+          }
+        ],
+        "default": null
+      },
+      "bearer_token_env_var": {
+        "type": "string"
+      },
+      "command": {
+        "type": "string"
+      },
+      "cwd": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/LegacyAppPathString"
+          }
+        ],
+        "default": null
+      },
+      "default_tools_approval_mode": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/AppToolApproval"
+          }
+        ],
+        "default": null
+      },
+      "disabled_tools": {
+        "default": null,
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "enabled": {
+        "default": null,
+        "type": "boolean"
+      },
+      "enabled_tools": {
+        "default": null,
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "env": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": null,
+        "type": "object"
+      },
+      "env_http_headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "default": null,
+        "type": "object"
+      },
+      "env_vars": {
+        "default": null,
+        "items": {
+          "$ref": "#/definitions/McpServerEnvVar"
+        },
+        "type": "array"
+      },
+      "environment_id": {
+        "default": null,
+        "type": "string"
+      },
+      "http_headers": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "http_headers_helper": {
+        "type": "string"
+      },
+      "name": {
+        "default": null,
+        "description": "Legacy display-name field accepted for backward compatibility.",
+        "type": "string"
+      },
+      "oauth": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/McpServerOAuthConfig"
+          }
+        ],
+        "default": null
+      },
+      "oauth_resource": {
+        "default": null,
+        "type": "string"
+      },
+      "omit_tools_from": {
+        "default": null,
+        "items": {
+          "$ref": "#/definitions/ToolExposureSurface"
+        },
+        "type": "array"
+      },
+      "required": {
+        "default": null,
+        "type": "boolean"
+      },
+      "scopes": {
+        "default": null,
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "startup_readiness": {
+        "allOf": [
+          {
+            "$ref": "#/definitions/McpStartupReadiness"
+          }
+        ],
+        "default": null,
+        "description": "Whether startup requires a live connection or can use a valid cached tool catalog."
+      },
+      "startup_timeout_ms": {
+        "default": null,
+        "format": "uint64",
+        "minimum": 0.0,
+        "type": "integer"
+      },
+      "startup_timeout_sec": {
+        "default": null,
+        "format": "double",
+        "type": "number"
+      },
+      "supports_parallel_tool_calls": {
+        "default": null,
+        "type": "boolean"
+      },
+      "tool_input_schema_max_bytes": {
+        "default": null,
+        "description": "UTF-8 byte threshold for compacting each ordinary MCP tool input schema. Defaults to 5,000 bytes. Code Mode also uses an explicitly configured limit when rendering each tool's input type. Larger limits preserve more parameter descriptions.",
+        "format": "uint",
+        "minimum": 1.0,
+        "type": "integer"
+      },
+      "tool_timeout_sec": {
+        "default": null,
+        "format": "double",
+        "type": "number"
+      },
+      "tools": {
+        "additionalProperties": {
+          "$ref": "#/definitions/McpServerToolConfig"
+        },
+        "default": null,
+        "type": "object"
+      },
+      "url": {
+        "type": "string"
+      }
+    },
+    "type": "object"
+  },
+  "sharing_feature": "        id: Feature::McpConnectionSharing,\n        key: \"mcp_connection_sharing\",\n        stage: Stage::Stable,\n        default_enabled: true,\n",
+  "queue_add_params": "pub struct ThreadQueueAddParams {\n    pub thread_id: String,\n    pub input: Vec<UserInput>,\n    pub client_user_message_id: String,\n    /// ResponsesAPI metadata captured from the client submitting this input.\n    #[ts(optional = nullable)]\n    pub responsesapi_client_metadata: Option<HashMap<String, String>>,\n}",
+  "queue_enqueue": "    pub async fn enqueue(\n        &self,\n        thread_id: ThreadId,\n        payload_json: &str,\n    ) -> anyhow::Result<QueuedUserSubmissionRecord> {\n        let now_ms = datetime_to_epoch_millis(Utc::now());\n        let row = sqlx::query(\n            \"INSERT INTO queued_items (\n                id, thread_id, payload_json, queue_order,\n                created_at_ms, updated_at_ms\n             )\n             SELECT ?, ?, ?,\n                    COALESCE((SELECT MAX(queue_order) FROM queued_items WHERE thread_id = ?), -1) + 1,\n                    ?, ?\n             WHERE (SELECT COUNT(*) FROM queued_items WHERE thread_id = ?) < ?\n             RETURNING id, thread_id, payload_json\",\n        )\n        .bind(Uuid::now_v7().to_string())\n        .bind(thread_id.to_string())\n        .bind(payload_json)\n        .bind(thread_id.to_string())\n        .bind(now_ms)\n        .bind(now_ms)\n        .bind(thread_id.to_string())\n        .bind(i64::try_from(MAX_QUEUE_ITEMS)?)\n        .fetch_one_write(self.pool.as_ref())\n        .await?;\n        QueuedUserSubmissionRecord::try_from_row(&row)\n    }\n\n",
+  "commit": "3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9"
+}

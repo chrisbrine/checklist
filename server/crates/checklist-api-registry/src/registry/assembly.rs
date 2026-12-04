@@ -1,7 +1,59 @@
 use super::{Registry, Routers, Services, commands, host, mcp, objects, reads};
 use axum::Router;
+use checklist_api::activity::StreamAuthority;
+use checklist_store_core::AuthError;
+use checklist_store_runtime::identity::{AgentAction, ReceiptAddress};
+use std::sync::Arc;
 
 impl Registry {
+    pub(super) async fn mcp_response_authority(
+        &self,
+        access: &str,
+    ) -> Result<StreamAuthority, AuthError> {
+        let identity = self.0.config.identity.clone();
+        let expected = Arc::new(identity.mcp_response_coverage(access).await?);
+        let access = Arc::<str>::from(access);
+        Ok(StreamAuthority::new(move || {
+            let (identity, expected, access) = (identity.clone(), expected.clone(), access.clone());
+            async move {
+                identity
+                    .mcp_response_coverage(&access)
+                    .await
+                    .is_ok_and(|current| current == *expected)
+            }
+        }))
+    }
+
+    pub(super) async fn receipt_response_authority(
+        &self,
+        access: &str,
+        address: Arc<ReceiptAddress>,
+        actions: Option<Arc<[AgentAction]>>,
+    ) -> Result<StreamAuthority, AuthError> {
+        let identity = self.0.config.identity.clone();
+        let expected = Arc::new(
+            identity
+                .receipt_response_coverage(access, &address, actions.as_deref())
+                .await?,
+        );
+        let access = Arc::<str>::from(access);
+        let receipt = Arc::new((address, actions));
+        Ok(StreamAuthority::new(move || {
+            let (identity, expected, access, receipt) = (
+                identity.clone(),
+                expected.clone(),
+                access.clone(),
+                receipt.clone(),
+            );
+            async move {
+                identity
+                    .receipt_response_coverage(&access, &receipt.0, receipt.1.as_deref())
+                    .await
+                    .is_ok_and(|current| current == *expected)
+            }
+        }))
+    }
+
     pub fn routers(&self) -> Routers {
         let Services {
             config,
@@ -78,6 +130,7 @@ impl Registry {
                 config.pool.clone(),
                 object.objects.clone(),
                 *respond,
+                &config.cursor_key,
             ));
         }
         ordinary

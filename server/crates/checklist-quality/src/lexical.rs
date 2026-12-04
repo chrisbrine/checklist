@@ -50,8 +50,8 @@ impl<'a> Scanner<'a> {
 
     fn step(&mut self) {
         let index = self.index;
-        if let Some((end, doc, width)) = self.comment() {
-            self.mask_comment(index, end, doc, width);
+        if let Some((end, doc)) = self.comment() {
+            self.mask_comment(index, end, doc);
             self.index = end;
         } else if let Some(end) = literal_end(self.input, index, self.language) {
             blank(&mut self.code[index..end]);
@@ -90,11 +90,11 @@ impl<'a> Scanner<'a> {
         self.clean.push(byte);
     }
 
-    fn mask_comment(&mut self, start: usize, end: usize, doc: bool, width: usize) {
+    fn mask_comment(&mut self, start: usize, end: usize, doc: bool) {
         let text = &self.input[start..end];
         if !doc {
             let tail = usize::from(text.starts_with(b"/*") && text.ends_with(b"*/")) * 2;
-            let body = &text[width..text.len() - tail];
+            let body = &text[2..text.len() - tail];
             self.comments
                 .push((self.line, String::from_utf8_lossy(body).into_owned()));
         }
@@ -105,7 +105,7 @@ impl<'a> Scanner<'a> {
         self.gap = true;
     }
 
-    fn comment(&self) -> Option<(usize, bool, usize)> {
+    fn comment(&self) -> Option<(usize, bool)> {
         let tail = &self.input[self.index..];
         let line_mark = if self.language == Language::Sql {
             b"--"
@@ -119,12 +119,12 @@ impl<'a> Scanner<'a> {
                 .unwrap_or(tail.len());
             let doc = self.language != Language::Sql
                 && (tail.starts_with(b"///") || tail.starts_with(b"//!"));
-            return Some((self.index + end, doc, 2));
+            return Some((self.index + end, doc));
         }
         tail.starts_with(b"/*").then(|| {
             let doc = self.language != Language::Sql
                 && (tail.starts_with(b"/**") || tail.starts_with(b"/*!"));
-            (self.index + block_end(tail), doc, 2)
+            (self.index + block_end(tail), doc)
         })
     }
 
@@ -189,11 +189,12 @@ fn literal_end(input: &[u8], index: usize, language: Language) -> Option<usize> 
 
 fn rust_literal(tail: &[u8]) -> Option<usize> {
     for prefix in [b"br".as_slice(), b"cr", b"r"] {
-        if let Some(after) = tail.strip_prefix(prefix) {
-            let hashes = leading(after, b'#');
-            if after.get(hashes) == Some(&b'"') {
-                return Some(prefix.len() + quoted(after, hashes + 1, b"\"", hashes, false));
-            }
+        let Some(after) = tail.strip_prefix(prefix) else {
+            continue;
+        };
+        let hashes = leading(after, b'#');
+        if after.get(hashes) == Some(&b'"') {
+            return Some(prefix.len() + quoted(after, hashes + 1, b"\"", hashes, false));
         }
     }
     match tail[0] {
@@ -204,18 +205,8 @@ fn rust_literal(tail: &[u8]) -> Option<usize> {
 }
 
 fn rust_character(tail: &[u8]) -> Option<usize> {
-    let content = &tail[1..];
-    let width = match *content.first()? {
-        0..=127 => 1,
-        194..=223 => 2,
-        224..=239 => 3,
-        240..=244 => 4,
-        _ => return None,
-    };
-    let first = std::str::from_utf8(content.get(..width)?)
-        .ok()?
-        .chars()
-        .next()?;
+    let prefix = &tail[1..tail.len().min(5)];
+    let first = prefix.utf8_chunks().next()?.valid().chars().next()?;
     let end = if first == '\\' {
         quoted(tail, 1, b"'", 0, true)
     } else {

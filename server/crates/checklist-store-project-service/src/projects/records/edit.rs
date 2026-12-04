@@ -16,21 +16,22 @@ pub(in crate::projects) async fn edit(
             require_no_active_work(db, pid).await?;
         }
     }
-    let patch = patch(&current, args)?;
+    unchanged_context(&current, args)?;
+    let patch = patch(args)?;
     let settings_changed = effects.hooks.settings_changed(args)?;
-    let rev: i64 = sqlx::query_scalar(
-        "UPDATE checklist.projects SET revision=revision+1, name=$2,
-        key_prefix=$3, archived=$4, updated_at=statement_timestamp(), details=details || $5,
-        settings_revision=settings_revision+CASE WHEN $6 THEN 1 ELSE 0 END
-        WHERE id=$1 RETURNING revision::bigint",
+    let rev = persist(
+        db,
+        pid,
+        ProjectPatch {
+            name,
+            prefix,
+            archived,
+            details: patch,
+            bump_project: true,
+            bump_settings: settings_changed,
+            context_revision: None,
+        },
     )
-    .bind(pid)
-    .bind(name)
-    .bind(prefix)
-    .bind(archived)
-    .bind(patch)
-    .bind(settings_changed)
-    .fetch_one(&mut *db)
     .await?;
     effects.hooks.apply_settings(db, pid, args).await?;
     let updated = project(db, pid).await?;
@@ -49,7 +50,42 @@ pub(in crate::projects) async fn edit(
     Ok(updated)
 }
 
-fn identity<'a>(
+pub(super) struct ProjectPatch<'a> {
+    pub name: &'a str,
+    pub prefix: &'a str,
+    pub archived: bool,
+    pub details: Value,
+    pub bump_project: bool,
+    pub bump_settings: bool,
+    pub context_revision: Option<i64>,
+}
+
+pub(super) async fn persist(
+    db: &mut PgConnection,
+    project: &str,
+    patch: ProjectPatch<'_>,
+) -> Result<i64, Error> {
+    Ok(sqlx::query_scalar(
+        "UPDATE checklist.projects SET name=$2, key_prefix=$3, archived=$4,
+        updated_at=statement_timestamp(), details=details || $5,
+        revision=revision+CASE WHEN $6 THEN 1 ELSE 0 END,
+        settings_revision=settings_revision+CASE WHEN $7 THEN 1 ELSE 0 END,
+        context_revision=COALESCE($8,context_revision)
+        WHERE id=$1 RETURNING revision::bigint",
+    )
+    .bind(project)
+    .bind(patch.name)
+    .bind(patch.prefix)
+    .bind(patch.archived)
+    .bind(patch.details)
+    .bind(patch.bump_project)
+    .bind(patch.bump_settings)
+    .bind(patch.context_revision)
+    .fetch_one(db)
+    .await?)
+}
+
+pub(super) fn identity<'a>(
     current: &'a Value,
     args: &'a Value,
     owner: bool,
@@ -79,10 +115,9 @@ fn identity<'a>(
 
     Ok((name, prefix))
 }
-fn patch(current: &Value, args: &Value) -> Result<Value, Fault> {
+pub(super) fn patch(args: &Value) -> Result<Value, Fault> {
     let mut patch = json!({});
     presentation(args, &mut patch)?;
-    unchanged_context(current, args)?;
     if let Some(view) = args.get("default_view") {
         if view.as_object().map_or(0, |fields| fields.len()) != 2
             || !matches!(view["group_by"].as_str(), Some("none" | "status" | "epic"))

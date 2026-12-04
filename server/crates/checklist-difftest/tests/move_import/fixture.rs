@@ -1,15 +1,20 @@
+#[path = "../scenario_support/move_capture.rs"]
+mod move_capture;
+pub(super) use move_capture::file_digest;
+use move_capture::{export_typed_legacy, exporter_binary, generate_projection, import_storage};
+#[path = "../scenario_support/move_keys.rs"]
+mod move_keys;
+pub(super) use move_keys::Key;
+use move_keys::seed_issuer;
+
 use checklist_store_admission::proof::AdmissionKey;
 use checklist_store_core::{Identity, InitialMode};
 use checklist_store_records::importer::{
-    ApprovedBundle, CaptureProof, CutoverApproval, Destination, Digest, IdentityLink,
+    ApprovedBundle, CaptureProof, CutoverApproval, Destination, Digest, Error, IdentityLink,
     ImportStorage, Importer, IndependentVerification, LinkIssuer, RestoreVerification, Signed,
     WorkerLineage, digest, fence_restored_application,
 };
 use checklist_store_runtime::Store;
-use ring::{
-    rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
-};
 use sqlx::{PgPool, postgres::PgConnectOptions};
 use std::{
     fs,
@@ -37,22 +42,7 @@ impl Services {
             return None;
         };
         let db: PgConnectOptions = database.to_str().unwrap().parse().unwrap();
-        let garage = std::env::var("CHECKLIST_TEST_S3_ADDR").expect("disposable Garage");
-        let access =
-            std::env::var("CHECKLIST_7AB_S3_ACCESS").expect("synthetic Garage test access");
-        let secret =
-            std::env::var("CHECKLIST_7AB_S3_SECRET").expect("synthetic Garage test secret");
-        let bucket =
-            std::env::var("CHECKLIST_7AB_S3_BUCKET").expect("disposable Garage test bucket");
-        let s3 = ImportStorage::connect(
-            &format!("http://{garage}"),
-            "us-east-1",
-            &access,
-            &secret,
-            None,
-            &bucket,
-        )
-        .unwrap();
+        let s3 = import_storage();
         let scratch = fs::canonicalize(
             std::env::var_os("CHECKLIST_TEST_S3_SCRATCH_DIR").expect("disposable gate directory"),
         )
@@ -157,38 +147,10 @@ impl Synthetic {
         let root = services
             .scratch
             .join(format!("7Ab-projection-{}", Uuid::new_v4()));
-        let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/7Ab/make_projection.py");
-        let result = Command::new("python3")
-            .arg(fixture)
-            .arg(&root)
-            .arg(case)
-            .output()
-            .unwrap();
-        assert!(
-            result.status.success(),
-            "sealed fixture creation failed: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        generate_projection(&root, case);
         if case.starts_with("exportable") {
             let fence = root.join("fence.json");
-            let bundle = root.join("output");
-            let result = Command::new(exporter_binary())
-                .args(["move", "export", "--capture"])
-                .arg(root.join("capture"))
-                .arg("--fence")
-                .arg(&fence)
-                .arg("--fence-sha256")
-                .arg(checklist_store_records::importer::hex(&file_digest(&fence)))
-                .arg("--output")
-                .arg(&bundle)
-                .args(["--exporter-build", "7Ab-exportable-fixture"])
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "typed synthetic export failed: {}",
-                String::from_utf8_lossy(&result.stderr)
-            );
+            let bundle = export_typed_legacy(&root);
             return Self::new(
                 root,
                 bundle,
@@ -237,24 +199,18 @@ impl Synthetic {
             );
         }
     }
-}
 
-fn exporter_binary() -> PathBuf {
-    std::env::var_os("CHECKLIST_5B_SHIM")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            std::env::current_exe()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .parent()
-                .unwrap()
-                .join("checklist")
-        })
-}
-
-pub(super) fn file_digest(path: &Path) -> Digest {
-    digest(&fs::read(path).unwrap())
+    pub(super) async fn promote(
+        &self,
+        importer: &Importer,
+        verifier: &Key,
+        proof: &Signed<IndependentVerification>,
+        approval: &Signed<CutoverApproval>,
+    ) -> Result<(), Error> {
+        importer
+            .promote(verifier.public(), &self.fence, None, proof, approval)
+            .await
+    }
 }
 
 pub(super) struct Target {
@@ -504,92 +460,5 @@ impl Target {
             owner_generation: 1,
             expires_at: self.expiry.clone(),
         }
-    }
-}
-
-async fn seed_issuer(
-    pool: &PgPool,
-    device: &str,
-    principal: &str,
-    kind: &str,
-    key: &Key,
-    purpose: &str,
-) {
-    sqlx::query(
-        "WITH saved AS (INSERT INTO checklist.issuer_bindings(id,principal,kind,generation,created_at)
-         VALUES ($1,$2,$3,$4,clock_timestamp()) RETURNING id)
-         INSERT INTO checklist.issuer_keys (issuer_id,generation,purpose,public_key,fingerprint)
-         SELECT id,$4,$5,$6,$7 FROM saved",
-    ).bind(device).bind(principal).bind(kind).bind(1_i64).bind(purpose)
-        .bind(key.public()).bind(&digest(key.public())[..]).execute(pool).await.unwrap();
-}
-
-pub(super) struct Key(EcdsaKeyPair);
-
-impl Key {
-    pub(super) fn new() -> Self {
-        let random = SystemRandom::new();
-        let bytes =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &random).unwrap();
-        Self(
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, bytes.as_ref(), &random)
-                .unwrap(),
-        )
-    }
-
-    pub(super) fn public(&self) -> &[u8] {
-        self.0.public_key().as_ref()
-    }
-
-    // A Value bound selects the Serialize implementation without a direct
-    // serde dependency in this gate's manifest.
-    pub(super) fn signature<T>(&self, purpose: &str, value: &T) -> Vec<u8>
-    where
-        for<'a> serde_json::Value: From<Proof<'a, T>>,
-    {
-        let body = serde_json::Value::from(Proof(value));
-        let bytes = Signed::message(purpose, &body).unwrap();
-        self.0
-            .sign(&SystemRandom::new(), &bytes)
-            .unwrap()
-            .as_ref()
-            .to_vec()
-    }
-
-    pub(super) fn signed<T>(&self, purpose: &str, statement: T) -> Signed<T>
-    where
-        for<'a> serde_json::Value: From<Proof<'a, T>>,
-    {
-        let signature = self.signature(purpose, &statement);
-        Signed {
-            statement,
-            signature,
-        }
-    }
-}
-
-pub struct Proof<'a, T>(&'a T);
-
-impl From<Proof<'_, IdentityLink>> for serde_json::Value {
-    fn from(proof: Proof<'_, IdentityLink>) -> Self {
-        serde_json::to_value(proof.0).unwrap()
-    }
-}
-
-impl From<Proof<'_, IndependentVerification>> for serde_json::Value {
-    fn from(proof: Proof<'_, IndependentVerification>) -> Self {
-        serde_json::to_value(proof.0).unwrap()
-    }
-}
-
-impl From<Proof<'_, CutoverApproval>> for serde_json::Value {
-    fn from(proof: Proof<'_, CutoverApproval>) -> Self {
-        serde_json::to_value(proof.0).unwrap()
-    }
-}
-
-impl From<Proof<'_, RestoreVerification>> for serde_json::Value {
-    fn from(proof: Proof<'_, RestoreVerification>) -> Self {
-        serde_json::to_value(proof.0).unwrap()
     }
 }

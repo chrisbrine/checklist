@@ -141,3 +141,6 @@ pub async fn dismiss_attention(
 
 mod access;
 pub use access::owner_read;
+
+mod authenticated;
+pub use authenticated::BackupRecords;
