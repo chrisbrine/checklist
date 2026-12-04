@@ -78,16 +78,6 @@ impl PendingConversationProof {
         self.deadline
     }
 
-    fn require_current(&self) -> io::Result<()> {
-        if Instant::now() >= self.deadline {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "conversation proof expired",
-            ));
-        }
-        Ok(())
-    }
-
     fn reply_id(&self, bytes: &[u8]) -> Result<Value, Error> {
         let reply = parse_reply(bytes)?;
         if reply.params.arguments.sealed_challenge != self.sealed_challenge() {
@@ -97,30 +87,36 @@ impl PendingConversationProof {
     }
 }
 
+fn require_current(deadline: Instant) -> io::Result<()> {
+    if Instant::now() >= deadline {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "conversation proof expired",
+        ));
+    }
+    Ok(())
+}
+
 impl Machine {
-    /// The caller pins the native target and current private endpoint before issuing.
+    /// Check the full native binding at the send boundary for the sealed challenge.
     pub async fn issue_conversation_proof(
         &self,
         binding: &BrokerBinding,
         target: ConversationProofTarget,
-    ) -> Result<PendingConversationProof, Error> {
+        verify_binding: impl AsyncFnOnce() -> io::Result<()>,
+    ) -> io::Result<PendingConversationProof> {
         let deadline = Instant::now() + DEADLINE;
-        binding
-            .validate()
-            .map_err(|_| Error::Invalid("invalid broker binding"))?;
-        binding
-            .validate_conversation_proof(&target)
-            .map_err(|_| Error::Invalid("invalid conversation proof target"))?;
-        let mut key = [0; 32];
-        SystemRandom::new()
-            .fill(&mut key)
-            .map_err(|_| Error::Invalid("conversation proof key generation failed"))?;
-        let start = self.post(&["v1", "auth", "agents", "challenge"])?;
-        let body = json!({"binding":binding,"conversation_proof":target,"opening_key":encode_secret(&key)});
-        let wire: SealedChallenge = timeout_at(deadline, read_success(with_json(start, &body)?))
-            .await
-            .map_err(|_| Error::Protocol("conversation proof expired"))??;
-        self.check_sealed_challenge(&wire)?;
+        let (key, request) = self
+            .proof_request(binding, &target)
+            .map_err(io::Error::other)?;
+        let wire: SealedChallenge = timeout_at(deadline, async {
+            verify_binding().await?;
+            require_current(deadline)?;
+            read_success(request).await.map_err(io::Error::other)
+        })
+        .await??;
+        self.check_sealed_challenge(&wire)
+            .map_err(io::Error::other)?;
         Ok(PendingConversationProof {
             wire,
             key,
@@ -128,6 +124,26 @@ impl Machine {
             target,
             deadline,
         })
+    }
+
+    fn proof_request(
+        &self,
+        binding: &BrokerBinding,
+        target: &ConversationProofTarget,
+    ) -> Result<([u8; 32], reqwest::RequestBuilder), Error> {
+        binding
+            .validate()
+            .map_err(|_| Error::Invalid("invalid broker binding"))?;
+        binding
+            .validate_conversation_proof(target)
+            .map_err(|_| Error::Invalid("invalid conversation proof target"))?;
+        let mut key = [0; 32];
+        SystemRandom::new()
+            .fill(&mut key)
+            .map_err(|_| Error::Invalid("conversation proof key generation failed"))?;
+        let start = self.post(&["v1", "auth", "agents", "challenge"])?;
+        let body = json!({"binding":binding,"conversation_proof":target,"opening_key":encode_secret(&key)});
+        Ok((key, with_json(start, &body)?))
     }
 
     fn check_sealed_challenge(&self, wire: &SealedChallenge) -> Result<(), Error> {
@@ -163,10 +179,10 @@ impl Machine {
         let id = pending.reply_id(reply).map_err(io::Error::other)?;
         self.check_sealed_challenge(&pending.wire)
             .map_err(io::Error::other)?;
-        pending.require_current()?;
+        require_current(pending.deadline)?;
         timeout_at(pending.deadline, async {
             verify_delivery().await?;
-            pending.require_current()?;
+            require_current(pending.deadline)?;
             let enrollment = self
                 .complete_conversation_proof(&mut pending)
                 .await
@@ -197,99 +213,4 @@ impl Machine {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::transport::Trust;
-
-    #[test]
-    fn sealed_proof_is_pinned_to_origin_installation_and_machine() {
-        let (machine, challenge) = fixture();
-        assert!(machine.check_sealed_challenge(&challenge).is_ok());
-        let original = serde_json::to_value(&challenge.envelope).unwrap();
-        for (field, value) in [
-            ("origin", json!("https://other.test")),
-            ("server_id", json!(Uuid::new_v4())),
-            ("incarnation", json!(Uuid::new_v4())),
-            ("issuer_id", json!("other-machine")),
-            ("issuer_generation", json!("2")),
-            ("command_id", json!(Uuid::new_v4())),
-            ("challenge_nonce", json!(encode_secret(&[1; 32]))),
-        ] {
-            let mut changed = original.clone();
-            changed[field] = value;
-            let wrong = SealedChallenge {
-                envelope: serde_json::from_value(changed).unwrap(),
-                sealed_challenge: challenge.sealed_challenge.clone(),
-            };
-            assert!(machine.check_sealed_challenge(&wrong).is_err(), "{field}");
-        }
-    }
-
-    #[test]
-    fn proof_reply_parser_rejects_duplicate_fields_and_alternate_tools() {
-        let valid = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"checklist_conversation_proof","arguments":{"sealed_challenge":"fixture"}}}"#;
-        assert!(validate_conversation_proof_reply(valid).is_ok());
-        let text = std::str::from_utf8(valid).unwrap();
-        for invalid in [
-            text.replace("\"id\":1", "\"id\":2,\"id\":1"),
-            text.replace("\"id\":1", "\"id\":null"),
-            text.replace("checklist_conversation_proof", "message_ack"),
-            text.replace(
-                "\"sealed_challenge\"",
-                "\"peer\":\"sibling\",\"sealed_challenge\"",
-            ),
-        ] {
-            assert!(validate_conversation_proof_reply(invalid.as_bytes()).is_err());
-        }
-    }
-
-    fn fixture() -> (Machine, SealedChallenge) {
-        let installation = Installation {
-            server_id: Uuid::new_v4(),
-            incarnation: Uuid::new_v4(),
-        };
-        let origin = "https://proof.test";
-        let secret = encode_secret(&[7; 32]);
-        let access_id = Uuid::new_v4();
-        let refresh_id = Uuid::new_v4();
-        let credentials = json!({
-            "issuer_id":"fixture-machine", "issuer_generation":"1", "audience":"machine",
-            "access_token":format!("machine.access.{access_id}.{secret}"),
-            "refresh_token":format!("machine.refresh.{refresh_id}.{secret}"), "expires_in":60
-        });
-        let key =
-            EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-                .unwrap();
-        let machine = Machine::resume(
-            Server::new(origin, Trust::Platform).unwrap(),
-            origin,
-            installation,
-            Attestor::from_pkcs8(key.as_ref()).unwrap(),
-            credentials,
-        )
-        .unwrap();
-        let envelope = Envelope {
-            v: 1,
-            purpose: PURPOSE.into(),
-            method: METHOD.into(),
-            server_id: installation.server_id,
-            incarnation: installation.incarnation,
-            origin: origin.into(),
-            issuer_id: "fixture-machine".into(),
-            issuer_generation: "1".into(),
-            challenge_id: Uuid::new_v4(),
-            challenge_nonce: String::new(),
-            expires_at: "2026-12-04T03:00:00Z".into(),
-            project_id: None,
-            command_id: Uuid::nil(),
-            payload_sha256: Digest::hash(b"fixture"),
-        };
-        (
-            machine,
-            SealedChallenge {
-                envelope,
-                sealed_challenge: encode_secret(&[2; 60]),
-            },
-        )
-    }
-}
+mod tests;

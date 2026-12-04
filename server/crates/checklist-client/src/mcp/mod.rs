@@ -154,9 +154,9 @@ impl Mcp {
         }
         let outcome = match method {
             "tools/call" => self.tool(&id, &mut params, deadline, dispatch, check).await,
-            "tools/list" => self.catalog_page(&id, &params, deadline).await,
+            "tools/list" => self.catalog_page(&id, &params, deadline, check).await,
             "resources/list" | "resources/read" | "ping" => {
-                self.http(&id, method, &params, deadline).await
+                self.http(&id, method, &params, deadline, check).await
             }
             _ => return rpc_error(id, -32601, "Method not found"),
         };
@@ -190,8 +190,7 @@ impl Mcp {
     ) -> Result<Value, Error> {
         if attachment_metadata_call(params) {
             dispatch(None).await?;
-            check.verify().await?;
-            return self.http(id, "tools/call", params, deadline).await;
+            return self.http(id, "tools/call", params, deadline, check).await;
         }
         let ToolIntent {
             name,
@@ -199,11 +198,10 @@ impl Mcp {
             arg_field,
             prior_id,
         } = ToolIntent::parse(params)?;
-        let Some(tool) = self.write_spec(&name, prior_id, deadline).await? else {
+        let Some(tool) = self.write_spec(&name, prior_id, deadline, check).await? else {
             // Forward reads and absent names for the server's scoped decision.
             dispatch(None).await?;
-            check.verify().await?;
-            return self.http(id, "tools/call", params, deadline).await;
+            return self.http(id, "tools/call", params, deadline, check).await;
         };
 
         if let Some(command) = prior_id
@@ -224,7 +222,7 @@ impl Mcp {
 
         let intent = Digest::canonical(&json!([name, logical_args]))
             .map_err(|_| Error::Invalid("invalid intent arguments"))?;
-        let (command, new_pending) = self.admission(prior_id, name, intent, tool).await?;
+        let (command, new_pending) = self.admission(prior_id, name, intent, tool, check).await?;
 
         place_id(params, tool, arg_field, command);
         let pending = new_pending
@@ -252,6 +250,10 @@ impl Mcp {
         name: &str,
         prior_id: Option<Uuid>,
         deadline: Option<Instant>,
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
     ) -> Result<Option<Tool>, Error> {
         let prior = prior_id.and_then(|command| self.pending.get(&command));
         if let Some(pending) = prior.filter(|pending| pending.name == name) {
@@ -261,7 +263,7 @@ impl Mcp {
             }));
         }
         let explicit_write = prior_id.filter(|_| !channel::receipt_read(name));
-        match self.tool_spec(name, deadline).await {
+        match self.tool_spec(name, deadline, check).await {
             Ok(Some(tool)) => Ok((!tool.read_only).then_some(tool)),
             Ok(None) if let Some(command) = explicit_write => Err(Error::Unknown(command)),
             Ok(None) => Ok(None),
@@ -275,6 +277,10 @@ impl Mcp {
         name: String,
         intent: Digest,
         tool: Tool,
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
     ) -> Result<(Uuid, Option<Pending>), Error> {
         if let Some(command) = prior_id {
             if self.pending[&command].intent != intent {
@@ -296,7 +302,7 @@ impl Mcp {
                 "recover an unresolved command before submitting more",
             ));
         }
-        let admission = self.session.admit().await?;
+        let admission = check.send(self.session.admit()).await?;
         let command = admission.command_id;
         if self.pending.contains_key(&command) {
             return Err(Error::Protocol("duplicate server command admission"));
@@ -362,8 +368,16 @@ impl Mcp {
         method: &str,
         params: &Value,
         deadline: Option<Instant>,
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
     ) -> Result<Value, Error> {
-        post(&self.session, id, method, params, REQUEST_TIME, deadline).await
+        let request = post(&self.session, id, method, params, REQUEST_TIME, deadline);
+        if method == "tools/call" {
+            return check.send(request).await;
+        }
+        check.send_read(request).await
     }
 }
 

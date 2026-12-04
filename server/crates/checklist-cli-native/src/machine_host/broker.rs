@@ -1,7 +1,7 @@
 use crate::codex_handoff::{CAPABILITY, Protected, Source};
 #[cfg(target_os = "linux")]
 use crate::providers::{
-    holder::ChannelOwner,
+    holder::{ChannelOwner, verify_around_exchange},
     peer::{Peer, PeerInput},
 };
 use checklist_cli_host::{Control, inherited_stream};
@@ -10,6 +10,8 @@ use checklist_client::commands::{
     mcp::channel::{read_value, write_frame},
 };
 use serde_json::{Value, json};
+#[cfg(target_os = "macos")]
+use std::os::fd::AsFd;
 #[cfg(target_os = "linux")]
 use std::sync::Arc;
 use std::{io, os::fd::RawFd, time::Duration};
@@ -48,13 +50,18 @@ impl Channel {
             return Err(io::Error::other("unverified broker channel peer"));
         }
         #[cfg(target_os = "macos")]
+        self.verify_mac(&socket)?;
+        Ok(socket)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn verify_mac(&self, socket: &UnixStream) -> io::Result<()> {
         self.mac_peer.verify(
-            &socket,
+            socket,
             self.peer_pid,
             self.peer_uid,
             self.pending_proof.as_ref(),
-        )?;
-        Ok(socket)
+        )
     }
 }
 
@@ -76,6 +83,8 @@ pub(super) async fn serve(
     let owner = LinuxOwner::pin(&socket)?;
     #[cfg(target_os = "macos")]
     let peer = socket.peer_cred()?;
+    #[cfg(target_os = "macos")]
+    let pin = UnixStream::from_std(socket.as_fd().try_clone_to_owned()?.into())?;
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     #[cfg(not(target_os = "macos"))]
@@ -96,7 +105,13 @@ pub(super) async fn serve(
         control,
         (&mut reader, &mut writer),
         (&binding, protected.as_ref()),
-        (origin, &channel.workspace_path, peer, channel.pending_proof),
+        (
+            origin,
+            &channel.workspace_path,
+            peer,
+            channel.pending_proof.clone(),
+        ),
+        || channel.verify_mac(&pin),
     )
     .await?;
     #[cfg(not(target_os = "macos"))]
@@ -141,11 +156,10 @@ async fn serve_legacy(
             }
             // A canceled exchange can leave a reply on the control socket.
             control_current = false;
+            let exchange = verify(control, reenroll, binding, protected);
             #[cfg(target_os = "linux")]
-            owner.verify()?;
-            let result = verify(control, reenroll, binding, protected).await;
-            #[cfg(target_os = "linux")]
-            owner.1.live()?;
+            let exchange = verify_around_exchange(|| owner.verify(), exchange);
+            let result = exchange.await;
             control_current = result.is_ok();
             result
         },

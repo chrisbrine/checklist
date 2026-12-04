@@ -313,7 +313,6 @@ impl LocalInput {
         (file, size, digest): (File, u64, Digest),
         check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(String, String), CaptureFailure> {
-        check.verify().await?;
         let kind = match asset {
             Asset::Attachment => "attachment",
             Asset::Icon => "project_icon",

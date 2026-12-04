@@ -177,10 +177,10 @@ impl ClaudeHost for RegisteredHost {
     }
 
     async fn write(&self, endpoint: &Endpoint, frame: &[u8]) -> PeerWrite {
-        if endpoint != &self.endpoint {
-            return PeerWrite::RefusedBeforeWrite;
-        }
-        write(&self.endpoint, frame).await
+        write(&self.endpoint, frame, || {
+            self.endpoint(&self.target).as_ref() == Some(endpoint)
+        })
+        .await
     }
 }
 

@@ -25,7 +25,11 @@ pub trait SourceCapture: Send + Sync + 'static {
     fn stage(&self, _paths: &[String], _deadline: Instant) -> io::Result<(File, Value)> {
         Err(io::Error::other("FILE_ACCESS_REQUIRED"))
     }
-    fn verify_launch(&self) -> io::Result<()>;
+    /// Additional local workspace check when the supervisor callback cannot
+    /// perform it. The callback always verifies the pinned native binding.
+    fn verify_launch(&self) -> io::Result<()> {
+        Ok(())
+    }
     fn sign(
         &self,
         _project: &str,
@@ -87,14 +91,6 @@ pub(super) async fn broker_exchange(
         && params["name"] == SOURCE_TOOL
     {
         return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check)).await;
-    }
-    if request["method"] != "tools/call" && check.verify_supervisor().await.is_err() {
-        return tool_error(
-            request["id"].clone(),
-            "NOT_AUTHORIZED",
-            "Conversation binding changed.",
-            None,
-        );
     }
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
     let mut reply = mcp
@@ -271,13 +267,11 @@ async fn capture_source(
     .await
     .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
 
-    check.verify().await?;
-    let admission = check.observe_issuer(session.admit().await)?;
+    let admission = check.send(session.admit()).await?;
     let command = admission.command_id;
     // Announce the registration admission before the first write. If the
     // connection drops later, this ID is safe to use for receipt lookup.
     dispatch(Some(command)).await?;
-    check.verify().await?;
     let project = &selection.project_id;
     let (object, details) = upload_source(
         session,
@@ -288,6 +282,7 @@ async fn capture_source(
         check,
     )
     .await?;
+    check.verify().await?;
     let report = json!({
         "task_id":selection.task_id,"attempt_id":selection.attempt_id,
         "ticket_revision":selection.ticket_revision,"attempt_revision":selection.attempt_revision,

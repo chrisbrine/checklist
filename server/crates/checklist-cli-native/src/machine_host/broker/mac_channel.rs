@@ -121,6 +121,7 @@ pub(super) async fn serve(
     (reader, writer): (&mut BufReader<OwnedReadHalf>, &mut OwnedWriteHalf),
     (binding, protected): (&BrokerBinding, Option<&Protected>),
     (origin, path, peer, proof): (&str, &str, UCred, Option<ConversationProofTarget>),
+    recheck: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     let revoked = Arc::new(Notify::new());
     let (send, receive) = mpsc::channel(1);
@@ -129,33 +130,33 @@ pub(super) async fn serve(
         source: workspace::open(path, binding, peer, revoked.clone())?,
     };
     let enrolled = if let Some(target) = proof {
-        check_origin(reader, origin).await?;
-        Some(pending::admit(machine, control, binding, target, (reader, writer)).await?)
+        pending::greeting(&mut control.input, reader, origin).await?;
+        Some(
+            pending::admit(
+                machine,
+                control,
+                binding,
+                target,
+                (reader, writer),
+                &recheck,
+            )
+            .await?,
+        )
     } else {
         None
     };
+    let verify = async |reenroll| {
+        let reply = ask(&send, reenroll).await?;
+        recheck()?;
+        Ok(reply)
+    };
     let conversation = async {
         if let Some(enrolled) = enrolled {
-            return serve_proven_channel(
-                machine,
-                enrolled,
-                (reader, writer),
-                async |reenroll| ask(&send, reenroll).await,
-                options,
-            )
-            .await;
+            return serve_proven_channel(machine, enrolled, (reader, writer), verify, options)
+                .await;
         }
         check_origin(reader, origin).await?;
-        timeout(Duration::from_secs(2), ask(&send, false)).await??;
-        serve_with_workspace_and_source(
-            machine,
-            binding,
-            reader,
-            writer,
-            async |reenroll| ask(&send, reenroll).await,
-            options,
-        )
-        .await
+        serve_with_workspace_and_source(machine, binding, reader, writer, verify, options).await
     };
     let private_control = verify_control(control, binding, protected, receive);
     first_ready(
@@ -171,7 +172,10 @@ pub(super) async fn serve(
     .await
 }
 
-async fn first_ready<T>(first: impl Future<Output = T>, second: impl Future<Output = T>) -> T {
+pub(crate) async fn first_ready<T>(
+    first: impl Future<Output = T>,
+    second: impl Future<Output = T>,
+) -> T {
     let (mut first, mut second) = (pin!(first), pin!(second));
     poll_fn(|cx| match first.as_mut().poll(cx) {
         Poll::Ready(value) => Poll::Ready(value),

@@ -27,9 +27,11 @@ mod refresh_tests;
 mod setup;
 mod source;
 mod source_upload;
+#[cfg(test)]
 use frames::refresh_frame;
+use frames::{RefreshRead, refresh_while_reading};
 pub use frames::{decode_frame, read_frame, read_frame_into, read_value, write_frame};
-pub(super) use liveness::LiveBinding;
+pub(crate) use liveness::LiveBinding;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
 pub use source::{ChannelOptions, SourceCapture};
@@ -101,16 +103,12 @@ pub async fn serve_with_workspace_and_source(
     options: ChannelOptions<'_>,
 ) -> io::Result<()> {
     let verify = &mut verify_binding;
-    let verified_workspace = options.verified_workspace;
     let mut io = BrokerIo {
         reader,
         writer,
         buffer: Vec::new(),
     };
-    let Some(enrolled) = io
-        .enroll(machine, binding, verified_workspace, verify)
-        .await?
-    else {
+    let Some(enrolled) = io.enroll(machine, binding, &options, verify).await? else {
         return Ok(());
     };
     serve_admitted(machine, enrolled, &mut io, verify, options).await
@@ -130,7 +128,6 @@ async fn serve_admitted(
     // Setup may narrow the attested roles to worker for the new project.
     // Renew against the binding actually admitted on this channel.
     let binding = enrolled.binding.clone();
-    let source = source.filter(|_| verified_workspace.is_some());
     let mut refresh_at = refresh_deadline(&enrolled);
     let mut mcp = Mcp::new(enrolled.session.clone());
     let mut renewal = Renewal {
@@ -141,7 +138,8 @@ async fn serve_admitted(
         at: &mut refresh_at,
     };
 
-    serve_requests(io, &mut mcp, &mut renewal, source.as_ref()).await
+    let staging = source.as_ref().filter(|_| verified_workspace.is_some());
+    serve_requests(io, &mut mcp, &mut renewal, staging).await
 }
 
 async fn serve_requests(
@@ -198,7 +196,8 @@ struct Renewal<'a, V> {
 
 impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Renewal<'_, V> {
     async fn refresh(&mut self, mcp: &mut Mcp) -> io::Result<()> {
-        renew(self.machine, self.enrolled, self.binding, self.verify).await?;
+        let mut check = LiveBinding::new(None, self.verify);
+        renew(self.machine, self.enrolled, self.binding, &mut check).await?;
         mcp.session = self.enrolled.session.clone();
         mcp.catalog.clear();
         *self.at = refresh_deadline(self.enrolled);
@@ -218,20 +217,25 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
         mcp: &mut Mcp,
         renewal: &mut Renewal<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> io::Result<Option<Vec<u8>>> {
-        let mut next = pin!(read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer));
-        let error = loop {
+        let (error, frame) = loop {
             tokio::select! {
                 biased;
                 _ = sleep_until(*renewal.at) => {}
-                _frame = &mut next => return _frame,
+                _frame = read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer) => return _frame,
             }
-            match renewal.refresh(mcp).await {
-                Ok(()) => (),
-                Err(error) => break error,
+            match refresh_while_reading(self.reader, &mut self.buffer, renewal.refresh(mcp)).await?
+            {
+                RefreshRead::Refreshed => (),
+                RefreshRead::Frame(frame) => return Ok(frame),
+                RefreshRead::Cancelled(id) => {
+                    self.reply(&rpc_error(id, -32800, "Checklist request cancelled."))
+                        .await?
+                }
+                RefreshRead::Refused(error, frame) => break (error, frame),
             }
         };
         eprintln!("Checklist conversation credential refresh failed: {error}");
-        if let Some(frame) = refresh_frame(next.as_mut()).await? {
+        if let Some(frame) = frame {
             let request = decode_frame(&frame)?;
             let response = refresh_failure(&request);
             timeout(FRAME_WRITE_BUDGET, write_frame(self.writer, &response)).await??;
@@ -388,28 +392,33 @@ async fn renew(
     machine: &mut Machine,
     enrolled: &mut Enrollment,
     binding: &BrokerBinding,
-    verify_binding: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> io::Result<()> {
-    timeout(FRAME_WRITE_BUDGET, verify_binding(false)).await??;
-    match timeout(REFRESH_BUDGET, machine.refresh_session(enrolled, binding)).await {
+    let refresh = machine.refresh_session(enrolled, binding, check);
+    match timeout(REFRESH_BUDGET, refresh).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(error)) if !error.uncertain() => Err(io::Error::other(error)),
         // A refresh response may have been lost after rotation. Use a fresh
         // attestation and enrollment. Never present the spent refresh again.
-        _ => {
-            timeout(REFRESH_BUDGET, async {
-                let credentials = verify_binding(true).await?.ok_or_else(|| {
-                    io::Error::other("supervisor did not supply current machine credentials")
-                })?;
-                machine
-                    .recover_session(enrolled, binding, credentials)
-                    .await
-                    .map_err(io::Error::other)
-            })
-            .await??;
-            Ok(())
-        }
+        _ => timeout(REFRESH_BUDGET, reenroll(machine, enrolled, binding, check)).await?,
     }
+}
+
+async fn reenroll(
+    machine: &mut Machine,
+    enrolled: &mut Enrollment,
+    binding: &BrokerBinding,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> io::Result<()> {
+    let credentials = check
+        .confirm(true)
+        .await
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("supervisor did not supply current machine credentials"))?;
+    machine
+        .recover_session(enrolled, binding, credentials, check)
+        .await
+        .map_err(io::Error::other)
 }
 
 fn refresh_failure(request: &Value) -> Value {

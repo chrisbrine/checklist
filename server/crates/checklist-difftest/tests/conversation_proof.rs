@@ -305,11 +305,11 @@ async fn conversation_proof_l2_exact_recipient_and_expiry_replay_race() {
     match (a, b) {
         (Ok(agent), Err(error)) | (Err(error), Ok(agent)) => {
             assert_eq!(agent.audience, Audience::Agent);
-            error_code::<()>(Err(error), "UNAUTHORIZED");
+            error_code::<()>(Err(error), "FORBIDDEN");
         }
         _ => panic!("exactly one transaction may enroll"),
     }
-    error_code(finish().await, "UNAUTHORIZED");
+    error_code(finish().await, "FORBIDDEN");
     let expired = issue(&f, &machine, &binding, &target).await;
     sqlx::query("UPDATE checklist.auth_challenges SET expires_at=clock_timestamp() WHERE id=$1")
         .bind(expired.challenge_id)
@@ -324,7 +324,7 @@ async fn conversation_proof_l2_exact_recipient_and_expiry_replay_race() {
                 Some(&target),
             )
             .await,
-        "UNAUTHORIZED",
+        "FORBIDDEN",
     );
 }
 
@@ -358,7 +358,7 @@ async fn conversation_proof_l2_proof_backed_session_requires_fresh_native_proof(
                 signed_enrollment(&key, &binding, &plain),
             )
             .await,
-        "UNAUTHORIZED",
+        "FORBIDDEN",
     );
 
     let mut next_target = target;
@@ -393,12 +393,7 @@ async fn conversation_proof_l2_wrong_peer_thread_route_and_changed_grant() {
     variants[1].native_target = Digest::hash(b"sibling native target");
     variants[2].delivery_attempt = Uuid::new_v4();
     variants[3].worker_generation = worker_generation(2);
-    let errors = [
-        "UNAUTHORIZED",
-        "UNAUTHORIZED",
-        "UNAUTHORIZED",
-        "INVALID_INPUT",
-    ];
+    let errors = ["FORBIDDEN", "FORBIDDEN", "FORBIDDEN", "INVALID_INPUT"];
     for (wrong, expected) in variants.into_iter().zip(errors) {
         error_code(
             f.service
@@ -409,7 +404,7 @@ async fn conversation_proof_l2_wrong_peer_thread_route_and_changed_grant() {
     }
     error_code(
         f.service.enroll_agent(&machine.access_token, sign()).await,
-        "UNAUTHORIZED",
+        "FORBIDDEN",
     );
     sqlx::query("UPDATE checklist.workspace_grants SET revision=revision+1 WHERE id=$1")
         .bind(&binding.workspace_id)
@@ -420,7 +415,7 @@ async fn conversation_proof_l2_wrong_peer_thread_route_and_changed_grant() {
         f.service
             .enroll_agent_with_proof(&machine.access_token, sign(), Some(&target))
             .await,
-        "UNAUTHORIZED",
+        "FORBIDDEN",
     );
     let used: bool =
         sqlx::query_scalar("SELECT used_at IS NOT NULL FROM checklist.auth_challenges WHERE id=$1")

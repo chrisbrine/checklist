@@ -1,9 +1,11 @@
 use super::super::{rpc_error, tool_error, unknown_outcome};
+use super::liveness::while_shim_idle;
 use super::{
-    FRAME_WRITE_BUDGET, broker_deadline, cancel_request, decode_frame, dispatch_acknowledgment,
-    read_frame, request_timeout, requested_write_id, setup_result, write_frame,
+    FRAME_WRITE_BUDGET, LiveBinding, broker_deadline, cancel_request, decode_frame,
+    dispatch_acknowledgment, read_frame, request_timeout, requested_write_id, setup_result,
+    write_frame,
 };
-use crate::commands::{BrokerBinding, Enrollment, Error, FRAME_BYTES, Machine};
+use crate::commands::{Enrollment, Error, FRAME_BYTES, Machine};
 use checklist_domain::identity::WorkspaceSetup;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -41,7 +43,7 @@ pub(super) async fn serve_setup(
     setup: &WorkspaceSetup,
     reader: &mut (impl AsyncBufRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
-    verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> io::Result<Option<Enrollment>> {
     while let Some(frame) = read_frame(reader, FRAME_BYTES).await? {
         let request = decode_frame(&frame)?;
@@ -65,7 +67,7 @@ pub(super) async fn serve_setup(
                 deadline,
             };
             let Some(response) =
-                create_project(machine, setup, reader, writer, verify, call).await?
+                create_project(machine, setup, reader, writer, check, call).await?
             else {
                 return Ok(None);
             };
@@ -118,7 +120,7 @@ async fn create_project(
     setup: &WorkspaceSetup,
     reader: &mut (impl AsyncBufRead + Unpin),
     writer: &mut (impl AsyncWrite + Unpin),
-    verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     call: ProjectCall<'_>,
 ) -> io::Result<Option<SetupReply>> {
     let ProjectCall {
@@ -169,13 +171,44 @@ async fn create_project(
     if control != dispatch_acknowledgment(&id, Some(command)) {
         return Err(io::Error::other("invalid Checklist setup acknowledgment"));
     }
-    timeout_at(deadline, verify(false)).await??;
+    let call = ProjectCall {
+        id,
+        arguments,
+        deadline,
+    };
+    finish_project(machine, setup, reader, check, call, command).await
+}
+
+async fn finish_project(
+    machine: &Machine,
+    setup: &WorkspaceSetup,
+    reader: &mut (impl AsyncBufRead + Unpin),
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    call: ProjectCall<'_>,
+    command: Uuid,
+) -> io::Result<Option<SetupReply>> {
+    let ProjectCall {
+        id,
+        arguments,
+        deadline,
+    } = call;
     let created = timeout_at(
         deadline,
-        machine.create_first_project(setup, arguments, command),
+        while_shim_idle(
+            reader,
+            machine.create_first_project(setup, arguments, command, check, deadline),
+        ),
     )
     .await;
-    Ok(Some(project_reply(id, command, created)))
+    let reply = match created {
+        Ok(Some(result)) => Ok(result),
+        Ok(None) => return Ok(None),
+        Err(expired) => Err(expired),
+    };
+    if check.lost {
+        return Ok(None);
+    }
+    Ok(Some(project_reply(id, command, reply)))
 }
 
 fn project_reply(
@@ -220,11 +253,20 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> super::BrokerIo<'_, R, W> {
     pub(super) async fn enroll(
         &mut self,
         machine: &mut Machine,
-        binding: &BrokerBinding,
-        workspace: Option<&str>,
+        binding: &crate::commands::BrokerBinding,
+        options: &super::ChannelOptions<'_>,
         verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     ) -> io::Result<Option<Enrollment>> {
-        match (machine.enroll(binding).await, workspace) {
+        let mut check = LiveBinding::new(None, verify);
+        let Some(enrollment) =
+            while_shim_idle(self.reader, machine.enroll(binding, &mut check)).await
+        else {
+            return Ok(None);
+        };
+        if check.lost {
+            return Ok(None);
+        }
+        match (enrollment, options.verified_workspace) {
             (Ok(enrollment), _) => {
                 self.reply(&json!({"ready":true})).await?;
                 Ok(Some(enrollment))
@@ -234,15 +276,25 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> super::BrokerIo<'_, R, W> {
                     binding: binding.clone(),
                     workspace_path: workspace_path.into(),
                 };
-                timeout(FRAME_WRITE_BUDGET, verify(false)).await??;
-                machine
-                    .check_project_setup(&setup)
-                    .await
-                    .map_err(io::Error::other)?;
-                self.reply(&json!({"ready":true})).await?;
-                serve_setup(machine, &setup, self.reader, self.writer, verify).await
+                self.enter_setup(machine, &setup, &mut check).await
             }
             (Err(error), _) => Err(io::Error::other(error)),
         }
+    }
+
+    async fn enter_setup(
+        &mut self,
+        machine: &Machine,
+        setup: &WorkspaceSetup,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    ) -> io::Result<Option<Enrollment>> {
+        let Some(current) =
+            while_shim_idle(self.reader, check.send(machine.check_project_setup(setup))).await
+        else {
+            return Ok(None);
+        };
+        current.map_err(io::Error::other)?;
+        self.reply(&json!({"ready":true})).await?;
+        serve_setup(machine, setup, self.reader, self.writer, check).await
     }
 }

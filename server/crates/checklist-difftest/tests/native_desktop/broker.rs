@@ -287,7 +287,6 @@ async fn start_from_shim(
     .await;
     shim.send(&json!({"origin":service.origin})).await;
     qualify(&mut provider, valid).await;
-    assert_eq!(shim.receive().await, json!({"ready":true}));
     let response = request_start(&mut shim, &mut broker.control, &binding).await;
     assert_eq!(response["result"]["isError"], false, "{response}");
     let target = target_for(case, &binding).await;
@@ -301,17 +300,29 @@ async fn start_from_shim(
 }
 
 async fn request_start(shim: &mut Frames, control: &mut Frames, binding: &BrokerBinding) -> Value {
+    assert_eq!(
+        receive_verified(shim, control, binding).await,
+        json!({"ready":true})
+    );
     let mut request = json!({"id":1,"jsonrpc":"2.0","method":"tools/call",
         "params":{"name":START,"arguments":{"project_id":PROJECT,"task_id":TASK}}});
     stamp_deadline(&mut request, Instant::now() + Duration::from_secs(20)).unwrap();
     shim.send(&request).await;
-    let notice = shim.receive().await;
+    let notice = receive_verified(shim, control, binding).await;
     let command = dispatched_command(&notice, &json!(1))
         .unwrap()
         .flatten()
         .unwrap_or_else(|| panic!("expected durable start dispatch, received {notice}"));
     shim.send(&dispatch_acknowledgment(&json!(1), Some(command)))
         .await;
+    receive_verified(shim, control, binding).await
+}
+
+async fn receive_verified(
+    shim: &mut Frames,
+    control: &mut Frames,
+    binding: &BrokerBinding,
+) -> Value {
     let mut reply = pin!(shim.receive());
     loop {
         let request = match select(reply.as_mut(), pin!(control.receive())).await {

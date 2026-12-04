@@ -2,10 +2,16 @@ use super::{FRAME_WRITE_BUDGET, SourceCapture};
 use crate::commands::Error;
 use reqwest::StatusCode;
 use serde_json::Value;
-use std::{io, sync::Arc};
-use tokio::time::timeout;
+use std::{
+    future::poll_fn,
+    io,
+    pin::{Pin, pin},
+    sync::Arc,
+    task::{Poll, ready},
+};
+use tokio::{io::AsyncBufRead, time::timeout};
 
-pub(in crate::commands::mcp) struct LiveBinding<'a, V> {
+pub(crate) struct LiveBinding<'a, V> {
     pub(super) source: Option<&'a Arc<dyn SourceCapture>>,
     pub(super) lost: bool,
     supervisor: &'a mut V,
@@ -23,12 +29,16 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
         }
     }
 
-    pub(in crate::commands::mcp) async fn verify(&mut self) -> Result<(), Error> {
-        let local = self
+    pub(crate) async fn verify(&mut self) -> Result<(), Error> {
+        self.confirm(false).await?;
+        if self
             .source
-            .map_or(Ok(()), |capture| capture.verify_launch());
-        self.lost |= local.is_err();
-        self.verify_supervisor().await
+            .is_some_and(|capture| capture.verify_launch().is_err())
+        {
+            self.lost = true;
+            return Err(Error::Http(StatusCode::FORBIDDEN));
+        }
+        Ok(())
     }
 
     pub(in crate::commands::mcp) fn fence_http(&mut self, error: &Error) {
@@ -38,7 +48,7 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
         );
     }
 
-    pub(super) async fn send<T>(
+    pub(crate) async fn send<T>(
         &mut self,
         effect: impl Future<Output = Result<T, Error>>,
     ) -> Result<T, Error> {
@@ -46,21 +56,45 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
         self.observe_issuer(effect.await)
     }
 
-    pub(super) fn observe_issuer<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
+    pub(in crate::commands::mcp) async fn send_read<T>(
+        &mut self,
+        effect: impl Future<Output = Result<T, Error>>,
+    ) -> Result<T, Error> {
+        self.confirm(false).await?;
+        self.observe_issuer(effect.await)
+    }
+
+    pub(crate) fn observe_issuer<T>(&mut self, result: Result<T, Error>) -> Result<T, Error> {
         self.lost |= matches!(result, Err(Error::Http(StatusCode::UNAUTHORIZED)));
         result
     }
 
-    pub(super) async fn verify_supervisor(&mut self) -> Result<(), Error> {
-        self.lost = self.lost
-            || !timeout(FRAME_WRITE_BUDGET, (self.supervisor)(false))
-                .await
-                .is_ok_and(|result| result.is_ok());
+    pub(super) async fn confirm(&mut self, reenroll: bool) -> Result<Option<Value>, Error> {
         if self.lost {
             return Err(Error::Http(StatusCode::FORBIDDEN));
         }
-        Ok(())
+        if let Ok(Ok(value)) = timeout(FRAME_WRITE_BUDGET, (self.supervisor)(reenroll)).await {
+            return Ok(value);
+        }
+        self.lost = true;
+        Err(Error::Http(StatusCode::FORBIDDEN))
     }
+}
+
+pub(super) async fn while_shim_idle<T>(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    effect: impl Future<Output = T>,
+) -> Option<T> {
+    let mut effect = pin!(effect);
+    // EOF or unexpected input takes priority over an in-flight exchange.
+    poll_fn(|cx| {
+        drop(ready!(tokio::task::coop::poll_proceed(cx)));
+        if Pin::new(&mut *reader).poll_fill_buf(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        effect.as_mut().poll(cx).map(Some)
+    })
+    .await
 }
 
 #[cfg(test)]

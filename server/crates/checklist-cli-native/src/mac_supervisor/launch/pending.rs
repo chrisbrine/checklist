@@ -10,11 +10,12 @@ use std::{io, time::Duration};
 use tokio::{
     io::BufReader,
     net::UnixStream,
-    time::{Instant, timeout_at},
+    time::{Instant, sleep, timeout_at},
 };
 use uuid::Uuid;
 
 pub(super) const BUDGET: Duration = Duration::from_secs(60);
+const GREETING_RECHECK: Duration = Duration::from_secs(1);
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -81,13 +82,13 @@ impl Delivery {
         check: impl Fn() -> io::Result<()>,
     ) -> io::Result<()> {
         let mut control = BufReader::new(control);
+        mac_channel::first_ready(
+            confirm(&mut control, &check),
+            check_while_waiting_for_greeting(&check),
+        )
+        .await?;
         self.deliver(&mut control, &check).await?;
-        let confirm = read(&mut control).await?;
-        if !matches!(confirm, Control::Confirm) || !control.buffer().is_empty() {
-            return Err(refused());
-        }
-        check()?;
-        write_frame(control.get_mut(), &json!({"proof_current":true})).await?;
+        confirm(&mut control, &check).await?;
         let admit = read(&mut control).await?;
         if !matches!(admit, Control::Admit) || !control.buffer().is_empty() {
             return Err(refused());
@@ -111,14 +112,33 @@ impl Delivery {
         if attempt != self.target.delivery_attempt || !valid_sealed(&sealed_challenge) {
             return Err(refused());
         }
-        check()?;
-        self.relay.deliver(attempt, &sealed_challenge).await?;
+        self.relay
+            .deliver(attempt, &sealed_challenge, &check)
+            .await?;
         check()?;
         write_frame(
             control.get_mut(),
             &json!({"proof_delivery":"transport_written"}),
         )
         .await
+    }
+}
+
+async fn confirm(
+    control: &mut BufReader<&mut UnixStream>,
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
+    if !matches!(read(control).await?, Control::Confirm) || !control.buffer().is_empty() {
+        return Err(refused());
+    }
+    check()?;
+    write_frame(control.get_mut(), &json!({"proof_current":true})).await
+}
+
+async fn check_while_waiting_for_greeting(check: impl Fn() -> io::Result<()>) -> io::Result<()> {
+    loop {
+        sleep(GREETING_RECHECK).await;
+        check()?;
     }
 }
 
@@ -149,63 +169,4 @@ fn refused() -> io::Error {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::desktop_providers::claude::{Endpoint, peer::Peer};
-    use checklist_client::commands::Digest;
-
-    #[tokio::test]
-    async fn mac_supervisor_pending_control_rejects_early_admission_and_wrong_attempt() {
-        reject_request(json!({"kind":"admit"})).await;
-        reject_request(json!({
-            "kind":"deliver","sealed_challenge":"A".repeat(80),"attempt":Uuid::new_v4()
-        }))
-        .await;
-    }
-
-    async fn reject_request(request: serde_json::Value) {
-        let route = fixture();
-        let (mut control, mut broker) = UnixStream::pair().unwrap();
-        let (channel, shim) = UnixStream::pair().unwrap();
-        write_frame(&mut broker, &request).await.unwrap();
-        let result = route
-            .exchange(&mut control, &channel, Instant::now() + BUDGET, || {
-                panic!("no proof expected")
-            })
-            .await;
-        assert!(result.is_err());
-        assert_eq!(
-            shim.try_read(&mut [0]).unwrap_err().kind(),
-            io::ErrorKind::WouldBlock
-        );
-    }
-
-    fn fixture() -> Delivery {
-        let conversation = Uuid::new_v4();
-        let relay = ProofRelay::bind(
-            Endpoint {
-                conversation,
-                peer: Peer {
-                    pid: 50,
-                    uid: 501,
-                    started_at: 4,
-                },
-                path: "/fixture/50.sock".into(),
-                device: 12,
-                inode: 34,
-            },
-            "uds:/fixture/owner.sock".into(),
-        )
-        .unwrap();
-        Delivery {
-            target: ConversationProofTarget {
-                worker_generation: uuid::Builder::from_custom_bytes([1; 16]).into_uuid(),
-                channel_pin: Digest::hash(b"fixture"),
-                native_target: relay.target(),
-                delivery_attempt: Uuid::new_v4(),
-                reported_uuid: Some(conversation),
-            },
-            relay,
-        }
-    }
-}
+mod tests;

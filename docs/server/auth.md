@@ -379,11 +379,15 @@ channel reader to adapters after they independently establish native identity
 and isolation. Linux `SO_PEERPIDFD` pins the connection peer. Per-read
 `SCM_CREDENTIALS` require the original sender even
 if a conversation passes the descriptor to another process.
-Before executing or retrying a send, the broker resolves the connected peer
-socket through the kernel and checks that the pinned shim is its sole holder
-across the visible process descriptor tables. The supervisor must place the
-broker where it can enumerate all possible holders and keep the allocation
-isolated between observations. An incomplete inventory refuses execution.
+Before an executing send or retry, the broker checks the same pinned process
+generation, connected endpoint and sole descriptor holder. This includes the
+final enrollment, first-project setup and agent refresh POSTs after their HTTPS
+challenge replies, command admission and dispatch, and each staged upload
+request. The legacy Linux broker inventories the endpoint again after the
+supervisor replies. A lost binding closes the channel. The supervisor must
+place the broker where it can enumerate all possible holders and keep the
+allocation isolated between observations. An incomplete inventory refuses
+execution.
 
 Configure the native MCP process as
 `checklist provider-channel <private-socket-path> <canonical-origin>`.
@@ -391,9 +395,9 @@ The root-owned channel socket accepts only the isolated shim allocated to it.
 The bridge disables dumpability before opening the connection and enters the
 ordinary stdio shim in the same process with a close-on-exec descriptor. The
 catalog has only diagnostics if there is no verified channel.
-The broker rechecks peer and launch identity on reads. It rechecks the
-installation record before enrollment and attested refresh. An
-unrecoverable refresh closes the channel for fresh supervisor provisioning.
+The broker uses the same native launch check for admission, renewal and
+dispatch. File staging still checks authority at the file-access boundary.
+An unrecoverable refresh closes the channel for fresh supervisor provisioning.
 
 Use provider names `claude` and `codex` with workspace scopes `claude_cli`
 and `codex_cli` respectively. Approve the workspace fingerprint as SHA-256

@@ -120,7 +120,9 @@ pub(super) async fn complete_upload(
             .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
         let wait = deadline.saturating_duration_since(Instant::now());
         let request = session.operation_request(operation, Some(project), Some(wait))?;
-        let terminal = check.observe_issuer(crate::commands::read_issuer_reply(request).await)?;
+        let terminal = check
+            .send(crate::commands::read_issuer_reply(request))
+            .await?;
         if terminal["command_id"] != commit["command_id"] {
             return Err(refusal("SOURCE_UPLOAD_REFUSED"));
         }
@@ -138,7 +140,7 @@ pub(super) async fn upload_command(
     args: Value,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, Error> {
-    let admission = check.observe_issuer(session.admit().await)?;
+    let admission = check.send(session.admit()).await?;
     let mut proof = header::HeaderValue::from_str(admission.proof())
         .map_err(|_| Error::Protocol("invalid server command admission"))?;
     proof.set_sensitive(true);

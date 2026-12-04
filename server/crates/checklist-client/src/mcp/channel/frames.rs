@@ -3,6 +3,8 @@ use serde_json::Value;
 use std::{future::poll_fn, io, pin::pin, task::Poll};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
+use super::{cancel_request, liveness::while_shim_idle};
+
 pub async fn read_frame(
     input: &mut (impl AsyncBufRead + Unpin),
     limit: usize,
@@ -57,6 +59,82 @@ pub(super) async fn refresh_frame(
         })
     })
     .await
+}
+
+pub(super) enum RefreshRead {
+    Refreshed,
+    Frame(Option<Vec<u8>>),
+    Cancelled(Value),
+    Refused(io::Error, Option<Vec<u8>>),
+}
+
+pub(super) async fn refresh_while_reading(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buffer: &mut Vec<u8>,
+    refresh: impl Future<Output = io::Result<()>>,
+) -> io::Result<RefreshRead> {
+    let mut refresh = pin!(refresh);
+    let frame = {
+        let mut next = pin!(queued_request(reader, buffer));
+        tokio::select! {
+            biased;
+            _frame = &mut next => _frame?,
+            _result = &mut refresh => {
+                return match _result {
+                    Ok(()) => Ok(RefreshRead::Refreshed),
+                    Err(error) => Ok(RefreshRead::Refused(error, refresh_frame(next).await?)),
+                };
+            }
+        }
+    };
+    let Some(frame) = frame else {
+        return Ok(RefreshRead::Frame(None));
+    };
+    refresh_with_queued_frame(reader, buffer, frame, refresh).await
+}
+
+async fn queued_request(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buffer: &mut Vec<u8>,
+) -> io::Result<Option<Vec<u8>>> {
+    while let Some(frame) = read_frame_into(reader, FRAME_BYTES, buffer).await? {
+        let value = decode_frame(&frame)?;
+        // A cancellation can cross a reply sent before renewal began.
+        if value != cancel_request(&value["cancel_request_id"]) {
+            return Ok(Some(frame));
+        }
+    }
+    Ok(None)
+}
+
+async fn refresh_with_queued_frame(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    buffer: &mut Vec<u8>,
+    frame: Vec<u8>,
+    mut refresh: std::pin::Pin<&mut impl Future<Output = io::Result<()>>>,
+) -> io::Result<RefreshRead> {
+    let control = tokio::select! {
+        biased;
+        _control = read_frame_into(reader, FRAME_BYTES, buffer) => _control?,
+        _result = &mut refresh => return Ok(match _result {
+            Ok(()) => RefreshRead::Frame(Some(frame)),
+            Err(error) => RefreshRead::Refused(error, Some(frame)),
+        }),
+    };
+    let Some(control) = control else {
+        return Ok(RefreshRead::Frame(None));
+    };
+    let id = decode_frame(&frame)?["id"].clone();
+    if decode_frame(&control)? != cancel_request(&id) {
+        return Err(io::Error::other(
+            "unexpected control during Checklist renewal",
+        ));
+    }
+    Ok(match while_shim_idle(reader, refresh).await {
+        Some(Ok(())) => RefreshRead::Cancelled(id),
+        Some(Err(error)) => RefreshRead::Refused(error, Some(frame)),
+        None => RefreshRead::Frame(None),
+    })
 }
 
 pub fn decode_frame(bytes: &[u8]) -> io::Result<Value> {

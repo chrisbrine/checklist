@@ -106,6 +106,14 @@ struct BrokerSource {
     staging: Mutex<()>,
 }
 
+impl BrokerSource {
+    fn verify_staging(&self) -> io::Result<()> {
+        self.launch
+            .verify()
+            .map_err(|_| io::Error::other("LAUNCH_CHANGED"))
+    }
+}
+
 impl SourceCapture for BrokerSource {
     fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(std::fs::File, Value)> {
         // A timed-out blocking task may still be unwinding a Git scan.
@@ -120,18 +128,12 @@ impl SourceCapture for BrokerSource {
                     "SOURCE_CAPTURE_TIMEOUT",
                 ));
             }
-            self.verify_launch()
+            self.verify_staging()
         })?;
         Ok((
             file,
             serde_json::to_value(capture).map_err(io::Error::other)?,
         ))
-    }
-
-    fn verify_launch(&self) -> io::Result<()> {
-        self.launch
-            .verify()
-            .map_err(|_| io::Error::other("LAUNCH_CHANGED"))
     }
 
     fn stage_file(
@@ -144,14 +146,14 @@ impl SourceCapture for BrokerSource {
             .staging
             .try_lock()
             .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
-        self.verify_launch()?;
+        self.verify_staging()?;
         let staged = std::thread::scope(|scope| {
             scope
                 .spawn(|| self.launch.stage_workload_file(path, limit, deadline))
                 .join()
                 .map_err(|_| io::Error::other("FILE_ACCESS_REQUIRED"))?
         })?;
-        self.verify_launch()?;
+        self.verify_staging()?;
         Ok(staged)
     }
 
@@ -357,16 +359,14 @@ async fn serve_conversation(
     if hello != json!({"origin":origin}) {
         return Err(proof_refused());
     }
-    launch.proof.verify_holder()?;
-    launch.verify()?;
     serve_with_workspace_and_source(
         machine,
         binding,
         &mut input,
         &mut writer,
         async |_| {
-            launch.proof.verify_holder()?;
             launch.verify()?;
+            launch.proof.verify_holder()?;
             // A lost refresh needs fresh authenticated provisioning. The
             // supervisor can reopen the channel with its current machine credential.
             Ok(None)

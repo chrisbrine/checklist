@@ -122,7 +122,7 @@ async fn broker_pairs_a_machine_and_signs_the_exact_conversation_challenge() {
 
     let saved =
         pair_over_private_host_socket(&fixture, installation, key.as_ref(), approval, &code).await;
-    let machine = Machine::resume(
+    let mut machine = Machine::resume(
         fixture.server(),
         &fixture.origin,
         installation,
@@ -130,13 +130,40 @@ async fn broker_pairs_a_machine_and_signs_the_exact_conversation_challenge() {
         saved,
     )
     .unwrap();
-    let enrolled = machine.enroll(&binding()).await.unwrap();
-    assert_eq!(enrolled.session.origin(), fixture.origin);
+    let (enrolled, ready) = broker_enrollment(&mut machine).await;
+    enrolled.unwrap();
+    assert_eq!(ready, Some(json!({"ready":true})));
     assert_eq!(hits.load(Ordering::Relaxed), 1);
     assert_eq!(
         machine.lease(json!({"limit":1})).await.unwrap()["data"]["deliveries"],
         json!([])
     );
+}
+
+async fn broker_enrollment(machine: &mut Machine) -> (std::io::Result<()>, Option<Value>) {
+    use checklist_client::commands::mcp::channel::{decode_frame, read_frame, serve};
+
+    let (broker, shim) = UnixStream::pair().unwrap();
+    let host = async move {
+        let (reader, mut writer) = broker.into_split();
+        serve(
+            machine,
+            &binding(),
+            &mut BufReader::new(reader),
+            &mut writer,
+            async |_| Ok(None),
+        )
+        .await
+    };
+    let ready = async move {
+        read_frame(&mut BufReader::new(shim), 512)
+            .await
+            .unwrap()
+            .map(|frame| decode_frame(&frame).unwrap())
+    };
+    timeout(Duration::from_secs(5), async { tokio::join!(host, ready) })
+        .await
+        .unwrap()
 }
 
 struct PairingFixture {
@@ -284,7 +311,7 @@ async fn broker_refuses_to_sign_for_a_different_origin_or_incarnation() {
             mismatched_challenge_router(origin, approved, other, change_origin, finishes.clone())
         })
         .await;
-        let machine = Machine::resume(
+        let mut machine = Machine::resume(
             fixture.server(),
             &fixture.origin,
             approved,
@@ -292,10 +319,15 @@ async fn broker_refuses_to_sign_for_a_different_origin_or_incarnation() {
             credentials(MACHINE, "machine")["data"].clone(),
         )
         .unwrap();
+        let (result, ready) = broker_enrollment(&mut machine).await;
+        let error = result.unwrap_err();
         assert!(matches!(
-            machine.enroll(&binding()).await,
-            Err(Error::Invalid(_) | Error::Protocol(_))
+            error
+                .get_ref()
+                .and_then(|error| error.downcast_ref::<Error>()),
+            Some(Error::Invalid(_) | Error::Protocol(_))
         ));
+        assert!(ready.is_none());
         assert_eq!(finishes.load(Ordering::Relaxed), 0);
     }
 }
@@ -403,3 +435,9 @@ fn assert_refresh(headers: &HeaderMap, credentials: &Value) {
             .is_some_and(|header| header == expected.as_str())
     );
 }
+
+#[path = "identity_send.rs"]
+mod identity_send;
+
+#[path = "staged_send.rs"]
+mod staged_send;

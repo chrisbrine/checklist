@@ -58,13 +58,18 @@ impl ProofRelay {
             && Some(peer.started_at) == micros
     }
 
-    pub async fn deliver(&self, attempt: Uuid, sealed: &str) -> io::Result<()> {
+    pub async fn deliver(
+        &self,
+        attempt: Uuid,
+        sealed: &str,
+        check: impl Fn() -> io::Result<()>,
+    ) -> io::Result<()> {
         let refused = || io::Error::other("Claude proof delivery was not verified");
         let content = format!(
             "Checklist conversation proof. Call {CONVERSATION_PROOF_TOOL} using sealed_challenge: {sealed}"
         );
         let frame = envelope(&content, attempt, &self.reply_address).ok_or_else(refused)?;
-        match write(&self.endpoint, &frame).await {
+        match write(&self.endpoint, &frame, || check().is_ok()).await {
             PeerWrite::Written => Ok(()),
             PeerWrite::RefusedBeforeWrite | PeerWrite::Uncertain => Err(refused()),
         }

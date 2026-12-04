@@ -3,7 +3,10 @@ mod project_setup;
 
 pub use conversation_proof::{PendingConversationProof, validate_conversation_proof_reply};
 
-use super::{Error, Server, Session, bearer, read_reply, read_success, safe_segment, with_json};
+use super::{
+    Error, Server, Session, bearer, mcp::channel::LiveBinding, read_reply, read_success,
+    safe_segment, with_json,
+};
 pub use checklist_domain::identity::BrokerBinding;
 use checklist_domain::identity::{
     Audience, Digest, Envelope, PublicKey, decode_secret, encode_secret,
@@ -216,15 +219,21 @@ impl Machine {
             .header(header::AUTHORIZATION, access))
     }
 
-    /// Call only with a binding just verified by the trusted provider supervisor.
-    pub async fn enroll(&self, binding: &BrokerBinding) -> Result<Enrollment, Error> {
+    /// The verifier checks the live native binding at both HTTPS requests.
+    pub(crate) async fn enroll(
+        &self,
+        binding: &BrokerBinding,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
+    ) -> Result<Enrollment, Error> {
         binding
             .validate()
             .map_err(|_| Error::Invalid("invalid broker binding"))?;
         let value =
             serde_json::to_value(binding).map_err(|_| Error::Invalid("invalid broker binding"))?;
         let start = self.post(&["v1", "auth", "agents", "challenge"])?;
-        let challenge: Challenge = read_success(with_json(start, &value)?).await?;
+        let start = with_json(start, &value)?;
+        check.verify().await?;
+        let challenge: Challenge = read_success(start).await?;
         check_challenge(
             &self.server,
             self.installation,
@@ -244,9 +253,14 @@ impl Machine {
         let id = challenge.envelope.challenge_id;
         let (command_id, signature) = self.key.sign(challenge.envelope)?;
         let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
-        let credentials: Credentials = read_success(with_json(finish, &json!({
-            "challenge_id": id, "command_id": command_id, "binding": value, "signature": signature
-        }))?).await?;
+        let finish = with_json(
+            finish,
+            &json!({
+                "challenge_id": id, "command_id": command_id, "binding": value, "signature": signature
+            }),
+        )?;
+        check.verify().await?;
+        let credentials = read_success(finish).await?;
         self.enrollment(credentials, binding, None)
     }
 
@@ -291,10 +305,11 @@ impl Machine {
         Ok(())
     }
 
-    pub async fn refresh_session(
+    pub(crate) async fn refresh_session(
         &self,
         enrollment: &mut Enrollment,
         binding: &BrokerBinding,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<(), Error> {
         self.server.check_origin(enrollment.session.origin())?;
         if &enrollment.binding != binding {
@@ -306,6 +321,7 @@ impl Machine {
             .refresh
             .as_deref()
             .ok_or(Error::Invalid("session must re-enroll"))?;
+        check.verify().await?;
         let (finish, body) = self
             .refresh_request(
                 "agent",
@@ -315,8 +331,10 @@ impl Machine {
                 Some(binding),
             )
             .await?;
+        let finish = with_json(finish, &body)?;
+        check.verify().await?;
         enrollment.refresh = None;
-        let next = read_success(with_json(finish, &body)?).await?;
+        let next = read_success(finish).await?;
         *enrollment = self.enrollment(
             next,
             binding,
@@ -330,6 +348,7 @@ impl Machine {
         enrollment: &mut Enrollment,
         binding: &BrokerBinding,
         current_credentials: Value,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<(), Error> {
         if &enrollment.binding != binding {
             return Err(Error::Invalid(
@@ -345,7 +364,7 @@ impl Machine {
             Some((&previous.issuer_id, &previous.issuer_generation)),
         )?;
         self.credentials = Some(credentials);
-        let next = self.enroll(binding).await?;
+        let next = self.enroll(binding, check).await?;
         if next.issuer_id != enrollment.issuer_id {
             return Err(Error::Protocol(
                 "fresh enrollment changed the verified session",

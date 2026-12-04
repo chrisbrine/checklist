@@ -1,4 +1,4 @@
-use super::{Mcp, Tool};
+use super::{Mcp, Tool, channel::LiveBinding};
 use crate::commands::{Error, validate_name};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -12,6 +12,7 @@ impl Mcp {
         &mut self,
         name: &str,
         deadline: Option<Instant>,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<Option<Tool>, Error> {
         if let Some(read) = self.catalog.get(name) {
             return Ok(Some(*read));
@@ -20,7 +21,7 @@ impl Mcp {
         let mut cursors = HashSet::new();
         for _ in 0..MAX_PAGES {
             let reply = self
-                .catalog_page(&json!("checklist-catalog"), &params, deadline)
+                .catalog_page(&json!("checklist-catalog"), &params, deadline, check)
                 .await?;
             if let Some(read) = self.catalog.get(name) {
                 return Ok(Some(*read));
@@ -44,8 +45,9 @@ impl Mcp {
         id: &Value,
         params: &Value,
         deadline: Option<Instant>,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
-        let mut reply = self.http(id, "tools/list", params, deadline).await?;
+        let mut reply = self.http(id, "tools/list", params, deadline, check).await?;
         let Some(tools) = reply["result"]["tools"].as_array_mut() else {
             return Ok(reply);
         };

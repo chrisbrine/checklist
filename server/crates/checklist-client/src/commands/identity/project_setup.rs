@@ -1,9 +1,11 @@
 use super::{
-    Challenge, Credentials, Enrollment, Error, Machine, check_challenge, read_success, with_json,
+    Challenge, Credentials, Enrollment, Error, LiveBinding, Machine, check_challenge, read_success,
+    with_json,
 };
 use checklist_domain::identity::{Envelope, PROJECT_SETUP, PROJECT_SETUP_METHOD, WorkspaceSetup};
 use serde::Deserialize;
 use serde_json::{Value, json};
+use tokio::time::Instant;
 use uuid::Uuid;
 
 impl Machine {
@@ -18,25 +20,31 @@ impl Machine {
         setup: &WorkspaceSetup,
         arguments: &Value,
         command_id: Uuid,
+        check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
+        deadline: Instant,
     ) -> Result<(Value, Enrollment), Error> {
         #[derive(Deserialize)]
         struct ResultBody {
             project: Value,
             credentials: Credentials,
         }
-        let envelope = self
-            .project_setup_challenge(setup, Some(arguments), command_id)
+        let envelope = check
+            .send(self.project_setup_challenge(setup, Some(arguments), command_id))
             .await?;
         let signature = self.key.sign_envelope(&envelope)?;
         let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
-        let result: ResultBody = read_success(with_json(
+        let finish = with_json(
             finish,
             &json!({
                 "setup": setup, "arguments": arguments, "challenge_id": envelope.challenge_id,
                 "signature": signature,
             }),
-        )?)
-        .await?;
+        )?;
+        check.verify().await?;
+        if Instant::now() >= deadline {
+            return Err(Error::Network);
+        }
+        let result: ResultBody = check.observe_issuer(read_success(finish).await)?;
         let mut binding = setup.binding.clone();
         binding.roles.retain(|role| role == "worker");
         Ok((

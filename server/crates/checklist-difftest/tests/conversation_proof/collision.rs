@@ -6,9 +6,15 @@ use checklist_store_runtime::desktop_observations::{
 use checklist_store_runtime::identity::ActivityAuthority;
 use fixtures::PROJECT;
 
+async fn collision_fixture() -> Fixture {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    f
+}
+
 #[tokio::test]
 async fn conversation_proof_l2_reported_uuid_collision_flags_both_generations() {
-    let f = Fixture::new().await;
+    let f = collision_fixture().await;
     let (key, machine, binding) = desktop_machine(&f).await;
     let mut other_binding = binding.clone();
     other_binding.conversation = worker_generation(2).to_string();
@@ -40,7 +46,7 @@ async fn conversation_proof_l2_reported_uuid_collision_flags_both_generations() 
                 Some(&second),
             )
             .await,
-        "UNAUTHORIZED",
+        "FORBIDDEN",
     );
     let owner = roster_item(&f, &incumbent.issuer_id).await;
     assert_eq!(
@@ -86,7 +92,7 @@ async fn check_same_generation(
                 Some(&changed),
             )
             .await,
-        "UNAUTHORIZED",
+        "FORBIDDEN",
     );
     retry.delivery_attempt = Uuid::new_v4();
     let again = issue(f, machine, binding, &retry).await;
@@ -104,7 +110,7 @@ async fn check_same_generation(
 
 #[tokio::test]
 async fn conversation_proof_l2_reported_uuid_parallel_collision_and_retired_reuse() {
-    let f = Fixture::new().await;
+    let f = collision_fixture().await;
     let (key, machine, first) = desktop_machine(&f).await;
     let reported = Uuid::new_v4();
     let worker = |id| {
@@ -126,10 +132,10 @@ async fn conversation_proof_l2_reported_uuid_parallel_collision_and_retired_reus
         _ => panic!("expected a single reported UUID holder"),
     };
     let (mut refused, error) = refused;
-    error_code::<()>(Err(error), "UNAUTHORIZED");
+    error_code::<()>(Err(error), "FORBIDDEN");
 
     let third = worker(3);
-    error_code(deliver(&f, (&key, &machine), &third).await, "UNAUTHORIZED");
+    error_code(deliver(&f, (&key, &machine), &third).await, "FORBIDDEN");
     let history = roster_item(&f, &winner.issuer_id).await;
     let flags = history["reported_uuid_collision"].as_array().unwrap();
     assert_eq!(flags.len(), 2);
@@ -161,7 +167,7 @@ async fn conversation_proof_l2_reported_uuid_parallel_collision_and_retired_reus
 
 #[tokio::test]
 async fn conversation_proof_l2_collision_history_survives_a_full_roster_field() {
-    let f = Fixture::new().await;
+    let f = collision_fixture().await;
     let (key, machine, binding) = desktop_machine(&f).await;
     let mut first = target(worker_generation(1));
     first.reported_uuid = Some(Uuid::new_v4());
@@ -186,7 +192,7 @@ async fn conversation_proof_l2_collision_history_survives_a_full_roster_field() 
                     Some(&second),
                 )
                 .await,
-            "UNAUTHORIZED",
+            "FORBIDDEN",
         );
     }
     let durable = collision_history(&f, &f.owner).await;
@@ -314,7 +320,7 @@ async fn roster_item(f: &Fixture, session: &str) -> Value {
 
 #[tokio::test]
 async fn conversation_proof_l2_contenders_with_prior_reports_flag_reciprocal_collisions() {
-    let f = Fixture::new().await;
+    let f = collision_fixture().await;
     let (key, machine, first) = desktop_machine(&f).await;
     let mut second = first.clone();
     second.conversation = worker_generation(2).to_string();
@@ -345,8 +351,8 @@ async fn conversation_proof_l2_contenders_with_prior_reports_flag_reciprocal_col
         enroll(&first, &cross_a, &claim_a),
         enroll(&second, &cross_b, &claim_b)
     );
-    error_code(left, "UNAUTHORIZED");
-    error_code(right, "UNAUTHORIZED");
+    error_code(left, "FORBIDDEN");
+    error_code(right, "FORBIDDEN");
     let used: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.auth_challenges WHERE id IN ($1,$2) AND used_at IS NOT NULL",
     ).bind(cross_a.challenge_id).bind(cross_b.challenge_id).fetch_one(&f.pool).await.unwrap();

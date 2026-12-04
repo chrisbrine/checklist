@@ -1,10 +1,6 @@
+use super::liveness::while_shim_idle;
 use super::*;
 use crate::commands::ConversationProofTarget;
-use std::{
-    future::poll_fn,
-    pin::{Pin, pin},
-    task::{Poll, ready},
-};
 
 pub const CONVERSATION_PROOF_TOOL: &str = "checklist_conversation_proof";
 const MAX_PENDING_FRAME: usize = 4096;
@@ -19,39 +15,26 @@ pub async fn serve_pending_proof(
         &mut (impl AsyncWrite + Unpin),
     ),
     deliver: impl AsyncFnOnce(&str) -> io::Result<()>,
-    recheck: impl AsyncFnOnce() -> io::Result<()>,
+    recheck: impl AsyncFn() -> io::Result<()>,
 ) -> io::Result<(Value, Enrollment)> {
-    let pending = machine
-        .issue_conversation_proof(binding, target)
-        .await
-        .map_err(io::Error::other)?;
+    let pending = while_shim_idle(
+        reader,
+        machine.issue_conversation_proof(binding, target, &recheck),
+    )
+    .await
+    .ok_or_else(pending_closed)??;
     let deadline = pending.deadline();
     timeout_at(deadline, async {
         write_frame(writer, &json!({"ready":true})).await?;
         let request = wait_for_proof(reader, writer, pending.sealed_challenge(), deliver).await?;
-        finish_while_idle(
+        while_shim_idle(
             reader,
             machine.finish_conversation_proof(pending, &request, recheck),
         )
         .await
+        .ok_or_else(pending_closed)?
     })
     .await?
-}
-
-async fn finish_while_idle<T>(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    finish: impl Future<Output = io::Result<T>>,
-) -> io::Result<T> {
-    let mut finish = pin!(finish);
-    // Channel activity, including EOF, takes priority over proof completion.
-    poll_fn(|cx| {
-        drop(ready!(tokio::task::coop::poll_proceed(cx)));
-        if Pin::new(&mut *reader).poll_fill_buf(cx).is_ready() {
-            return Poll::Ready(Err(pending_closed()));
-        }
-        finish.as_mut().poll(cx)
-    })
-    .await
 }
 
 async fn wait_for_proof(

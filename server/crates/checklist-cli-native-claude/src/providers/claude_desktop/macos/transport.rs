@@ -9,7 +9,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncWriteExt,
     net::UnixStream,
     time::{Instant, timeout_at},
 };
@@ -39,12 +38,18 @@ pub(super) fn verified_peer(socket: &UnixStream) -> Option<Peer> {
     })
 }
 
-pub(super) async fn write(endpoint: &Endpoint, frame: &[u8]) -> PeerWrite {
+pub(super) async fn write(
+    endpoint: &Endpoint,
+    frame: &[u8],
+    binding_current: impl Fn() -> bool,
+) -> PeerWrite {
     let Some(executable) = processes::executable(endpoint.peer.pid) else {
         return PeerWrite::RefusedBeforeWrite;
     };
     let signed_peer = || {
-        process_start(endpoint.peer.pid) == Some((endpoint.peer.uid, endpoint.peer.started_at))
+        binding_current()
+            && process_start(endpoint.peer.pid)
+                == Some((endpoint.peer.uid, endpoint.peer.started_at))
             && processes::executable(endpoint.peer.pid).as_ref() == Some(&executable)
             && signature::verifies(endpoint.peer.pid, &executable, true)
             && process_start(endpoint.peer.pid)
@@ -71,21 +76,41 @@ async fn write_verified(
         return PeerWrite::RefusedBeforeWrite;
     }
     let deadline = Instant::now() + Duration::from_secs(5);
-    let Ok(Ok(mut socket)) = timeout_at(deadline, UnixStream::connect(&endpoint.path)).await else {
+    let Ok(Ok(socket)) = timeout_at(deadline, UnixStream::connect(&endpoint.path)).await else {
         return PeerWrite::RefusedBeforeWrite;
     };
-    if !signed_peer() || !current_endpoint() || verified_peer(&socket) != Some(endpoint.peer) {
-        return PeerWrite::RefusedBeforeWrite;
-    }
-    match timeout_at(deadline, socket.write_all(frame)).await {
-        Ok(Ok(()))
-            if signed_peer()
-                && current_endpoint()
-                && verified_peer(&socket) == Some(endpoint.peer) =>
-        {
-            PeerWrite::Written
+    let connected =
+        || signed_peer() && current_endpoint() && verified_peer(&socket) == Some(endpoint.peer);
+    write_checked(&socket, frame, deadline, connected).await
+}
+
+async fn write_checked(
+    socket: &UnixStream,
+    frame: &[u8],
+    deadline: Instant,
+    connected: impl Fn() -> bool,
+) -> PeerWrite {
+    let mut remaining = frame;
+    while !remaining.is_empty() {
+        if !matches!(timeout_at(deadline, socket.writable()).await, Ok(Ok(()))) {
+            return PeerWrite::Uncertain;
         }
-        _ => PeerWrite::Uncertain,
+        if !connected() || Instant::now() >= deadline {
+            break;
+        }
+        match socket.try_write(remaining) {
+            Ok(0) => return PeerWrite::Uncertain,
+            Ok(written) => remaining = &remaining[written..],
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
+            Err(_) => return PeerWrite::Uncertain,
+        }
+    }
+    if remaining.len() == frame.len() {
+        PeerWrite::RefusedBeforeWrite
+    } else if remaining.is_empty() && connected() {
+        PeerWrite::Written
+    } else {
+        PeerWrite::Uncertain
     }
 }
 
@@ -93,10 +118,10 @@ async fn write_verified(
 mod tests {
     use super::*;
     use std::cell::Cell;
-    use tokio::net::UnixListener;
+    use tokio::{io::AsyncReadExt, net::UnixListener};
 
     struct SocketFixture {
-        _listener: UnixListener,
+        listener: UnixListener,
         endpoint: Endpoint,
     }
 
@@ -109,7 +134,7 @@ mod tests {
             let pid = std::process::id();
             let (uid, started_at) = process_start(pid).unwrap();
             Self {
-                _listener: listener,
+                listener,
                 endpoint: Endpoint {
                     conversation: uuid::Uuid::new_v4(),
                     peer: Peer {
@@ -159,6 +184,16 @@ mod tests {
             checks.get() != failed_check
         })
         .await
+    }
+
+    #[tokio::test]
+    async fn claude_relay_checks_binding_again_on_the_connected_socket_before_writing() {
+        let fixture = SocketFixture::new();
+        let first = Cell::new(true);
+        let result = write_verified(&fixture.endpoint, b"fixture\n", || first.replace(false)).await;
+        assert!(matches!(result, PeerWrite::RefusedBeforeWrite));
+        let (mut receiver, _) = fixture.listener.accept().await.unwrap();
+        assert_eq!(receiver.read(&mut [0; 1]).await.unwrap(), 0);
     }
 
     #[tokio::test]
