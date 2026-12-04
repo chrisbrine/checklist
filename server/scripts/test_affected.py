@@ -1,6 +1,7 @@
 from contextlib import redirect_stdout
 from io import StringIO
 from pathlib import Path
+from subprocess import CalledProcessError
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -59,6 +60,41 @@ CLIENT_FIXTURE_BUILD = [
 
 
 class AffectedTests(unittest.TestCase):
+    def test_check_plans_start_with_the_full_quality_audit(self):
+        audit = ["./scripts/check-quality.sh", "--source-only"]
+        for paths, all_requested in (
+            ({"crates/checklist-domain/src/lib.rs"}, False),
+            ({f"{DIFF_ROOT}/tests/store_admission/main.rs"}, False),
+            ({f"{DIFF_ROOT}/src/lib.rs"}, False),
+            ({"Cargo.toml"}, False),
+            (set(), True),
+        ):
+            with self.subTest(paths=paths, all_requested=all_requested):
+                with patch("affected.workspace_packages", return_value=PACKAGES):
+                    _, commands, _ = plan(ROOT, paths, "check", all_requested)
+                self.assertEqual(commands[0], audit)
+                self.assertEqual(commands.count(audit), 1)
+
+    def test_check_run_stops_when_the_quality_audit_fails(self):
+        audit = ["./scripts/check-quality.sh", "--source-only"]
+        paths = {f"{DIFF_ROOT}/tests/store_admission/main.rs"}
+        output = StringIO()
+        with patch("affected.ROOT", ROOT), patch("affected.git_changed_paths", return_value=paths), \
+                patch("affected.workspace_packages", return_value=PACKAGES), \
+                patch("affected.subprocess.run", side_effect=CalledProcessError(1, audit)) as run, \
+                patch("sys.argv", ["affected.py", "--run"]), redirect_stdout(output):
+            self.assertEqual(main(), 1)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args, (audit,))
+        self.assertIn(" ".join(audit), output.getvalue().splitlines())
+
+    def test_build_and_test_modes_keep_their_selected_cargo_operations(self):
+        for mode in ("build", "test"):
+            with self.subTest(mode=mode):
+                commands = self.planned("crates/checklist-objects/src/lib.rs", mode)
+                self.assertTrue(commands)
+                self.assertTrue(all(command[0] == "cargo" for command in commands))
+
     def test_native_and_agent_service_gate_requirements(self):
         database = ("CHECKLIST_TEST_DATABASE_URL",)
         self.assertEqual(SERVICE_GATES["native_cli"], database + (
@@ -218,10 +254,11 @@ class AffectedTests(unittest.TestCase):
                 ):
                     with self.subTest(path=path, mode=mode):
                         _, commands, _ = plan(root, {path}, mode, routes=routes)
-                        for command in commands:
+                        cargo_commands = [command for command in commands if command[0] == "cargo"]
+                        for command in cargo_commands:
                             targets = {value for flag, value in zip(command, command[1:]) if flag == "--test"}
                             self.assertEqual(targets, expected)
-                        self.assertTrue(commands)
+                        self.assertTrue(cargo_commands)
 
     def test_git_diff_collects_tracked_and_untracked_external_inputs(self):
         with patch("affected.subprocess.check_output", side_effect=(
@@ -362,6 +399,7 @@ class AffectedTests(unittest.TestCase):
                 commands = self.planned(f"{DIFF_ROOT}/{path}", "check")
                 flags = ["--locked", "-p", "checklist-difftest", "--test", "store_admission"]
                 self.assertEqual(commands, [
+                    ["./scripts/check-quality.sh", "--source-only"],
                     ["cargo", "clippy", *flags, "--", "-D", "warnings"],
                     ["cargo", "test", *flags],
                 ])

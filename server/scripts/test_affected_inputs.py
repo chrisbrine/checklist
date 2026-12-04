@@ -252,7 +252,7 @@ class LinuxAuditTests(unittest.TestCase):
     def test_worker_mounts_prebuilt_target_and_source_read_only(self):
         setup = REMOTE.split("\ncargo_mounts=()\n", 1)[1].split("\nif $has_recovery_probe", 1)[0]
         command = ('cargo_mounts=() cargo_env=(-e CARGO_HOME=/scratch/cargo)\nrole=$1\n'
-                   'shared=/fixture/shared lane=/fixture/lane has_server_base=true\n'
+                   'shared=/fixture/shared lane=/fixture/lane has_server_base=true has_native_cli=false\n'
                    + setup + '\nprintf "mount %s\\n" "${cargo_mounts[@]}"\n'
                              'printf "env %s\\n" "${cargo_env[@]}"\n')
         for role in ("single", "build", "test"):

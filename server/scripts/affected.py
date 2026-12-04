@@ -502,6 +502,10 @@ def plan(root, paths, mode, all_requested=False, *, routes=None):
 
     selected.workspace = all_requested or bool(workspace_inputs)
     commands = list(selected.commands())
+    if mode == "check" and commands:
+        # Source caps and limits for the whole workspace (about 25 s warm). The selected Cargo operations below run Clippy for
+        # the selected crates; the full gate keeps the workspace-wide strict Clippy and the Linux audit.
+        commands.insert(0, ["./scripts/check-quality.sh", "--source-only"])
     if selected.workspace:
         reason = "--all requested" if all_requested else f"changed {', '.join(sorted(workspace_inputs))}"
         return f"Whole workspace ({reason}).", commands, set(SERVICE_GATES)
@@ -515,7 +519,7 @@ def main():
     parser.add_argument("--base", default="HEAD", help="Git commit to diff against (default HEAD)")
     parser.add_argument("--all", action="store_true", help="select the whole workspace")
     parser.add_argument("--mode", choices=("check", "build", "test"), default="check",
-                        help="plan Clippy and tests (default), compile only, or test only")
+                        help="plan the quality audit, Clippy and tests (default), compile only, or test only")
     parser.add_argument("--run", action="store_true", help="execute the printed commands")
     parser.add_argument("--service-gates", action="store_true",
                         help="print only the selected service gate names")

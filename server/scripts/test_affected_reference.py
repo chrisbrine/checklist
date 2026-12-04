@@ -90,6 +90,8 @@ def selections(planner, root, paths, mode, **options):
     _, commands, gates = planner.plan(root, paths, mode, **options)
     selected = {("service", gate, planner.missing_service_input(gate) or "") for gate in gates}
     for command in commands:
+        if command[0] != "cargo":
+            continue
         operation = command[1]
         options = (*(flag for flag in ("--all-targets", "--no-run") if flag in command),
                    *sorted(flags(command, "--features")))

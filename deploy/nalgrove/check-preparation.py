@@ -398,14 +398,14 @@ def check_backup_views(stack):
     guard = runpy.run_path(str(stack / "check-backup.py"))
     mount = guard["Mount"]
     backup = "/backups/checklist"
-    pool = mount("0:47", "/", "/mnt/pool", ["rw"], "btrfs")
+    pool = mount("0:47", "/", "/mnt/pool", ["rw"], "btrfs", "/dev/fixture-pool")
     mounts = [
-        mount("0:47", "/", "/pool", ["ro"], "btrfs"),
-        mount("0:47", "/backups", "/alias", ["ro"], "btrfs"),
-        mount("0:47", backup, "/renamed", ["ro"], "btrfs"),
-        mount("0:47", backup + "/nested", "/child", ["ro"], "btrfs"),
-        mount("0:47", backup + "-elsewhere", "/sibling", ["ro"], "btrfs"),
-        mount("0:82", backup, "/other-filesystem", ["ro"], "btrfs"),
+        mount(pool.device, "/", "/pool", ["ro"], pool.kind, pool.source),
+        mount(pool.device, "/backups", "/alias", ["ro"], pool.kind, pool.source),
+        mount(pool.device, backup, "/renamed", ["ro"], pool.kind, pool.source),
+        mount(pool.device, backup + "/nested", "/child", ["ro"], pool.kind, pool.source),
+        mount(pool.device, backup + "-elsewhere", "/sibling", ["ro"], pool.kind, pool.source),
+        mount("0:82", backup, "/other-filesystem", ["ro"], "btrfs", "/dev/fixture-other"),
     ]
     coordinates = guard["coordinates"]("/mnt/pool" + backup, [pool])
     assert coordinates == ("0:47", backup)
