@@ -185,7 +185,7 @@ final class WatchTests: XCTestCase {
         try await waitForWatch { model.detail.value?.primary["id"].string == member.id.id }
         model.setPanel(.evidence)
         try await waitForWatch { model.detail.value?.sections["Work & evidence"] != nil }
-        XCTAssertEqual(model.detail.value?.sections["Work & evidence"]?["reviews"].array.first?["manifest_id"].string,
+        XCTAssertEqual(model.detail.value?.sections["Work & evidence"]?["collections"]["reviews"].array.first?["manifest_id"].string,
                        "manifest-old")
 
         model.setPanel(.history)
@@ -268,8 +268,8 @@ final class WatchTests: XCTestCase {
         case "/v1/projects/p/tickets/active": reply.json(["data": WatchFixture.record("active", "p", "active")])
         case "/v1/projects/p/tickets/active/relations": reply.json(["data": ["relations": []]])
         case "/v1/projects/p/tickets/active/context":
-            reply.json(["data": ["manifests": [["id": "manifest-current"], ["id": "manifest-old"]],
-                                 "reviews": [["id": "review-old", "manifest_id": "manifest-old", "verdict": "pass"]]]])
+            let verdict = ["id": "review-old", "manifest_id": "manifest-old", "verdict": "pass", "project_id": "p", "task_id": "active"]
+            reply.json(["data": ["task": WatchFixture.record("active", "p", "active"), "project_id": "p", "collections": ["reviews": [verdict]]]])
         case "/v1/projects/p/tickets/active/health": reply.json(["data": ["state": "progressing"]])
         case "/v1/projects/p/history" where args["task_id"] == "active":
             if args["cursor"] == "history-next" {

@@ -1,4 +1,6 @@
 //! Authenticated compatibility boundary for native desktop services.
+mod hints;
+pub use super::IdentityService as HintIdentity;
 use super::{AgentAction, AuthError, IdentityService, Subject, owner::check_agent_project};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::Scope;
@@ -12,6 +14,7 @@ pub use checklist_store_native_service::desktop_observations::{
     Observation, ObservationFailureReceipt, OpenOutcome, ProcessProof, RegistryProof, RelayResult,
     Target,
 };
+pub use hints::{DeliveryHint, HintAuthority, HintPage, HintScope};
 use serde_json::Value;
 use sqlx::PgConnection;
 use uuid::Uuid;

@@ -25,15 +25,18 @@ class StageTests(unittest.TestCase):
 
         def fake_tool(*args):
             output = str(products).encode() if args[-1] == "--show-bin-path" else b""
-            return SimpleNamespace(stdout=output)
+            return SimpleNamespace(stdout=output, stderr=b"CodeDirectory flags=0x10000(runtime)")
 
+        permits = fixture / "permits.plist"
+        permit_rows = {"ChecklistMachineApprovalPermits": [self.permit()]}
+        permits.write_bytes(plistlib.dumps(permit_rows))
         args = SimpleNamespace(production=True, window_smoke=False, universal=False,
-                               cli=fixture / "checklist", configuration="release")
+                               cli=fixture / "checklist", configuration="release", permits=permits)
         with (patch.object(stage, "LANE", fixture), patch.object(stage, "INSTALLED", fixture / "absent"),
               patch.object(stage, "signing_identity", return_value="test"),
-              patch.object(stage, "team", return_value="TEST123456"),
+              patch.object(stage, "team", return_value=stage.PROD_TEAM),
               patch.object(stage, "verify_arch", return_value=["arm64", "x86_64"]),
-              patch.object(stage, "run", side_effect=fake_tool),
+              patch.object(stage, "run", side_effect=fake_tool) as run,
               patch.object(stage, "run_bounded", return_value=0),
               patch.object(stage, "sign") as sign, contextlib.redirect_stdout(io.StringIO())):
             stage.stage(args)
@@ -44,7 +47,43 @@ class StageTests(unittest.TestCase):
         self.assertEqual({item.name for item in contents.iterdir()}, {"Info.plist", "MacOS", "Resources"})
         self.assertEqual((contents / "MacOS/checklist").read_bytes(), b"cli")
         self.assertEqual(sign.call_args.args, (contents.parent, "test", stage.PROD_ID))
-        self.assertEqual(sign.call_args.kwargs, {})
+        self.assertEqual(sign.call_args.kwargs, {"hardened_runtime": True,
+                                                 "requirement": stage.production_requirement(stage.PROD_ID)})
+        nested = sign.call_args_list[1]
+        self.assertEqual(nested.kwargs, {"hardened_runtime": True,
+                                         "requirement": stage.production_requirement(stage.PROD_ID + ".cli")})
+        self.assertEqual(info["ChecklistMachineApprovalPermits"], permit_rows["ChecklistMachineApprovalPermits"])
+        runtime_displays = [call.args for call in run.call_args_list if "--verbose=4" in call.args]
+        self.assertEqual([call[3] for call in runtime_displays], ["arm64", "x86_64", "arm64", "x86_64"])
+
+    def test_runtime_and_entitlements_checked_for_each_executable_slice(self):
+        requirement = stage.production_requirement(stage.PROD_ID)
+        results = [SimpleNamespace(stderr=b"flags=0x10000(runtime)", stdout=b""),
+                   SimpleNamespace(stderr=b"flags=0x0(none)", stdout=b"")]
+        test = SimpleNamespace(stderr=b"flags=0x10000(runtime)", stdout=b"")
+        with patch.object(stage, "run", side_effect=[test, results[0], test, results[1]]):
+            with self.assertRaisesRegex(ValueError, "lacks Hardened Runtime"):
+                stage.verify_signed(Path("app"), ["arm64", "x86_64"], requirement)
+        injected = SimpleNamespace(stdout=plistlib.dumps({"com.apple.security.get-task-allow": False}))
+        with patch.object(stage, "run", side_effect=[test, test, injected]):
+            with self.assertRaisesRegex(ValueError, "unexpected entitlements"):
+                stage.verify_signed(Path("app"), ["arm64"], requirement)
+
+    def test_machine_permit_input_refuses_cross_route_reuse_and_unexpected_fields(self):
+        fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
+        self.addCleanup(self.retire, fixture)
+        path = fixture / "permit.plist"
+        shared = self.permit()
+        for data in ({"ChecklistMachineApprovalPermits": [shared], "ChecklistMachineRevocationPermits": [shared]},
+                     {"ChecklistMachineApprovalPermits": [{**shared, "unexpected": "unpermitted"}]},
+                     {"ChecklistMachineGrantPermits": [{**shared, "authority_epoch": "01"}]}):
+            path.write_bytes(plistlib.dumps(data))
+            with self.assertRaises(ValueError):
+                stage.approval_permits(path)
+
+    def permit(self):
+        return {"id": "00000000-0000-4000-8000-000000000001", "intent_sha256": "0" * 64,
+                "owner_issuer": "00000000-0000-4000-8000-000000000002", "authority_epoch": "1"}
 
     def test_production_requires_cli_and_window_smoke_refuses_it(self):
         for production, cli, error in [(True, None, "universal CLI"), (False, Path("cli"), "only the app")]:
@@ -115,6 +154,7 @@ class StageTests(unittest.TestCase):
         attempts = []
         hash_file = stage.sha
         copy_file = shutil.copy2
+        source_snapshot = {"fixture.swift": hashlib.sha256(b"fixed test source").hexdigest()}
 
         def hash_with_competitor(path):
             if path == product:
@@ -127,13 +167,14 @@ class StageTests(unittest.TestCase):
             return copy_file(source, destination)
 
         args = SimpleNamespace(production=False, window_smoke=True, universal=False,
-                               cli=None, configuration="debug")
+                               cli=None, configuration="debug", permits=None)
         with (patch.object(stage, "LANE", lane), patch.object(stage, "INSTALLED", fixture / "absent"),
               patch.object(stage, "signing_identity", return_value="test"),
               patch.object(stage, "team", return_value="TEST123456"),
               patch.object(stage, "verify_arch", return_value=["arm64"]),
               patch.object(stage, "run", side_effect=fake_tool),
               patch.object(stage, "run_bounded", return_value=0, create=True),
+              patch.object(stage, "sources", return_value=source_snapshot),
               patch.object(stage, "sign"), patch.object(stage, "sha", side_effect=hash_with_competitor),
               patch.object(shutil, "copy2", side_effect=copy_with_competitor),
               contextlib.redirect_stdout(io.StringIO())):
@@ -162,7 +203,7 @@ sys.exit(subprocess.run(sys.argv[1:], close_fds=False, timeout=4).returncode)
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], stage.SMOKE_ID)
         self.assertEqual(manifest["app_input_sha256"], hashlib.sha256(built).hexdigest())
-        self.assertEqual(manifest["inputs"], stage.sources())
+        self.assertEqual(manifest["inputs"], source_snapshot)
         self.assertEqual(manifest["source_sha256"],
                          hashlib.sha256(plistlib.dumps(manifest["inputs"], sort_keys=True)).hexdigest())
 

@@ -8,14 +8,15 @@ use axum::{
 };
 use checklist_domain::identity::identifier_valid;
 use checklist_object_operations::versions::{
-    Authority, Issuer, Objects,
-    missing::{self, Census, Observation, Selection},
+    Authority, Error as ObjectsError, Issuer, Objects,
+    missing::{self, Census, Family},
 };
 use checklist_store_core::{AuthError, Error, Identity, Lane, check_identity};
 use checklist_store_runtime::identity::IdentityService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sqlx::{Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
+mod catalog_settlement;
 mod inventory;
 mod report;
 use report::{Lists, report};
@@ -231,19 +232,79 @@ fn census_lane(error: AuthError) -> Failure {
     }
 }
 
+#[derive(Clone)]
+pub(super) struct Settlement(Selection);
+
+#[derive(Clone)]
+enum Selection {
+    Project(missing::Selection),
+    Catalog(catalog_settlement::Selection),
+}
+
+impl Settlement {
+    pub(super) fn parse(args: Value, original: bool) -> Result<Self, ObjectsError> {
+        if !original && args["family"] == Family::HistoricalBackupCatalog.name() {
+            return catalog_settlement::Selection::parse(args)
+                .map(Selection::Catalog)
+                .map(Self);
+        }
+        missing::Selection::parse(args, original)
+            .map(Selection::Project)
+            .map(Self)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct Inspected(Observation);
+
+#[derive(Clone)]
+enum Observation {
+    Project(Box<missing::Observation>),
+    Catalog(catalog_settlement::Observation),
+}
+
 pub(super) async fn observe(
     identity: &IdentityService,
     objects: &Objects,
     caller: &Caller<'_>,
     issuer: &Issuer<'_>,
     project: &str,
-    selection: &Selection,
-) -> Result<Observation, Failure> {
+    selection: &Settlement,
+) -> Result<Inspected, Failure> {
+    if matches!(selection.0, Selection::Catalog(_)) && !issuer.owner {
+        return Err(Error::Unauthorized.into());
+    }
     let (mut db, _) = identity
         .authenticate_transaction(caller.access, caller.subject.audience())
         .await?;
     let authority = issuer.lock(&mut db, project).await?;
-    let target = missing::prepare_observation(&mut db, project, selection).await?;
-    db.commit().await.map_err(Error::from)?;
-    Ok(target.inspect(objects, project, authority).await)
+    let observation = match &selection.0 {
+        Selection::Catalog(selection) => Observation::Catalog(
+            catalog_settlement::observe(db, selection, objects, authority).await?,
+        ),
+        Selection::Project(selection) => {
+            let target = missing::prepare_observation(&mut db, project, selection).await?;
+            db.commit().await.map_err(Error::from)?;
+            Observation::Project(Box::new(target.inspect(objects, project, authority).await))
+        }
+    };
+    Ok(Inspected(observation))
+}
+
+pub(super) async fn settle(
+    db: &mut PgConnection,
+    project: &str,
+    issuer: &Issuer<'_>,
+    selection: &Settlement,
+    observation: &Inspected,
+) -> Result<(Value, bool), ObjectsError> {
+    match (&selection.0, &observation.0) {
+        (Selection::Catalog(selection), Observation::Catalog(observation)) => {
+            catalog_settlement::settle(db, project, issuer, selection, observation).await
+        }
+        (Selection::Project(selection), Observation::Project(observation)) => {
+            missing::settle(db, project, issuer, selection, observation).await
+        }
+        _ => Err(ObjectsError::Conflict),
+    }
 }

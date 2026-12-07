@@ -4,8 +4,9 @@ mod health;
 mod history;
 mod stream;
 
-use checklist_store_activity::Cursor;
-pub use checklist_store_activity::{CursorKey, EventPage, HistoryQuery, HistorySubject, Start};
+pub use checklist_store_activity::{
+    Cursor, CursorKey, EventPage, HistoryQuery, HistorySubject, Start,
+};
 pub use health::{
     HealthAnswer, HealthFacts, HealthLookup, HealthTarget, Progress, health_get, health_respond,
     observe_activity_health, reconcile_health_reply, validate_settings,

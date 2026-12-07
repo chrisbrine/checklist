@@ -27,6 +27,7 @@ public struct OwnerInboxView: View {
     @State private var linkIssue: String?
     @Environment(\.ownerInboxLink) private var link
     @State private var showTickets = false
+    @FocusState private var searchFocused: Bool
 
     public init(
         model: OwnerInboxModel, client: ChecklistClient, visibleProjects: Set<OpaqueID>?,
@@ -57,9 +58,15 @@ public struct OwnerInboxView: View {
         }
         .onAppear { model.setOpen(true) }
         .onChange(of: model.revokedProjects, discardInvisibleSelection)
+        .onChange(of: model.scopeRefused, discardInvisibleSelection)
         .onChange(of: visibleProjects, discardInvisibleSelection)
         .onChange(of: showTickets) { _, show in if show { selected = nil } }
         .task(id: link) { await followLink() }
+        .toolbar {
+            Button("Find", systemImage: "magnifyingglass") { searchFocused = true }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(showTickets)
+        }
     }
 
     private func followLink() async {
@@ -81,6 +88,25 @@ public struct OwnerInboxView: View {
     private var selection: InboxEntry? { selected.flatMap { allows($0) ? $0 : nil } }
 
     private var inboxList: some View {
+        VStack(alignment: .leading, spacing: Spacing.group) {
+            searchField
+            queue
+        }
+        .padding(.horizontal, Spacing.page)
+    }
+
+    private var searchField: some View {
+        HStack(spacing: Spacing.tight) {
+            TextField("Search Human Requests", text: Binding(get: { model.searchText }, set: model.search))
+                .textFieldStyle(.roundedBorder).focused($searchFocused)
+            if !model.searchText.isEmpty {
+                Button("Clear search", systemImage: "xmark.circle.fill") { model.search(""); searchFocused = true }
+                    .labelStyle(.iconOnly).buttonStyle(.borderless)
+            }
+        }
+    }
+
+    private var queue: some View {
         OwnerInboxQueue(status: Binding(get: { model.status }, set: selectStatus),
                         entries: model.entries.filter(allows), history: model.mediaHistory.filter(allows),
                         selected: selection?.id) { selected = $0 }
@@ -91,7 +117,6 @@ public struct OwnerInboxView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if let issue = model.issue { OwnerIssueBanner(issue, retry: model.invalidate).padding(.bottom, Spacing.small) }
             }
-            .padding(.horizontal, Spacing.page)
     }
 
     private var pagingButton: some View {
@@ -107,7 +132,8 @@ public struct OwnerInboxView: View {
             if model.loading {
                 ProgressView("Loading Needs You…")
             } else if model.issue == nil {
-                OwnerInboxEmptyState(status: model.status)
+                if model.searchTerm != nil { Text("No matching requests").foregroundStyle(.secondary) }
+                else { OwnerInboxEmptyState(status: model.status) }
             }
         }
     }
@@ -147,7 +173,7 @@ public struct OwnerInboxView: View {
     }
 
     private func allows(_ entry: InboxEntry) -> Bool {
-        guard model.allows(entry) else { return false }
+        guard !model.scopeRefused, model.allows(entry) else { return false }
         if entry.id.kind == .media, entry.status == .answered {
             return entry.id.project.opaqueID.map { visibleProjects?.contains($0) == true } == true
         }

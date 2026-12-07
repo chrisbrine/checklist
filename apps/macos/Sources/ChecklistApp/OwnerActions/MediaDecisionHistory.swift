@@ -31,7 +31,9 @@ import Foundation
     }
 
     static func entries(using client: ChecklistClient) async throws -> [InboxEntry] {
-        try await linkedReferences(using: client, includeRevoked: false).map(InboxEntry.init(recoveringDecision:))
+        try await linkedReferences(using: client, includeRevoked: false).map {
+            InboxEntry(mediaReceipt: $0.project, round: $0.round, item: $0.item, target: $0.target)
+        }
     }
 
     private static func linkedReferences(using client: ChecklistClient, includeRevoked: Bool) async throws -> [Reference] {

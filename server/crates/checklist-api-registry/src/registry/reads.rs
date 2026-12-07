@@ -12,7 +12,7 @@ use super::{Registry, bearer, no_store};
 use axum::{
     Router,
     extract::{Path, Query, Request, State},
-    http::StatusCode,
+    http::{Extensions, StatusCode},
     response::Response,
     routing::{get, post},
 };
@@ -22,7 +22,7 @@ use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
 use checklist_store_runtime::identity::ActivityAuthority;
 use serde::Deserialize;
-use serde_json::json;
+use serde_json::{Value, json};
 
 pub(super) const SESSION_LIST: &str = "/v1/projects/{project_id}/sessions";
 pub(super) const POLICY_PREVIEW: &str = "/v1/commands/policy_preview";
@@ -115,10 +115,7 @@ async fn workflow(
             .await
     }
     .await;
-    match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.refused_read(&parts.extensions, error),
-    }
+    read_result(&registry, &parts.extensions, result)
 }
 
 async fn session_list(
@@ -139,9 +136,17 @@ async fn session_list(
             .await
     }
     .await;
+    read_result(&registry, &parts.extensions, result)
+}
+
+fn read_result(
+    registry: &Registry,
+    extensions: &Extensions,
+    result: Result<Value, ReadError>,
+) -> Response {
     match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.refused_read(&parts.extensions, error),
+        Ok(data) => registry.json(extensions, &json!({"data":data}), StatusCode::OK),
+        Err(error) => registry.refused_read(extensions, error),
     }
 }
 
@@ -165,10 +170,7 @@ async fn policy_preview(State(registry): State<Registry>, request: Request) -> R
         registry.read_named(access, "policy_preview", &args).await
     }
     .await;
-    match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.refused_read(&parts.extensions, error),
-    }
+    read_result(&registry, &parts.extensions, result)
 }
 
 async fn review_prepare(State(registry): State<Registry>, request: Request) -> Response {
@@ -182,18 +184,10 @@ async fn review_prepare(State(registry): State<Registry>, request: Request) -> R
             .await
             .map_err(|_| Error::InvalidInput)?;
         let args = checklist_api::review::decode_command_args(&body)?;
-        registry
-            .0
-            .config
-            .identity
-            .workflow_read(access, args["project_id"].as_str(), "review_prepare", &args)
-            .await
+        registry.read_named(access, "review_prepare", &args).await
     }
     .await;
-    match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.refused_read(&parts.extensions, error),
-    }
+    read_result(&registry, &parts.extensions, result)
 }
 
 pub(super) fn stream_router(registry: Registry) -> Router {
@@ -443,10 +437,7 @@ async fn query(
             .await
     }
     .await;
-    match result {
-        Ok(data) => registry.json(&parts.extensions, &json!({"data":data}), StatusCode::OK),
-        Err(error) => registry.refused_read(&parts.extensions, error),
-    }
+    read_result(&registry, &parts.extensions, result)
 }
 
 #[cfg(test)]

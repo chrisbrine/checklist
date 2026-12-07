@@ -10,6 +10,15 @@ pub fn catalog_capabilities(role: &str) -> std::collections::BTreeSet<&'static s
         .collect()
 }
 
+pub(in crate::registry) fn known_agent_capability(name: &str) -> bool {
+    name == checklist_domain::identity::CODEX_HANDOFF_REPORT_CAPABILITY
+        || tools()
+            .iter()
+            .flat_map(|tool| &tool.actions)
+            .chain(commands::agent_actions(name).iter())
+            .any(|action| action.capability == name)
+}
+
 impl Registry {
     pub(super) async fn catalog(&self, access: &str) -> Result<Vec<Value>, AuthError> {
         let mut catalog = Vec::new();

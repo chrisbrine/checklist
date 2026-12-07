@@ -4,7 +4,7 @@ pub mod limits;
 
 use axum::{
     Json,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use serde::{Deserialize, Deserializer};
@@ -16,6 +16,42 @@ pub type ReserveOutput =
 
 #[derive(Clone, Copy)]
 pub struct BoundedRawOutput;
+
+/// Revalidate a representation from a currently authorized read.
+pub fn conditional_read(
+    headers: &HeaderMap,
+    etag: &str,
+    cacheable: bool,
+    send: impl FnOnce() -> Response,
+) -> Response {
+    let matches = cacheable
+        && headers.get_all(header::IF_NONE_MATCH).iter().any(|field| {
+            field.to_str().is_ok_and(|tags| {
+                tags.split(',')
+                    .map(str::trim)
+                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
+            })
+        });
+    let mut response = if matches {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        send()
+    };
+    if response.status().is_success() || matches {
+        if let Ok(etag) = HeaderValue::from_str(etag) {
+            response.headers_mut().insert(header::ETAG, etag);
+        }
+        let control = if cacheable {
+            "private, no-cache"
+        } else {
+            "no-store"
+        };
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static(control));
+    }
+    response
+}
 
 pub fn unavailable_receipt(command_id: &str) -> Value {
     json!({"command_id":command_id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}})

@@ -32,38 +32,69 @@ package struct OverviewSummary: Sendable {
         return try query.request(cursor: cursor, generation: generation, surfaceOverride: "overview")
     }
 
-    package func projectCount(_ project: WatchID, selection: WatchID?) -> Int64? {
-        if let selection { return project == selection ? tickets.matched : nil }
-        guard tickets.next == nil, tickets.matched == tickets.tasks.count else { return nil }
-        return Int64(tickets.tasks.filter { $0.id.project.opaqueID == project.project.opaqueID }.count)
+    static func read(scope: DashboardScope, text: String, cursor: String?) async -> DashboardRead<Self> {
+        await DashboardRead.fetch(cursor: cursor) {
+            let query = try query(project: scope.project?.project, text: text, cursor: cursor,
+                                  generation: scope.generation)
+            let value = try await scope.read(query).decode(WatchValue.self)
+            return try Self(value, allowed: scope.allowed, project: scope.project?.project)
+        }
     }
 }
 
 enum OverviewGroup: String, CaseIterable, Identifiable, Sendable {
-    case review = "needs_review", pickup = "needs_pickup", active = "needs_active"
-    case quiet = "needs_quiet", recovery = "needs_recovery", today = "needs_done_today"
+    case projectCounts = "project_counts", review = "needs_review", pickup = "needs_pickup", active = "needs_active"
+    case quiet = "needs_quiet", recovery = "needs_recovery"
     case recentReviews = "recent_reviews", completion = "completed_since"
 
     var id: Self { self }
 
     var title: String {
         switch self {
+        case .projectCounts: "Projects"
         case .review: "Ready for review"
         case .pickup: "Ready for pickup"
         case .active: "Active work"
         case .quiet: "Stale checkpoints"
         case .recovery: "Recovery or blocked"
-        case .today: "Done today"
         case .recentReviews: "Latest review results"
         case .completion: "Completed since your last visit"
         }
     }
 
     static var work: [Self] { [.active, .quiet, .recovery] }
+
+    var emptyMessage: String {
+        switch self {
+        case .projectCounts: "No projects"
+        case .review: "No tickets ready for review"
+        case .pickup: "No tickets ready for pickup"
+        case .active: "No active work"
+        case .quiet: "No stale checkpoints"
+        case .recovery: "No tickets blocked or in need of recovery"
+        case .recentReviews: "No review results yet"
+        case .completion: "Nothing completed since your last visit"
+        }
+    }
+
+    func read(scope: DashboardScope, since: Date, cursor: String?) async -> DashboardRead<DashboardWorkspacePage> {
+        await DashboardRead.fetch(cursor: cursor) {
+            var query = DashboardWorkspaceRequest(surface: rawValue, project: scope.project?.project)
+            query.cursor = cursor
+            query.limit = 50
+            if self == .completion { query.since = OverviewDigest.wireTime(since) }
+            let value = try await scope.read(query.query(generation: scope.generation)).decode(WatchValue.self)
+            return try DashboardWorkspacePage(value, surface: rawValue, allowed: scope.allowed)
+        }
+    }
 }
 
 struct OverviewGroups: Sendable {
     let pages: [OverviewGroup: DashboardWorkspacePage]
+
+    static let empty = Self(pages: [:])
+
+    private init(pages: [OverviewGroup: DashboardWorkspacePage]) { self.pages = pages }
 
     init(_ value: WatchValue, allowed: Set<OpaqueID>) throws {
         guard value["workspace_version"].integer == 1, value["surface"].string == "overview",
@@ -74,6 +105,19 @@ struct OverviewGroups: Sendable {
             pages[group] = try DashboardWorkspacePage(page, surface: group.rawValue, allowed: allowed)
         }
         self.pages = pages
+    }
+
+    static func read(scope: DashboardScope, since: Date) async -> DashboardRead<Self> {
+        await DashboardRead.fetch(cursor: nil) {
+            var query = DashboardWorkspaceRequest(surface: "overview", project: scope.project?.project)
+            query.since = OverviewDigest.wireTime(since)
+            let value = try await scope.read(query.query(generation: scope.generation)).decode(WatchValue.self)
+            return try Self(value, allowed: scope.allowed)
+        }
+    }
+
+    var hasAttention: Bool {
+        (OverviewGroup.work + [.review, .pickup]).allSatisfy { pages[$0] != nil }
     }
 }
 
@@ -91,6 +135,6 @@ package enum OverviewDigest {
     }
 
     static func wireTime(_ date: Date) -> String {
-        date.formatted(.iso8601)
+        date.formatted(Date.ISO8601FormatStyle(includingFractionalSeconds: true))
     }
 }

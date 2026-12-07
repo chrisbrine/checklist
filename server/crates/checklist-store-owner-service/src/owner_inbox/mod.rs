@@ -30,6 +30,7 @@ use checklist_store_media_authoring as media;
 use checklist_store_projects::ReadError;
 use checklist_store_review_mutations::review::{
     Archives, DirectionProof, owner_context_with_archives, owner_direction_cursor,
+    prepare_review_reply,
 };
 use ring::digest::{Context, SHA256};
 use serde::Deserialize;
@@ -287,7 +288,7 @@ pub async fn review_projection(
     {
         return review_context(proof, db, read.project, read.request, read.principal).await;
     }
-    let mut result = owner_context_with_archives(
+    let result = owner_context_with_archives(
         db,
         read.project,
         read.request,
@@ -297,7 +298,7 @@ pub async fn review_projection(
     )
     .await?;
     if read.method == "review_prepare" {
-        result["mode"] = json!("copy_instruction");
+        return prepare_review_reply(result, read.args);
     }
     Ok(result)
 }
@@ -313,8 +314,15 @@ async fn review_context(
         .await?
         .ok_or(Error::NotFound)?;
     let task = projection["task"]["id"].as_str().ok_or(Error::Conflict)?;
+    let manifest = projection["target_manifest"]["id"]
+        .as_str()
+        .ok_or(Error::Conflict)?;
+    let previous =
+        checklist_store_owner::retained_inspection::prior_review(db, project, task, manifest)
+            .await?;
     projection["direction_cursor"] =
         json!(owner_direction_cursor(proof, db, project, task, principal).await?);
+    projection["previous_inspection_targets"] = json!(previous);
     Ok(projection)
 }
 

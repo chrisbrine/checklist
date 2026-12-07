@@ -23,10 +23,13 @@ package struct GroupActionStrip: View {
 
     package var body: some View {
         if let group = try? GroupRecord(kind: kind, id: id, value: record) {
-            buttons(group)
-                .sheet(item: $dialog) { selection in
-                    sheet(selection, group: group)
+            VStack(alignment: .leading, spacing: Spacing.control) {
+                if kind == .triage {
+                    TriageOrchestrationControls(group: group, gateway: GroupGateway(client: client, project: id.project))
                 }
+                buttons(group)
+            }
+            .sheet(item: $dialog) { selection in sheet(selection, group: group) }
         }
     }
 

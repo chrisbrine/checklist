@@ -1,3 +1,5 @@
+mod inspection;
+
 use super::{Error, PgConnection, ReadError, Value, WorkspaceCursorKey, json};
 use checklist_domain::identity::Digest;
 use checklist_store_admission::proof::AdmissionKey;
@@ -47,6 +49,9 @@ pub async fn extend_ticket_history(
         return Err(Error::CursorReset.into());
     }
     let binding = json!([input.binding, input.project, input.task, revision]);
+    if input.args.get("inspection_manifest_id").is_some() {
+        return inspection::page(db, key, &input, &binding, result).await;
+    }
     let scope = key.scope(&binding, "owner-ticket-context", PAGE_ROWS)?;
     let token = input.args["history_cursor"].as_str();
     let boundary = token.map(|token| key.open(&scope, token)).transpose()?;
@@ -59,15 +64,16 @@ pub async fn extend_ticket_history(
         .as_ref()
         .zip(position.as_ref())
         .map(|(b, (family, id))| (b.after.1.as_str(), family.as_str(), id.as_str()));
-    let rows = load(db, input.project, input.task, after).await?;
+    let mut rows = load(db, input.project, input.task, after).await?;
     let basis = rows.first().map(|row| row.basis.clone());
     if boundary.is_some_and(|b| Some(b.snapshot.as_str()) != basis.as_deref()) {
         return Err(Error::CursorReset.into());
     }
-    let base_bytes = serde_json::to_vec(result)
-        .map_err(|_| Error::Conflict)?
-        .len();
-    let page = collect_page(rows, PAGE_BYTES.saturating_sub(base_bytes))?;
+    let budget = PAGE_BYTES.saturating_sub(serialized_size(result)?);
+    for row in rows.iter_mut().filter(|row| row.family == "manifests") {
+        inspection::inline(db, &input, &mut row.data, budget).await?;
+    }
+    let page = collect_page(rows, budget)?;
     result["collections"] = json!(page.collections);
     result["has_more_records"] = json!(page.has_more);
     result["next_history_cursor"] = if page.has_more {
@@ -109,9 +115,7 @@ fn collect_page(rows: Vec<Row>, budget: usize) -> Result<Page, ReadError> {
     let mut size = 0;
     let mut has_more = false;
     for (index, row) in rows.into_iter().enumerate() {
-        size += serde_json::to_vec(&row.data)
-            .map_err(|_| Error::Conflict)?
-            .len();
+        size += serialized_size(&row.data)?;
         if index == 0 && size > budget {
             return Err(ReadError::Rule(
                 "TICKET_CONTEXT_RECORD_TOO_LARGE",
@@ -133,6 +137,10 @@ fn collect_page(rows: Vec<Row>, budget: usize) -> Result<Page, ReadError> {
         has_more,
         last,
     })
+}
+
+fn serialized_size(data: &Value) -> Result<usize, Error> {
+    Ok(serde_json::to_vec(data).map_err(|_| Error::Conflict)?.len())
 }
 
 #[cfg(test)]

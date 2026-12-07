@@ -6,7 +6,7 @@ pub(super) async fn orchestration(
     result: &mut Value,
 ) -> Result<(), Fault> {
     let orchestration: Option<(Value, bool)> = sqlx::query_as(
-            "SELECT o.details || jsonb_strip_nulls(jsonb_build_object(
+            "SELECT (o.details - 'execution_domain_digest'::text) || jsonb_strip_nulls(jsonb_build_object(
                 'id',o.id,'session_id',o.session_id,'revision',o.revision,'started_at',o.started_at,
                 'finished_at',o.ended_at,'previous_orchestration_id',o.prior_id,'state',o.state,
                 'session_authorization_generation',COALESCE(o.details->>'binding_generation',o.authorization_generation::text),

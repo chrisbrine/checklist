@@ -98,47 +98,17 @@ func orderedArtifacts(_ artifacts: Set<WorkArtifact>) -> [WorkArtifact] {
 }
 
 struct WorkRecoveryForm: View {
-    let attempt: String
-    let executions: [RecoveryExecution]
+    let attempt: WorkAttemptTarget
     let enabled: Bool
-    let submit: (RecoveryObservation) -> Void
-    @State private var reason = ""
-    @State private var process = ""
-    @State private var registry = ""
-    @State private var files = ""
-    @State private var confirmed = false
-    @State private var observedExecutions: Set<OpaqueID> = []
+    let submit: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
-            Text("Recover stopped work").checklistFont(.title)
-            Text("Verify that this handler’s actual native process and registry entry are both gone. Record where you inspected its reserved files.")
+            Text("Check stopped work").checklistFont(.title)
+            LabeledContent("Attempt", value: attempt.id.rawValue).textSelection(.enabled)
+            Text("The service checks whether the host proved that the native process and registry entry are both gone. The host verifies closure and releases the claim when related work allows it.")
                 .checklistFont(.callout)
-            TextField("Reason for recovery", text: $reason)
-            TextField("Native process observation", text: $process)
-            TextField("Native registry observation", text: $registry)
-            TextField("Reserved file observation", text: $files)
-            Toggle("I verified the exact handler stopped", isOn: $confirmed).toggleStyle(.checkbox)
-            ForEach(executions) { execution in
-                Toggle("Verified \(execution.label) stopped", isOn: executionBinding(execution)).toggleStyle(.checkbox)
-            }
-            WorkFormActions(title: "Revoke stopped claim", enabled: ready) {
-                submit(.init(attempt: attempt, reason: reason, process: process, registry: registry,
-                             files: files, executions: executions))
-            }
-        }
-        .textFieldStyle(.roundedBorder)
-    }
-
-    private var ready: Bool {
-        enabled && confirmed && observedExecutions == Set(executions.map(\.id)) &&
-            [reason, process, registry, files].allSatisfy { !$0.workText.isEmpty }
-    }
-
-    private func executionBinding(_ execution: RecoveryExecution) -> Binding<Bool> {
-        Binding { observedExecutions.contains(execution.id) } set: { checked in
-            if checked { observedExecutions.insert(execution.id) }
-            else { observedExecutions.remove(execution.id) }
+            WorkFormActions(title: "Check closure", enabled: enabled, apply: submit)
         }
     }
 }

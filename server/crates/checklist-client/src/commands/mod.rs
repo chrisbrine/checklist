@@ -9,7 +9,10 @@ pub mod events;
 #[path = "../mcp/mod.rs"]
 pub mod mcp;
 
-pub use checklist_domain::identity::{ConversationProofTarget, Digest, encode_secret};
+pub use checklist_domain::identity::{
+    CODEX_HANDOFF_REPORT_CAPABILITY, ConversationProofTarget, Digest, MachineHost, MachinePlatform,
+    encode_secret,
+};
 pub use identity::{
     Attestor, BrokerBinding, Enrollment, Installation, Machine, PendingConversationProof,
     validate_conversation_proof_reply,

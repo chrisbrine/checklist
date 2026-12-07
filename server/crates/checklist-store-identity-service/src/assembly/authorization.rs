@@ -118,25 +118,33 @@ pub async fn check_agent_project(
         None,
     )
     .await?;
-    if !binding.roles.contains(action.role) || !binding.capabilities.contains(action.capability) {
+    let worker = action.role == "worker";
+    if !binding.roles.contains(action.role) {
         return Err(Error::Unauthorized);
     }
-    let permission = sqlx::query_scalar!(
+    // The machine ceiling covers all approved workspaces. The session's own
+    // attestation and grants enforce the requested role.
+    let permission = sqlx::query_scalar::<_, String>(
         "SELECT w.permission
          FROM checklist.project_grants g
          JOIN checklist.workspace_grants w ON w.id=g.workspace_id AND w.project_id=g.project_id
          JOIN checklist.identity_workspace_capabilities a ON a.workspace_id=w.id
          JOIN checklist.project_grants m ON m.project_id=w.project_id AND m.issuer_id=w.machine_id
+         JOIN checklist.identity_broker_sessions b ON b.session_id=g.issuer_id AND b.workspace_id=w.id
          WHERE g.project_id=$1 AND g.issuer_id=$2 AND g.generation=$3 AND g.workspace_id=$4
            AND g.revoked_at IS NULL AND w.revoked_at IS NULL AND m.revoked_at IS NULL
-           AND g.capabilities ? $5::text AND a.capabilities ? $5::text AND m.capabilities ? $5::text
-         FOR SHARE OF g,w,a,m",
-        id,
-        &subject.id,
-        grant_generation,
-        &binding.workspace_id,
-        action.capability,
+           AND checklist.broker_capability_allows(b.attestation->'capabilities',b.owner_capabilities,$5,$6)
+           AND checklist.capability_allows(g.capabilities,$5,$6)
+           AND checklist.capability_allows(a.capabilities,$5,$6)
+           AND checklist.capability_allows(m.capabilities,$5,true)
+         FOR SHARE OF g,w,a,m,b",
     )
+    .bind(id)
+    .bind(&subject.id)
+    .bind(grant_generation)
+    .bind(&binding.workspace_id)
+    .bind(action.capability)
+    .bind(worker)
     .fetch_optional(db)
     .await?
     .ok_or(Error::Unauthorized)?;

@@ -1,8 +1,11 @@
 mod acquire;
 mod checkpoint;
+mod credential;
+mod owner_closure;
 mod recovery;
 
 pub(super) use checkpoint::checkpoint;
+pub(super) use credential::recover_credential;
 
 use super::{
     Binding, FrozenClaim, Result, Work, arg_revision,
@@ -162,6 +165,9 @@ pub(super) async fn claim(
     arg_revision(args, &work.ticket)?;
     require_ready(db, work).await?;
     let phase = claim_phase(args)?;
+    if phase == "review" && work.actor.proof.is_some() {
+        return Err(Fault::code("REVIEW_INDEPENDENCE"));
+    }
     validate_selection(work, args, phase)?;
     if let Some(current) = work.ticket["active_attempt_id"].as_str() {
         let live = attempts::load(db, work.project, current).await?;
@@ -231,6 +237,9 @@ pub(super) async fn end(
     proof: Option<&VerifiedFiles>,
 ) -> Result<Value> {
     let recover = method == "work_recover";
+    if recover && work.actor.proof.is_some() {
+        return owner_closure::recover(db, work, args).await;
+    }
     let attempt = if recover {
         let Some(attempt) = recovery::attempt(db, work, args, proof).await? else {
             return Ok(work.ticket.clone());
@@ -239,6 +248,9 @@ pub(super) async fn end(
     } else {
         attempts::authenticate(db, work, args).await?
     };
+    if !recover && work.actor.proof.is_some() {
+        require_owner_release(work, &attempt, args)?;
+    }
     attempts::require_no_writable_children(db, work.project, &attempt).await?;
     let reason = required_text(args, "reason", 4000)?;
     let details = recovery::details(db, work, &attempt, args, recover, reason).await?;
@@ -265,6 +277,22 @@ pub(super) async fn end(
         return Ok(json!({"attempt_id":attempt.id,"state":state}));
     }
     Ok(work.ticket.clone())
+}
+
+fn require_owner_release(work: &Work<'_>, attempt: &Attempt, args: &Value) -> Result<()> {
+    if args
+        .get("task_id")
+        .is_some_and(|task| task.as_str() != Some(work.task))
+        || attempt.parent.is_some()
+        || attempt.generation.is_some()
+        || work.ticket["active_attempt_id"].as_str() != Some(&attempt.id)
+    {
+        return Err(Fault::code("STALE_CLAIM"));
+    }
+    if attempt.phase == "review" && (attempt.request.is_none() || attempt.manifest.is_none()) {
+        return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
+    }
+    Ok(())
 }
 
 pub(super) async fn finish_for_pickup(

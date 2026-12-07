@@ -7,6 +7,7 @@ import Observation
 final class MediaCommandState {
     private(set) var running = false
     private(set) var issue: String?
+    private(set) var unavailable = false
     private(set) var receipt: OwnerResult?
 
     @ObservationIgnored private var action: OwnerAction?
@@ -16,7 +17,7 @@ final class MediaCommandState {
 
     func send(_ command: MediaCommand, using api: MediaClient) async -> WatchValue? {
         await send(using: api) {
-            try api.action(command.method, subject: command.subject, command.fields)
+            try command.action(using: api)
         }
     }
 
@@ -48,10 +49,14 @@ final class MediaCommandState {
         guard !running else { return nil }
         running = true
         issue = nil
+        unavailable = false
         defer { running = false }
         do {
             receipt = try await operation()
             if case .committed(_, let data) = receipt { return data }
+        } catch let error as ClientError where error.isUnavailableProjection {
+            unavailable = true
+            issue = ownerIssue(error)
         } catch {
             issue = ownerIssue(error)
         }

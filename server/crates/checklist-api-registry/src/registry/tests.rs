@@ -444,8 +444,14 @@ async fn assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail() {
 
 mod policy;
 mod request_boundary;
+mod session_roles;
 
 #[tokio::test]
 async fn assembled_policy_and_session_methods_dispatch_and_enforce_scope() {
     policy::run().await;
+}
+
+#[tokio::test]
+async fn session_roles_require_current_caller_claims() {
+    session_roles::run().await;
 }

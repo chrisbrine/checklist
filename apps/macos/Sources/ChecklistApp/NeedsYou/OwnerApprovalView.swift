@@ -13,6 +13,8 @@ struct OwnerApprovalView: View {
     @State private var showCode = false
     @State private var issue: String?
     @State private var busy = false
+    @State private var useRequestedCapabilities = false
+    @State private var thisMac = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
@@ -50,31 +52,49 @@ struct OwnerApprovalView: View {
                 facts(approval.record, fields: ["purpose"])
                 facts(approval.record["target"], fields: ["issuer_id", "fingerprint", "purpose", "generation"])
             }
-            if approval.record["machine"] != .null { machineDetails(approval) }
-            if result == nil { approveButton(approval) }
+            let purpose = approval.record["purpose"].string ?? ""
+            if let machine = try? approval.approvalMachine(purpose: purpose, useRequestedCapabilities: useRequestedCapabilities) {
+                if machine != .null { machineDetails(machine, approval: approval) }
+                if result == nil { approveButton(approval) }
+            } else { OwnerIssueBanner(ownerIssue(ClientError.invalidResponse)) }
         }
     }
 
     private func approveButton(_ approval: OwnerApproval) -> some View {
-        Button("Approve this key and scope") { Task { await submit(approval) } }
+        Button(thisMac ? "Approve key and scope for this Mac" : "Approve this key and scope") { Task { await submit(approval) } }
             .buttonStyle(.borderedProminent)
             .tint(.checklistAccent)
             .disabled(busy)
     }
 
-    private func machineDetails(_ approval: OwnerApproval) -> some View {
-        OwnerDetailSection(title: "Machine access") { machineAccess(approval) }
+    private func machineDetails(_ machine: WatchValue, approval: OwnerApproval) -> some View {
+        OwnerDetailSection(title: "Machine access") {
+            if approval.canUseRequestedCapabilities && result == nil {
+                Toggle("Use only the requested capabilities", isOn: $useRequestedCapabilities)
+                    .disabled(busy)
+            }
+            if approval.canEnrollThisMac && result == nil { localEnrollmentChoice }
+            machineAccess(machine)
+        }
     }
 
-    @ViewBuilder private func machineAccess(_ approval: OwnerApproval) -> some View {
-        let machine = approval.record["machine"]
+    private var localEnrollmentChoice: some View {
+        Toggle(isOn: $thisMac) {
+            Text("This approval is for this Mac")
+            if let name = Host.current().localizedName { Text(verbatim: name) }
+        }
+        .disabled(busy)
+    }
+
+    @ViewBuilder private func machineAccess(_ machine: WatchValue) -> some View {
+        if let host = try? MachineHost(wire: machine["host"]) { LabeledContent("Computer", value: host.name) }
         let providers = machine["providers"].array.compactMap(\.string)
         if !providers.isEmpty { Text(providers.joined(separator: ", ")) }
         ForEach(Array(machine["workspaces"].array.enumerated()), id: \.offset) { _, grant in
             VStack(alignment: .leading, spacing: Spacing.small) {
                 facts(grant, fields: ["id", "project_id", "root_ref", "root_fingerprint", "binding_scope", "permission"])
                 let capabilities = grant["capabilities"].array.compactMap(\.string)
-                if !capabilities.isEmpty { Text(capabilities.joined(separator: ", ")) }
+                Text(capabilities == AgentCapabilities.full ? "All agent capabilities" : capabilities.joined(separator: ", "))
             }
             .checklistCard(padding: Spacing.control)
         }
@@ -91,13 +111,21 @@ struct OwnerApprovalView: View {
         }
     }
 
+    private func selectedLocalHost() throws -> MachineHost? {
+        guard thisMac else { return nil }
+        guard let name = Host.current().localizedName else { throw ClientError.invalidRequest }
+        return try MachineHost(computer: PrivateFileStore.localComputerID(), name: name, platform: "macos")
+    }
+
     @MainActor private func submit(_ approval: OwnerApproval) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
         do {
             issue = nil
-            (result, handoff) = try await approval.send(using: client, scope: client.currentScope())
+            (result, handoff) = try await approval.send(using: client, scope: client.currentScope(),
+                                                       useRequestedCapabilities: useRequestedCapabilities,
+                                                       localHost: selectedLocalHost())
             if case .committed = result { didSend() }
         } catch { issue = ownerIssue(error) }
     }

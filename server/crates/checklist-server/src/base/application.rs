@@ -41,6 +41,8 @@ const STARTUP_TIME: Duration = Duration::from_secs(60);
 pub(super) struct Application {
     pub registry: Registry,
     pub store: Arc<Store>,
+    pub(super) delivery_hints: axum::Router,
+    pub(super) inactive_hints: axum::Router,
     handles: Vec<JoinHandle<()>>,
 }
 
@@ -89,10 +91,8 @@ impl Application {
             bucket,
             transfer_origin,
         } = object_services(settings, pool, store.identity()).await?;
-        let source_maintenance = objects
-            .as_ref()
-            .map(|services| services.maintenance.clone());
-        let identity_service = identity_service.with_source_maintenance(source_maintenance);
+        let source = objects.as_ref().map(|objects| objects.maintenance.clone());
+        let identity_service = identity_service.with_source_maintenance(source);
         let services = operation_services(
             settings,
             &worker_store,
@@ -102,7 +102,7 @@ impl Application {
             &objects,
         )?;
         let (notify, wakes) = watch::channel(());
-        let registry = registry(
+        let (registry, delivery_hints, inactive_hints) = assemble_registry(
             registry::Config {
                 pool: pool.clone(),
                 store: store.clone(),
@@ -128,9 +128,25 @@ impl Application {
         Ok(Self {
             registry,
             store,
+            delivery_hints,
+            inactive_hints,
             handles: vec![listen, workers],
         })
     }
+}
+
+fn assemble_registry(
+    config: registry::Config,
+    wakes: watch::Receiver<()>,
+) -> (Registry, axum::Router, axum::Router) {
+    let identity = config.identity.access_handle();
+    let cursor = checklist_store_activity_service::activity::CursorKey::new(
+        config.key_version as u32,
+        config.cursor_key,
+    );
+    let delivery = super::host_hints::hint_router(identity.clone(), wakes.clone(), cursor);
+    let inactive = super::host_hints::inactive_hint_router(identity);
+    (registry(config, wakes), delivery, inactive)
 }
 
 fn operation_services(
@@ -389,20 +405,22 @@ async fn maintenance_turn(store: &Store) {
 
 async fn listen_connected(store: &Store, listener: &mut WakeListener, notify: &watch::Sender<()>) {
     let mut checkpoint = store.advance_cache(None).await.ok();
+    notify.send_replace(());
     loop {
         match listener.next().await {
             Ok(Wake::Changes) => {
                 checkpoint = store.advance_cache(checkpoint).await.ok();
-                if checkpoint.is_none() {
-                    store.flush_cache();
-                }
-                notify.send_replace(());
             }
             Ok(Wake::Jobs) => {
                 notify.send_replace(());
+                continue;
             }
             Ok(Wake::Reconnected) | Err(_) => break,
         }
+        if checkpoint.is_none() {
+            store.flush_cache();
+        }
+        notify.send_replace(());
     }
 }
 

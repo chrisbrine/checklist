@@ -15,6 +15,7 @@ struct MediaIntakeView: View {
     @State private var text = ""
     @State private var files: [URL] = []
     @State private var uploads: [URL: MediaIntakeUpload] = [:]
+    @State private var previewUploads: [MediaIntakeUpload] = []
     @State private var chooser = false
     @State private var mapping = false
     @State private var intake: WatchValue?
@@ -111,7 +112,7 @@ struct MediaIntakeView: View {
     }
 
     private func recover(_ retry: Bool) {
-        Task { receive(await status.recover(using: api, retry: retry)) }
+        Task { await receive(status.recover(using: api, retry: retry)) }
     }
 
     private func loadMore(_ id: String, after cursor: String) { Task { await load(id, after: cursor) } }
@@ -157,6 +158,7 @@ struct MediaIntakeView: View {
             let fields = values.merging([
                 "round_id": .string(round), "mapping": input.mapping(declared: declaredFields, filenames: mapping)
             ]) { _, new in new }
+            previewUploads = input == .files ? files.compactMap { uploads[$0] } : []
             await send("media_intake_preview", subject: round, fields: fields)
         } catch is CancellationError {} catch { issue = ownerIssue(error) }
     }
@@ -240,13 +242,7 @@ struct MediaIntakeView: View {
 
     private func send(_ method: String, subject: String, fields: [String: WatchValue]) async {
         issue = nil
-        receive(await status.send(.init(title: "Intake", method: method, subject: subject, fields: fields), using: api))
-    }
-
-    private func receive(_ response: WatchValue?) {
-        guard let response else { return }
-        do { try install(response, append: false) }
-        catch { issue = ownerIssue(error) }
+        await receive(status.send(.init(title: "Intake", method: method, subject: subject, fields: fields), using: api))
     }
 
     private func fetch(_ id: String, cursor: String?) async throws -> WatchValue {
@@ -278,6 +274,25 @@ struct MediaIntakeView: View {
         rows = combined
         intake = response
     }
+}
 
-    private func reset() { intake = nil; rows = []; uploads = [:]; text = ""; files = []; issue = nil }
+private extension MediaIntakeView {
+    func reset() {
+        intake = nil
+        rows = []
+        uploads = [:]
+        previewUploads = []
+        text = ""
+        files = []
+        issue = nil
+    }
+
+    func receive(_ response: WatchValue?) async {
+        guard let response else { return }
+        do {
+            try install(response, append: false)
+            for upload in previewUploads { try await upload.acknowledge() }
+            previewUploads = []
+        } catch { issue = ownerIssue(error) }
+    }
 }

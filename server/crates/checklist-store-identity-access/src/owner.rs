@@ -1,6 +1,9 @@
 mod access;
 mod agent;
+mod connection;
 mod enrollment;
+mod grants;
+mod host;
 mod policy;
 pub use access::check_agent_project;
 #[cfg(test)]

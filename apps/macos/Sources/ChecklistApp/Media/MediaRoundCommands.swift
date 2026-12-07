@@ -73,21 +73,13 @@ struct MediaRoundCommandView: View {
     let header: WatchValue
     let option: MediaRoundSheet
     let committed: () -> Void
-    @Environment(\.dismiss) private var dismiss
     @State private var delivery: WatchValue?
-    @State private var readiness: WatchValue?
-    @State private var issue: String?
 
     var body: some View {
-        if let delivery {
+        if option == .close, let id = header["id"].string {
+            MediaRoundCloseView(api: api, round: id, committed: committed)
+        } else if let delivery {
             MediaResultReceipt(data: delivery) { committed() }
-        } else if let issue {
-            MediaFeedbackSheet(title: "Close round", message: issue)
-        } else if option == .close, readiness == nil {
-            ProgressView("Checking if the round can close…").padding(Spacing.page)
-                .task { await readReadiness() }
-        } else if let blocker {
-            MediaFeedbackSheet(title: "Close round", message: blocker)
         } else if let command = try? command() {
             MediaCommandDialog(api: api, command: command) { data in
                 if option == .send { delivery = data }
@@ -98,34 +90,10 @@ struct MediaRoundCommandView: View {
         }
     }
 
-    private var blocker: String? {
-        guard option == .close else { return nil }
-        let blocked = ["pending", "stale", "missing_follow_up"].compactMap { key -> String? in
-            guard let count = readiness?["counts"][key].integer, count > 0 else { return nil }
-            return "\(count) \(mediaTitle(key).lowercased())"
-        }
-        return blocked.isEmpty ? nil : blocked.joined(separator: " · ")
-    }
-
-    private func readReadiness() async {
-        do {
-            let id = try header.requiredText("id")
-            let result = try await api.query("media_item_counts", ["round_id": .string(id)])
-            guard result["round_id"].string.opaqueID == id.opaqueID, case .object = result["counts"] else {
-                throw ClientError.invalidResponse
-            }
-            if case .object = header["closure_readiness"] {
-                let counts = result["counts"].fields.merging(header["closure_readiness"].fields) { _, count in count }
-                readiness = .object(["counts": .object(counts)])
-            } else { readiness = result }
-        } catch is CancellationError {} catch { issue = ownerIssue(error) }
-    }
-
     private func command() throws -> MediaCommand {
         let fence = MediaRoundFence(header: header)
         let id = try header.requiredText("id")
         switch option {
-        case .close: return .init(title: "Close round", method: "media_round_finish", subject: id, fields: try fence.manifest())
         case .archive: return .init(title: "Archive round", method: "media_round_archive", subject: id, fields: try fence.revision())
         case .send: return .init(title: "Send round result", method: "media_round_send_result", subject: id, fields: try fence.revision())
         default: throw ClientError.invalidRequest

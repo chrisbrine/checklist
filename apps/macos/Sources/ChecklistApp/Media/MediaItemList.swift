@@ -125,7 +125,9 @@ struct MediaListSettings: View {
             }
             grouping("Group by", selection: $options.group)
             grouping("Then by", selection: $options.subgroup)
-            Toggle("Suggested items only", isOn: $options.showSuggestionsOnly)
+            Picker("Agent suggestions", selection: Binding(get: { options.suggestionFilter }, set: { options.suggestions = $0 })) {
+                ForEach(MediaSuggestionFilter.allCases) { Text($0.rawValue).tag($0) }
+            }
             Toggle("Items with notes only", isOn: $options.hasNote)
             if !optionsFields.isEmpty {
                 Divider()

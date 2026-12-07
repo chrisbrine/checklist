@@ -23,6 +23,16 @@ async fn orchestration_and_rebind() {
 }
 
 #[tokio::test]
+async fn native_orchestration_fences_scope_policy_and_execution_domain() {
+    scenarios::native_scope().await;
+}
+
+#[tokio::test]
+async fn atomic_done_rechecks_direction_readiness_for_every_member() {
+    scenarios::atomic_direction().await;
+}
+
+#[tokio::test]
 async fn atomic_transition_and_discovery_race() {
     run("transition", scenarios::transition().await);
 }

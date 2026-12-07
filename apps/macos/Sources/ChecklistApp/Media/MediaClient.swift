@@ -8,26 +8,45 @@ struct MediaClient: Sendable {
     var sendChunk: (@Sendable (MediaReservedChunk) async throws -> Void)? = nil
 
     func query(_ name: String, _ fields: [String: WatchValue] = [:]) async throws -> WatchValue {
+        try await projection(name, fields).decode(WatchValue.self)
+    }
+
+    func projection(_ name: String, _ fields: [String: WatchValue] = [:], reusable: Bool = false) async throws -> Projection {
         let arguments = try MediaQueryWire.arguments(for: name, fields: fields)
-        return try await client.ownerRead(
-            ["v1", "queries", name], project: project,
-            arguments: [URLQueryItem(name: "project_id", value: project)] + arguments
-        )
+        let namespace = OwnerReadNamespace.current ?? (reusable ? name : nil)
+        return try await client.read(.init(
+            ["v1", "queries", name], arguments: [URLQueryItem(name: "project_id", value: project)] + arguments,
+            projectID: project, scopeGeneration: namespace, reusable: reusable
+        ))
     }
 
     func exact(_ route: MediaDetailRoute) async throws -> WatchValue {
-        let value = try await query(route.method, route.fields)
+        try await detail(route, reusable: false).value
+    }
+
+    func detail(_ route: MediaDetailRoute, reusable: Bool) async throws -> MediaProjection {
+        let response = try await projection(route.method, route.fields, reusable: reusable)
+        let value = try response.decode(WatchValue.self)
         guard value["project_id"].string.opaqueID == project.opaqueID,
               value["id"].string.opaqueID == route.id.opaqueID,
               route.round.map({ $0.opaqueID == value["round_id"].string.opaqueID }) ?? true else {
             throw WatchIssue.changed
         }
-        return value
+        return .init(value: value, etag: response.etag)
     }
 
-    func action(_ method: String, subject: String, _ fields: [String: WatchValue]) throws -> OwnerAction {
-        try OwnerAction(method, project: project, subject: subject, fields: fields) {}
+    func roundHeader(_ id: String) async throws -> MediaProjection? {
+        do {
+            return try await detail(.roundHeader(id), reusable: true)
+        } catch let error as ClientError where error.isUnavailableProjection {
+            return nil
+        }
     }
+}
+
+struct MediaProjection: Sendable {
+    let value: WatchValue
+    let etag: String?
 }
 
 enum MediaDetailRoute: Sendable {
@@ -66,6 +85,11 @@ struct MediaCommand: Sendable {
     let method: String
     let subject: String
     let fields: [String: WatchValue]
+    var verify: @Sendable () async throws -> Void = {}
+
+    func action(using api: MediaClient) throws -> OwnerAction {
+        try OwnerAction(method, project: api.project, subject: subject, fields: fields, verify: verify)
+    }
 }
 
 enum MediaRoundState: String, CaseIterable {
@@ -82,7 +106,7 @@ enum MediaDisposition: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-struct MediaRow: Identifiable, Equatable {
+struct MediaRow: Identifiable, Equatable, Sendable {
     let id: String
     let record: WatchValue
 

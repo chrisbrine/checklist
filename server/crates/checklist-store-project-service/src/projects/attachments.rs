@@ -2,6 +2,7 @@ use super::{Fault, ReadState};
 use checklist_domain::identity::{Digest, identifier_valid};
 use checklist_store_core::Error;
 use checklist_store_cursors::{open_page, seal_page};
+use checklist_store_projects::workspace;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -62,28 +63,27 @@ pub(super) async fn page(
     .bind(ticket)
     .fetch_one(&mut *db)
     .await?;
-    let binding = binding(state, project, ticket, input.limit(), &manifest)?;
+    let workspace = if state.owner {
+        workspace::current(db, project, false).await?
+    } else {
+        None
+    };
+    let binding = binding(
+        state,
+        project,
+        ticket,
+        input.limit(),
+        &manifest,
+        workspace.as_ref(),
+    )?;
     let offset = input
         .cursor
         .as_deref()
         .map(|token| open_page(token, &binding, now, state.key))
         .transpose()?
         .unwrap_or(0);
-    let mut rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_strip_nulls(jsonb_build_object(
-         'id',a.id,'project_id',a.project_id,'task_id',a.task_id,'artifact_id',a.artifact_id,
-         'revision',a.revision,'name',a.name,'mode',a.mode,'availability',a.availability,
-         'size',a.size,'sha256',encode(a.sha256,'hex'),'keep_original',a.keep_original,'unlinked',a.unlinked,
-         'preview_available',EXISTS(
-           SELECT 1 FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-           WHERE r.project_id=a.project_id AND r.ticket_id=a.task_id AND r.ref_kind='attachment'
-             AND r.ref_id=a.id AND r.representation='preview' AND r.active AND o.state='available'),
-         'description',a.details->>'description','author',a.details->>'author','origin',a.details->>'origin'))
-         FROM checklist.attachments a
-         WHERE a.project_id=$1 AND a.task_id=$2 AND NOT a.unlinked
-         ORDER BY a.id LIMIT $3 OFFSET $4",
-    ).bind(project).bind(ticket).bind(input.limit() + 1).bind(offset)
-    .fetch_all(&mut *db).await?;
+    let mut rows =
+        attachment_rows(db, project, ticket, input.limit() + 1, offset, workspace).await?;
     let more = rows.len() > input.limit() as usize;
     rows.truncate(input.limit() as usize);
     let next = more
@@ -92,22 +92,51 @@ pub(super) async fn page(
     Ok(json!({"attachments":rows,"total":total,"has_more":more,"next_cursor":next}))
 }
 
+async fn attachment_rows(
+    db: &mut PgConnection,
+    project: &str,
+    ticket: &str,
+    limit: i64,
+    offset: i64,
+    workspace: Option<workspace::Workspace>,
+) -> Result<Vec<Value>, Fault> {
+    let revision = workspace.as_ref().map(|workspace| workspace.revision);
+    let local = workspace.map(|workspace| {
+        json!({"workspace_revision":workspace.revision,"machine_id":workspace.machine_id,
+            "root_ref":workspace.root_ref})
+    });
+    Ok(sqlx::query_scalar(include_str!("attachment_rows.sql"))
+        .bind(project)
+        .bind(ticket)
+        .bind(limit)
+        .bind(offset)
+        .bind(revision)
+        .bind(local)
+        .fetch_all(db)
+        .await?)
+}
+
 fn binding(
     state: &ReadState<'_>,
     project: &str,
     ticket: &str,
     limit: i64,
     manifest: &str,
+    workspace: Option<&workspace::Workspace>,
 ) -> Result<String, Error> {
-    Ok(Digest::canonical(&(
+    let basis = (
         "attachment-list-v1",
         &state.binding,
         project,
         ticket,
         limit,
         manifest,
-    ))?
-    .to_string())
+    );
+    let digest = match workspace {
+        Some(workspace) => Digest::canonical(&(basis, workspace.revision))?,
+        None => Digest::canonical(&basis)?,
+    };
+    Ok(digest.to_string())
 }
 
 #[cfg(test)]
@@ -142,14 +171,14 @@ mod tests {
             binding: json!(["store", "reader", 1]),
             key: &key,
         };
-        let first = binding(&state, "project", "ticket", 1, "rows").unwrap();
+        let first = binding(&state, "project", "ticket", 1, "rows", None).unwrap();
         let token = seal_page(1, &first, 100, &key).unwrap();
         assert_eq!(open_page(&token, &first, 100, &key).unwrap(), 1);
         for changed in [
-            binding(&state, "other", "ticket", 1, "rows").unwrap(),
-            binding(&state, "project", "other", 1, "rows").unwrap(),
-            binding(&state, "project", "ticket", 2, "rows").unwrap(),
-            binding(&state, "project", "ticket", 1, "changed").unwrap(),
+            binding(&state, "other", "ticket", 1, "rows", None).unwrap(),
+            binding(&state, "project", "other", 1, "rows", None).unwrap(),
+            binding(&state, "project", "ticket", 2, "rows", None).unwrap(),
+            binding(&state, "project", "ticket", 1, "changed", None).unwrap(),
         ] {
             assert!(open_page(&token, &changed, 100, &key).is_err());
         }
@@ -157,7 +186,7 @@ mod tests {
         assert!(
             open_page(
                 &token,
-                &binding(&state, "project", "ticket", 1, "rows").unwrap(),
+                &binding(&state, "project", "ticket", 1, "rows", None).unwrap(),
                 100,
                 &key
             )
@@ -167,7 +196,7 @@ mod tests {
         assert!(
             open_page(
                 &token,
-                &binding(&state, "project", "ticket", 1, "rows").unwrap(),
+                &binding(&state, "project", "ticket", 1, "rows", None).unwrap(),
                 100,
                 &key
             )

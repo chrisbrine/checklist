@@ -28,9 +28,10 @@ public struct ProjectStorageSettingsView: View {
     let client: StorageClient
     let project: StorageProject
     let open: (StorageLink) -> Void
-    @State private var settings: WatchValue = .null
+    @State private var settings: ProjectStorageSnapshot?
     @State private var error: String?
     @State private var loading = false
+    @State private var loadID = UUID()
     @State private var action = StorageAction()
     @State private var archive = ArchiveStoragePolicy()
     @State private var cleanup = ClosedStoragePolicy()
@@ -49,28 +50,28 @@ public struct ProjectStorageSettingsView: View {
                 if loading { ProgressView().controlSize(.small) }
                 StorageActionStatus(action: action, client: client)
             }
-            if ArchiveStoragePolicy.observed(settings["archive_storage"]) != nil {
+            if ArchiveStoragePolicy.observed(settings?.value["archive_storage"] ?? .null) != nil {
                 archiveControls
-            } else if settings != .null {
+            } else {
                 Section("Archive storage") {
-                    Text("The server hasn’t supplied the current archive policy.").foregroundStyle(.secondary)
+                    Text("No archive policy available").foregroundStyle(.secondary)
                 }
             }
-            if settings["ticket_cleanup"] != .null {
+            if let settings, settings.value["ticket_cleanup"] != .null {
                 cleanupControls
             }
             MissingStorageView(client: client, project: project.id, open: open)
             CleanupReceiptsView(client: client, project: project.id)
             projectExport
         }
-        .task(id: project.id) { await refresh() }
+        .task(id: "\(project.id):\(loadID)") { await refresh() }
         .onChange(of: action.result) { _, _ in
             if action.result?.succeeded == true { reload() }
         }
         .storageConfirmation(action, client: client)
     }
 
-    private func reload() { Task { await refresh() } }
+    private func reload() { loadID = UUID() }
 
     private var archiveControls: some View {
         Section("Archive storage") {
@@ -88,7 +89,8 @@ public struct ProjectStorageSettingsView: View {
                 guard let policy = archive.value else { return }
                 confirmPolicy("archive_storage_settings", field: "archive_storage", value: policy)
             }
-            .disabled(archive.value == nil || action.busy || action.pendingCommand != nil)
+            .disabled(archive.value == nil || settings?.canSaveArchive != true ||
+                      loading || action.busy || action.pendingCommand != nil)
         }
     }
 
@@ -102,7 +104,7 @@ public struct ProjectStorageSettingsView: View {
             Button("Save closed ticket cleanup…") {
                 confirmPolicy("project_edit", field: "ticket_cleanup", value: cleanup.value)
             }
-            .disabled(action.busy || action.pendingCommand != nil)
+            .disabled(loading || action.busy || action.pendingCommand != nil)
         }
     }
 
@@ -121,39 +123,28 @@ public struct ProjectStorageSettingsView: View {
     }
 
     private func confirmPolicy(_ method: String, field: String, value: WatchValue) {
+        guard let settings else { return }
         action.ask("Save project storage settings?", "Apply this change to \(project.name).") {
             try storagePolicyIntent(method, project: project.id, field: field, value: value, observed: settings)
         }
     }
 
     private func refresh() async {
-        guard !loading else { return }
         loading = true
-        defer { loading = false }
+        defer { if !Task.isCancelled { loading = false } }
         do {
-            let fresh = try await client.read(["v1", "projects", project.id, "settings"], project: project.id)
+            let fresh = try await client.projectSettings(project.id)
             try Task.checkCancellation()
             settings = fresh
-            if let currentArchive = ArchiveStoragePolicy.observed(fresh["archive_storage"]) { archive = currentArchive }
-            cleanup = ClosedStoragePolicy(fresh["ticket_cleanup"])
+            if let currentArchive = ArchiveStoragePolicy.observed(fresh?.value["archive_storage"] ?? .null) { archive = currentArchive }
+            cleanup = ClosedStoragePolicy(fresh?.value["ticket_cleanup"] ?? .null)
             error = nil
-        } catch where !Task.isCancelled { self.error = storageError(error) }
+        } catch where !Task.isCancelled {
+            settings = nil
+            self.error = storageError(error)
+        }
         catch {}
     }
-}
-
-func storagePolicyIntent(_ method: String, project: String, field: String,
-                         value: WatchValue, observed: WatchValue) throws -> StorageIntent {
-    guard observed["id"].string.opaqueID == project.opaqueID,
-          let revision = observed["revision"].integer, revision > 0 else { throw ClientError.stale }
-    var fields: [String: WatchValue] = ["expected_revision": .integer(revision), field: value]
-    if method == "archive_storage_settings" {
-        guard let settingsRevision = observed["settings_revision"].integer else { throw ClientError.stale }
-        fields["settings_revision"] = .integer(settingsRevision)
-    }
-    return try StorageIntent(method, project: project, key: field, fields: fields,
-                             check: .init(path: ["v1", "projects", project, "settings"],
-                                          field: ["revision"], value: .integer(revision)))
 }
 
 struct ArchiveStoragePolicy {

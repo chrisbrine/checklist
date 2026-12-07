@@ -34,6 +34,7 @@ public struct ProjectSettingsSheet<Storage: View>: View {
     private let storage: () -> Storage
     @Environment(\.dismiss) private var dismiss
     @Environment(\.projectSettingsNavigation) private var navigate
+    @Environment(\.projectMediaSettings) private var mediaSettings
     @State private var project: WatchValue
     @State private var tab: ProjectSettingsTab
     @State private var operation = ProjectOperation()
@@ -60,7 +61,7 @@ public struct ProjectSettingsSheet<Storage: View>: View {
                     .disabled(!operation.canDismiss)
             }
             Picker("Project settings", selection: $tab) {
-                ForEach(ProjectSettingsTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                ForEach(availableTabs, id: \.self) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
             .labelsHidden()
@@ -83,9 +84,15 @@ public struct ProjectSettingsSheet<Storage: View>: View {
     private var pane: some View {
         if tab == .storage {
             Form { storage() }.formStyle(.grouped)
+        } else if tab == .media, let mediaSettings {
+            mediaSettings.render(project)
         } else {
             scrollingPane
         }
+    }
+
+    private var availableTabs: [ProjectSettingsTab] {
+        ProjectSettingsTab.allCases.filter { $0 != .media || mediaSettings != nil }
     }
 
     private var scrollingPane: some View {
@@ -98,7 +105,7 @@ public struct ProjectSettingsSheet<Storage: View>: View {
                     ProjectWorkPanel(access: access)
                 case .taxonomy:
                     ProjectTaxonomyPanel(access: access)
-                case .storage:
+                case .storage, .media:
                     EmptyView()
                 }
             }
@@ -166,11 +173,30 @@ public extension EnvironmentValues {
     @Entry var projectSettingsNavigation: ProjectSettingsNavigation? = nil
 }
 
+package extension EnvironmentValues {
+    @Entry var projectMediaSettings: ProjectMediaSettingsContent? = nil
+}
+
+package struct ProjectMediaSettingsContent: Equatable {
+    private let client: ChecklistClient
+    private let viewID: UUID
+    let render: @MainActor (WatchValue) -> AnyView
+
+    package init(client: ChecklistClient, viewID: UUID, render: @MainActor @escaping (WatchValue) -> AnyView) {
+        self.client = client
+        self.viewID = viewID
+        self.render = render
+    }
+
+    package static func == (lhs: Self, rhs: Self) -> Bool { lhs.client === rhs.client && lhs.viewID == rhs.viewID }
+}
+
 public enum ProjectSettingsTab: String, CaseIterable {
     case identity = "Identity"
     case work = "Work"
     case taxonomy = "Statuses & tags"
     case storage = "Storage"
+    case media = "Media review"
 }
 
 @MainActor
@@ -223,7 +249,7 @@ private struct ProjectPresentationPanel: View {
         } message: {
             Text("The selected symbol and accent will be used.")
         }
-        section("Workspace") { ProjectWorkspaceBinding(project: access.project) }
+        section("Workspace") { ProjectVerifiedWorkspace(access: access) }
         section("Archive") {
             ProjectArchiveButton(project: access.project, client: access.client, operation: access.operation) {
                 access.complete(.null)

@@ -12,6 +12,7 @@ final class WorkspaceWindowState {
     let inbox: OwnerInboxModel
     let agents: AgentsModel
     var destination = WorkspaceDestination.tickets
+    var mediaProject: OpaqueID?
     var sheet: WorkspaceSheet?
     var inboxLink: OwnerInboxLink?
     var noteLink: OwnerNoteLink?
@@ -29,8 +30,9 @@ final class WorkspaceWindowState {
     }
 
     var captureDraftKey: String { windowID?.uuidString.lowercased() ?? "primary" }
+    var reviewsMedia: Bool { mediaProject != nil && mediaProject == watcher.selectedProject?.project.opaqueID }
 
-    var navigation: WorkspaceWindowNavigation { .init(destination: destination, watcher: watcher) }
+    var navigation: WorkspaceWindowNavigation { .init(destination: destination, watcher: watcher, mediaProject: mediaProject) }
 
     var restoreKey: WorkspaceWindowRestoreKey {
         .init(status: watcher.status, hasRoster: watcher.projects.value != nil, client: watcher.client.map(ObjectIdentifier.init))
@@ -41,6 +43,7 @@ final class WorkspaceWindowState {
             synchronizedScope = nil
             synchronizedClient = nil
             destination = .tickets
+            mediaProject = nil
         }
         let before = navigation
         guard watcher.status == .current, let client = watcher.client, watcher.projects.value != nil,
@@ -53,6 +56,7 @@ final class WorkspaceWindowState {
         guard navigation == before else { saveNavigation(); return }
         if let navigation = WorkspaceWindowSnapshot.read(preferences.data(forKey: Self.navigationKey), installation: scope) {
             destination = navigation.restore(watcher, visibleProjects: projects)
+            mediaProject = navigation.restoredMediaProject(watcher, visibleProjects: projects)
         }
     }
 
@@ -66,10 +70,12 @@ final class WorkspaceWindowState {
     func openInbox(project: String, kind: String, id: String) {
         guard let target = OwnerInboxTarget(project: project, kind: kind, id: id) else { return }
         inboxLink = OwnerInboxLink(target: target)
+        mediaProject = nil
         destination = .needsYou
     }
 
     func openTicket(_ ticket: WatchID) {
+        mediaProject = nil
         if let project = watcher.projects.value?.first(where: { $0.id.project.opaqueID == ticket.project.opaqueID }) {
             watcher.selectProject(project.id)
         }

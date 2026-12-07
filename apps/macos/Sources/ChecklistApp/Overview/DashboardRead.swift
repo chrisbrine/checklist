@@ -78,6 +78,26 @@ package struct DashboardWorkspaceRequest {
     }
 }
 
+enum DashboardRead<Value: Sendable>: Sendable {
+    case loaded(Value), empty, reset, failed(WatchIssue)
+
+    static func fetch(cursor: String?, operation: () async throws -> Value) async -> Self {
+        do {
+            let value = try await operation()
+            try Task.checkCancellation()
+            return .loaded(value)
+        } catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
+            return .reset
+        } catch let error as ClientError where error.isUnavailableProjection {
+            return .empty
+        } catch is CancellationError {
+            return .failed(.stale)
+        } catch {
+            return .failed(WatchIssue(error))
+        }
+    }
+}
+
 package struct DashboardWorkspacePage: Sendable {
     package let rows: [WatchRow]
     package let total: Int64
@@ -96,9 +116,16 @@ package struct DashboardWorkspacePage: Sendable {
             throw ClientError.invalidResponse
         }
         rows = try Self.scopedRows(raw, allowed: allowed)
+        if surface == OverviewGroup.projectCounts.rawValue, !rows.allSatisfy(Self.validProjectCount) {
+            throw ClientError.invalidResponse
+        }
         self.total = total
         self.next = next
         self.previous = previous
+    }
+
+    private static func validProjectCount(_ row: WatchRow) -> Bool {
+        row.id.id.opaqueID == row.id.project.opaqueID && (row.value["ticket_count"].integer ?? -1) >= 0
     }
 
     static func scopedRows(_ values: [WatchValue], allowed: Set<OpaqueID>) throws -> [WatchRow] {

@@ -24,7 +24,7 @@ extension WatchDetailView {
                 link(.evidence(target), target.name, source: .row(.evidence(target)))
                 thumbnail(target, record: item)
             }
-            DetailAttachmentMetadata(record: item)
+            DetailAttachmentMetadata(record: item, ticket: ticket)
         }
     }
 

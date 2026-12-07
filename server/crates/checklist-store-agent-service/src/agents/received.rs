@@ -7,7 +7,7 @@ use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::{ReadError, ResourceView};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::types::Json;
+use sqlx::{PgConnection, types::Json};
 
 const FULL_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -35,7 +35,6 @@ pub async fn received(
     if query.message_id.is_some() {
         return Err(Error::InvalidInput.into());
     }
-    let limit = page::limit(query.limit)?;
     let ScopedSnapshot {
         mut tx,
         projects,
@@ -43,10 +42,25 @@ pub async fn received(
     } = auth.snapshot(project).await?;
     let projects: Vec<&str> = projects.iter().map(String::as_str).collect();
     session_visible(&mut tx, &projects, session).await?;
+    let view = received_page(&mut tx, &projects, &binding, session, query, cursor_key).await?;
+    tx.commit().await?;
+    Ok(view)
+}
+
+pub(super) async fn received_page(
+    db: &mut PgConnection,
+    projects: &[&str],
+    binding: &Value,
+    session: &str,
+    query: &ReceivedQuery,
+    cursor_key: &[u8; 32],
+) -> Result<ResourceView, AuthError> {
+    let project = query.project_id.as_deref();
+    let limit = page::limit(query.limit)?;
     let send_target = if let Some(project) = project {
         let generation =
             checklist_store_communication_service::communication::recipient_generation(
-                &mut tx, project, session,
+                db, project, session,
             )
             .await?;
         Some(generation.map_or(
@@ -67,21 +81,19 @@ pub async fn received(
     let page = Page::new(cursor_key, &scope, limit, query.cursor.as_deref())?;
     let first = Boundary::default();
     let after = page.after().unwrap_or(&first);
-    let digest = scope_revision(&mut tx, &projects, "received", session).await?;
+    let digest = scope_revision(db, projects, "received", session).await?;
     let selected: Json<Vec<ReceivedRow>> = sqlx::query_scalar(include_str!("received_page.sql"))
-        .bind(&projects)
+        .bind(projects)
         .bind(session)
         .bind(&after.project)
         .bind(&after.task)
         .bind(after.time)
         .bind(&after.id)
         .bind(i64::from(limit) + 1)
-        .fetch_one(&mut *tx)
+        .fetch_one(db)
         .await?;
     let rows = selected.0.into_iter().map(page_row);
-    let view = page.finish(&digest, rows, send_target)?;
-    tx.commit().await?;
-    Ok(view)
+    Ok(page.finish(&digest, rows, send_target)?)
 }
 
 pub async fn received_body<P: Send>(

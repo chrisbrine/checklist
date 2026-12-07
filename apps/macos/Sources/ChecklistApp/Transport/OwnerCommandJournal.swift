@@ -68,13 +68,18 @@ extension ChecklistClient {
     }
 
     public func saveDraft(_ content: Data, target: DraftScope) throws {
+        try updateDraft(target) { _ in content }
+    }
+
+    package func updateDraft(_ target: DraftScope, _ transform: @Sendable (Data?) throws -> Data?) throws {
         try checkJournalTarget(target)
         guard let scope = binding?.scope, (1...512).contains(target.form.utf8.count) else {
             throw ClientError.pairingRequired
         }
         var value = try journal(scope)
+        let updated = try transform(value.drafts.first { $0.target == target }?.content)
         value.drafts.removeAll { $0.target == target }
-        value.drafts.append(.init(target: target, content: content))
+        if let updated { value.drafts.append(.init(target: target, content: updated)) }
         try save(value, scope: scope)
     }
 

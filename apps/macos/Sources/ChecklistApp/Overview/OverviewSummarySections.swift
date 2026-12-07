@@ -5,22 +5,31 @@ import SwiftUI
 
 struct OverviewProjectCards: View {
     let projects: [WatchRow]
-    let selected: WatchID?
-    let summary: OverviewSummary?
+    let counts: DashboardWorkspacePage?
     let open: (WatchID?) -> Void
+    var showAll: (() -> Void)?
 
     var body: some View {
         section("Projects") {
-            if projects.isEmpty {
+            if visibleProjects.isEmpty {
                 Text("No projects").foregroundStyle(Color.checklistSecondaryText)
             }
             cardGrid
+            if counts?.next != nil, let showAll {
+                Button("Show all projects", action: showAll).buttonStyle(.link)
+            }
         }
+    }
+
+    private var visibleProjects: [WatchRow] {
+        guard let counts else { return projects }
+        let ids = Set(counts.rows.map(\.id))
+        return projects.filter { ids.contains($0.id) }
     }
 
     private var cardGrid: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 174), spacing: Spacing.small)], spacing: Spacing.small) {
-            ForEach(projects) { project in
+            ForEach(visibleProjects) { project in
                 Button { open(project.id) } label: { card(project) }.buttonStyle(.plain)
             }
         }
@@ -29,7 +38,7 @@ struct OverviewProjectCards: View {
     private func card(_ project: WatchRow) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             Label(project.title, systemImage: "folder").checklistFont(.bodyStrong).lineLimit(2)
-            if let count = summary?.projectCount(project.id, selection: selected) {
+            if let count = counts?.rows.first(where: { $0.id == project.id })?.value["ticket_count"].integer {
                 Text("\(count.formatted()) tickets").checklistFont(.caption)
                     .foregroundStyle(Color.checklistSecondaryText)
             }

@@ -1,5 +1,7 @@
 use super::*;
 
+mod references;
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SelectedObject {
@@ -12,12 +14,12 @@ pub(super) async fn validated_files(
     db: &mut PgConnection,
     work: &Write<'_>,
     task: &str,
-    form: &Value,
+    request: &Request,
     args: &Value,
     requires_complete: bool,
 ) -> Result<Vec<Value>, Fault> {
     let files = entry_array(args, "files", "file_request_id", 30)?;
-    let specs = entry_array(form, "file_requests", "id", 30)?;
+    let specs = entry_array(&request.form, "file_requests", "id", 30)?;
     if requires_complete
         && let Some(missing) = specs.iter().find(|spec| {
             spec["required"] != false
@@ -31,7 +33,18 @@ pub(super) async fn validated_files(
             json!({"file_request_id":missing["id"]}),
         ));
     }
-    let selected_objects = selected_objects(&files, &specs)?;
+    let selected = selected_files(&files, &specs)?;
+    validate_objects(db, work, task, selected.objects).await?;
+    references::validate(db, work, task, request, &selected.references).await?;
+    Ok(files.into_iter().cloned().collect())
+}
+
+async fn validate_objects(
+    db: &mut PgConnection,
+    work: &Write<'_>,
+    task: &str,
+    selected_objects: BTreeMap<Uuid, (i64, Digest)>,
+) -> Result<(), Fault> {
     if !selected_objects.is_empty() {
         let mut ids = Vec::with_capacity(selected_objects.len());
         let mut versions = Vec::with_capacity(selected_objects.len());
@@ -58,47 +71,62 @@ pub(super) async fn validated_files(
             return Err(Fault::code("FILE_ACCESS_REQUIRED"));
         }
     }
-    Ok(files.into_iter().cloned().collect())
+    Ok(())
 }
 
-fn selected_objects(
-    files: &[&Value],
-    specs: &[&Value],
-) -> Result<BTreeMap<Uuid, (i64, Digest)>, Fault> {
-    let mut selected_objects = BTreeMap::new();
+#[derive(Default)]
+struct Selected {
+    objects: BTreeMap<Uuid, (i64, Digest)>,
+    references: Vec<references::Picked>,
+}
+
+fn selected_files(files: &[&Value], specs: &[&Value]) -> Result<Selected, Fault> {
+    let mut selected = Selected::default();
     for file in files {
         let spec = specs
             .iter()
             .find(|spec| spec["id"] == file["file_request_id"])
             .ok_or_else(|| Fault::code("REQUEST_CHANGED"))?;
         let kind = spec["kind"].as_str().or_else(|| spec["selection"].as_str());
-        if kind == Some("directory") || file.get("object_refs").is_none() {
-            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
-        }
         validate_file_fields(file, spec)?;
         let limit = if spec["multiple"] == true { 100 } else { 1 };
-        let refs = file["object_refs"]
-            .as_array()
-            .filter(|refs| (1..=limit).contains(&refs.len()))
-            .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-        let mut seen = BTreeSet::new();
-        for selected in refs {
-            let selected: SelectedObject = serde_json::from_value(selected.clone())
-                .map_err(|_| Fault::code("INVALID_INPUT"))?;
-            if selected.object_version <= 0 || !seen.insert(selected.object_id) {
-                return Err(Fault::code("INVALID_INPUT"));
+        match (file.get("object_refs"), file.get("reference_refs")) {
+            (Some(refs), None) if kind != Some("directory") => {
+                add_objects(&mut selected.objects, choices(refs, limit)?)?;
             }
-            let expected = (selected.object_version, selected.sha256);
-            if selected_objects
-                .insert(selected.object_id, expected)
-                .is_some_and(|prior| prior != expected)
-            {
-                return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+            (None, Some(refs)) => {
+                references::add(&mut selected.references, file, choices(refs, limit)?, kind)?;
             }
+            _ => return Err(Fault::code("FILE_ACCESS_REQUIRED")),
         }
     }
+    Ok(selected)
+}
 
-    Ok(selected_objects)
+fn choices(refs: &Value, limit: usize) -> Result<&[Value], Fault> {
+    refs.as_array()
+        .filter(|refs| (1..=limit).contains(&refs.len()))
+        .map(Vec::as_slice)
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))
+}
+
+fn add_objects(choices: &mut BTreeMap<Uuid, (i64, Digest)>, refs: &[Value]) -> Result<(), Fault> {
+    let mut seen = BTreeSet::new();
+    for reference in refs {
+        let reference: SelectedObject =
+            serde_json::from_value(reference.clone()).map_err(|_| Fault::code("INVALID_INPUT"))?;
+        if reference.object_version <= 0 || !seen.insert(reference.object_id) {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+        let expected = (reference.object_version, reference.sha256);
+        if choices
+            .insert(reference.object_id, expected)
+            .is_some_and(|prior| prior != expected)
+        {
+            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+    }
+    Ok(())
 }
 
 fn validate_file_fields(file: &Value, spec: &Value) -> Result<(), Fault> {
@@ -106,7 +134,7 @@ fn validate_file_fields(file: &Value, spec: &Value) -> Result<(), Fault> {
         fields.keys().any(|key| {
             !matches!(
                 key.as_str(),
-                "file_request_id" | "object_refs" | "explanation"
+                "file_request_id" | "object_refs" | "reference_refs" | "explanation"
             )
         })
     }) {

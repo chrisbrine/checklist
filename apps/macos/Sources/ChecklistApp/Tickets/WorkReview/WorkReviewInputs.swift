@@ -1,5 +1,6 @@
 import ChecklistOwner
 import ChecklistTransport
+import ChecklistWatchCore
 import Foundation
 
 struct ReviewRequestDraft: Sendable {
@@ -39,7 +40,6 @@ struct ReviewRequestDraft: Sendable {
         }
     }
 }
-
 struct FindingWaiver: Sendable {
     let finding: WatchValue
     let reason: String
@@ -53,52 +53,24 @@ struct FindingWaiver: Sendable {
                 "expected_revision": .integer(try finding.requiredRevision()),
                 "reason": try writeText(reason, limit: 8_000)]
     }
-}
 
-struct RecoveryObservation: Sendable {
-    let attempt: String
-    let reason: String
-    let process: String
-    let registry: String
-    let files: String
-    let executions: [RecoveryExecution]
-
-    func fields(_ snapshot: WorkReviewSnapshot, revision: Int64) throws -> [String: WatchValue] {
-        guard snapshot.activeAttempt.opaqueID == attempt.opaqueID,
-              executions.count <= 200, Set(executions.map(\.id)).count == executions.count
-        else { throw ClientError.stale }
-        return [
-            "attempt_id": .string(attempt), "expected_revision": .integer(revision),
-            "action": .string("confirm_stopped_revoke"), "reason": try writeText(reason, limit: 4_000),
-            "observation_refs": .array([try writeText(process, limit: 1_024), try writeText(registry, limit: 1_024)]),
-            "file_state_refs": .array([try writeText(files, limit: 1_024)]),
-            "source_execution_ids": .array(executions.map { .string($0.id.rawValue) }),
-            "expected_source_execution_revisions": .object(
-                Dictionary(uniqueKeysWithValues: executions.map { ($0.id.rawValue, .integer($0.revision)) })
-            ),
-        ]
-    }
-
-    func verify(using read: WorkReviewRead) async throws {
-        for execution in executions {
-            let current = try await read.sourceExecution(execution.id.rawValue)
-            guard RecoveryExecution(current, attempt: attempt) == execution else { throw ClientError.stale }
-        }
-    }
-}
-
-struct RecoveryExecution: Identifiable, Hashable, Sendable {
-    let id: OpaqueID
-    let revision: Int64
-    let label: String
-
-    init?(_ value: WatchValue, attempt: String) {
-        guard value["attempt_id"].string.opaqueID == attempt.opaqueID,
-              let identifier = value.identifier("id"), let revision = value["revision"].integer, revision > 0,
-              ["queued", "running", "interrupted"].contains(value["state"].string ?? "") ||
-                value["process_stop_unverified"].bool == true else { return nil }
-        id = identifier.opaqueID
-        self.revision = revision
-        label = value.text("tool", "name") ?? identifier
+    func verify(snapshot: WorkReviewSnapshot, using read: WorkReviewRead) async throws {
+        guard snapshot.canWaive(finding), let revision = snapshot.revision else { throw ClientError.stale }
+        let query = OwnerTicketContextQuery(ticket: read.ticket, revision: revision)
+        var cursor: String?
+        var seen = Set<OpaqueID>()
+        let id = finding["id"].string.opaqueID
+        repeat {
+            guard let page = try await query.read(using: read.client, cursor: cursor, fresh: true) else { break }
+            try Task.checkCancellation()
+            let matches = page.rows("findings").filter { $0["id"].string.opaqueID == id }
+            if !matches.isEmpty {
+                guard matches == [finding] else { throw ClientError.stale }
+                return
+            }
+            guard page.next.opaqueID.map({ seen.insert($0).inserted }) != false else { throw ClientError.invalidResponse }
+            cursor = page.next
+        } while cursor != nil
+        throw ClientError.stale
     }
 }

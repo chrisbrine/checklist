@@ -531,7 +531,12 @@ async fn conversation_proof_l2_http_wire_returns_only_sealed_nonce() {
     let (key, machine, binding) = desktop_machine(&f).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
-    let router = checklist_api::identity::router(f.service.clone(), proof_projection);
+    let router = checklist_api::identity::router(f.service.clone(), proof_projection, |name| {
+        matches!(
+            name,
+            "settings_read" | "settings_write" | "session_inbox" | "history_list"
+        )
+    });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(10))

@@ -1,7 +1,6 @@
 import AppKit
 import ChecklistStyle
 import ChecklistTransport
-import Quartz
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -113,24 +112,5 @@ public struct EvidenceView: View {
         file?.discard()
         file = nil
         issue = nil
-    }
-}
-
-struct EvidenceQuickLook: NSViewRepresentable {
-    let url: URL
-
-    func makeNSView(context: Context) -> QLPreviewView {
-        let view = QLPreviewView(frame: .zero, style: .normal) ?? QLPreviewView()
-        view.autostarts = true
-        return view
-    }
-
-    func updateNSView(_ view: QLPreviewView, context: Context) {
-        view.previewItem = url as NSURL
-    }
-
-    static func dismantleNSView(_ view: QLPreviewView, coordinator: ()) {
-        view.previewItem = nil
-        view.close()
     }
 }

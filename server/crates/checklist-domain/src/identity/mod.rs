@@ -1,15 +1,20 @@
 //! Validated wire inputs and signatures for the identity protocol.
 
+mod attestation;
 mod binding;
 mod proof;
 
+pub use attestation::{AttestationError, Attestor, Installation};
 pub use binding::{
     Audience, BrokerBinding, ConversationProofTarget, EnrollmentPurpose, EnrollmentTarget,
-    KeyPurpose, MachineApproval, PROJECT_SETUP, PROJECT_SETUP_METHOD, Permission,
+    FULL_AGENT_CAPABILITY, KeyPurpose, MachineApproval, MachineHost, MachinePlatform,
+    PROJECT_SETUP, PROJECT_SETUP_METHOD, Permission, SealedConversationChallenge,
     SignedConversationLocation, WorkspaceApproval, WorkspaceSetup, capabilities_valid,
-    identifier_valid,
+    capability_allows, capability_is_full, identifier_valid,
 };
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
+
+pub const CODEX_HANDOFF_REPORT_CAPABILITY: &str = "codex_handoff_report";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InvalidIdentity;

@@ -38,8 +38,12 @@ final class StorageContractTests: XCTestCase {
                    "state": "unsettled", "relative_path": "projects/p/shared/capture",
                    "authority_record_id": "source", "revision": 7] as [String: Any]
         let missing = try XCTUnwrap(MissingStorageRow(wire(row)))
-        XCTAssertThrowsError(try missing.settle(project: "other"))
-        let args = try fields(missing.settle(project: "p").intent)
+        let scope = InstallationScope(origin: try ServerOrigin("https://localhost"), serverID: "server",
+                                      incarnation: "incarnation", authorityEpoch: "1", issuer: "owner", issuerGeneration: "1")
+        let foreign = MissingStorageQuery(project: "other", historical: false, after: nil)
+        XCTAssertThrowsError(try MissingStorageSelection(row: missing, query: foreign, scope: scope).settle())
+        let query = MissingStorageQuery(project: "p", historical: false, after: nil)
+        let args = try fields(MissingStorageSelection(row: missing, query: query, scope: scope).settle().intent)
         XCTAssertEqual(args["authority_record_id"], .string("source"))
         XCTAssertEqual(args["expected_revision"], .integer(7))
         let historical = try XCTUnwrap(MissingStorageRow(wire(row.merging(["family": "historical_backup_catalog"]) { _, new in new })))
@@ -49,8 +53,13 @@ final class StorageContractTests: XCTestCase {
     }
 
     func testProjectStorageWritesOnlyTheChosenSetting() throws {
-        let observation = try wire(["id": "p", "revision": 14, "settings_revision": 4])
         let policy = try XCTUnwrap(ArchiveStoragePolicy().value)
+        let scope = InstallationScope(origin: try ServerOrigin("https://localhost"), serverID: "server",
+                                      incarnation: "incarnation", authorityEpoch: "1", issuer: "owner", issuerGeneration: "1")
+        let observation = ProjectStorageSnapshot(
+            value: .object(["id": .string("p"), "revision": .integer(14), "settings_revision": .integer(4),
+                            "archive_storage": policy]), etag: "\"14-\(fixtureDigest)\"", scope: scope
+        )
         let archive = try storagePolicyIntent("archive_storage_settings", project: "p", field: "archive_storage",
                                               value: policy, observed: observation)
         XCTAssertEqual(try fields(archive.intent), [
@@ -77,7 +86,7 @@ final class StorageContractTests: XCTestCase {
         XCTAssertEqual(try fields(revoke.intent), ["action": .string("revoke"), "expected_revision": .integer(9)])
         XCTAssertThrowsError(try OrchestratorDesignation.revoke(wire(["revision": 9])))
         let failure = try wire(["backup_id": "failed", "state": "incomplete", "failure_code": "NOT_FOUND"])
-        XCTAssertEqual(try BackupAttention(failure)?.dismiss().check?.value, .string("failed"))
+        XCTAssertEqual(try BackupAttention(failure)?.dismiss().check?.value, failure)
         XCTAssertNil(try BackupAttention(wire(["backup_id": "failed", "state": "incomplete", "failure_code": "TIMEOUT"])))
     }
 

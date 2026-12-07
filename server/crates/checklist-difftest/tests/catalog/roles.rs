@@ -56,7 +56,7 @@ async fn catalog_role_matrix_reaches_scoped_calls() {
     let caps: Vec<_> = TOOLS
         .iter()
         .map(|(name, _)| *name)
-        .filter(|name| *name != "service_info")
+        .filter(|name| !matches!(*name, "service_info" | "command_status"))
         .collect();
     let (key, machine) = server.machine(&caps).await;
     let mut callers = Vec::new();

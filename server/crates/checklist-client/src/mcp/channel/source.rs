@@ -5,7 +5,7 @@ use super::{
     source_upload::{StagedCapture, upload_source},
 };
 use crate::commands::{BrokerBinding, Error, Session};
-use checklist_domain::identity::identifier_valid;
+use checklist_domain::identity::{capability_allows, identifier_valid};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -64,8 +64,8 @@ pub(super) fn source_enabled(binding: &BrokerBinding) -> bool {
     binding.subagent.is_none()
         && binding.parent_session.is_none()
         && binding.roles.contains("worker")
-        && binding.capabilities.contains("work_submit")
-        && binding.capabilities.contains("attachment_add")
+        && capability_allows(&binding.capabilities, "work_submit", true)
+        && capability_allows(&binding.capabilities, "attachment_add", true)
         && matches!(
             (binding.provider.as_str(), binding.binding_scope.as_str()),
             ("codex", "codex_cli") | ("claude", "claude_cli")

@@ -1,0 +1,169 @@
+import ChecklistTransport
+import Foundation
+import Observation
+import SwiftUI
+
+struct WorkspaceAdmission: Sendable {
+    struct Change: Identifiable, Sendable {
+        let id: String
+        let project: String?
+        let method: String
+        let state: String
+
+        init(_ row: WatchValue, pending: Bool) throws {
+            id = try row.requiredText("command_id")
+            project = row["project_id"].string
+            method = try row.requiredText("method")
+            state = pending ? try row.requiredText("state") : "succeeded"
+            guard UUID(uuidString: id) != nil, row["project_id"] == .null || project?.isEmpty == false,
+                  pending ? ["queued", "running"].contains(state) : row["terminal_at"].string != nil
+            else { throw ClientError.invalidResponse }
+        }
+    }
+
+    let readOnly: Bool
+    let pendingCount: Int64
+    let pending: [Change]
+    let lastChange: Change?
+    var hasContent: Bool { readOnly || pendingCount > 0 || lastChange != nil }
+
+    static func read(_ client: ChecklistClient, namespace: String) async throws -> Self {
+        let value = try await client.ownerRead(["v1", "workspace"],
+                                             arguments: [.init(name: "surface", value: "admission")],
+                                             namespace: namespace)
+        return try Self(value)
+    }
+
+    init(_ value: WatchValue) throws {
+        guard value["workspace_version"].integer == 1, value["surface"].string == "admission",
+              let mode = value["write_admission"].string, ["writable", "read_only"].contains(mode),
+              let count = value["pending_count"].integer else { throw ClientError.invalidResponse }
+        pending = try value.requireArray("pending").map { try Change($0, pending: true) }
+        guard count >= Int64(pending.count), Set(pending.map(\.id)).count == pending.count else {
+            throw ClientError.invalidResponse
+        }
+        pendingCount = count
+        readOnly = mode == "read_only"
+        lastChange = value["last_change"] == .null ? nil : try Change(value["last_change"], pending: false)
+    }
+}
+
+@Observable @MainActor
+final class WorkspaceAdmissionModel {
+    private(set) var feed: WorkspaceAdmission?
+    private(set) var issue: WatchIssue?
+    private(set) var revision: UUID?
+    @ObservationIgnored private let namespace = UUID().uuidString
+    @ObservationIgnored private var request = UUID()
+    @ObservationIgnored private var unavailableScope: InstallationScope?
+    @ObservationIgnored private var scope: InstallationScope?
+
+    func refresh(_ client: ChecklistClient, revision: UUID) async {
+        let stamp = UUID()
+        request = stamp
+        feed = nil
+        issue = nil
+        self.revision = nil
+        do {
+            let scope = try await client.currentScope()
+            guard isCurrent(stamp) else { return }
+            if unavailableScope != scope { try await load(client, scope: scope, stamp: stamp) }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrent(stamp) else { return }
+            issue = WatchIssue(error)
+        }
+        if isCurrent(stamp) { self.revision = revision }
+    }
+
+    private func load(_ client: ChecklistClient, scope: InstallationScope, stamp: UUID) async throws {
+        do {
+            let current = try await WorkspaceAdmission.read(client, namespace: namespace)
+            guard try await client.currentScope() == scope, isCurrent(stamp) else { return }
+            self.scope = scope
+            feed = current
+        } catch let error as ClientError where error.isUnavailableProjection {
+            if isCurrent(stamp) { unavailableScope = scope }
+        }
+    }
+
+    func recover(_ change: WorkspaceAdmission.Change, using client: ChecklistClient) async throws -> OwnerResult {
+        let stamp = request
+        let target = feed?.lastChange?.id == change.id ? feed?.lastChange : feed?.pending.first { $0.id == change.id }
+        guard let scope, let target else { throw ClientError.stale }
+        let result = try await OwnerResult.recover(target.id, project: target.project, using: client, scope: scope)
+        guard isCurrent(stamp) else { throw ClientError.stale }
+        return result
+    }
+
+    private func isCurrent(_ stamp: UUID) -> Bool { request == stamp && !Task.isCancelled }
+}
+
+struct WorkspaceAdmissionBar: View {
+    let watcher: WatchModel
+    @State private var model = WorkspaceAdmissionModel()
+    @State private var receiptMessage: String?
+
+    var body: some View {
+        Group {
+            if watcher.status == .current, model.revision == watcher.invalidationID {
+                if let feed = model.feed, feed.hasContent { feedBar(feed) }
+                if let issue = model.issue { notice(issue.title, symbol: "exclamationmark.circle") }
+            }
+        }
+        .task(id: refreshKey) {
+            if let key = refreshKey, let client = watcher.client { await model.refresh(client, revision: key) }
+        }
+        .onChange(of: refreshKey) { receiptMessage = nil }
+        .alert("Command status", isPresented: Binding(get: { receiptMessage != nil }, set: { if !$0 { receiptMessage = nil } })) {
+            Button("OK") { receiptMessage = nil }
+        } message: { Text(receiptMessage ?? "").textSelection(.enabled) }
+    }
+
+    private var refreshKey: UUID? { watcher.status == .current ? watcher.invalidationID : nil }
+
+    private func feedBar(_ feed: WorkspaceAdmission) -> some View {
+        HStack {
+            if feed.readOnly { Label("The workspace is read-only", systemImage: "lock.clock") }
+            if feed.pendingCount > 0 { Label("\(feed.pendingCount) queued or running", systemImage: "clock") }
+            Spacer()
+            if feed.lastChange != nil || !feed.pending.isEmpty { receiptMenu(feed) }
+        }
+        .checklistFont(.caption)
+        .padding(Spacing.control)
+        .background(.bar)
+        .accessibilityIdentifier("writeAdmissionBanner")
+    }
+
+    private func receiptMenu(_ feed: WorkspaceAdmission) -> some View {
+        Menu("Command status") {
+            if let last = feed.lastChange { receiptButton("Check the last change", change: last) }
+            ForEach(feed.pending) { change in
+                receiptButton("\(change.method) · \(change.state.capitalized)", change: change)
+            }
+        }
+        .fixedSize()
+    }
+
+    private func receiptButton(_ title: String, change: WorkspaceAdmission.Change) -> some View {
+        Button(title) { Task { await recover(change) } }
+    }
+
+    private func recover(_ change: WorkspaceAdmission.Change) async {
+        guard let client = watcher.client, let revision = refreshKey else { return }
+        let message: String
+        do {
+            let result = try await model.recover(change, using: client)
+            let status = result.isPending ? "Awaiting a receipt" : "Change saved"
+            message = "\(status)\n\(result.id)"
+        } catch {
+            message = WatchIssue(error).title
+        }
+        if refreshKey == revision, watcher.client === client { receiptMessage = message }
+    }
+
+    private func notice(_ text: String, symbol: String) -> some View {
+        Label(text, systemImage: symbol).checklistFont(.caption).padding(Spacing.control)
+    }
+}

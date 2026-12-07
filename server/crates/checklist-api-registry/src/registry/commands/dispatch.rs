@@ -1,7 +1,10 @@
+mod workspace;
+
 use super::{super::Registry, input::is_communication};
 use super::{
     COMPATIBILITY_COMMANDS, Input, PROJECT_COMMANDS, admission_refusal, agent_actions, media_error,
 };
+use checklist_api::{native_handoff, source_capture};
 use checklist_store_admission::Receipt;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
@@ -105,45 +108,35 @@ impl Registry {
                 .await
                 .map(Some);
         }
-        if method == checklist_api::source_capture::METHOD {
-            let project = require_project()?;
-            return self.register_source(command, project).await.map(Some);
-        }
-        if method == checklist_api::native_handoff::PREPARE
-            || checklist_api::native_handoff::WORKER_COMMANDS.contains(&method)
-        {
-            return Ok(Some(
-                checklist_api::native_handoff::submit(
-                    identity,
-                    access,
-                    require_project()?,
-                    method,
-                    args,
-                    mutation,
-                )
-                .await?,
-            ));
-        }
-        if method == checklist_store_agent_service::agents::t3::METHOD {
-            return self
-                .0
-                .t3
-                .start(access, require_project()?, args, mutation)
-                .await
-                .map(Some);
-        }
-        if method == "backup_attention_dismiss" {
-            if project.is_some() {
-                return Err(Error::InvalidInput.into());
+        let receipt = match method {
+            "connection_allow" | "connection_revoke" => {
+                identity
+                    .connection_access(access, method, require_project()?, args, mutation)
+                    .await?
             }
-            return Ok(Some(
+            source_capture::METHOD => self.register_source(command, require_project()?).await?,
+            checklist_store_agent_service::agents::t3::METHOD => {
+                self.0
+                    .t3
+                    .start(access, require_project()?, args, mutation)
+                    .await?
+            }
+            "backup_attention_dismiss" if project.is_none() => {
                 self.0
                     .backups
                     .dismiss_attention(access, args, mutation)
-                    .await?,
-            ));
-        }
-        Ok(None)
+                    .await?
+            }
+            "backup_attention_dismiss" => return Err(Error::InvalidInput.into()),
+            name if name == native_handoff::PREPARE
+                || native_handoff::WORKER_COMMANDS.contains(&name) =>
+            {
+                native_handoff::submit(identity, access, require_project()?, method, args, mutation)
+                    .await?
+            }
+            _ => return self.dispatch_workspace(command).await,
+        };
+        Ok(Some(receipt))
     }
 
     async fn register_source(

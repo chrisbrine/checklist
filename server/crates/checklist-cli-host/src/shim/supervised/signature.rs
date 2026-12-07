@@ -5,6 +5,7 @@ type Cf = *const c_void;
 #[link(name = "CoreFoundation", kind = "framework")]
 unsafe extern "C" {
     fn CFNumberCreate(allocator: Cf, kind: isize, value: *const c_void) -> Cf;
+    fn CFNumberGetValue(number: Cf, kind: isize, value: *mut c_void) -> u8;
     fn CFDictionaryCreate(
         allocator: Cf,
         keys: *const Cf,
@@ -17,6 +18,7 @@ unsafe extern "C" {
     fn CFEqual(first: Cf, second: Cf) -> u8;
     fn CFDataGetLength(value: Cf) -> isize;
     fn CFDataGetBytePtr(value: Cf) -> *const u8;
+    fn CFDataCreate(allocator: Cf, bytes: *const u8, length: isize) -> Cf;
     fn CFURLCreateFromFileSystemRepresentation(
         allocator: Cf,
         bytes: *const u8,
@@ -30,7 +32,10 @@ unsafe extern "C" {
 #[link(name = "Security", kind = "framework")]
 unsafe extern "C" {
     static kSecGuestAttributePid: Cf;
+    static kSecGuestAttributeAudit: Cf;
     static kSecCodeInfoUnique: Cf;
+    static kSecCodeInfoFlags: Cf;
+    static kSecCodeInfoStatus: Cf;
     fn SecCodeCopyGuestWithAttributes(host: Cf, attributes: Cf, flags: u32, code: *mut Cf) -> i32;
     fn SecCodeCheckValidity(code: Cf, flags: u32, requirement: Cf) -> i32;
     fn SecCodeCopyStaticCode(code: Cf, flags: u32, static_code: *mut Cf) -> i32;
@@ -62,6 +67,7 @@ impl Drop for Object {
 }
 
 pub(super) fn hash(pid: i32, path: &Path) -> Option<[u8; 20]> {
+    let policy = c"anchor apple generic and identifier \"org.checklist.app.cli\" and certificate leaf[subject.OU] = \"M97PTQ2G59\"";
     let bytes = path.as_os_str().as_bytes();
     let size = isize::try_from(bytes.len()).ok()?;
     // SAFETY: Buffers and the dictionary's borrowed key and value outlive their use.
@@ -86,7 +92,7 @@ pub(super) fn hash(pid: i32, path: &Path) -> Option<[u8; 20]> {
         let installed = Object::copy(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
         let text = Object::create(CFStringCreateWithCString(
             null(),
-            c"anchor apple generic".as_ptr(),
+            policy.as_ptr(),
             0x0800_0100,
         ))?;
         let requirement = Object::copy(|out| SecRequirementCreateWithString(text.0, 0, out))?;
@@ -106,5 +112,64 @@ pub(super) fn hash(pid: i32, path: &Path) -> Option<[u8; 20]> {
         std::slice::from_raw_parts(CFDataGetBytePtr(a), 20)
             .try_into()
             .ok()
+    }
+}
+
+pub(super) fn app_signer(audit: &[u32; 8]) -> Option<()> {
+    let policy = c"identifier \"org.checklist.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"M97PTQ2G59\" and !(entitlement[\"com.apple.security.get-task-allow\"] exists) and !(entitlement[\"com.apple.security.cs.disable-library-validation\"] exists) and !(entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] exists) and !(entitlement[\"com.apple.security.cs.disable-executable-page-protection\"] exists) and !(entitlement[\"com.apple.security.cs.allow-unsigned-executable-memory\"] exists)";
+    // SAFETY: CFData copies the complete kernel token. The dictionary borrows
+    // its key and value until SecCode resolves that exact guest.
+    unsafe {
+        let token = Object::create(CFDataCreate(
+            null(),
+            audit.as_ptr().cast(),
+            size_of_val(audit) as isize,
+        ))?;
+        let attrs = Object::create(CFDictionaryCreate(
+            null(),
+            &raw const kSecGuestAttributeAudit,
+            &token.0,
+            1,
+            null(),
+            null(),
+        ))?;
+        let guest = Object::copy(|out| SecCodeCopyGuestWithAttributes(null(), attrs.0, 0, out))?;
+        let policy = Object::create(CFStringCreateWithCString(
+            null(),
+            policy.as_ptr(),
+            0x0800_0100,
+        ))?;
+        let requirement = Object::copy(|out| SecRequirementCreateWithString(policy.0, 0, out))?;
+        if SecCodeCheckValidity(guest.0, 0, requirement.0) != 0 {
+            return None;
+        }
+        hardened_app(&guest)
+    }
+}
+
+fn hardened_app(guest: &Object) -> Option<()> {
+    const CS_RUNTIME: i32 = 0x10000;
+    const CS_VALID: i32 = 0x1;
+    const CS_DEBUGGED: i32 = 0x10000000;
+    // SAFETY: The Security calls receive retained code objects and return
+    // retained dictionaries. The framework keys match those dictionaries.
+    unsafe {
+        let active = Object::copy(|out| SecCodeCopyStaticCode(guest.0, 0, out))?;
+        let info = Object::copy(|out| SecCodeCopySigningInformation(active.0, 2, out))?;
+        let dynamic = Object::copy(|out| SecCodeCopySigningInformation(guest.0, 8, out))?;
+        let flags = number(&info, kSecCodeInfoFlags)?;
+        let status = number(&dynamic, kSecCodeInfoStatus)?;
+        (flags & CS_RUNTIME != 0 && status & (CS_VALID | CS_DEBUGGED) == CS_VALID).then_some(())
+    }
+}
+
+fn number(info: &Object, key: Cf) -> Option<i32> {
+    let mut result = 0_i32;
+    // SAFETY: The caller uses a CFNumber key. CFNumberGetValue writes the
+    // requested signed 32-bit representation to the live output.
+    unsafe {
+        let value = CFDictionaryGetValue(info.0, key);
+        (!value.is_null() && CFNumberGetValue(value, 3, (&raw mut result).cast()) != 0)
+            .then_some(result)
     }
 }

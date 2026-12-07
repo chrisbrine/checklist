@@ -1,7 +1,10 @@
 mod routing;
 
+use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_authority as authority;
+pub use checklist_store_authority::CONNECTION_ACCESS;
 use checklist_store_core::{AuthError, Error};
+use checklist_store_identity::owner::VerifiedOwner;
 use checklist_store_project_service::triages;
 use checklist_store_projects::ReadError;
 use checklist_store_review_mutations::review::{self, batches};
@@ -23,6 +26,7 @@ const AUTHORITY: &[&str] = &[
 ];
 pub const OWNER_AUTHORITY: &[&str] = &[
     "work_claim",
+    "work_claim_recover",
     "work_checkpoint",
     "work_release",
     "work_recover",
@@ -61,6 +65,7 @@ pub const TRIAGE: &[&str] = &[
 pub fn workflow_method(method: &str) -> Option<&'static str> {
     AUTHORITY
         .iter()
+        .chain(OWNER_AUTHORITY)
         .chain(OWNER_REVIEW)
         .chain(REVIEWER)
         .chain(BATCH)
@@ -78,7 +83,7 @@ enum Family {
 }
 
 fn family(method: &str) -> Family {
-    if AUTHORITY.contains(&method) {
+    if AUTHORITY.contains(&method) || OWNER_AUTHORITY.contains(&method) {
         Family::Authority
     } else if TRIAGE.contains(&method) {
         Family::Triage
@@ -91,6 +96,7 @@ fn family(method: &str) -> Family {
 
 pub enum Prepared {
     Authority(authority::Prepared),
+    Connection(authority::PreparedConnection),
     Review(review::Prepared),
     Batch(batches::Prepared),
     Triage(&'static str, Vec<triages::transition::MemberId>),
@@ -133,6 +139,50 @@ impl Preparation {
         }
     }
 
+    pub async fn apply_connection(
+        &self,
+        db: &mut PgConnection,
+        owner: VerifiedOwner,
+    ) -> Result<TransactionWork<CommandOutcome>, Error> {
+        match self.run_connection(db, owner).await {
+            Ok(work) => Ok(TransactionWork {
+                outcome: CommandOutcome::Complete(Terminal::Success(ReceiptBody::Inline(
+                    work.outcome,
+                ))),
+                events: work.events,
+                wake_jobs: work.wake_jobs,
+                protected_refcount: work.protected_refcount,
+            }),
+            Err(ReadError::Rule(code, details)) => Ok(TransactionWork::new(
+                CommandOutcome::Complete(Terminal::Failure {
+                    code: code.into(),
+                    body: Some(ReceiptBody::Inline(details)),
+                }),
+            )),
+            Err(ReadError::Auth(error)) => Err(error.into()),
+        }
+    }
+
+    async fn run_connection(
+        &self,
+        db: &mut PgConnection,
+        owner: VerifiedOwner,
+    ) -> Result<TransactionWork<Value>, ReadError> {
+        let Prepared::Connection(connection) = self.take()?? else {
+            return Err(Error::Conflict.into());
+        };
+        connection
+            .apply_connection(
+                db,
+                self.method,
+                authority::Subject::Owner {
+                    principal: owner.principal(),
+                    proof: owner.proof_id(),
+                },
+            )
+            .await
+    }
+
     pub async fn prepare(&self, db: &mut PgConnection) -> Result<(), Error> {
         let mut savepoint = db.begin().await?;
         let work = self.discover(&mut savepoint).await;
@@ -157,6 +207,11 @@ impl Preparation {
         let project = self.project.as_str();
         let method = self.method;
         let args = &self.args;
+        if CONNECTION_ACCESS.contains(&method) {
+            return Ok(Prepared::Connection(
+                authority::prepare_connection(db, project, args).await?,
+            ));
+        }
         Ok(match family(method) {
             Family::Authority => {
                 Prepared::Authority(authority::prepare(db, method, project, args, None).await?)

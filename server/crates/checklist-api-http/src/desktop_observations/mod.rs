@@ -1,5 +1,7 @@
 //! The existing host HTTPS surface for a trusted Mac broker.
 
+pub const HINTS_PATH: &str = "/v1/host/deliveries/hints";
+
 use crate::{
     base::limits::{KIB, decoded_json_charge},
     identity::{ProjectResponse, StrictJson},

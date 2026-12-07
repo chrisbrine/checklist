@@ -1,6 +1,32 @@
 use super::{BrokerBinding, Digest, InvalidIdentity};
+use crate::identity::{Envelope, Installation, decode_secret};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SealedConversationChallenge {
+    pub envelope: Envelope,
+    pub sealed_challenge: String,
+}
+
+impl SealedConversationChallenge {
+    pub fn matches_enrollment(&self, installation: Installation, issuer: (&str, &str)) -> bool {
+        let envelope = &self.envelope;
+        envelope.v == 1
+            && envelope.server_id == installation.server_id
+            && envelope.incarnation == installation.incarnation
+            && envelope.purpose == "agent_enroll"
+            && envelope.method == "POST /v1/auth/agents/enroll"
+            && envelope.project_id.is_none()
+            && envelope.issuer_id == issuer.0
+            && envelope.issuer_generation == issuer.1
+            && envelope.command_id.is_nil()
+            && !envelope.challenge_id.is_nil()
+            && envelope.challenge_nonce.is_empty()
+            && decode_secret::<60>(&self.sealed_challenge).is_ok()
+    }
+}
 
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

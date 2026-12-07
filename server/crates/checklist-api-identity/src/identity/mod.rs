@@ -26,8 +26,8 @@ use uuid::Uuid;
 const AUTH_BODY_BYTES: usize = 192 * KIB;
 const AUTH_DECODE_BYTES: usize = 1024 * KIB;
 const REAUTH_ISSUE_SLOTS: usize = 8;
-pub const OWNER_REAUTH_CHALLENGE: &str = "/v1/auth/owner/reauth/challenge";
-pub const OWNER_REAUTH_FINISH: &str = "/v1/auth/owner/reauth/finish";
+const OWNER_REAUTH_CHALLENGE: &str = "/v1/auth/owner/reauth/challenge";
+const OWNER_REAUTH_FINISH: &str = "/v1/auth/owner/reauth/finish";
 
 /// The composition root supplies its bounded response projection for the
 /// current request, using the ordinary 2A frame budget.
@@ -37,6 +37,7 @@ pub type ProjectResponse = fn(&Extensions, &Value) -> Response;
 struct Routes {
     service: Arc<IdentityService>,
     project: ProjectResponse,
+    known_capability: fn(&str) -> bool,
     reauth_issue_slots: Arc<Semaphore>,
 }
 
@@ -57,6 +58,29 @@ enum Route {
     RevokeIssuer,
     KeyApproval,
     RevokeGrant,
+    AssociateHost,
+    RenameHost,
+    ReplaceMachineGrants,
+}
+
+const PROJECT_GRANT_REVOKE: &str = "/v1/auth/project-grants/{project_id}/{issuer_id}/revoke";
+const TARGETED_ROUTES: &[(&str, Route)] = &[
+    ("/v1/auth/issuers/{id}/revoke", Route::RevokeIssuer),
+    ("/v1/auth/issuers/{id}/key-approvals", Route::KeyApproval),
+    ("/v1/auth/issuers/{issuer_id}/host", Route::AssociateHost),
+    ("/v1/auth/computers/{computer_id}/rename", Route::RenameHost),
+    (
+        "/v1/auth/issuers/{issuer_id}/grants",
+        Route::ReplaceMachineGrants,
+    ),
+];
+
+pub fn post_paths() -> impl Iterator<Item = &'static str> {
+    UNSCOPED_ROUTES
+        .iter()
+        .chain(TARGETED_ROUTES)
+        .map(|(path, _)| *path)
+        .chain(std::iter::once(PROJECT_GRANT_REVOKE))
 }
 
 const UNSCOPED_ROUTES: &[(&str, Route)] = &[
@@ -87,10 +111,15 @@ const UNSCOPED_ROUTES: &[(&str, Route)] = &[
     ("/v1/auth/token/refresh", Route::RefreshFinish),
     ("/v1/command-admissions", Route::Mint),
 ];
-pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router {
+pub fn router(
+    service: Arc<IdentityService>,
+    project: ProjectResponse,
+    known_capability: fn(&str) -> bool,
+) -> Router {
     let state = Routes {
         service,
         project,
+        known_capability,
         reauth_issue_slots: Arc::new(Semaphore::new(REAUTH_ISSUE_SLOTS)),
     };
     let mut router = Router::new();
@@ -104,25 +133,19 @@ pub fn router(service: Arc<IdentityService>, project: ProjectResponse) -> Router
             ),
         );
     }
+    for &(path, route) in TARGETED_ROUTES {
+        router = router.route(
+            path,
+            post(
+                move |State(state): State<Routes>, Path(id): Path<String>, request: Request| async move {
+                    handle(state, route, Some(&id), None, request).await
+                },
+            ),
+        );
+    }
     router
         .route(
-            "/v1/auth/issuers/{id}/revoke",
-            post(
-                |State(state): State<Routes>, Path(id): Path<String>, request: Request| async move {
-                    handle(state, Route::RevokeIssuer, Some(&id), None, request).await
-                },
-            ),
-        )
-        .route(
-            "/v1/auth/issuers/{id}/key-approvals",
-            post(
-                |State(state): State<Routes>, Path(id): Path<String>, request: Request| async move {
-                    handle(state, Route::KeyApproval, Some(&id), None, request).await
-                },
-            ),
-        )
-        .route(
-            "/v1/auth/project-grants/{project_id}/{issuer_id}/revoke",
+            PROJECT_GRANT_REVOKE,
             post(
                 |State(state): State<Routes>,
                  Path((project, id)): Path<(String, String)>,
@@ -155,7 +178,7 @@ async fn handle(
     let (parts, body) = request.into_parts();
     let result = async {
         let body = decode_request(&parts, body).await?;
-        dispatch(&state.service, route, issuer, project, &parts.headers, body).await
+        dispatch(&state, route, issuer, project, &parts.headers, body).await
     }
     .await;
 

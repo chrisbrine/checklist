@@ -8,8 +8,8 @@ public struct EvidenceTarget: Hashable, Sendable {
     private let attachmentID: OpaqueID
     var attachment: String { attachmentID.rawValue }
     let revision: Int64?
-    let objectVersion: Int64?
-    let sha256: String?
+    package let objectVersion: Int64?
+    package let sha256: String?
     let previewSHA256: String?
     public let name: String
     let source: String?
@@ -40,7 +40,10 @@ public struct EvidenceTarget: Hashable, Sendable {
         mode = value["mode"].string
         if previous {
             guard let digest, Self.isDigest(digest), let objectVersion, objectVersion > 0,
-                  let size = value["size"].integer, size >= 0 else { return nil }
+                  let revision, revision > 0, let size = value["size"].integer, size >= 0,
+                  availability == "available", mode == "managed",
+                  value["project_id"].string.opaqueID == ticket.project.opaqueID,
+                  value["task_id"].string.opaqueID == ticket.id.opaqueID else { return nil }
             retained = .init(project: ticket.project.opaqueID, attachment: attachment.opaqueID,
                              task: ticket.id.opaqueID, name: name, version: objectVersion, bytes: size, sha256: digest)
         } else { retained = nil }
@@ -69,6 +72,9 @@ public struct EvidenceFile: Sendable {
     package let sha256: String
     let released: Bool
 
+    package static func stagedOriginal(url: URL, version: Int64, sha256: String, released: Bool) -> EvidenceFile {
+        .init(url: url, representation: .original, version: version, sha256: sha256, released: released)
+    }
     public func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
@@ -246,7 +252,7 @@ public struct EvidenceReader: Sendable {
                              expiresAt: expiry, headers: strings)
     }
 
-    func verifiedFile(_ grant: TransferGrant, name: String, type: String?) async throws -> URL {
+    package func verifiedFile(_ grant: TransferGrant, name: String, type: String?) async throws -> URL {
         let url = try Self.stagingURL(name: name, type: type)
         do {
             let file = try FileHandle(forWritingTo: url)

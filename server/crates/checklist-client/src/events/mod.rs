@@ -97,14 +97,14 @@ fn validate_cursor(cursor: &str) -> Result<(), Error> {
 }
 
 #[derive(Default)]
-pub(crate) struct Frame {
-    pub(crate) event: String,
-    pub(crate) id: Option<String>,
-    pub(crate) data: String,
+pub struct Frame {
+    pub event: String,
+    pub id: Option<String>,
+    pub data: String,
     has_data: bool,
 }
 
-pub(crate) struct Sse {
+pub struct Sse {
     response: Response,
     buffer: Vec<u8>,
     consumed: usize,
@@ -135,7 +135,7 @@ impl Sse {
         })
     }
 
-    pub(crate) async fn next(&mut self) -> Result<Option<Frame>, Error> {
+    pub async fn next(&mut self) -> Result<Option<Frame>, Error> {
         loop {
             self.skip_pending_lf();
             let end = self.buffer[self.scanned..]

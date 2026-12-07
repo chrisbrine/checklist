@@ -39,19 +39,36 @@ decoded query JSON before parsing. Exhaustion returns HTTP 429.
 | `GET /v1/service` | Client | Pre-pairing installation identity, authority epoch, version and enabled capabilities. |
 | `GET /v1/workspace/bootstrap` | Client | Authenticated project projection and its event cursor. |
 | `GET /v1/workspace` | Client | Owner-device Needs You, Activity, Overview, and admission projections. |
+| `GET /v1/agents/roster`, `GET /v1/agents/{session_id}/overview` | Client | Owner-device grouped roster and scoped session overview. |
 | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Client | A scoped resource. The manifest lists other typed resources. |
 | `GET /v1/queries/{name}`, `POST /v1/commands/{name}` | Manifest | These are route families. Forward only concrete names assigned a class by the manifest. |
 | `POST /v1/command-admissions` | Client | Mint a new command UUID and its admission proof for an authenticated logical principal. Empty request body. |
+| `POST /v1/auth/issuers/{issuer_id}/host` | Client | Signed owner association of a live machine issuer with a physical computer. |
+| `POST /v1/auth/computers/{computer_id}/rename` | Client | Signed owner change of a physical computer's display name. |
+| `POST /v1/auth/issuers/{issuer_id}/grants` | Client | Signed owner replacement of capabilities on an existing live machine's grants. |
 | `GET /v1/commands/{command_id}`, `GET /v1/operations/{operation_id}` | Client | The issued principal's scoped command and durable operation. Command paths require a valid command UUID. |
 | `GET /v1/operations/{operation_id}/wait` | Client | Same terminal result or present state with `wait.finished=false`. It starts no new operation. Requires same principal and original scope. |
 | `GET /v1/projects/{project_id}/objects/clear-schedule`, `POST /v1/projects/{project_id}/objects/clear-schedule/{schedule_id}/apply` | Client | Read an immutable schedule by ordinal. Apply the reviewed identity with a signed owner command. See [objects](objects.md#ticket-closure-and-trash). |
 | `GET /v1/projects/{project_id}/objects/clear-schedule/results/{job_id}` | Client | Owner's scoped clear job result, paged by ordinal. |
 | `POST /v1/projects/{project_id}/uploads`, `POST /v1/projects/{project_id}/uploads/{upload_id}/commit` | Client | Authorize and finalize exact staged bytes. A commit can return an operation. Leased downloads come from the resource's read command. |
+| `POST /v1/projects/{project_id}/uploads/{upload_id}/reissue` | Client | Replace the PUT transfer for an exact retained upload reservation before its first admission. |
 | `GET /v1/backups/{backup_id}`, `POST /v1/backups/{backup_id}/export` | Client | Scoped receipt or signed owner's portable manifest and exact-version handles. Recovery artifacts are restore-channel only. |
 | `GET /v1/projects/{project_id}/exports/{export_id}/parts/{part_id}` | Client | The current owner grant and `manifest_sha256` authorize a short-lived URL for this exact portable part. |
 | `POST /v1/host/observations`, `POST /v1/host/deliveries/lease`, `POST /v1/host/deliveries/{delivery_id}/result` | Client | Machine-only native evidence, bounded lease and exact fenced result. The [T3 adapter](#t3-code-host-adapter) reuses these routes. |
 | `GET /v1/events`, `POST /mcp` | Client | Application SSE and MCP Streamable HTTP, respectively. |
 | `GET /mcp`, `DELETE /mcp` | Compatibility only | Negotiated legacy session with valid headers and current enrolled authority on a separately mounted compatibility handler. |
+
+Machine approval and native enrollment carry capabilities as a canonical sorted set in
+the signed payload. An explicit set accepts unique names known to the assembled
+service and has no separate count limit. The reserved set `["full"]` is signed and
+stored in the same form. Any set with `full` and another name is invalid.
+
+The assembled service resolves `full` against the worker action declared by each
+route at call time. Worker capabilities added in later releases become available
+through an existing full grant. Workspace, project, permission, role, session
+generation and revocation checks still apply. Owner-only routes, owner answers and
+approvals, and changes to `agent_rule_changes` still require the trusted owner
+channel. A full grant alone supplies neither reviewer-only nor private host authority.
 
 Strong ETags include the decimal revision and an opaque digest of installation ID, store
 incarnation, authority epoch, issuer/scope and generation, representation parameters and
@@ -173,6 +190,35 @@ and the lowercase hex `sha256` of those bytes. Inspect the matching
 `candidates[].slots[].text` as returned, including its whitespace and Unicode,
 against that size and digest before signing for the target. Inline entries
 do not need an object-read lease.
+
+`POST /v1/commands/media_example_read_lease` accepts an owner bearer and
+`{project_id,round_id,target_id,decision_id,reference_id,seconds?}`. The round
+is the display round. The target and decision must still name a historical
+owner-accepted example of the same media type in that project. The reference
+must name an active typed original of the winning candidate. The server
+checks the managed bytes against their recorded size and digest before locking
+and rechecking the exact selection and live grant. `seconds` is 1–300,
+default 300. The response returns `lease_id`, `expires_at`, the exact
+attachment ID, version, name, size and digest, and scoped transfer headers
+and URL. Responses use `Cache-Control: no-store`.
+
+`POST /v1/commands/media_example_read_release` accepts `{project_id,lease_id}`.
+The owner device and its current grant must match the media reader hold,
+including a hold returned by `media_original_read`. Release closes new
+transfer admissions immediately. An admitted transfer keeps its cleanup
+protection through completion or its deadline. The response has `closed: true`
+and the hold `state` (`active` or `released`).
+
+`GET /v1/queries/media_bulk_selection` is an owner read. Supply `project_id`
+and `round_id` as ordinary query fields. The canonical base64url `filter`
+parameter contains `{list,item_ids}` or `{list,filter}`. The server evaluates
+the selection in the current list order before paging, using the same list
+and filter rules as the item list. The response includes the round state and
+revision, observed context token, manifest ID and digest when published, and
+the selected published entries with exact item revisions, targets and review
+bases. `selected_count` counts those entries. `unpublished` counts the
+matching draft-only rows. Foreign or missing explicit IDs refuse the read.
+Oversized results return `RESULT_TOO_LARGE` as a whole.
 
 The owner request detail adds `owner_actions` and `inspection_targets`.
 Saved responses include their exact `continuation_message_id` when a single
@@ -699,6 +745,55 @@ lookup or contact. Workers use `message_send` with
 current handlers. Any future authorized target-issuing route must be a typed POST with
 scope, current generation and the exact 300 s lifetime.
 
+The owner-device roster at `GET /v1/agents/roster` accepts `project_id`,
+`include_quiet`, `cursor` and `limit`. The limit counts projects, defaults to 25
+and accepts 1–50. Responses are bounded to 256 KiB. The `data` object contains
+`items` and a nullable `next` cursor. Projects are ordered by name and ID and
+contain only computers with visible agents. Computers are ordered by name and
+ID. Active agents come first, ordered by label and session ID within each state.
+Each agent's work is ordered newest first and limited to its current
+implementation and review claims and Triage orchestration in that project.
+
+An agent is active in a project when it has current work there or has made
+verified contact in the last two hours. Quiet agents are included only with
+`include_quiet=true`. This display filter has no effect on a session or
+claim. Ended, closed and revoked sessions are excluded. Observation times are
+in UTC. The computer fields are `computer_id`, `name`, `platform` and
+`name_source`. Issuers associated with the same physical host UUID appear
+under the same computer. An authenticated machine reports its display name
+automatically on credential refresh, broker enrollment or hint connection.
+An associated computer uses its stored name with `name_source: "reported"`.
+For an older verified attestor without host
+metadata, the read derives a stable ID and a short attestor label. Without
+machine evidence the ID is `"unknown"` and the name is `"Host identity
+unavailable"`. Both fallback names carry `name_source: "derived"`. Unrecorded
+platforms and contact times are `"unknown"` and `null` respectively. An owner
+coverage, query and content-bound ETag supports
+`If-None-Match`. Pages with a continuation use `Cache-Control: no-store`.
+
+`GET /v1/agents/{session_id}/overview` returns the agent fields at the top of
+`data`, with `computer`, `projects` and the first `received` page from the
+same snapshot. Its `computer` carries the same physical identity, name and
+platform as in the roster. Pass `project_id` to scope the work, project list
+and received page to that project. Both reads require an owner-device grant.
+
+An owner can associate an existing issuer, rename a physical computer, or
+replace existing machine capabilities using the signed routes in
+[Machines and sessions](auth.md#machines-and-sessions). Each changed operation
+keeps its prior values in owner-attributed history. The receipt data includes
+`changed`. A fresh matching request returns `changed: false`.
+
+The agent command `POST /v1/commands/session_update` accepts the optional
+`roles` array alongside `project_id` and `expected_revision`. Use
+`{"ticket_id":"…","role":"tester","note":"…"}` for a ticket, use `triage_id`
+for an orchestration, or omit both target keys for a session statement. Each
+entry targets the caller's own current claim or orchestration when specified.
+Accepted roles are `orchestrator`, `implementer`, `reviewer`, `tester`,
+`planner` and `other`. The note accepts up to 120 characters or null. A new
+statement replaces the previous statement on its target. `role: null` clears
+it. The two owner reads return the statement as `stated_role` separately from
+the verified work `role`. Statements grant no authority.
+
 The owner composer sends `POST /v1/commands/message_send` with `project_id`,
 `body`, `kind=note`, the exact two-field `recipient` above,
 `expected_recipient_generation` (decimal string) and optional `task_id`.
@@ -742,12 +837,36 @@ produce no notice. When an older send lacks the saved sender authority, or
 the original sender generation, grant or scoped inbox is no longer current,
 the primary records the reason privately on the refusal result.
 
+`delivery_host_status` and the signed owner `connection_revoke` and
+`connection_allow` commands address the exact `project_id`, `task_id`,
+`session_id`, `installation`, decimal-string `authorization_generation`
+and `expected_revision`. An unconfigured desktop binding reports
+`desktop_host_binding` as the missing capability. A configured address with
+no qualified current observation reports `readiness: "unknown"` and
+`current_host_readiness` as the missing capability. A matching prior host
+effect can appear as a redacted `last_host_observation`.
+
+Revoke fences the old generation and reports released and pending attempt
+IDs. Source execution or unresolved child work can leave an attempt pending.
+Allow requires the pending work to be settled and returns
+`reconnect_pending`. A fresh verified native bootstrap supplies the next
+credentials. The reply identifies the address and revision for the owner's
+next observation.
+
+Owner delivery issue and resolution events can include a redacted
+`delivery` address with `project_id`, `task_id`, `message_id`,
+`delivery_id`, `recipient_authorization_generation` and `issue_state`.
+A fence or resolution addresses the original delivery generation.
+Acknowledgment retains its separate recipient receipt.
+
 | Swift method/tool | HTTP route or disposition | Source |
 |---|---|---|
 | Agents groups and received | `GET /v1/agents`; `GET /v1/agents/{session_id}/received`. Owner-device-only, 6B registrar. | App |
+| Grouped Agents roster | `GET /v1/agents/roster`. Owner-device only. | App |
+| Agent session overview | `GET /v1/agents/{session_id}/overview`. Owner-device only. | App |
 | `connection_allow` | `POST /v1/commands/connection_allow` | App |
 | `connection_revoke` | `POST /v1/commands/connection_revoke` | App |
-| `delivery_host_status` | `GET /v1/queries/delivery_host_status` | Host |
+| `delivery_host_status` | `GET /v1/queries/delivery_host_status`. Scoped owner readiness observation. | App |
 | `delivery_pending` | Machine host leases exact job via `POST /v1/host/deliveries/lease`. | Host |
 | `delivery_record` | Machine host records leased outcome via `POST /v1/host/deliveries/{delivery_id}/result`. | Host |
 | `native_reply_record` | Machine host submits verified native reply evidence via `POST /v1/host/observations`. | Host |
@@ -786,7 +905,7 @@ the primary records the reason privately on the refusal result.
 | `session_inbox` | `GET /v1/projects/{project_id}/inbox` or `GET /v1/queries/session_inbox` for current eligible projects | Catalog |
 | `session_list` | `GET /v1/projects/{project_id}/sessions` | Catalog |
 | `session_register` | Use POST /v1/auth/agents/enroll. A signed host proof is required; the MCP compatibility input never supplies authority. Resolve binding first and retain the registration reply. | Catalog |
-| `session_update` | `POST /v1/commands/session_update` | Catalog |
+| `session_update` | `POST /v1/commands/session_update`. Optional `roles` records the calling agent's statements. | Catalog |
 
 ### Files, retention and operations
 
@@ -802,6 +921,7 @@ the primary records the reason privately on the refusal result.
 | `attachment_preview` | Docs representation. Use attachment_read with preview. |  |
 | `attachment_read` | POST /v1/commands/attachment_read for an authorized original or preview lease, or GET /v1/queries/attachment_read for metadata. Each lease names its actual `representation` and exact `object_version`. An optional `object_version` in the lease request selects a retained version of the scoped attachment. A preview fallback declares `representation: "original"`. | Catalog, App |
 | `attachment_read_release` | `POST /v1/commands/attachment_read_release` | Catalog, App |
+| `attachment_reference_save` | `POST /v1/commands/attachment_reference_save`. Signed capture or relink of an exact workspace reference. | App |
 | `attachment_update` | `POST /v1/commands/attachment_update` | Catalog, App |
 | `backup_attention_dismiss` | `POST /v1/commands/backup_attention_dismiss`. The trusted owner signs the exact current `failure_id` at installation scope. The backup record and its failure outcome remain available in Storage. | App |
 | `backup_create` | `POST /v1/commands/backup_create` | Catalog, App |
@@ -829,6 +949,7 @@ the primary records the reason privately on the refusal result.
 | `restore_create` | `POST /v1/commands/restore_create`. Signed owner request over `backup_id` and the preview's `manifest_sha256`. | App |
 | `restore_preview` | `POST /v1/commands/restore_preview`. Signed owner request over `backup_id`. | App |
 | `source_execution_get` | `GET /v1/queries/source_execution_get` | Catalog |
+| `source_execution_reveal` | `POST /v1/commands/source_execution_reveal`. Signed owner and machine proof for the exact retained execution. | App |
 | `source_review_execute` | Drop execution. Retired Swift executor. Keep historical source evidence and receipts. | Catalog |
 | `storage_missing_list` | `GET /v1/queries/storage_missing_list` | Catalog |
 | `storage_missing_settle` | `POST /v1/commands/storage_missing_settle` | Catalog, App |
@@ -841,8 +962,19 @@ owner-signed restore preview verified in the current incarnation. `managed_bytes
 sums the sizes of available managed versions, including retained versions.
 `retained_bytes` sums the logical sizes of available verified backup generations
 when all those sizes are known. These counts exclude recovery-storage overhead
-and can count the same source bytes in multiple generations. Automatic schedule
-information is omitted when the service has no scheduler record.
+and can count the same source bytes in multiple generations.
+The shipping worker processes explicit captures and automatic retention.
+`automatic_backup` reports `status: "unobserved"` and
+`reason: "capture_scheduler_unobserved"` when current automatic capture
+scheduling has no qualified producer. The next capture time is unavailable.
+Rehearsal includes the retained `backup_id` and `verified_at`.
+
+A failed capture can return `project_id`, `task_id`, `request_id` and
+`note_id` under `latest`. The failure must identify the exact pinned managed
+object confirmed missing by the storage service. Every included address
+requires the owner's live project grant and an exact visible relation.
+`backup_attention_changed` invalidates the owner projection without sending
+the paths or addressing details.
 
 Backup prune and incomplete previews include `upgrade_protection` as
 `current`, `prepared`, `historical`, or null. That value participates in the
@@ -850,6 +982,25 @@ preview digest. Retiring historical protection removes only the protection
 and owner pin. Retirement of backup bytes still requires a new matching
 prune preview. The newest verified backup and current or prepared protection
 are refused even if an earlier view offered the action.
+
+Incomplete retirement also requires a canonical managed generation and exact
+recovery-manifest locator. The digest-bound plan reports eligibility only
+for those tracked entries. The worker rechecks protection at retirement.
+
+An owner can use `storage_missing_list` with `project_id` and
+`include_global=true` to inspect tracked historical import-catalog entries.
+A signed `storage_missing_settle` supplies that project, `family`,
+`record_id`, `relative_path` and `expected_revision`. The service checks
+the verified import locator, current protection and exact current revision.
+A positive absence check is required. The catalog remains in history with its
+original identity and a loss receipt.
+
+`POST /v1/projects/{project_id}/uploads/{upload_id}/reissue` accepts a bearer
+and `{reservation_command_id,object_version,sha256}`. The successful original
+reservation must belong to this caller and address this project and upload.
+The transfer uses the same managed object version, digest, staging key and
+reservation deadline. The upload must still be reserved, unused and within
+its grant and ticket fences. The fresh PUT handle is transient.
 | `ticket_cleanup_preview` | Drop. Retired lifecycle command. Use ticket_cleanup_receipts for pass history and the clear schedule resource. |  |
 | `ticket_cleanup_receipts` | `GET /v1/queries/ticket_cleanup_receipts` | Catalog, App |
 
@@ -869,6 +1020,27 @@ Native hosting adds no public observation, hook or model launch endpoint.
 See the [isolated broker contract](auth.md#isolated-linux-cli-broker).
 
 ### Mac desktop delivery and closure
+
+`GET /v1/host/deliveries/hints` is a machine-bearer SSE stream. The initial
+`ready` event contains an opaque cursor. Only committed delivery events
+for a current recipient on that machine can emit a `delivery` frame. Its JSON
+contains only `recipient_session_id` and `message_id`. Send the last processed
+event ID as `Last-Event-ID` on reconnect. Invalid or stale cursors return 409.
+Start at the current event head when no cursor is supplied. Earlier deliveries
+remain available through pickup. Transport keepalives carry no delivery data.
+
+`POST /v1/host/deliveries/hints` takes those two IDs when the machine cannot
+find a live local registration. Recheck the recipient's exact delivery grant
+under the project work lock. The copy remains queued and unacknowledged.
+An eligible agent sender gets the existing one-per-message pickup notice.
+An empty 204 response records no provider effect.
+
+For a native hint, `lease.action=claim_hint` also takes the exact `message_id`.
+All ordinary lease and effect checks still apply. An enrolled loaded Codex host
+may use `lease.action=activate` to establish the store activation time without
+claiming a note. The root supervisor dispatches only to an observed loaded
+app thread. Unloaded activation of the GUI still needs a qualified nonroot route.
+
 
 The three machine routes take the existing machine access token. Each request
 has a `target` containing `project_id`, `session_id`, `recipient_generation`
@@ -1099,12 +1271,13 @@ provider enrollment can still work when T3-specific identity is unavailable.
 | `review_draft_save` | `POST /v1/commands/review_draft_save` | Catalog |
 | `review_draft_submit` | `POST /v1/commands/review_draft_submit` | Catalog |
 | `review_evidence_add` | `POST /v1/commands/review_evidence_add` | Catalog |
-| `review_prepare` | POST /v1/commands/review_prepare. Read-only preparation with scoped inputs. | Catalog, App |
+| `review_prepare` | `POST /v1/commands/review_prepare`. Exact scoped review context and copy instruction. | Catalog, App |
 | `review_record` | `POST /v1/commands/review_record` | Catalog |
 | `review_request` | `POST /v1/commands/review_request` | Catalog, App |
 | `work_checkpoint` | `POST /v1/commands/work_checkpoint` | Catalog, App |
 | `work_child_accept` | `POST /v1/commands/work_child_accept` | Catalog |
 | `work_claim` | `POST /v1/commands/work_claim` | Catalog, App |
+| `work_claim_recover` | `POST /v1/commands/work_claim_recover`. Rotate the credential of the current owner claim from its original signed receipt. | App |
 | `work_delegate` | `POST /v1/commands/work_delegate` | Catalog |
 | `work_handoff` | Docs umbrella. Use work_handoff_offer or work_handoff_accept. Withdraw uses guarded work_recover if supported by the baseline; otherwise refuse as the baseline. |  |
 | `work_handoff_accept` | `POST /v1/commands/work_handoff_accept` | Catalog |
@@ -1161,6 +1334,34 @@ The existing claim, acceptance, directions, independent review and completion
 rules apply. The server evaluates the preserved target and has no access to
 current files on the machine.
 
+
+`work_claim_recover` is a signed owner command for
+`{project_id,task_id,attempt_id,expected_revision,expected_attempt_revision,original_command_id}`.
+The retained successful claim receipt must name this ticket and attempt and
+have proof from the same current owner device and generation. A successful
+exchange rotates the token for the active attempt. The new token is returned
+only in the immediate reply. To recover another lost reply, use a new
+recovery command ID and the original claim command ID. `STALE_CLAIM` includes
+the current attempt ID when available.
+
+Signed owner `work_recover` takes the ticket and attempt IDs and their
+current revisions, `action` and optional `observation_ref`. It returns the
+exact qualified closure receipt when the host observation has released that
+attempt. A qualified observation with unfinished source or child work reports
+`NATIVE_CLOSURE_PENDING` and the recorded blocker.
+`NATIVE_CLOSURE_UNPROVEN` reports `state: "unknown"` and the missing native
+binding or process-and-registry closure capability. The trusted host
+observation route owns the release transition.
+
+Signed active-owner `policy_acknowledge` requires `task_id`, the ticket
+`expected_revision`, `attempt_id`, `claim_token`,
+`expected_attempt_revision`, `policy_revision` and `reason`. The matching
+current implementation attempt needs a checkpoint under the pending policy.
+Inactive owner acknowledgment continues to take the ticket revision and reason.
+Signed `work_release` can return a proven retained owner review attempt to
+the review queue using its current claim credential. Fresh review claims
+require an independent eligible reviewer.
+
 ### Project and ticket projections and edits
 
 On the server, use `project_settings_save` to change `brief` or
@@ -1188,6 +1389,36 @@ change. The edits and notices commit together. The settings revision and
 ETag advance with the change. Ticket directions and media approval use their
 separately authorized commands.
 
+`project_workspace_bind` requires the current `expected_revision` and an
+owner signature, a canonical `root` descriptor and `machine_proof`. The root
+descriptor carries an opaque UUID `root_ref`, decimal `device` and `inode`,
+the canonical `root_fingerprint` and a display `label`. The fingerprint
+is the canonical SHA-256 of `["checklist-cli-workspace-v1",root_ref,device,inode]`.
+The proof binds the current enrollment and both live project grants to the
+exact command and owner device. It includes `machine_id`,
+`machine_generation`, `machine_grant_generation`, `expires_at` and
+`signature`. The signature uses the enrolled machine P-256 key and the
+`owner_workspace` envelope purpose. Its command and challenge IDs carry the
+owner command UUID. The signed context binds the installation identity,
+origin, current epoch, owner device and generation, machine grant generation,
+root fingerprint and canonical command arguments before adding the proof.
+Only the owner settings resource projects the current binding.
+
+`attachment_reference_save` takes the exact ticket revision and current
+workspace revision plus a machine-attested `file` with `local_ref`, `kind`,
+`name`, `size` and `sha256`. Relink supplies both `attachment_id` and its
+current `expected_revision`. When captured for a Human Request, the request
+and form revisions and file question must match. A signed answer can select
+that exact external reference using `files[].reference_refs` with attachment
+ID, revision and SHA-256. Managed file answers use `object_refs`.
+
+`source_execution_reveal` takes the current project binding and exact
+`task_id`, `execution_id`, execution `expected_revision`,
+`workspace_revision`, opaque `local_ref`, `sha256` and fresh
+`machine_proof`. It returns the scoped local reference with the proof
+deadline. Ordinary source execution reads carry the retained metadata.
+
+
 `epic_delete` runs the [bounded deletion proof](schema.md#epic-deletion) and preserves
 the source conflict codes. The route requires the current Epic revision.
 
@@ -1212,6 +1443,7 @@ the source conflict codes. The route requires the current Epic revision.
 | Project icon lease | `GET /v1/projects/{project_id}/icon/lease` with `object_id`, `object_version` and `sha256` from the authorized catalog row. The owner or an agent with the project's current `project_list` authorization can lease the exact active icon. The no-store reply returns the project and object IDs, version, digest, size and short-lived transfer URL, expiry and headers. The transfer rechecks the grant and active icon. | Catalog, App |
 | `project_list` | `GET /v1/projects` returns each authorized row's `grant_generation` and, for an available managed icon, `icon_asset.object_id`, `object_version`, `sha256` and `availability`. | Catalog, App |
 | `project_resolve` | `GET /v1/queries/project_resolve. Resolve a registered workspace from host proof/binding; no server path discovery.` | Catalog |
+| `project_workspace_bind` | `POST /v1/commands/project_workspace_bind`. Signed bind or rebind to a canonical enrolled-machine root. | App |
 | `project_settings_get` | `GET /v1/projects/{project_id}/settings`. The app's authorized owner projection includes the stored validated `archive_storage` policy or its default. Its ETag changes with the project and settings revisions. | Catalog, App |
 | `project_settings_save` | `POST /v1/commands/project_settings_save` | Catalog, App. Signed owners can save project brief and pinned decisions against the current revision. |
 | `relation_import` | `POST /v1/commands/relation_import` | Catalog |
@@ -1246,14 +1478,36 @@ the source conflict codes. The route requires the current Epic revision.
 | `triage_save` | Docs alias. Route create to triage_create and update to triage_edit. |  |
 | `triage_transition` | `POST /v1/commands/triage_transition` | Catalog, App |
 
+`triage_orchestrate` start, resume, takeover and checkpoint require an
+eligible native enrolled session and current coordinator policy. The server
+rechecks its exact principal, provider, installation, conversation and
+project membership generation. A compatible verified same-conversation
+reenrollment can resume under the current bindings. Takeover changes the
+orchestrator while keeping ticket claims and membership. Signed owner finish
+remains a separate permitted action. An atomic Done transition rechecks
+every member's revision, completion and direction readiness before commit.
+
 An owner can pass `detail_level=full` to either ticket context GET. The usual
 ticket context fields are followed by `collections`, grouped by record family.
 The page can contain attempts, checkpoints, manifests, review requests, verdicts
 (`reviews`), findings, finding resolutions, source execution references, and
 Human Request references with the exact latest saved response ID when one exists.
 Read form details and responses through the existing scoped request resource.
-Recorded submission evidence is returned as stored. A reference without a recorded
-immutable file version remains metadata. Verdict rows can include `evidence_refs` for
+Historical inspection exposes an exact retained original only when the immutable
+attachment and object identity, version, byte count and digest are recorded and
+still verified in the same project and ticket. A historical reference with
+incomplete proof or unavailable bytes returns the recorded name, digest and
+time with `availability: "not_retained"` and the label "file not retained".
+Prior request forms and review comparisons expose up to 50 historical inputs
+apart from current approval evidence. The original submitted `evidence`
+keeps its stored contents. History can include sibling `inspection_targets`
+when the complete projection fits. Use `detail_level=full` and
+`inspection_manifest_id` on the same ticket context endpoint to page every
+exact inspection target. This response carries `manifest_id`,
+`inspection_targets`, `inspection_total`, `inspection_offset` and
+`next_history_cursor`. Pass that cursor as `history_cursor` with the same
+manifest. The 50-entry ordinal pages fence the manifest revision and digest
+as well as the ticket, device and project grant. Verdict rows can include `evidence_refs` for
 up to 20 available reports from the exact review attempt. Each link uses the recorded
 object identity, its version, size and digest. Read those bytes through the existing
 scoped `attachment_read` command. Claim credentials stay in the claim protocol.
@@ -1269,6 +1523,15 @@ A changed binding or mismatched optional `expected_revision` returns
 before the read. Worker and reviewer projections keep their existing scope and
 response shape. Both GET pairs keep their existing client manifest entries.
 
+`POST /v1/commands/review_prepare` accepts bearer-authenticated
+`{project_id,task_id,review_request_id,target_manifest_id,gate,provider,expected_revision?}`.
+The optional revision addresses the review request. The request must be queued
+on the ticket's current immutable review target, and the provider must be
+eligible under the project's effective reviewer policy. The response includes
+the exact review context and contract hash with an instruction for a fresh
+independent enrolled reviewer. The mode is `copy_instruction`.
+`launch_available`, `session_connected` and `claim_acquired` are false.
+
 ### Media
 
 | Swift method/tool | HTTP route or disposition | Source |
@@ -1278,14 +1541,14 @@ response shape. Both GET pairs keep their existing client manifest entries.
 | `media_bulk_apply` | `POST /v1/commands/media_bulk_apply` | App |
 | `media_bulk_get` | `GET /v1/queries/media_bulk_get` | App |
 | `media_bulk_prepare` | `POST /v1/commands/media_bulk_prepare` | App |
-| `media_bulk_selection` | `GET /v1/queries/media_bulk_selection` | App |
+| `media_bulk_selection` | `GET /v1/queries/media_bulk_selection`. Exact ordered bulk selection. | App |
 | `media_context_approve` | `POST /v1/commands/media_context_approve` | App |
 | `media_context_reconcile` | `POST /v1/commands/media_context_reconcile` | App |
 | `media_decide` | `POST /v1/commands/media_decide` | App |
 | `media_decision_list` | `GET /v1/queries/media_decision_list` | Catalog |
 | `media_decision_withdraw` | `POST /v1/commands/media_decision_withdraw` | App |
-| `media_example_read_lease` | POST /v1/commands/media_example_read_lease. Lease. | App |
-| `media_example_read_release` | POST /v1/commands/media_example_read_release. Release. | App |
+| `media_example_read_lease` | `POST /v1/commands/media_example_read_lease`. Exact accepted winner original. | App |
+| `media_example_read_release` | `POST /v1/commands/media_example_read_release`. Close the current owner device’s media reader hold. | App |
 | `media_follow_up_record` | `POST /v1/commands/media_follow_up_record` | Catalog |
 | `media_intake_capture` | `POST /v1/commands/media_intake_capture` | Catalog, App |
 | `media_intake_confirm` | `POST /v1/commands/media_intake_confirm` | Catalog, App |
@@ -1351,7 +1614,17 @@ It authenticates and decrypts the managed backup and verifies its restored Postg
 managed objects. Preview returns a bounded summary. Create returns an isolated copy ID and a fresh
 fenced incarnation with dispatch quarantined. Both commands preserve the running store and keep
 private paths out of the receipt. Staged uploads and unsupported recovery locators return
-`RESTORE_SOURCE_UNSUPPORTED` before queueing. A missing target configuration returns
+`RESTORE_SOURCE_UNSUPPORTED` before queueing. A Finder import requires an
+owner-authorized, purpose-limited staged source, an exact manifest and
+member proof, and verification in an isolated restore target. The result
+of that verified import must be a server backup ID. The current worker
+accepts IDs from the managed backup catalog. A Swift backup folder carries
+a database digest and a managed-member inventory. Its logical store ID
+and captured SQLite incarnation need to be checked against the signed
+source selection. The offline move converter takes a separate source
+fence and sealed move bundle. This path does not accept a Finder folder
+on behalf of the restore command.
+A missing target configuration returns
 `RESTORE_TARGET_UNAVAILABLE`. Failed verification returns `RESTORE_VERIFICATION_FAILED`.
 Failure to retire temporary staging returns `RESTORE_CLEANUP_FAILED`.
 Production promotion follows the explicit procedure in [migration](migration.md).

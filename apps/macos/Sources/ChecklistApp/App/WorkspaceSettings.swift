@@ -1,3 +1,4 @@
+import ChecklistNativeHandoff
 import SwiftUI
 #if canImport(ChecklistPreferences)
 import ChecklistPreferences
@@ -9,9 +10,13 @@ struct WorkspaceSettings: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
+        let watcher = runtime.windows.foreground?.watcher ?? runtime.windows.primary.watcher
         VStack(alignment: .leading, spacing: Spacing.none) {
             if modal { modalHeader }
-            ApplicationSettingsView(context: context, extraGeneral: AnyView(QuickCapturePreferences(controller: runtime.quick))) {
+            ApplicationSettingsView(context: context(watcher), extraGeneral: AnyView(Group {
+                QuickCapturePreferences(controller: runtime.quick)
+                ProviderReadinessSettings(model: watcher)
+            })) {
                 ConnectionView(connection: runtime.connection)
             }
         }
@@ -30,13 +35,14 @@ struct WorkspaceSettings: View {
         }
     }
 
-    private var context: SettingsContext {
+    private func context(_ watcher: WatchModel) -> SettingsContext {
         let connection = runtime.connection
-        let watcher = runtime.windows.foreground?.watcher ?? runtime.windows.primary.watcher
-        let projects = (watcher.projects.value ?? []).filter { $0.value["archived"].bool != true }
-            .map { StorageProject(id: $0.id.project, name: $0.title) }
+        let projects = (watcher.projects.value ?? []).map {
+            StorageProject(id: $0.id.project, name: $0.title, archived: $0.value["archived"].bool == true)
+        }
         return SettingsContext(connection: connection.settingsStatus, projects: projects,
                                alerts: runtime.alertPreferences, actions: .init(open: runtime.open,
-                                   refresh: watcher.refresh, alertsChanged: runtime.refreshAlerts))
+                                   refresh: watcher.refresh, alertsChanged: runtime.refreshAlerts),
+                               storageRefreshID: watcher.storageInvalidationID)
     }
 }

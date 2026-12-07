@@ -4,6 +4,7 @@ import SwiftUI
 
 struct OwnerMediaView: View {
     @Environment(\.ownerInboxReadNamespace) private var readNamespace
+    @Environment(\.mediaDecisionDrafts) private var drafts
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: () -> Void
@@ -42,6 +43,10 @@ struct OwnerMediaView: View {
             Button("Refresh review") { Task { await refresh(useCurrentTarget: true) } }.disabled(busy)
         }
         .task { await refresh() }
+        .overlay(alignment: .bottom) {
+            drafts?.editor(.init(client: client, item: .init(entry.id.project ?? "", entry.id.id), fence: review?.fence,
+                                 note: $note, winner: $winner, committed: decision?.isPending == false))
+        }
     }
 
     @ViewBuilder private var decisionReceipt: some View {
@@ -55,10 +60,7 @@ struct OwnerMediaView: View {
     }
 
     private func acknowledgeButton(_ decision: OwnerResult) -> some View {
-        Button("Acknowledge receipt") {
-            Task { await acknowledge(decision) }
-        }
-        .disabled(busy)
+        Button("Acknowledge receipt") { Task { await acknowledge(decision) } }.disabled(busy)
     }
 
     @MainActor private func acknowledge(_ decision: OwnerResult) async {
@@ -105,12 +107,12 @@ struct OwnerMediaView: View {
         if case .pending(let id) = contextApproval, review.needsProjectContext || review.hasContextAttention {
             retryContext(review, id: id)
         } else if review.needsProjectContext {
-            contextFacts(.approve, review: review)
+            mediaContextFacts(.approve, review: review)
             Button("Approve this context") {
                 Task { await changeContext(.approve, review: review) }
             }
         } else if review.hasContextAttention {
-            contextFacts(.reconcile, review: review)
+            mediaContextFacts(.reconcile, review: review)
             TextField("Reason for applying these changes", text: $reconciliationReason).textFieldStyle(.roundedBorder)
             Button("Apply these context changes") {
                 Task { await changeContext(.reconcile, review: review) }
@@ -128,7 +130,7 @@ struct OwnerMediaView: View {
     @ViewBuilder private func retryContext(_ review: MediaReview, id: String) -> some View {
         if let saved = contextConfirmation {
             if (try? saved.action(review: review, client: client)) != nil {
-                contextFacts(saved.kind, review: review)
+                mediaContextFacts(saved.kind, review: review)
                 if let reason = saved.reason { Text(reason) }
                 Button("Retry original context action") {
                     Task { await changeContext(saved.kind, review: review, retry: id) }
@@ -138,7 +140,7 @@ struct OwnerMediaView: View {
             }
         } else {
             let kind: MediaContextConfirmation.Action = review.needsProjectContext ? .approve : .reconcile
-            contextFacts(kind, review: review)
+            mediaContextFacts(kind, review: review)
             if kind == .reconcile {
                 TextField("Original reason", text: $reconciliationReason).textFieldStyle(.roundedBorder)
             }
@@ -166,22 +168,6 @@ struct OwnerMediaView: View {
                     Text("Revision \(item.revision) · \(item.target) · \(item.basis)")
                         .font(.caption.monospaced()).textSelection(.enabled)
                 }
-            }
-        }
-    }
-
-    @ViewBuilder private func contextFacts(_ kind: MediaContextConfirmation.Action, review: MediaReview) -> some View {
-        switch kind {
-        case .approve:
-            Text("Project context approval required").font(.headline)
-            facts(review.round["project_context_approval"], fields: ["id", "project_revision", "sha256", "summary", "body"])
-        case .reconcile:
-            Text("Review context changes").font(.headline)
-            ForEach(Array(review.round["attention"].array.enumerated()), id: \.offset) { _, change in
-                facts(change, fields: ["id", "reason", "source_id", "proposed_type_revision_id"])
-            }
-            ForEach(Array(review.round["attention_sources"].array.enumerated()), id: \.offset) { _, source in
-                facts(source, fields: ["id", "revision", "kind", "title", "summary", "body"])
             }
         }
     }

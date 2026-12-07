@@ -1,0 +1,164 @@
+import Darwin
+import Foundation
+import XCTest
+@testable import ChecklistApp
+@testable import ChecklistNativeHandoff
+import ChecklistTransport
+
+final class MachineRevocationAppTests: XCTestCase {
+    func testInstallerComputerIDEntryUsesExactDispatchName() {
+        XCTAssertTrue(MachineApprovalCommand.handles("--record-local-computer-id"))
+        XCTAssertFalse(MachineApprovalCommand.handles("--record-local-computer"))
+        XCTAssertFalse(MachineApprovalCommand.handles("--record-local-computer-id-override"))
+    }
+
+    func testDispatchAndPrivatePeerFence() throws {
+        XCTAssertTrue(MachineApprovalCommand.handles("--approve-machine"))
+        XCTAssertTrue(MachineApprovalCommand.handles("--revoke-computer"))
+        XCTAssertFalse(MachineApprovalCommand.handles("--approve-machine-other"))
+        let arguments = ["--revoke-computer", "fixture-issuer", "digest", "owner", "1"]
+        let invocation = try MachineApprovalCommand.Invocation(arguments)
+        guard case .revocation(let target) = invocation.destination else { return XCTFail("Expected a revocation target") }
+        XCTAssertEqual(target.issuer, "fixture-issuer")
+        XCTAssertEqual(invocation.use, .revocation)
+        XCTAssertThrowsError(try MachineApprovalCommand.Invocation(Array(arguments.dropLast())))
+        XCTAssertThrowsError(try MachineApprovalCommand.Invocation(["--revoke-computer", "unknown", "digest", "owner", "1"]))
+
+        let pipe = Pipe()
+        XCTAssertThrowsError(try MachineApprovalChannel(descriptor: pipe.fileHandleForReading.fileDescriptor))
+        var descriptors: [Int32] = [-1, -1]
+        XCTAssertEqual(socketpair(AF_UNIX, SOCK_STREAM, 0, &descriptors), 0)
+        defer { for descriptor in descriptors where descriptor >= 0 { close(descriptor) } }
+        XCTAssertThrowsError(try MachineApprovalChannel(descriptor: descriptors[0]))
+    }
+
+    func testPhysicalComputerSignsOnlySelectedSessionsEnrolledIssuer() async throws {
+        let scenario = RevocationScenario(moveDuringSigning: false)
+        let fixture = try OwnerFixture(route: scenario.respond)
+        try await fixture.withSession { _ in
+            let target = try scenario.target(client: fixture.client)
+            let confirmed = try await target.confirm()
+            XCTAssertEqual(confirmed.identity, RevocationScenario.issuer)
+            fixture.device.permit()
+            guard case .committed = try await target.send(confirmed) else { return XCTFail("Expected a committed revocation") }
+            XCTAssertEqual(fixture.requests(RevocationScenario.path).count, 1)
+            XCTAssertTrue(fixture.requests("/v1/auth/issuers/physical-fixture/revoke").isEmpty)
+        }
+    }
+
+    func testChangedEnrollmentAfterConfirmationNeverSendsRevocation() async throws {
+        let scenario = RevocationScenario(moveDuringSigning: true)
+        let fixture = try OwnerFixture(onPresence: scenario.activateChange, route: scenario.respond)
+        try await fixture.withSession { _ in
+            let target = try scenario.target(client: fixture.client)
+            let confirmed = try await target.confirm()
+            XCTAssertEqual(confirmed.identity, RevocationScenario.issuer)
+            fixture.device.permit()
+            do {
+                _ = try await target.send(confirmed)
+                XCTFail("A moved session must not revoke its previous enrollment")
+            } catch WatchIssue.changed { }
+            XCTAssertTrue(fixture.requests(RevocationScenario.path).isEmpty)
+            XCTAssertTrue(fixture.requests("/v1/auth/issuers/fixture-other/revoke").isEmpty)
+        }
+    }
+
+    func testUnavailableRevocationChecksOriginalReceiptAndDoesNotResend() async throws {
+        for status in [404, 501] { try await assertUnavailable(status) }
+    }
+
+    private func assertUnavailable(_ status: Int) async throws {
+        let scenario = RevocationScenario(moveDuringSigning: false, routeStatus: status)
+        let fixture = try OwnerFixture(route: scenario.respond)
+        try await fixture.withSession { _ in
+            let target = try scenario.target(client: fixture.client)
+            let confirmed = try await target.confirm()
+            fixture.device.permit()
+            do {
+                _ = try await target.send(confirmed)
+                XCTFail("Expected verified route unavailability")
+            } catch let error as ClientError { XCTAssertTrue(error.isUnavailableProjection) }
+            let writes = fixture.requests(RevocationScenario.path)
+            XCTAssertEqual(writes.count, 1)
+            let write = try XCTUnwrap(writes.first)
+            let command = try XCTUnwrap(write.headers["checklist-command-id"])
+            XCTAssertEqual(fixture.requests("/v1/commands/\(command)").count, 1)
+            let pending = try await fixture.client.pendingCommandIDs()
+            XCTAssertTrue(pending.isEmpty)
+        }
+    }
+
+    func testHistoricalLabelsNeverFallBackToComputerOrDisplayIssuerAsPhysicalName() throws {
+        let legacy = try AgentComputer(wire(["machine_id": "machine-record-confirmed-123456", "label": "Computer"]))
+        XCTAssertEqual(legacy.label, "Unnamed computer")
+        XCTAssertEqual(legacy.nameHelp, "machine-…d-123456")
+        let named = try AgentComputer(wire(["machine_id": "fixture", "name": "Computer", "label": " Studio Mac "]))
+        XCTAssertEqual(named.label, "Studio Mac")
+        let physical = try AgentRosterComputer(wire(RevocationScenario.computer), project: nil)
+        XCTAssertEqual(physical.label, "Design Mac")
+        XCTAssertEqual(physical.platform, "macos")
+        XCTAssertNil(physical.legacyIssuer)
+    }
+}
+
+private final class RevocationScenario: Sendable {
+    static let issuer = "fixture-machine-one"
+    static let path = "/v1/auth/issuers/\(issuer)/revoke"
+    static let computer = ["computer_id": "physical-fixture", "name": "Design Mac", "platform": "macos", "name_source": "reported"]
+    private let moved = Record<Bool>()
+    private let moveDuringSigning: Bool
+    private let routeStatus: Int?
+
+    init(moveDuringSigning: Bool, routeStatus: Int? = nil) {
+        self.moveDuringSigning = moveDuringSigning
+        self.routeStatus = routeStatus
+    }
+
+    func activateChange() { if moveDuringSigning { _ = moved.add(true) } }
+
+    func target(client: ChecklistClient) throws -> AgentComputerAction {
+        let project = AgentProjectIdentity(id: "p", name: "Project")
+        let computer = try AgentRosterComputer(wire(Self.computer), project: nil)
+        let agent = try AgentRosterAgent(wire(rosterAgent("selected")), project: "p")
+        let selection = AgentSelection(project: project, computer: computer, agent: agent)
+        return .init(reads: AgentReads(client: client), computer: computer, selection: selection,
+                     coverage: .init(project: "p", generation: "1"))
+    }
+
+    func respond(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply, _ service: ScriptedService) -> Bool {
+        switch request.path {
+        case "/v1/agents/selected/overview":
+            var data = rosterAgent("selected")
+            data["computer"] = Self.computer
+            data["projects"] = [["id": "p", "name": "Project"]]
+            data["received"] = ["items": [], "next": NSNull()]
+            OwnerFixture.respond(reply, data: data)
+        case "/v1/agents": legacy(request, reply: reply)
+        case Self.path:
+            guard let id = request.headers["checklist-command-id"], request.body == Data("{}".utf8),
+                  service.verifiesCommand(request, normalizedArguments: ["issuer_id": Self.issuer]) else {
+                OwnerFixture.refuseOwnerProof(reply)
+                return true
+            }
+            if let routeStatus {
+                let code = routeStatus == 404 ? "NOT_FOUND" : "NOT_IMPLEMENTED"
+                reply.json(routeStatus, ["error": ["code": code]], headers: ["Cache-Control": "no-store"])
+            } else { reply.json(OwnerFixture.receipt(id, data: ["issuer_id": Self.issuer])) }
+        case let path where path.hasPrefix("/v1/commands/") && request.method == "GET":
+            guard routeStatus != nil else { return false }
+            reply.json(404, ["error": ["code": "NOT_FOUND"]], headers: ["Cache-Control": "no-store"])
+        default: return false
+        }
+        return true
+    }
+
+    private func legacy(_ request: LoopbackHTTPS.Request, reply: LoopbackHTTPS.Reply) {
+        let other = "fixture-other"
+        if let machine = agentArgs(request)["machine_id"] {
+            let selected = moved.values.isEmpty ? Self.issuer : other
+            agentPage(reply, machine == selected ? [agentSession("selected", machine: machine)] : [])
+        } else {
+            agentPage(reply, [["machine_id": Self.issuer], ["machine_id": other]])
+        }
+    }
+}

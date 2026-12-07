@@ -72,6 +72,7 @@ pub(super) async fn approve_binding(
 ) -> Credentials {
     use checklist_domain::identity::{MachineApproval, Permission, WorkspaceApproval};
     let approval = MachineApproval {
+        host: None,
         providers: [binding.provider.clone()].into(),
         workspaces: vec![WorkspaceApproval {
             id: binding.workspace_id.clone(),

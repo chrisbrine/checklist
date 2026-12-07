@@ -5,7 +5,6 @@ struct WatchView: View {
     let model: WatchModel
     let connectionLabel: String
     @FocusState private var focus: WatchFocus?
-    @State private var includeArchivedEpics = false
     @State private var selection = TicketListSelection()
     @State private var pointerOverTickets = false
 
@@ -48,7 +47,7 @@ struct WatchView: View {
             ToolbarItem {
                 Button("Find", systemImage: "magnifyingglass") { focus = .search }
                     .keyboardShortcut("f", modifiers: .command)
-                    .disabled(model.navigation.current != nil || model.tab != .tickets)
+                    .disabled(model.navigation.current != nil)
             }
             ToolbarItem { ticketNavigation }
         }
@@ -63,7 +62,6 @@ struct WatchView: View {
 
     private var listing: some View {
         VStack(alignment: .leading, spacing: Spacing.none) {
-            projectTab
             listingHeader
             Divider()
             if model.status == .stale || model.status == .waitingForReconciliation {
@@ -97,33 +95,6 @@ struct WatchView: View {
     private var listingTitle: String {
         if model.tab == .epics { return "Epics" }
         return model.project?.title ?? (model.selectedProject == nil ? "All Tickets" : "Project")
-    }
-
-    @ViewBuilder
-    private var projectTab: some View {
-        if model.selectedProject != nil {
-            HStack(spacing: Spacing.tight) {
-                ForEach(WatchTab.allCases, id: \.self) { tabButton($0) }
-                Spacer()
-            }
-            .padding(.horizontal, Spacing.section)
-            Divider()
-        }
-    }
-
-    private func tabButton(_ tab: WatchTab) -> some View {
-        let selected = model.tab == tab
-        return Button { model.selectTab(tab) } label: {
-            Text(tab.rawValue).checklistFont(.bodyStrong)
-                .foregroundStyle(selected ? Color.checklistAccentText : Color.checklistSecondaryText)
-                .padding(.horizontal, Spacing.group)
-                .padding(.vertical, Spacing.control)
-                .overlay(alignment: .bottom) {
-                    if selected { Rectangle().fill(Color.checklistAccent).frame(height: 2) }
-                }
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 
     private var ticketControls: some View {
@@ -163,15 +134,18 @@ struct WatchView: View {
 
     private var epicList: some View {
         VStack(alignment: .leading, spacing: Spacing.none) {
-            Toggle("Include archived Epics", isOn: $includeArchivedEpics)
-                .padding(.horizontal, Spacing.section)
-                .padding(.vertical, Spacing.small)
+            HStack {
+                findField("Search Epics", text: Binding(get: { model.epicSearch }, set: model.setEpicSearch))
+                Toggle("Include archived Epics", isOn: Binding(get: { model.includesArchivedEpics },
+                                                               set: model.setIncludesArchivedEpics))
+            }
+            .padding(.horizontal, Spacing.section)
+            .padding(.vertical, Spacing.small)
             load(model.epics) { epics in
-                let shown = epics.filter { includeArchivedEpics || $0.value["archived"].bool != true }
-                if shown.isEmpty {
-                    empty(epics.isEmpty ? "No Epics" : "No active Epics on this page")
+                if epics.isEmpty {
+                    empty(model.epicSearch.isEmpty ? "No Epics" : "No matching Epics")
                 } else {
-                    epicRows(shown)
+                    epicRows(epics)
                 }
                 paging(previous: model.epicPreviousAvailable ? { model.pageEpics(forward: false) } : nil,
                        next: model.epicNext == nil ? nil : { model.pageEpics(forward: true) })
@@ -306,14 +280,18 @@ private extension WatchView {
         model.open(.ticket(rows[destination].id))
     }
 
-    var search: some View {
+    private var search: some View {
+        findField("Search tickets", text: Binding(get: { model.query.text }, set: changeSearch))
+    }
+
+    private func findField(_ title: String, text: Binding<String>) -> some View {
         HStack(spacing: Spacing.tight) {
-            TextField("Search tickets", text: Binding(get: { model.query.text }, set: changeSearch))
+            TextField(title, text: text)
                 .textFieldStyle(.roundedBorder)
                 .focused($focus, equals: .search)
                 .frame(minWidth: 145)
-            if !model.query.text.isEmpty {
-                Button("Clear search", systemImage: "xmark.circle.fill") { changeSearch(""); focus = .search }
+            if !text.wrappedValue.isEmpty {
+                Button("Clear search", systemImage: "xmark.circle.fill") { text.wrappedValue = ""; focus = .search }
                     .labelStyle(.iconOnly).buttonStyle(.borderless)
             }
         }
@@ -340,11 +318,6 @@ extension FocusedValues {
         get { self[TicketTraversalFocus.self] }
         set { self[TicketTraversalFocus.self] = newValue }
     }
-}
-
-func epicCount(_ epic: WatchRow) -> String {
-    let count = epic.value["member_count"].integer ?? Int64(epic.value["task_ids"].array.count)
-    return count == 1 ? "1 ticket" : "\(count) tickets"
 }
 
 func statusCounts(_ row: WatchRow, activeOnly: Bool = false) -> String {

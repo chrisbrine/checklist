@@ -1,8 +1,10 @@
-use super::{Caller, Failure, Intent};
+use super::{
+    super::missing::{self, Inspected},
+    Caller, Failure, Intent,
+};
 use checklist_domain::identity::{Permission, identifier_valid};
 use checklist_object_operations::versions::{
     Error as ObjectsError, Issuer, Objects, attachment_changes,
-    missing::{self, Observation},
 };
 use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
@@ -26,7 +28,7 @@ struct Write {
     owner: bool,
     intent: Intent,
     proof_digest: Option<String>,
-    missing: Option<Observation>,
+    missing: Option<Inspected>,
 }
 
 impl Write {
@@ -133,15 +135,16 @@ fn finish_settlement(
                 .as_str()
                 .or_else(|| data["attachment_id"].as_str())
                 .or_else(|| data["record_id"].as_str());
+            let global = data["family"] == "historical_backup_catalog";
             EventDraft {
                 id: Uuid::new_v4(),
-                project_id: Some(project.into()),
+                project_id: (!global).then(|| project.into()),
                 entity_id: entity.map(str::to_owned),
                 actor: principal,
                 kind: kind.into(),
                 entity_kind: None,
                 entity_revision: None,
-                visibility: "project".into(),
+                visibility: if global { "owner" } else { "project" }.into(),
                 visibility_key: None,
                 owner_proof_id: proof,
                 payload: data.clone(),
@@ -189,7 +192,7 @@ pub(super) struct Submission<'a> {
 }
 
 impl Submission<'_> {
-    async fn observe_missing(&self, issuer: &Issuer<'_>) -> Result<Option<Observation>, Failure> {
+    async fn observe_missing(&self, issuer: &Issuer<'_>) -> Result<Option<Inspected>, Failure> {
         let Intent::Settle(selector, _) = self.intent else {
             return Ok(None);
         };

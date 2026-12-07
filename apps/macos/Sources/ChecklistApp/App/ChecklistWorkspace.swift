@@ -8,7 +8,7 @@ import ChecklistMedia
 #endif
 
 enum WorkspaceDestination: String, Codable, Equatable {
-    case overview, tickets, needsYou, agents, activity, media
+    case overview, tickets, needsYou, agents, activity
 }
 
 struct WorkspaceActions {
@@ -25,6 +25,7 @@ struct ChecklistWorkspace: View {
     let agents: AgentsModel
     let connectionLabel: String
     @Binding var destination: WorkspaceDestination
+    @Binding var mediaProject: OpaqueID?
     @Environment(\.workspaceRoutes) private var routes
     let actions: WorkspaceActions
     @AppStorage("sidebarVisible") private var sidebarVisible = true
@@ -52,7 +53,7 @@ struct ChecklistWorkspace: View {
             }
             ToolbarItem(placement: .navigation) { projectSwitcher }
             ToolbarItem { Button("New Ticket", systemImage: "square.and.pencil", action: actions.capture) }
-            ToolbarItem { if destination == .tickets, watcher.navigation.current == nil { createGroup } }
+            ToolbarItem { if showsGroupCreation { createGroup } }
         }
         .modifier(WorkspaceInboxReads(watcher: watcher, inbox: inbox, open: destination == .needsYou))
     }
@@ -61,6 +62,11 @@ struct ChecklistWorkspace: View {
         CreateGroupButton(kind: watcher.tab == .epics ? .epic : .triage, projects: watcher.projects.value ?? [],
                           initialProject: watcher.selectedProject, client: watcher.status == .current ? watcher.client : nil,
                           onCreated: openCreatedGroup)
+    }
+
+    private var showsGroupCreation: Bool {
+        destination == .tickets && watcher.navigation.current == nil &&
+            (mediaProject == nil || mediaProject != watcher.selectedProject?.project.opaqueID)
     }
 
     private func openCreatedGroup(_ id: WatchID) {
@@ -116,15 +122,16 @@ struct ChecklistWorkspace: View {
         case .tickets:
             VStack(spacing: Spacing.none) {
                 archivedProjectBanner
-                WatchView(model: watcher, connectionLabel: connectionLabel)
+                ProjectWorkspace(watcher: watcher, connectionLabel: connectionLabel,
+                                 mediaProject: $mediaProject, openTicket: openTicket)
             }
         case .activity:
             ActivityView(watcher: watcher, project: watcher.selectedProject)
-        case .media:
-            mediaPane
         case .agents:
-            AgentsView(model: agents, watcher: watcher, openTicket: openTicket, openCurrentWork: { session, project in
+            AgentsView(model: agents, watcher: watcher, openTicket: openTicket,
+                       openTriage: { open(.triage($0)) }, openCurrentWork: { session, project in
                 watcher.selectProject(project, actualAssignee: session)
+                mediaProject = nil
                 destination = .tickets
             })
         case .needsYou:
@@ -146,22 +153,13 @@ struct ChecklistWorkspace: View {
 
     private func needsYou(_ client: ChecklistClient) -> some View {
         VStack(spacing: Spacing.none) {
-            StorageBackupAttentionView(client: StorageClient(client, namespace: backupAttentionReader), open: actions.openStorage)
+            StorageBackupAttentionView(client: StorageClient(client, namespace: backupAttentionReader),
+                                       refreshID: watcher.storageInvalidationID, open: actions.openStorage)
                 .id(ObjectIdentifier(client))
             OwnerInboxView(model: inbox, client: client, visibleProjects: visibleProjects, openTicket: openTicket,
                            openProject: { open(.project(WatchID($0, $0))) })
                 .environment(\.evidencePlayback, .init(image: { AnyView(EvidenceFramePreview(url: $0)) },
                                                         comparison: EvidenceFramePreview.comparison))
-        }
-    }
-
-    @ViewBuilder private var mediaPane: some View {
-        if watcher.status == .current, let client = watcher.client, let project = watcher.selectedProject,
-           visibleProjects?.contains(project.project.opaqueID) == true {
-            MediaWorkspace(project: project.project, client: client,
-                           sendChunk: { try await $0.send(using: client) }, openTicket: openTicket).id(project)
-        } else {
-            ContentUnavailableView("Choose a project for Media", systemImage: "photo.on.rectangle.angled")
         }
     }
 
@@ -171,7 +169,8 @@ struct ChecklistWorkspace: View {
 
     private func select(_ next: WorkspaceDestination, project: WatchID?) {
         if watcher.navigation.current != nil { watcher.close() }
-        if next == .tickets || (next == .media && project != nil) { watcher.selectProject(project) }
+        mediaProject = nil
+        if next == .tickets { watcher.selectProject(project) }
         destination = next
     }
 
@@ -186,6 +185,7 @@ struct ChecklistWorkspace: View {
     private func openTicket(_ id: WatchID) { open(.ticket(id)) }
 
     private func open(_ target: WatchDestination) {
+        mediaProject = nil
         if let project = watcher.projects.value?.first(where: { $0.id.project.opaqueID == target.id.project.opaqueID }) {
             watcher.selectProject(project.id)
         }

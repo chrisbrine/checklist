@@ -1,7 +1,9 @@
 //! HTTP and MCP registrar fragments for the shared 3I composition.
 
 mod catalog;
+mod readers;
 pub use catalog::worker_tools;
+pub use readers::reader_paths;
 
 use crate::{
     base::limits::{DOCUMENT_FRAME_BYTES, KIB, MIB, TRANSIENT_BYTES, decoded_json_charge},
@@ -20,7 +22,7 @@ use checklist_store_admission::{
     CommandId, Interruption, OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal,
 };
 use checklist_store_core::{AuthError, Error};
-use checklist_store_media_intake::{Fault, METHODS, Method, OriginalRead};
+use checklist_store_media_intake::{Fault, METHODS, Method};
 use checklist_store_runtime::{identity::Mutation, media_intake::MediaIntake};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -66,52 +68,9 @@ fn routes(service: MediaIntake, respond: ProjectResponse, document: bool) -> Rou
         };
     }
     if !document {
-        router = router.route("/v1/commands/media_original_read", post(original_read));
+        router = readers::mount(router);
     }
     router.with_state(Routes { service, respond })
-}
-
-async fn original_read(State(routes): State<Routes>, request: Request) -> Response {
-    let (parts, body) = request.into_parts();
-    let result = async {
-        let access = bearer(&parts.headers)?;
-        if parts.uri.query().is_some()
-            || singleton(&parts.headers, "content-encoding")?
-                .is_some_and(|encoding| !encoding.eq_ignore_ascii_case("identity"))
-        {
-            return Err(Error::InvalidInput.into());
-        }
-        let bytes = to_bytes(body, 16 * KIB)
-            .await
-            .map_err(|_| Error::InvalidInput)?;
-        let StrictJson(args) = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
-        let args: OriginalRead = serde_json::from_value(args).map_err(|_| Error::InvalidInput)?;
-        routes.service.original_read(access, &args).await
-    }
-    .await;
-    let mut response = match result {
-        Ok(data) => reply(
-            &routes,
-            &parts.extensions,
-            StatusCode::OK,
-            &json!({"data":data,"request_id":Uuid::new_v4()}),
-        ),
-        Err(fault) => {
-            let (code, status, details) = fault_status(fault);
-            error(
-                &routes,
-                &parts.extensions,
-                status,
-                (code, details),
-                None,
-                "unknown",
-            )
-        }
-    };
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    response
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, Fault> {

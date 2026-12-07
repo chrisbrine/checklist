@@ -12,15 +12,16 @@ struct ConversationAccessControls: View {
     @State private var showConfirmation = false
     @State private var busy = false
     @State private var checkingOriginal = true
-    @State private var pending: (id: String, canRetry: Bool)?
+    @State private var pending: (id: String, original: Data?)?
     @State private var issue: String?
+    @State private var unavailable = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.compact) {
             controls
             if let issue { Text(issue).checklistFont(.caption).foregroundStyle(.secondary) }
         }
-        .task(id: access.revision) { await restore() }
+        .task(id: access.commandFeature.content) { await restore() }
         .confirmationDialog(access.operation.label + " this conversation?", isPresented: $showConfirmation) {
             confirm
         } message: {
@@ -31,10 +32,10 @@ struct ConversationAccessControls: View {
     @ViewBuilder private var controls: some View {
         if let pending {
             Button("Check access result") { Task { await perform(.check(pending.id)) } }.disabled(busy)
-            if pending.canRetry {
+            if pending.original == access.commandFeature.content {
                 Button("Retry original access change…") { showConfirmation = true }.disabled(busy)
             }
-        } else {
+        } else if !unavailable {
             Button(access.operation.label + "…") { showConfirmation = true }.disabled(busy || checkingOriginal)
         }
     }
@@ -47,6 +48,7 @@ struct ConversationAccessControls: View {
     }
 
     private func restore() async {
+        unavailable = false
         checkingOriginal = true
         defer { checkingOriginal = false }
         do { try await loadPending() }
@@ -55,7 +57,7 @@ struct ConversationAccessControls: View {
 
     private func loadPending() async throws {
         let entry = try await client.featureCommand(for: access.feature)
-        pending = entry.map { ($0.id, $0.content == access.commandFeature.content) }
+        pending = entry.map { ($0.id, $0.content) }
     }
 
     private enum Step {
@@ -70,11 +72,14 @@ struct ConversationAccessControls: View {
         do {
             let result = try await send(step)
             if case .committed(let id, let value) = result {
-                let message = try access.receipt(value)
+                let message = try access.receipt(value, original: pending?.original)
                 try await client.retireFeature(access.feature, commandID: id)
                 pending = nil
                 if selected() { await committed(message) }
             } else { try await loadPending() }
+        } catch let error as ClientError where error.isUnavailableProjection {
+            unavailable = true
+            try? await loadPending()
         } catch {
             issue = ownerIssue(error)
             try? await loadPending()

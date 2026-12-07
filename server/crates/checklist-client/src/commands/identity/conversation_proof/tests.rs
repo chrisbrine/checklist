@@ -1,5 +1,6 @@
 use super::*;
 use crate::transport::Trust;
+use checklist_domain::identity::Digest;
 use std::cell::Cell;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -223,20 +224,19 @@ fn fixture() -> (Machine, SealedChallenge) {
         "access_token":format!("machine.access.{access_id}.{secret}"),
         "refresh_token":format!("machine.refresh.{refresh_id}.{secret}"), "expires_in":60
     });
-    let key = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &SystemRandom::new())
-        .unwrap();
+    let key = Attestor::generate_key().unwrap();
     let machine = Machine::resume(
         Server::new(origin, Trust::Platform).unwrap(),
         origin,
         installation,
-        Attestor::from_pkcs8(key.as_ref()).unwrap(),
+        Attestor::from_pkcs8(&key).unwrap(),
         credentials,
     )
     .unwrap();
     let envelope = Envelope {
         v: 1,
-        purpose: PURPOSE.into(),
-        method: METHOD.into(),
+        purpose: "agent_enroll".into(),
+        method: "POST /v1/auth/agents/enroll".into(),
         server_id: installation.server_id,
         incarnation: installation.incarnation,
         origin: origin.into(),

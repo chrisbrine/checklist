@@ -6,25 +6,21 @@ use crate::{
     activity::Coverage,
     base::Lane,
     identity::{AuthError, IdentityService},
-    projects::ResourceView,
 };
 use checklist_domain::identity::Audience;
 use checklist_store_agent_service::agents as service;
-pub use checklist_store_agent_service::agents::{ReceivedQuery, RosterQuery};
 pub use received::{received, received_body};
+pub use service::ReceivedQuery;
 use sqlx::{Postgres, Transaction};
 use std::sync::Arc;
-pub async fn roster(
-    identity: Arc<IdentityService>,
-    access: &str,
-    query: &RosterQuery,
-    cursor_key: &[u8; 32],
-) -> Result<ResourceView, AuthError> {
-    service::roster(&Snapshot { identity, access }, query, cursor_key).await
-}
-struct Snapshot<'a> {
+pub struct Snapshot<'a> {
     identity: Arc<IdentityService>,
     access: &'a str,
+}
+impl<'a> Snapshot<'a> {
+    pub fn new(identity: Arc<IdentityService>, access: &'a str) -> Self {
+        Self { identity, access }
+    }
 }
 impl service::OwnerSnapshot for Snapshot<'_> {
     async fn snapshot(&self, project: Option<&str>) -> Result<service::ScopedSnapshot, AuthError> {

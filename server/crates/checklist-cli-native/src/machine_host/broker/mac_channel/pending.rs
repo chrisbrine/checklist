@@ -1,4 +1,5 @@
 use super::*;
+use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{
     Enrollment,
     mcp::channel::{proof_acceptance, read_frame, serve_pending_proof, write_frame},
@@ -58,7 +59,7 @@ pub(super) async fn admit(
     .await?;
     exchange(
         control.into_inner(),
-        json!({"kind":"admit"}),
+        json!({"kind":"admit","recipient":NativeRecipient::enrolled(&enrollment)}),
         json!({"proof_admitted":true}),
     )
     .await?;

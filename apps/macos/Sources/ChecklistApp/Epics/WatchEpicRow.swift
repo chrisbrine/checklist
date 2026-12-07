@@ -22,6 +22,11 @@ struct WatchEpicRow: View {
                 if showsFullBrief { WatchRichText(text: brief, role: .body).foregroundStyle(Color.primary) }
                 else { Text(brief).checklistFont(.callout).lineLimit(2) }
             }
+            if let total = row.value["ticket_count"].integer, total > 0,
+               let done = row.value["completed_count"].integer, (0...total).contains(done) {
+                ProgressView(value: Double(done), total: Double(total))
+                    .accessibilityHidden(true)
+            }
             Text(epicCount(row)).checklistFont(.micro)
             if row.value["archived"].bool == true {
                 Label("Archived", systemImage: ChecklistSymbol.archived).checklistFont(.caption)
@@ -34,4 +39,13 @@ struct WatchEpicRow: View {
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
+}
+
+func epicCount(_ epic: WatchRow) -> String {
+    let count = epic.value["ticket_count"].integer ?? epic.value["member_count"].integer
+        ?? Int64(epic.value["task_ids"].array.count)
+    if let done = epic.value["completed_count"].integer, count >= 0, (0...count).contains(done) {
+        return "\(done) of \(count) tickets done"
+    }
+    return count == 1 ? "1 ticket" : "\(count) tickets"
 }

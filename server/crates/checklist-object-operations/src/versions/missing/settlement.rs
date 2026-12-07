@@ -182,10 +182,9 @@ pub async fn settle(
     {
         return Err(Error::Conflict);
     }
-    let (target, status) = observation
-        .inspected
-        .as_ref()
-        .ok_or_else(|| selector.failed_inspection())?;
+    let Some((target, status)) = &observation.inspected else {
+        return Err(selector.failed_inspection());
+    };
     if current != *target {
         return Err(Error::Conflict);
     }
@@ -233,14 +232,11 @@ async fn select(
 }
 
 async fn lock_available_object(db: &mut PgConnection, object: uuid::Uuid) -> Result<i64, Error> {
-    sqlx::query_scalar(
-        "SELECT revision::bigint FROM checklist.objects WHERE id=$1
-         AND state IN ('available','missing') FOR UPDATE",
-    )
-    .bind(object)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Conflict)
+    sqlx::query_scalar(include_str!("lock_settlement_object.sql"))
+        .bind(object)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Conflict)
 }
 
 async fn record(
@@ -321,17 +317,13 @@ async fn record_original(
     target: &Requirement,
     loss: &Value,
 ) -> Result<(), Error> {
-    let changed = sqlx::query(
-        "UPDATE checklist.attachments SET availability='original_missing',revision=revision+1,
-           details=(details-'availability_error')||jsonb_build_object('original_loss',$4::jsonb)
-         WHERE project_id=$1 AND id=$2 AND revision=$3 AND mode='managed'",
-    )
-    .bind(project)
-    .bind(&target.record_id)
-    .bind(target.revision)
-    .bind(loss)
-    .execute(db)
-    .await?;
+    let changed = sqlx::query(include_str!("record_original_loss.sql"))
+        .bind(project)
+        .bind(&target.record_id)
+        .bind(target.revision)
+        .bind(loss)
+        .execute(db)
+        .await?;
     if changed.rows_affected() != 1 {
         return Err(Error::Conflict);
     }
@@ -343,16 +335,12 @@ async fn mark_capture_incomplete(
     project: &str,
     target: &Requirement,
 ) -> Result<(), Error> {
-    let changed = sqlx::query(
-        "UPDATE checklist.workflow_records SET revision=revision+1,
-           details=details||'{\"capture_state\":\"incomplete\"}'::jsonb
-         WHERE project_id=$1 AND family='source_capture' AND id=$2 AND revision=$3",
-    )
-    .bind(project)
-    .bind(&target.record_id)
-    .bind(target.revision)
-    .execute(db)
-    .await?;
+    let changed = sqlx::query(include_str!("record_capture_loss.sql"))
+        .bind(project)
+        .bind(&target.record_id)
+        .bind(target.revision)
+        .execute(db)
+        .await?;
     if changed.rows_affected() != 1 {
         return Err(Error::Conflict);
     }
@@ -367,9 +355,7 @@ async fn save_loss(
     loss: &Value,
 ) -> Result<(), Error> {
     sqlx::query(
-        "INSERT INTO checklist.internal_receipts
-           (id,project_id,family,revision,subject_id,state,created_at,details)
-         VALUES($1,$2,'managed_file_loss',1,$3,'settled',clock_timestamp(),$4)",
+        include_str!("save_project_loss.sql"),
     ).bind(target.loss_id(project)).bind(project).bind(&target.record_id).bind(json!({
         "object_id":target.object_id,"family":target.family,"authority_record_id":target.authority_record_id,
         "actor":principal,"loss":loss,

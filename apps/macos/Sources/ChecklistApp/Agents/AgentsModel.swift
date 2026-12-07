@@ -1,290 +1,378 @@
+import ChecklistOwner
+import ChecklistOverview
 import ChecklistTransport
 import Foundation
 import Observation
 
-struct AgentCoverage: Hashable, Sendable {
-    let project: String?
-    let generation: String?
-    var visibleGrants: [OpaqueID: String] = [:]
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.project.opaqueID == rhs.project.opaqueID && lhs.generation == rhs.generation &&
-            lhs.visibleGrants == rhs.visibleGrants
-    }
-
-    func hash(into hasher: inout Hasher) {
-        hasher.combine(project.opaqueID)
-        hasher.combine(generation)
-        hasher.combine(visibleGrants)
-    }
-}
-
-struct AgentPaging<Row: Sendable> {
-    var page: AgentPage<Row>?
-    var back: [String?] = []
-    var cursor: String?
-
-    mutating func set(_ page: AgentPage<Row>, move: AgentPageMove, cursor requested: String?) {
-        switch move {
-        case .first: back = []
-        case .previous: _ = back.popLast()
-        case .next: back.append(cursor)
-        }
-        cursor = requested
-        self.page = page
-    }
-
-    func request(_ move: AgentPageMove) -> String? {
-        switch move {
-        case .first: nil
-        case .next: page?.next
-        case .previous: back.last ?? nil
-        }
-    }
-}
-
-enum AgentPageMove { case first, next, previous }
-
 @MainActor @Observable
-final class AgentsModel {
-    private let windowID: UUID?
+package final class AgentsModel {
+    package private(set) var coverage = AgentCoverage(project: nil, generation: nil)
+    private var rosterSource = AgentRosterPages()
+    var roster: AgentPaging<AgentRosterEntry> { rosterSource.paging }
+    package private(set) var selection: AgentSelection?
+    package private(set) var overview: AgentSessionOverview?
+    package private(set) var received = AgentPaging<AgentMessage>()
+    package private(set) var includeQuiet = false
+    package private(set) var issue: String?
+    package private(set) var overviewIssue: String?
+    package private(set) var loading = false
+    package private(set) var overviewLoading = false
 
-    init(windowID: UUID? = nil) { self.windowID = windowID }
-    private(set) var coverage = AgentCoverage(project: nil, generation: nil)
-    private(set) var machine: String?
-    private(set) var session: AgentSession?
-    private(set) var includeEnded = false
-    private(set) var computers = AgentPaging<AgentComputer>()
-    private(set) var sessions = AgentPaging<AgentSession>()
-    private(set) var received = AgentPaging<AgentMessage>()
-    private(set) var issue: String?
-    private(set) var loading = false
-
-    @ObservationIgnored private var manual: Task<Void, Never>?
-    @ObservationIgnored private var stamp = UUID()
-    @ObservationIgnored private var revoked: Set<OpaqueID> = []
+    @ObservationIgnored private let windowID: UUID?
+    @ObservationIgnored private let now: @Sendable () -> Date
     @ObservationIgnored private var client: ChecklistClient?
+    @ObservationIgnored private var rosterTask: Task<Void, Never>?
+    @ObservationIgnored private var overviewTask: Task<Void, Never>?
+    @ObservationIgnored private var rosterStamp = UUID()
+    @ObservationIgnored private var overviewStamp = UUID()
+    @ObservationIgnored private var revoked: Set<OpaqueID> = []
+    @ObservationIgnored private var legacyOverview = false
 
-    private enum Level { case computers, sessions, received }
+    package init(windowID: UUID? = nil, now: @escaping @Sendable () -> Date = { .now }) {
+        self.windowID = windowID
+        self.now = now
+    }
 
-    func show(_ client: ChecklistClient, coverage: AgentCoverage) {
+    package var session: AgentSession? { overview?.agent.session }
+
+    package func show(_ client: ChecklistClient, coverage: AgentCoverage) {
         guard self.client !== client || self.coverage != coverage else { return }
         if self.client !== client { revoked = [] }
-        reset()
+        resetRoster()
+        closeSession()
         self.client = client
         self.coverage = coverage
         refresh()
     }
 
-    func hide() {
-        reset()
+    package func hide() {
+        resetRoster()
+        closeSession()
         client = nil
     }
 
-    func setMachine(_ machine: String?) {
-        self.machine = machine
-        session = nil
-        sessions = .init()
+    package func setIncludeQuiet(_ value: Bool) {
+        guard includeQuiet != value else { return }
+        includeQuiet = value
+        if !value && selection?.agent.active == false { closeSession() }
+        rosterSource = .init(legacy: rosterSource.legacy)
+        startRoster(.first, probe: false)
+    }
+
+    package func refresh() { startRoster(.first, probe: true, refreshSelection: true) }
+
+    package func pageRoster(_ move: AgentPageMove) {
+        guard move != .next || roster.page?.next != nil, move != .previous || !roster.back.isEmpty else { return }
+        startRoster(move, probe: false)
+    }
+
+    package func open(_ agent: AgentRosterAgent, projectID: String) {
+        guard let selected = candidate(agent.session.identity, in: projectID) else { return }
+        closeSession()
+        selection = selected
+        startOverview()
+    }
+
+    package func closeSession() {
+        overviewStamp = UUID()
+        overviewTask?.cancel()
+        overviewTask = nil
+        selection = nil
+        overview = nil
         received = .init()
-        run(from: .sessions)
+        overviewIssue = nil
+        overviewLoading = false
+        legacyOverview = false
     }
 
-    func setSession(_ session: AgentSession) {
-        self.session = session
-        received = .init()
-        run(from: .received)
+    package func pageReceived(_ move: AgentPageMove) {
+        guard move != .next || received.page?.next != nil, move != .previous || !received.back.isEmpty else { return }
+        startOverview(notes: move)
     }
 
-    func setIncludeEnded(_ value: Bool) {
-        includeEnded = value
-        if !value && session?.state != "current" {
-            session = nil
-            received = .init()
+    package func messageText(_ message: AgentMessage.ID, session: String, coverage: AgentCoverage) async throws -> String {
+        guard self.coverage == coverage, let selected = selection, selected.session.identity == session.opaqueID else {
+            throw CancellationError()
         }
-        sessions = .init()
-        run(from: .sessions)
+        return try await messageText(message, selection: selected)
     }
 
-    func refresh() { run(from: .computers) }
-    func pageComputers(_ move: AgentPageMove) { run(from: .computers, move: move) }
-    func pageSessions(_ move: AgentPageMove) { run(from: .sessions, move: move) }
-    func pageReceived(_ move: AgentPageMove) { run(from: .received, move: move) }
-
-    func messageText(_ message: AgentMessage.ID, session: String, coverage: AgentCoverage) async throws -> String {
-        func stillSelected() -> Bool {
-            self.coverage == coverage && self.session?.identity == session.opaqueID &&
-                !revoked.contains(message.projectID) && coverage.visibleGrants[message.projectID] != nil &&
-                received.page?.rows.contains(where: { $0.id == message }) == true
-        }
-        guard let client, stillSelected() else { throw CancellationError() }
-        let grant = coverage.visibleGrants[message.projectID]
-        let text = try await AgentReads(client: client, windowID: windowID).messageText(session: session, message: message, generation: grant)
+    package func messageText(_ message: AgentMessage.ID, selection selected: AgentSelection) async throws -> String {
+        guard let client, mayPreview(message, in: selected) else { throw CancellationError() }
+        let stamp = overviewStamp
+        let grant = coverage.grant(message.project)
+        let reads = AgentReads(client: client, windowID: windowID)
+        let text = try await reads.messageText(session: selected.sessionID, message: message, generation: grant)
         try Task.checkCancellation()
-        guard self.client === client, stillSelected() else { throw CancellationError() }
+        guard self.client === client, stamp == overviewStamp, mayPreview(message, in: selected) else {
+            throw CancellationError()
+        }
         return text
     }
 
-    func reconcile(_ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
-                   generation: ReconciliationGeneration, client: ChecklistClient) async throws {
-        guard self.client === client else { return }
-        let removals = changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }.compactMap(\.projectID)
-        let affected = changes.filter {
-            coverage.project == nil || $0.projectID == nil || $0.projectID.opaqueID == coverage.project.opaqueID
-        }
-        guard bootstrap != nil || !removals.isEmpty || !affected.isEmpty else { return }
+    private func mayPreview(_ message: AgentMessage.ID, in selected: AgentSelection) -> Bool {
+        selection == selected && selected.project.identity == message.projectID && permitted(selected.projectID) &&
+            received.page?.rows.contains(where: { $0.id == message }) == true
+    }
 
-        if bootstrap != nil || !removals.isEmpty {
-            try generation.publish { invalidate(bootstrap: bootstrap != nil, removing: removals) }
-        }
-        await manual?.value
-        guard self.client === client else { return }
-        let receivedOnly = bootstrap == nil && removals.isEmpty && affected.allSatisfy {
-            ["message", "delivery", "claim", "attempt", "task", "ticket", "status"].contains($0.entityKind ?? "")
-        }
-        if receivedOnly && session == nil { return }
-        try await load(from: receivedOnly ? .received : .computers, move: nil, generation: generation,
-                       client: client, stamp: stamp)
+    private func candidate(_ id: OpaqueID, in projectID: String) -> AgentSelection? {
+        guard permitted(projectID) else { return nil }
+        return roster.page?.rows.first(where: { $0.id == AgentRosterRowID(projectID, id.rawValue) })?.selection
+    }
+
+    private func permitted(_ project: String) -> Bool { coverage.covers(project) && !revoked.contains(project.opaqueID) }
+
+    private func resetRoster() {
+        rosterStamp = UUID()
+        rosterTask?.cancel()
+        rosterTask = nil
+        rosterSource = .init()
+        issue = nil
+        loading = false
     }
 
     private func invalidate(bootstrap: Bool, removing removals: [String]) {
         if bootstrap { revoked = [] }
         revoked.formUnion(removals.map(\.opaqueID))
-        reset()
-        if let project = coverage.project.opaqueID, revoked.contains(project) {
-            issue = "Project access was revoked."
+        resetRoster()
+        if bootstrap || selection.map({ !permitted($0.projectID) }) == true { closeSession() }
+        if let project = coverage.project, !permitted(project) { issue = "Project access was revoked." }
+    }
+}
+
+extension AgentsModel {
+    package func reconcile(_ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
+                   generation: ReconciliationGeneration, client: ChecklistClient) async throws {
+        guard self.client === client else { return }
+        let removals = changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }.compactMap(\.projectID)
+        if bootstrap != nil || !removals.isEmpty {
+            try generation.publish { invalidate(bootstrap: bootstrap != nil, removing: removals) }
+        }
+        let matching = changes.filter { change in
+            coverage.project == nil || change.projectID == nil || change.projectID.opaqueID == coverage.project.opaqueID
+        }
+        let notesOnly = !matching.isEmpty && matching.allSatisfy { ["delivery", "message"].contains($0.entityKind ?? "") }
+        if bootstrap != nil || !removals.isEmpty || matching.contains(where: Self.changesRoster) {
+            let stamp = beginRoster()
+            try await load(.roster(.first, probe: false), client: client, stamp: stamp, generation: generation)
+        }
+        if selection != nil && (notesOnly || bootstrap != nil || matching.contains(where: Self.changesRoster)) {
+            let stamp = beginOverview()
+            try await load(.overview(nil), client: client, stamp: stamp, generation: generation)
         }
     }
 
-    private func reset() {
-        stamp = UUID()
-        manual?.cancel()
-        manual = nil
-        machine = nil
-        session = nil
-        computers = .init()
-        sessions = .init()
-        received = .init()
-        loading = false
-        issue = nil
+    nonisolated private static func changesRoster(_ change: ResourceInvalidation) -> Bool {
+        ["session", "claim", "attempt", "task", "ticket", "status", "triage", "orchestrator", "grant", "machine", "project"]
+            .contains(change.entityKind ?? "") || change.entityKind == nil
     }
 
-    private func run(from level: Level, move: AgentPageMove? = nil) {
+    private func beginRoster() -> UUID {
+        rosterTask?.cancel()
+        rosterStamp = UUID()
+        return rosterStamp
+    }
+
+    private func startRoster(_ move: AgentPageMove, probe: Bool, refreshSelection: Bool = false) {
         guard let client else { return }
-        manual?.cancel()
-        let id = UUID()
-        stamp = id
-        manual = Task { [weak self] in
+        let stamp = beginRoster()
+        rosterTask = Task { [weak self] in
             guard let self else { return }
-            try? await load(from: level, move: move, generation: nil, client: client, stamp: id)
+            try? await load(.roster(move, probe: probe), client: client, stamp: stamp, generation: nil)
+            if refreshSelection && rosterStamp == stamp && !Task.isCancelled { startOverview() }
         }
     }
 
-    private func load(from level: Level, move: AgentPageMove?, generation: ReconciliationGeneration?,
-                      client: ChecklistClient, stamp id: UUID) async throws {
-        guard id == stamp, self.client === client, coverage.project.opaqueID.map({ !revoked.contains($0) }) != false else { return }
-        let scope = coverage
-        let reads = AgentReads(client: client, windowID: windowID)
-        let selectedMachine = machine
-        let priorSession = session
-        let ended = includeEnded
+    private enum Read {
+        case roster(AgentPageMove, probe: Bool)
+        case overview(AgentPageMove?)
 
-        func publish(_ body: () -> Void) throws {
-            try Task.checkCancellation()
-            guard id == stamp, self.client === client else { throw CancellationError() }
-            if let generation { try generation.publish(body) }
-            else { body() }
+        var details: Bool {
+            if case .overview = self { return true }
+            return false
         }
+    }
 
-        try publish {
+    private func load(
+        _ read: Read, client: ChecklistClient, stamp: UUID,
+        generation: ReconciliationGeneration?
+    ) async throws {
+        let scope = coverage.excluding(revoked)
+        let selected = selection
+        let project = read.details ? selected?.projectID : scope.project
+        guard current(read, client: client, stamp: stamp, selected: selected),
+              project.map(permitted) != false else { return }
+        try publish(generation) { markLoading(read) }
+        do {
+            switch read {
+            case .roster(let move, let probe):
+                let reads = AgentRosterReads(
+                    client: client,
+                    windowID: windowID
+                )
+                let result = try await rosterPage(
+                    move,
+                    probe: probe,
+                    reads: reads,
+                    coverage: scope
+                )
+                guard current(read, client: client, stamp: stamp, selected: selected) else { return }
+                try publish(generation) {
+                    applyRoster(result)
+                }
+            case .overview(let notes):
+                guard let selected else { return }
+                let result = try await overviewPage(
+                    notes,
+                    client: client,
+                    selection: selected,
+                    scope: scope
+                )
+                guard current(read, client: client, stamp: stamp, selected: selected) else { return }
+                try publish(generation) {
+                    applyOverview(result)
+                }
+            }
+        } catch is CancellationError {
+            try Task.checkCancellation()
+        } catch {
+            guard current(read, client: client, stamp: stamp, selected: selected) else { return }
+            let stale = WatchIssue(error) == .stale
+            try publish(generation) {
+                fail(read, error: error, stale: stale)
+            }
+            try propagateStale(error, stale: stale, generation: generation)
+        }
+    }
+
+    private func current(_ read: Read, client: ChecklistClient, stamp: UUID, selected: AgentSelection?) -> Bool {
+        guard self.client === client else { return false }
+        if read.details { return overviewStamp == stamp && selection == selected && selected != nil }
+        return rosterStamp == stamp
+    }
+
+    private func markLoading(_ read: Read) {
+        if read.details {
+            overviewLoading = true
+            overviewIssue = nil
+        } else {
             loading = true
             issue = nil
         }
-        do {
-            var roster = computers
-            var people = sessions
-            var notes = received
-            if level == .computers {
-                try await Self.fetch(&roster, move: move ?? .first) {
-                    try await reads.computers(project: scope.project, cursor: $0, generation: scope.generation)
-                }
-            }
-            var person = priorSession
-            if let machine = selectedMachine, level == .sessions || (level == .computers && move == nil) {
-                func readSessions(_ cursor: String?) async throws -> AgentPage<AgentSession> {
-                    try await reads.sessions(machine: machine, project: scope.project, includeEnded: ended,
-                                             cursor: cursor, generation: scope.generation)
-                }
-                person = try await Self.refreshSessions(&people, selected: priorSession?.identity,
-                                                        move: move ?? .first, read: readSessions)
-                if person == nil { notes = .init() }
-            }
-            if let session = person?.id, level == .received || move == nil {
-                try await Self.fetch(&notes, move: move ?? .first) {
-                    try await reads.received(session: session, project: scope.project, cursor: $0,
-                                             generation: scope.generation)
-                }
-            }
-            try publish {
-                computers = roster
-                sessions = people
-                session = person
-                received = notes
-                loading = false
-            }
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            let stale = WatchIssue(error) == .stale
-            try publish { showFailure(error, from: level, stale: stale) }
-            if generation != nil, stale { throw error }
+    }
+
+    private func fail(_ read: Read, error: any Error, stale: Bool) {
+        if read.details { overviewFailed(error, stale: stale) }
+        else { rosterFailed(error, stale: stale) }
+    }
+
+    private func propagateStale(_ error: any Error, stale: Bool, generation: ReconciliationGeneration?) throws {
+        if generation != nil && stale { throw error }
+    }
+
+    private func rosterPage(_ move: AgentPageMove, probe: Bool, reads: AgentRosterReads,
+                            coverage: AgentCoverage) async throws -> AgentRosterPages {
+        let quiet = includeQuiet
+        let legacy = AgentReads(client: reads.client, windowID: windowID)
+        let compatible = LegacyAgentRoster(reads: legacy, coverage: coverage, now: now())
+        return try await rosterSource.fetch(move, probe: probe) {
+            try await reads.roster(coverage, includeQuiet: quiet, cursor: $0)
+        } fallback: {
+            try await compatible.projects(includeQuiet: quiet)
         }
     }
 
-    private func showFailure(_ error: any Error, from level: Level, stale: Bool) {
+    private func applyRoster(_ result: AgentRosterPages) {
+        rosterSource = result
+        if !result.legacy { legacyOverview = false }
+        loading = false
+        guard let selected = selection, result.legacy else { return }
+        let id = AgentRosterRowID(selected.projectID, selected.sessionID)
+        if let entry = result.entries.first(where: { $0.id == id }) { selection = entry.selection }
+        else { closeSession() }
+    }
+
+    private func rosterFailed(_ error: any Error, stale: Bool) {
         loading = false
         issue = ownerIssue(error)
-        guard !stale else { return }
-        if level == .computers { computers = .init() }
-        if level != .received { sessions = .init(); session = nil }
-        received = .init()
+        if !stale {
+            rosterSource = .init()
+            closeSession()
+        }
+    }
+}
+
+extension AgentsModel {
+    private func beginOverview() -> UUID {
+        overviewTask?.cancel()
+        overviewStamp = UUID()
+        return overviewStamp
     }
 
-    private static func refreshSessions(_ people: inout AgentPaging<AgentSession>, selected: OpaqueID?,
-                                        move: AgentPageMove, read: (String?) async throws -> AgentPage<AgentSession>)
-        async throws -> AgentSession? {
-        try await fetch(&people, move: move, read: read)
-        guard let selected else { return nil }
-        if let session = people.page?.rows.first(where: { $0.identity == selected }) { return session }
+    private func startOverview(notes: AgentPageMove? = nil) {
+        guard let client, selection != nil else { return }
+        let stamp = beginOverview()
+        overviewTask = Task { [weak self] in
+            try? await self?.load(.overview(notes), client: client, stamp: stamp, generation: nil)
+        }
+    }
+
+    private struct OverviewResult {
+        let overview: AgentSessionOverview?
+        let notes: AgentPaging<AgentMessage>
+        let usedLegacy: Bool
+    }
+
+    private func overviewPage(_ move: AgentPageMove?, client: ChecklistClient, selection: AgentSelection,
+                              scope: AgentCoverage) async throws -> OverviewResult {
+        var notes = received
+        if let move {
+            let reads = AgentReads(client: client, windowID: windowID)
+            try await notes.fetch(move) {
+                try await reads.received(session: selection.sessionID, project: selection.projectID, cursor: $0,
+                                         generation: scope.grant(selection.projectID))
+            }
+            return .init(overview: overview, notes: notes, usedLegacy: legacyOverview)
+        }
+        let (detail, fallback) = try await sessionOverview(client: client, selection: selection, scope: scope)
+        notes.set(detail.received, move: .first, cursor: nil)
+        return .init(overview: detail, notes: notes, usedLegacy: fallback)
+    }
+
+    private func sessionOverview(client: ChecklistClient, selection: AgentSelection,
+                                 scope: AgentCoverage) async throws -> (AgentSessionOverview, Bool) {
+        let legacy = rosterSource.legacy
         do {
-            return try await lookup(selected, first: people.cursor == nil ? people.page : nil, read: read)
-        } catch ClientError.refused(_, "CURSOR_RESET") {
-            return try await lookup(selected, first: nil, read: read)
+            if !legacy || !legacyOverview {
+                let reads = AgentRosterReads(client: client, windowID: windowID)
+                return (try await reads.overview(selection, coverage: scope), false)
+            }
+        } catch let error as ClientError where legacy && error.isUnavailableProjection {}
+        let reads = AgentReads(client: client, windowID: windowID)
+        let notes = try await reads.received(session: selection.sessionID, project: selection.projectID, cursor: nil,
+                                             generation: scope.grant(selection.projectID))
+        return (.init(agent: selection.agent, computer: selection.computer, project: selection.project, received: notes), true)
+    }
+
+    private func applyOverview(_ result: OverviewResult) {
+        overview = result.overview
+        received = result.notes
+        legacyOverview = result.usedLegacy
+        overviewLoading = false
+    }
+
+    private func overviewFailed(_ error: any Error, stale: Bool) {
+        overviewLoading = false
+        overviewIssue = ownerIssue(error)
+        if !stale {
+            overview = nil
+            received = .init()
         }
     }
 
-    private static func lookup(_ id: OpaqueID, first: AgentPage<AgentSession>?,
-                               read: (String?) async throws -> AgentPage<AgentSession>) async throws -> AgentSession? {
-        var page: AgentPage<AgentSession>
-        if let first { page = first } else { page = try await read(nil) }
-        var seen: Set<OpaqueID> = []
-        while true {
-            try Task.checkCancellation()
-            if let session = page.rows.first(where: { $0.identity == id }) { return session }
-            guard let cursor = page.next else { return nil }
-            guard seen.insert(cursor.opaqueID).inserted else { throw ClientError.invalidResponse }
-            page = try await read(cursor)
-        }
-    }
-
-    private static func fetch<Row>(_ pages: inout AgentPaging<Row>, move: AgentPageMove,
-                                   read: (String?) async throws -> AgentPage<Row>) async throws {
-        let cursor = pages.request(move)
-        do {
-            let page = try await read(cursor)
-            pages.set(page, move: move, cursor: cursor)
-        } catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
-            let page = try await read(nil)
-            pages.set(page, move: .first, cursor: nil)
-        }
+    private func publish(_ generation: ReconciliationGeneration?, _ body: () -> Void) throws {
+        try Task.checkCancellation()
+        if let generation { try generation.publish(body) }
+        else { body() }
     }
 }

@@ -3,6 +3,7 @@ mod cutover_owner_grant;
 mod dependencies;
 pub mod framing;
 mod health;
+mod host_hints;
 mod listener;
 #[cfg(feature = "difftest-fixture")]
 pub mod parts;
@@ -223,9 +224,11 @@ fn compose_routes(
             FrameKind::Ordinary,
         ));
         (
-            application.merge(routes.ordinary),
+            application
+                .merge(routes.ordinary)
+                .merge(runtime.inactive_hints.clone()),
             documents.merge(routes.documents),
-            routes.streams,
+            routes.streams.merge(runtime.delivery_hints.clone()),
             mcp,
         )
     } else {

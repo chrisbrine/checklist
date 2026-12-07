@@ -2,10 +2,14 @@ import ChecklistDetailFeatures
 import ChecklistOwner
 import ChecklistTransport
 import SwiftUI
+#if canImport(ChecklistPreferences)
+import ChecklistPreferences
+#endif
 
 struct OwnerNoteLink: Hashable {
     let ticket: WatchID
     let message: String
+    var delivery: DeliveryAlertAddress? = nil
     private let activation = UUID()
 }
 
@@ -28,6 +32,10 @@ struct LinkedTicketNote: View {
             if let page {
                 DetailHistory(page: page, subject: .ticket(link.ticket), client: client,
                               connected: true, didChange: didChange)
+                if let delivery = link.delivery {
+                    DetailDeliveryView(subject: .ticket(link.ticket), message: link.message.opaqueID, client: client,
+                                       connected: true, exact: .init(id: delivery.delivery, generation: delivery.generation))
+                }
             } else if let issue {
                 Text(issue)
                 earlierPages

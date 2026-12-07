@@ -15,6 +15,38 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 impl IdentityService {
+    pub async fn delivery_host_status(
+        &self,
+        access: &str,
+        args: &Value,
+    ) -> Result<Value, ReadError> {
+        let field = |name| checklist_store_projects::id(&args[name]);
+        let project = field("project_id")?;
+        let generation = args["authorization_generation"]
+            .as_str()
+            .and_then(|value| value.parse::<i64>().ok().filter(|n| n.to_string() == value))
+            .filter(|generation| *generation > 0)
+            .ok_or(Error::InvalidInput)?;
+        let revision = args["expected_revision"]
+            .as_i64()
+            .filter(|rev| *rev > 0)
+            .ok_or(Error::InvalidInput)?;
+        let (mut tx, subject) = self.scoped_snapshot(access, Audience::Owner).await?;
+        bound_grants(&mut tx, &subject, Some(project), None).await?;
+        let data = sqlx::query_scalar(include_str!("delivery_host_status.sql"))
+            .bind(project)
+            .bind(field("task_id")?)
+            .bind(field("session_id")?)
+            .bind(field("installation")?)
+            .bind(generation)
+            .bind(revision)
+            .fetch_optional(&mut *tx)
+            .await?
+            .ok_or_else(|| ReadError::Rule("SESSION_TARGET_CHANGED", json!({})))?;
+        tx.commit().await?;
+        Ok(data)
+    }
+
     pub async fn session_list(
         &self,
         access: &str,
@@ -33,7 +65,10 @@ impl IdentityService {
         )
         .await?;
         let mut sessions = checklist_store_identity_service::assembly::session_views::session_rows(
-            &mut tx, project, task,
+            &mut tx,
+            project,
+            task,
+            subject.audience() == Audience::Owner,
         )
         .await?;
         describe_session_proof(&mut tx, &mut sessions).await?;

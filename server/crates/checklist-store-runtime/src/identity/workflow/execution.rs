@@ -72,6 +72,7 @@ impl Execution {
                 self.apply_triage(db, command, members, owner).await
             }
             Prepared::Epic(command) => self.apply_epic(db, command, owner).await,
+            Prepared::Connection(_) => Err(Error::InvalidInput.into()),
         }
     }
 

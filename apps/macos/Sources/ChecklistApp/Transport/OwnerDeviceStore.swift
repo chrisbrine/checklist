@@ -1,6 +1,6 @@
 import Foundation
 
-struct OwnerInstallation: Codable, Equatable, Sendable {
+package struct OwnerInstallation: Codable, Equatable, Sendable {
     let origin: ServerOrigin
     let serverID: String
     let incarnation: String
@@ -11,7 +11,7 @@ struct OwnerInstallation: Codable, Equatable, Sendable {
                   incarnation: service.incarnation, authorityEpoch: service.authorityEpoch)
     }
 
-    init(origin: ServerOrigin, serverID: String, incarnation: String, authorityEpoch: String) {
+    package init(origin: ServerOrigin, serverID: String, incarnation: String, authorityEpoch: String) {
         self.origin = origin
         self.serverID = serverID
         self.incarnation = incarnation
@@ -137,7 +137,7 @@ struct OwnerDeviceStore: Sendable {
 }
 
 extension ChecklistClient {
-    func finishImportedOwner(installation expected: OwnerInstallation, issuer: String, project: String? = nil) async throws {
+    package func finishImportedOwner(installation expected: OwnerInstallation, issuer: String, project: String? = nil) async throws {
         let observed = try await probe()
         guard OwnerInstallation(origin: origin, service: observed.service) == expected, binding?.scope.issuer == issuer,
               binding?.scope.issuerGeneration == "1" else { throw ClientError.credentialMismatch }

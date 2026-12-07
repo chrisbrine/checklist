@@ -288,6 +288,7 @@ async fn enroll(
     binding.capabilities = CAPABILITIES.iter().map(|name| (*name).into()).collect();
     binding.roles.insert("reviewer".into());
     let approval = MachineApproval {
+        host: None,
         providers: [binding.provider.clone()].into(),
         workspaces: vec![WorkspaceApproval {
             id: binding.workspace_id.clone(),

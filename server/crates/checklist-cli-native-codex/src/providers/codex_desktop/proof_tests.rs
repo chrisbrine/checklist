@@ -48,8 +48,9 @@ fn codex_proof_stale_effect_has_no_provider_expiry() {
 #[test]
 fn codex_proof_template_labels_fallback_without_global_change() {
     let template = include_str!("../../../../../../deploy/clients/macos/codex.checklist.toml");
-    assert!(template.contains("app-level observation only"));
-    assert!(template.contains("requires a protected per-thread channel"));
+    assert!(template.contains("app-level conversation proof"));
+    assert!(template.contains("Each tool call must carry its own thread ID from the host"));
+    assert!(template.contains("command = \"/Library/ChecklistMachine/checklist\""));
     assert!(template.contains("6E composer"));
     assert!(template.contains(
         "Thread creation, native push, enrollment, and acknowledgment each need a receipt"

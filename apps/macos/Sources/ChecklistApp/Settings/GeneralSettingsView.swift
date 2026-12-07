@@ -15,6 +15,7 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
     let alertsChanged: () -> Void
     let connection: ConnectionContent
     let extraGeneral: AnyView?
+    let storageRefreshID: UUID?
     @State private var settingsStorageReader = UUID()
     @AppStorage("settingsSection") private var selection = "general"
 
@@ -27,6 +28,7 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
         open = context.open
         refresh = context.refresh
         alertsChanged = context.alertsChanged
+        storageRefreshID = context.storageRefreshID
         self.extraGeneral = extraGeneral
         self.connection = connection()
     }
@@ -59,7 +61,8 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
             }
             WorkspacePreferencesView(refresh: refresh)
             if let extraGeneral { extraGeneral }
-            DesktopAlertSettingsView(preferences: alerts, installation: identity?.serverID, projects: projects, changed: alertsChanged)
+            DesktopAlertSettingsView(preferences: alerts, installation: identity?.serverID,
+                                     projects: projects.filter { !$0.archived }, changed: alertsChanged)
             if let client {
                 DesignationSettingsView(client: StorageClient(client, namespace: settingsStorageReader)).id(ObjectIdentifier(client))
                 DiagnosticsSettingsView(client: StorageClient(client, namespace: settingsStorageReader)).id(ObjectIdentifier(client))
@@ -74,7 +77,8 @@ public struct ApplicationSettingsView<ConnectionContent: View>: View {
 
     @ViewBuilder private var storage: some View {
         if let client {
-            StorageSettingsView(client: StorageClient(client, namespace: settingsStorageReader), projects: projects, open: open)
+            StorageSettingsView(client: StorageClient(client, namespace: settingsStorageReader), projects: projects,
+                                refreshID: storageRefreshID, open: open)
                 .id(ObjectIdentifier(client))
         } else {
             ContentUnavailableView("Storage unavailable", systemImage: "externaldrive",
@@ -102,8 +106,10 @@ public struct SettingsContext {
     let open: (StorageLink) -> Void
     let refresh: () -> Void
     let alertsChanged: () -> Void
+    let storageRefreshID: UUID?
 
-    public init(connection: Connection, projects: [StorageProject], alerts: DesktopAlertPreferences, actions: Actions) {
+    public init(connection: Connection, projects: [StorageProject], alerts: DesktopAlertPreferences, actions: Actions,
+                storageRefreshID: UUID? = nil) {
         client = connection.client
         identity = connection.identity
         status = connection.status
@@ -112,6 +118,7 @@ public struct SettingsContext {
         open = actions.open
         refresh = actions.refresh
         alertsChanged = actions.alertsChanged
+        self.storageRefreshID = storageRefreshID
     }
 
     public struct Connection {

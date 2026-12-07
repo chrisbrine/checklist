@@ -32,14 +32,10 @@ impl Machine {
             .send(self.project_setup_challenge(setup, Some(arguments), command_id))
             .await?;
         let signature = self.key.sign_envelope(&envelope)?;
-        let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
-        let finish = with_json(
-            finish,
-            &json!({
-                "setup": setup, "arguments": arguments, "challenge_id": envelope.challenge_id,
-                "signature": signature,
-            }),
-        )?;
+        let finish = self.agent_enrollment(&json!({
+            "setup": setup, "arguments": arguments, "challenge_id": envelope.challenge_id,
+            "signature": signature,
+        }))?;
         check.verify().await?;
         if Instant::now() >= deadline {
             return Err(Error::Network);

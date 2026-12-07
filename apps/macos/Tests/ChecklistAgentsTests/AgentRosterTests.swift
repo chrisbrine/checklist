@@ -36,13 +36,9 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(first.rows.map(\.id), ["one", "unlinked"])
             XCTAssertEqual(first.rows.first?.lastVerifiedContact, "then")
             let second = try await reads.computers(project: nil, cursor: first.next, generation: nil)
-            XCTAssertEqual(second.rows.map(\.label), ["Computer unknown"])
-            let unlinked = try await reads.sessions(machine: "unlinked", project: nil, includeEnded: false,
-                                                   cursor: nil, generation: nil)
-            XCTAssertTrue(unlinked.rows.isEmpty)
-            let retained = try await reads.sessions(machine: "unknown", project: nil, includeEnded: true,
-                                                   cursor: nil, generation: nil)
-            XCTAssertEqual(retained.rows.first?.state, "ended")
+            XCTAssertEqual(second.rows.map(\.label), ["Unnamed computer"])
+            XCTAssertNil(second.rows.first?.nameHelp)
+            try await assertLegacyUnlinkedAndRetained(reads)
             let filtered = try await reads.computers(project: "p", cursor: nil, generation: "1")
             XCTAssertEqual(filtered.rows.map(\.id), ["one"])
             let sessions = try await reads.sessions(machine: "one", project: "p", includeEnded: false,
@@ -54,6 +50,13 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(next.rows.map(\.id), ["next"])
             XCTAssertTrue(fixture.requests("/v1/agents").allSatisfy { agentArgs($0)["limit"] == "25" })
         }
+    }
+
+    private func assertLegacyUnlinkedAndRetained(_ reads: AgentReads) async throws {
+        let unlinked = try await reads.sessions(machine: "unlinked", project: nil, includeEnded: false, cursor: nil, generation: nil)
+        XCTAssertTrue(unlinked.rows.isEmpty)
+        let retained = try await reads.sessions(machine: "unknown", project: nil, includeEnded: true, cursor: nil, generation: nil)
+        XCTAssertEqual(retained.rows.first?.state, "ended")
     }
 
     func testReceivedKeepsExactCopiesOriginAndSameKeyAcrossProjects() async throws {
@@ -127,7 +130,11 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         XCTAssertTrue(acknowledged.truncated)
         XCTAssertEqual(acknowledged.ticketStatus, "done")
         XCTAssertEqual(acknowledged.evidence.state, "addressed")
-        XCTAssertEqual(acknowledged.evidence.display, "Received · Addressed · Relayed · recorded · updated · ack time")
+        XCTAssertEqual(acknowledged.evidence.title, "Received")
+        XCTAssertEqual(acknowledged.evidence.outcome, "relayed")
+        XCTAssertEqual(acknowledged.evidence.recordedAt, "recorded")
+        XCTAssertEqual(acknowledged.evidence.updatedAt, "updated")
+        XCTAssertEqual(acknowledged.evidence.acknowledgedAt, "ack time")
 
         row["received"] = false
         row["delivery_id"] = nil
@@ -143,61 +150,57 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         revision.add("initial")
         let fixture = try OwnerFixture { request, reply, _ in
             switch request.path {
-            case "/v1/agents" where agentArgs(request)["machine_id"] == nil:
-                agentPage(reply, [["machine_id": "one", "label": "Linked"]])
-            case "/v1/agents" where agentArgs(request)["cursor"] == "expired" && revision.values.last == "reset":
+            case "/v1/agents/roster" where agentArgs(request)["cursor"] == "expired" && revision.values.last == "reset":
                 revision.add("replaced")
                 reply.json(409, ["error": ["code": "CURSOR_RESET"]])
-            case "/v1/agents" where agentArgs(request)["cursor"] != nil:
-                agentPage(reply, [agentSession("selected", machine: "one", lastObserved: revision.values.last)])
-            case "/v1/agents":
-                agentPage(reply, [agentSession("first", machine: "one")],
-                          next: revision.values.last == "replaced" ? "fresh" : "expired")
-            case "/v1/agents/selected/received":
-                agentPage(reply, [agentMessage()])
+            case "/v1/agents/roster" where agentArgs(request)["cursor"] != nil:
+                let agents = (0..<25).map { rosterAgent("first-\($0)") }
+                rosterPage(reply, projects: [pagedAgentRosterProject("p", name: "Zulu", computer: "Ada workstation", agents: agents)])
+            case "/v1/agents/roster":
+                let project = pagedAgentRosterProject("q", name: "Alpha", computer: "Zebra machine", agents: [rosterAgent("selected")])
+                rosterPage(reply, projects: [project],
+                           next: revision.values.last == "replaced" ? "fresh" : "expired")
+            case "/v1/agents/selected/overview":
+                let note = agentMessage(ticket: .init(project: "q"))
+                overviewPage(reply, agent: rosterAgent("selected", seen: revision.values.last), project: "q", notes: [note])
             default: return false
             }
             return true
         }
-        defer { fixture.server.close() }
-        let client = fixture.client
-        _ = try await client.probe()
-        fixture.device.permit()
-        try await client.pair(approvalID: fixture.service.approval, code: fixture.service.code,
-                              confirmedServerID: fixture.service.serverID)
-        let stream = try await fixture.startStream(client)
-        defer { stream.cancel() }
-        do {
+        try await fixture.withSession { _ in
+            let client = fixture.client
             let model = AgentsModel()
-            model.show(client, coverage: .init(project: "p", generation: "1"))
-            try await waitForAgents { model.computers.page != nil }
-            try await selectLaterSession(in: model)
+            model.show(client, coverage: .init(project: nil, generation: nil, visibleGrants: ["p".opaqueID: "1", "q".opaqueID: "1"]))
+            try await waitForAgents { model.roster.page != nil }
+            XCTAssertEqual(model.roster.page?.rows.first?.project.id, "p")
+            model.pageRoster(.next)
+            try await waitForAgents { model.roster.page?.rows.first?.project.id == "q" }
+            try await selectAgent("selected", in: "q", model: model)
+            XCTAssertEqual(model.roster.cursor, "25")
+            XCTAssertEqual(model.selection?.projectID, "q")
+            XCTAssertEqual(agentArgs(try XCTUnwrap(fixture.requests("/v1/agents/selected/overview").last))["project_id"], "q")
 
             revision.add("event")
             let event = try JSONDecoder().decode(ResourceInvalidation.self, from: JSONEncoder().encode([
                 "event_id": "session-change", "entity_kind": "session", "entity_id": "selected",
-                "project_id": "p", "kind": "updated",
+                "project_id": "q", "kind": "updated",
             ]))
             try await model.reconcile(nil, changes: [event], generation: .init(limit: .seconds(5)), client: client)
             XCTAssertEqual(model.session?.lastObserved, "event")
             XCTAssertNotNil(model.received.page)
 
             revision.add("manual")
-            let requestsBeforeRefresh = fixture.requests("/v1/agents").count
             model.refresh()
-            try await waitForAgents { fixture.requests("/v1/agents").count > requestsBeforeRefresh && !model.loading }
-            XCTAssertEqual(model.session?.lastObserved, "manual")
-            XCTAssertNotNil(model.received.page)
-
+            try await waitForAgents { model.session?.lastObserved == "manual" && !model.loading }
             revision.add("reset")
-            model.pageSessions(.next)
-            try await waitForAgents { model.sessions.page?.next == "fresh" && !model.loading }
-            XCTAssertEqual(model.session?.lastObserved, "replaced")
+            model.refresh()
+            try await waitForAgents { revision.values.last == "replaced" && !model.loading }
+            XCTAssertEqual(model.session?.id, "selected")
             XCTAssertNotNil(model.received.page)
+            XCTAssertEqual(model.roster.page?.rows.first?.project.id, "p")
+            XCTAssertNil(model.roster.cursor)
+            XCTAssertEqual(agentArgs(try XCTUnwrap(fixture.requests("/v1/agents/roster").last))["cursor"], "fresh")
         }
-        stream.cancel()
-        _ = await stream.result
-        await client.close()
     }
 
     @MainActor func testSelectedMessageReadsLiteralFullTextAndDiscardsOldSelection() async throws {
@@ -205,20 +208,20 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         let delayed = Record<LoopbackHTTPS.Reply>()
         let fixture = try OwnerFixture { request, reply, _ in
             switch request.path {
-            case "/v1/agents" where agentArgs(request)["machine_id"] != nil:
-                agentPage(reply, [agentSession("selected", machine: "one"), agentSession("other", machine: "one")])
-            case "/v1/agents":
-                agentPage(reply, [["machine_id": "one", "label": "Linked"]])
+            case "/v1/agents/roster":
+                rosterPage(reply, projects: [rosterProject("p", agents: [rosterAgent("selected"), rosterAgent("other")])])
             case "/v1/agents/selected/received" where agentArgs(request)["message_id"] == "plain":
                 reply.send(200, bytes: Data(text.utf8), headers: [
                     "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
                 ])
             case "/v1/agents/selected/received" where agentArgs(request)["message_id"] == "delayed":
                 delayed.add(reply)
-            case "/v1/agents/selected/received":
-                agentPage(reply, [agentMessage(ticket: .init(id: nil), id: "plain", truncated: true), agentMessage(id: "delayed")])
-            case "/v1/agents/other/received":
-                agentPage(reply, [agentMessage(ticket: .init(id: nil), id: "plain", receipt: .init(recipient: "other"))])
+            case "/v1/agents/selected/overview":
+                let notes = [agentMessage(ticket: .init(id: nil), id: "plain", truncated: true), agentMessage(id: "delayed")]
+                overviewPage(reply, agent: rosterAgent("selected"), project: "p", notes: notes)
+            case "/v1/agents/other/overview":
+                let notes = [agentMessage(ticket: .init(id: nil), id: "plain", receipt: .init(recipient: "other"))]
+                overviewPage(reply, agent: rosterAgent("other"), project: "p", notes: notes)
             default: return false
             }
             return true
@@ -232,12 +235,9 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         let model = AgentsModel()
         let scope = AgentCoverage(project: nil, generation: nil, visibleGrants: ["p".opaqueID: "1"])
         model.show(client, coverage: scope)
-        try await waitForAgents { model.computers.page != nil }
-        model.setMachine("one")
-        try await waitForAgents { model.sessions.page != nil }
-        let sessions = try XCTUnwrap(model.sessions.page?.rows)
-        model.setSession(sessions[0])
-        try await waitForAgents { model.received.page?.rows.count == 2 }
+        try await waitForAgents { model.roster.page != nil }
+        try await selectAgent("selected", in: "p", model: model)
+        XCTAssertEqual(model.received.page?.rows.count, 2)
         let rows = try XCTUnwrap(model.received.page?.rows)
         let fullText = try await model.messageText(rows[0].id, session: "selected", coverage: scope)
         XCTAssertTrue(fullText == text)
@@ -248,7 +248,7 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         let old = Task { try await model.messageText(rows[1].id, session: "selected", coverage: scope) }
         defer { old.cancel() }
         try await waitForAgents { delayed.values.count == 1 }
-        model.setSession(sessions[1])
+        try await selectAgent("other", in: "p", model: model)
         try XCTUnwrap(delayed.values.first).send(200, bytes: Data("Old body".utf8), headers: [
             "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store",
         ])
@@ -286,15 +286,14 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         defer { streamTask.cancel() }
         try await waitForAgents { phase.values.last == .current && inbox.count == 0 && watcher.tickets.value != nil }
         model.show(client, coverage: .init(project: "p", generation: "1"))
-        try await waitForAgents { model.computers.page != nil }
-        try await selectLaterSession(in: model)
+        try await waitForAgents { model.roster.page != nil }
+        try await selectAgent("selected", in: "p", model: model)
         let original = try XCTUnwrap(model.received.page?.rows.first)
         let live = try XCTUnwrap(scenario.streams.values.first)
 
         scenario.delivery.add("acknowledged")
         live.write(ActivityFrame.change("ack", cursor: "c2", project: "p", entity: .init(kind: "delivery")))
         try await waitForAgents { model.received.page?.rows.first?.evidence.title == "Received" }
-        XCTAssertEqual(model.sessions.cursor, "sessions-2")
         XCTAssertEqual(model.session?.id, "selected")
 
         try await assertTicketHistory(in: model, original: original, stream: live, scenario: scenario)
@@ -307,13 +306,11 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         await client.close()
     }
 
-    @MainActor private func selectLaterSession(in model: AgentsModel) async throws {
-        model.setMachine("one")
-        try await waitForAgents { model.sessions.page != nil }
-        model.pageSessions(.next)
-        try await waitForAgents { model.sessions.page?.rows.first?.id == "selected" }
-        model.setSession(try XCTUnwrap(model.sessions.page?.rows.first))
-        try await waitForAgents { model.received.page != nil }
+    @MainActor private func selectAgent(_ id: String, in project: String, model: AgentsModel) async throws {
+        let rowID = AgentRosterRowID(project, id)
+        let agent = try XCTUnwrap(model.roster.page?.rows.first { $0.id == rowID }?.agent)
+        model.open(agent, projectID: project)
+        try await waitForAgents { model.session?.id == id && model.received.page != nil }
     }
 
     @MainActor private func assertTicketHistory(
@@ -335,7 +332,7 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
     ) async throws {
         scenario.delivery.add("relayed")
         live.write(ActivityFrame.change("relay", cursor: "c3", project: "p", entity: .init(kind: "delivery")))
-        try await waitForAgents { scenario.streams.values.count == 2 && model.computers.page != nil }
+        try await waitForAgents { scenario.streams.values.count == 2 && model.roster.page != nil }
         XCTAssertEqual(scenario.unavailable.values, [true])
         XCTAssertEqual(fixture.requests("/v1/events").last?.headers["last-event-id"], "t2")
         let replay = try XCTUnwrap(scenario.streams.values.last)
@@ -345,18 +342,18 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
 
         replay.write(ActivityFrame.reset)
         replay.end()
-        try await waitForAgents { scenario.streams.values.count == 3 && model.computers.page != nil }
+        try await waitForAgents { scenario.streams.values.count == 3 && model.roster.page != nil }
         XCTAssertNil(model.received.page)
         XCTAssertNil(model.session)
 
-        try await selectLaterSession(in: model)
+        try await selectAgent("selected", in: "p", model: model)
         scenario.streams.values.last?.write(ActivityFrame.change(
             "revoked", cursor: "r2", project: "p", entity: .init(kind: "grant"), kind: "grant_revoked"
         ))
         try await waitForAgents { model.issue == "Project access was revoked." }
         XCTAssertNil(model.received.page)
-        XCTAssertNil(model.sessions.page)
-        XCTAssertNil(model.computers.page)
+        XCTAssertNil(model.overview)
+        XCTAssertNil(model.roster.page)
     }
 }
 
@@ -372,6 +369,7 @@ private final class AgentStreamScenario: Sendable {
     }
 
     func route(_ request: LoopbackHTTPS.Request, _ reply: LoopbackHTTPS.Reply) -> Bool {
+        guard request.method == "GET" else { return false }
         switch request.path {
         case "/v1/events":
             reply.stream()
@@ -390,24 +388,18 @@ private final class AgentStreamScenario: Sendable {
             OwnerFixture.respond(reply, data: ["owner_inbox": [
                 "version": 1, "status": "open", "actionable_count": 0, "rows": [], "has_more": false,
             ]])
-        case "/v1/agents":
-            if agentArgs(request)["machine_id"] == nil {
-                agentPage(reply, [["machine_id": "one", "label": "Linked"]])
-            } else if agentArgs(request)["cursor"] == "sessions-2" {
-                agentPage(reply, [agentSession("selected", machine: "one")])
-            } else {
-                agentPage(reply, [agentSession("first", machine: "one")], next: "sessions-2")
-            }
-        case "/v1/agents/selected/received":
+        case "/v1/agents/roster":
+            rosterPage(reply, projects: [rosterProject("p", agents: [rosterAgent("selected")])])
+        case "/v1/agents/selected/overview":
+            guard agentArgs(request)["project_id"] == "p" else { return false }
             if delivery.values.last == "relayed", unavailable.values.isEmpty {
                 unavailable.add(true)
                 reply.json(503, ["error": ["code": "TEMPORARILY_UNAVAILABLE"]])
                 return true
             }
-            agentPage(reply, [agentMessage(
-                ticket: .init(status: states.values.last ?? "active"),
-                receipt: .init(state: delivery.values.last ?? "queued")
-            )])
+            let note = agentMessage(ticket: .init(status: states.values.last ?? "active"),
+                                    receipt: .init(state: delivery.values.last ?? "queued"))
+            overviewPage(reply, agent: rosterAgent("selected"), project: "p", notes: [note])
         default: return false
         }
         return true
@@ -429,6 +421,38 @@ func agentPage(_ reply: LoopbackHTTPS.Reply, _ rows: [[String: Any]], next: Stri
 func agentSession(_ id: String, machine: String?, state: String = "current", lastObserved: String? = "then") -> [String: Any] {
     ["session_id": id, "machine_id": machine as Any? ?? NSNull(), "label": id, "provider": "codex",
      "state": state, "observation_state": "unknown", "last_observed_at": lastObserved as Any? ?? NSNull()]
+}
+
+func rosterPage(_ reply: LoopbackHTTPS.Reply, projects: [[String: Any]], next: String? = nil) {
+    OwnerFixture.respond(reply, data: ["items": projects, "next": next as Any? ?? NSNull()])
+}
+
+func rosterProject(_ id: String, agents: [[String: Any]]) -> [String: Any] {
+    ["project_id": id, "project_name": id.uppercased(), "computers": [
+        ["machine_id": "one", "label": "Studio computer", "platform": "macos", "agents": agents],
+    ]]
+}
+
+private func pagedAgentRosterProject(_ id: String, name: String, computer: String,
+                                     agents: [[String: Any]]) -> [String: Any] {
+    ["project_id": id, "project_name": name, "computers": [
+        ["computer_id": id, "name": computer, "name_source": "reported", "platform": "macos", "agents": agents],
+    ]]
+}
+
+func rosterAgent(_ id: String, seen: String? = "2026-12-07T16:42:00Z", state: String = "active") -> [String: Any] {
+    ["session_id": id, "label": id, "provider": "codex", "model": "Sol",
+     "state": state, "last_seen": seen as Any? ?? NSNull(), "started_at": "2026-12-07T12:00:00Z",
+     "stated_role": NSNull(), "work": []]
+}
+
+func overviewPage(_ reply: LoopbackHTTPS.Reply, agent: [String: Any], project: String,
+                  notes: [[String: Any]], next: String? = nil) {
+    var row = agent
+    row["computer"] = ["machine_id": "one", "label": "Studio computer", "platform": "macos"]
+    row["projects"] = [["project_id": project, "project_name": project.uppercased()]]
+    row["received"] = ["items": notes, "next": next as Any? ?? NSNull()]
+    OwnerFixture.respond(reply, data: row)
 }
 
 private struct AgentReceiptFixture {

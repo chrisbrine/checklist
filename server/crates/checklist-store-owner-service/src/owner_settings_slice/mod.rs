@@ -64,6 +64,19 @@ impl SettingsPatch {
 }
 
 pub async fn view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<View, Error> {
+    scoped_view(db, project, issuer, false).await
+}
+
+pub async fn owner_view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<View, Error> {
+    scoped_view(db, project, issuer, true).await
+}
+
+async fn scoped_view(
+    db: &mut PgConnection,
+    project: &str,
+    issuer: &str,
+    owner: bool,
+) -> Result<View, Error> {
     let row = sqlx::query!(
         r#"SELECT p.revision::bigint AS "revision!", p.settings_revision::bigint AS "settings_revision!",
                   p.policy_revision::bigint AS "policy_revision!", p.agent_rule_changes,
@@ -90,6 +103,21 @@ pub async fn view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<
                 .ok_or(Error::Conflict)?,
         },
     };
+    let extended = extended_view(db, project, owner).await?;
+    // Archive policy writes increment both revisions in the signed ETag basis.
+    let digest = if let Some(binding) = extended.get("workspace_binding") {
+        Digest::canonical(&(GET, row.binding, &data, binding))?
+    } else {
+        Digest::canonical(&(GET, row.binding, &data))?
+    };
+    Ok(View {
+        etag: format!("\"{}-{digest}\"", data.revision),
+        data,
+        extended,
+    })
+}
+
+async fn extended_view(db: &mut PgConnection, project: &str, owner: bool) -> Result<Value, Error> {
     let cleanup = checklist_store_retention::retention_records::closed_policy(db, project).await?;
     let (details, context_revision) = context::details(db, project).await?;
     let archive = archive_policy(details.get("archive_storage").cloned())?;
@@ -105,13 +133,17 @@ pub async fn view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<
     extended["archive_storage"] = json!(archive);
     extended["ticket_cleanup"] = json!(cleanup);
     extended["work_health_settings"] = health;
-    // Archive policy writes increment both revisions in the signed ETag basis.
-    let digest = Digest::canonical(&(GET, row.binding, &data))?;
-    Ok(View {
-        etag: format!("\"{}-{digest}\"", data.revision),
-        data,
-        extended,
-    })
+    if owner
+        && let Some(binding) =
+            checklist_store_projects::workspace::current(db, project, false).await?
+    {
+        extended["workspace_binding"] = json!({
+            "revision":binding.revision,"label":binding.label,"machine_id":binding.machine_id,
+            "root_ref":binding.root_ref,"root_fingerprint":Digest::from_slice(&binding.root_fingerprint)?,
+            "machine_generation":binding.machine_generation,"machine_grant_generation":binding.machine_grant_generation,
+        });
+    }
+    Ok(extended)
 }
 
 fn archive_policy(stored: Option<Value>) -> Result<ArchivePolicy, Error> {
@@ -159,7 +191,7 @@ pub async fn apply(
         data: mut current,
         etag,
         ..
-    } = view(db, project, device).await?;
+    } = owner_view(db, project, device).await?;
     if !current.matches_revision(change.expected_revision)
         || change.if_match.as_ref().is_some_and(|tag| *tag != etag)
     {
@@ -214,7 +246,7 @@ async fn persist(
     }
     let mut data = serde_json::to_value(&*current).map_err(|_| Error::Conflict)?;
     if change.patch.changes_work() {
-        data = view(
+        data = owner_view(
             db,
             &change.project,
             change.device.as_deref().ok_or(Error::Unauthorized)?,

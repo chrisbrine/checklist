@@ -5,7 +5,9 @@ mod apply;
 mod attempts;
 mod claims;
 mod closure;
+mod connection_access;
 mod reservations;
+mod session_release;
 mod transfers;
 
 pub use apply::{FrozenClaim, apply, apply_frozen_claim};
@@ -13,6 +15,7 @@ pub use attempts::{attempt_history, implementation_contributors, rotate_replayed
 pub use closure::{
     ClosureBasis, NativeClosure, PreparedClosure, prepare_closure, reconcile_closure,
 };
+pub use connection_access::{CONNECTION_ACCESS, PreparedConnection, prepare_connection};
 
 use crate::{
     events::EventDraft,
@@ -166,7 +169,10 @@ async fn task_for_command(
     p: &str,
     args: &Value,
 ) -> Result<String> {
-    if matches!(method, "work_claim" | "work_takeover" | "work_recover") {
+    if matches!(
+        method,
+        "work_claim" | "work_claim_recover" | "work_takeover" | "work_recover"
+    ) {
         let ticket = match args.get("task_id") {
             Some(task) => tickets::raw(db, p, id(task)?).await?,
             None => {

@@ -8,6 +8,11 @@ enum MediaSort: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
+enum MediaSuggestionFilter: String, CaseIterable, Codable, Identifiable {
+    case any = "All suggestions", has = "Has suggestions", none = "No suggestions", noChanges = "No changes requested"
+    var id: String { rawValue }
+}
+
 struct MediaListOptions: Equatable, Codable {
     private static let columnsLimit = 8
 
@@ -17,6 +22,7 @@ struct MediaListOptions: Equatable, Codable {
     var subgroup = ""
     var sort = ""
     var showSuggestionsOnly = false
+    var suggestions: MediaSuggestionFilter?
     var hasNote = false
 
     mutating func toggleColumn(_ id: String, shown: Bool) {
@@ -33,12 +39,45 @@ struct MediaListOptions: Equatable, Codable {
         return valid
     }
 
-    var filter: WatchValue {
+    func includingColumns(_ required: [String]) -> Self {
+        var options = self
+        options.columns = Array((required + columns.filter { !required.contains($0) }).prefix(Self.columnsLimit))
+        return options
+    }
+
+    var suggestionFilter: MediaSuggestionFilter { suggestions ?? (showSuggestionsOnly ? .has : .any) }
+    var filter: WatchValue { filter(noteItems: []) }
+
+    func filter(noteItems: [String]) -> WatchValue {
         var filter: [String: WatchValue] = [:]
         if !disposition.isEmpty { filter["dispositions"] = .array([.string(disposition)]) }
-        if showSuggestionsOnly { filter["has_agent_suggestion"] = .boolean(true) }
-        if hasNote { filter["has_note"] = .boolean(true) }
+        switch suggestionFilter {
+        case .any: break
+        case .has, .none: filter["has_agent_suggestion"] = .boolean(suggestionFilter == .has)
+        case .noChanges: filter["agent_suggestion_excludes"] = .array([.string("changes_requested")])
+        }
+        if hasNote {
+            filter["has_note"] = .boolean(true)
+            if !noteItems.isEmpty { filter["note_item_ids"] = .array(noteItems.map(WatchValue.string)) }
+        }
         return .object(filter)
+    }
+
+    static func hasNote(_ row: WatchValue) -> Bool {
+        row["note"].string?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+    }
+
+    static func notedItems(_ rows: [OpaqueID: WatchValue]) -> [String] {
+        rows.compactMap { hasNote($0.value) ? $0.key.rawValue : nil }.sorted { $0.utf8.lexicographicallyPrecedes($1.utf8) }
+    }
+
+    func scopedFilter(
+        api: MediaClient, round: String, drafts: MediaDecisionDraftRead?, metadata: [String: WatchValue] = [:]
+    ) async throws -> WatchValue {
+        let local = hasNote ? try await drafts?(api.client, .init(api.project, round)) ?? [:] : [:]
+        var scoped = filter(noteItems: Self.notedItems(local)).fields
+        if !metadata.isEmpty { scoped["metadata"] = .object(metadata) }
+        return .object(scoped)
     }
 
     var list: WatchValue {
@@ -69,7 +108,7 @@ final class MediaItemsModel {
     private(set) var loading = false
     @ObservationIgnored private var read = UUID()
 
-    func load(api: MediaClient, round: String, options: MediaListOptions, more: Bool) async {
+    func load(api: MediaClient, round: String, options: MediaListOptions, more: Bool, drafts: MediaDecisionDraftRead? = nil) async {
         let cursor = more ? next : nil
         guard !more || (cursor != nil && !loading) else { return }
         let id = UUID()
@@ -77,13 +116,14 @@ final class MediaItemsModel {
         loading = true
         defer { if read == id { loading = false } }
         do {
-            let result = try await readPage(api: api, round: round, options: options, cursor: cursor)
+            let filter = try await options.scopedFilter(api: api, round: round, drafts: drafts)
+            let result = try await readPage(api: api, round: round, options: options, cursor: cursor, filter: filter)
             try Task.checkCancellation()
             guard read == id else { return }
             try install(result, append: cursor != nil)
             issue = nil
         } catch ClientError.refused(_, "CURSOR_RESET") where more {
-            if read == id { await load(api: api, round: round, options: options, more: false) }
+            if read == id { await load(api: api, round: round, options: options, more: false, drafts: drafts) }
         } catch is CancellationError {} catch {
             guard !Task.isCancelled, read == id else { return }
             rows = []
@@ -93,9 +133,11 @@ final class MediaItemsModel {
         }
     }
 
-    private func readPage(api: MediaClient, round: String, options: MediaListOptions, cursor: String?) async throws -> MediaPage {
+    private func readPage(
+        api: MediaClient, round: String, options: MediaListOptions, cursor: String?, filter: WatchValue
+    ) async throws -> MediaPage {
         var arguments: [String: WatchValue] = [
-            "round_id": .string(round), "list": options.list, "filter": options.filter, "limit": .integer(50)
+            "round_id": .string(round), "list": options.list, "filter": filter, "limit": .integer(50)
         ]
         arguments["cursor"] = cursor.map(WatchValue.string)
         return try await MediaPage(api.query("media_item_page", arguments), round: round)

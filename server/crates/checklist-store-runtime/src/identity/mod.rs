@@ -77,7 +77,7 @@ impl IdentityService {
         ))
     }
 
-    pub(crate) fn access_handle(&self) -> Arc<checklist_store_identity_access::IdentityService> {
+    pub fn access_handle(&self) -> Arc<checklist_store_identity_access::IdentityService> {
         self.access.clone()
     }
 
@@ -85,9 +85,10 @@ impl IdentityService {
         &self,
         access: &str,
         request: SetupFinish,
+        host: Option<&checklist_domain::identity::MachineHost>,
     ) -> Result<serde_json::Value, AuthError> {
         self.access
-            .finish_project_setup(access, request, &crate::projects::Hooks)
+            .finish_project_setup(access, request, &crate::projects::Hooks, host)
             .await
     }
 

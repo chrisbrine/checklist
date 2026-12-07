@@ -14,6 +14,7 @@ use checklist_domain::{
 };
 use checklist_store_admission::{Receipt, RemovalScope};
 use checklist_store_core::{Error, Primary};
+use checklist_store_identity::CredentialIdentity;
 use checklist_store_identity_access::{
     AgentAction, AgentCommand, AuthError, IdentityService, Mutation, OwnerCommand,
 };
@@ -74,8 +75,13 @@ impl BackupRecords {
     }
 
     pub async fn storage_status(&self, access: &str) -> Result<Value, AuthError> {
-        self.owner_read(access, async |db| attention::status(db).await)
-            .await
+        let snapshot = self.authenticate_owner(access).await?;
+        let owner_device = snapshot.id.clone();
+        records::owner_read(&self.primary, &snapshot, async move |db| {
+            attention::status(db, &owner_device).await
+        })
+        .await
+        .map_err(AuthError::from)
     }
 
     pub async fn submit<'a>(
@@ -188,17 +194,21 @@ impl BackupRecords {
         access: &str,
         read: impl for<'db> AsyncFnOnce(&'db mut PgConnection) -> Result<T, Error>,
     ) -> Result<T, AuthError> {
+        let snapshot = self.authenticate_owner(access).await?;
+        records::owner_read(&self.primary, &snapshot, read)
+            .await
+            .map_err(AuthError::from)
+    }
+
+    async fn authenticate_owner(&self, access: &str) -> Result<CredentialIdentity, AuthError> {
         let subject = self.identity.authenticate(access, Audience::Owner).await?;
-        let snapshot = checklist_store_identity::CredentialIdentity {
+        Ok(CredentialIdentity {
             audience: subject.audience(),
             id: subject.issuer_id().into(),
             principal: subject.principal().into(),
             generation: subject.generation(),
             epoch: subject.authority_epoch(),
-        };
-        records::owner_read(&self.primary, &snapshot, read)
-            .await
-            .map_err(AuthError::from)
+        })
     }
 }
 

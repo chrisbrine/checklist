@@ -5,6 +5,7 @@ pub enum Error {
     Changed,
     Forbidden,
     Missing,
+    CaptureSourceMissing(uuid::Uuid),
     CursorReset,
     ScheduleLimit,
     BackupRequired,
@@ -20,7 +21,7 @@ impl Error {
         match self {
             Self::Changed => "REVISION_CONFLICT",
             Self::Forbidden => "FORBIDDEN",
-            Self::Missing => "NOT_FOUND",
+            Self::Missing | Self::CaptureSourceMissing(_) => "NOT_FOUND",
             Self::CursorReset => "CURSOR_RESET",
             Self::ScheduleLimit => "CLEAR_SCHEDULE_LIMIT",
             Self::BackupRequired => "BACKUP_PROOF_REQUIRED",

@@ -12,7 +12,8 @@ WITH records(family, record_id, occurred, data) AS (
         'attempt_id', attempt_id, 'digest', encode(digest,'hex'), 'revision', revision,
         'acceptance_revision', acceptance_revision, 'policy_revision', policy_revision,
         'author_principal', details->'author_principal', 'author_session_id', details->'author_session_id',
-        'required_gates', details->'required_gates', 'evidence', details->'evidence')
+        'required_gates', details->'required_gates', 'evidence', details->'evidence',
+        'inspection_snapshots', details->'inspection_snapshots')
     FROM checklist.manifests WHERE project_id=$1 AND task_id=$2
     UNION ALL
     SELECT 'review_requests', id, created_at, jsonb_build_object(

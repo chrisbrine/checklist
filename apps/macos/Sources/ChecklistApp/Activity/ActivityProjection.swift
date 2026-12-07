@@ -64,17 +64,21 @@ package struct ActivityPage: Sendable {
 }
 
 enum ActivityResponse: Sendable {
-    case loaded(ActivityPage), needsProject, reset, failed(WatchIssue)
+    case loaded(ActivityPage), empty, needsProject, reset, failed(WatchIssue)
 
     static func read(scope: DashboardScope, text: String, token: String?, history: Bool) async -> Self {
-        do {
+        let result = await DashboardRead<Self>.fetch(cursor: token) {
             let term = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard history || term.utf8.count <= 4_000 else { throw ClientError.invalidRequest }
+            guard history || (term.utf8.count <= 4_000 && !term.utf8.contains(0)) else {
+                throw ClientError.invalidRequest
+            }
             return try await fetch(scope: scope, text: term, token: token, history: history)
-        } catch ClientError.refused(_, "CURSOR_RESET") where token != nil {
-            return .reset
-        } catch {
-            return .failed(WatchIssue(error))
+        }
+        switch result {
+        case .loaded(let response): return response
+        case .empty: return .empty
+        case .reset: return .reset
+        case .failed(let issue): return .failed(issue)
         }
     }
 

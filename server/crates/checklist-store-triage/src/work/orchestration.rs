@@ -1,5 +1,6 @@
 mod authority;
 mod commands;
+mod native_binding;
 use super::{TriageWrite, WorkAttribution, group_id, projection, row_revision, touch};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
@@ -25,7 +26,13 @@ impl Current {
     }
 
     fn canonical_binding(&self, actor: &Actor) -> bool {
-        actor.proof.is_none() && self.session == actor.issuer && self.generation == actor.generation
+        actor.proof.is_none()
+            && self.session == actor.issuer
+            && self.generation == actor.generation
+            && self
+                .details
+                .get("principal")
+                .is_none_or(|principal| principal == &actor.principal)
     }
 
     fn bound_generation(&self) -> i64 {

@@ -1,13 +1,18 @@
 use super::*;
-use checklist_domain::identity::Envelope;
+use crate::host_report::report_machine_host;
+use checklist_domain::identity::{Envelope, MachineHost};
 
 impl CredentialsStore {
     pub async fn finish_refresh(
         &self,
         refresh: &str,
         request: RefreshFinish,
+        host: Option<&MachineHost>,
     ) -> Result<Credentials, AuthError> {
         let token = Presented::parse(refresh, TokenKind::Refresh)?;
+        if host.is_some() && token.audience != Audience::Machine {
+            return Err(Error::Unauthorized.into());
+        }
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
         let epoch = installation.authority_epoch;
         let (row, binding) = self.lock_refresh(&mut tx, &token, epoch).await?;
@@ -48,6 +53,9 @@ impl CredentialsStore {
                 },
             )
             .await?;
+        if let Some(host) = host {
+            report_machine_host(&mut tx, &row.issuer_id, row.issuer_generation, host).await?;
+        }
         tx.commit().await?;
         Ok(result)
     }

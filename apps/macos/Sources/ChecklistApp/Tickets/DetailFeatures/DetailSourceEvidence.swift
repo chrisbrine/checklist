@@ -69,13 +69,15 @@ struct DetailSourceExecution: Sendable {
         return record
     }
 
-    func read(using client: ChecklistClient) async throws -> WatchValue {
+    func read(using client: ChecklistClient) async throws -> WatchValue? {
         guard !execution.isEmpty else { throw ClientError.invalidRequest }
-        let query = [URLQueryItem(name: "project_id", value: ticket.project),
-                     .init(name: "execution_id", value: execution)]
-        let record = try await client.ownerRead(["v1", "queries", "source_execution_get"],
-                                               project: ticket.project, arguments: query)
-        return try scoped(record)
+        do {
+            let record = try await client.ownerQuery("source_execution_get", project: ticket.project,
+                                                     fields: ["execution_id": execution])
+            return try scoped(record)
+        } catch let error as ClientError where error.isUnavailableProjection {
+            return nil
+        }
     }
 }
 
@@ -117,7 +119,7 @@ private struct DetailSourceInspector: View {
 
     private func sourceFacts(_ record: WatchValue) -> some View {
         facts(record, fields: ["id", "revision", "attempt_id", "source_capture_id", "head_commit",
-                               "tree_digest", "output_sha256", "output_path", "working_directory"])
+                               "tree_digest", "output_sha256"])
             .textSelection(.enabled)
     }
 
@@ -130,8 +132,10 @@ private struct DetailSourceInspector: View {
         record = nil
         issue = nil
         do {
-            let result = try await DetailSourceExecution(ticket: ticket, execution: execution).read(using: client)
+            let target = DetailSourceExecution(ticket: ticket, execution: execution)
+            let result = try await target.read(using: client)
             try Task.checkCancellation()
+            guard execution.opaqueID == target.execution.opaqueID else { return }
             record = result
         } catch is CancellationError { return }
         catch { issue = ownerIssue(error) }

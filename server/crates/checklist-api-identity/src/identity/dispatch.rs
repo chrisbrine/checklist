@@ -1,8 +1,9 @@
-use super::{Route, bearer, field, owner_headers};
+use super::{Route, Routes, bearer, field, owner_headers};
+use crate::host_attestation::{self, reported_host};
 use axum::http::HeaderMap;
 use checklist_domain::identity::{
     Audience, BrokerBinding, ConversationProofTarget, Digest, EnrollmentPurpose, EnrollmentTarget,
-    MachineApproval,
+    MachineApproval, MachineHost, capabilities_valid, capability_is_full,
 };
 use checklist_store_admission::{Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
@@ -12,17 +13,21 @@ use checklist_store_runtime::identity::{
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
+mod grants;
+mod host;
+
 pub(super) async fn dispatch(
-    service: &Arc<IdentityService>,
+    state: &Routes,
     route: Route,
     issuer: Option<&str>,
     project: Option<&str>,
     headers: &HeaderMap,
     body: Value,
 ) -> Result<Value, AuthError> {
+    let service = &state.service;
     match route {
         Route::PairChallenge(audience) => data(
             service
@@ -60,35 +65,49 @@ pub(super) async fn dispatch(
         Route::AgentChallenge
         | Route::AgentEnroll
         | Route::RefreshChallenge
-        | Route::RefreshFinish => agent_session(service, route, headers, body).await,
+        | Route::RefreshFinish => agent_session(state, route, headers, body).await,
         Route::Mint => mint(service, headers, body).await,
         Route::OwnerEnrollment | Route::MachineEnrollment | Route::KeyApproval => {
-            approve(service, route, issuer, headers, body).await
+            approve(state, route, issuer, headers, body).await
         }
         Route::RevokeIssuer | Route::RevokeGrant => {
             revoke_access(service, issuer, project, headers, body).await
         }
+        Route::AssociateHost | Route::RenameHost => {
+            host::update(service, route, issuer, headers, body).await
+        }
+        Route::ReplaceMachineGrants => grants::replace(state, issuer, headers, body).await,
     }
 }
 
 async fn agent_session(
-    service: &Arc<IdentityService>,
+    state: &Routes,
     route: Route,
     headers: &HeaderMap,
     body: Value,
 ) -> Result<Value, AuthError> {
+    let service = &state.service;
     match route {
-        Route::AgentChallenge => agent_challenge(service, bearer(headers)?, body).await,
-        Route::AgentEnroll => agent_enroll(service, bearer(headers)?, body).await,
+        Route::AgentChallenge => agent_challenge(state, bearer(headers)?, body).await,
+        Route::AgentEnroll => {
+            agent_enroll(
+                state,
+                bearer(headers)?,
+                body,
+                reported_host(headers)?.as_ref(),
+            )
+            .await
+        }
         Route::RefreshChallenge => {
             empty(&body)?;
             data(service.refresh_challenge(bearer(headers)?).await?)
         }
         Route::RefreshFinish => data(
-            crate::host_attestation::refresh(
+            host_attestation::refresh_reporting(
                 service,
                 bearer(headers)?,
                 typed::<RefreshFinish>(body)?,
+                reported_host(headers)?.as_ref(),
             )
             .await?,
         ),
@@ -96,11 +115,8 @@ async fn agent_session(
     }
 }
 
-async fn agent_challenge(
-    service: &Arc<IdentityService>,
-    access: &str,
-    body: Value,
-) -> Result<Value, AuthError> {
+async fn agent_challenge(state: &Routes, access: &str, body: Value) -> Result<Value, AuthError> {
+    let service = &state.service;
     if body.get("setup").is_some() {
         return data(
             service
@@ -110,6 +126,7 @@ async fn agent_challenge(
     }
     if body.get("conversation_proof").is_some() {
         let request: ConversationProofChallenge = typed(body)?;
+        validate_grant(state.known_capability, &request.binding.capabilities)?;
         return service
             .conversation_proof_challenge(
                 access,
@@ -120,34 +137,44 @@ async fn agent_challenge(
             .await;
     }
     let binding: BrokerBinding = typed(body)?;
+    validate_grant(state.known_capability, &binding.capabilities)?;
     data(crate::host_attestation::challenge(service, access, &binding).await?)
 }
 
 async fn agent_enroll(
-    service: &Arc<IdentityService>,
+    state: &Routes,
     access: &str,
     body: Value,
+    host: Option<&MachineHost>,
 ) -> Result<Value, AuthError> {
+    let service = &state.service;
     if body.get("setup").is_some() {
         return data(
             service
-                .finish_project_setup(access, typed::<SetupFinish>(body)?)
+                .finish_project_setup(access, typed::<SetupFinish>(body)?, host)
                 .await?,
         );
     }
     if body.get("conversation_proof").is_some() {
         let request: ConversationProofEnrollment = typed(body)?;
+        validate_grant(
+            state.known_capability,
+            &request.enrollment.binding.capabilities,
+        )?;
         return data(
             service
-                .enroll_agent_with_proof(
+                .enroll_agent_reporting(
                     access,
                     request.enrollment,
                     Some(&request.conversation_proof),
+                    host,
                 )
                 .await?,
         );
     }
-    data(crate::host_attestation::enroll(service, access, typed::<AgentEnroll>(body)?).await?)
+    let request: AgentEnroll = typed(body)?;
+    validate_grant(state.known_capability, &request.binding.capabilities)?;
+    data(host_attestation::enroll_reporting(service, access, request, host).await?)
 }
 
 #[derive(Deserialize)]
@@ -183,7 +210,7 @@ async fn mint(
 }
 
 async fn approve(
-    service: &Arc<IdentityService>,
+    state: &Routes,
     route: Route,
     issuer: Option<&str>,
     headers: &HeaderMap,
@@ -209,8 +236,14 @@ async fn approve(
     if request.purpose != requested {
         return Err(Error::InvalidInput.into());
     }
+    if let Some(approval) = &request.machine {
+        for workspace in &approval.workspaces {
+            validate_grant(state.known_capability, &workspace.capabilities)?;
+        }
+    }
     let signature = owner_headers(headers)?;
-    let (receipt, issued) = service
+    let (receipt, issued) = state
+        .service
         .approve_enrollment(
             bearer(headers)?,
             mutation(headers, signature.as_ref())?,
@@ -220,6 +253,16 @@ async fn approve(
         )
         .await?;
     receipt_json(receipt, issued.map(|item| json!(item)))
+}
+
+fn validate_grant(known: fn(&str) -> bool, capabilities: &BTreeSet<String>) -> Result<(), Error> {
+    if capabilities_valid(capabilities)
+        && (capability_is_full(capabilities) || capabilities.iter().all(|name| known(name)))
+    {
+        Ok(())
+    } else {
+        Err(Error::InvalidInput)
+    }
 }
 
 async fn revoke_access(

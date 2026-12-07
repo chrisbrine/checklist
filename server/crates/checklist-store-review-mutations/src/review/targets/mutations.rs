@@ -32,9 +32,17 @@ pub(in crate::review) async fn submit(
     report["manifest_id"] = json!(manifest);
     attempts::finish(db, work, &attempt, "submitted", &report).await?;
 
+    let inspection_snapshots = checklist_store_projects::inspection_snapshot::capture(
+        db,
+        work.project,
+        work.task,
+        &evidence["artifact_refs"],
+    )
+    .await?;
     let details = json!({"author_principal":work.actor.principal,
         "author_session_id":attempt.session,"author_installation":attempt.details["installation"],
-        "policy_snapshot":policy,"required_gates":gates,"evidence":evidence});
+        "policy_snapshot":policy,"required_gates":gates,"evidence":evidence,
+        "inspection_snapshots":inspection_snapshots});
     sqlx::query(
         "INSERT INTO checklist.manifests(project_id,id,revision,task_id,attempt_id,digest,acceptance_revision,
             policy_revision,created_at,details) VALUES($1,$2,1,$3,$4,$5,$6,$7,statement_timestamp(),$8)",

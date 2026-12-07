@@ -4,6 +4,15 @@ public enum StreamStatus: Sendable, Equatable {
     case resynchronizing, current, stale, waitingForReconciliation, revoked, authenticationRequired
 }
 
+package struct DeliveryEventAddress: Hashable, Decodable, Sendable {
+    package let project_id: OpaqueID
+    package let task_id: OpaqueID
+    package let message_id: OpaqueID
+    package let delivery_id: OpaqueID
+    package let recipient_authorization_generation: OpaqueID
+    package let issue_state: String
+}
+
 public struct ResourceInvalidation: Hashable, Decodable, Sendable {
     public let id: String
     public let projectID: String?
@@ -12,15 +21,16 @@ public struct ResourceInvalidation: Hashable, Decodable, Sendable {
     public let kind: String
     public let revision: Int64?
     public let occurredAt: String?
+    package let delivery: DeliveryEventAddress?
 
     // Local revalidation has no server event ID and never participates in cursor tracking.
     static let workspaceRevalidation = Self(id: "", projectID: nil, entityID: nil, entityKind: nil,
-                                            kind: "reconnect", revision: nil, occurredAt: nil)
+                                            kind: "reconnect", revision: nil, occurredAt: nil, delivery: nil)
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id.opaqueID == rhs.id.opaqueID && lhs.projectID.opaqueID == rhs.projectID.opaqueID &&
             lhs.entityID.opaqueID == rhs.entityID.opaqueID && lhs.entityKind == rhs.entityKind &&
-            lhs.kind == rhs.kind && lhs.revision == rhs.revision && lhs.occurredAt == rhs.occurredAt
+            lhs.kind == rhs.kind && lhs.revision == rhs.revision && lhs.occurredAt == rhs.occurredAt && lhs.delivery == rhs.delivery
     }
 
     public func hash(into hasher: inout Hasher) {
@@ -31,11 +41,12 @@ public struct ResourceInvalidation: Hashable, Decodable, Sendable {
         hasher.combine(kind)
         hasher.combine(revision)
         hasher.combine(occurredAt)
+        hasher.combine(delivery)
     }
 
     private enum CodingKeys: String, CodingKey {
         case id = "event_id", projectID = "project_id", entityID = "entity_id", entityKind = "entity_kind"
-        case kind, revision, occurredAt = "occurred_at"
+        case kind, revision, occurredAt = "occurred_at", delivery
     }
 }
 
@@ -199,7 +210,7 @@ extension ChecklistClient {
         try await watch(silenceLimit: .seconds(45), apply: apply, status: status)
     }
 
-    func watch(
+    package func watch(
         silenceLimit: Duration, reconciliationLimit: Duration = .seconds(90),
         apply: @escaping Apply,
         status: @escaping @Sendable (StreamStatus) async -> Void

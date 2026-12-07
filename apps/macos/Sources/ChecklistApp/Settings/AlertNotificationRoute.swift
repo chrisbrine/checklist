@@ -1,3 +1,4 @@
+import ChecklistTransport
 import CryptoKit
 import Foundation
 
@@ -28,7 +29,9 @@ struct AlertNotificationRoute: Codable, Equatable, Sendable {
 
     func authorizedTarget(installation: String, eligible: [DesktopAlertSignal]) -> StorageLink? {
         guard self.installation == installation else { return nil }
-        return eligible.contains(where: { $0.id == id && $0.kind == kind && $0.project == project && $0.target == target })
+        return eligible.contains(where: {
+            $0.id.opaqueID == id.opaqueID && $0.kind == kind && $0.project.opaqueID == project.opaqueID && $0.target == target
+        })
             ? target : nil
     }
 

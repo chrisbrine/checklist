@@ -21,7 +21,7 @@ const SOURCES: &[&str] = &[
     "expected_workflow",
 ];
 const MAX_CANDIDATES: usize = 48;
-const CATALOG_INVENTORY_SQL: &str = include_str!("catalog.sql");
+pub(super) const CATALOG_INVENTORY_SQL: &str = include_str!("catalog.sql");
 
 #[derive(sqlx::FromRow)]
 struct Candidate {
@@ -83,6 +83,7 @@ async fn candidates(
         return Ok(sqlx::query_as(CATALOG_INVENTORY_SQL)
             .bind(&seek.id)
             .bind(limit as i64)
+            .bind(None::<&str>)
             .fetch_all(db)
             .await?);
     };

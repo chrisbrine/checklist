@@ -1,0 +1,111 @@
+mod inactive;
+use checklist_store_core::Error;
+use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
+pub use inactive::{hint_target, inactive_hint};
+use sqlx::PgConnection;
+
+const PAGE_SIZE: i64 = 1;
+
+pub struct DeliveryHint {
+    pub recipient_session_id: String,
+    pub message_id: String,
+    pub authority: HintAuthority,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct HintAuthority {
+    project: String,
+    session: String,
+    generation: i64,
+    grant: ReplyGrant,
+}
+
+impl HintAuthority {
+    pub async fn current(&self, db: &mut PgConnection) -> Result<bool, Error> {
+        check_delivery_recipient(
+            db,
+            &self.project,
+            &self.session,
+            self.generation,
+            self.grant,
+        )
+        .await
+    }
+}
+
+pub struct HintPage {
+    pub checkpoint: i64,
+    pub hints: Vec<(i64, DeliveryHint)>,
+    pub more: bool,
+}
+
+#[derive(sqlx::FromRow)]
+struct HintRow {
+    seq: i64,
+    recipient_session_id: String,
+    message_id: String,
+    project: String,
+    generation: i64,
+    grant: Option<serde_json::Value>,
+}
+
+/// Use the same post-commit event order as the application activity stream.
+/// A new machine connection starts at the head. Material that predates it stays
+/// available in the authenticated inbox.
+pub async fn hint_page(
+    db: &mut PgConnection,
+    (issuer, generation): (&str, i64),
+    after: Option<i64>,
+) -> Result<HintPage, Error> {
+    let head = sqlx::query_scalar::<_, i64>("SELECT event_head FROM checklist.installation")
+        .fetch_one(&mut *db)
+        .await?;
+    let mut result = HintPage {
+        checkpoint: head,
+        hints: Vec::new(),
+        more: false,
+    };
+    let Some(after) = after else {
+        return Ok(result);
+    };
+    if after > head {
+        return Err(Error::Conflict);
+    }
+    let rows: Vec<HintRow> = sqlx::query_as(include_str!("hints.sql"))
+        .bind(issuer)
+        .bind(generation)
+        .bind(after)
+        .bind(head)
+        .bind(PAGE_SIZE)
+        .fetch_all(&mut *db)
+        .await?;
+    if rows.len() == PAGE_SIZE as usize {
+        result.checkpoint = rows.last().expect("nonempty page").seq;
+        result.more = result.checkpoint < head;
+    }
+    if let Some(row) = rows.into_iter().next()
+        && let Some(authority) = row.authority()
+        && authority.current(db).await?
+    {
+        result.hints.push((
+            row.seq,
+            DeliveryHint {
+                recipient_session_id: row.recipient_session_id,
+                message_id: row.message_id,
+                authority,
+            },
+        ));
+    }
+    Ok(result)
+}
+
+impl HintRow {
+    fn authority(&self) -> Option<HintAuthority> {
+        Some(HintAuthority {
+            project: self.project.clone(),
+            session: self.recipient_session_id.clone(),
+            generation: self.generation,
+            grant: serde_json::from_value(self.grant.clone()?).ok()?,
+        })
+    }
+}

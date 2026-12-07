@@ -1,8 +1,11 @@
 use super::{BrokerBindingSnapshot, verify_broker_session};
 use crate::{json, pairing::live_issuer, stored};
-use checklist_domain::identity::{Audience, BrokerBinding, Digest};
+use checklist_domain::identity::{
+    Audience, BrokerBinding, Digest, capabilities_valid, capability_is_full,
+};
 use checklist_store_core::Error;
 use sqlx::PgConnection;
+use std::collections::BTreeSet;
 
 pub async fn enrollment_target(
     db: &mut PgConnection,
@@ -50,27 +53,53 @@ pub async fn verify_parent(
         || parent_binding.native_installation != binding.native_installation
         || parent_binding.conversation != binding.conversation
         || parent_binding.workspace_id != binding.workspace_id
-        || !binding.capabilities.is_subset(&parent_binding.capabilities)
         || !binding.roles.is_subset(&parent_binding.roles)
     {
         return Err(Error::Unauthorized);
     }
-    let parent_grant = sqlx::query_scalar!(
-        r#"SELECT g.capabilities::jsonb AS "capabilities!"
+    let (parent_grant, owner_capabilities): (serde_json::Value, Option<serde_json::Value>) =
+        sqlx::query_as(
+            "SELECT g.capabilities::jsonb,b.owner_capabilities
            FROM checklist.project_grants g
            JOIN checklist.workspace_grants w ON w.project_id=g.project_id
+           JOIN checklist.identity_broker_sessions b ON b.session_id=g.issuer_id
            WHERE w.id=$1 AND g.issuer_id=$2 AND g.workspace_id=w.id AND g.revoked_at IS NULL
-           FOR SHARE OF g"#,
-        &binding.workspace_id,
-        parent,
-    )
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unauthorized)?;
-    if !binding.capabilities.is_subset(&stored(parent_grant)?) {
+           FOR SHARE OF g",
+        )
+        .bind(&binding.workspace_id)
+        .bind(parent)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::Unauthorized)?;
+    let approved = if binding.roles.iter().all(|role| role == "worker") {
+        owner_capabilities
+            .map(stored)
+            .transpose()?
+            .unwrap_or(parent_binding.capabilities)
+    } else {
+        parent_binding.capabilities
+    };
+    if !covers_delegated_capabilities(&approved, &binding.capabilities, &binding.roles)
+        || !covers_delegated_capabilities(
+            &stored(parent_grant)?,
+            &binding.capabilities,
+            &binding.roles,
+        )
+    {
         return Err(Error::Unauthorized);
     }
     Ok(())
+}
+
+fn covers_delegated_capabilities(
+    approved: &BTreeSet<String>,
+    requested: &BTreeSet<String>,
+    roles: &BTreeSet<String>,
+) -> bool {
+    capabilities_valid(approved)
+        && capabilities_valid(requested)
+        && (requested.is_subset(approved)
+            || (capability_is_full(approved) && roles.iter().all(|role| role == "worker")))
 }
 
 pub fn same_native_scope(prior: &BrokerBindingSnapshot, current: &BrokerBinding) -> bool {
@@ -131,4 +160,31 @@ pub async fn grant_setup_project(
     .execute(&mut *db)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use checklist_domain::identity::FULL_AGENT_CAPABILITY;
+
+    #[test]
+    fn delegated_full_never_adds_authority_to_a_narrow_parent() {
+        let worker = BTreeSet::from(["worker".into()]);
+        let reader = BTreeSet::from(["project_list".into()]);
+        let full = BTreeSet::from([FULL_AGENT_CAPABILITY.into()]);
+        assert!(covers_delegated_capabilities(&full, &full, &worker));
+        assert!(covers_delegated_capabilities(&full, &reader, &worker));
+        assert!(covers_delegated_capabilities(&reader, &reader, &worker));
+        assert!(!covers_delegated_capabilities(&reader, &full, &worker));
+    }
+
+    #[test]
+    fn delegated_explicit_caps_cannot_erase_the_parents_full_role_limit() {
+        let roles = BTreeSet::from(["reviewer".into(), "worker".into()]);
+        let full = BTreeSet::from([FULL_AGENT_CAPABILITY.into()]);
+        let explicit = BTreeSet::from(["review_record".into()]);
+        assert!(covers_delegated_capabilities(&full, &full, &roles));
+        assert!(!covers_delegated_capabilities(&full, &explicit, &roles));
+        assert!(covers_delegated_capabilities(&explicit, &explicit, &roles));
+    }
 }

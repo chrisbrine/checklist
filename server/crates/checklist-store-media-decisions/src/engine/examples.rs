@@ -61,7 +61,7 @@ pub(super) async fn list(
         .skip(from as usize)
         .take((end - from).max(0) as usize)
     {
-        if let Some(example) = approved(db, &display, target, decision).await? {
+        if let Some(example) = approved_example(db, &display, target, decision).await? {
             examples.push(example);
         }
     }
@@ -91,7 +91,7 @@ fn ids<'a>(options: &'a Value, key: &str, max: usize) -> Result<Vec<&'a str>, Fa
     Ok(ids)
 }
 
-pub(super) async fn approved(
+pub async fn approved_example(
     db: &mut PgConnection,
     display: &Record,
     target_id: &str,
@@ -139,13 +139,12 @@ pub(super) async fn approved(
     if !managed_originals(db, &target, &candidates).await? {
         return Ok(None);
     }
-    let references = original_references(winner);
     Ok(Some(
         json!({"target_id":target_id,"item_id":item.id(),"round_id":source.id(),
         "type_id":source.body["type_id"],"decision_id":decision_id,"title":target.body["title"],
         "metadata":target.body["metadata"],"winner_id":winner.id(),"slots":winner.body["slots"],
         "review_basis_signature":basis,"context_id":target.body["context_id"],
-        "type_revision_id":target.body["type_revision_id"],"original_references":references,
+        "type_revision_id":target.body["type_revision_id"],"original_references":original_references(winner),
         "decision_created_at":decision.body["created_at"],"decision_origin":"human_ui",
         "decision_author_session_id":"human","round_title":source.body["title"],
         "source_name":winner.body["source_name"].as_str().unwrap_or("Captured text"),
@@ -224,15 +223,11 @@ async fn decision_matches(
     item: &Record,
 ) -> Result<bool, Fault> {
     let (project, target_id, decision_id) = address;
-    let proved: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT FROM checklist.media_records
-         WHERE project_id=$1 AND id=$2 AND family='media_owner_decision'
-         AND (origin='owner_verified' AND owner_proof_id IS NOT NULL OR origin='human_ui'))",
-    )
-    .bind(project)
-    .bind(decision_id)
-    .fetch_one(&mut *db)
-    .await?;
+    let proved: bool = sqlx::query_scalar(include_str!("examples_owner_proof.sql"))
+        .bind(project)
+        .bind(decision_id)
+        .fetch_one(&mut *db)
+        .await?;
     let basis = &target.body["review_basis_signature"];
     let bytes = target.body["review_basis_base64"]
         .as_str()
@@ -305,6 +300,10 @@ fn original_references(winner: &Record) -> Vec<Value> {
 
 fn source_eligible(display: &Record, source: &Record, item: &Record, decision_id: &str) -> bool {
     !(source.id() == display.id()
+        || !matches!(
+            source.body["state"].as_str(),
+            Some("open" | "closed" | "archived")
+        )
         || source.body["type_id"] != display.body["type_id"]
         || !array(&source.body["attention_ids"]).is_empty()
         || item.body["last_decision_id"] != decision_id)

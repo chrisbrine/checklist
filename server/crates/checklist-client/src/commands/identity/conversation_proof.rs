@@ -1,13 +1,13 @@
 use super::*;
 use crate::commands::mcp::{CallMetadata, channel::CONVERSATION_PROOF_TOOL};
-use checklist_domain::identity::ConversationProofTarget;
-use ring::rand::SecureRandom;
+use checklist_domain::identity::{
+    ConversationProofTarget, SealedConversationChallenge as SealedChallenge,
+};
+use ring::rand::{SecureRandom, SystemRandom};
 use std::io;
 use tokio::time::{Instant, timeout_at};
 
 const DEADLINE: Duration = Duration::from_secs(60);
-const PURPOSE: &str = "agent_enroll";
-const METHOD: &str = "POST /v1/auth/agents/enroll";
 
 /// An opaque, single-use attempt owned by the broker. Only the sealed value
 /// can leave that trust boundary until the isolated shim returns it.
@@ -17,13 +17,6 @@ pub struct PendingConversationProof {
     binding: BrokerBinding,
     target: ConversationProofTarget,
     deadline: Instant,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SealedChallenge {
-    envelope: Envelope,
-    sealed_challenge: String,
 }
 
 #[derive(Deserialize)]
@@ -157,22 +150,12 @@ impl Machine {
     }
 
     fn check_sealed_challenge(&self, wire: &SealedChallenge) -> Result<(), Error> {
-        let envelope = &wire.envelope;
-        self.server.check_origin(&envelope.origin)?;
+        self.server.check_origin(&wire.envelope.origin)?;
         let machine = self.credential()?;
-        if envelope.v != 1
-            || envelope.server_id != self.installation.server_id
-            || envelope.incarnation != self.installation.incarnation
-            || envelope.purpose != PURPOSE
-            || envelope.method != METHOD
-            || envelope.project_id.is_some()
-            || envelope.issuer_id != machine.issuer_id
-            || envelope.issuer_generation != machine.issuer_generation
-            || !envelope.command_id.is_nil()
-            || envelope.challenge_id.is_nil()
-            || !envelope.challenge_nonce.is_empty()
-            || decode_secret::<60>(&wire.sealed_challenge).is_err()
-        {
+        if !wire.matches_enrollment(
+            self.installation,
+            (&machine.issuer_id, &machine.issuer_generation),
+        ) {
             return Err(Error::Protocol("conversation proof binding mismatch"));
         }
         Ok(())
@@ -212,12 +195,11 @@ impl Machine {
             .map_err(|_| Error::Protocol("invalid sealed conversation proof"))?;
         let id = envelope.challenge_id;
         let (command_id, signature) = self.key.sign(envelope.clone())?;
-        let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
         let body = json!({"conversation_proof":pending.target, "enrollment":{
             "challenge_id":id, "command_id":command_id, "binding":pending.binding,
             "signature":signature
         }});
-        let credentials = read_success(with_json(finish, &body)?).await?;
+        let credentials = read_success(self.agent_enrollment(&body)?).await?;
         self.enrollment(credentials, &pending.binding, None)
     }
 }

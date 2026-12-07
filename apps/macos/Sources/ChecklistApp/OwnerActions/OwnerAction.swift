@@ -20,7 +20,7 @@ public struct OwnerAction: Sendable {
         self.verify = verify
     }
 
-    func submit(using client: ChecklistClient, scope: InstallationScope, feature: CommandFeature? = nil) async throws -> CommandReceipt {
+    package func submit(using client: ChecklistClient, scope: InstallationScope, feature: CommandFeature? = nil) async throws -> CommandReceipt {
         try await client.sendOwnerCommand(intent, feature: feature) {
             try await verify()
             guard try await client.currentScope() == scope else { throw ClientError.stale }

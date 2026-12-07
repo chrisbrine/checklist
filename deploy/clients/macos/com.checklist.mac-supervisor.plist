@@ -6,15 +6,15 @@
 	<string>com.checklist.mac-supervisor</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Applications/Checklist.app/Contents/MacOS/checklist</string>
+		<string>/Library/ChecklistMachine/checklist</string>
 		<string>--server</string>
 		<string>https://checklist.nalgrove.home.arpa:8443</string>
 		<string>mac-supervisor</string>
 	</array>
 	<key>Disabled</key>
-	<true/>
-	<key>RunAtLoad</key>
 	<false/>
+	<key>RunAtLoad</key>
+	<true/>
 	<key>KeepAlive</key>
 	<false/>
 	<key>UserName</key>

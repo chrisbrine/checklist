@@ -144,19 +144,31 @@ async fn persist_binding(
     workspace: &Workspace,
     session: &str,
 ) -> Result<(), Error> {
-    let allowed: BTreeSet<String> = stored(workspace.capabilities.clone())?;
-    let effective: BTreeSet<&String> = allowed.intersection(&binding.capabilities).collect();
     let project = &workspace.project_id;
-    sqlx::query!(
+    let effective: Option<Value> = sqlx::query_scalar(
         "INSERT INTO checklist.identity_broker_sessions
          (session_id,machine_generation,workspace_id,workspace_revision,machine_grant_generation,attestation)
          VALUES ($1,$2,$3,$4,$5,$6) ON CONFLICT(session_id) DO UPDATE
           SET machine_generation=excluded.machine_generation, workspace_revision=excluded.workspace_revision,
-              machine_grant_generation=excluded.machine_grant_generation, attestation=excluded.attestation",
-        &session, machine_generation, &binding.workspace_id, workspace.workspace_revision,
-        workspace.machine_grant_generation, json(binding)?,
-    ).execute(&mut *db).await?;
-    persist_project_grant(db, binding, workspace, session, &effective).await?;
+              machine_grant_generation=excluded.machine_grant_generation, attestation=excluded.attestation,
+              owner_capabilities=CASE WHEN
+                identity_broker_sessions.machine_generation=excluded.machine_generation
+                AND identity_broker_sessions.workspace_revision=excluded.workspace_revision
+                AND identity_broker_sessions.machine_grant_generation=excluded.machine_grant_generation
+                AND identity_broker_sessions.attestation=excluded.attestation
+                THEN identity_broker_sessions.owner_capabilities END
+         RETURNING owner_capabilities",
+    )
+    .bind(session)
+    .bind(machine_generation)
+    .bind(&binding.workspace_id)
+    .bind(workspace.workspace_revision)
+    .bind(workspace.machine_grant_generation)
+    .bind(json(binding)?)
+    .fetch_one(&mut *db)
+    .await?;
+    let capabilities = effective.map_or_else(|| json(&binding.capabilities), Ok)?;
+    persist_project_grant(db, binding, workspace, session, capabilities).await?;
     sqlx::query!(
         "INSERT INTO checklist.session_projects(project_id,session_id,workspace_id,generation,status,inbox_ordinal)
          VALUES ($1,$2,$3,1,'active',0) ON CONFLICT(project_id,session_id) DO UPDATE
@@ -193,20 +205,26 @@ async fn persist_project_grant(
     binding: &BrokerBinding,
     workspace: &Workspace,
     session: &str,
-    effective: &BTreeSet<&String>,
+    capabilities: Value,
 ) -> Result<(), Error> {
     // A native re-enrollment cannot reinstate a signed project-grant revocation
     // or replace an existing grant with one carrying extra capabilities.
-    let affected = sqlx::query!(
+    let affected = sqlx::query(
         "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
-         VALUES ($1,$2,1,$3,$4) ON CONFLICT (project_id,issuer_id) DO UPDATE
+         VALUES ($1,$2,1,$3,checklist.capability_intersection($4,$5))
+         ON CONFLICT (project_id,issuer_id) DO UPDATE
            SET generation=checklist.project_grants.generation+1,
-               capabilities=(SELECT COALESCE(jsonb_agg(x), '[]'::jsonb)
-                 FROM jsonb_array_elements_text(excluded.capabilities) AS t(x)
-                 WHERE checklist.project_grants.capabilities ? x)
+               capabilities=checklist.capability_intersection(checklist.project_grants.capabilities,excluded.capabilities)
            WHERE checklist.project_grants.revoked_at IS NULL AND checklist.project_grants.workspace_id=$3",
-        &workspace.project_id, &session, &binding.workspace_id, json(effective)?,
-    ).execute(&mut *db).await?.rows_affected();
+    )
+    .bind(&workspace.project_id)
+    .bind(session)
+    .bind(&binding.workspace_id)
+    .bind(&workspace.capabilities)
+    .bind(capabilities)
+    .execute(db)
+    .await?
+    .rows_affected();
     if affected != 1 {
         return Err(Error::Unauthorized);
     }

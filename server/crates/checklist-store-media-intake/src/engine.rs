@@ -18,7 +18,10 @@ pub use checklist_store_media_authoring::manifest::manifest_member_page;
 pub use files::SelectionRows;
 #[cfg(feature = "media-intake-test-support")]
 pub use files::{FileVerifier, MediaFile, MediaInspection, VerifiedText};
-pub use objects::{MediaObjects, OriginalRead};
+pub use objects::{
+    ExampleRead, MediaObjects, OriginalGrant, OriginalRead, OriginalRelease, original_error,
+    release_original,
+};
 
 use checklist_domain::media_intake::Rule;
 use checklist_object_operations::versions;
@@ -244,15 +247,17 @@ pub async fn original_read(
         .ok_or_else(|| rule("ORIGINAL_CLEANED"))?;
     versions::lock_ticket(db, project, slot["object_ticket_id"].as_str())
         .await
-        .map_err(|error| match error {
-            versions::Error::Missing => rule("ORIGINAL_CLEANED"),
-            versions::Error::Store(error) => error.into(),
-            _ => rule("OBJECT_STORE_UNAVAILABLE"),
-        })?;
+        .map_err(original_error)?;
     let original = media::reads::managed_original(db, &target, slot)
         .await?
         .ok_or_else(|| rule("ORIGINAL_CLEANED"))?;
-    objects.grant(db, auth, &target, original, seconds).await
+    let grant = OriginalGrant {
+        project,
+        target: target.id(),
+        seconds,
+        example: None,
+    };
+    objects.grant_original(db, auth, original, grant).await
 }
 
 pub async fn read(

@@ -9,7 +9,7 @@ use records::{
 };
 
 use crate::desktop::{DesktopProvider, Target};
-use checklist_domain::identity::identifier_valid;
+use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, identifier_valid};
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
@@ -20,7 +20,6 @@ use uuid::Uuid;
 
 const ATTEMPT: &str = "codex_handoff_attempt";
 const PREPARATION: &str = "codex_handoff_preparation";
-const REPORT_CAPABILITY: &str = "codex_handoff_report";
 const SESSION_LINK: &str = "task_session";
 type Work = TransactionWork<CommandOutcome>;
 
@@ -192,9 +191,11 @@ async fn desktop_starter(
     // Admission already verified the current broker session and exact command scope.
     let native: Option<(String, String, String, i64, bool)> = sqlx::query_as(
         "SELECT s.native_installation::text,s.native_conversation_id::text,w.id::text,w.revision::bigint,
-            g.capabilities ? 'session_inbox' AND g.capabilities ? $4
-                AND a.capabilities ? $4 AND m.capabilities ? $4
-                AND b.attestation->'capabilities' ? $4
+            checklist.capability_allows(g.capabilities, 'session_inbox', b.attestation->'roles' ? 'worker')
+                AND checklist.capability_allows(g.capabilities, $4, false)
+                AND checklist.capability_allows(a.capabilities, $4, false)
+                AND checklist.capability_allows(b.attestation->'capabilities', $4, false)
+                AND checklist.capability_allows(m.capabilities, $4, true)
          FROM checklist.sessions s
          JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
          JOIN checklist.session_projects p ON p.session_id=s.id AND p.project_id=$3
@@ -212,7 +213,7 @@ async fn desktop_starter(
     .bind(binding.session)
     .bind(binding.generation)
     .bind(project)
-    .bind(REPORT_CAPABILITY)
+    .bind(CODEX_HANDOFF_REPORT_CAPABILITY)
     .fetch_optional(db)
     .await?;
     native
@@ -256,7 +257,8 @@ async fn composer_workspace(
          WHERE w.project_id=$1 AND w.binding_scope='codex_desktop' AND w.revoked_at IS NULL
            AND i.kind='machine' AND i.revoked_at IS NULL AND m.providers ? 'codex'
            AND g.revoked_at IS NULL AND (g.workspace_id IS NULL OR g.workspace_id=w.id)
-           AND a.capabilities ? 'session_inbox' AND g.capabilities ? 'session_inbox'
+           AND checklist.capability_allows(a.capabilities, 'session_inbox', true)
+           AND checklist.capability_allows(g.capabilities, 'session_inbox', true)
            AND ($2::text IS NULL OR (w.id=$2 AND w.revision=$3))
          ORDER BY w.id LIMIT 2 FOR SHARE OF i,g,m,w,a",
     )

@@ -5,26 +5,36 @@ pub mod t3;
 use crate::{
     base::limits::PART_BYTES,
     base::{BoundedRawOutput, ReserveOutput},
-    identity::ProjectResponse,
+    identity::{ProjectResponse, field},
 };
 use axum::{
     Router,
     body::{Body, Bytes},
     extract::{Path, Query, Request, State, rejection::QueryRejection},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
     routing::get,
 };
-use checklist_store_agent_service::agents::{ReceivedQuery, RosterQuery};
+use checklist_store_agent_service::agents::{
+    self, GroupedRosterQuery, OverviewQuery, ReceivedQuery, RosterQuery,
+};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::{ReadError, ResourceView};
-use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::{agents::Snapshot, identity::IdentityService};
 use serde_json::{Value, json};
 use std::{convert::Infallible, sync::Arc};
 use tokio::sync::OwnedSemaphorePermit;
 
-pub const ROSTER_PATH: &str = "/v1/agents";
-pub const RECEIVED_PATH: &str = "/v1/agents/{session_id}/received";
+const ROSTER_PATH: &str = "/v1/agents";
+const RECEIVED_PATH: &str = "/v1/agents/{session_id}/received";
+const GROUPED_ROSTER_PATH: &str = "/v1/agents/roster";
+const OVERVIEW_PATH: &str = "/v1/agents/{session_id}/overview";
+pub const GET_PATHS: &[&str] = &[
+    ROSTER_PATH,
+    RECEIVED_PATH,
+    GROUPED_ROSTER_PATH,
+    OVERVIEW_PATH,
+];
 
 #[derive(Clone)]
 struct AgentReads {
@@ -43,6 +53,8 @@ pub fn router(
     Router::new()
         .route(ROSTER_PATH, get(roster))
         .route(RECEIVED_PATH, get(received))
+        .route(GROUPED_ROSTER_PATH, get(roster))
+        .route(OVERVIEW_PATH, get(overview))
         .with_state(AgentReads {
             identity,
             cursor_key,
@@ -51,28 +63,45 @@ pub fn router(
         })
 }
 
-async fn roster(
+async fn roster(State(state): State<AgentReads>, request: Request) -> Response {
+    let (parts, _) = request.into_parts();
+    let result = async {
+        let access = bearer(&parts.headers)?;
+        let snapshot = Snapshot::new(state.identity.clone(), access);
+        if parts.uri.path() == GROUPED_ROSTER_PATH {
+            let Query(query) = Query::<GroupedRosterQuery>::try_from_uri(&parts.uri)
+                .map_err(|_| Error::InvalidInput)?;
+            agents::grouped_roster(&snapshot, &query, &state.cursor_key).await
+        } else {
+            let Query(query) =
+                Query::<RosterQuery>::try_from_uri(&parts.uri).map_err(|_| Error::InvalidInput)?;
+            agents::roster(&snapshot, &query, &state.cursor_key).await
+        }
+    }
+    .await;
+    state.finish(&parts, result)
+}
+
+async fn overview(
     State(state): State<AgentReads>,
-    query: Result<Query<RosterQuery>, QueryRejection>,
+    Path(session): Path<String>,
+    query: Result<Query<OverviewQuery>, QueryRejection>,
     request: Request,
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
         let access = bearer(&parts.headers)?;
         let Query(query) = query.map_err(|_| Error::InvalidInput)?;
-        checklist_store_runtime::agents::roster(
-            state.identity.clone(),
-            access,
+        agents::overview(
+            &Snapshot::new(state.identity.clone(), access),
+            &session,
             &query,
             &state.cursor_key,
         )
         .await
     }
     .await;
-    match result {
-        Ok(view) => state.view(&parts.extensions, &parts.headers, view),
-        Err(error) => state.error(&parts.extensions, error.into()),
-    }
+    state.finish(&parts, result)
 }
 
 async fn received(
@@ -102,67 +131,51 @@ async fn received(
             Err(error) => state.error(&parts.extensions, error),
         };
     }
-    match checklist_store_runtime::agents::received(
+    let result = checklist_store_runtime::agents::received(
         state.identity.clone(),
         access,
         &session,
         &query,
         &state.cursor_key,
     )
-    .await
-    {
-        Ok(view) => state.view(&parts.extensions, &parts.headers, view),
-        Err(error) => state.error(&parts.extensions, error.into()),
-    }
+    .await;
+    state.finish(&parts, result)
 }
 
 fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
-    let mut values = headers.get_all(header::AUTHORIZATION).iter();
-    values
-        .next()
-        .and_then(|value| value.to_str().ok())
+    field(headers, "authorization")
+        .ok()
+        .flatten()
         .and_then(|value| value.split_once(' '))
         .filter(|(scheme, token)| {
             scheme.eq_ignore_ascii_case("bearer")
                 && !token.is_empty()
                 && token.len() <= 256
                 && !token.contains(' ')
-                && values.next().is_none()
         })
         .map(|(_, token)| token)
         .ok_or(AuthError::Unauthenticated)
 }
 
 impl AgentReads {
-    fn view(&self, extensions: &Extensions, headers: &HeaderMap, view: ResourceView) -> Response {
-        let has_cursor = view.data["next_cursor"].is_string();
-        let matches = !has_cursor
-            && headers.get_all(header::IF_NONE_MATCH).iter().any(|field| {
-                field.to_str().is_ok_and(|tags| {
-                    tags.split(',')
-                        .map(str::trim)
-                        .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == view.etag)
-                })
-            });
-        let mut response = if matches {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            (self.respond)(extensions, &json!({"data":view.data}))
-        };
-        if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED {
-            if let Ok(etag) = HeaderValue::from_str(&view.etag) {
-                response.headers_mut().insert(header::ETAG, etag);
-            }
-            let policy = if has_cursor {
-                "no-store"
-            } else {
-                "private, no-cache"
-            };
-            response
-                .headers_mut()
-                .insert(header::CACHE_CONTROL, HeaderValue::from_static(policy));
+    fn finish(
+        &self,
+        parts: &axum::http::request::Parts,
+        result: Result<ResourceView, AuthError>,
+    ) -> Response {
+        match result {
+            Ok(view) => self.view(&parts.extensions, &parts.headers, view),
+            Err(error) => self.error(&parts.extensions, error.into()),
         }
-        response
+    }
+
+    fn view(&self, extensions: &Extensions, headers: &HeaderMap, view: ResourceView) -> Response {
+        let has_cursor = view.data["next_cursor"].is_string()
+            || view.data["next"].is_string()
+            || view.data["received"]["next_cursor"].is_string();
+        checklist_api_base::conditional_read(headers, &view.etag, !has_cursor, || {
+            (self.respond)(extensions, &json!({"data":view.data}))
+        })
     }
 
     fn text(&self, body: String, permit: OwnedSemaphorePermit) -> Response {

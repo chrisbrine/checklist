@@ -1,3 +1,5 @@
+mod examples;
+
 use super::{MediaObjects, OriginalRead};
 use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::{

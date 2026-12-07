@@ -1,4 +1,5 @@
 //! Canonical media primitives shared by authoring and immutable review evidence.
+pub mod canonical;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::digest::{SHA256, digest};

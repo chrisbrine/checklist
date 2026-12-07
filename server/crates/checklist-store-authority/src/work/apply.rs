@@ -102,6 +102,7 @@ async fn apply_inner(
     let mut work = load_work(db, p, &task, &subject, worker).await?;
     let output = match method {
         "work_claim" => claims::claim(db, &mut work, args, proof, frozen).await?,
+        "work_claim_recover" => claims::recover_credential(db, &work, args).await?,
         "work_release" | "work_recover" => claims::end(db, &mut work, method, args, proof).await?,
         "work_checkpoint" | "work_scope_adjust" => {
             claims::checkpoint(db, &mut work, method, args, proof).await?

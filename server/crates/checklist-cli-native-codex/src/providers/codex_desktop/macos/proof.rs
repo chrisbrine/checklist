@@ -63,6 +63,18 @@ impl AppProof {
         proof.current().then_some(proof)
     }
 
+    pub(super) fn dispatch_process(&self) -> ((u32, u64), (u32, u32), PathBuf) {
+        (
+            (self.host.pid, self.identity.started_at),
+            self.account(),
+            self.home.clone(),
+        )
+    }
+
+    pub fn account(&self) -> (u32, u32) {
+        (self.host.uid, self.host.gid)
+    }
+
     pub fn current(&self) -> bool {
         self.lineage_current()
             && still_same_host(&self.identity, &self.home, self.host.uid)

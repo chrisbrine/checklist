@@ -1,5 +1,7 @@
 //! Kernel-attributed local socket transport for the trusted desktop broker.
 
+#[path = "macos/app_host.rs"]
+mod app_host;
 #[path = "macos/lineage.rs"]
 mod lineage;
 #[path = "macos/proof/mod.rs"]
@@ -62,6 +64,8 @@ pub struct RegisteredHost {
     workspace: PathBuf,
     endpoint: Endpoint,
     reply: String,
+    worker_version: Option<u32>,
+    authority: Option<Box<dyn Fn() -> bool + Send + Sync>>,
 }
 
 impl RegisteredHost {
@@ -104,6 +108,8 @@ impl RegisteredHost {
             root,
             endpoint,
             reply,
+            worker_version: None,
+            authority: None,
         })
     }
 
@@ -155,34 +161,6 @@ impl RegisteredHost {
                 evidence: registry,
             },
         )
-        .await
-    }
-}
-
-impl ClaudeHost for RegisteredHost {
-    fn endpoint(&self, target: &Target) -> Option<Endpoint> {
-        if target != &self.target {
-            return None;
-        }
-        let current = observe_endpoint(
-            target,
-            self.reported_uuid,
-            &self.executable,
-            &self.root,
-            &self.workspace,
-            self.endpoint.peer,
-        )?;
-        (current == self.endpoint).then_some(current)
-    }
-
-    fn reply_address(&self) -> &str {
-        &self.reply
-    }
-
-    async fn write(&self, endpoint: &Endpoint, frame: &[u8]) -> PeerWrite {
-        write(&self.endpoint, frame, || {
-            self.endpoint(&self.target).as_ref() == Some(endpoint)
-        })
         .await
     }
 }

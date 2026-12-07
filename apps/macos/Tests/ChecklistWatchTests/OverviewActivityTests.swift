@@ -12,17 +12,18 @@ final class OverviewActivityTests: XCTestCase {
         XCTAssertEqual(overview.requestCount, 8)
         XCTAssertEqual(overview.previous, "previous-page")
         XCTAssertEqual(overview.requests.map(\.id), [WatchID("p", "request")])
-        XCTAssertNil(overview.projectCount(WatchID("p", "p"), selection: nil))
-        XCTAssertEqual(overview.projectCount(WatchID("p", "p"), selection: WatchID("p", "p")), 7)
+        XCTAssertEqual(overview.tickets.matched, 7)
+        XCTAssertEqual(overview.tickets.next, "page-two")
         let foreign = try self.overview(count: 8, next: nil, requestProject: "q")
         XCTAssertThrowsError(try OverviewSummary(foreign, allowed: ["p".opaqueID]))
     }
 
-    func testOverviewHasExactCountsWhenTheEntireTicketProjectionIsPresent() throws {
+    func testOverviewKeepsTheEntireMatchingTicketProjectionWhenPresent() throws {
         let complete = try overview(count: 1, next: nil, requestProject: "p", matches: 1)
         let overview = try OverviewSummary(complete, allowed: ["p".opaqueID, "q".opaqueID])
-        XCTAssertEqual(overview.projectCount(WatchID("p", "p"), selection: nil), 1)
-        XCTAssertEqual(overview.projectCount(WatchID("q", "q"), selection: nil), 0)
+        XCTAssertEqual(overview.tickets.matched, 1)
+        XCTAssertEqual(overview.tickets.tasks.map(\.id), [WatchID("p", "ticket")])
+        XCTAssertNil(overview.tickets.next)
     }
 
     func testOverviewSearchUsesScopedSummaryQueryAndCursor() throws {

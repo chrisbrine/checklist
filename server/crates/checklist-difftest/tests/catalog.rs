@@ -56,7 +56,6 @@ const CAPS: &[&str] = &[
     "work_submit",
     "codex_thread_start",
     "session_attach_task",
-    "review_claim",
     "review_record",
     "review_context",
     "triage_orchestrate",

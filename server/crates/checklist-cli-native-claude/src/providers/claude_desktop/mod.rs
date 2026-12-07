@@ -51,13 +51,13 @@ impl Endpoint {
     }
 }
 
-pub trait ClaudeHost {
+pub trait ClaudeHost: Sync {
     /// The independently verified exact conversation, signed process and
     /// registry/socket identity. Unassigned and ambiguous processes return None.
     fn endpoint(&self, target: &Target) -> Option<Endpoint>;
     /// A private, broker-owned listener. It is outside the agent write boundary.
     fn reply_address(&self) -> &str;
-    fn write(&self, endpoint: &Endpoint, frame: &[u8]) -> impl Future<Output = PeerWrite>;
+    fn write(&self, endpoint: &Endpoint, frame: &[u8]) -> impl Future<Output = PeerWrite> + Send;
 }
 
 #[derive(Clone, Copy)]
@@ -157,13 +157,23 @@ pub async fn dispatch(
     host: &impl ClaudeHost,
     receipts: &Receipts,
 ) -> Result<Dispatch, DispatchError> {
+    dispatch_hint(machine, target, host, receipts, None).await
+}
+
+pub async fn dispatch_hint(
+    machine: &Machine,
+    target: &Target,
+    host: &impl ClaudeHost,
+    receipts: &Receipts,
+    message: Option<Uuid>,
+) -> Result<Dispatch, DispatchError> {
     if target.provider != Provider::Claude {
         return Ok(Dispatch::Pickup);
     }
     if let Some(receipt) = receipts.unresolved(target) {
         return reconcile(machine, &receipt).await;
     }
-    let Some(note) = claim(machine, target).await? else {
+    let Some(note) = claim(machine, target, message).await? else {
         return Ok(Dispatch::NoJob);
     };
     let deadline = note.deadline(time::OffsetDateTime::now_utc());

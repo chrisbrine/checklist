@@ -71,6 +71,8 @@ pub async fn request_detail_from_row(
         _ => json!([]),
     };
     request["inspection_targets"] = json!(target.into_iter().collect::<Vec<_>>());
+    request["previous_inspection_targets"] =
+        json!(super::retained_inspection::prior_request(db, &request).await?);
     project_response_continuations(db, &mut request).await?;
     Ok(request)
 }

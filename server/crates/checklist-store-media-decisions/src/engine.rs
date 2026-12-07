@@ -12,6 +12,7 @@ mod terminal;
 
 pub use checklist_domain::media_decisions::{METHODS, Method};
 pub use deletion::{check_deletion_projection, project_deletion_result, recheck_round_item};
+pub use examples::approved_example;
 pub use successor::target_candidates;
 pub use terminal::{TerminalMediaNotes, ticket_terminated};
 mod warning_dispatch;

@@ -31,6 +31,16 @@ final class ConversationReadinessTests: XCTestCase, @unchecked Sendable {
         XCTAssertFalse(row.isCurrentHandler(for: ticket, record: ticketRow(role: "orchestrator")))
     }
 
+    func testSettingsReadinessRequiresOneQualifiedCurrentHandler() throws {
+        let row = session(["installation": .string("install-a"), "role": .string("worker")])
+        let active = try TicketConversation(ticket: ticket, record: row)
+        XCTAssertEqual(TicketConversation.readinessHandler([active], for: ticket, record: ticketRow())?.id, active.id)
+        XCTAssertNil(TicketConversation.readinessHandler([active, active], for: ticket, record: ticketRow()))
+        XCTAssertNil(TicketConversation.readinessHandler([active], for: ticket, record: ticketRow(generation: "4")))
+        let unqualified = try TicketConversation(ticket: ticket, record: session())
+        XCTAssertNil(TicketConversation.readinessHandler([unqualified], for: ticket, record: ticketRow()))
+    }
+
     func testConnectionAccessRequiresExactInstallationWorkerAndProvider() throws {
         let active = session(["installation": .string("install-a"), "role": .string("worker")])
         let access = try XCTUnwrap(ConversationAccess(ticket: ticket, record: active))
@@ -65,6 +75,7 @@ final class ConversationReadinessTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(actual, .object([
             "project_id": .string("project-a"), "task_id": .string("ticket-a"), "session_id": .string("session-a"),
             "installation": .string("install-a"), "expected_revision": .integer(7),
+            "authorization_generation": .string("3"),
         ]))
         do {
             try await action.verify()
@@ -79,7 +90,9 @@ final class ConversationReadinessTests: XCTestCase, @unchecked Sendable {
         XCTAssertThrowsError(try access.receipt(.object(["session_id": .string("other"), "disconnected": .boolean(true)])))
         XCTAssertThrowsError(try access.receipt(.object(["session_id": .string("session-a"), "disconnected": .boolean(true)])))
         let received = try access.receipt(.object([
-            "session_id": .string("session-a"), "disconnected": .boolean(true),
+            "project_id": .string("project-a"), "session_id": .string("session-a"), "disconnected": .boolean(true),
+            "authorization_generation": .string("4"), "revision": .integer(8), "state": .string("revoked"),
+            "released_attempt_ids": .array([]),
             "pending_attempt_ids": .array([.string("attempt-a")]),
         ]))
         XCTAssertEqual(received, "Conversation disconnected. Retained claims need recovery.")
@@ -91,6 +104,8 @@ final class ConversationReadinessTests: XCTestCase, @unchecked Sendable {
             session(["installation": .string("install-a"), "role": .string("assistant")]),
             session(["installation": .string("install-a"), "role": .string("worker"), "provider": .string("imported")]),
             session(["installation": .string("install-a"), "role": .string("worker"), "state": .string("ended")]),
+            session(["installation": .string("install-a"), "role": .string("worker"), "authorization_generation": .integer(3)]),
+            session(["installation": .string("install-a"), "role": .string("worker"), "authorization_generation": .string("03")]),
         ]
     }
 

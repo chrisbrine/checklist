@@ -14,6 +14,7 @@ struct MediaExamplesView: View {
     @State private var issue: String?
     @State private var selected: MediaRow?
     @State private var loading = false
+    @State private var read = UUID()
 
     var body: some View {
         DisclosureGroup("Past approved examples", isExpanded: $expanded) {
@@ -31,9 +32,13 @@ struct MediaExamplesView: View {
         }
         .task(id: expanded) {
             if expanded { await load() }
-            else { examples = []; next = nil; selected = nil; issue = nil; loading = false }
+            else { clear() }
         }
-        .sheet(item: $selected) { example in MediaExampleDetail(api: api, example: example.record) }
+        .sheet(item: $selected) { example in
+            if let displayRound = round["id"].string {
+                MediaExampleDetail(api: api, example: example.record, displayRound: displayRound)
+            }
+        }
     }
 
     private func exampleRow(_ example: MediaRow) -> some View {
@@ -48,8 +53,10 @@ struct MediaExamplesView: View {
     private func loadMore(_ cursor: String) { Task { await load(after: cursor) } }
 
     private func load(after cursor: String? = nil) async {
+        let stamp = UUID()
+        read = stamp
         loading = true
-        defer { if expanded { loading = false } }
+        defer { if read == stamp { loading = false } }
         do {
             var fields: [String: WatchValue] = [
                 "round_id": .string(try round.requiredText("id")), "item_id": .string(itemID), "expanded": .boolean(true),
@@ -58,11 +65,15 @@ struct MediaExamplesView: View {
             fields["cursor"] = cursor.map(WatchValue.string)
             let result = try await api.query("media_approved_examples", fields)
             try Task.checkCancellation()
-            guard expanded else { return }
+            guard expanded, read == stamp else { return }
             try install(result, append: cursor != nil)
             issue = nil
+        } catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
+            if expanded, read == stamp { await load() }
         } catch is CancellationError {} catch {
-            if expanded, !Task.isCancelled { issue = ownerIssue(error) }
+            guard expanded, read == stamp, !Task.isCancelled else { return }
+            if (error as? ClientError)?.isUnavailableProjection == true { clear() }
+            else { issue = ownerIssue(error) }
         }
     }
 
@@ -71,18 +82,32 @@ struct MediaExamplesView: View {
         guard rows.allSatisfy({ $0.record["display_only"].bool == true &&
             $0.record["grants_current_approval"].bool == false }) else { throw ClientError.invalidResponse }
         let combined = append ? examples + rows : rows
-        guard Set(combined.map { $0.id.opaqueID }).count == combined.count else { throw ClientError.invalidResponse }
+        let cursor = result["next_cursor"].string
+        guard Set(combined.map { $0.id.opaqueID }).count == combined.count,
+              result["has_more"].bool == (cursor?.isEmpty == false),
+              !append || cursor == nil || cursor.opaqueID != next.opaqueID else { throw ClientError.invalidResponse }
         examples = combined
-        next = result["next_cursor"].string
+        next = cursor
+    }
+
+    private func clear() {
+        read = UUID()
+        examples = []
+        next = nil
+        selected = nil
+        issue = nil
+        loading = false
     }
 }
 
 struct MediaExampleDetail: View {
     let api: MediaClient
     let example: WatchValue
+    let displayRound: String
 
     @Environment(\.dismiss) private var dismiss
-    @State private var item: WatchValue?
+    @State private var evidence: [MediaExampleEvidence]?
+    @State private var inspected = Set<MediaExampleEvidence>()
     @State private var issue: String?
 
     var body: some View {
@@ -90,14 +115,19 @@ struct MediaExampleDetail: View {
             Text(example.text("title") ?? "Approved example").checklistFont(.title)
             Text("Historical owner-approved example").foregroundStyle(.secondary)
             if let issue { MediaError(message: issue) }
-            if let item {
-                ScrollView { MediaRetainedInspection(item: item, client: api.client) }
-                    .frame(maxHeight: 330)
-            } else if issue == nil { ProgressView("Checking original references…") }
+            if let evidence { inspection(evidence) }
+            else if issue == nil { ProgressView("Checking original references…") }
             Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
         }
         .padding(Spacing.page).frame(width: 680)
         .task { await load() }
+    }
+
+    private func inspection(_ evidence: [MediaExampleEvidence]) -> some View {
+        ScrollView {
+            if evidence.isEmpty { Text("No originals available").foregroundStyle(.secondary) }
+            else { OwnerInspectionView(targets: evidence, client: api.client, inspected: $inspected, optionalReader: true) }
+        }.frame(maxHeight: 330)
     }
 
     private func load() async {
@@ -105,20 +135,10 @@ struct MediaExampleDetail: View {
             let source = try example.requiredText("round_id")
             let value = try await api.exact(.item(round: source, id: example.requiredText("item_id")))
             try Task.checkCancellation()
-            try Self.verify(value, matches: example)
-            item = value
-        } catch is CancellationError {} catch { issue = ownerIssue(error) }
-    }
-
-    static func verify(_ item: WatchValue, matches example: WatchValue) throws {
-        let target = item["target"]
-        let decision = item["decision"]
-        guard item["published"].bool == true, decision["disposition"].string == "accepted",
-              try target.requiredText("id").opaqueID == example.requiredText("target_id").opaqueID,
-              try decision.requiredText("id").opaqueID == example.requiredText("decision_id").opaqueID,
-              try decision.requiredText("winner_id").opaqueID == example.requiredText("winner_id").opaqueID,
-              try target.requiredText("review_basis_signature") == example.requiredText("review_basis_signature") else {
-            throw WatchIssue.changed
+            evidence = try MediaExampleEvidence.inspect(value, example: example, displayRound: displayRound)
+        } catch is CancellationError {} catch {
+            if (error as? ClientError)?.isUnavailableProjection == true { evidence = [] }
+            else { issue = ownerIssue(error) }
         }
     }
 }

@@ -42,7 +42,24 @@ pub async fn desktop_lease(
     let recipient = require_target(&mut tx, &machine, epoch, target, false).await?;
     let machine = machine.issuer_id();
     let result = match action {
-        LeaseAction::Claim => claim(&mut tx, target, machine, &recipient, policy).await?,
+        LeaseAction::Claim => claim(&mut tx, target, (machine, None), &recipient, policy).await?,
+        LeaseAction::ClaimHint { message_id } if !message_id.is_nil() => {
+            claim(
+                &mut tx,
+                target,
+                (machine, Some(message_id)),
+                &recipient,
+                policy,
+            )
+            .await?
+        }
+        LeaseAction::Activate if target.provider == DesktopProvider::Codex => {
+            activate(&mut tx, target, machine).await?;
+            Value::Null
+        }
+        LeaseAction::Activate | LeaseAction::ClaimHint { .. } => {
+            return Err(Error::InvalidInput.into());
+        }
         LeaseAction::Admit { delivery_id, lease } => {
             admit(
                 &mut tx,
@@ -99,21 +116,26 @@ pub async fn desktop_result(
     Ok(outcome.0)
 }
 
+async fn activate(db: &mut PgConnection, target: &Target, machine: &str) -> Result<(), Error> {
+    lock_codex_thread(db, machine, target.conversation).await?;
+    sqlx::query(
+        "UPDATE checklist.installation SET codex_desktop_activated_at=clock_timestamp()
+         WHERE codex_desktop_activated_at IS NULL",
+    )
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn claim(
     db: &mut PgConnection,
     target: &Target,
-    machine: &str,
+    (machine, expected): (&str, Option<Uuid>),
     recipient: &Recipient,
     policy: &impl NativePolicy,
 ) -> Result<Value, Error> {
     if target.provider == DesktopProvider::Codex {
-        lock_codex_thread(db, machine, target.conversation).await?;
-        sqlx::query(
-            "UPDATE checklist.installation SET codex_desktop_activated_at=clock_timestamp()
-             WHERE codex_desktop_activated_at IS NULL",
-        )
-        .execute(&mut *db)
-        .await?;
+        activate(db, target, machine).await?;
     }
 
     // A current unresolved effect must reconcile before dispatch. Codex
@@ -123,7 +145,7 @@ async fn claim(
         return Ok(Value::Null);
     }
 
-    let Some(candidate) = candidate(db, target, None).await? else {
+    let Some(candidate) = candidate(db, target, (None, expected)).await? else {
         return Ok(Value::Null);
     };
     require_grant(db, target, &candidate).await?;
@@ -164,7 +186,7 @@ async fn claim(
 async fn candidate(
     db: &mut PgConnection,
     target: &Target,
-    delivery: Option<&str>,
+    (delivery, message): (Option<&str>, Option<Uuid>),
 ) -> Result<Option<Candidate>, Error> {
     Ok(sqlx::query_as::<_, Candidate>(
         "SELECT d.id::text AS delivery_id,m.id::text AS message_id,m.body,m.origin,
@@ -182,7 +204,7 @@ async fn candidate(
          CROSS JOIN checklist.installation i
          LEFT JOIN checklist.worker_jobs j ON j.kind='desktop_delivery' AND j.dedupe_key=d.id
          WHERE d.project_id=$1 AND d.recipient_session_id=$2 AND d.recipient_generation=$3
-            AND ($4::text IS NULL OR d.id=$4)
+            AND ($4::text IS NULL OR d.id=$4) AND ($6::text IS NULL OR d.message_id=$6)
             AND d.state='queued' AND d.acknowledged_at IS NULL AND d.hook_state IS NULL
             AND d.external_outcome='never_dispatched' AND g.revoked_at IS NULL
             AND d.details->'recipient_grant'->>'project_grant_generation'=g.generation::text
@@ -206,6 +228,7 @@ async fn candidate(
     .bind(target.recipient_generation)
     .bind(delivery)
     .bind(target.provider.name())
+    .bind(message.map(|id| id.to_string()))
     .fetch_optional(db)
     .await?)
 }
@@ -311,7 +334,7 @@ async fn admit(
 ) -> Result<Value, Error> {
     let (delivery, lease) = delivery_lease;
     let job = live_job(db, target, machine, delivery, lease).await?;
-    let note = candidate(db, target, Some(delivery))
+    let note = candidate(db, target, (Some(delivery), None))
         .await?
         .ok_or(Error::LeaseLost)?;
     require_grant(db, target, &note).await?;

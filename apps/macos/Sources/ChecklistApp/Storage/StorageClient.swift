@@ -19,9 +19,19 @@ public struct StorageClient: Sendable {
     }
 
     func read(_ path: [String], project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue {
+        try await projection(path, project: project, fields: fields).decode(WatchValue.self)
+    }
+
+    func optionalRead(_ method: String, project: String? = nil, fields: [String: String] = [:]) async throws -> WatchValue? {
+        do { return try await read(method, project: project, fields: fields) }
+        catch let error as ClientError where error.isUnavailableProjection { return nil }
+    }
+
+    func projection(_ path: [String], project: String?, fields: [String: String] = [:],
+                    reusable: Bool = false) async throws -> Projection {
         let arguments = fields.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
-        return try await client.read(.init(path, arguments: arguments, projectID: project, scopeGeneration: namespace, reusable: false))
-            .decode(WatchValue.self)
+        return try await client.read(.init(path, arguments: arguments, projectID: project,
+                                           scopeGeneration: namespace, reusable: reusable))
     }
 
     func confirm(_ target: StorageIntent) async throws -> CommandReceipt {
@@ -62,10 +72,14 @@ struct StorageIntent: Sendable {
     let check: Check?
 
     struct Check: Sendable {
-        var path: [String]
+        var path: [String] = []
         var query: [String: String] = [:]
-        var field: [String]
-        var value: WatchValue
+        var field: [String] = []
+        var value: WatchValue = .null
+        var projectSettings: ProjectStorageSnapshot? = nil
+        var scope: InstallationScope? = nil
+        var exactRow = false
+        var receipt: StorageReceiptCheck? = nil
     }
 
     init(_ method: String, project: String? = nil, key: String? = nil,
@@ -99,8 +113,32 @@ struct StorageIntent: Sendable {
 
     func verify(using client: StorageClient) async throws {
         guard let check else { return }
-        let snapshot = try await client.read(check.path, project: intent.target.projectID, fields: check.query)
-        guard check.field.reduce(snapshot, { $0[$1] }) == check.value else { throw ClientError.stale }
+        if let projectSettings = check.projectSettings, let project = intent.target.projectID {
+            guard let current = try await client.projectSettings(project), current.matches(projectSettings) else {
+                throw ClientError.stale
+            }
+            return
+        }
+        let project = intent.target.projectID
+        try await client.verifyScope(check.scope, project: project)
+        guard !check.path.isEmpty else { return }
+        let snapshot = try await client.read(check.path, project: project, fields: check.query)
+        let field = check.field.reduce(snapshot) { $0[$1] }
+        let matches = check.exactRow ? field.array.filter { $0 == check.value }.count == 1 : field == check.value
+        guard matches else { throw ClientError.stale }
+        try await client.verifyScope(check.scope, project: project)
+    }
+}
+
+extension StorageClient {
+    func scope(project: String? = nil) async throws -> InstallationScope {
+        if let project { return try await client.currentProjectScope(project) }
+        return try await client.currentScope()
+    }
+
+    func verifyScope(_ expected: InstallationScope?, project: String?) async throws {
+        guard let expected else { return }
+        guard try await scope(project: project) == expected else { throw ClientError.stale }
     }
 }
 

@@ -19,10 +19,12 @@ package final class WatchModel {
     package internal(set) var pageNotice: String?
     package internal(set) var continuationIssue: WatchIssue?
     package internal(set) var invalidationID = UUID()
+    package private(set) var storageInvalidationID = UUID()
     package internal(set) var iconScopeRevision = 0
     var ticketRefreshes: Set<UUID> = []
     package internal(set) var epicNext: String?
     package internal(set) var epicPreviousAvailable = false
+    var epicCatalog = EpicCatalogFilter()
 
     @ObservationIgnored package internal(set) var client: ChecklistClient?
     @ObservationIgnored var action: Task<Void, Never>?
@@ -39,6 +41,8 @@ package final class WatchModel {
     package var project: WatchRow? { projects.value?.first { $0.id == selectedProject } }
     package var canRefresh: Bool { client != nil && (status == .current || status == .stale) }
     package var isRefreshingTickets: Bool { !ticketRefreshes.isEmpty }
+    package var epicSearch: String { epicCatalog.text }
+    package var includesArchivedEpics: Bool { epicCatalog.includesArchived }
 
     package func reconcile(_ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
                            generation: ReconciliationGeneration, client: ChecklistClient) async throws {
@@ -61,6 +65,7 @@ package final class WatchModel {
         prepareReconciliation(client, bootstrap: events.bootstrap, revoked: events.revoked,
                               grantChanged: listing && events.grantChanged)
         if events.changed { invalidationID = UUID() }
+        if events.storageChanged { storageInvalidationID = UUID() }
         if events.scopeChanged { iconScopeRevision += 1 }
         return WatchReconciliation(watcher: self, listing: listing, refresh: beginTicketRefresh(listing))
     }
@@ -103,7 +108,9 @@ package final class WatchModel {
         if status == .revoked || status == .authenticationRequired {
             clearPages()
             selectedProject = nil
+            tab = .tickets
             query = WatchQuery()
+            epicCatalog = EpicCatalogFilter()
             navigation.close(restoreFocus: false)
             projects = .failed(.denied)
             tickets = .failed(.denied)
@@ -124,6 +131,7 @@ package final class WatchModel {
         selectedProject = nil
         tab = .tickets
         query = WatchQuery()
+        epicCatalog = EpicCatalogFilter()
         expandedTriages = []
         navigation.close(restoreFocus: false)
         clearPages()
@@ -131,6 +139,7 @@ package final class WatchModel {
 
     package func selectProject(_ id: WatchID?, actualAssignee: String? = nil) {
         guard selectedProject != id || tab != .tickets || actualAssignee != nil else { return }
+        if selectedProject != id { epicCatalog.text = "" }
         selectedProject = id
         tab = .tickets
         expandedTriages = []
@@ -159,11 +168,24 @@ package final class WatchModel {
     }
 
     package func pageEpics(forward: Bool) {
+        guard tab == .epics, epics.value != nil else { return }
         if forward, let epicNext { epicCursors.append(epicNext) }
         else if !forward, !epicCursors.isEmpty { epicCursors.removeLast() }
         else { return }
         epics = .loading
         run(listing: true)
+    }
+
+    package func setEpicSearch(_ value: String) {
+        guard epicCatalog.text != value else { return }
+        epicCatalog.text = value
+        reloadList(debounce: !value.isEmpty)
+    }
+
+    package func setIncludesArchivedEpics(_ value: Bool) {
+        guard epicCatalog.includesArchived != value else { return }
+        epicCatalog.includesArchived = value
+        reloadList()
     }
 
     package func open(_ destination: WatchDestination, from source: WatchFocus? = nil) {

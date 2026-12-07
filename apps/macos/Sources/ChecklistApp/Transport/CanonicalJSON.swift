@@ -175,5 +175,5 @@ extension Data {
         self = bytes
     }
 
-    var sha256: String { SHA256.hash(data: self).lowerHex }
+    package var sha256: String { SHA256.hash(data: self).lowerHex }
 }

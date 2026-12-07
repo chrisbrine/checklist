@@ -9,12 +9,18 @@ struct MediaGroupReview: View {
     let header: WatchValue
     let rows: [MediaRow]
     let changed: () -> Void
+    var presentation = MediaGroupPresentation.sheet()
+    var access = MediaRoundAccess()
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.mediaDecisionDrafts) private var drafts
     @State private var selected: String?
     @State private var group = ""
+    @State private var currentGroup: MediaItemGroup?
     @State private var catalogue = MediaGroupPager()
     @State private var selectedGroup = MediaGroupPager()
+    @State private var catalogueRead = UUID()
+    @State private var groupRead = UUID()
     @State private var readingCatalogue = false
     @State private var readingGroup = false
     @State private var slots: [OpaqueID: [MediaPlaybackOriginal]] = [:]
@@ -29,7 +35,7 @@ struct MediaGroupReview: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
-            heading("Cards and directions")
+            if !embedded { heading("Cards and directions") }
             if !groups.isEmpty { groupPicker }
             pageControls
             controls
@@ -40,17 +46,27 @@ struct MediaGroupReview: View {
                     player
                 }
             }
-        }.padding(Spacing.page).frame(minWidth: 850, idealWidth: 1050, minHeight: 560)
-            .task { await discoverGroups() }
-            .task(id: group) { await resolveGroup(group) }
+        }.padding(embedded ? Spacing.none : Spacing.page)
+            .frame(minWidth: embedded ? nil : 850, idealWidth: embedded ? nil : 1050, minHeight: embedded ? nil : 560)
+            .task(id: access.refresh) { await discoverGroups() }
+            .task(id: MediaGroupRead(criteria: groupCriteria, refresh: access.refresh)) { await readGroup(group) }
+            .onChange(of: groupCriteria) { _, _ in resetGroupSelection() }
+            .onChange(of: access.refresh) { _, _ in release() }
             .onDisappear(perform: release)
             .sheet(item: $request) { action in
-                MediaGroupInspection(api: api, header: header, action: action, changed: changed)
+                MediaGroupInspection(api: api, header: header, action: action, changed: changed, access: access)
             }
     }
 
+    private var embedded: Bool { if case .cards = presentation { true } else { false } }
+    private var groupCriteria: [WatchValue] { [.string(group), presentation.options.filter] }
+
     private var activeRows: [MediaRow] { group.isEmpty ? rows : selectedGroup.rows }
-    private var groups: [MediaItemGroup] { MediaGroupList.groups(from: catalogue.rows) }
+    private var groups: [MediaItemGroup] {
+        let refreshed = MediaGroupList.groups(from: catalogue.rows)
+        guard let currentGroup, !refreshed.contains(where: { $0.id == currentGroup.id }) else { return refreshed }
+        return [currentGroup] + refreshed
+    }
     private var playbackRows: ArraySlice<MediaRow> {
         activeRows.dropFirst(playbackPage * MediaPlaybackBudget.group.takes).prefix(MediaPlaybackBudget.group.takes)
     }
@@ -82,20 +98,26 @@ struct MediaGroupReview: View {
 
     private var controls: some View {
         HStack {
-            Button("Done", role: .cancel) { dismiss() }.disabled(loading)
+            if !embedded { Button("Done", role: .cancel) { dismiss() }.disabled(loading) }
             Button(playback.isEmpty ? "Load group playback" : "Reload group playback", action: load)
                 .disabled(loading || activeRows.isEmpty)
             if !playback.isEmpty {
                 Button("Unload group", action: release)
             }
             Spacer()
-            if header["state"].string == "open" {
+            if allowsQuickDecisions {
                 Button("Keep selected…") { choose("accepted") }.keyboardShortcut("k", modifiers: [.command, .shift])
                     .disabled(selected == nil)
                 Button("Flag selected…") { choose("needs_look") }.keyboardShortcut("f", modifiers: [.command, .shift])
                     .disabled(selected == nil)
             }
         }
+    }
+
+    private var allowsQuickDecisions: Bool {
+        let state = header["state"].string
+        let schema = header["type_revision"]["schema"]
+        return access.allowsWrites && (state == "open" || (state == "draft" && schema["layout"]["review_in_draft"].bool == true))
     }
 
     private var grid: some View {
@@ -106,10 +128,10 @@ struct MediaGroupReview: View {
 
     private func card(_ row: MediaRow) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            if let direction = row.record["metadata"].text("direction") {
+            if !embedded, let direction = row.record["metadata"].text("direction") {
                 Text(direction).checklistFont(.captionStrong)
             }
-            Button(row.title) { selected = row.id }.buttonStyle(.link)
+            Button(embedded ? MediaTakeTitle.make(row) : row.title) { selected = row.id }.buttonStyle(.link)
                 .accessibilityAddTraits(row.id == selected ? .isSelected : [])
             Text(mediaTitle(row.record.text("disposition") ?? "pending")).checklistFont(.caption)
             let suggestions = row.record["agent_suggestion_dispositions"].array.compactMap(\.string)
@@ -117,10 +139,21 @@ struct MediaGroupReview: View {
                 Text(suggestions.map(mediaTitle).joined(separator: " · ")).checklistFont(.caption)
             }
             slotPicker(row)
-            Button("Inspect and decide…") { request = .init(row: row, disposition: "") }
+            Button(access.allowsWrites ? "Inspect and decide…" : "Inspect original…") {
+                request = .init(row: row, disposition: "")
+            }
+            if embedded, allowsQuickDecisions { quickActions(row) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .checklistCard(padding: Spacing.control)
+    }
+
+    private func quickActions(_ row: MediaRow) -> some View {
+        Menu("Decide") {
+            Button("Accept…") { request = .init(row: row, disposition: "accepted") }
+            Button("Request changes…") { request = .init(row: row, disposition: "changes_requested") }
+            Button("Needs look…") { request = .init(row: row, disposition: "needs_look") }
+        }
     }
 
     @ViewBuilder private func slotPicker(_ row: MediaRow) -> some View {
@@ -211,52 +244,6 @@ struct MediaGroupReview: View {
         return type.conforms(to: .movie) || type.conforms(to: .audio)
     }
 
-    private func discoverGroups(more: Bool = false) async {
-        let declared = Set(header["type_revision"]["schema"]["fields"].array.compactMap { $0["id"].string })
-        guard ["character", "animation_label", "direction"].allSatisfy(declared.contains), !readingCatalogue else { return }
-        readingCatalogue = true
-        defer { readingCatalogue = false }
-        do {
-            let page = try await groupPage(filter: [:], cursor: more ? catalogue.next : nil)
-            try Task.checkCancellation()
-            try catalogue.append(page)
-        } catch is CancellationError {} catch { issue = ownerIssue(error) }
-    }
-
-    private func resolveGroup(_ id: String) async {
-        release()
-        selected = nil
-        selectedGroup = MediaGroupPager()
-        readingGroup = false
-        slots = [:]
-        choices = [:]
-        playbackPage = 0
-        await readGroup(id)
-    }
-
-    private func readGroup(_ id: String, more: Bool = false) async {
-        guard !id.isEmpty, let row = groups.first(where: { $0.id == id })?.rows.first else { return }
-        readingGroup = true
-        defer { if group == id { readingGroup = false } }
-        do {
-            let filter: [String: WatchValue] = ["metadata": .object(MediaGroupList.address(row))]
-            let page = try await groupPage(filter: filter, cursor: more ? selectedGroup.next : nil)
-            try Task.checkCancellation()
-            if group == id { try selectedGroup.append(page) }
-        } catch is CancellationError {} catch { if group == id { issue = ownerIssue(error) } }
-    }
-
-    private func groupPage(filter: [String: WatchValue], cursor: String?) async throws -> MediaPage {
-        let round = try header.requiredText("id")
-        let names = ["character", "animation_label", "direction"]
-        let list: WatchValue = .object(["visible_columns": .array(names.map(WatchValue.string))])
-        var fields: [String: WatchValue] = [
-            "round_id": .string(round), "filter": .object(filter), "list": list, "limit": .integer(100)
-        ]
-        fields["cursor"] = cursor.map(WatchValue.string)
-        return try await MediaPage(api.query("media_item_page", fields), round: round)
-    }
-
     private func release() {
         revision = UUID()
         playback.forEach { $0.discard() }
@@ -265,10 +252,106 @@ struct MediaGroupReview: View {
     }
 }
 
+private extension MediaGroupReview {
+    private func discoverGroups(more: Bool = false) async {
+        let declared = Set(header["type_revision"]["schema"]["fields"].array.compactMap { $0["id"].string })
+        guard ["character", "animation_label", "direction"].allSatisfy(declared.contains),
+              !more || !readingCatalogue else { return }
+        let read = UUID()
+        catalogueRead = read
+        readingCatalogue = true
+        defer { if catalogueRead == read { readingCatalogue = false } }
+        do {
+            let page = try await groupPage(filter: [:], cursor: more ? catalogue.next : nil)
+            try Task.checkCancellation()
+            guard catalogueRead == read else { return }
+            try catalogue.install(page, append: more)
+        } catch is CancellationError {} catch {
+            if catalogueRead == read { issue = ownerIssue(error) }
+        }
+    }
+
+    private func resetGroupSelection() {
+        release()
+        selected = nil
+        currentGroup = groups.first { $0.id == group }
+        selectedGroup = MediaGroupPager()
+        slots = [:]
+        choices = [:]
+        playbackPage = 0
+    }
+
+    private func readGroup(_ id: String, more: Bool = false) async {
+        guard !id.isEmpty, let row = groups.first(where: { $0.id == id })?.rows.first,
+              !more || !readingGroup else { return }
+        let read = UUID()
+        groupRead = read
+        readingGroup = true
+        defer { if groupRead == read { readingGroup = false } }
+        do {
+            let filter = try await scopedFilter(row)
+            let cursor = more ? selectedGroup.cursor(for: filter) : nil
+            let page = try await groupPage(filter: filter.fields, cursor: cursor)
+            let current = try await scopedFilter(row)
+            try Task.checkCancellation()
+            guard groupRead == read, group == id else { return }
+            guard current == filter else { throw WatchIssue.changed }
+            if selectedGroup.filter != filter { resetGroupSelection() }
+            try selectedGroup.install(page, append: cursor != nil, filter: filter)
+            issue = nil
+        } catch is CancellationError {} catch {
+            if groupRead == read, group == id {
+                resetGroupSelection()
+                issue = ownerIssue(error)
+            }
+        }
+    }
+
+    private func scopedFilter(_ row: MediaRow) async throws -> WatchValue {
+        try await presentation.options.scopedFilter(api: api, round: header.requiredText("id"), drafts: drafts?.read,
+                                                    metadata: MediaGroupList.address(row))
+    }
+
+    private func groupPage(filter: [String: WatchValue], cursor: String?) async throws -> MediaPage {
+        let round = try header.requiredText("id")
+        let names = MediaRoundPresentation.columns(header["type_revision"]["schema"])
+        let list: WatchValue = .object(["visible_columns": .array(names.map(WatchValue.string))])
+        var fields: [String: WatchValue] = [
+            "round_id": .string(round), "filter": .object(filter), "list": list, "limit": .integer(100)
+        ]
+        fields["cursor"] = cursor.map(WatchValue.string)
+        return try await MediaPage(api.query("media_item_page", fields), round: round)
+    }
+
+}
+
+private struct MediaGroupRead: Equatable {
+    let criteria: [WatchValue]
+    let refresh: UUID?
+}
+
+enum MediaGroupPresentation {
+    case sheet(MediaListOptions = .init()), cards(MediaListOptions)
+
+    var options: MediaListOptions {
+        switch self { case .sheet(let options), .cards(let options): options }
+    }
+}
+
 struct MediaGroupPager {
     private(set) var rows: [MediaRow] = []
     private(set) var next: String?
+    private(set) var filter: WatchValue?
     private var cursors: Set<String> = []
+
+    func cursor(for filter: WatchValue) -> String? { self.filter == filter ? next : nil }
+
+    mutating func install(_ page: MediaPage, append: Bool, filter: WatchValue? = nil) throws {
+        var updated = append ? self : Self()
+        try updated.append(page)
+        updated.filter = filter
+        self = updated
+    }
 
     mutating func append(_ page: MediaPage) throws {
         var existing = Set(rows.map { $0.id.opaqueID })
@@ -276,53 +359,6 @@ struct MediaGroupPager {
         if let cursor = page.next, !cursors.insert(cursor).inserted { throw ClientError.invalidResponse }
         rows += new
         next = page.next
-    }
-}
-
-struct MediaGroupAction: Identifiable {
-    let row: MediaRow
-    let disposition: String
-    var id: String { row.id }
-}
-
-struct MediaGroupInspection: View {
-    let api: MediaClient
-    let header: WatchValue
-    let action: MediaGroupAction
-    let changed: () -> Void
-
-    @Environment(\.dismiss) private var dismiss
-    @State private var item: WatchValue?
-    @State private var issue: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.control) {
-            heading(action.row.title)
-            if let issue { MediaError(message: issue) }
-            if let item { review(item) } else if issue == nil { ProgressView("Opening item…") }
-            Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-        }
-        .padding(Spacing.page).frame(width: 650)
-        .task { await load() }
-    }
-
-    private func review(_ item: WatchValue) -> some View {
-        ScrollView {
-            if item["published"].bool == true || header["type_revision"]["schema"]["layout"]["review_in_draft"].bool == true {
-                MediaSelectedReview(item: item, round: header, client: api.client,
-                                    preferredDisposition: action.disposition, changed: changed)
-            } else { MediaRetainedInspection(item: item, client: api.client) }
-        }.frame(maxHeight: 460)
-    }
-
-    private func load() async {
-        do {
-            let current = try await api.exact(.item(round: header.requiredText("id"), id: action.row.id))
-            guard current["target"]["id"].string.opaqueID == action.row.record["target_id"].string.opaqueID else {
-                throw WatchIssue.changed
-            }
-            item = current
-        } catch is CancellationError {} catch { issue = ownerIssue(error) }
     }
 }
 

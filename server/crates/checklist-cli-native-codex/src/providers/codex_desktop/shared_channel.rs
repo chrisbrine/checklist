@@ -1,6 +1,7 @@
 //! An app-owned shim can serve multiple independently proven threads.
 
 use super::{SharedCandidate, SharedRequest};
+use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{
     Machine, PendingConversationProof,
     mcp::{
@@ -297,6 +298,7 @@ impl Threads {
             host(SharedRequest::Release { thread, attempt }).await?;
             return Ok(unauthorized(id));
         };
+        let recipient = NativeRecipient::enrolled(&enrolled);
         let mut session = SharedEnrollment::new(enrolled, entry.source);
         let mut current = async |_| {
             confirmed(host(verify()).await?)?;
@@ -305,7 +307,15 @@ impl Threads {
         let schemas = session.discover(&mut current).await;
         let admitted = match schemas {
             Some(schemas)
-                if confirmed(host(SharedRequest::Admit { thread, attempt }).await?).is_ok() =>
+                if confirmed(
+                    host(SharedRequest::Admit {
+                        thread,
+                        attempt,
+                        recipient,
+                    })
+                    .await?,
+                )
+                .is_ok() =>
             {
                 schemas
             }

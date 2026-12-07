@@ -1,9 +1,11 @@
 //! Owner projections over the retained session and communication records.
 
+mod grouped;
 mod page;
 mod received;
 pub mod t3;
 
+pub use grouped::{GroupedRosterQuery, OverviewQuery, grouped_roster, overview};
 pub use received::{ReceivedQuery, received, received_body};
 
 use checklist_domain::identity::identifier_valid;

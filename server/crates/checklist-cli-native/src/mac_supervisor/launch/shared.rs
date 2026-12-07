@@ -1,7 +1,5 @@
 use super::super::provision::Workload;
-use super::{
-    BoundWorkspace, ObservedShim, PeerSource, Store, mac_channel, pending, spawn, write_mode,
-};
+use super::{BoundWorkspace, Kernel, ObservedShim, Store, mac_channel, pending, spawn, write_mode};
 use crate::desktop_providers::codex::{
     SharedCandidate, SharedRequest, SupervisorControl, SupervisorEvent, macos::AppProof,
 };
@@ -13,6 +11,7 @@ use std::{
     io,
     os::{fd::AsRawFd, unix::fs::MetadataExt},
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use tokio::{
@@ -33,8 +32,8 @@ pub(super) fn identify(shim: &ObservedShim) -> Option<AppProof> {
 
 pub(super) async fn serve(
     channel: UnixStream,
-    store: &Store,
-    source: &dyn PeerSource,
+    store: &Arc<Store>,
+    source: &Kernel,
     shim: ObservedShim,
     app: AppProof,
 ) -> io::Result<()> {
@@ -47,13 +46,14 @@ pub(super) async fn serve(
     };
     supervisor.check()?;
     let credentials = store.credentials().await?;
-    let (mut control, _child) = spawn(&supervisor.channel, store.origin())?;
     let action = json!({
         "kind":"serve_shared","channel_fd":supervisor.channel.as_raw_fd(),
         "peer_pid":supervisor.shim.process.pid,"peer_uid":supervisor.shim.process.uid,
         "mac_peer":supervisor.shim.wire()
     });
-    let payload = store.provision(credentials, action);
+    let payload = store.provision(credentials, action).await;
+    supervisor.check()?;
+    let (mut control, _child) = spawn(&supervisor.channel, store.origin())?;
     timeout(Duration::from_secs(5), write_frame(&mut control, &payload)).await??;
     write_mode(&supervisor.channel, SHARED_PROOF, || supervisor.check()).await?;
     supervisor.control(control).await
@@ -61,10 +61,10 @@ pub(super) async fn serve(
 
 struct Supervisor<'a> {
     channel: UnixStream,
-    source: &'a dyn PeerSource,
+    source: &'a Kernel,
     shim: ObservedShim,
     app: AppProof,
-    store: &'a Store,
+    store: &'a Arc<Store>,
 }
 
 struct Thread<'a> {
@@ -76,6 +76,7 @@ struct Thread<'a> {
     deadline: Instant,
     queued: bool,
     proof: Option<Workload<'a>>,
+    _wake: Option<super::super::wake::Worker>,
 }
 
 impl<'a> Supervisor<'a> {
@@ -125,7 +126,9 @@ impl<'a> Supervisor<'a> {
             SharedRequest::Candidate { thread, attempt } => {
                 return self.candidate(threads, (thread, attempt)).await;
             }
-            SharedRequest::Admit { thread, attempt }
+            SharedRequest::Admit {
+                thread, attempt, ..
+            }
             | SharedRequest::Verify { thread, attempt }
             | SharedRequest::Release { thread, attempt }
             | SharedRequest::Deliver {
@@ -149,14 +152,23 @@ impl<'a> Supervisor<'a> {
             return Ok(current(self.deliver(entry, &sealed_challenge).await));
         }
         let valid = self.thread_current(entry);
-        if matches!(request, SharedRequest::Admit { .. }) {
-            let ready = valid
-                && entry.queued
-                && Instant::now() < entry.deadline
-                && entry.proof.take().is_some();
-            return Ok(current(ready));
+        let SharedRequest::Admit { recipient, .. } = request else {
+            return Ok(current(valid));
+        };
+        let ready = valid
+            && entry.queued
+            && Instant::now() < entry.deadline
+            && entry.proof.take().is_some();
+        if let (true, Some(recipient)) = (ready, recipient) {
+            entry._wake = super::super::wake::codex(
+                self.store.clone(),
+                self.app.clone(),
+                entry.workspace.clone(),
+                entry.binding.clone(),
+                recipient,
+            );
         }
-        Ok(current(valid))
+        Ok(current(ready))
     }
 
     async fn candidate(
@@ -221,6 +233,7 @@ impl<'a> Supervisor<'a> {
             deadline: Instant::now() + pending::BUDGET,
             queued: false,
             proof: Some(proof),
+            _wake: None,
         };
         self.check()?;
         if !self.thread_current(&entry) {

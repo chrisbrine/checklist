@@ -352,39 +352,42 @@ impl Objects {
         if row.try_get::<&str, _>("state")? == "released" {
             return Ok("released");
         }
-        if let Some(object) = row.try_get::<Option<Uuid>, _>("object_id")? {
-            sqlx::query("SELECT 1 FROM checklist.objects WHERE id=$1 FOR UPDATE")
-                .bind(object)
-                .execute(&mut *db)
-                .await?;
-        }
-        sqlx::query("SELECT 1 FROM checklist.storage_holds WHERE id=$1 FOR UPDATE")
-            .bind(id)
-            .execute(&mut *db)
-            .await?;
-        sqlx::query(
-            "UPDATE checklist.transfer_grants SET expires_at=created_at+interval '1 microsecond'
-             WHERE hold_id=$1 AND expires_at > created_at+interval '1 microsecond'",
-        )
+        close_reader(db, id, row.try_get("object_id")?).await
+    }
+}
+
+/// End admissions for a reader hold after its caller has been authorized.
+pub async fn close_reader(
+    db: &mut PgConnection,
+    id: &str,
+    object: Option<Uuid>,
+) -> Result<&'static str, Error> {
+    sqlx::query("SELECT 1 FROM checklist.objects WHERE id=$1 FOR UPDATE")
+        .bind(object)
+        .execute(&mut *db)
+        .await?;
+    sqlx::query("SELECT 1 FROM checklist.storage_holds WHERE id=$1 FOR UPDATE")
         .bind(id)
         .execute(&mut *db)
         .await?;
-        let active: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM checklist.transfer_admissions a
-             JOIN checklist.transfer_grants g ON g.id=a.grant_id
-             WHERE g.hold_id=$1 AND a.finished_at IS NULL AND a.deadline>clock_timestamp())",
-        )
+    sqlx::query(
+        "UPDATE checklist.transfer_grants SET expires_at=created_at+interval '1 microsecond'
+         WHERE hold_id=$1 AND expires_at > created_at+interval '1 microsecond'",
+    )
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
+    let active: bool = sqlx::query_scalar(include_str!("active_reader.sql"))
         .bind(id)
         .fetch_one(&mut *db)
         .await?;
-        let state = if active { "active" } else { "released" };
-        sqlx::query(
-            "UPDATE checklist.storage_holds SET state=$2,revision=revision+1,
-               details=jsonb_set(details,'{closed}','true')
-             WHERE id=$1 AND (state IS DISTINCT FROM $2 OR details->>'closed' IS DISTINCT FROM 'true')",
-        ).bind(id).bind(state).execute(db).await?;
-        Ok(state)
-    }
+    let state = if active { "active" } else { "released" };
+    sqlx::query(include_str!("close_reader.sql"))
+        .bind(id)
+        .bind(state)
+        .execute(db)
+        .await?;
+    Ok(state)
 }
 
 async fn attachment(db: &mut PgConnection, project: &str, id: &str) -> Result<Attachment, Error> {

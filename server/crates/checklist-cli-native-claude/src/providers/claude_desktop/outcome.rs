@@ -32,7 +32,7 @@ pub(super) async fn publish_frame(
     };
     // The wire route keys observations to the admitted intent and original message.
     // Replay the exact payload, including those keys, across ambiguous responses.
-    let result = retry(async || service.observation(&receipt.target, &observation).await).await;
+    let result = retry(|| service.observation(&receipt.target, &observation)).await;
     if result.is_err() {
         let kind = if reply { "reply" } else { "status" };
         eprintln!(
@@ -68,10 +68,7 @@ pub(super) async fn record_uncertainty(
     evidence["attempts"] = json!(3);
     evidence["route_generation"] = json!(receipt.target.recipient_generation.to_string());
     let result = json!({"kind":"uncertain","receipt":evidence});
-    if matches!(
-        retry(async || service.result(receipt, &result).await).await,
-        Ok(true)
-    ) {
+    if matches!(retry(|| service.result(receipt, &result)).await, Ok(true)) {
         return true;
     }
     eprintln!(
@@ -81,8 +78,8 @@ pub(super) async fn record_uncertainty(
     false
 }
 
-async fn retry(
-    mut record: impl AsyncFnMut() -> Result<bool, DispatchError>,
+async fn retry<F: Future<Output = Result<bool, DispatchError>>>(
+    mut record: impl FnMut() -> F,
 ) -> Result<bool, DispatchError> {
     let mut result = record().await;
     for delay_ms in [50, 200] {
@@ -95,17 +92,17 @@ async fn retry(
     result
 }
 
-pub(super) trait OutcomeSink {
+pub(super) trait OutcomeSink: Sync {
     fn result(
         &self,
         receipt: &Receipt,
         result: &Value,
-    ) -> impl Future<Output = Result<bool, DispatchError>>;
+    ) -> impl Future<Output = Result<bool, DispatchError>> + Send;
     fn observation(
         &self,
         target: &Target,
         observation: &Value,
-    ) -> impl Future<Output = Result<bool, DispatchError>>;
+    ) -> impl Future<Output = Result<bool, DispatchError>> + Send;
 }
 
 impl OutcomeSink for Machine {

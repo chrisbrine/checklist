@@ -1,6 +1,6 @@
 {
   "checklist": {
-    "command": "/Applications/Checklist.app/Contents/MacOS/checklist",
+    "command": "/Library/ChecklistMachine/checklist",
     "args": ["--server", "https://checklist.nalgrove.home.arpa:8443", "mcp", "--supervised", "--tool-timeout-secs", "60"]
   }
 }

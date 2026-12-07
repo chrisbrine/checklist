@@ -1,6 +1,8 @@
-use super::lock;
+use super::{event, lock};
+use checklist_store_admission::{ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
-use serde_json::Value;
+use checklist_store_events::EventDraft;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -14,8 +16,44 @@ pub async fn dismiss(db: &mut PgConnection, failure: &str, proof: Uuid) -> Resul
     Ok(changed.rows_affected() != 0)
 }
 
-pub async fn status(db: &mut PgConnection) -> Result<Value, Error> {
+pub fn changed() -> EventDraft {
+    event(
+        None,
+        None,
+        "system",
+        "backup_attention_changed",
+        None,
+        json!({}),
+    )
+}
+
+pub async fn record_capture_failure(
+    db: &mut PgConnection,
+    operation: Uuid,
+    code: &'static str,
+    failed_source: Option<Uuid>,
+) -> Result<TransactionWork<Terminal>, Error> {
+    lock(db).await?;
+    let changed_rows = sqlx::query(include_str!("record_failure.sql"))
+        .bind(operation.to_string())
+        .bind(code)
+        .bind(failed_source)
+        .execute(db)
+        .await?
+        .rows_affected();
+    let mut work = TransactionWork::new(Terminal::Failure {
+        code: code.into(),
+        body: Some(ReceiptBody::Inline(json!({"failure_id":operation}))),
+    });
+    if changed_rows != 0 {
+        work.events.push(changed());
+    }
+    Ok(work)
+}
+
+pub async fn status(db: &mut PgConnection, owner_device: &str) -> Result<Value, Error> {
     Ok(sqlx::query_scalar(include_str!("status.sql"))
+        .bind(owner_device)
         .fetch_one(db)
         .await?)
 }

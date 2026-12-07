@@ -1,3 +1,4 @@
+mod app_signer;
 mod lifecycle;
 mod native_host;
 mod peer;
@@ -17,6 +18,7 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, net::UnixStream, time::timeout};
 
+pub use app_signer::app_signer_peer;
 pub use lifecycle::control as supervise_control;
 pub use native_host::{
     bind_supervisor, provisioning_request, spawn, verify_host_thread, write_mode,
@@ -24,7 +26,7 @@ pub use native_host::{
 pub use peer::{PeerPin, pin_digest, socket_pin};
 pub use permissions::{protected_path, reject_extended_acl};
 
-pub const CLI_PATH: &str = "/Applications/Checklist.app/Contents/MacOS/checklist";
+pub const CLI_PATH: &str = "/Library/ChecklistMachine/checklist";
 pub const SOCKET_PATH: &str = "/Library/ChecklistMachine/supervisor.sock";
 pub const ADMITTED: u8 = 1;
 pub const PENDING_PROOF: u8 = 2;
@@ -51,7 +53,7 @@ pub struct SignedProcess {
 /// the protected on-disk product. Never use caller-supplied process metadata.
 pub fn signed_process(pid: i32, path: &Path) -> io::Result<SignedProcess> {
     let refused = || io::Error::other("unverified signed Checklist process");
-    if !path.starts_with("/Applications/Checklist.app/Contents/MacOS") {
+    if path != Path::new(CLI_PATH) {
         return Err(refused());
     }
     protected_path(path, false)?;

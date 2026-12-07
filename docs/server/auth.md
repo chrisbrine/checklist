@@ -113,6 +113,49 @@ owner answer under the existing rules and record their own agent origin.
   `POST /v1/auth/machines/enrollments` approves the independently verified fingerprint,
   exact attestation purpose, machine identity, provider allowlist and workspace grants.
   Issue a one-use 256-bit code, valid 10 min, for that approval.
+- The signed `machine` object may carry
+  `host: {"computer_id":"<stable host UUID>","name":"<computer name>","platform":"macos"}`.
+  A Linux enrollment uses `"linux"`. Use the same UUID when approving
+  separate machine issuers on one physical host. Pairing records the approved
+  host data with the issuer. A later approval for the same host can update its
+  display name. The host record changes no credential, grant or workspace
+  checks.
+- The trusted machine can report the same host object in the optional
+  `Checklist-Host` request header. Encode its UTF-8 JSON with unpadded base64url.
+  Send one header, at most 4,096 bytes, on the machine's
+  `POST /v1/auth/token/refresh` finish, `POST /v1/auth/agents/enroll` finish
+  (including project setup), or `GET /v1/host/deliveries/hints` connection.
+  The server verifies the current machine generation through the route's
+  existing proof before recording the report. Invalid metadata gives 400.
+  An agent or owner credential cannot report as a machine.
+- The first machine report associates an issuer with a physical computer.
+  Later reports can update its display name. A different computer UUID or
+  platform gives 409. An owner-signed association can move an issuer to another
+  computer. Repeated reports with the same association and name add no history.
+  A change records the reporting issuer and generation and has no effect on
+  credential, session, grant or workspace authority.
+- On macOS the supervisor reads `scutil --get ComputerName` and uses the
+  app's OwnerPrivate computer UUID from protected installation provisioning.
+  The Fleet launcher uses the Linux host's pretty name, falling back to its
+  static name, and derives an opaque UUID from its machine ID. The raw machine
+  ID stays on the host.
+- For an existing live machine, sign `POST /v1/auth/issuers/{issuer_id}/host`
+  over `{issuer_id,host}`. The HTTP body is `{host}` and uses the same
+  physical host object as enrollment. Sign
+  `POST /v1/auth/computers/{computer_id}/rename` over `{computer_id,name}`
+  and send `{name}`. Both operations are installation-scoped. They record
+  owner-attributed display history for changes and preserve the machine's
+  authority. Use the same approved computer UUID for issuers on one host.
+- Sign `POST /v1/auth/issuers/{issuer_id}/grants` over
+  `{issuer_id,capabilities}` and send `{capabilities}`. Sort the distinct
+  explicit capability names before signing. `["full"]` is the sole
+  reserved expansion value. An empty list removes capabilities. The
+  operation replaces caps on existing live scopes and keeps the original
+  host attestation, issuer generation and session. Interactive worker
+  authorization uses the new ceiling at the next call. Child, role,
+  workspace permission and protected native-report checks still apply.
+  Replacing a grant fences separately signed evidence that bound its old
+  generation, including an owner workspace proof.
 - Enter the code through authenticated, private no-echo broker input over a
   peer-checked admin channel. Keep it in broker memory through pairing, then
   discard it. The host calls `POST /v1/auth/machines/pair/challenge` with approval
@@ -244,6 +287,30 @@ MCP calls it delegates. The proof grants no independently attested subagent iden
 
 ### Mac broker control
 
+The installed app may be user-owned. The root supervisor executes only the
+protected, signature- and digest-verified CLI copy. For pairing it accepts a
+direct Unix connection from the installing UID and GID at
+`/Library/ChecklistMachine/pairing.sock`. Resolve the live signing guest from
+the connection's audit token. Require the exact Checklist app Developer ID
+requirement, Hardened Runtime, valid undebugged code, and the sole reciprocal
+socket holder. Recheck the token and holder after parsing the approval and
+before the pair finish. A bundle path supplies no live peer authority.
+
+The signed app retains its own socket through the result and sends one JSON
+line containing `approval_id` and `code`. The supervisor records the original
+approval and finish command IDs before sending a consume-capable request.
+Failures before that boundary leave the receiver available. A definitive refusal
+can accept a fresh approval. An uncertain finish remains fenced for
+reconciliation. Persist credentials before acknowledgment. The same root
+process holds the lease while it switches to workload admission.
+
+The machine hint stream checks the current machine bearer and generation. Hint
+cursors are encrypted and bound to the machine, authority epoch and store
+incarnation. They survive same-generation bearer renewal. A hint grants no
+lease or effect permit. Recheck the exact recipient, delivery grant and local
+native process before using the ordinary relay gates.
+
+
 The signed supervisor gives the private `host` process an enrolled root and
 its current canonical session, project and recipient generation. It supplies
 the original host PID and process start time. Claude also receives the
@@ -255,7 +322,8 @@ it observes a lifecycle change. There is no dispatch timer. The broker
 accepts Claude callbacks on the pinned listener, rejects unrelated kernel
 peers before reading and uses the receipts from its own dispatches.
 
-The repository ships a disabled Mac host template. The signed supervisor
+The separate machine-host template stays disabled. The enabled Mac supervisor
+runs the pairing receiver before workload admission. The signed supervisor
 must supply the private control socket and protected per-conversation binding
 before a proof message can run. In Claude pending mode the shim handles MCP setup and
 offers only `checklist_conversation_proof`. The initial list triggers one delivery

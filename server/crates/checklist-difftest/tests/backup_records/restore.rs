@@ -10,6 +10,7 @@ pub(super) async fn restore_and_retention(f: &Fixture, service: &BackupRecords) 
     let outcome = submit_verified_preview(f, service, &old, &newest).await;
     let (hold_kept, observed) =
         finish_verified_preview(f, outcome, &old, digest, before_hold).await;
+    assert_rehearsal_projection(f, service, &old, &observed).await;
     let changed = refuse_changed_manifest(f, service, &old, newest_digest).await;
     let (restored, isolated) = restore_backup(f, service, &old, digest).await;
     assert_pruned_backup(f, service, &old, before_hold, original_ordinal).await;
@@ -31,6 +32,35 @@ pub(super) async fn restore_and_retention(f: &Fixture, service: &BackupRecords) 
          "changed_digest":changed,"status":restored["status"],"isolated_incarnation":isolated!=f.store.identity().incarnation,
          "existing_store_preserved":restored["existing_store_preserved"],"dispatch":restored["dispatch"]}),
     )
+}
+
+async fn assert_rehearsal_projection(
+    f: &Fixture,
+    service: &BackupRecords,
+    id: &str,
+    observed: &Value,
+) {
+    let token = &f.owner.access_token;
+    let status = service.storage_status(token).await.unwrap();
+    assert_eq!(
+        status["last_verified_rehearsal"],
+        json!({
+            "backup_id":id,"status":"verified","verified_at":observed["verified_at"]
+        })
+    );
+    // Preview the restored installation within the fixture transaction. The
+    // signed receipt remains in the incarnation that actually admitted it.
+    let mut restored = f.pool.begin().await.unwrap();
+    sqlx::query("UPDATE checklist.installation SET incarnation=$1")
+        .bind(Uuid::new_v4())
+        .execute(&mut *restored)
+        .await
+        .unwrap();
+    let status = records::attention::status(&mut restored, OWNER_ID)
+        .await
+        .unwrap();
+    assert!(status.get("last_verified_rehearsal").is_none());
+    restored.rollback().await.unwrap();
 }
 
 async fn assert_durable_backup(

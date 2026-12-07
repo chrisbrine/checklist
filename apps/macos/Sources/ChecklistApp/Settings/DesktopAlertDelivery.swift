@@ -15,6 +15,8 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
     private var opening: AlertNotificationRoute?
     private var generation = UUID()
     private var restoredInstallation: String?
+    private var deliveryScope: InstallationScope?
+    private var issues = DesktopDeliveryLedger()
 
     public init(preferences: DesktopAlertPreferences, open: @escaping (StorageLink) -> Void) {
         self.preferences = preferences
@@ -26,7 +28,7 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
 
     public func update(_ signals: [DesktopAlertSignal], installation: String, preferencesInstallation: String) async {
         let newScope = self.installation != installation
-        if newScope { clear(); self.installation = installation }
+        if newScope { clearPresentation(); self.installation = installation }
         self.preferencesInstallation = preferencesInstallation
         latest = signals
         let snapshot = UUID()
@@ -58,6 +60,12 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
     }
 
     public func clear() {
+        clearPresentation()
+        deliveryScope = nil
+        issues = DesktopDeliveryLedger()
+    }
+
+    private func clearPresentation() {
         generation = UUID()
         remove(Array(routes.keys))
         installation = nil
@@ -67,12 +75,42 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
         planner = DesktopAlertPlanner()
     }
 
-    func signals(for installation: String) -> [DesktopAlertSignal] {
-        self.installation == installation ? latest : []
+    func assigned(for installation: String) -> [DesktopAlertSignal] {
+        self.installation == installation ? latest.filter { $0.kind != .deliveryIssue } : []
+    }
+
+    package func recordDeliveryEvents(_ events: [ResourceInvalidation], scope: InstallationScope) {
+        guard preferences.enabled, events.contains(where: { $0.delivery != nil }) else { return }
+        selectDeliveryScope(scope)
+        issues.apply(events)
+        if let installation, installation == scope.alertKey {
+            let retained = Set(issues.signals.map { AlertNotificationRoute(installation: installation, signal: $0).identifier })
+            remove(routes.compactMap { $0.value.kind == .deliveryIssue && !retained.contains($0.key) ? $0.key : nil })
+        }
+    }
+
+    private func selectDeliveryScope(_ scope: InstallationScope) {
+        if deliveryScope != scope { issues = DesktopDeliveryLedger(); deliveryScope = scope }
+    }
+
+    func deliveryIssues(in scope: InstallationScope) -> [DesktopAlertSignal] {
+        selectDeliveryScope(scope)
+        return issues.signals
+    }
+
+    func needsLegacyDeliveryRead(in scope: InstallationScope) -> Bool {
+        selectDeliveryScope(scope)
+        return !issues.hasExactEvents
+    }
+
+    func replaceLegacyIssues(for note: StorageLink, with fresh: [DesktopAlertSignal], scope: InstallationScope) {
+        selectDeliveryScope(scope)
+        issues.replace(note, legacy: fresh)
     }
 
     public func revoke(project: String) {
         generation = UUID()
+        issues.revoke(project: project.opaqueID)
         latest.removeAll { $0.project == project }
         remove(routes.compactMap { $0.value.project == project ? $0.key : nil })
         if opening?.project == project { opening = nil }
@@ -130,7 +168,10 @@ public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDeleg
     private func routePendingClick() {
         guard let route = opening, let installation, let preferencesInstallation else { return }
         opening = nil
-        let eligible = latest.filter { preferences.allows($0, installation: preferencesInstallation) }
+        let deliveries = deliveryScope?.alertKey == installation ? issues.signals : []
+        let eligible = (assigned(for: installation) + deliveries).filter {
+            preferences.allows($0, installation: preferencesInstallation)
+        }
         guard let target = route.authorizedTarget(installation: installation, eligible: eligible) else { return }
         remove([route.identifier])
         open(target)

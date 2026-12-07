@@ -5,6 +5,7 @@ import SwiftUI
 struct MediaCommandDialog: View {
     let api: MediaClient
     let command: MediaCommand
+    var unavailableMessage: String? = nil
     let committed: (WatchValue) -> Void
 
     @Environment(\.dismiss) private var dismiss
@@ -13,18 +14,27 @@ struct MediaCommandDialog: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.group) {
             Text(command.title).checklistFont(.title)
-            MediaCommandFeedback(status: status, recover: recover)
-            HStack {
-                Spacer()
-                Button("Cancel", role: .cancel) { dismiss() }.disabled(status.running)
-                Button(command.title, action: send)
-                .buttonStyle(.borderedProminent)
-                .disabled(status.running || status.hasPending)
+            if status.unavailable, let unavailableMessage, !status.hasPending {
+                Text(unavailableMessage).foregroundStyle(.secondary)
+                Button("Close", role: .cancel) { dismiss() }
+            } else {
+                MediaCommandFeedback(status: status, recover: recover)
+                controls
             }
         }
         .padding(Spacing.page)
         .frame(width: 510)
         .interactiveDismissDisabled(status.running || status.hasPending)
+    }
+
+    private var controls: some View {
+        HStack {
+            Spacer()
+            Button("Cancel", role: .cancel) { dismiss() }.disabled(status.running)
+            Button(command.title, action: send)
+                .buttonStyle(.borderedProminent)
+                .disabled(status.running || status.hasPending)
+        }
     }
 
     private func recover(_ retry: Bool) {

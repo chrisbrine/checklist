@@ -302,6 +302,7 @@ async fn approve_machine(
     name: &str,
 ) -> Credentials {
     let approval = MachineApproval {
+        host: None,
         providers: [name.to_owned()].into(),
         workspaces: vec![WorkspaceApproval {
             id: binding.workspace_id.clone(),

@@ -1,5 +1,6 @@
 mod commands;
 mod enrollment;
+mod physical_host;
 
 pub use commands::{
     AgentEnroll, MachineIdentity, MachineProof, SetupChallenge, SetupFinish, agent_spec, setup_spec,
@@ -14,13 +15,15 @@ use super::{
     stored,
 };
 use checklist_domain::identity::{
-    Audience, BrokerBinding, Envelope, KeyPurpose, MachineApproval, Permission, Signature,
+    Audience, BrokerBinding, Envelope, FULL_AGENT_CAPABILITY, KeyPurpose, MachineApproval,
+    Permission, Signature, capability_is_full,
 };
 use checklist_store_core::Error;
 use serde_json::Value;
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 
+#[derive(sqlx::FromRow)]
 pub struct Workspace {
     pub project_id: String,
     pub workspace_revision: i64,
@@ -50,14 +53,17 @@ pub(super) async fn install_machine(
     )
     .execute(&mut *db)
     .await?;
+    if let Some(host) = &approval.host {
+        physical_host::record(db, id, host).await?;
+    }
     let mut projects = std::collections::BTreeMap::<&str, BTreeSet<&str>>::new();
     for workspace in &approval.workspaces {
         insert_machine_workspace(db, id, workspace).await?;
         // Several approved physical roots may point at the same project.
-        projects
-            .entry(&workspace.project_id)
-            .or_default()
-            .extend(workspace.capabilities.iter().map(String::as_str));
+        merge_project_capabilities(
+            projects.entry(&workspace.project_id).or_default(),
+            &workspace.capabilities,
+        );
         sqlx::query!(
             "INSERT INTO checklist.identity_workspace_capabilities(workspace_id, capabilities) VALUES ($1,$2)",
             &workspace.id, json(&workspace.capabilities)?,
@@ -69,19 +75,28 @@ pub(super) async fn install_machine(
     Ok(())
 }
 
+fn merge_project_capabilities<'a>(
+    combined: &mut BTreeSet<&'a str>,
+    workspace: &'a BTreeSet<String>,
+) {
+    if capability_is_full(workspace) {
+        combined.clear();
+        combined.insert(FULL_AGENT_CAPABILITY);
+    } else if !combined.contains(FULL_AGENT_CAPABILITY) {
+        combined.extend(workspace.iter().map(String::as_str));
+    }
+}
+
 pub async fn machine_workspace(
     db: &mut PgConnection,
     machine: &str,
     binding: &BrokerBinding,
 ) -> Result<Workspace, Error> {
-    let workspace = sqlx::query_as!(
-        Workspace,
-        r#"SELECT w.project_id::text AS "project_id!", w.revision::bigint AS "workspace_revision!",
-                  g.generation::bigint AS "machine_grant_generation!", w.permission,
-                  m.providers::jsonb AS "providers!",
-                  (SELECT COALESCE(jsonb_agg(c.capability ORDER BY c.capability), '[]'::jsonb)
-                     FROM jsonb_array_elements_text(a.capabilities) AS c(capability)
-                     WHERE g.capabilities ? c.capability) AS "capabilities!"
+    let workspace = sqlx::query_as::<_, Workspace>(
+        "SELECT w.project_id::text AS project_id, w.revision::bigint AS workspace_revision,
+                g.generation::bigint AS machine_grant_generation, w.permission,
+                m.providers::jsonb AS providers,
+                checklist.capability_intersection(a.capabilities,g.capabilities) AS capabilities
            FROM checklist.identity_machines m
            JOIN checklist.workspace_grants w ON w.machine_id=m.issuer_id
            JOIN checklist.identity_workspace_capabilities a ON a.workspace_id=w.id
@@ -89,13 +104,13 @@ pub async fn machine_workspace(
            WHERE m.issuer_id=$1 AND w.id=$2 AND w.root_ref=$3 AND w.root_fingerprint=$4
              AND w.binding_scope=$5 AND w.revoked_at IS NULL AND g.revoked_at IS NULL
              AND (g.workspace_id IS NULL OR g.workspace_id=w.id)
-           FOR SHARE OF m,w,a,g"#,
-        machine,
-        &binding.workspace_id,
-        &binding.root_ref,
-        &binding.root_fingerprint.as_bytes()[..],
-        &binding.binding_scope,
+           FOR SHARE OF m,w,a,g",
     )
+    .bind(machine)
+    .bind(&binding.workspace_id)
+    .bind(&binding.root_ref)
+    .bind(binding.root_fingerprint.as_bytes())
+    .bind(&binding.binding_scope)
     .fetch_optional(db)
     .await?
     .ok_or(Error::Unauthorized)?;
@@ -246,4 +261,23 @@ async fn grant_machine_project(
     .execute(&mut *db)
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn machine_ceiling_is_one_full_marker_when_any_workspace_is_full() {
+        let first = BTreeSet::from(["project_list".into()]);
+        let second = BTreeSet::from(["session_inbox".into()]);
+        let full = BTreeSet::from([FULL_AGENT_CAPABILITY.into()]);
+        let mut combined = BTreeSet::new();
+        merge_project_capabilities(&mut combined, &first);
+        merge_project_capabilities(&mut combined, &second);
+        assert_eq!(combined, BTreeSet::from(["project_list", "session_inbox"]));
+        merge_project_capabilities(&mut combined, &full);
+        merge_project_capabilities(&mut combined, &second);
+        assert_eq!(combined, BTreeSet::from([FULL_AGENT_CAPABILITY]));
+    }
 }

@@ -14,21 +14,22 @@ impl Registry {
         args: &Value,
     ) -> Result<Value, ReadError> {
         super::validation::validate(method, args)?;
-        if matches!(method, "diagnostics_summary" | "source_execution_get") {
-            let method = if method == "diagnostics_summary" {
-                "diagnostics_summary"
-            } else {
-                "source_execution_get"
-            };
-            return self
-                .0
-                .config
-                .identity
-                .compatibility_read(access, args["project_id"].as_str(), method, args)
-                .await;
-        }
-        if method == "agent_resolve" {
-            return self.disabled_assistant_resolve(access, args).await;
+        let identity = &self.0.config.identity;
+        let project = args["project_id"].as_str();
+        match method {
+            "delivery_host_status" => return identity.delivery_host_status(access, args).await,
+            "agent_resolve" => return self.disabled_assistant_resolve(access, args).await,
+            "diagnostics_summary" => {
+                return identity
+                    .compatibility_read(access, project, "diagnostics_summary", args)
+                    .await;
+            }
+            "source_execution_get" => {
+                return identity
+                    .compatibility_read(access, project, "source_execution_get", args)
+                    .await;
+            }
+            _ => {}
         }
         if let Some(value) = self.read_workflow(access, method, args).await? {
             return Ok(value);
@@ -74,7 +75,7 @@ impl Registry {
         args: &Value,
     ) -> Result<Option<Value>, ReadError> {
         let project = args["project_id"].as_str();
-        let scoped = || project.ok_or(Error::InvalidInput);
+        let identity = &self.0.config.identity;
         if method == "storage_status" {
             return Ok(Some(self.0.backups.storage_status(access).await?));
         }
@@ -96,24 +97,17 @@ impl Registry {
         .into_iter()
         .find(|name| *name == method)
         {
-            return self
-                .0
-                .config
-                .identity
+            return identity
                 .workflow_read(access, project, method, args)
                 .await
                 .map(Some);
         }
         if method == "project_settings_get" {
-            return Ok(Some(
-                checklist_store_runtime::owner_settings_slice::read(
-                    &self.0.config.identity,
-                    access,
-                    scoped()?,
-                )
-                .await?
-                .projection(),
-            ));
+            let project = project.ok_or(Error::InvalidInput)?;
+            let data =
+                checklist_store_runtime::owner_settings_slice::read(identity, access, project)
+                    .await?;
+            return Ok(Some(data.projection()));
         }
         Ok(None)
     }

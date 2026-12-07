@@ -102,6 +102,19 @@ struct RequestFileQuestion: Equatable, Sendable {
         required = row["required"].bool ?? true
         allowsExplanation = row["optional_explanation"].bool == true
     }
+
+    func answer(_ draft: RequestDraft) throws -> WatchValue? {
+        guard let files = draft.files[id.opaqueID], !files.isEmpty else { return nil }
+        guard kind != "directory", files.count <= (multiple ? 100 : 1),
+              Set(files.map(\.objectID.opaqueID)).count == files.count else { throw ClientError.invalidRequest }
+        var fields: [String: WatchValue] = ["file_request_id": .string(id), "object_refs": .array(files.map(\.wire))]
+        if allowsExplanation, let text = draft.fileNotes[id.opaqueID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !text.isEmpty {
+            guard text.utf8.count <= 16_000, !text.utf8.contains(0) else { throw ClientError.invalidRequest }
+            fields["explanation"] = .string(text)
+        }
+        return .object(fields)
+    }
 }
 
 enum RequestResponse: String, CaseIterable, Sendable {
@@ -130,12 +143,14 @@ struct OwnerRequest: Sendable {
     let evidence: [EvidenceTarget]
     let draftScope: DraftScope
     let fence: WatchValue
+    private let namespace = OwnerReadNamespace.current
 
     static func read(_ client: ChecklistClient, entry: InboxEntry) async throws -> Self {
         let project = try entry.requiredProject()
         let base = ["v1", "projects", project]
         let id = entry.id.kind == .review ? try entry.record.requiredText("request_id") : entry.id.id
-        let response = try await client.ownerRead(base + ["requests", id], project: project)
+        let response = try await client.read(.init(base + ["requests", id], projectID: project,
+                                                  scopeGeneration: OwnerReadNamespace.current)).decode(WatchValue.self)
         let request = response["request"] == .null ? response : response["request"]
         guard request["id"].string.opaqueID == id.opaqueID, request["project_id"].string.opaqueID == project.opaqueID,
               entry.taskID == nil || entry.taskID.opaqueID == request["task_id"].string.opaqueID else { throw WatchIssue.changed }
@@ -242,12 +257,26 @@ struct OwnerRequest: Sendable {
     }
     var requesterSession: String? { record["requester_session_id"].string }
 
+    var previousEvidenceTicket: WatchID? {
+        guard let project = entry.id.project, let task = record["task_id"].string else { return nil }
+        return WatchID(project, task)
+    }
+    var previousEvidenceRows: [WatchValue] {
+        record["previous_inspection_targets"].array + review["previous_inspection_targets"].array
+    }
     var previousEvidence: [EvidenceTarget] {
-        guard let project = entry.id.project, let task = record["task_id"].string else { return [] }
-        let rows = record["previous_inspection_targets"].array + review["previous_inspection_targets"].array
+        guard let ticket = previousEvidenceTicket else { return [] }
         var known = Set(evidence)
-        return rows.compactMap { EvidenceTarget($0, ticket: WatchID(project, task), reference: true, previous: true) }
+        return previousEvidenceRows.compactMap { EvidenceTarget($0, ticket: ticket, reference: true, previous: true) }
             .filter { known.insert($0).inserted }
+    }
+
+    var unretainedEvidence: [WatchValue] {
+        guard let ticket = previousEvidenceTicket else { return [] }
+        return previousEvidenceRows.filter {
+            $0["availability"].string == "not_retained" && $0["project_id"].string.opaqueID == ticket.project.opaqueID &&
+                $0["task_id"].string.opaqueID == ticket.id.opaqueID
+        }
     }
 
     func consume(_ result: OwnerResult, using client: ChecklistClient) async throws -> Bool {
@@ -276,7 +305,9 @@ struct OwnerRequest: Sendable {
             try addResponse(response, draft: draft, inspected: inspected, fields: &fields)
         }
         return try OwnerAction(method, project: entry.id.project, subject: record.requiredText("id"), fields: fields) {
-            let current = try await Self.read(client, entry: entry)
+            let current = try await OwnerReadNamespace.$current.withValue(namespace) {
+                try await Self.read(client, entry: entry)
+            }
             guard current.fence == fence, current.questions == questions, current.fileQuestions == fileQuestions,
                   current.allowed.contains(response), current.evidence == evidence else { throw WatchIssue.changed }
         }
@@ -287,17 +318,13 @@ struct OwnerRequest: Sendable {
         fields: inout [String: WatchValue]
     ) throws {
         let explanation = draft.explanation.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard explanation.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
         let answers = try questions.compactMap { try $0.answer(draft) }
         let incomplete = answers.contains { $0["result"].string == "not_checked" }
         if incomplete || response == .clarification || response == .cannotDo {
             guard !explanation.isEmpty else { throw ClientError.invalidRequest }
         }
-        let files: [WatchValue] = try fileQuestions.compactMap { item in
-            guard let selected = draft.files[item.id.opaqueID], !selected.isEmpty else { return nil }
-            guard item.kind != "directory", selected.count <= (item.multiple ? 100 : 1),
-                  Set(selected.map(\.objectID.opaqueID)).count == selected.count else { throw ClientError.invalidRequest }
-            return .object(["file_request_id": .string(item.id), "object_refs": .array(selected.map(\.wire))])
-        }
+        let files = try fileQuestions.compactMap { try $0.answer(draft) }
         if response == .answer {
             try requireCompleteAnswer(answers: answers, files: files, incomplete: incomplete, inspected: inspected, fields: &fields)
         }
@@ -308,19 +335,7 @@ struct OwnerRequest: Sendable {
         fields["response"] = .string([.answer, .partial].contains(response) ? "answered" : response.rawValue)
         fields["answers"] = .array(answers)
         fields["files"] = .array(files)
-        fields["explanation"] = .string(try explanationWithFileNotes(draft, explanation: explanation))
-    }
-
-    private func explanationWithFileNotes(_ draft: RequestDraft, explanation: String) throws -> String {
-        let notes = fileQuestions.compactMap { question -> String? in
-            guard question.allowsExplanation, draft.files[question.id.opaqueID]?.isEmpty == false,
-                  let note = draft.fileNotes[question.id.opaqueID]?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !note.isEmpty else { return nil }
-            return "\(question.prompt)\n\(note)"
-        }
-        let recordedExplanation = ([explanation] + notes).filter { !$0.isEmpty }.joined(separator: "\n\n")
-        guard recordedExplanation.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
-        return recordedExplanation
+        fields["explanation"] = .string(explanation)
     }
 
     private func requireCompleteAnswer(

@@ -34,9 +34,11 @@ package struct ActivityView: View {
     }
 
     private var read: Read {
-        .init(scope: scope?.stamp, term: search.opaqueID, invalidation: watcher.invalidationID, refresh: refreshID,
+        .init(scope: scope?.stamp, term: term.opaqueID, invalidation: watcher.invalidationID, refresh: refreshID,
               cursor: position.cursor.opaqueID)
     }
+
+    private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
@@ -49,7 +51,7 @@ package struct ActivityView: View {
                 DashboardProjectPicker(title: "Project", watcher: watcher, selected: $project, archived: true)
                     .frame(maxWidth: 220)
             }
-            DashboardSearchField(prompt: "Search event types", text: $search)
+            DashboardSearchField(prompt: "Search events and reasons", text: $search)
         }
     }
 
@@ -67,6 +69,7 @@ package struct ActivityView: View {
     @ViewBuilder private var result: some View {
         switch response {
         case .none, .reset: ProgressView("Loading Activity…")
+        case .empty: Text("No matching activity").foregroundStyle(Color.checklistSecondaryText)
         case .needsProject:
             Text("Select a project to view its record history. The all-project timeline is unavailable on this server.")
                 .foregroundStyle(Color.checklistSecondaryText)
@@ -83,11 +86,15 @@ package struct ActivityView: View {
             position = ActivityPosition()
             return
         }
-        if loaded?.term != request.term, !search.isEmpty {
+        if case .empty = response, loaded?.sameEndpoint(as: request) == true {
+            loaded = request
+            return
+        }
+        if loaded?.term != request.term, !term.isEmpty {
             try? await Task.sleep(for: .milliseconds(220))
             guard !Task.isCancelled, read == request else { return }
         }
-        let answer = await ActivityResponse.read(scope: scope, text: search, token: position.cursor,
+        let answer = await ActivityResponse.read(scope: scope, text: term, token: position.cursor,
                                                  history: position.history)
         guard !Task.isCancelled, read == request else { return }
         response = answer
@@ -125,6 +132,10 @@ private extension ActivityView {
 
         func sameQuery(as other: Self) -> Bool {
             scope == other.scope && term == other.term && invalidation == other.invalidation
+        }
+
+        func sameEndpoint(as other: Self) -> Bool {
+            scope == other.scope && refresh == other.refresh
         }
     }
 }

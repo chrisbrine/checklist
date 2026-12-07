@@ -13,18 +13,25 @@ struct OverviewInsightsSections: View {
 
     var body: some View {
         OverviewWorkingNow(groups: groups, openTicket: openTicket, focus: focus)
-        ForEach(OverviewGroup.allCases) { group in
+        ForEach(OverviewGroup.allCases.filter { $0 != .projectCounts }) { group in
             if let page = groups.pages[group] {
                 OverviewGroupSection(group: group, page: page, openTicket: openTicket,
                                      action: action(group, page: page), projectName: projectName)
+            } else {
+                section(group.title) {
+                    Text(group.emptyMessage).foregroundStyle(Color.checklistSecondaryText)
+                }
             }
         }
     }
 
-    private func action(_ group: OverviewGroup, page: DashboardWorkspacePage) -> (() -> Void)? {
-        if page.next != nil { return { focus(group) } }
-        if group == .completion, page.total > 0, page.rows.count == page.total { return clearDigest }
-        return nil
+    private func action(_ group: OverviewGroup, page: DashboardWorkspacePage) -> OverviewGroupAction? {
+        guard page.total > 0 else { return nil }
+        if group == .completion, page.next == nil, page.rows.count == page.total {
+            return .init(title: "Clear", run: clearDigest)
+        }
+        if group == .recentReviews, page.next == nil { return nil }
+        return .init(title: "Show all", run: { focus(group) })
     }
 }
 
@@ -36,7 +43,7 @@ private struct OverviewWorkingNow: View {
     var body: some View {
         section("Working now") {
             if rows.isEmpty {
-                Text(complete ? "No work to show" : "Some work summaries are unavailable.")
+                Text("No work to show")
                     .foregroundStyle(Color.checklistSecondaryText)
             } else {
                 workerStrip
@@ -52,8 +59,6 @@ private struct OverviewWorkingNow: View {
             }
         }
     }
-
-    private var complete: Bool { OverviewGroup.work.allSatisfy { groups.pages[$0] != nil } }
 
     private var rows: [WatchRow] {
         var seen = Set<WatchID>()
@@ -85,17 +90,23 @@ struct OverviewGroupSection: View {
     let group: OverviewGroup
     let page: DashboardWorkspacePage
     let openTicket: (WatchID) -> Void
-    let action: (() -> Void)?
+    let action: OverviewGroupAction?
     let projectName: (String) -> String?
 
     var body: some View {
         section("\(group.title) · \(page.total.formatted())") {
             OverviewGroupRows(group: group, rows: page.rows, openTicket: openTicket, projectName: projectName)
             if let action {
-                Button(page.next == nil ? "Clear" : "Show all", action: action).buttonStyle(.link)
+                Button(action.title, action: action.run).buttonStyle(.link)
+                    .accessibilityLabel("\(action.title) \(group.title)")
             }
         }
     }
+}
+
+struct OverviewGroupAction {
+    let title: String
+    let run: () -> Void
 }
 
 struct OverviewGroupRows: View {
@@ -106,7 +117,7 @@ struct OverviewGroupRows: View {
 
     var body: some View {
         if rows.isEmpty {
-            Text("No matching tickets").foregroundStyle(Color.checklistSecondaryText)
+            Text(group.emptyMessage).foregroundStyle(Color.checklistSecondaryText)
         }
         if group == .recentReviews {
             ForEach(reviewsByProject, id: \.first?.id) { projectReviews($0) }

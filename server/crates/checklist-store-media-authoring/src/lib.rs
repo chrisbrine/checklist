@@ -1,6 +1,9 @@
 //! Transactional media authoring and project-scoped projections.
 
-pub mod canonical;
+pub mod canonical {
+    pub(super) use checklist_domain::media_authoring::canonical::manifest_basis;
+    pub use checklist_domain::media_authoring::canonical::{ManifestDigest, canonical, signature};
+}
 pub mod lists;
 pub mod manifest;
 pub mod project_context;
@@ -78,6 +81,7 @@ media_methods! {
     ItemGet => "media_item_get",
     ItemPage => "media_item_page",
     ItemCounts => "media_item_counts",
+    BulkSelection => "media_bulk_selection",
 }
 
 use Method::*;
@@ -104,6 +108,7 @@ impl Method {
                 | ItemGet
                 | ItemPage
                 | ItemCounts
+                | BulkSelection
         )
     }
 
@@ -118,6 +123,7 @@ impl Method {
                 | ItemGet
                 | ItemPage
                 | ItemCounts
+                | BulkSelection
         )
     }
 
@@ -158,6 +164,7 @@ impl Method {
             ItemLinkTask => &["round_id", "item_id", "expected_revision", "task_id"],
             ItemGet => &["round_id", "item_id"],
             ItemPage | ItemCounts => &["round_id", "list", "filter", "limit", "cursor"],
+            BulkSelection => &["round_id", "list", "filter", "item_ids"],
         }
     }
 

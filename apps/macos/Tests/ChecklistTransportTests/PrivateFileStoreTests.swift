@@ -4,6 +4,24 @@ import XCTest
 @testable import ChecklistTransport
 
 extension TransportTests {
+    func testMachineEnrollmentKeepsOneStablePrivateComputerID() throws {
+        let root = try makeScratch("test-local-computer-id")
+        defer { retireScratch(root) }
+        let files = fixtureStore(root)
+        let ids = Record<String>()
+        DispatchQueue.concurrentPerform(iterations: 8) { _ in
+            ids.add((try? files.stableComputerID()) ?? "failed")
+        }
+        let id = try fixtureStore(root).stableComputerID()
+        XCTAssertTrue(id.isWireUUID)
+        XCTAssertEqual(ids.values, Array(repeating: id, count: 8))
+        XCTAssertEqual(try permissions(recordURL(root, "local-computer-id")), 0o600)
+        let invalid = Data("not-an-id".utf8)
+        try files.write(invalid, to: "local-computer-id")
+        XCTAssertThrowsError(try files.stableComputerID())
+        XCTAssertEqual(try files.read("local-computer-id"), invalid)
+    }
+
     func testCutoverBackupRefusesOverlappingRootLock() throws {
         let root = try makeScratch("test-cutover-backup-lock")
         defer { retireScratch(root) }

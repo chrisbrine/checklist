@@ -523,3 +523,7 @@ pub(crate) use authority_and_restart::{
     plan_restart, projection_and_membership_batch, reenrollment_authority,
     wrong_completion_cursor_keys,
 };
+
+#[path = "native_orchestration.rs"]
+mod native_orchestration;
+pub(crate) use native_orchestration::{atomic_direction, native_scope};

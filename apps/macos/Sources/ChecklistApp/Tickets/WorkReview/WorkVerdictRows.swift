@@ -4,8 +4,8 @@ import SwiftUI
 
 struct WorkFindingsView: View {
     let rows: [WorkReviewRecord]
-    let current: Bool
     let enabled: Bool
+    let canWaive: (WatchValue) -> Bool
     let waive: (WatchValue) -> Void
 
     var body: some View {
@@ -19,9 +19,10 @@ struct WorkFindingsView: View {
     private func finding(_ value: WatchValue) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             WorkRecordFacts(value: value, keys: [
-                "severity", "state", "description", "actor", "reason", "cause_id", "resolved_on_manifest_id", "latest_resolution_id",
+                "severity", "state", "description", "actor", "reason", "cause_id", "first_review_id",
+                "resolved_on_manifest_id", "latest_resolution_id",
             ])
-            if current, value["state"].string == "open" {
+            if canWaive(value) {
                 Button("Waive finding…") { waive(value) }.disabled(!enabled)
             }
         }
@@ -33,7 +34,6 @@ struct WorkVerdictRows: View {
     let records: [WorkReviewRecord]
     let events: [WorkReviewRecord]
     let ticket: WatchID
-    let historical: Bool
     let open: (EvidenceTarget) -> Void
 
     var body: some View {
@@ -56,12 +56,14 @@ struct WorkVerdictRows: View {
     private func record(_ value: WatchValue) -> some View {
         DisclosureGroup(verdictTitle(value)) {
             WorkRecordFacts(value: value, keys: [
-                "gate", "verdict", "actor_display", "actor", "reason", "final_report", "manifest_id", "created_at",
+                "gate", "verdict", "actor_display", "actor", "reason", "check", "blocked_on", "final_report",
+                "manifest_id", "review_request_id", "review_attempt_id", "created_at",
             ])
             WorkRecordedChecks(rows: value["checks"].array)
             WorkReviewAppliedRequirements(title: "Recorded review requirements",
                                           snapshot: value["review_requirement_snapshot"])
-            WorkArtifactReferences(rows: value["evidence_refs"].array, ticket: ticket, historical: historical, open: open)
+            WorkArtifactReferences(rows: value["evidence_refs"].array, ticket: ticket,
+                                   kind: .reviewReport(verifiedAttempt: value.identifier("review_attempt_id") != nil), open: open)
             assessment(value["review_assessment"])
         }
     }

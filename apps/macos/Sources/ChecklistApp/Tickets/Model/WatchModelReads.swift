@@ -5,12 +5,9 @@ import Foundation
 extension WatchModel {
     func reloadList(debounce: Bool = false) {
         cancelContinuation()
-        epicNext = nil
-        epicCursors = []
-        epicPreviousAvailable = false
+        resetEpicPage()
         pageNotice = nil
         tickets = .loading
-        epics = .loading
         run(listing: true, debounce: debounce)
     }
 
@@ -51,6 +48,7 @@ extension WatchModel {
         let listingAllowed = query.project.opaqueID.map { !denied.contains($0) } ?? true
         let tab = self.tab
         let detailCursor = entry?.cursors.last
+        let epicFilter = epicCatalog
         let epicCursor = epicCursors.last
         let scopeGeneration = projectGeneration(query.project)
         let detailGeneration = projectGeneration(entry?.destination.id.project)
@@ -63,7 +61,8 @@ extension WatchModel {
         }
         async let newEpics = capture(readListing && listingAllowed && tab == .epics) {
             guard let project = query.project else { throw ClientError.invalidRequest }
-            return try await fetchEpics(client, project: project, cursor: epicCursor, generation: scopeGeneration)
+            return try await EpicCatalogPage.read(client, project: project, filter: epicFilter,
+                                                  cursor: epicCursor, generation: scopeGeneration)
         }
         async let newDetail = capture(readDetail && entry != nil) {
             guard let entry else { throw ClientError.invalidRequest }
@@ -91,7 +90,7 @@ extension WatchModel {
     private func publishLoad(
         projects newProjects: WatchLoad<[WatchRow]>?,
         tickets newTickets: WatchLoad<WatchTicketPage>?,
-        epics newEpics: WatchLoad<(rows: [WatchRow], next: String?, reset: Bool)>?,
+        epics newEpics: WatchLoad<EpicCatalogPage>?,
         detail newDetail: WatchLoad<WatchDetail>?
     ) {
         if let value = newProjects, !value.isStale || projects.value == nil { projects = value }
@@ -126,6 +125,7 @@ extension WatchModel {
             action?.cancel()
             cancelContinuation()
             tickets = .loading
+            resetEpicPage()
         }
         available = true
     }
@@ -137,13 +137,17 @@ extension WatchModel {
         ticketRefreshes.removeAll()
         projects = .loading
         tickets = .loading
-        epics = .loading
         detail = .loading
         navigation.resetPages()
+        resetEpicPage()
+        pageNotice = nil
+    }
+
+    private func resetEpicPage() {
+        epics = .loading
         epicCursors = []
         epicNext = nil
         epicPreviousAvailable = false
-        pageNotice = nil
     }
 
     private func concealRevoked() {
@@ -161,9 +165,10 @@ extension WatchModel {
             self.selectedProject = nil
             tab = .tickets
             query = WatchQuery()
+            epicCatalog.text = ""
         }
         tickets = .loading
-        epics = .loading
+        resetEpicPage()
     }
 }
 

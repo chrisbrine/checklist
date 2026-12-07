@@ -1,10 +1,10 @@
-use super::*;
+use super::{native_binding::NativeBinding, *};
 
 pub(super) struct Input<'a> {
     pub(super) action: &'a str,
     pub(super) owner: bool,
     pub(super) acquiring: bool,
-    pub(super) provider: Option<String>,
+    pub(super) native: Option<NativeBinding>,
     pub(super) progress: Option<&'a str>,
     pub(super) selected: Option<&'a str>,
     pub(super) reason: Option<&'a str>,
@@ -36,10 +36,10 @@ impl TriageWrite<'_> {
             return Err(Fault::code("ACTUAL_SESSION_REQUIRED"));
         }
         let acquiring = matches!(action, "start" | "takeover" | "resume");
-        let provider = if acquiring {
-            Some(self.orchestration_provider(db, project).await?)
-        } else {
+        let native = if action == "finish" {
             None
+        } else {
+            Some(NativeBinding::read(db, self.project, self.actor, project).await?)
         };
         let progress = args
             .get("progress")
@@ -63,39 +63,11 @@ impl TriageWrite<'_> {
             action,
             owner,
             acquiring,
-            provider,
+            native,
             progress,
             selected,
             reason,
         })
-    }
-    async fn orchestration_provider(
-        &self,
-        db: &mut PgConnection,
-        project: &Value,
-    ) -> Result<String, Fault> {
-        let provider: String = sqlx::query_scalar(
-            "SELECT s.provider FROM checklist.sessions s
-                 JOIN checklist.native_conversations n ON n.session_id=s.id
-                 JOIN checklist.session_projects p ON p.session_id=s.id
-                 WHERE s.id=$1 AND s.state='active' AND p.project_id=$2 AND p.status='active'
-                 AND s.authorization_generation=$3",
-        )
-        .bind(&self.actor.issuer)
-        .bind(self.project)
-        .bind(self.actor.generation)
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or_else(|| Fault::code("ACTUAL_SESSION_REQUIRED"))?;
-        let policy = effective_policy(&project["policy"], "");
-        if !matches!(provider.as_str(), "codex" | "claude")
-            || !policy["roles"]["coordinator"]["providers"]
-                .as_array()
-                .is_some_and(|providers| providers.iter().any(|value| value == provider.as_str()))
-        {
-            return Err(Fault::code("POLICY_DENIED"));
-        }
-        Ok(provider)
     }
     pub(super) async fn check_orchestration_target(
         &self,
@@ -103,12 +75,13 @@ impl TriageWrite<'_> {
         args: &Value,
         selected: Option<&str>,
     ) -> Result<(), Fault> {
-        if let Some(triage) = selected {
-            let group = projection::group(db, self.project, triage).await?;
-            revision(args, row_revision(&group)?)?;
-            if group["archived"] == true {
-                return Err(Fault::code("INVALID_TRANSITION"));
-            }
+        let Some(triage) = selected else {
+            return Ok(());
+        };
+        let group = projection::group(db, self.project, triage).await?;
+        revision(args, row_revision(&group)?)?;
+        if group["archived"] == true {
+            return Err(Fault::code("INVALID_TRANSITION"));
         }
         Ok(())
     }
@@ -117,25 +90,24 @@ impl TriageWrite<'_> {
         db: &mut PgConnection,
         input: &Input<'_>,
     ) -> Result<(), Fault> {
-        let acquiring = input.acquiring;
-        let selected = input.selected;
-        if acquiring {
-            // This includes recorded recoverable bindings. A new generation may
-            // never cause a second current row for the same canonical session.
-            let existing: Option<String> = sqlx::query_scalar(
-                "SELECT triage_id::text FROM checklist.triage_orchestrations
-                 WHERE project_id=$1 AND session_id=$2 AND ended_at IS NULL",
-            )
-            .bind(self.project)
-            .bind(&self.actor.issuer)
-            .fetch_optional(&mut *db)
-            .await?;
-            if let Some(other) = existing.filter(|found| Some(found.as_str()) != selected) {
-                return Err(Fault::Rule(
-                    "TRIAGE_ORCHESTRATOR_CONFLICT",
-                    json!({"triage_id":other}),
-                ));
-            }
+        if !input.acquiring {
+            return Ok(());
+        }
+        // This includes recorded recoverable bindings. A new generation may
+        // never cause a second current row for the same canonical session.
+        let existing: Option<String> = sqlx::query_scalar(
+            "SELECT triage_id::text FROM checklist.triage_orchestrations
+             WHERE project_id=$1 AND session_id=$2 AND ended_at IS NULL",
+        )
+        .bind(self.project)
+        .bind(&self.actor.issuer)
+        .fetch_optional(&mut *db)
+        .await?;
+        if let Some(other) = existing.filter(|found| Some(found.as_str()) != input.selected) {
+            return Err(Fault::Rule(
+                "TRIAGE_ORCHESTRATOR_CONFLICT",
+                json!({"triage_id":other}),
+            ));
         }
         Ok(())
     }
@@ -145,26 +117,25 @@ impl TriageWrite<'_> {
         args: &Value,
         input: &Input<'_>,
     ) -> Result<String, Fault> {
-        let selected = input.selected;
-        let provider = &input.provider;
-        Ok(if let Some(triage) = selected {
-            triage.to_owned()
+        if let Some(triage) = input.selected {
+            return Ok(triage.to_owned());
+        }
+        let native = input.native.as_ref().ok_or(Error::Conflict)?;
+        let prefix = if native.provider == "codex" {
+            "Codex"
         } else {
-            let prefix = match provider.as_deref() {
-                Some("codex") => "Codex",
-                _ => "Claude",
-            };
-            let name = format!(
-                "{prefix} · {}",
-                self.actor.issuer.chars().take(8).collect::<String>()
-            );
-            let name = args
-                .get("name")
-                .map(|v| string(v, 200, false))
-                .transpose()?
-                .unwrap_or(&name);
-            self.create(db, name, json!({"purpose":""})).await?
-        })
+            "Claude"
+        };
+        let name = format!(
+            "{prefix} · {}",
+            self.actor.issuer.chars().take(8).collect::<String>()
+        );
+        let name = args
+            .get("name")
+            .map(|v| string(v, 200, false))
+            .transpose()?
+            .unwrap_or(&name);
+        self.create(db, name, json!({"purpose":""})).await
     }
     pub(super) async fn prior_orchestration(
         &self,
@@ -202,11 +173,12 @@ impl TriageWrite<'_> {
             prior_id,
             display,
         } = target;
-        let provider = &input.provider;
+        let native = input.native.as_ref().ok_or(Error::Conflict)?;
         let progress = input.progress;
         let next = new_id();
         let mut details = json!({
-            "provider":provider,"principal":self.actor.principal,
+            "provider":native.provider,"principal":self.actor.principal,
+            "execution_domain_digest":native.domain_digest,
             "actor_display":display,"binding_generation":self.actor.generation,
         });
         self.replace_orchestration(db, input, previous, &next, &mut details)
@@ -239,8 +211,8 @@ impl TriageWrite<'_> {
         next: &str,
         details: &mut Value,
     ) -> Result<(), Fault> {
-        match (input.action, previous) {
-            ("start", None) => {}
+        let (previous, progress_field) = match (input.action, previous) {
+            ("start", None) => return Ok(()),
             ("start", Some(_)) => return Err(Fault::code("CLAIM_CONFLICT")),
             ("takeover", Some(previous)) if previous.session != self.actor.issuer => {
                 self.update_orchestration(
@@ -253,13 +225,17 @@ impl TriageWrite<'_> {
                 .await?;
                 details["takeover_from_orchestration_id"] = json!(previous.id);
                 details["takeover_reason"] = json!(input.reason);
-                if let Some(progress) = previous.details.get("progress") {
-                    details["takeover_context"] = progress.clone();
-                }
+                (previous, "takeover_context")
             }
             ("takeover", Some(_)) => return Err(Fault::code("INVALID_INPUT")),
             ("takeover", None) => return Err(Fault::code("INVALID_TRANSITION")),
-            ("resume", Some(previous)) if previous.verified_rebind(self.actor) => {
+            ("resume", Some(previous))
+                if previous.verified_rebind(self.actor)
+                    && input
+                        .native
+                        .as_ref()
+                        .is_some_and(|native| native.matches(previous)) =>
+            {
                 self.update_orchestration(
                     db,
                     previous,
@@ -270,11 +246,12 @@ impl TriageWrite<'_> {
                 .await?;
                 details["resumed_from_orchestration_id"] = json!(previous.id);
                 details["resume_reason"] = json!(input.reason);
-                if let Some(progress) = previous.details.get("progress") {
-                    details["progress"] = progress.clone();
-                }
+                (previous, "progress")
             }
             _ => return Err(Fault::code("FORBIDDEN")),
+        };
+        if let Some(progress) = previous.details.get("progress") {
+            details[progress_field] = progress.clone();
         }
         Ok(())
     }
@@ -290,14 +267,11 @@ impl TriageWrite<'_> {
         let progress = input.progress;
         let reason = input.reason;
         let previous = previous.ok_or_else(|| Fault::code("INVALID_TRANSITION"))?;
-        let mut details = json!({});
-        if !owner && !previous.held_by(self.actor) {
-            if action != "finish" || !previous.verified_rebind(self.actor) {
-                return Err(Fault::code("FORBIDDEN"));
-            }
-            details["recovery_finish_reason"] = json!(string(&args["reason"], 4000, false)?);
-            details["finished_by_authorization_generation"] = json!(self.actor.generation);
-        }
+        let mut details = if action == "checkpoint" {
+            self.checkpoint_attribution(args, input, previous)?
+        } else {
+            self.finish_attribution(args, owner, previous)?
+        };
         if let Some(progress) = progress {
             details["progress"] = json!(progress);
         }
@@ -312,5 +286,50 @@ impl TriageWrite<'_> {
         self.update_orchestration(db, previous, state, details)
             .await?;
         Ok(previous.id.clone())
+    }
+    fn checkpoint_attribution(
+        &self,
+        args: &Value,
+        input: &Input<'_>,
+        previous: &Current,
+    ) -> Result<Value, Fault> {
+        let native = input.native.as_ref().ok_or(Error::Conflict)?;
+        if !native.matches(previous) {
+            return Err(Fault::code("FORBIDDEN"));
+        }
+        if previous.held_by(self.actor) {
+            return Ok(json!({"execution_domain_digest":native.domain_digest}));
+        }
+        if !previous.verified_rebind(self.actor) {
+            return Err(Fault::code("FORBIDDEN"));
+        }
+        Err(Fault::Rule(
+            "FORBIDDEN",
+            json!({
+                "reason":"The native conversation has a different authorization generation. Resume its Triage before checkpointing.",
+                "resume_command":{"method":"triage_orchestrate","arguments":{
+                    "project_id":self.project,"triage_id":previous.triage,
+                    "expected_revision":args["expected_revision"],"action":"resume",
+                    "reason":"Resume the same verified native conversation"
+                }}
+            }),
+        ))
+    }
+    fn finish_attribution(
+        &self,
+        args: &Value,
+        owner: bool,
+        previous: &Current,
+    ) -> Result<Value, Fault> {
+        if owner || previous.held_by(self.actor) {
+            return Ok(json!({}));
+        }
+        if !previous.verified_rebind(self.actor) {
+            return Err(Fault::code("FORBIDDEN"));
+        }
+        Ok(
+            json!({"recovery_finish_reason":string(&args["reason"], 4000, false)?,
+            "finished_by_authorization_generation":self.actor.generation}),
+        )
     }
 }

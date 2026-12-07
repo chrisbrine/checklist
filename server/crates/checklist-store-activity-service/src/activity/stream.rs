@@ -21,6 +21,7 @@ struct Row {
     entity_revision: Option<i64>,
     kind: String,
     occurred_at: Value,
+    delivery: Option<Value>,
 }
 
 /// Holds the prepared primary snapshot while the façade runs its projection.
@@ -202,11 +203,14 @@ impl PageScan {
         cursor: &Cursor<'_>,
         reserved_bytes: usize,
     ) -> Result<bool, Error> {
-        let data = json!({
+        let mut data = json!({
             "event_id": row.id, "project_id": row.project_id, "entity_id": row.entity_id,
             "entity_kind": row.entity_kind, "revision": row.entity_revision,
             "kind": row.kind, "occurred_at": row.occurred_at
         });
+        if let Some(address) = row.delivery {
+            data["delivery"] = address;
+        }
         let sealed = cursor.seal(row.seq)?;
         let wire = frame("change", &sealed, &data.to_string());
         if wire.len() + reserved_bytes > PAGE_BYTES {
@@ -262,43 +266,7 @@ impl PageScan {
     }
 }
 
-const EVENT_ROWS: &str = "WITH page AS MATERIALIZED (
-                SELECT seq,id,project_id,entity_id,entity_kind,entity_revision,kind,occurred_at,
-                       visibility,visibility_key
-                FROM checklist.events WHERE seq>$1 AND seq<=$2 ORDER BY seq LIMIT $3
-             )
-             SELECT p.seq, p.id::text, p.project_id::text, p.entity_id::text,
-                    CASE WHEN octet_length(p.entity_kind)<=128 THEN p.entity_kind END AS entity_kind,
-                    p.entity_revision::bigint,
-                    CASE WHEN octet_length(p.kind)<=128 THEN p.kind ELSE 'project_invalidated' END AS kind,
-                    to_jsonb(p.occurred_at) AS occurred_at,
-                    COALESCE(
-                    CASE WHEN p.project_id IS NULL THEN $5 AND p.visibility IN ('owner','installation')
-                         WHEN NOT (p.project_id::text=ANY($4::text[])) THEN false
-                         WHEN p.visibility='owner' THEN $5
-                         WHEN p.visibility='session' THEN $5 OR p.visibility_key=$6
-                         WHEN p.visibility='conversation' THEN $5 OR EXISTS (
-                            SELECT FROM checklist.conversation_participants c
-                            WHERE c.project_id=p.project_id AND c.conversation_id=p.visibility_key
-                              AND c.session_id=$6 AND c.generation=$7)
-                         WHEN p.visibility='project' THEN $5 OR CASE
-                            WHEN p.entity_kind='conversation' THEN EXISTS (
-                                SELECT FROM checklist.conversation_participants c
-                                WHERE c.project_id=p.project_id AND c.conversation_id=p.entity_id
-                                  AND c.session_id=$6 AND c.generation=$7)
-                            WHEN p.entity_kind IN ('message','delivery') THEN EXISTS (
-                                SELECT FROM checklist.messages m
-                                WHERE m.project_id=p.project_id
-                                  AND m.id=CASE WHEN p.entity_kind='message' THEN p.entity_id
-                                      ELSE (SELECT d.message_id FROM checklist.deliveries d
-                                        WHERE d.project_id=p.project_id AND d.id=p.entity_id) END
-                                  AND (m.conversation_id IS NULL OR EXISTS (
-                                     SELECT FROM checklist.conversation_participants c
-                                     WHERE c.project_id=m.project_id AND c.conversation_id=m.conversation_id
-                                       AND c.session_id=$6 AND c.generation=$7)))
-                            ELSE true END
-                         ELSE false END,false) AS visible
-             FROM page p ORDER BY p.seq";
+const EVENT_ROWS: &str = include_str!("stream_event_rows.sql");
 
 fn frame(name: &str, cursor: &str, data: &str) -> String {
     format!("event: {name}\nid: {cursor}\ndata: {data}\n\n")

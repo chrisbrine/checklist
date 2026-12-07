@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+pub mod inspection_snapshot;
+pub mod workspace;
+
 macro_rules! project_fields {
     () => {
         "details || jsonb_strip_nulls(jsonb_build_object(

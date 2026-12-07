@@ -56,9 +56,9 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
     }
 
     func parts() throws -> (normalized: Data, wire: Data) {
-        guard isEnrollment || ((1...96).contains(method.utf8.count) && method.utf8.allSatisfy({
-            (97...122).contains($0) || (48...57).contains($0) || $0 == 95
-        })), (1...512).contains(target.form.utf8.count), arguments.count <= 128 * 1024,
+        let machine = MachineAdministration.Kind.allCases.first { $0.method == method }
+        guard isEnrollment || machine != nil || method == MachineRevocation.method || isNamedCommand,
+              (1...512).contains(target.form.utf8.count), arguments.count <= 128 * 1024,
         route.map({ $0.first == "v1" }) != false,
         route != nil || pathArgumentNames.isEmpty else { throw ClientError.invalidRequest }
         let canonical = try CanonicalJSON.encode(arguments)
@@ -67,8 +67,14 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
               object["origin"] == nil, object["actor"] == nil, object["human_origin"] == nil,
               object["device_id"] == nil, object["role"] == nil else { throw ClientError.invalidRequest }
         if isEnrollment { return try enrollmentParts(object) }
-        guard route?.starts(with: ["v1", "auth"]) != true else { throw ClientError.invalidRequest }
         try validateProject(in: object)
+        if let machine {
+            return (canonical, try MachineAdministration.parts(self, kind: machine, canonical: canonical))
+        }
+        if method == MachineRevocation.method {
+            return try MachineRevocation.parts(self, object: object, canonical: canonical)
+        }
+        guard route?.starts(with: ["v1", "auth"]) != true else { throw ClientError.invalidRequest }
         // The normalized digest covers path fields. The typed HTTP route consumes them.
         var wireObject = object
         for name in pathArgumentNames {
@@ -80,6 +86,10 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
         let wire = pathArgumentNames.isEmpty ? canonical : try JSONSerialization.data(withJSONObject: wireObject)
         let normalized = try normalizedArguments(object, canonical: canonical)
         return (normalized, wire)
+    }
+
+    private var isNamedCommand: Bool {
+        (1...96).contains(method.utf8.count) && method.utf8.allSatisfy { (97...122).contains($0) || (48...57).contains($0) || $0 == 95 }
     }
 
     private func normalizedArguments(_ fields: [String: Any], canonical: Data) throws -> Data {

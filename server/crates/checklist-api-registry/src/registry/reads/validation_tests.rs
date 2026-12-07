@@ -51,6 +51,13 @@ fn canonical_compound_reads_match_their_schemas() {
             json!({"list":[]}),
         ),
         (
+            "media_bulk_selection",
+            json!({"list":{},"item_ids":["item"]}),
+            "item_ids",
+            json!(["item"]),
+            json!({"list":{},"item_ids":[false]}),
+        ),
+        (
             "media_approved_examples",
             json!({"examples":{"enabled":true}}),
             "examples",
@@ -81,6 +88,12 @@ fn canonical_compound_reads_match_their_schemas() {
         }
         assert!(get(&invalid).is_err(), "{method}");
     }
+}
+
+#[test]
+fn bulk_selection_item_ids_require_the_compound_parameter() {
+    let uri = "/?project_id=p&round_id=r&item_ids=item";
+    assert!(arguments(uri, "media_bulk_selection").is_err());
 }
 
 #[test]

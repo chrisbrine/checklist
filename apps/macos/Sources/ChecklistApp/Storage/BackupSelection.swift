@@ -7,7 +7,9 @@ struct BackupRow: Identifiable, Equatable {
     let state: String
     let keepReasons: [String]
     let prune: Bool
-    let historicalProtection: Bool
+    let upgradeProtection: WatchValue?
+    let digest: String?
+    let revision: Int64?
 
     init?(_ value: WatchValue) {
         guard let id = value["backup_id"].string, !id.isEmpty, let state = value["state"].string,
@@ -16,23 +18,43 @@ struct BackupRow: Identifiable, Equatable {
         self.state = state
         keepReasons = value["keep_reasons"].array.compactMap(\.string)
         self.prune = prune
-        historicalProtection = value["upgrade_protection"].string == "historical"
+        upgradeProtection = value.fields["upgrade_protection"]
+        digest = value["manifest_sha256"].string
+        revision = value["revision"].integer
     }
 
     var available: Bool { state == "complete" }
     var pinned: Bool { keepReasons.contains("owner_pinned") }
+    var historicalProtection: Bool { upgradeProtection?.string == "historical" }
 
     var summary: String {
         ([state.replacingOccurrences(of: "_", with: " ").capitalized] +
             keepReasons.map { $0.replacingOccurrences(of: "_", with: " ").capitalized }).joined(separator: " · ")
     }
 
-    func pin(set pinned: Bool, retireHistoricalProtection: Bool = false) throws -> StorageIntent {
-        guard !retireHistoricalProtection || (historicalProtection && !pinned) else { throw ClientError.stale }
+    func pin(set pinned: Bool, retireHistoricalProtection: Bool = false,
+             scope: InstallationScope? = nil, latestVerified: String? = nil) throws -> StorageIntent {
+        guard !retireHistoricalProtection || (!pinned && canRetireProtection(latestVerified: latestVerified)) else {
+            throw ClientError.stale
+        }
         return try StorageIntent("backup_pin", key: id, fields: [
             "backup_id": .string(id), "pinned": .boolean(pinned),
             "retire_upgrade_protection": .boolean(retireHistoricalProtection)
-        ])
+        ], check: .init(scope: scope, receipt: retireHistoricalProtection ? .historicalProtectionRetired(id) : nil))
+    }
+
+    func canRetireProtection(latestVerified: String?) -> Bool {
+        historicalProtection && id.opaqueID != latestVerified.opaqueID && !keepReasons.contains("latest_verified")
+    }
+
+    func eligible(incomplete: Bool, latestVerified: String?) -> Bool {
+        guard prune else { return true }
+        guard id.opaqueID != latestVerified.opaqueID, keepReasons.isEmpty,
+              upgradeProtection == nil || upgradeProtection == .null else { return false }
+        guard incomplete else { return true }
+        return state == "incomplete" && upgradeProtection == .null &&
+            UUID(uuidString: id)?.uuidString.lowercased() == id && digest?.isBackupDigest == true &&
+            revision.map { $0 > 0 } == true
     }
 }
 
@@ -41,23 +63,26 @@ struct BackupPlan: Equatable {
     let rows: [BackupRow]
     let eligible: Int64
     let incomplete: Bool
+    let scope: InstallationScope?
 
-    init?(_ data: WatchValue, incomplete: Bool, latestVerified: String?) {
-        let snapshots = data["snapshots"].array
+    init?(_ data: WatchValue, incomplete: Bool, latestVerified: String?, scope: InstallationScope? = nil) {
+        guard case .array(let snapshots) = data["snapshots"] else { return nil }
         rows = snapshots.compactMap(BackupRow.init)
         guard let digest = data["preview_sha256"].string, digest.isBackupDigest,
               let eligible = data["prune_count"].integer,
-              rows.count == snapshots.count, Int64(rows.filter(\.prune).count) == eligible,
-              rows.allSatisfy({ !$0.prune || ($0.keepReasons.isEmpty && $0.id != latestVerified) }) else { return nil }
+              rows.count == snapshots.count, Set(rows.map { $0.id.opaqueID }).count == rows.count,
+              Int64(rows.filter(\.prune).count) == eligible,
+              rows.allSatisfy({ $0.eligible(incomplete: incomplete, latestVerified: latestVerified) }) else { return nil }
         self.digest = digest
         self.eligible = eligible
         self.incomplete = incomplete
+        self.scope = scope
     }
 
     func apply() throws -> StorageIntent {
         guard eligible > 0 else { throw ClientError.stale }
         return try StorageIntent(incomplete ? "backup_incomplete_retire" : "backup_prune",
-                                 fields: ["preview_sha256": .string(digest)])
+                                 fields: ["preview_sha256": .string(digest)], check: .init(scope: scope))
     }
 }
 

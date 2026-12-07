@@ -87,7 +87,13 @@ async fn revise(
     if patch.is_empty() || !patch.keys().all(|key| FORM_FIELDS.contains(&key.as_str())) {
         return Err(Fault::code("INVALID_INPUT"));
     }
-    remember_form(&mut state.detail, &state.form, state.form_revision, args)?;
+    remember_form(
+        &mut state.detail,
+        &state.form,
+        state.form_revision,
+        &state.target,
+        args,
+    )?;
     state.form = build_form(std::mem::take(&mut state.form), &args["patch"])?;
     let task = request
         .task
@@ -97,6 +103,10 @@ async fn revise(
     release(db, work.project, request, hooks).await?;
     clear_patched_target_fields(&mut state.form, patch)?;
     state.target = bind_target(db, work.project, task, &state.form).await?;
+    state.detail["target_inspection"] = state
+        .target
+        .capture_inspection(db, work.project, task)
+        .await?;
     for key in [
         "review_request_id",
         "approval_question_id",

@@ -38,6 +38,8 @@ struct WorkAttemptHistory: View {
     let snapshot: WorkReviewSnapshot
     let state: WorkReviewState
     let read: WorkReviewRead
+    let canCheckClosure: Bool
+    let checkClosure: (WorkAttemptTarget) -> Void
 
     var body: some View {
         section("Work sessions and checkpoints") {
@@ -50,6 +52,7 @@ struct WorkAttemptHistory: View {
             }
             attachedSessions
             attemptRecords
+            unpairedCheckpoints
             eventHistory
             if state.timeline.next != nil {
                 Button("Load more work history") { requestPage(more: true) }.disabled(state.loadingHistory)
@@ -71,14 +74,35 @@ struct WorkAttemptHistory: View {
     }
 
     private var attemptRecords: some View {
-        ForEach(snapshot.rows("attempts").compactMap(WorkReviewRecord.init)) { row in
+        ForEach(attempts) { row in
             DisclosureGroup(attemptName(row)) {
                 WorkRecordFacts(value: row.raw, keys: [
-                    "phase", "state", "session_id", "principal", "started_at", "ended_at",
+                    "id", "phase", "state", "parent_attempt_id", "session_id", "principal", "started_at", "ended_at",
                     "last_checkpoint", "progress", "reason", "final_report",
                 ])
                 checkpoints(attempt: row.id)
+                closureLink(row)
             }
+        }
+    }
+
+    private var attempts: [WorkReviewRecord] { snapshot.rows("attempts").compactMap(WorkReviewRecord.init) }
+    private var recordedCheckpoints: [WorkReviewRecord] { snapshot.rows("checkpoints").compactMap(WorkReviewRecord.init) }
+
+    @ViewBuilder private func closureLink(_ row: WorkReviewRecord) -> some View {
+        if let attempt = snapshot.workAttempt(row.id), attempt.state == "released", attempt.sessionID != nil,
+           !state.unavailable.contains("work_recover") {
+            Button("Check closure receipt…") { checkClosure(attempt) }.disabled(!canCheckClosure)
+        }
+    }
+
+    private var unpairedCheckpoints: some View {
+        let ids = Set(attempts.map(\.id))
+        let rows = recordedCheckpoints.filter { checkpoint in
+            checkpointAttempt(checkpoint).map { !ids.contains($0) } == true
+        }
+        return ForEach(rows) { row in
+            DisclosureGroup("Work checkpoint") { checkpointFacts(row) }
         }
     }
 
@@ -89,11 +113,15 @@ struct WorkAttemptHistory: View {
     }
 
     private func checkpoints(attempt: OpaqueID) -> some View {
-        ForEach(snapshot.rows("checkpoints").compactMap(WorkReviewRecord.init).filter {
-            ($0.raw["attempt_id"].string ?? $0.raw["parent_id"].string).opaqueID == attempt
-        }) { checkpoint in
-            WorkRecordFacts(value: checkpoint.raw, keys: ["created_at", "progress", "waiting_for_resource"])
-        }
+        ForEach(recordedCheckpoints.filter { checkpointAttempt($0) == attempt }, content: checkpointFacts)
+    }
+
+    private func checkpointAttempt(_ row: WorkReviewRecord) -> OpaqueID? {
+        row.raw.identifier("attempt_id").opaqueID
+    }
+
+    private func checkpointFacts(_ row: WorkReviewRecord) -> some View {
+        WorkRecordFacts(value: row.raw, keys: ["attempt_id", "actor", "created_at", "progress", "waiting_for_resource"])
     }
 
     private var eventHistory: some View {

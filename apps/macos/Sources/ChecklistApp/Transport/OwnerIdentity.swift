@@ -99,9 +99,9 @@ public struct InstallationScope: Hashable, Codable, Sendable {
 }
 
 extension String {
-    var isGeneration: Bool { Int64(self).map { $0 > 0 && String($0) == self } ?? false }
-    var isWireUUID: Bool { UUID(uuidString: self)?.uuidString.lowercased() == self }
-    var isDigest: Bool { utf8.count == 64 && utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
+    package var isGeneration: Bool { Int64(self).map { $0 > 0 && String($0) == self } ?? false }
+    package var isWireUUID: Bool { UUID(uuidString: self)?.uuidString.lowercased() == self }
+    package var isDigest: Bool { utf8.count == 64 && utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) } }
     var isOpaqueHeader: Bool { !isEmpty && utf8.count <= 4096 && utf8.allSatisfy { (33...126).contains($0) } }
 
     func isOwnerToken(_ kind: String) -> Bool {

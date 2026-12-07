@@ -57,6 +57,8 @@ impl Target {
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LeaseAction {
     Claim,
+    ClaimHint { message_id: Uuid },
+    Activate,
     Admit { delivery_id: Uuid, lease: Uuid },
     Release { delivery_id: Uuid, lease: Uuid },
 }

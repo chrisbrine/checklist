@@ -62,6 +62,9 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
         }
     }
 
+}
+
+extension ApprovalAndNoteTests {
     func testMachineGrantPinsFingerprintProviderAndWorkspaceBeforeSigning() async throws {
         let revisions = Record<String>()
         let fixture = try OwnerFixture { request, reply, _ in
@@ -91,6 +94,11 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(fields["machine"]["providers"].array.compactMap(\.string), ["claude", "codex"])
             XCTAssertEqual(fields["machine"]["workspaces"].array.first?["project_id"].string, "p")
             XCTAssertEqual(fields["machine"]["workspaces"].array.first?["permission"].string, "write")
+            XCTAssertEqual(fields["machine"]["workspaces"].array.first?["capabilities"].array, [.string("full")])
+            let restricted = try approval.action(client: fixture.client, useRequestedCapabilities: true)
+            let scoped = try JSONDecoder().decode(WatchValue.self, from: restricted.intent.arguments)
+            XCTAssertEqual(scoped["machine"]["workspaces"].array.first?["capabilities"].array,
+                           [.string("message_send"), .string("task_get")])
             try await action.verify()
             revisions.add(String(repeating: "b", count: 64))
             do {

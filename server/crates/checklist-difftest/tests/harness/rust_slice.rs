@@ -44,9 +44,10 @@ impl RustSlice {
                 .map_err(|_| "Rust fixture address unavailable")?
         );
         let (fixture, project_id, worker) = seed_rust_fixture().await?;
-        let router = checklist_api::identity::router(fixture.service.clone(), project).merge(
-            checklist_api::owner_settings_slice::router(fixture.service.clone(), project),
-        );
+        let router =
+            checklist_api::identity::router(fixture.service.clone(), project, |_| false).merge(
+                checklist_api::owner_settings_slice::router(fixture.service.clone(), project),
+            );
         let client = Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())

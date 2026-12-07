@@ -7,7 +7,7 @@ pub use history::history_response;
 pub use stream::{Events, HEARTBEAT, SEND_BUDGET, StreamAuthority};
 
 #[cfg(feature = "difftest-fixture")]
-use axum::http::{HeaderMap, HeaderValue, header};
+use axum::http::HeaderMap;
 use axum::{
     Json,
     http::StatusCode,
@@ -62,27 +62,9 @@ impl HistoryInput {
 /// Call only with a representation read from the currently authorized snapshot.
 #[cfg(feature = "difftest-fixture")]
 pub fn health_response(view: ResourceView, headers: &HeaderMap) -> Response {
-    let unchanged = headers.get_all(header::IF_NONE_MATCH).iter().any(|value| {
-        value.to_str().is_ok_and(|value| {
-            value.split(',').any(|tag| {
-                let tag = tag.trim();
-                tag.strip_prefix("W/").unwrap_or(tag) == view.etag
-            })
-        })
-    });
-    let mut response = if unchanged {
-        StatusCode::NOT_MODIFIED.into_response()
-    } else {
+    checklist_api_base::conditional_read(headers, &view.etag, true, || {
         Json(view.data).into_response()
-    };
-    if let Ok(etag) = HeaderValue::from_str(&view.etag) {
-        response.headers_mut().insert(header::ETAG, etag);
-    }
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-cache"),
-    );
-    response
+    })
 }
 
 fn refused(error: Error) -> Response {

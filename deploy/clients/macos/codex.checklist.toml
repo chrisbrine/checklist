@@ -1,6 +1,5 @@
-# Codex app provides app-level observation only. Conversation enrollment
-# requires a protected per-thread channel. The supervised route refuses
-# enrollment pending that proof.
+# Codex app uses app-level conversation proof through the signed supervisor.
+# Each tool call must carry its own thread ID from the host.
 # The agent-start fallback uses the 6E composer. The owner sends the draft.
 # Thread creation, native push, enrollment, and acknowledgment each need a receipt.
 # The pinned schema exposes sharing as a global setting. Keep that setting for
@@ -9,6 +8,6 @@
 # https://github.com/openai/codex/blob/rust-v0.173.0-alpha.4.1/codex-rs/config/src/mcp_types.rs
 # https://github.com/openai/codex/blob/rust-v0.173.0-alpha.4.1/codex-rs/features/src/lib.rs
 [mcp_servers.checklist]
-command = "/Applications/Checklist.app/Contents/MacOS/checklist"
+command = "/Library/ChecklistMachine/checklist"
 args = ["--server", "https://checklist.nalgrove.home.arpa:8443", "mcp", "--supervised", "--tool-timeout-secs", "60"]
 tool_timeout_sec = 60

@@ -1,5 +1,6 @@
 use super::{launch::ObservedShim, provision::Store};
 use crate::desktop_providers::claude::macos::ClaudeLaunch;
+pub(super) use checklist_cli_host::mac_machine::Provider;
 use checklist_cli_host::shim::supervised::SignedProcess;
 use checklist_client::commands::BrokerBinding;
 use std::{io, path::PathBuf};
@@ -41,26 +42,6 @@ impl VerifiedLaunch {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, serde::Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Provider {
-    Codex,
-    CodexCli,
-    Claude,
-}
-
-impl Provider {
-    pub(super) fn binding(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Codex => ("codex", "codex_desktop"),
-            Self::CodexCli => ("codex", "codex_cli"),
-            Self::Claude => ("claude", "claude_desktop"),
-        }
-    }
-}
-
-pub(super) struct Refuse;
-
 pub(super) struct Desktop<'a>(pub(super) &'a Store);
 
 impl ProviderLaunchProof for Desktop<'_> {
@@ -72,7 +53,15 @@ impl ProviderLaunchProof for Desktop<'_> {
             shim_process.started,
             &shim.audit_token,
         ) else {
-            return Refuse.verify_launch(shim);
+            return Err(io::Error::other(
+                crate::desktop_providers::claude::macos::launch_refusal(
+                    shim_process.pid,
+                    shim_process.uid,
+                    shim_process.gid,
+                    shim_process.started,
+                    &shim_process.executable,
+                ),
+            ));
         };
         let peer = app.endpoint.peer;
         let (started, code_hash) = app.worker_identity();
@@ -101,19 +90,37 @@ impl ProviderLaunchProof for Desktop<'_> {
     }
 }
 
-impl ProviderLaunchProof for Refuse {
-    fn verify_launch(&self, shim: &ObservedShim) -> io::Result<VerifiedLaunch> {
-        // This inspection grants no authority. Even a recognized native worker
-        // still needs the same-channel challenge and qualified descriptor path.
-        let process = &shim.process;
-        Err(io::Error::other(
-            crate::desktop_providers::claude::macos::launch_refusal(
-                process.pid,
-                process.uid,
-                process.gid,
-                process.started,
-                &process.executable,
-            ),
-        ))
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mac_supervisor_two_claude_workers_with_one_report_keep_distinct_identities() {
+        let mut launch = VerifiedLaunch {
+            process: SignedProcess {
+                pid: 1234,
+                started: (1, 2),
+                uid: 501,
+                gid: 20,
+                executable: "/fixture/claude".into(),
+                code_hash: [1; 20],
+            },
+            provider: Provider::Claude,
+            installation: Uuid::from_u128(3),
+            conversation: Uuid::from_u128(4),
+            workspace: "/fixture/workspace".into(),
+            app: None,
+            worker_pid_version: Some(11),
+        };
+        let first = launch.canonical_conversation().unwrap();
+        launch.process.started = (2, 1);
+        assert_ne!(first, launch.canonical_conversation().unwrap());
+        launch.process.started = (1, 2);
+        launch.conversation = Uuid::new_v4();
+        assert_eq!(first, launch.canonical_conversation().unwrap());
+        launch.worker_pid_version = Some(12);
+        assert_ne!(first, launch.canonical_conversation().unwrap());
+        launch.worker_pid_version = None;
+        assert!(launch.canonical_conversation().is_err());
     }
 }

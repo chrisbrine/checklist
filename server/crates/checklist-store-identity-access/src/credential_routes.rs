@@ -2,7 +2,7 @@ use super::{
     AuthError, Challenge, Credentials, IdentityService, PairFinish, PairStart,
     ReauthenticateFinish, RefreshFinish,
 };
-use checklist_domain::identity::Audience;
+use checklist_domain::identity::{Audience, MachineHost};
 use checklist_store_admission::{Caller, IssuerKind};
 use checklist_store_core::{Error, Lane};
 use checklist_store_identity::CredentialIdentity;
@@ -116,7 +116,18 @@ impl IdentityService {
         refresh: &str,
         request: RefreshFinish,
     ) -> Result<Credentials, AuthError> {
-        self.credentials.finish_refresh(refresh, request).await
+        self.finish_refresh_reporting(refresh, request, None).await
+    }
+
+    pub async fn finish_refresh_reporting(
+        &self,
+        refresh: &str,
+        request: RefreshFinish,
+        host: Option<&MachineHost>,
+    ) -> Result<Credentials, AuthError> {
+        self.credentials
+            .finish_refresh(refresh, request, host)
+            .await
     }
 
     pub async fn pair_challenge(

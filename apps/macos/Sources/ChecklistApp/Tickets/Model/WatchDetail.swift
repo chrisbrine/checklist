@@ -10,6 +10,7 @@ package struct WatchDetail: Sendable {
     package var members: WatchTicketPage?
     package var next: String?
     package var reset = false
+    package var ticketGeneration: String?
 
     package static func read(_ client: ChecklistClient, entry: WatchNavigation.Entry, cursor: String?,
                      generation: String?) async throws -> Self {
@@ -54,6 +55,7 @@ package struct WatchDetail: Sendable {
 
     private static func ticketDetail(_ request: DetailRead, panel: TicketPanel) async throws -> Self {
         var detail = Self()
+        detail.ticketGeneration = request.generation
         let response = try await request.scoped(request.ticket)
         detail.primary = try request.exact(response["task"].fields.isEmpty ? response : response["task"])
         switch panel {
@@ -63,16 +65,26 @@ package struct WatchDetail: Sendable {
             try await detail.addHistory(request, key: "task_id")
         case .attachments:
             try await detail.addPage("Attachments", cursorKey: "next_cursor") {
-                try await request.scoped(request.ticket + ["attachments"], request.page)
+                try await request.optional(request.ticket + ["attachments"], request.page)
             }
         case .evidence:
-            let history = request.cursor.map { [URLQueryItem(name: "history_cursor", value: $0)] } ?? []
-            try await detail.addPage("Work & evidence", cursorKey: "next_history_cursor", moreKey: "has_more_records") {
-                try await request.scoped(request.ticket + ["context"], history + [.init(name: "detail_level", value: "full")])
-            }
-            await detail.add("Work health") { try await request.scoped(request.ticket + ["health"]) }
+            try await detail.addWorkContext(request)
+            await detail.add("Work health", quietlyMissing: true) { try await request.scoped(request.ticket + ["health"]) }
         }
         return detail
+    }
+
+    private mutating func addWorkContext(_ request: DetailRead) async throws {
+        let label = "Work & evidence"
+        do {
+            let revision = try primary.requiredRevision()
+            let query = OwnerTicketContextQuery(ticket: request.id, revision: revision, generation: request.generation)
+            let page = try await query.read(using: request.client, cursor: request.cursor)
+            sections[label] = page?.value
+            next = page?.next
+        } catch ClientError.refused(let status, "CURSOR_RESET") where request.cursor != nil {
+            throw ClientError.refused(status: status, code: "CURSOR_RESET")
+        } catch { issues[label] = WatchIssue(error) }
     }
     private static func triageDetail(_ request: DetailRead, panel: TicketPanel) async throws -> Self {
         var detail = Self()
@@ -91,9 +103,20 @@ package struct WatchDetail: Sendable {
     private static func epicDetail(_ request: DetailRead, archived: Bool) async throws -> Self {
         var detail = Self()
         let id = request.id
-        let result = try await request.scoped(request.base + ["epics"], [.init(name: "epic_id", value: id.id)])
-        guard case .array = result["groups"] else { throw ClientError.invalidResponse }
-        detail.primary = try request.exact(result["groups"].array.first ?? .null)
+        let result: WatchValue
+        do {
+            result = try await request.scoped(request.base + ["epics"], [.init(name: "epic_id", value: id.id)])
+        } catch let error as ClientError where error.isUnavailableProjection {
+            detail.reset = true
+            return detail
+        }
+        let groups = try result.requireArray("groups")
+        guard groups.count <= 1 else { throw ClientError.invalidResponse }
+        guard let epic = groups.first else {
+            detail.reset = true
+            return detail
+        }
+        detail.primary = try request.exact(epic)
         var query = WatchQuery(project: id.project, epic: id.id)
         query.archived = archived
         let response = try await request.client.readWatchProjection(query.request(cursor: request.cursor, generation: request.generation))
@@ -113,20 +136,21 @@ package struct WatchDetail: Sendable {
         rawHistory = source
     }
 
-    private mutating func addPage(_ label: String, cursorKey: String, moreKey: String = "has_more",
+    private mutating func addPage(_ label: String, cursorKey: String,
                                   _ read: () async throws -> WatchValue) async throws {
         do {
             let value = try await read()
             sections[label] = value
-            if value[moreKey].bool != false { next = value[cursorKey].string }
+            if value["has_more"].bool != false { next = value[cursorKey].string }
         } catch let error as ClientError {
             if case .refused(_, "CURSOR_RESET") = error { throw error }
             issues[label] = WatchIssue(error)
         } catch { issues[label] = WatchIssue(error) }
     }
 
-    private mutating func add(_ label: String, _ read: () async throws -> WatchValue) async {
+    private mutating func add(_ label: String, quietlyMissing: Bool = false, _ read: () async throws -> WatchValue) async {
         do { sections[label] = try await read() }
+        catch let error as ClientError where quietlyMissing && error.isUnavailableProjection {}
         catch { issues[label] = WatchIssue(error) }
     }
 }
@@ -143,6 +167,10 @@ private struct DetailRead {
 
     func scoped(_ path: [String], _ args: [URLQueryItem] = []) async throws -> WatchValue {
         try await client.watchRead(path, project: id.project, generation: generation, args)
+    }
+    func optional(_ path: [String], _ args: [URLQueryItem]) async throws -> WatchValue {
+        do { return try await scoped(path, args) }
+        catch let error as ClientError where error.isUnavailableProjection { return .null }
     }
     func exact(_ record: WatchValue) throws -> WatchValue {
         guard WatchRow(record, project: id.project)?.id == id else { throw WatchIssue.missing }

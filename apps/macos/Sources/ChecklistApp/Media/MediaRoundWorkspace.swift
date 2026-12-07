@@ -4,18 +4,23 @@ import ChecklistTransport
 import SwiftUI
 
 struct MediaRoundWorkspace: View {
+    @Environment(\.mediaDecisionDrafts) private var drafts
     let api: MediaClient
     let roundID: String
     let openTicket: (WatchID) -> Void
     let changed: (MediaRoundState?) -> Void
+    var access = MediaRoundAccess()
 
     @State private var header: WatchValue?
     @State private var issue: String?
+    @State private var unavailable = false
     @State private var refresh = UUID()
+    @State private var materialRefresh = UUID()
     @State private var selected: MediaRow?
     @State private var sheet: MediaRoundSheet?
     @State private var listing = MediaListOptions()
     @State private var page = MediaItemsModel()
+    @State private var comparing = false
 
     var body: some View {
         Group {
@@ -23,27 +28,26 @@ struct MediaRoundWorkspace: View {
                 round(header)
             } else if let issue {
                 MediaError(message: issue)
+            } else if unavailable {
+                ContentUnavailableView("Round unavailable", systemImage: "photo.on.rectangle")
             } else {
                 ProgressView("Opening round…")
             }
         }
-        .task(id: refresh) { await loadRound() }
-        .sheet(item: $sheet) { if let header { present($0, header: header) } }
+        .task(id: [access.refresh, refresh]) { await loadRound() }
+        .sheet(item: $sheet) { option in
+            if let header, access.allows(option) { present(option, header: header) }
+        }
     }
 
     private func round(_ header: WatchValue) -> some View {
         VStack(alignment: .leading, spacing: Spacing.control) {
             toolbar(header)
             if let issue { MediaError(message: issue) }
-            HSplitView {
-                MediaItemList(model: page, options: $listing, selected: $selected,
-                              fields: header["type_revision"]["schema"]["fields"].array,
-                              loadMore: { await loadItems(more: true) })
-                    .frame(minWidth: 185, idealWidth: 225)
-                comparison(header).frame(minWidth: 265, maxWidth: .infinity, maxHeight: .infinity)
-            }
+            if presentation(header) == .cards, !comparing { cards(header) }
+            else { itemComparison(header) }
         }
-        .task(id: listing) { await loadItems() }
+        .task(id: MediaRoundItemsRead(options: listing, observation: materialRefresh)) { await loadItems() }
         .onChange(of: listing) { _, value in
             selected = nil
             if let key = optionsKey(header), let data = try? JSONEncoder().encode(value) {
@@ -52,17 +56,66 @@ struct MediaRoundWorkspace: View {
         }
     }
 
+    private func presentation(_ header: WatchValue) -> MediaRoundPresentation {
+        .init(schema: header["type_revision"]["schema"])
+    }
+
+    private func itemComparison(_ header: WatchValue) -> some View {
+        HSplitView {
+            MediaItemList(model: page, options: $listing, selected: $selected,
+                          fields: header["type_revision"]["schema"]["fields"].array,
+                          loadMore: { await loadItems(more: true) })
+                .frame(minWidth: 185, idealWidth: 225)
+            comparison(header).frame(minWidth: 250, maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func cards(_ header: WatchValue) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.small) {
+            dispositionPicker
+            if let issue = page.issue { MediaError(message: issue) }
+            MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
+                             presentation: .cards(listing), access: materialAccess)
+            if page.next != nil {
+                Button("Load more items", action: loadMore).disabled(page.loading)
+            }
+        }.accessibilityIdentifier("media-simple-review")
+    }
+
+    private var dispositionPicker: some View {
+        Picker("Disposition", selection: $listing.disposition) {
+            Text("All items").tag("")
+            ForEach(MediaDisposition.allCases) { Text(mediaTitle($0.id)).tag($0.id) }
+        }.fixedSize()
+    }
+
+    private func loadMore() { Task { await loadItems(more: true) } }
+
+    private var materialAccess: MediaRoundAccess { .init(refresh: materialRefresh, historyOnly: access.historyOnly) }
+
     private func toolbar(_ header: WatchValue) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            HStack {
-                Text(header.text("title") ?? "Media round").checklistFont(.sectionTitle).lineLimit(2)
-                Spacer()
-                Button("Refresh round", systemImage: "arrow.clockwise", action: reload)
-                    .labelStyle(.iconOnly).help("Refresh round")
-                Menu("Actions") { actions(header) }
-            }
+            roundHeading(header)
             roundStatus(header)
         }
+    }
+
+    private func roundHeading(_ header: WatchValue) -> some View {
+        HStack {
+            Text(header.text("title") ?? "Media round").checklistFont(.sectionTitle).lineLimit(2)
+            Spacer()
+            if presentation(header) == .cards {
+                Button(comparing ? "Back to cards" : "Item comparison") { comparing.toggle() }
+            }
+            Button("Refresh round", systemImage: "arrow.clockwise", action: reload)
+                .labelStyle(.iconOnly).help("Refresh round")
+            roundControls(header)
+        }
+    }
+
+    @ViewBuilder private func roundControls(_ header: WatchValue) -> some View {
+        if access.allowsWrites { Menu("Actions") { actions(header) } }
+        else { Button("Cards and directions…") { sheet = .group } }
     }
 
     private func roundStatus(_ header: WatchValue) -> some View {
@@ -107,8 +160,9 @@ struct MediaRoundWorkspace: View {
 
     @ViewBuilder private func comparison(_ header: WatchValue) -> some View {
         if let selected {
-            MediaItemDetail(api: api, header: header, row: selected, openTicket: openTicket, changed: reload)
-                .id("\(selected.id):\(selected.record["target_id"].string ?? ""):\(selected.record["revision"].integer ?? 0)")
+            MediaItemDetail(api: api, header: header, row: selected, openTicket: openTicket, changed: reload,
+                            access: materialAccess)
+                .id("\(selected.id):\(selected.record["target_id"].string ?? "")")
         } else {
             ContentUnavailableView("Choose an item", systemImage: "photo.on.rectangle")
         }
@@ -126,7 +180,8 @@ struct MediaRoundWorkspace: View {
         case .intake:
             MediaIntakeView(api: api, header: header, initialIntakeID: activeIntake(header)) { finishSheet() }
         case .group:
-            MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload)
+            MediaGroupReview(api: api, header: header, rows: page.rows, changed: reload,
+                             presentation: .sheet(listing), access: materialAccess)
         case .bulk:
             MediaBulkView(api: api, header: header, rows: page.rows, options: listing) { finishSheet() }
         case .rework:
@@ -160,15 +215,16 @@ struct MediaRoundWorkspace: View {
 
     private func reload() {
         refresh = UUID()
-        Task { await loadItems() }
     }
 
     private func loadRound() async {
         do {
-            let exact = try await api.exact(.roundHeader(roundID))
+            let exact = try await api.roundHeader(roundID)?.value
             try Task.checkCancellation()
-            if header == nil { restoreOptions(exact) }
+            if header == nil, let exact { restoreOptions(exact) }
             header = exact
+            materialRefresh = UUID()
+            unavailable = exact == nil
             issue = nil
         } catch is CancellationError {} catch {
             if !Task.isCancelled { header = nil; issue = ownerIssue(error) }
@@ -180,17 +236,37 @@ struct MediaRoundWorkspace: View {
     }
 
     private func restoreOptions(_ header: WatchValue) {
-        guard let key = optionsKey(header), let data = UserDefaults.standard.data(forKey: key),
-              let saved = try? JSONDecoder().decode(MediaListOptions.self, from: data) else { return }
         let fieldIDs = Set(header["type_revision"]["schema"]["fields"].array.compactMap { $0["id"].string })
-        listing = saved.validated(fields: fieldIDs)
+        if let key = optionsKey(header), let data = UserDefaults.standard.data(forKey: key),
+           let saved = try? JSONDecoder().decode(MediaListOptions.self, from: data) {
+            listing = saved.validated(fields: fieldIDs)
+        }
     }
 
     private func loadItems(more: Bool = false) async {
-        await page.load(api: api, round: roundID, options: listing, more: more)
+        let schema = header?["type_revision"]["schema"] ?? .null
+        let options = MediaRoundPresentation(schema: schema) == .cards
+            ? listing.includingColumns(MediaRoundPresentation.columns(schema)) : listing
+        await page.load(api: api, round: roundID, options: options, more: more, drafts: drafts?.read)
         guard !Task.isCancelled, !more else { return }
-        if let prior = selected { selected = page.rows.first { $0.id.opaqueID == prior.id.opaqueID } }
+        if let prior = selected, let refreshed = page.rows.first(where: { $0.id.opaqueID == prior.id.opaqueID }) {
+            selected = refreshed
+        }
     }
+}
+
+struct MediaRoundAccess {
+    var refresh: UUID?
+    var historyOnly = false
+
+    var allowsWrites: Bool { !historyOnly }
+
+    func allows(_ sheet: MediaRoundSheet) -> Bool { allowsWrites || sheet == .group }
+}
+
+private struct MediaRoundItemsRead: Equatable {
+    let options: MediaListOptions
+    let observation: UUID
 }
 
 enum MediaRoundSheet: String, Identifiable {

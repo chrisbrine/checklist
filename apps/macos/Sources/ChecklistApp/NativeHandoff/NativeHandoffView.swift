@@ -16,8 +16,8 @@ package struct NativeHandoffView: View {
 
     package var body: some View {
         DisclosureGroup("Provider conversations", isExpanded: $expanded) {
-            if expanded, let client = model.client, let ticket = selectedTicket(using: client) {
-                NativeHandoffContent(id: id, ticket: ticket, client: client, selected: { selectedTicket(using: client) })
+            if expanded, let client = model.client, let ticket = model.providerTicket(id, using: client) {
+                NativeHandoffContent(id: id, ticket: ticket, client: client, selected: { model.providerTicket(id, using: client) })
                     .id(ObjectIdentifier(client))
             } else if expanded {
                 Text("Connect to Checklist to see this ticket's provider conversations.")
@@ -27,9 +27,12 @@ package struct NativeHandoffView: View {
         .checklistFont(.body)
     }
 
-    private func selectedTicket(using client: ChecklistClient) -> WatchValue? {
-        guard model.status == .current, model.client === client, model.navigation.current?.destination == .ticket(id),
-              let ticket = model.detail.value?.primary, NativeTicketTarget.matches(id, ticket) else { return nil }
+}
+
+extension WatchModel {
+    func providerTicket(_ id: WatchID, using client: ChecklistClient) -> WatchValue? {
+        guard status == .current, self.client === client, navigation.current?.destination == .ticket(id),
+              let ticket = detail.value?.primary, NativeTicketTarget.matches(id, ticket) else { return nil }
         return ticket
     }
 }

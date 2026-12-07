@@ -10,6 +10,7 @@ final class StorageAction {
     private(set) var message: String?
     private(set) var busy = false
     private(set) var target: DraftScope?
+    private(set) var confirmedScope: InstallationScope?
     private(set) var previousCommand = false
     private(set) var canRetry = false
     private var original: StorageIntent?
@@ -36,8 +37,12 @@ final class StorageAction {
             let intent = try make()
             target = intent.intent.target
             original = intent
+            confirmedScope = nil
             previousCommand = false
-            await run(using: client) { try await client.confirm(intent) }
+            await run(using: client) {
+                confirmedScope = try await client.scope(project: intent.intent.target.projectID)
+                return try await client.confirm(intent)
+            }
         } catch { message = storageError(error) }
     }
 
@@ -78,15 +83,16 @@ final class StorageAction {
             pendingCommand = prior.id
             previousCommand = true
             message = "A previous change has a different confirmation. Check its receipt before confirming this change again."
+        } catch let error as ClientError where error.isUnavailableProjection {
+            message = nil
         } catch {
             message = storageError(error)
         }
     }
 
     private func record(_ receipt: StorageResult, using client: StorageClient) async throws {
-        if !previousCommand, receipt.succeeded, target?.form == "backup_create" {
-            pendingCommand = receipt.command
-            try await client.verifyBackupReceipt(receipt)
+        if !previousCommand, receipt.succeeded {
+            try await verifySuccess(receipt, using: client)
         }
         result = previousCommand ? nil : receipt
         pendingCommand = receipt.pending ? receipt.command : nil
@@ -96,6 +102,16 @@ final class StorageAction {
         }
     }
 
+    private func verifySuccess(_ receipt: StorageResult, using client: StorageClient) async throws {
+        if target?.form == "backup_create" {
+            pendingCommand = receipt.command
+            try await client.verifyBackupReceipt(receipt)
+        }
+        if let expected = original?.check?.receipt {
+            pendingCommand = receipt.command
+            guard expected.matches(receipt.data) else { throw ClientError.integrity }
+        }
+    }
 }
 
 func storageError(_ error: Error) -> String {

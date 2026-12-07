@@ -1,76 +1,26 @@
 mod conversation_proof;
+mod delivery_hints;
+#[cfg(test)]
+mod machine_host;
 mod project_setup;
 
 pub use conversation_proof::{PendingConversationProof, validate_conversation_proof_reply};
 
 use super::{
-    Error, Server, Session, bearer, mcp::channel::LiveBinding, read_reply, read_success,
-    safe_segment, with_json,
+    Error, MachineHost, Server, Session, bearer, mcp::channel::LiveBinding, read_reply,
+    read_success, safe_segment, with_json,
 };
-pub use checklist_domain::identity::BrokerBinding;
 use checklist_domain::identity::{
-    Audience, Digest, Envelope, PublicKey, decode_secret, encode_secret,
+    AttestationError, Audience, Envelope, decode_secret, encode_secret,
 };
+pub use checklist_domain::identity::{Attestor, BrokerBinding, Installation};
 use reqwest::{Method, RequestBuilder, header};
-use ring::{
-    rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
-};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// Independently approved identity of the installation at the selected origin.
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct Installation {
-    pub server_id: Uuid,
-    pub incarnation: Uuid,
-}
-
-pub struct Attestor(EcdsaKeyPair);
-
-impl Attestor {
-    pub fn from_pkcs8(bytes: &[u8]) -> Result<Self, Error> {
-        EcdsaKeyPair::from_pkcs8(
-            &ECDSA_P256_SHA256_FIXED_SIGNING,
-            bytes,
-            &SystemRandom::new(),
-        )
-        .map(Self)
-        .map_err(|_| Error::Invalid("invalid machine attestor"))
-    }
-
-    pub fn fingerprint(&self) -> Digest {
-        self.public_key().fingerprint()
-    }
-
-    fn public_key(&self) -> PublicKey {
-        PublicKey::from_sec1(self.0.public_key().as_ref()).expect("P-256 public key")
-    }
-
-    fn sign(&self, mut envelope: Envelope) -> Result<(Uuid, String), Error> {
-        if !envelope.command_id.is_nil() {
-            return Err(Error::Protocol(
-                "unexpected command ID in authentication challenge",
-            ));
-        }
-        envelope.command_id = Uuid::new_v4();
-        Ok((envelope.command_id, self.sign_envelope(&envelope)?))
-    }
-
-    fn sign_envelope(&self, envelope: &Envelope) -> Result<String, Error> {
-        let message = envelope
-            .message()
-            .map_err(|_| Error::Protocol("invalid challenge"))?;
-        let signature = self
-            .0
-            .sign(&SystemRandom::new(), &message)
-            .map_err(|_| Error::Invalid("machine attestation failed"))?;
-        Ok(encode_secret(signature.as_ref()))
-    }
-}
+const HOST_HEADER: &str = "checklist-host";
 
 #[derive(Deserialize)]
 struct Challenge {
@@ -117,6 +67,7 @@ pub struct Machine {
     installation: Installation,
     key: Attestor,
     credentials: Option<Credentials>,
+    host: Option<header::HeaderValue>,
 }
 
 pub struct Enrollment {
@@ -128,6 +79,12 @@ pub struct Enrollment {
     pub(crate) binding: BrokerBinding,
 }
 
+impl Enrollment {
+    pub fn recipient_identity(&self) -> (&str, &str) {
+        (&self.issuer_id, &self.generation)
+    }
+}
+
 impl Machine {
     /// Pair with a code supplied on the trusted supervisor's private channel.
     pub async fn pair(
@@ -136,6 +93,19 @@ impl Machine {
         key: Attestor,
         approval_id: &str,
         code: &str,
+    ) -> Result<Self, Error> {
+        Self::pair_fenced(server, installation, key, approval_id, code, |_| Ok(())).await
+    }
+
+    /// Record the exact finish command before a request could consume the one-use code.
+    /// Failures before this fence cannot have activated the machine.
+    pub async fn pair_fenced(
+        server: Server,
+        installation: Installation,
+        key: Attestor,
+        approval_id: &str,
+        code: &str,
+        before_finish: impl FnOnce(Uuid) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         let approval = super::canonical_id(approval_id)?;
         decode_secret::<32>(code).map_err(|_| Error::Invalid("invalid machine pairing code"))?;
@@ -164,13 +134,16 @@ impl Machine {
         payload["command_id"] = json!(command_id);
         payload["signature"] = json!(signature);
         let finish = server.request(Method::POST, &["v1", "auth", "machines", "pair"]);
-        let credentials: Credentials = read_success(with_json(finish, &payload)?).await?;
+        let finish = with_json(finish, &payload)?;
+        before_finish(command_id)?;
+        let credentials: Credentials = read_success(finish).await?;
         credentials.validate(Audience::Machine, Some((&issuer, &generation)))?;
         Ok(Self {
             server,
             installation,
             key,
             credentials: Some(credentials),
+            host: None,
         })
     }
 
@@ -191,7 +164,21 @@ impl Machine {
             installation,
             key,
             credentials: Some(credentials),
+            host: None,
         })
+    }
+
+    /// Set display metadata supplied by the trusted machine supervisor.
+    pub fn set_host(&mut self, host: Option<&MachineHost>) -> Result<(), Error> {
+        self.host = host.map(host_header).transpose()?;
+        Ok(())
+    }
+
+    pub(super) fn report_host(&self, request: RequestBuilder) -> RequestBuilder {
+        match &self.host {
+            Some(host) => request.header(HOST_HEADER, host.clone()),
+            None => request,
+        }
     }
 
     pub fn origin(&self) -> &str {
@@ -212,10 +199,14 @@ impl Machine {
     }
 
     fn post(&self, path: &[&str]) -> Result<RequestBuilder, Error> {
+        self.machine_request(Method::POST, path)
+    }
+
+    fn machine_request(&self, method: Method, path: &[&str]) -> Result<RequestBuilder, Error> {
         let access = bearer("machine", "access", &self.credential()?.access_token)?;
         Ok(self
             .server
-            .request(Method::POST, path)
+            .request(method, path)
             .header(header::AUTHORIZATION, access))
     }
 
@@ -252,16 +243,17 @@ impl Machine {
         }
         let id = challenge.envelope.challenge_id;
         let (command_id, signature) = self.key.sign(challenge.envelope)?;
-        let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
-        let finish = with_json(
-            finish,
-            &json!({
-                "challenge_id": id, "command_id": command_id, "binding": value, "signature": signature
-            }),
-        )?;
+        let finish = self.agent_enrollment(&json!({
+            "challenge_id": id, "command_id": command_id, "binding": value, "signature": signature
+        }))?;
         check.verify().await?;
         let credentials = read_success(finish).await?;
         self.enrollment(credentials, binding, None)
+    }
+
+    fn agent_enrollment(&self, body: &Value) -> Result<RequestBuilder, Error> {
+        let finish = self.post(&["v1", "auth", "agents", "enroll"])?;
+        with_json(self.report_host(finish), body)
     }
 
     fn enrollment(
@@ -296,7 +288,7 @@ impl Machine {
             )
             .await?;
         let previous = self.credentials.take().expect("active credential");
-        let next: Credentials = read_success(with_json(finish, &body)?).await?;
+        let next: Credentials = read_success(with_json(self.report_host(finish), &body)?).await?;
         next.validate(
             Audience::Machine,
             Some((&previous.issuer_id, &previous.issuer_generation)),
@@ -441,6 +433,14 @@ impl Machine {
     }
 }
 
+fn host_header(host: &MachineHost) -> Result<header::HeaderValue, Error> {
+    let invalid = Error::Invalid("invalid machine host report");
+    let value = host.to_report_header().map_err(|_| invalid.clone())?;
+    let mut header = header::HeaderValue::from_str(&value).map_err(|_| invalid)?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
 fn check_challenge(
     server: &Server,
     installation: Installation,
@@ -450,15 +450,17 @@ fn check_challenge(
 ) -> Result<(), Error> {
     let envelope = &challenge.envelope;
     server.check_origin(&envelope.origin)?;
-    if envelope.v != 1
-        || envelope.server_id != installation.server_id
-        || envelope.incarnation != installation.incarnation
-        || envelope.purpose != purpose
-        || envelope.method != method
-        || envelope.project_id.is_some()
-        || decode_secret::<32>(&envelope.challenge_nonce).is_err()
-    {
+    if !installation.accepts_challenge(envelope, purpose, method) {
         return Err(Error::Protocol("authentication challenge binding mismatch"));
     }
     Ok(())
+}
+
+impl From<AttestationError> for Error {
+    fn from(error: AttestationError) -> Self {
+        match error {
+            AttestationError::Invalid(message) => Self::Invalid(message),
+            AttestationError::Protocol(message) => Self::Protocol(message),
+        }
+    }
 }

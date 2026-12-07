@@ -379,7 +379,7 @@ pub fn hash_bytes(digest: &str) -> Result<[u8; 32], Error> {
     Ok(bytes)
 }
 
-pub(crate) async fn lock_series(db: &mut PgConnection, series: Uuid) -> Result<(), Error> {
+pub async fn lock_series(db: &mut PgConnection, series: Uuid) -> Result<(), Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 43404))")
         .bind(series.to_string())
         .execute(db)

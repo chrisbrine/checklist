@@ -2,7 +2,7 @@ mod pending;
 mod shared;
 
 use super::{
-    provider::{ProviderLaunchProof, VerifiedLaunch},
+    provider::{Desktop, ProviderLaunchProof, VerifiedLaunch},
     provision::Store,
 };
 use crate::{desktop_providers::claude::macos::audited_peer, machine_host::mac_channel};
@@ -14,8 +14,8 @@ use checklist_cli_host::shim::supervised::{
 use checklist_cli_native_codex::mac_exec::Launch;
 use checklist_client::commands::mcp::channel::write_frame;
 use serde_json::json;
-use std::time::Duration;
 use std::{io, path::Path};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     net::UnixStream,
     time::{Instant, timeout},
@@ -40,7 +40,7 @@ impl PeerSource for Kernel {
     }
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(super) struct ObservedShim {
     pub(super) process: SignedProcess,
     pub(super) channel_pin: (i32, u64),
@@ -123,25 +123,22 @@ impl ObservedShim {
     }
 }
 
-pub(super) async fn serve(
-    channel: UnixStream,
-    store: &Store,
-    source: &dyn PeerSource,
-    proof: &dyn ProviderLaunchProof,
-) -> io::Result<()> {
-    let shim = ObservedShim::observe(&channel, source)?;
+pub(super) async fn serve(channel: UnixStream, store: Arc<Store>) -> io::Result<()> {
+    let source = Kernel;
+    let shim = ObservedShim::observe(&channel, &source)?;
     if let Some(app) = shared::identify(&shim) {
-        return shared::serve(channel, store, source, shim, app).await;
+        return shared::serve(channel, &store, &source, shim, app).await;
     }
-    let admission = Admission::from_shim(shim, proof)?;
-    serve_exclusive(channel, store, source, proof, admission).await
+    let proof = Desktop(&store);
+    let admission = Admission::from_shim(shim, &proof)?;
+    serve_exclusive(channel, &store, &source, &proof, admission).await
 }
 
 async fn serve_exclusive(
     channel: UnixStream,
-    store: &Store,
-    source: &dyn PeerSource,
-    proof: &dyn ProviderLaunchProof,
+    store: &Arc<Store>,
+    source: &Kernel,
+    proof: &Desktop<'_>,
     admission: Admission,
 ) -> io::Result<()> {
     let _workload = store.claim_peer(admission.launch.canonical_conversation()?)?;
@@ -158,8 +155,6 @@ async fn serve_exclusive(
     let callback = pending::Callback::bind()?;
     let pending = pending::Delivery::pin(&admission, &grant, &callback)?;
     let credentials = store.credentials().await?;
-    check()?;
-    let (mut control, child) = spawn(&channel, store.origin())?;
     let action = provisioning_request(
         &channel,
         (&admission.shim.process, admission.shim.wire()),
@@ -167,14 +162,25 @@ async fn serve_exclusive(
         &grant,
         Some(&pending.target),
     )?;
-    let payload = store.provision(credentials, action);
+    let payload = store.provision(credentials, action).await;
+    check()?;
+    let (mut control, child) = spawn(&channel, store.origin())?;
     timeout(Duration::from_secs(5), write_frame(&mut control, &payload)).await??;
     let deadline = Instant::now() + pending::BUDGET;
     write_mode(&channel, PENDING_PROOF, &check).await?;
-    pending
+    let recipient = pending
         .exchange(&mut control, &channel, deadline, &check)
         .await?;
-    drop(callback);
+    let _wake = recipient.map(|recipient| {
+        super::wake::claude(
+            store.clone(),
+            grant.clone(),
+            recipient,
+            admission.launch.clone(),
+            admission.shim.clone(),
+            callback.listener(),
+        )
+    });
     supervise_control(control, &grant, || store.credentials(), check).await?;
     drop(child);
     Ok(())
@@ -217,8 +223,6 @@ pub(super) async fn serve_codex_exec(
         root.verify()
     };
     let credentials = store.credentials().await?;
-    check()?;
-    let (mut control, child) = spawn(&channel, store.origin())?;
     let action = provisioning_request(
         &channel,
         (&shim.process, shim.wire()),
@@ -226,7 +230,9 @@ pub(super) async fn serve_codex_exec(
         &grant,
         None,
     )?;
-    let payload = store.provision(credentials, action);
+    let payload = store.provision(credentials, action).await;
+    check()?;
+    let (mut control, child) = spawn(&channel, store.origin())?;
     timeout(Duration::from_secs(5), write_frame(&mut control, &payload)).await??;
     write_mode(&channel, CLI_ADMITTED, &check).await?;
     supervise_control(control, &grant, || store.credentials(), check).await?;

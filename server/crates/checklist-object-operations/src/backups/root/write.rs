@@ -76,9 +76,16 @@ impl BackupRoot {
             copy_verified(stream, tokio::io::sink(), target.proof).await?;
             return Ok(None);
         }
-        let (body, _) = garage.open(source).await?;
+        let key = BackupKey::new(&target.locator)?;
+        let (body, _) = garage.open(source).await.map_err(|error| match error {
+            Error::Storage(crate::backend::Error::Missing) => {
+                uuid::Uuid::try_parse_ascii(key.name.as_bytes())
+                    .map_or(Error::Unproved, Error::CaptureSourceMissing)
+            }
+            other => other,
+        })?;
         self.prepare(
-            BackupKey::new(&target.locator)?,
+            key,
             body.into_async_read(),
             target.proof,
             Some(publication.clone()),

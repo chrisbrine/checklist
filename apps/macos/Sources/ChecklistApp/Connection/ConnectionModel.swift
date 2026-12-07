@@ -31,7 +31,7 @@ final class ConnectionModel {
     @ObservationIgnored weak var agents: AgentsModel?
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
-    @ObservationIgnored weak var desktopAlerts: DesktopAlertDelivery?
+    @ObservationIgnored var desktopAlerts: DesktopAlertDelivery?
     @ObservationIgnored var alertRefresh: Task<Void, Never>?
 
     struct Orchestrator: Decodable {
@@ -223,10 +223,9 @@ final class ConnectionModel {
         if refreshInbox { try await inbox?.read(using: client, generation: generation) }
         try await agents?.reconcile(bootstrap, changes: changes, generation: generation, client: client)
         if bootstrap != nil || !changes.isEmpty {
-            try generation.publish {
-                revokeDesktopAlerts(changes)
-                refreshDesktopAlerts(using: client)
-            }
+            let scope = changes.contains(where: { $0.delivery != nil }) ? (try? await client.currentScope()) : nil
+            guard self.client === client else { throw CancellationError() }
+            try generation.publish { refreshDesktopAlerts(using: client, changes: changes, scope: scope) }
         }
     }
 

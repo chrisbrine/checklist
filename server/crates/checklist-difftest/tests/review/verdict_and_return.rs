@@ -177,12 +177,22 @@ pub(crate) async fn gates() -> Value {
         )
         .await
         .unwrap();
+    assert_frozen_original(&case, &submitted, artifact, &sha).await;
     let (review_claim, first, after_first) = pass_first_gate(&case, &submitted, &task).await;
     let selector = case.selector(&submitted, "human_approval").await;
     approve_human_gate(&case, &task, &submitted, &selector, artifact, &sha).await;
     json!({"first_status":after_first,"first_completed":first["completion"]["completed"],
         "first_waiting_for":first["completion"]["waiting_for"],"first_claim_ended":case.ended(&review_claim,1).await,
         "last_status":case.status(&task).await,"required_gates":manifest(&case,&submitted).await["required_gates"]})
+}
+
+async fn assert_frozen_original(case: &Case, submitted: &Value, artifact: &str, sha: &Digest) {
+    let frozen = manifest(case, submitted).await;
+    let original = &frozen["inspection_snapshots"][0];
+    assert_eq!(original["attachment_id"], artifact);
+    assert_eq!(original["attachment_revision"], 1);
+    assert_eq!(original["object_version"], 1);
+    assert_eq!(original["sha256"], json!(sha));
 }
 
 async fn install_gate_artifact(case: &Case, task: &Value, artifact: &str, sha: &Digest) {

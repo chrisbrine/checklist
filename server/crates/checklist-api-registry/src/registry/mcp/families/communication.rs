@@ -47,8 +47,8 @@ fn sessions(tools: &mut Vec<Tool>) {
         Tool::command("session_attach_task", &["task_id"], &[])
             .roles(&["worker", "reviewer"])
             .described("Attach the calling verified session to an open ticket without claiming or assigning it."),
-        Tool::command("session_update", &["expected_revision"], &["state", "observation"]).roles(&PICKUP_ROLES)
-            .described("Record an observation for your verified session at its current revision.")
+        Tool::command("session_update", &["expected_revision"], &["state", "observation", "roles"]).roles(&PICKUP_ROLES)
+            .described("Update your verified session at its current revision.")
             .property("observation", json!({"type":["string","object"]})),
     ]);
 }

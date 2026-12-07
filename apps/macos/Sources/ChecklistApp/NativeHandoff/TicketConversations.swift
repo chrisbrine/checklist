@@ -14,6 +14,10 @@ struct TicketConversation: Identifiable, Sendable {
     let lastSeen: String?
     let access: ConversationAccess?
 
+    var readinessAddress: ConversationAddress? {
+        ["active", "connected"].contains(state) ? access?.address : nil
+    }
+
     init(ticket: WatchID, record: WatchValue) throws {
         guard record["project_id"].string.opaqueID == ticket.project.opaqueID else {
             throw ClientError.invalidResponse
@@ -40,6 +44,12 @@ struct TicketConversation: Identifiable, Sendable {
         let sessions = try response.requireArray("sessions").map { try Self(ticket: ticket, record: $0) }
         guard Set(sessions.map(\.id)).count == sessions.count else { throw ClientError.invalidResponse }
         return sessions
+    }
+
+    static func readinessHandler(_ sessions: [Self], for ticket: WatchID, record: WatchValue) -> Self? {
+        let matches = sessions.filter { $0.isCurrentHandler(for: ticket, record: record) }
+        guard matches.count == 1, let handler = matches.first, handler.readinessAddress != nil else { return nil }
+        return handler
     }
 
     func isCurrentHandler(for ticket: WatchID, record: WatchValue) -> Bool {

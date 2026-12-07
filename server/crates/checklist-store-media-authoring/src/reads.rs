@@ -64,6 +64,7 @@ pub async fn read(
                 ItemPage | ItemCounts => {
                     super::lists::owner_items(db, &round, args, access, method).await
                 }
+                BulkSelection => super::lists::bulk_selection(db, &round, args, auth).await,
                 _ => Err(Fault::rule("INVALID_INPUT")),
             }
         }

@@ -72,8 +72,8 @@ final class OwnerRestoreTests: XCTestCase {
 
     func testSavedResponseUsesExactHistoricalFormAndContinuation() throws {
         var data = requestRow(withReview: false)
-        let old = ["id": "response-old", "origin": "human_ui", "form_revision": 6, "form_identity": "form-6"]
-            as [String: Any]
+        let old: [String: Any] = ["id": "response-old", "origin": "human_ui", "form_revision": 6,
+                                  "form_identity": "form-6", "continuation_message_id": "message-old"]
         let latest = ["id": "response-current", "origin": "human_ui", "form_revision": 7, "form_identity": "form-7"]
             as [String: Any]
         data["responses"] = [old, latest]
@@ -89,8 +89,11 @@ final class OwnerRestoreTests: XCTestCase {
         XCTAssertEqual(history.question(for: answer, in: try wire(old))?.options.first?.title, "Original label")
         XCTAssertEqual(history.question(for: answer, in: try wire(["form_revision": 6]))?.options.first?.title,
                        "Original label")
-        XCTAssertNil(history.deliverySource(for: try wire(old)))
-        XCTAssertEqual(history.deliverySource(for: try wire(latest))?.message, "message-current".opaqueID)
+        XCTAssertEqual(history.deliverySource(for: try wire(old))?.message, "message-old".opaqueID)
+        XCTAssertNil(history.deliverySource(for: try wire(latest)))
+        var forged = old
+        forged["form_identity"] = "form-7"
+        XCTAssertNil(history.deliverySource(for: try wire(forged)))
     }
 
     func testQuestionWithoutExplicitTypeUsesTextDefault() throws {
@@ -141,8 +144,9 @@ final class OwnerRestoreTests: XCTestCase {
         let restored = try JSONDecoder().decode(RequestDraft.self, from: JSONEncoder().encode(draft))
         let action = try request.action(.partial, draft: restored, inspected: [], client: fixture.client)
         let fields = try JSONDecoder().decode(WatchValue.self, from: action.intent.arguments)
-        XCTAssertEqual(fields["explanation"].string, "Supporting file\nSynthetic attachment context")
-        XCTAssertEqual(fields["files"].array.first?.fields.keys.sorted(), ["file_request_id", "object_refs"])
+        XCTAssertEqual(fields["explanation"].string, "")
+        XCTAssertEqual(fields["files"].array.first?["explanation"].string, "Synthetic attachment context")
+        XCTAssertEqual(fields["files"].array.first?.fields.keys.sorted(), ["explanation", "file_request_id", "object_refs"])
         XCTAssertEqual(fields["files"].array.first?["object_refs"].array.first?["object_version"].integer, 2)
     }
 
@@ -150,9 +154,13 @@ final class OwnerRestoreTests: XCTestCase {
         var data = requestRow(withReview: false)
         data["previous_inspection_targets"] = [
             ["project_id": "p", "task_id": "t", "attachment_id": "old", "attachment_revision": 4,
-             "object_version": 2, "name": "Previous", "sha256": fixtureDigest, "size": 40],
+             "object_version": 2, "name": "Previous", "sha256": fixtureDigest, "size": 40,
+             "mode": "managed", "availability": "available"],
+            ["project_id": "p", "task_id": "t", "recorded_attachment_id": "missing", "name": "Earlier image",
+             "recorded_at": "2026-12-02T11:00:00Z", "sha256": fixtureDigest, "availability": "not_retained"],
             ["project_id": "foreign", "task_id": "t", "attachment_id": "other", "attachment_revision": 5,
-             "object_version": 4, "name": "Foreign", "sha256": fixtureDigest, "size": 40],
+             "object_version": 4, "name": "Foreign", "sha256": fixtureDigest, "size": 40,
+             "mode": "managed", "availability": "available"],
         ]
         let entry = try InboxEntry(wire(fixtureEntry("request", "request-1")))
         let request = try OwnerRequest(entry: entry, request: wire(data), review: .null)
@@ -160,6 +168,9 @@ final class OwnerRestoreTests: XCTestCase {
         XCTAssertEqual(request.previousEvidence.map(\.name), ["Previous"])
         XCTAssertEqual(request.previousEvidence.first?.retained?.version, 2)
         XCTAssertEqual(request.previousEvidence.first?.retained?.sha256, fixtureDigest)
+        XCTAssertEqual(request.unretainedEvidence.map { $0["name"].string }, ["Earlier image"])
+        XCTAssertEqual(request.unretainedEvidence.first?["recorded_at"].string, "2026-12-02T11:00:00Z")
+        XCTAssertEqual(request.unretainedEvidence.first?["sha256"].string, fixtureDigest)
     }
 
     func testLargeEvidenceUsesExactGrantedSizeWithoutClientCap() async throws {

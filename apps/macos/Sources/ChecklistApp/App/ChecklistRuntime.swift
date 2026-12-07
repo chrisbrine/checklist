@@ -15,7 +15,6 @@ final class ChecklistRuntime {
         URL.cachesDirectory.appending(path: $0).appending(path: "ProjectIcons", directoryHint: .isDirectory)
     })
     let alertPreferences = DesktopAlertPreferences()
-    private var alertDelivery: DesktopAlertDelivery?
     private var defaultsObserver: NSObjectProtocol?
     private var humanTicketCount: Int?
     private var badgeRead: Task<Void, Never>?
@@ -29,18 +28,13 @@ final class ChecklistRuntime {
         connection.watcher = primary.watcher
         connection.inbox = primary.inbox
         connection.agents = primary.agents
-        configureAlerts()
+        connection.desktopAlerts = DesktopAlertDelivery(preferences: alertPreferences) { [weak self] in self?.open($0) }
         configureCapture()
         followConnection()
         updateBadge()
         Task { await connection.resume() }
     }
 
-    private func configureAlerts() {
-        let delivery = DesktopAlertDelivery(preferences: alertPreferences) { [weak self] in self?.open($0) }
-        alertDelivery = delivery
-        connection.desktopAlerts = delivery
-    }
 
     private func configureCapture() {
         quick.configure(openMain: { [weak self] in self?.openPrimary?() }) { [weak self] in
@@ -116,10 +110,10 @@ final class ChecklistRuntime {
             state.noteLink = nil
             state.openTicket(.init(project, id))
         case let .note(project, id, message):
-            let ticket = WatchID(project, id)
-            state.noteLink = .init(ticket: ticket, message: message)
-            state.openTicket(ticket)
-            state.watcher.setPanel(.history)
+            openNote(.init(ticket: WatchID(project, id), message: message), in: state)
+        case let .delivery(address):
+            openNote(.init(ticket: WatchID(address.project.rawValue, address.ticket.rawValue),
+                           message: address.message.rawValue, delivery: address), in: state)
         case let .request(project, id):
             state.openInbox(project: project, kind: "request", id: id)
         case let .ownerInbox(project, kind, id):
@@ -130,9 +124,15 @@ final class ChecklistRuntime {
         }
         openPrimary?()
     }
+    private func openNote(_ link: OwnerNoteLink, in state: WorkspaceWindowState) {
+        state.noteLink = link
+        state.openTicket(link.ticket)
+        state.watcher.setPanel(.history)
+    }
 
     func refreshNoteDeliveries(_ subject: NoteSubject, _ message: String) {
-        guard case let .ticket(id) = subject, let client = connection.settingsClient, let alertDelivery else { return }
+        guard case let .ticket(id) = subject, let client = connection.settingsClient,
+              let alertDelivery = connection.desktopAlerts else { return }
         Task { try? await alertDelivery.refreshDeliveryIssues(using: client, project: id.project, ticket: id.id, note: message) }
     }
 

@@ -19,9 +19,6 @@ struct WorkspaceSidebar: View {
                 navigation("Needs You", symbol: ChecklistSymbol.needsYou, to: .needsYou, count: inboxCount)
                 navigation("Agents", symbol: ChecklistSymbol.agents, to: .agents)
                 navigation("Activity", symbol: "clock.arrow.circlepath", to: .activity)
-                if watcher.selectedProject != nil {
-                    navigation("Media", symbol: "photo.on.rectangle.angled", to: .media)
-                }
                 projectSection
             }
             .listStyle(.sidebar)
@@ -76,7 +73,6 @@ struct WorkspaceSidebar: View {
         .help(project.title)
         .contextMenu {
             Button("Project Settings") { routes.open(.projectSettings(project.id)) }
-            Button("Media") { select(.media, project.id) }
         }
     }
 

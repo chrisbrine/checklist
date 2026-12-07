@@ -50,7 +50,12 @@ async fn check_preview(fixture: &Fixture, token: &str, reviewer: &str) -> Value 
     preview
 }
 
-async fn write(fixture: &Fixture, token: &str, method: &str, mut args: Value) -> (u16, Value) {
+pub(super) async fn write(
+    fixture: &Fixture,
+    token: &str,
+    method: &str,
+    mut args: Value,
+) -> (u16, Value) {
     let admission = fixture.service.mint(token, Audience::Agent).await.unwrap();
     args["project_id"] = json!(PROJECT);
     args["command_id"] = json!(admission.command_id.to_string());

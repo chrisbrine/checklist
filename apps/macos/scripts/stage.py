@@ -22,6 +22,12 @@ INSTALLED = Path("/Applications/Checklist.app")
 PROD_ID = "org.checklist.app"
 DEV_ID = "org.checklist.app.remote-dev"
 SMOKE_ID = "org.checklist.app.remote-smoke"
+PROD_TEAM = "M97PTQ2G59"
+PERMIT_KEYS = {
+    "ChecklistMachineApprovalPermits", "ChecklistMachineRevocationPermits", "ChecklistMachineHostPermits",
+    "ChecklistComputerRenamePermits", "ChecklistMachineGrantPermits",
+}
+PERMIT_FIELDS = {"id", "intent_sha256", "owner_issuer", "authority_epoch"}
 
 
 def run(*args):
@@ -76,11 +82,86 @@ def signed_digest(bundle):
     return hashlib.sha256(plistlib.dumps(files, fmt=plistlib.FMT_BINARY)).hexdigest()
 
 
-def sign(path, identity, identifier, *, hardened_runtime=False):
+def production_requirement(identifier):
+    return (f'identifier "{identifier}" and anchor apple generic'
+            ' and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+            ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists'
+            f' and certificate leaf[subject.OU] = "{PROD_TEAM}"')
+
+
+def sign(path, identity, identifier, *, hardened_runtime=False, requirement=None):
     args = ["/usr/bin/codesign", "--force", "--sign", identity, "--timestamp=none", "--identifier", identifier]
     if hardened_runtime:
         args += ["--options", "runtime"]
+    if requirement is not None:
+        args += ["--requirements", f"=designated => {requirement}"]
     run(*args, str(path))
+
+
+def verify_signed(path, architectures, requirement=None):
+    verification = ["/usr/bin/codesign", "--verify", "--strict", "--all-architectures"]
+    if requirement is not None:
+        verification += ["-R", "=" + requirement]
+    run(*verification, str(path))
+    for arch in architectures:
+        display = ["/usr/bin/codesign", "-d", "--arch", arch]
+        if requirement is not None:
+            details = run(*display, "--verbose=4", str(path)).stderr
+            flags = re.search(rb"\bflags=0x[0-9a-f]+\(([^)]+)\)", details)
+            if not flags or b"runtime" not in flags[1].split(b","):
+                raise ValueError("The production executable lacks Hardened Runtime")
+        entitlements = run(*display, "--entitlements", "-", "--xml", str(path)).stdout
+        if entitlements and plistlib.loads(entitlements):
+            raise ValueError("The signed executable has unexpected entitlements")
+
+
+class UniqueFields(dict):
+    def __setitem__(self, key, value):
+        if key in self:
+            raise ValueError("Duplicate machine permit field")
+        super().__setitem__(key, value)
+
+
+def valid_uuid(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value) is not None
+
+
+def valid_permit(row):
+    if not isinstance(row, dict) or row.keys() != PERMIT_FIELDS or not all(isinstance(v, str) for v in row.values()):
+        return False
+    epoch = row["authority_epoch"]
+    return (valid_uuid(row["id"]) and valid_uuid(row["owner_issuer"])
+            and re.fullmatch(r"[0-9a-f]{64}", row["intent_sha256"]) is not None
+            and re.fullmatch(r"[1-9][0-9]{0,18}", epoch) is not None and int(epoch) <= 2**63 - 1)
+
+
+def approval_permits(path):
+    if path is None:
+        return {}
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        attributes = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(attributes.st_mode) or attributes.st_nlink != 1
+                or attributes.st_uid != os.getuid() or attributes.st_mode & 0o022):
+            raise ValueError("Machine permits must be in an owned, protected regular file")
+        content = stream.read(65537)
+    if len(content) > 65536:
+        raise ValueError("Machine permit file exceeds 64 KiB")
+    try:
+        values = plistlib.loads(content, dict_type=UniqueFields)
+    except (ValueError, plistlib.InvalidFileException):
+        raise ValueError("Invalid machine permit property list") from None
+    if not isinstance(values, dict) or not values or not values.keys() <= PERMIT_KEYS:
+        raise ValueError("Unknown machine permit list")
+    identifiers = set()
+    for entries in values.values():
+        if not isinstance(entries, list) or not 1 <= len(entries) <= 2 or not all(map(valid_permit, entries)):
+            raise ValueError("Invalid machine permit entries")
+        for row in entries:
+            if row["id"] in identifiers:
+                raise ValueError("Machine permit IDs must be distinct")
+            identifiers.add(row["id"])
+    return values
 
 
 def verify_arch(binary, universal):
@@ -110,6 +191,9 @@ def stage(args):
         name = "Checklist Remote (Window Smoke)"
     elif args.production and not args.cli:
         raise ValueError("Production staging needs the qualified universal CLI")
+    if args.permits is not None and not args.production:
+        raise ValueError("Machine permits require production staging")
+    permits = approval_permits(args.permits)
 
     arches = ["--arch", "arm64", "--arch", "x86_64"] if args.universal or args.production else []
     invocation = ["/usr/bin/nice", "-n", "15", "/usr/bin/swift", "build",
@@ -157,6 +241,8 @@ def stage(args):
         selected_team = team(app)
         if installed_team is not None and selected_team != installed_team:
             raise ValueError("Remote stage signer differs from the working installation")
+        if args.production and selected_team != PROD_TEAM:
+            raise ValueError("Production staging requires the approved Developer ID team")
         cli_sha = None
         if args.cli:
             cli = args.cli.resolve()
@@ -167,9 +253,12 @@ def stage(args):
             cli_sha = sha(cli)
             if sha(nested) != cli_sha:
                 raise ValueError("Staged CLI differs from the supplied product")
-            sign(nested, identity, bundle_id + ".cli", hardened_runtime=True)
+            cli_id = bundle_id + ".cli"
+            cli_requirement = production_requirement(cli_id) if args.production else None
+            sign(nested, identity, cli_id, hardened_runtime=True, requirement=cli_requirement)
             if team(nested) != selected_team:
                 raise ValueError("App and CLI signing teams differ")
+            verify_signed(nested, app_arches, cli_requirement)
 
         info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
         info.update({
@@ -177,6 +266,7 @@ def stage(args):
             "CFBundleVersion": "1",
             "ChecklistSourceFingerprint": capture["source_sha256"],
         })
+        info.update(permits)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         resources = contents / "Resources"
         resources.mkdir()
@@ -186,13 +276,12 @@ def stage(args):
         }))
         if before != sources():
             raise ValueError("The stage inputs changed before signing; repeat staging")
-        sign(bundle, identity, bundle_id)
+        requirement = production_requirement(bundle_id) if args.production else None
+        sign(bundle, identity, bundle_id, hardened_runtime=args.production, requirement=requirement)
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle))
         if team(bundle) != selected_team:
             raise ValueError("The final app signing team differs")
-        actual = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(bundle)).stdout
-        if actual and plistlib.loads(actual):
-            raise ValueError("The signed app has unexpected entitlements")
+        verify_signed(bundle, app_arches, requirement)
         digest = signed_digest(bundle)
         (assembly / "signed-bundle.sha256").write_text(digest + "\n")
         print(f"Stage: {bundle}")
@@ -213,6 +302,7 @@ def main():
     mode.add_argument("--production", action="store_true")
     mode.add_argument("--window-smoke", action="store_true", help="Isolated signed window check with credentials disabled")
     parser.add_argument("--cli", type=Path, help="Qualified checklist CLI to bundle")
+    parser.add_argument("--permits", type=Path, help="Reviewed public machine permits to seal in a production bundle")
     try:
         stage(parser.parse_args())
     except subprocess.CalledProcessError as error:

@@ -1,3 +1,6 @@
+mod hints;
+pub use hints::{DeliveryHint, DeliveryHints, HintFrame, NativeRecipient};
+
 use checklist_client::commands::{Error as ClientError, Machine};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -100,9 +103,14 @@ pub fn before_deadline(deadline: Instant) -> bool {
 pub async fn claim(
     machine: &Machine,
     target: &Target,
+    message: Option<Uuid>,
 ) -> Result<Option<LeasedNote>, DispatchError> {
+    let action = match message {
+        Some(message_id) => json!({"action":"claim_hint","message_id":message_id}),
+        None => json!({"action":"claim"}),
+    };
     let value = machine
-        .lease(json!({"target":target.wire(),"lease":{"action":"claim"}}))
+        .lease(json!({"target":target.wire(),"lease":action}))
         .await?;
     serde_json::from_value(
         value

@@ -56,7 +56,7 @@ fn routes(service: Arc<IdentityService>, project: ProjectResponse, documents: bo
     for method in METHODS
         .iter()
         .copied()
-        .filter(|&method| document(method) == documents)
+        .filter(|&method| document(method) == documents && method != Method::BulkSelection)
     {
         let namespace = if method.read() { "queries" } else { "commands" };
         let path = format!("/v1/{namespace}/{}", method.name());

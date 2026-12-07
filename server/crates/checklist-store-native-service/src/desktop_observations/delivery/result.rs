@@ -225,7 +225,8 @@ async fn save_result(
            provider_effect_id=$5,updated_at=clock_timestamp(),
            details=details || jsonb_build_object('desktop_relay_result',$6::jsonb, 'desktop_relay_recorded_at',clock_timestamp())
              || CASE WHEN $7::jsonb='null' THEN '{}'::jsonb ELSE jsonb_build_object('transport_receipt',$7::jsonb) END
-             || CASE WHEN $8::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('native_sender_notice',$8::jsonb) END
+             || CASE WHEN $8::jsonb IS NULL OR details->>'native_sender_notice'='queued'
+                     THEN '{}'::jsonb ELSE jsonb_build_object('native_sender_notice',$8::jsonb) END
          WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
     )
     .bind(&target.project_id)

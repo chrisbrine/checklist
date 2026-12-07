@@ -1,6 +1,6 @@
 use checklist_client::{
     commands::{
-        Attestor, Installation, Machine, Server,
+        Attestor, Installation, Machine, MachineHost, Server,
         mcp::channel::{read_frame, write_frame},
     },
     transport::Trust,
@@ -31,6 +31,7 @@ struct Provisioning<A> {
     ca_pem: Option<String>,
     attestor_pkcs8: Vec<u8>,
     enrollment: Enrollment,
+    host: Option<MachineHost>,
     action: A,
 }
 
@@ -115,6 +116,13 @@ impl<A: DeserializeOwned> ProvisionedHost<A> {
             )
             .into());
         }
+        if config
+            .host
+            .as_ref()
+            .is_some_and(|host| host.validate().is_err())
+        {
+            return Err(io::Error::other("invalid provisioned machine host report").into());
+        }
 
         let trust = config
             .ca_pem
@@ -122,7 +130,7 @@ impl<A: DeserializeOwned> ProvisionedHost<A> {
             .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()));
         let server = Server::new(origin, trust)?;
         let key = Attestor::from_pkcs8(&config.attestor_pkcs8)?;
-        let machine = match config.enrollment {
+        let mut machine = match config.enrollment {
             Enrollment::Pair { approval_id, code } => {
                 Machine::pair(server, config.installation, key, &approval_id, &code).await?
             }
@@ -134,6 +142,7 @@ impl<A: DeserializeOwned> ProvisionedHost<A> {
                 credentials,
             )?,
         };
+        machine.set_host(config.host.as_ref())?;
         Ok(Self {
             control,
             machine,
@@ -220,6 +229,33 @@ fn restrict_core_dumps() -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::fd::{AsRawFd, IntoRawFd};
+
+    #[test]
+    fn supervisor_provisioning_accepts_optional_typed_host_data() {
+        let mut provisioning = serde_json::json!({
+            "origin": "https://checklist.test",
+            "installation": {
+                "server_id": "00000000-0000-4000-8000-000000000001",
+                "incarnation": "00000000-0000-4000-8000-000000000002"
+            },
+            "attestor_pkcs8": [], "enrollment": {"kind": "resume", "credentials": {}},
+            "action": "broker"
+        });
+        let old = serde_json::from_value::<Provisioning<String>>(provisioning.clone()).unwrap();
+        assert!(old.host.is_none());
+        provisioning["host"] = serde_json::json!({
+            "computer_id": "00000000-0000-4000-8000-000000000003",
+            "name": "Nalgrove", "platform": "linux"
+        });
+        let report = serde_json::from_value::<Provisioning<String>>(provisioning.clone())
+            .unwrap()
+            .host
+            .unwrap();
+        assert_eq!(report.name, "Nalgrove");
+        assert_eq!(report.platform.as_str(), "linux");
+        provisioning["host"]["platform"] = serde_json::json!("unrecognized");
+        assert!(serde_json::from_value::<Provisioning<String>>(provisioning).is_err());
+    }
 
     #[test]
     fn broker_peer_requires_root_identity() {

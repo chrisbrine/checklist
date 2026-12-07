@@ -1,5 +1,6 @@
 //! Verified native target admission and durable desktop dispatch.
 mod delivery;
+mod hints;
 mod observations;
 use checklist_domain::identity::Digest;
 use checklist_store_admission::{Caller, IssuerKind, Scope, check_caller};
@@ -10,6 +11,7 @@ pub use checklist_store_native::desktop::{
     Target,
 };
 pub use delivery::{desktop_lease, desktop_result};
+pub use hints::{DeliveryHint, HintAuthority, HintPage, hint_page, hint_target, inactive_hint};
 pub use observations::desktop_observation;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -80,7 +82,7 @@ pub(crate) async fn require_target(
             AND s.native_subagent_id IS NULL AND s.parent_session_id IS NULL
             AND w.binding_scope=$9 AND b.attestation->>'binding_scope'=$9
             AND w.revision=b.workspace_revision AND w.revoked_at IS NULL
-            AND g.revoked_at IS NULL AND g.capabilities ? 'session_inbox'
+            AND g.revoked_at IS NULL AND checklist.capability_allows(g.capabilities, 'session_inbox', true)
             AND b.attestation->'roles' ? 'worker' AND m.providers ? $6
             AND i.generation=s.authorization_generation AND i.principal=s.principal AND i.revoked_at IS NULL
             AND p.generation=$10 AND

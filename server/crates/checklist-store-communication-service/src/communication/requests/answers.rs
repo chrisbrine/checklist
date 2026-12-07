@@ -30,8 +30,7 @@ pub(in crate::communication) async fn answer(
         .as_deref()
         .ok_or_else(|| Fault::code("NOT_FOUND"))?;
     let ticket = messages::ticket(db, work.project, task).await?;
-    let files =
-        validated_files(db, work, task, &request.form, args, input.requires_complete).await?;
+    let files = validated_files(db, work, task, request, args, input.requires_complete).await?;
     if input.partial
         && input.answers.is_empty()
         && files.is_empty()

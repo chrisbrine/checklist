@@ -3,6 +3,7 @@
 mod command;
 mod missing;
 mod project_icon;
+mod reissue;
 pub use command::{Admitted, AttachmentCommand, admit_commit};
 pub use missing::{
     ATTACHMENT_MISSING_LIST_PATH, ATTACHMENT_MISSING_SETTLE_PATH, STORAGE_MISSING_LIST_PATH,
@@ -32,13 +33,32 @@ use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
-pub const RESERVE_PATH: &str = "/v1/projects/{project_id}/uploads";
-pub const COMMIT_PATH: &str = "/v1/projects/{project_id}/uploads/{upload_id}/commit";
+const RESERVE_PATH: &str = "/v1/projects/{project_id}/uploads";
+const COMMIT_PATH: &str = "/v1/projects/{project_id}/uploads/{upload_id}/commit";
+const REISSUE_PATH: &str = "/v1/projects/{project_id}/uploads/{upload_id}/reissue";
 pub const ATTACHMENT_METADATA_PATH: &str = "/v1/queries/attachment_read";
-pub const ATTACHMENT_READ_PATH: &str = "/v1/commands/attachment_read";
-pub const ATTACHMENT_RELEASE_PATH: &str = "/v1/commands/attachment_read_release";
-pub const ATTACHMENT_ADD_PATH: &str = "/v1/commands/attachment_add";
-pub const ATTACHMENT_UPDATE_PATH: &str = "/v1/commands/attachment_update";
+const ATTACHMENT_READ_PATH: &str = "/v1/commands/attachment_read";
+const ATTACHMENT_RELEASE_PATH: &str = "/v1/commands/attachment_read_release";
+const ATTACHMENT_ADD_PATH: &str = "/v1/commands/attachment_add";
+const ATTACHMENT_UPDATE_PATH: &str = "/v1/commands/attachment_update";
+
+pub const OBJECT_GET_PATHS: &[&str] = &[
+    ATTACHMENT_METADATA_PATH,
+    ATTACHMENT_MISSING_LIST_PATH,
+    STORAGE_MISSING_LIST_PATH,
+];
+
+pub const OBJECT_POST_PATHS: &[&str] = &[
+    RESERVE_PATH,
+    COMMIT_PATH,
+    ATTACHMENT_ADD_PATH,
+    ATTACHMENT_UPDATE_PATH,
+    ATTACHMENT_MISSING_SETTLE_PATH,
+    STORAGE_MISSING_SETTLE_PATH,
+    ATTACHMENT_READ_PATH,
+    ATTACHMENT_RELEASE_PATH,
+    REISSUE_PATH,
+];
 
 #[derive(Clone)]
 pub struct ObjectCommands {
@@ -92,6 +112,7 @@ pub fn router(
                 },
             ),
         )
+        .route(REISSUE_PATH, post(reissue::handle))
         .route(
             ATTACHMENT_READ_PATH,
             post(|State(routes): State<Routes>, request| async move {

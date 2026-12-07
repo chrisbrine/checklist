@@ -106,6 +106,7 @@ pub async fn publish_verified_backup(
     .await?;
     let mut work = terminal_success(body);
     work.events.push(event);
+    work.events.push(attention::changed());
     work.protected_refcount = 1;
     work.wake_jobs = true;
     Ok(work)
@@ -136,6 +137,7 @@ pub async fn dismiss_attention(
         Some(proof),
         json!({"failure_id":failure}),
     ));
+    result.events.push(attention::changed());
     Ok(result)
 }
 

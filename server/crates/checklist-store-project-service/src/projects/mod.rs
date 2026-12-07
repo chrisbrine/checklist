@@ -39,7 +39,11 @@ pub async fn project_list(
     db: &mut PgConnection,
     state: &ReadState<'_>,
 ) -> Result<Vec<Value>, Error> {
-    checklist_store_projects::project_list(db, state.grants).await
+    let mut rows = checklist_store_projects::project_list(db, state.grants).await?;
+    if state.owner {
+        checklist_store_projects::workspace::add_labels(db, &mut rows).await?;
+    }
+    Ok(rows)
 }
 
 pub async fn read(

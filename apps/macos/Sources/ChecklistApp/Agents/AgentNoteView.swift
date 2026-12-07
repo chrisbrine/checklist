@@ -1,3 +1,4 @@
+import ChecklistOverview
 import ChecklistTransport
 import SwiftUI
 
@@ -42,7 +43,7 @@ struct AgentNoteView: View {
             if let delivered {
                 if delivered.savedForPickup { Text("Note saved for pickup") }
                 if delivered.evidence.isEmpty { Text("Delivery evidence unavailable") }
-                ForEach(Array(delivered.evidence.enumerated()), id: \.offset) { _, evidence in Text(evidence.display) }
+                ForEach(Array(delivered.evidence.enumerated()), id: \.offset) { _, evidence in AgentDeliveryStatus(evidence) }
             }
             buttons
         }

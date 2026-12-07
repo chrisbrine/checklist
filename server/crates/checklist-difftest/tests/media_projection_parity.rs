@@ -1,5 +1,7 @@
 //! Owner starter adoption and close readiness in the media service.
 
+#[path = "media_projection/bulk_selection.rs"]
+mod bulk_selection;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 

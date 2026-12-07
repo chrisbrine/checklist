@@ -2,6 +2,7 @@ mod codex_exec;
 mod launch;
 mod provider;
 mod provision;
+mod wake;
 
 use checklist_cli_host::shim::supervised::{
     CLI_PATH, bind_supervisor, private_descriptors, signed_process,
@@ -55,8 +56,10 @@ fn require_root(uid: u32, gid: u32) -> io::Result<()> {
 }
 
 async fn listen(store: provision::Store) -> io::Result<()> {
+    store.await_pairing().await?;
     let (_socket, listener) = bind_supervisor()?;
     let store = Arc::new(store);
+    let _hints = wake::start(Arc::clone(&store));
     let mut workers = JoinSet::new();
     loop {
         if workers.len() == 16 {
@@ -65,8 +68,7 @@ async fn listen(store: provision::Store) -> io::Result<()> {
         let (stream, _) = listener.accept().await?;
         let store = Arc::clone(&store);
         workers.spawn(async move {
-            let _ =
-                launch::serve(stream, &store, &launch::Kernel, &provider::Desktop(&store)).await;
+            let _ = launch::serve(stream, store).await;
         });
     }
 }

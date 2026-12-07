@@ -97,7 +97,7 @@ final class AgentActionTests: XCTestCase, @unchecked Sendable {
                 guard case .committed(let id, let data) = final else { return XCTFail("Expected the retained receipt") }
                 let evidence = AgentNoteDestination.evidence(data, session: "selected")
                 XCTAssertEqual(evidence.map(\.title), ["Queued"])
-                XCTAssertEqual(evidence.map(\.display), ["Queued · Provider Accepted · created · updated"])
+                XCTAssertEqual(evidence.map { [$0.outcome, $0.recordedAt, $0.updatedAt] }, [["provider_accepted", "created", "updated"]])
                 try await client.retireFeature(target.draft, commandID: id)
             }
             assertSignedNoteRequests(fixture, committed: committed)

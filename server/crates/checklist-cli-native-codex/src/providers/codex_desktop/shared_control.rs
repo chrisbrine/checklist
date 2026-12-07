@@ -1,3 +1,4 @@
+use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{BrokerBinding, ConversationProofTarget};
 use checklist_client::commands::{
     FRAME_BYTES,
@@ -29,6 +30,7 @@ pub enum SharedRequest {
     Admit {
         thread: Uuid,
         attempt: Uuid,
+        recipient: Option<NativeRecipient>,
     },
     Deliver {
         thread: Uuid,

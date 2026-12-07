@@ -48,7 +48,7 @@ async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> 
     {
         return StatusCode::BAD_REQUEST.into_response();
     }
-    let stream = matches!(request.uri().path(), "/v1/events" | "/mcp");
+    let stream = stream_path(request.uri().path());
     request.extensions_mut().insert(budget.clone());
     if !stream {
         return next.run(request).await;
@@ -77,9 +77,16 @@ pub(super) fn client_egress(router: Router) -> Router {
     router.layer(middleware::from_fn(fence_response))
 }
 
+fn stream_path(path: &str) -> bool {
+    matches!(
+        path,
+        "/v1/events" | "/mcp" | checklist_api::desktop_observations::HINTS_PATH
+    )
+}
+
 async fn fence_response(request: Request, next: Next) -> Response {
     let path = request.uri().path();
-    let streaming = request.method() == Method::GET && matches!(path, "/v1/events" | "/mcp");
+    let streaming = request.method() == Method::GET && stream_path(path);
     let proof_required = streaming
         || match *request.method() {
             Method::POST => path == "/mcp",

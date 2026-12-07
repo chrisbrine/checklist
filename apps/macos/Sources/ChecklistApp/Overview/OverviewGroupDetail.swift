@@ -8,25 +8,27 @@ struct OverviewGroupDetail: View {
     let group: OverviewGroup
     let scope: DashboardScope
     let since: Date
-    let openTicket: (WatchID) -> Void
-    let close: () -> Void
+    let links: Links
 
-    @State private var page: WatchLoad<DashboardWorkspacePage> = .loading
+    @State private var page: DashboardRead<DashboardWorkspacePage>?
     @State private var cursor: String?
     @State private var loaded: Read?
     @State private var refreshID = UUID()
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
-            Button("Overview", systemImage: "chevron.left", action: close).buttonStyle(.link)
-            Text(group.title).checklistFont(.sectionTitle).accessibilityAddTraits(.isHeader)
+            Button("Overview", systemImage: "chevron.left", action: links.close).buttonStyle(.link)
+            if group != .projectCounts {
+                Text(group.title).checklistFont(.sectionTitle).accessibilityAddTraits(.isHeader)
+            }
             contents
         }
         .task(id: read) { await load() }
     }
 
     private var read: Read {
-        .init(scope: scope.stamp, invalidation: scope.invalidation, cursor: cursor.opaqueID, refresh: refreshID)
+        .init(scope: scope.stamp, invalidation: scope.invalidation, cursor: cursor.opaqueID,
+              refresh: refreshID, since: group == .completion ? since : nil)
     }
 
     @ViewBuilder private var contents: some View {
@@ -34,7 +36,8 @@ struct OverviewGroupDetail: View {
             ProgressView("Loading page…")
         } else {
             switch page {
-            case .loading: ProgressView("Loading page…")
+            case .none, .reset: ProgressView("Loading page…")
+            case .empty: Text(group.emptyMessage).foregroundStyle(Color.checklistSecondaryText)
             case .failed(let issue): DashboardReadFailure(issue: issue, retry: { refreshID = UUID() })
             case .loaded(let value): rows(value)
             }
@@ -45,8 +48,15 @@ struct OverviewGroupDetail: View {
         VStack(alignment: .leading, spacing: Spacing.small) {
             Text("\(value.rows.count.formatted()) shown · \(value.total.formatted()) matching")
                 .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
-            OverviewGroupRows(group: group, rows: value.rows, openTicket: openTicket, projectName: projectName)
+            if group == .projectCounts {
+                OverviewProjectCards(projects: scope.projects, counts: value, open: links.openProject)
+            } else {
+                OverviewGroupRows(group: group, rows: value.rows, openTicket: links.openTicket, projectName: projectName)
+            }
             DashboardPagination(previous: move(value.previous), next: move(value.next))
+            if group == .completion, value.next == nil, value.total > 0 {
+                Button("Clear", action: links.clearDigest).buttonStyle(.link)
+            }
         }
     }
 
@@ -64,22 +74,22 @@ struct OverviewGroupDetail: View {
             cursor = nil
             return
         }
-        do {
-            var query = DashboardWorkspaceRequest(surface: group.rawValue, project: scope.project?.project)
-            query.cursor = cursor
-            query.limit = 50
-            if group == .completion { query.since = OverviewDigest.wireTime(since) }
-            let value = try await scope.read(query.query(generation: scope.generation)).decode(WatchValue.self)
-            guard !Task.isCancelled, read == request else { return }
-            page = .loaded(try DashboardWorkspacePage(value, surface: group.rawValue, allowed: scope.allowed))
+        if case .empty = page, loaded?.scope == request.scope, loaded?.refresh == request.refresh {
             loaded = request
-        } catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
-            if !Task.isCancelled, read == request { cursor = nil }
-        } catch {
-            guard !Task.isCancelled, read == request else { return }
-            page = .failed(WatchIssue(error))
-            loaded = request
+            return
         }
+        let result = await group.read(scope: scope, since: since, cursor: cursor)
+        guard !Task.isCancelled, read == request else { return }
+        page = result
+        loaded = request
+        if case .reset = result { cursor = nil }
+    }
+
+    struct Links {
+        let openTicket: (WatchID) -> Void
+        let openProject: (WatchID?) -> Void
+        let clearDigest: () -> Void
+        let close: () -> Void
     }
 }
 
@@ -89,9 +99,10 @@ private extension OverviewGroupDetail {
         let invalidation: UUID
         let cursor: OpaqueID?
         let refresh: UUID
+        let since: Date?
 
         func scopeIsCurrent(_ other: Self) -> Bool {
-            scope == other.scope && invalidation == other.invalidation
+            scope == other.scope && invalidation == other.invalidation && since == other.since
         }
     }
 }

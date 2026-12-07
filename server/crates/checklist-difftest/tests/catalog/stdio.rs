@@ -429,6 +429,7 @@ async fn setup_machine(server: &Assembly) -> Machine {
     let attestor = Attestor::from_pkcs8(material.as_ref()).unwrap();
     let target = fixture_key.target("stdio-setup-machine", KeyPurpose::MachineAttestation);
     let machine = MachineApproval {
+        host: None,
         providers: ["codex".into()].into(),
         workspaces: Vec::new(),
     };

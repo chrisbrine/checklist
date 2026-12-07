@@ -50,6 +50,63 @@ async fn storage_object_authority_rechecks_each_grant_layer() {
     }
 }
 
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "assembled-3i"),
+    ignore = "needs L2: PostgreSQL and broker"
+)]
+async fn storage_full_grant_preserves_persisted_role_fences() {
+    let (server, caller) = evidence_caller("full-authority", "combined").await;
+    let mut tx = server.db.pool.begin().await.unwrap();
+    let session = &caller.issuer_id;
+    sqlx::query(
+        r#"UPDATE checklist.project_grants SET capabilities='["full"]'
+           WHERE project_id=$2 AND issuer_id=(SELECT machine_id FROM checklist.sessions WHERE id=$1)"#,
+    )
+    .bind(session)
+    .bind(PROJECT)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    assert!(object_capability(&mut tx, session, "reviewer", "attachment_read").await);
+
+    for statement in [
+        r#"UPDATE checklist.project_grants SET capabilities='["full"]' WHERE issuer_id=$1"#,
+        r#"UPDATE checklist.identity_workspace_capabilities SET capabilities='["full"]'
+           WHERE workspace_id=(SELECT workspace_id FROM checklist.identity_broker_sessions WHERE session_id=$1)"#,
+        r#"UPDATE checklist.identity_broker_sessions SET attestation=jsonb_set(attestation,'{capabilities}','["full"]')
+           WHERE session_id=$1"#,
+    ] {
+        sqlx::query(statement)
+            .bind(session)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    assert!(object_capability(&mut tx, session, "worker", "attachment_read").await);
+    assert!(!object_capability(&mut tx, session, "reviewer", "attachment_read").await);
+    assert!(!object_capability(&mut tx, session, "worker", "full").await);
+    tx.rollback().await.unwrap();
+}
+
+async fn object_capability(
+    db: &mut sqlx::PgConnection,
+    session: &str,
+    role: &str,
+    action: &str,
+) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM checklist.object_authority($1,$2,false,$3,$4,false))",
+    )
+    .bind(session)
+    .bind(PROJECT)
+    .bind(role)
+    .bind(action)
+    .fetch_one(db)
+    .await
+    .unwrap()
+}
+
 async fn assert_storage_grant_layers(
     server: &Assembly,
     caller: &Credentials,

@@ -11,6 +11,7 @@ use checklist_domain::{identity::Digest, triages::WorkEvent};
 use checklist_store_authority::{self as authority, Subject};
 use checklist_store_core::Error;
 use checklist_store_projects::{Fault, ReadError, id, new_id, revision};
+use checklist_store_review::preparation::prepare_review_reply;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -256,23 +257,8 @@ pub async fn prepare_review_with_archives(
     archives: &super::Archives,
 ) -> std::result::Result<Value, ReadError> {
     let request = id(&args["review_request_id"])?;
-    let task = id(&args["task_id"])?;
-    let provider = text(args, "provider", 40)?;
-    let mut prepared = context_with_archives(db, p, request, args, subject, archives).await?;
-    let work = Review::load(db, p, task, actor(subject)).await?;
-    let policy = policy_for(&work.ticket, &work.settings["policy"]);
-    let supported = policy["roles"]["reviewer"]["providers"]
-        .as_array()
-        .is_some_and(|providers| providers.iter().any(|value| value == provider));
-    if !supported {
-        return Err(Fault::code("POLICY_DENIED").into());
-    }
-    prepared["provider"] = json!(provider);
-    prepared["mode"] = json!("copy_instruction");
-    prepared["review_instruction"] = json!(
-        "Use an independent enrolled conversation. Claim this exact request before reviewing; refresh review context on the claim."
-    );
-    Ok(prepared)
+    let prepared = context_with_archives(db, p, request, args, subject, archives).await?;
+    prepare_review_reply(prepared, args)
 }
 
 async fn insert_request(

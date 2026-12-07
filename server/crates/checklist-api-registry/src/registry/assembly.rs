@@ -91,7 +91,8 @@ impl Registry {
             ..
         } = self.0.as_ref();
         let identity = config.identity.clone();
-        let mut ordinary = checklist_api::identity::router(identity.clone(), *respond)
+        let known = mcp::known_agent_capability;
+        let mut ordinary = checklist_api::identity::router(identity.clone(), *respond, known)
             .merge(host::router(self.clone()))
             .merge(checklist_api::projects::application_router(
                 identity.clone(),

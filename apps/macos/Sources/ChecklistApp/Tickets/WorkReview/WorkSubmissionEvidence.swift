@@ -1,5 +1,6 @@
 import ChecklistOwner
 import ChecklistStyle
+import ChecklistWatchCore
 import SwiftUI
 
 struct WorkSubmissionEvidence: View {
@@ -16,7 +17,6 @@ struct WorkSubmissionEvidence: View {
                 "digest", "acceptance_revision", "attempt_id", "author_principal", "author_session_id", "created_at",
             ])
             decision
-            WorkArtifactReferences(rows: evidence["artifact_refs"].array, ticket: ticket, historical: historical, open: open)
             WorkPlaytestEvidence(bundle: evidence["playtest_bundle"], ticket: ticket, historical: historical, open: open)
             WorkRecordedChecks(rows: evidence["checks"].array)
             WorkEvidenceMeasures(rows: evidence["measures"].array)
@@ -36,16 +36,38 @@ struct WorkSubmissionEvidence: View {
 struct WorkArtifactReferences: View {
     let rows: [WatchValue]
     let ticket: WatchID
-    let historical: Bool
+    let kind: Kind
     let open: (EvidenceTarget) -> Void
 
     var body: some View {
         ForEach(Array(rows.enumerated()), id: \.offset) { _, ref in
-            if let target = EvidenceTarget(ref, ticket: ticket, reference: true, previous: historical) {
+            if let target = kind.target(ref, ticket: ticket) {
                 Button(target.name) { open(target) }.buttonStyle(.link).checklistFont(.body)
-                WorkRecordFacts(value: target.metadata, keys: ["sha256", "object_version"])
+                WorkRecordFacts(value: ref, keys: ["sha256", "object_version", "recorded_at"])
             } else {
-                WorkRecordFacts(value: ref, keys: ["name", "attachment_id", "artifact_id", "sha256"])
+                WorkRecordFacts(value: ref, keys: ["name", "recorded_attachment_id", "attachment_id", "artifact_id",
+                                                   "sha256", "recorded_at", "availability_label"])
+            }
+        }
+    }
+
+    enum Kind {
+        case inspection
+        case submission(Bool)
+        case reviewReport(verifiedAttempt: Bool)
+
+        func target(_ value: WatchValue, ticket: WatchID) -> EvidenceTarget? {
+            switch self {
+            case .inspection:
+                return EvidenceTarget(value, ticket: ticket, reference: true, previous: true)
+            case .submission(let historical):
+                return EvidenceTarget(value, ticket: ticket, reference: true, previous: historical)
+            case .reviewReport(let verifiedAttempt):
+                guard verifiedAttempt, OwnerTicketContext.contains(value, on: ticket),
+                      value.identifier("artifact_id") != nil, value["attachment_id"] == .null,
+                      value["sha256"].string != nil, (value["attachment_revision"].integer ?? 0) > 0,
+                      value["mode"].string == "managed", value["availability"].string == "available" else { return nil }
+                return EvidenceTarget(value, ticket: ticket, reference: true, previous: true)
             }
         }
     }
@@ -73,7 +95,7 @@ private struct WorkPlaytestEvidence: View {
     private func files(_ title: String, rows: [WatchValue]) -> some View {
         VStack(alignment: .leading, spacing: Spacing.tight) {
             Text(title).checklistFont(.captionStrong)
-            WorkArtifactReferences(rows: rows, ticket: ticket, historical: historical, open: open)
+            WorkArtifactReferences(rows: rows, ticket: ticket, kind: .submission(historical), open: open)
         }
     }
 }

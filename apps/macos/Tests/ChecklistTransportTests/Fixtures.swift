@@ -200,7 +200,8 @@ final class ScriptedService: @unchecked Sendable {
         }
     }
 
-    func verifiesCommand(_ request: LoopbackHTTPS.Request, projectIDInBody: Bool = false, commandIDInBody: Bool = false) -> Bool {
+    func verifiesCommand(_ request: LoopbackHTTPS.Request, projectIDInBody: Bool = false, commandIDInBody: Bool = false,
+                         normalizedArguments: [String: Any]? = nil) -> Bool {
         lock.withLock {
             guard let key, let challenge = commandChallenge, request.headers["checklist-device-id"] == issuer,
                   request.headers["authorization"] == "Bearer \(access)",
@@ -217,7 +218,7 @@ final class ScriptedService: @unchecked Sendable {
                 }
             }
             let logical: [String: Any] = ["method": challenge["method"]!, "project_id": challenge["project_id"]!,
-                                         "args": args]
+                                         "args": normalizedArguments ?? args]
             guard let body = try? JSONSerialization.data(withJSONObject: logical, options: [.sortedKeys, .withoutEscapingSlashes]),
                   body.sha256 == digest else { return false }
             commandChallenge = nil

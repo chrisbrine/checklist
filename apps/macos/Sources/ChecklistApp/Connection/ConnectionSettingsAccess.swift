@@ -8,9 +8,15 @@ extension ConnectionModel {
         SettingsContext.Connection(client: settingsClient, identity: identity, status: status)
     }
 
-    func refreshDesktopAlerts(using client: ChecklistClient? = nil) {
+    func refreshDesktopAlerts(
+        using client: ChecklistClient? = nil, changes: [ResourceInvalidation] = [], scope: InstallationScope? = nil
+    ) {
         alertRefresh?.cancel()
         guard let client = client ?? settingsClient, let desktopAlerts else { return }
+        if let scope { desktopAlerts.recordDeliveryEvents(changes, scope: scope) }
+        for change in changes where change.kind == "grant_revoked" || change.kind == "scope_revoked" {
+            if let project = change.projectID { desktopAlerts.revoke(project: project) }
+        }
         let projects = (watcher?.projects.value ?? []).compactMap { row in
             row.value["alert_override"].string.map { (row.id.project.opaqueID, $0) }
         }
@@ -26,11 +32,5 @@ extension ConnectionModel {
         alertRefresh?.cancel()
         alertRefresh = nil
         desktopAlerts?.clear()
-    }
-
-    func revokeDesktopAlerts(_ changes: [ResourceInvalidation]) {
-        for change in changes where change.kind == "grant_revoked" || change.kind == "scope_revoked" {
-            if let project = change.projectID { desktopAlerts?.revoke(project: project) }
-        }
     }
 }

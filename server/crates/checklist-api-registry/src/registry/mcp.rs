@@ -167,6 +167,7 @@ pub(super) use families::registered_command_actions;
 use families::{Tool, find_tool, tools, worker_read};
 mod catalog;
 pub use catalog::catalog_capabilities;
+pub(super) use catalog::known_agent_capability;
 mod calls;
 use calls::ToolCall;
 mod reads;

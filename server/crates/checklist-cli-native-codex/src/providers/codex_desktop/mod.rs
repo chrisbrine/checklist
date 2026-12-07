@@ -107,10 +107,19 @@ pub async fn dispatch(
     target: &Target,
     host: &mut impl CodexHost,
 ) -> Result<Dispatch, DispatchError> {
+    dispatch_hint(machine, target, host, None).await
+}
+
+pub async fn dispatch_hint(
+    machine: &Machine,
+    target: &Target,
+    host: &mut impl CodexHost,
+    message: Option<Uuid>,
+) -> Result<Dispatch, DispatchError> {
     if target.provider != Provider::Codex || !ENABLED {
         return Ok(Dispatch::Pickup);
     }
-    let Some(note) = claim(machine, target).await? else {
+    let Some(note) = claim(machine, target, message).await? else {
         return Ok(Dispatch::NoJob);
     };
     let content = note.content();

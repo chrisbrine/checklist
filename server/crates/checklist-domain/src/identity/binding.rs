@@ -8,6 +8,9 @@ use serde_json::json;
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
+mod host;
+pub use host::{MachineHost, MachinePlatform};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Audience {
@@ -146,6 +149,7 @@ pub struct WorkspaceApproval {
     pub root_fingerprint: Digest,
     pub binding_scope: String,
     pub permission: Permission,
+    #[serde(deserialize_with = "unique_capabilities")]
     pub capabilities: BTreeSet<String>,
 }
 
@@ -154,10 +158,15 @@ pub struct WorkspaceApproval {
 pub struct MachineApproval {
     pub providers: BTreeSet<String>,
     pub workspaces: Vec<WorkspaceApproval>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<MachineHost>,
 }
 
 impl MachineApproval {
     pub fn validate(&self) -> Result<(), InvalidIdentity> {
+        if let Some(host) = &self.host {
+            host.validate()?;
+        }
         if self.providers.is_empty()
             || self.providers.len() > 16
             || !self.providers.iter().all(|name| capability_valid(name))
@@ -201,6 +210,7 @@ pub struct BrokerBinding {
     pub root_fingerprint: Digest,
     pub binding_scope: String,
     pub roles: BTreeSet<String>,
+    #[serde(deserialize_with = "unique_capabilities")]
     pub capabilities: BTreeSet<String>,
 }
 
@@ -322,7 +332,9 @@ impl BrokerBinding {
 }
 
 mod conversation;
-pub use conversation::{ConversationProofTarget, SignedConversationLocation};
+pub use conversation::{
+    ConversationProofTarget, SealedConversationChallenge, SignedConversationLocation,
+};
 
 impl Envelope {
     /// The machine picks a fresh opening key and sends it only over trusted HTTPS.
@@ -422,8 +434,39 @@ pub fn identifier_valid(value: &str) -> bool {
     !value.is_empty() && value.len() <= 512 && !value.chars().any(char::is_control)
 }
 
+pub const FULL_AGENT_CAPABILITY: &str = "full";
+
+pub fn capability_is_full(capabilities: &BTreeSet<String>) -> bool {
+    capabilities.len() == 1 && capabilities.contains(FULL_AGENT_CAPABILITY)
+}
+
 pub fn capabilities_valid(capabilities: &BTreeSet<String>) -> bool {
-    capabilities.len() <= 128 && capabilities.iter().all(|name| capability_valid(name))
+    if capabilities.contains(FULL_AGENT_CAPABILITY) {
+        return capability_is_full(capabilities);
+    }
+    capabilities.iter().all(|name| capability_valid(name))
+}
+
+/// The caller must supply a capability and role from a trusted action declaration.
+pub fn capability_allows(capabilities: &BTreeSet<String>, name: &str, worker: bool) -> bool {
+    name != FULL_AGENT_CAPABILITY
+        && if capabilities.contains(FULL_AGENT_CAPABILITY) {
+            worker && capability_is_full(capabilities)
+        } else {
+            capabilities.contains(name)
+        }
+}
+
+fn unique_capabilities<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeSet<String>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    let count = names.len();
+    let capabilities: BTreeSet<_> = names.into_iter().collect();
+    if capabilities.len() != count {
+        return Err(serde::de::Error::custom("duplicate capability"));
+    }
+    Ok(capabilities)
 }
 
 fn capability_valid(value: &str) -> bool {

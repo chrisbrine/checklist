@@ -9,7 +9,7 @@ checklist-client = { path = "../checklist-client" }
 libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-std"] }
+tokio = { workspace = true, features = ["io-std", "process"] }
 uuid.workspace = true
 
 [lints]

@@ -2,3 +2,4 @@
 
 pub mod owner_inbox;
 pub mod owner_settings_slice;
+pub mod workspace_files;

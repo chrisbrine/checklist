@@ -64,6 +64,7 @@ struct Requirement {
     original_loss: Option<Value>,
     settled_loss: Option<Value>,
     catalog_key: Option<String>,
+    catalog_loss_id: Option<String>,
 }
 
 impl Requirement {
@@ -73,14 +74,19 @@ impl Requirement {
 
     fn view(&self, project: &str, state: &str) -> Value {
         let global = self.family == Family::HistoricalBackupCatalog;
+        let path = self.locator(project).and(self.relative_path.as_deref());
+        let catalog_eligible = self.catalog_loss_id.is_some() && path.is_some();
         let mut view = json!({
             "family":self.family, "record_id":self.record_id,"project_id":(!global).then_some(project),
-            "task_id":self.task_id,"revision":(!global).then_some(self.revision),
-            "relative_path":self.locator(project).and(self.relative_path.as_deref()),
+            "task_id":self.task_id,"revision":(!global || catalog_eligible).then_some(self.revision),
+            "relative_path":path,
             "state":state,
         });
         if let Some(authority) = self.authority_record_id.as_deref() {
             view["authority_record_id"] = json!(authority);
+        }
+        if global {
+            view["settlement_available"] = json!(catalog_eligible && state == "unsettled");
         }
         view
     }
@@ -151,6 +157,20 @@ impl Requirement {
                 .is_some_and(|loss| original_loss_valid(loss, self));
         }
         self.settled_loss.is_some() || self.original_loss.is_some()
+    }
+}
+
+/// Confirm the bytes for an already selected historical catalog are absent.
+pub async fn inspect_catalog(objects: &Objects, raw: Value) -> Result<(), &'static str> {
+    let catalog = Requirement::decode(raw).map_err(|_| "MANAGED_FILE_INSPECTION_FAILED")?;
+    let check = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        catalog.status(objects, ""),
+    );
+    match check.await {
+        Ok(Status::Absent) if catalog.settled_loss.is_none() || catalog.settled() => Ok(()),
+        Ok(Status::Present) => Err("MANAGED_FILE_PRESENT"),
+        _ => Err("MANAGED_FILE_INSPECTION_FAILED"),
     }
 }
 

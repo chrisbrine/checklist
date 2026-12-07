@@ -152,6 +152,18 @@ final class P1DetailFeatureTests: XCTestCase {
         XCTAssertEqual(DetailDeliveryView.deliveryState(.object(["state": .string("acknowledged")])), "Acknowledged")
     }
 
+    @MainActor func testLinkedDeliveryRequiresExactProjectIDAndGeneration() {
+        let selected = DetailDeliveryView.Exact(id: "delivery".opaqueID, generation: "7".opaqueID)
+        let receipt = WatchValue.object(["project_id": .string("p"), "id": .string("delivery"),
+                                         "recipient_authorization_generation": .string("7")])
+        XCTAssertTrue(selected.matches(receipt, project: "p".opaqueID))
+        XCTAssertFalse(selected.matches(receipt, project: "q".opaqueID))
+        for changed in [["id": "other"], ["recipient_authorization_generation": "8"]] {
+            let fields = receipt.fields.merging(changed.mapValues(WatchValue.string)) { _, value in value }
+            XCTAssertFalse(selected.matches(.object(fields), project: "p".opaqueID))
+        }
+    }
+
     func testAttachmentLinkActionsStayWithExactTicketAndLinkState() throws {
         let ticket = WatchID("project", "ticket")
         let link: WatchValue = .object([

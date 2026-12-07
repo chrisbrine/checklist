@@ -9,6 +9,7 @@ struct MediaItemDetail: View {
     let row: MediaRow
     let openTicket: (WatchID) -> Void
     let changed: () -> Void
+    var access = MediaRoundAccess()
 
     @State private var item: WatchValue?
     @State private var issue: String?
@@ -24,7 +25,7 @@ struct MediaItemDetail: View {
             }.frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, Spacing.small)
         }
-        .task(id: refresh) { await load() }
+        .task(id: [access.refresh, refresh]) { await load() }
         .sheet(isPresented: $linking) {
             if let item {
                 MediaTicketLink(api: api, target: .item(item)) { linking = false; reload() }
@@ -42,7 +43,7 @@ struct MediaItemDetail: View {
             } else {
                 MediaRetainedInspection(item: item, client: api.client)
             }
-            MediaItemActions(api: api, header: header, item: item, changed: reload)
+            if access.allowsWrites { MediaItemActions(api: api, header: header, item: item, changed: reload) }
             MediaExamplesView(api: api, round: header, itemID: row.id)
         }
     }
@@ -55,13 +56,14 @@ struct MediaItemDetail: View {
                     openTicket(WatchID(api.project, task))
                 }.buttonStyle(.link)
             }
-            if ["draft", "open"].contains(header["state"].string ?? "") {
+            if access.allowsWrites, ["draft", "open"].contains(header["state"].string ?? "") {
                 Button("Link item ticket…") { linking = true }
             }
         }
     }
 
     private func hasReview(_ item: WatchValue) -> Bool {
+        guard access.allowsWrites else { return false }
         switch header["state"].string {
         case "open": return item["published"].bool == true
         case "draft":

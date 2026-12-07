@@ -6,6 +6,17 @@ enum MediaStarter: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
+    var wireID: String {
+        switch self {
+        case .generic: "generic"
+        case .story: "text"
+        case .animation: "animation"
+        case .video: "video"
+        case .animationVideo: "animation_video"
+        case .audio: "audio"
+        }
+    }
+
     // The same six draft definitions as the old app. Adoption still requires
     // the exact server-issued draft ID and observation token.
     func schema(title: String) -> WatchValue {

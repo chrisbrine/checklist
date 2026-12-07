@@ -42,7 +42,7 @@ struct WorkspaceCommands: Commands {
     private var active: WorkspaceWindowState { focused ?? runtime.windows.primary }
 
     private var canMove: Bool {
-        guard active.destination == .tickets, active.watcher.tab == .tickets else { return false }
+        guard active.destination == .tickets, active.watcher.tab == .tickets, !active.reviewsMedia else { return false }
         return traversal?.canMove ?? (active.watcher.tickets.value?.tasks.isEmpty == false)
     }
 
@@ -65,6 +65,7 @@ struct WorkspaceCommands: Commands {
     }
 
     private func navigate(_ destination: WorkspaceDestination) {
+        active.mediaProject = nil
         active.destination = destination
         ensureWorkspace()
     }

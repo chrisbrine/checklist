@@ -14,6 +14,7 @@ struct OwnerRequestView: View {
     @State private var draft = RequestDraft()
     @State private var inspected = Set<EvidenceTarget>()
     @State private var issue: String?
+    @State private var unavailable = false
     @State private var busy = false
     @State private var receipt: OwnerResult?
     @State private var retiredDraft: DraftScope?
@@ -82,6 +83,7 @@ struct OwnerRequestView: View {
 
     @ViewBuilder private var requestContent: some View {
         if let request { form(request) }
+        else if unavailable { Text("No request available").foregroundStyle(.secondary) }
         else if issue == nil { ProgressView("Opening request…") }
         Button("Check for changes") { Task { await refresh() } }.disabled(busy)
     }
@@ -90,11 +92,19 @@ struct OwnerRequestView: View {
             let targets = request.evidence + request.previousEvidence
             OwnerInspectionView(targets: targets, client: client, inspected: $inspected)
                 .id(targets)
+            ForEach(Array(request.unretainedEvidence.enumerated()), id: \.offset) { _, record in unretainedFile(record) }
         } attachments: {
             ForEach(request.fileQuestions, id: \.id.opaqueID) { question in
                 fileFields(question, for: request)
             }
         }
+    }
+
+    private func unretainedFile(_ record: WatchValue) -> some View {
+        LabeledContent(record["name"].string ?? "Recorded file") {
+            Text(["File not retained", record["sha256"].string, record["recorded_at"].string]
+                .compactMap { $0 }.joined(separator: " · ")).textSelection(.enabled)
+        }.checklistFont(.caption)
     }
     private func unavailable(for request: OwnerRequest) -> Set<RequestResponse> {
         Set(request.allowed.filter { response in
@@ -132,6 +142,7 @@ struct OwnerRequestView: View {
             TextField("Attachment explanation (optional)",
                       text: Binding(get: { draft.fileNotes[id] ?? "" }, set: { draft.fileNotes[id] = $0 }),
                       axis: .vertical)
+                .accessibilityLabel("Attachment explanation for \(question.prompt)")
                 .textFieldStyle(.roundedBorder)
         }
         Button(failedUploads[id] != nil ? "Choose the same file to retry…" : "Choose and upload file…") {
@@ -158,6 +169,7 @@ struct OwnerRequestView: View {
             let latest = try await OwnerReadNamespace.$current.withValue(readNamespace) {
                 try await OwnerRequest.read(client, entry: entry)
             }
+            try Task.checkCancellation()
             if let request, request.draftScope != latest.draftScope {
                 if retiredDraft != request.draftScope { try await save(draft, for: request) }
                 changed = latest
@@ -174,9 +186,21 @@ struct OwnerRequestView: View {
                     if try await latest.consume(result, using: client) { retiredDraft = latest.draftScope }
                 }
             }
+            unavailable = false
             issue = nil
         } catch is CancellationError { return }
-        catch { issue = ownerIssue(error) }
+        catch { presentReadFailure(error) }
+    }
+
+    private func presentReadFailure(_ error: any Error) {
+        unavailable = (error as? ClientError)?.isUnavailableProjection == true
+        if unavailable || WatchIssue(error) == .denied {
+            request = nil
+            changed = nil
+            receipt = nil
+            inspected = []
+        }
+        issue = unavailable ? nil : ownerIssue(error)
     }
 
     private func reconcile(_ old: OwnerRequest, to current: OwnerRequest) async {
@@ -223,8 +247,10 @@ struct OwnerRequestView: View {
         didSend()
         await refresh()
     }
+}
 
-    private func stage(_ url: URL, request: OwnerRequest, question: RequestFileQuestion) async {
+private extension OwnerRequestView {
+    func stage(_ url: URL, request: OwnerRequest, question: RequestFileQuestion) async {
         await perform {
             let key = question.id.opaqueID
             let retry = failedUploads[key].flatMap { $0.file == url && $0.request.fence == request.fence ? $0 : nil }
@@ -241,7 +267,7 @@ struct OwnerRequestView: View {
         }
     }
 
-    private func recoverFile(_ pending: AnswerFileUpload.Pending, for request: OwnerRequest) async {
+    func recoverFile(_ pending: AnswerFileUpload.Pending, for request: OwnerRequest) async {
         guard changed == nil else { return }
         await perform {
             guard let uploaded = try await pending.recover(using: client, request: request) else {
@@ -254,7 +280,7 @@ struct OwnerRequestView: View {
         }
     }
 
-    private func perform(_ operation: () async throws -> Void) async {
+    func perform(_ operation: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
@@ -262,7 +288,7 @@ struct OwnerRequestView: View {
         do { try await operation() } catch { issue = ownerIssue(error) }
     }
 
-    private func add(_ file: AnswerFile, to questionID: String) {
+    func add(_ file: AnswerFile, to questionID: String) {
         var files = draft.files[questionID.opaqueID] ?? []
         if !files.contains(file) { files.append(file) }
         draft.files[questionID.opaqueID] = files

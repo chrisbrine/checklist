@@ -22,8 +22,6 @@ struct TicketConversationList: View {
             rows
             if let issue { Text(issue).checklistFont(.caption).foregroundStyle(.secondary) }
             if let notice { Text(notice).checklistFont(.caption).foregroundStyle(.secondary) }
-            Text("Native delivery readiness is unavailable to this owner device.")
-                .checklistFont(.caption).foregroundStyle(.secondary)
         }
         .checklistCard(padding: Spacing.control)
         .task(id: revision) { await refresh() }
@@ -62,6 +60,10 @@ struct TicketConversationList: View {
             Text(session.proofLabel).checklistFont(.caption)
             if session.binding == "exclusive_stdio" { Text("Exclusive provider channel").checklistFont(.caption) }
             DisclosureGroup("Session details") { sessionDetails(session) }.checklistFont(.caption)
+            if let address = session.readinessAddress {
+                ConversationReadinessView(address: address, provider: session.provider, client: client,
+                                          selected: { visible && stillSelected }).id(address)
+            }
             if let provider { openAppButton(provider, session: session) }
             if let access = session.access {
                 ConversationAccessControls(access: access, client: client, selected: { visible && stillSelected }) {

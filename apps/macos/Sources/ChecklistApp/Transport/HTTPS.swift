@@ -11,6 +11,13 @@ public enum ClientError: Error, Equatable, Sendable {
     case ownerProofRefused(String?)
     case outcomeUnknown(String)
 
+    package var isUnavailableProjection: Bool {
+        switch self {
+        case .refused(404, nil), .refused(404, "NOT_FOUND"), .refused(501, _): true
+        default: false
+        }
+    }
+
     static func network(_ error: Error) -> Error {
         if error is CancellationError { return error }
         guard let error = error as? URLError else { return error }

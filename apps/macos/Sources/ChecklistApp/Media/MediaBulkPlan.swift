@@ -75,3 +75,99 @@ struct MediaBulkPlan {
 
     private func ids(_ key: String) -> [String] { operation[key].array.compactMap(\.string) }
 }
+
+struct MediaBulkChoice {
+    let disposition: MediaDisposition
+    let note: String
+    let undecidedOnly: Bool
+}
+
+struct MediaBulkPreview {
+    let snapshot: WatchValue
+    let query: MediaBulkSelection
+    let choice: MediaBulkChoice
+    let items: [WatchValue]
+    let rows: [MediaRow]
+    let omissions: [MediaBulkOmission: Int64]
+    let agentChanges: Int
+
+    var omitted: Int64 { omissions.values.reduce(0, +) }
+
+    init(snapshot: WatchValue, query: MediaBulkSelection, choice: MediaBulkChoice,
+         drafts: [OpaqueID: WatchValue] = [:]) throws {
+        self.snapshot = snapshot
+        self.query = query
+        self.choice = choice
+        var entries: [WatchValue] = []
+        var shown: [MediaRow] = []
+        var leftOut: [MediaBulkOmission: Int64] = [.unpublished: snapshot["unpublished"].integer ?? 0]
+        var changes = 0
+        for row in try snapshot.requireArray("entries") {
+            let id = try row.requiredText("item_id")
+            let draft = drafts[id.opaqueID] ?? .null
+            switch Self.entry(row, draft: draft, choice: choice) {
+            case .failure(let reason): leftOut[reason, default: 0] += 1
+            case .success(let entry):
+                entries.append(try .object(MediaBulkPlan.entry(row).fields.merging(entry) { _, value in value }))
+                shown.append(try MediaRow(row, key: "item_id"))
+                if choice.disposition != .changesRequested, row["agent_suggestions"].array.contains(.string("changes_requested")) {
+                    changes += 1
+                }
+            }
+        }
+        items = entries
+        rows = shown
+        omissions = leftOut
+        agentChanges = changes
+    }
+
+    var arguments: [String: WatchValue] {
+        get throws {
+            var fields = try Self.fence(snapshot)
+            fields["items"] = .array(items)
+            fields["disposition"] = .string(choice.disposition.id)
+            let note = choice.note.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !note.isEmpty { fields["note"] = .string(note) }
+            return fields
+        }
+    }
+
+    static func fence(_ shown: WatchValue) throws -> [String: WatchValue] {
+        guard shown["state"].string == "open", shown["context_attention"].bool != true else { throw WatchIssue.changed }
+        return ["round_id": .string(try shown.requiredText("round_id")),
+                "expected_revision": .integer(try shown.requiredRevision("expected_revision")),
+                "observed_context_token": .string(try shown.requiredText("observed_context_token")),
+                "manifest_id": .string(try shown.requiredText("manifest_id")),
+                "manifest_digest": .string(try shown.requiredText("manifest_digest"))]
+    }
+
+    private static func entry(_ row: WatchValue, draft: WatchValue, choice: MediaBulkChoice)
+        -> Result<[String: WatchValue], MediaBulkOmission> {
+        let disposition = row["disposition"].string
+        if disposition == choice.disposition.id { return .failure(.sameDecision) }
+        if choice.undecidedOnly, !["pending", "stale"].contains(disposition ?? "") { return .failure(.otherDecision) }
+        if MediaListOptions.hasNote(draft) { return .failure(.unsentNote) }
+        let candidates = row["candidate_ids"].array
+        if choice.disposition == .accepted {
+            guard let winner = winner(row, draft: draft, candidates: candidates) else { return .failure(.needsTake) }
+            return .success(["winner_id": winner])
+        }
+        return .success(choice.disposition == .changesRequested && candidates.count > 1 ? ["none_fit": .boolean(true)] : [:])
+    }
+
+    private static func winner(_ row: WatchValue, draft: WatchValue, candidates: [WatchValue]) -> WatchValue? {
+        if candidates.count == 1 { return candidates[0].string?.isEmpty == false ? candidates[0] : nil }
+        let chosen = draft["winner_id"]
+        guard draft["target_id"] == row["target_id"], draft["review_basis_signature"] == row["review_basis_signature"],
+              chosen.string?.isEmpty == false, candidates.contains(chosen) else { return nil }
+        return chosen
+    }
+}
+
+enum MediaBulkOmission: String, CaseIterable, Error {
+    case unpublished = "unpublished"
+    case sameDecision = "already have this decision"
+    case otherDecision = "already have another decision"
+    case unsentNote = "have an unsent note"
+    case needsTake = "need an exact take choice"
+}

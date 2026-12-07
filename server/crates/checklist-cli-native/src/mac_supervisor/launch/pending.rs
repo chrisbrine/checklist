@@ -1,5 +1,6 @@
 use super::{Admission, acknowledge_admission};
 use crate::{desktop_providers::claude::macos::ProofRelay, machine_host::mac_channel};
+use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{
     BrokerBinding, ConversationProofTarget,
     mcp::channel::{read_frame, write_frame},
@@ -30,7 +31,10 @@ enum Control {
         attempt: Uuid,
     },
     Confirm,
-    Admit,
+    Admit {
+        #[serde(default)]
+        recipient: Option<NativeRecipient>,
+    },
 }
 
 pub(super) struct Delivery {
@@ -83,7 +87,7 @@ impl Delivery {
         channel: &UnixStream,
         deadline: Instant,
         check: impl Fn() -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<NativeRecipient>> {
         let verify = || check().and_then(|()| require_deadline(deadline));
         timeout_at(deadline, self.exchange_until(control, channel, verify)).await?
     }
@@ -93,7 +97,7 @@ impl Delivery {
         control: &mut UnixStream,
         channel: &UnixStream,
         check: impl Fn() -> io::Result<()>,
-    ) -> io::Result<()> {
+    ) -> io::Result<Option<NativeRecipient>> {
         let mut control = BufReader::new(control);
         mac_channel::first_ready(
             confirm(&mut control, async || self.relay.verify_peer(&check).await),
@@ -102,12 +106,15 @@ impl Delivery {
         .await?;
         self.deliver(&mut control, &check).await?;
         confirm(&mut control, async || check()).await?;
-        let admit = read(&mut control).await?;
-        if !matches!(admit, Control::Admit) || !control.buffer().is_empty() {
+        let Control::Admit { recipient } = read(&mut control).await? else {
+            return Err(refused());
+        };
+        if !control.buffer().is_empty() {
             return Err(refused());
         }
         acknowledge_admission(channel, &check).await?;
-        write_frame(control.get_mut(), &json!({"proof_admitted":true})).await
+        write_frame(control.get_mut(), &json!({"proof_admitted":true})).await?;
+        Ok(recipient)
     }
 
     async fn deliver(
@@ -142,7 +149,7 @@ impl Delivery {
 pub(super) struct Callback {
     attempt: Uuid,
     path: PathBuf,
-    _socket: UnixListener,
+    socket: UnixListener,
 }
 
 impl Callback {
@@ -153,10 +160,16 @@ impl Callback {
         let callback = Self {
             attempt,
             path,
-            _socket: socket,
+            socket,
         };
         fs::set_permissions(&callback.path, fs::Permissions::from_mode(0o622))?;
         Ok(callback)
+    }
+
+    pub(super) fn listener(&self) -> io::Result<tokio::net::UnixListener> {
+        let socket = self.socket.try_clone()?;
+        socket.set_nonblocking(true)?;
+        tokio::net::UnixListener::from_std(socket)
     }
 }
 

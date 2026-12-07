@@ -10,7 +10,7 @@ extension PrivateStorage {
     func write(_ data: Data, to account: String) throws { try update(account) { _ in data } }
 }
 
-struct PrivateFileStore: PrivateStorage {
+package struct PrivateFileStore: PrivateStorage {
     let root: URL
     let bundleID: String
 
@@ -33,6 +33,24 @@ struct PrivateFileStore: PrivateStorage {
     static func application(bundleID: String) -> Self {
         let root = URL.applicationSupportDirectory.appending(path: bundleID, directoryHint: .isDirectory)
         return .init(root: root, bundleID: bundleID)
+    }
+    package static func localComputerID() throws -> String {
+        try application(bundleID: Bundle.main.bundleIdentifier ?? "org.checklist.app.remote-dev").stableComputerID()
+    }
+    func stableComputerID() throws -> String {
+        let account = "local-computer-id"
+        if let existing = try read(account) { return try Self.computerID(existing) }
+        try update(account) { existing in
+            if let existing { _ = try Self.computerID(existing); return existing }
+            return Data(UUID().uuidString.lowercased().utf8)
+        }
+        guard let saved = try read(account) else { throw ClientError.fileStore(EIO) }
+        return try Self.computerID(saved)
+    }
+    private static func computerID(_ bytes: Data) throws -> String {
+        guard let id = String(data: bytes, encoding: .utf8), id.isWireUUID,
+              id != "00000000-0000-0000-0000-000000000000" else { throw ClientError.fileStore(EINVAL) }
+        return id
     }
 
     func lockExistingRoot() throws -> FileHandle {

@@ -6,7 +6,7 @@ use super::SourceCapture;
 use super::source::{CaptureFailure, receipt_failure, refusal, stage_failure};
 use super::source_upload::{complete_upload, transfer_request, upload_command};
 use crate::commands::{BrokerBinding, Digest, Error, Session, canonical_id};
-use checklist_domain::identity::identifier_valid;
+use checklist_domain::identity::{capability_allows as allows, identifier_valid};
 use reqwest::{StatusCode, header};
 use serde_json::{Map, Value, json};
 use std::{
@@ -77,7 +77,7 @@ impl Asset {
             Ok(intent) => intent,
             Err(_) => return reply(id, refusal("INVALID_INPUT")),
         };
-        if !binding.roles.contains("worker") || !binding.capabilities.contains(self.name()) {
+        if !binding.roles.contains("worker") || !allows(&binding.capabilities, self.name(), true) {
             return reply(id, refusal("FORBIDDEN"));
         }
         let Some(source) = check.source else {

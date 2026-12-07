@@ -45,10 +45,11 @@ struct WatchInvalidations {
     let grantChanged: Bool
     let refreshProjects: Bool
     let changed: Bool
+    let storageChanged: Bool
 
     init(_ bootstrap: WorkspaceBootstrap?, _ changes: [ResourceInvalidation]) {
         self.bootstrap = bootstrap != nil
-        global = bootstrap != nil || changes.contains { $0.projectID == nil }
+        global = bootstrap != nil || changes.contains { $0.projectID == nil && !Self.storageOnlyEvents.contains($0.kind) }
         revoked = Set(changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }
             .compactMap { $0.projectID.opaqueID })
         affected = Set(changes.compactMap { $0.projectID.opaqueID })
@@ -56,8 +57,16 @@ struct WatchInvalidations {
         refreshProjects = global || !revoked.isEmpty || changes.contains {
             ["project", "grant"].contains($0.entityKind ?? "")
         }
-        changed = bootstrap != nil || !changes.isEmpty
+        changed = bootstrap != nil || changes.contains { !Self.storageOnlyEvents.contains($0.kind) }
+        storageChanged = bootstrap != nil || grantChanged || !revoked.isEmpty || changes.contains {
+            $0.kind == "reconnect" || Self.storageOnlyEvents.contains($0.kind)
+        }
     }
+
+    private static let storageOnlyEvents: Set<String> = [
+        "backup_attention_changed", "backup_attention_dismissed", "backup_created", "backup_pruned",
+        "backup_retention_deferred", "restore_copy_created"
+    ]
 
     var scopeChanged: Bool { bootstrap || grantChanged || !revoked.isEmpty }
 

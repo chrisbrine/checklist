@@ -1,5 +1,6 @@
 import ChecklistOwner
 import ChecklistTransport
+import ChecklistWatchCore
 import Foundation
 
 public struct WorkReviewSnapshot: Sendable {
@@ -54,9 +55,24 @@ public struct WorkReviewSnapshot: Sendable {
     }
 
     func rows(_ collection: String) -> [WatchValue] {
-        let primary = context[collection].array
-        let rows = primary.isEmpty ? context["collections"][collection].array : primary
-        return rows.map(workRecord).filter(acceptsScopedRecord)
+        if case .object = context["collections"] {
+            return context["collections"][collection].array.filter { OwnerTicketContext.contains($0, on: ticket) }
+        }
+        return context[collection].array.map(workRecord).filter(acceptsScopedRecord)
+    }
+
+    var recordedSubmissions: [WatchValue] {
+        rows("manifests") + ["reviews", "review_requests", "findings"].flatMap { family in
+            rows(family).compactMap { row in
+                (row.identifier("manifest_id") ?? row.identifier("first_manifest_id")).map { .object(["id": .string($0)]) }
+            }
+        }
+    }
+
+    func canWaive(_ finding: WatchValue) -> Bool {
+        OwnerTicketContext.contains(finding, on: ticket) && finding["state"].string == "open" &&
+            finding.identifier("id") != nil && (finding["revision"].integer ?? 0) > 0 &&
+            context["collections"]["findings"].array.contains(finding)
     }
 
     func acceptsScopedRecord(_ value: WatchValue) -> Bool {

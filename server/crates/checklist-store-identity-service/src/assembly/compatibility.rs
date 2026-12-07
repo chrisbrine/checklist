@@ -1,5 +1,6 @@
 mod policy_acknowledge;
 mod policy_apply;
+mod session_update;
 
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
@@ -46,7 +47,7 @@ impl CompatibilityWrite {
     ) -> Result<Value, Fault> {
         let project = &self.project;
         let fields: &[&str] = match self.method {
-            "session_update" => &["state", "observation", "expected_revision"],
+            "session_update" => &["state", "observation", "expected_revision", "roles"],
             "policy_propose" => &["policy", "mode"],
             "policy_apply" => &[
                 "policy",
@@ -62,6 +63,8 @@ impl CompatibilityWrite {
                 "task_id",
                 "reason",
                 "expected_revision",
+                "expected_attempt_revision",
+                "policy_revision",
             ],
             "project_icon_clear" => &["expected_revision"],
             _ => return Err(Fault::code("NOT_FOUND")),
@@ -85,55 +88,6 @@ impl CompatibilityWrite {
             "project_icon_clear" => self.clear_icon(db, &current, events).await,
             _ => Err(Fault::code("NOT_FOUND")),
         }
-    }
-
-    async fn update_session(
-        &self,
-        db: &mut PgConnection,
-        events: &mut Vec<checklist_store_events::EventDraft>,
-    ) -> Result<Value, Fault> {
-        let args = &self.args;
-        let session = &self.actor.issuer;
-        if args.get("state").is_some()
-            && !matches!(args["state"].as_str(), Some("active" | "connected"))
-        {
-            return Err(Fault::code("FORBIDDEN"));
-        }
-        let observation = args
-            .get("observation")
-            .map(|value| {
-                let bytes = serde_json::to_vec(value).map_err(|_| Error::InvalidInput)?;
-                if !matches!(value, Value::Object(_) | Value::String(_)) || bytes.len() > 8192 {
-                    return Err(Error::InvalidInput);
-                }
-                Ok(value)
-            })
-            .transpose()?;
-        let revision = args["expected_revision"]
-            .as_i64()
-            .filter(|r| *r > 0)
-            .ok_or(Error::InvalidInput)?;
-        let data: Option<Value> = sqlx::query_scalar(
-            "UPDATE checklist.sessions s SET revision=s.revision+1,last_seen=statement_timestamp(),
-                 details=s.details || jsonb_strip_nulls(jsonb_build_object('observation',$5::jsonb))
-             FROM checklist.session_projects sp
-             WHERE s.id=$1 AND s.revision=$2 AND s.authorization_generation=$3
-               AND s.state='active' AND s.ended_at IS NULL AND sp.project_id=$4
-               AND sp.session_id=s.id AND sp.generation=$3 AND sp.status='active'
-             RETURNING jsonb_strip_nulls(jsonb_build_object('id',s.id,'project_id',sp.project_id,
-               'revision',s.revision,'label',s.details->>'label','provider',s.provider,
-               'state',s.state,'last_seen',s.last_seen,'authorization_generation',s.authorization_generation::text))",
-        ).bind(session).bind(revision).bind(self.actor.generation).bind(&self.project)
-            .bind(observation).fetch_optional(db).await?;
-        let data = data.ok_or_else(|| Fault::code("REVISION_CONFLICT"))?;
-        events.push(self.actor.event(
-            &self.project,
-            (session, "session"),
-            "session_updated",
-            revision + 1,
-            json!({}),
-        ));
-        Ok(data)
     }
 
     async fn propose_policy(

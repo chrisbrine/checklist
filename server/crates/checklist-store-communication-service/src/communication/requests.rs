@@ -39,6 +39,35 @@ struct Target {
 }
 
 impl Target {
+    async fn capture_inspection(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        task: &str,
+    ) -> Result<Value, Fault> {
+        let snapshot = self.recorded_inspection()?;
+        if snapshot.is_null() {
+            return Ok(snapshot);
+        }
+        let mut exact = checklist_store_projects::inspection_snapshot::capture(
+            db,
+            project,
+            task,
+            &json!([snapshot]),
+        )
+        .await?;
+        Ok(exact.pop().unwrap_or(snapshot))
+    }
+
+    fn recorded_inspection(&self) -> Result<Value, Error> {
+        let Some((attachment, digest)) = self.attachment.as_ref().zip(self.digest.as_deref())
+        else {
+            return Ok(Value::Null);
+        };
+        Ok(json!({"artifact_id":attachment,"name":attachment,
+            "sha256":Digest::from_slice(digest).map_err(|_| Error::Conflict)?}))
+    }
+
     async fn bind(
         &self,
         db: &mut PgConnection,
@@ -217,6 +246,7 @@ async fn create(
     let target = bind_target(db, work.project, task, &form).await?;
     let mut detail = covered_answers(db, work.project, task, &form, args).await?;
     detail["form_identity"] = json!(form_identity(&form)?);
+    detail["target_inspection"] = target.capture_inspection(db, work.project, task).await?;
     check_blocking(db, work.project, task, None, &form).await?;
     checklist_store_core::lock_record_order(db).await?;
     sqlx::query("INSERT INTO checklist.human_requests(project_id,id,revision,task_id,requester_kind,requester_label,
@@ -337,9 +367,14 @@ fn remember_form(
     detail: &mut Value,
     form: &Value,
     revision: i64,
+    target: &Target,
     args: &Value,
 ) -> Result<(), Fault> {
     let mut old = form.clone();
+    old["target_inspection"] = match detail.get("target_inspection") {
+        Some(recorded) => recorded.clone(),
+        None => target.recorded_inspection()?,
+    };
     old["form_revision"] = json!(revision);
     old["form_identity"] = detail["form_identity"].clone();
     old["reason"] = json!(optional_text(args, "reason", 8000)?.unwrap_or_default());

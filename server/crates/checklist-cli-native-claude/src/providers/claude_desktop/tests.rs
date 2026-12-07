@@ -1,21 +1,24 @@
 use super::*;
 use checklist_client::commands::Error as ClientError;
 use serde_json::Value;
-use std::cell::{Cell, RefCell};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
 
 #[derive(Default)]
 struct Service {
     lose_first_result: bool,
     observation_failures: usize,
     fallback_failures: usize,
-    results: RefCell<Vec<Record>>,
-    observation_attempts: RefCell<Vec<Value>>,
-    observations: RefCell<Vec<Value>>,
+    results: Mutex<Vec<Record>>,
+    observation_attempts: Mutex<Vec<Value>>,
+    observations: Mutex<Vec<Value>>,
 }
 
 impl OutcomeSink for Service {
     async fn result(&self, receipt: &Receipt, result: &Value) -> Result<bool, DispatchError> {
-        let mut results = self.results.borrow_mut();
+        let mut results = self.results.lock().unwrap();
         results.push((
             receipt.delivery,
             receipt.lease,
@@ -27,7 +30,7 @@ impl OutcomeSink for Service {
         }
         let uncertain = result["kind"] == "uncertain";
         if uncertain {
-            assert_eq!(self.observation_attempts.borrow().len(), 3);
+            assert_eq!(self.observation_attempts.lock().unwrap().len(), 3);
         }
         if uncertain && results.len() <= self.fallback_failures + 1 {
             return Err(ClientError::Network.into());
@@ -37,15 +40,15 @@ impl OutcomeSink for Service {
 
     async fn observation(&self, _: &Target, observation: &Value) -> Result<bool, DispatchError> {
         assert!(
-            !self.results.borrow().is_empty(),
+            !self.results.lock().unwrap().is_empty(),
             "observation preceded the result"
         );
-        let mut attempts = self.observation_attempts.borrow_mut();
+        let mut attempts = self.observation_attempts.lock().unwrap();
         attempts.push(observation.clone());
         if attempts.len() <= self.observation_failures {
             return Err(ClientError::Network.into());
         }
-        self.observations.borrow_mut().push(observation.clone());
+        self.observations.lock().unwrap().push(observation.clone());
         Ok(true)
     }
 }
@@ -56,7 +59,7 @@ struct Host<'a> {
     endpoint: &'a Endpoint,
     message: Uuid,
     reply: bool,
-    writes: Cell<usize>,
+    writes: AtomicUsize,
 }
 
 impl ClaudeHost for Host<'_> {
@@ -69,7 +72,7 @@ impl ClaudeHost for Host<'_> {
     }
 
     async fn write(&self, endpoint: &Endpoint, _: &[u8]) -> PeerWrite {
-        self.writes.set(self.writes.get() + 1);
+        self.writes.fetch_add(1, Ordering::Relaxed);
         let frame = if self.reply {
             json!({"type":"user","message":{"content":
                 format!("CHECKLIST_REPLY {}: Synthetic reply", self.message)}})
@@ -104,8 +107,8 @@ impl ClaudeHost for Host<'_> {
             .await
             .unwrap()
         );
-        assert!(self.service.results.borrow().is_empty());
-        assert!(self.service.observations.borrow().is_empty());
+        assert!(self.service.results.lock().unwrap().is_empty());
+        assert!(self.service.observations.lock().unwrap().is_empty());
         PeerWrite::Written
     }
 }
@@ -176,11 +179,11 @@ impl ResultState<'_> {
             observation["status"] = json!("held");
         }
         assert_eq!(
-            *self.service.observations.borrow(),
+            *self.service.observations.lock().unwrap(),
             vec![observation.clone()]
         );
         assert_eq!(
-            *self.service.observation_attempts.borrow(),
+            *self.service.observation_attempts.lock().unwrap(),
             vec![observation; observation_failures + 1]
         );
     }
@@ -190,7 +193,7 @@ impl ResultState<'_> {
             dispatched,
             Err(DispatchError::Client(ClientError::Network))
         ));
-        assert!(self.service.observations.borrow().is_empty());
+        assert!(self.service.observations.lock().unwrap().is_empty());
         let pending = self
             .receipts
             .unresolved(self.target)
@@ -200,7 +203,7 @@ impl ResultState<'_> {
             Dispatch::TransportWritten
         );
         assert_eq!(
-            *self.service.results.borrow(),
+            *self.service.results.lock().unwrap(),
             vec![self.expected.clone(), self.expected.clone()]
         );
     }
@@ -211,12 +214,12 @@ impl ResultState<'_> {
         reply: bool,
     ) -> bool {
         assert_eq!(
-            self.service.observation_attempts.borrow().len(),
+            self.service.observation_attempts.lock().unwrap().len(),
             3,
             "bounded retries before the next dispatch"
         );
         assert_eq!(dispatched.unwrap(), Dispatch::Uncertain);
-        assert!(self.service.observations.borrow().is_empty());
+        assert!(self.service.observations.lock().unwrap().is_empty());
         let evidence = if reply {
             json!({"stage":"native_reply_record_failed","failed_write":"native_reply_record",
                 "route_generation":"1","attempts":3})
@@ -235,7 +238,7 @@ impl ResultState<'_> {
         let failures = self.service.fallback_failures;
         results.extend(std::iter::repeat_n(uncertain, (failures + 1).min(3)));
         assert_eq!(
-            *self.service.results.borrow(),
+            *self.service.results.lock().unwrap(),
             results,
             "persist observation uncertainty after the bounded retries"
         );
@@ -251,7 +254,7 @@ impl ResultState<'_> {
             reconcile(self.service, &pending).await.unwrap(),
             Dispatch::TransportWritten
         );
-        assert_eq!(*self.service.results.borrow(), results);
+        assert_eq!(*self.service.results.lock().unwrap(), results);
         true
     }
 }
@@ -278,7 +281,7 @@ async fn early_callback(
         endpoint: &endpoint,
         message,
         reply,
-        writes: Cell::new(0),
+        writes: AtomicUsize::new(0),
     };
     let receipt = receipt(target.clone(), endpoint.clone(), message, reply);
     let expected = (
@@ -308,15 +311,15 @@ async fn early_callback(
     } else if observation_failures == 3 {
         let reconciled = state.check_observation_failure(dispatched, reply).await;
         if !reconciled {
-            assert_eq!(host.writes.get(), 1);
+            assert_eq!(host.writes.load(Ordering::Relaxed), 1);
             return;
         }
     } else {
         assert_eq!(dispatched.unwrap(), Dispatch::TransportWritten);
-        assert_eq!(*service.results.borrow(), vec![expected.clone()]);
+        assert_eq!(*service.results.lock().unwrap(), vec![expected.clone()]);
     }
     assert!(receipts.unresolved(&target).is_none());
-    assert_eq!(host.writes.get(), 1);
+    assert_eq!(host.writes.load(Ordering::Relaxed), 1);
     state.check_observation(message, reply, observation_failures);
 }
 

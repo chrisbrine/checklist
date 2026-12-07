@@ -1,11 +1,25 @@
 import Foundation
 
-struct MachineApprovalIntent: Sendable {
-    let approval: OwnerIntent
-    let installation: OwnerInstallation
-    let digest: String
+package struct MachineApprovalIntent: Sendable {
+    package enum Policy: Equatable, Sendable { case cli, mac }
+    package let approval: OwnerIntent
+    package let installation: OwnerInstallation
+    package let digest: String
 
-    init(_ bytes: Data, digest: String, epoch: String) throws {
+    package init(_ bytes: Data, digest: String, epoch: String, policy: Policy = .cli) throws {
+        let envelope = try Self.envelope(bytes, digest: digest, epoch: epoch)
+        let body = try Self.object(envelope.body, keys: ["purpose", "target", "machine"])
+        try Self.validateGrant(body, policy: policy)
+        installation = envelope.installation
+        self.digest = digest
+        approval = OwnerIntent(method: "POST /v1/auth/machines/enrollments",
+                               target: .init(projectID: nil, form: "machine-approval-\(digest)"),
+                               arguments: try JSONSerialization.data(withJSONObject: body),
+                               route: ["v1", "auth", "machines", "enrollments"])
+    }
+
+    package static func envelope(_ bytes: Data, digest: String, epoch: String)
+        throws -> (installation: OwnerInstallation, body: [String: Any]) {
         let canonical = try CanonicalJSON.encode(bytes)
         guard digest.isDigest, canonical.sha256 == digest, epoch.isGeneration else {
             throw ClientError.invalidProof
@@ -17,39 +31,58 @@ struct MachineApprovalIntent: Sendable {
               let incarnation = target["incarnation"] as? String, incarnation.isWireUUID else {
             throw ClientError.invalidRequest
         }
-        let body = try Self.object(input["body"], keys: ["purpose", "target", "machine"])
-        try Self.validateGrant(body)
-        installation = .init(origin: origin, serverID: server, incarnation: incarnation, authorityEpoch: epoch)
-        self.digest = digest
-        approval = OwnerIntent(method: "POST /v1/auth/machines/enrollments",
-                               target: .init(projectID: nil, form: "machine-approval-\(digest)"),
-                               arguments: try JSONSerialization.data(withJSONObject: body),
-                               route: ["v1", "auth", "machines", "enrollments"])
+        guard let body = input["body"] as? [String: Any] else { throw ClientError.invalidRequest }
+        return (.init(origin: origin, serverID: server, incarnation: incarnation, authorityEpoch: epoch), body)
     }
 
-    private static func validateGrant(_ body: [String: Any]) throws {
+    private static func validateGrant(_ body: [String: Any], policy: Policy) throws {
         let key = try object(body["target"], keys: ["issuer_id", "fingerprint", "purpose"])
-        let machine = try object(body["machine"], keys: ["providers", "workspaces"])
+        guard let machine = body["machine"] as? [String: Any] else { throw ClientError.invalidRequest }
+        let fields: Set<String> = ["providers", "workspaces"]
+        guard Set(machine.keys) == fields || Set(machine.keys) == fields.union(["host"]) else { throw ClientError.invalidRequest }
+        if let host = machine["host"] { try validateHost(host, policy: policy) }
         guard body["purpose"] as? String == "machine_enroll", key["purpose"] as? String == "machine_attestation",
               let fingerprint = key["fingerprint"] as? String, fingerprint.isDigest, identifier(key["issuer_id"]),
-              let providers = machine["providers"] as? [String], providers.count == 1,
-              let provider = providers.first, ["claude", "codex"].contains(provider),
-              let workspaces = machine["workspaces"] as? [[String: Any]], workspaces.count == 1,
-              let entry = workspaces.first else { throw ClientError.invalidRequest }
-        let workspace = try object(entry, keys: ["id", "project_id", "root_ref", "root_fingerprint", "binding_scope",
-                                                "permission", "capabilities"])
-        try validateWorkspace(workspace, provider: provider)
+              let providers = machine["providers"] as? [String],
+              let workspaces = machine["workspaces"] as? [[String: Any]], !workspaces.isEmpty else { throw ClientError.invalidRequest }
+        let scopes = try workspaces.map { try validateWorkspace($0, policy: policy) }
+        if policy == .mac { try validateMacGrants(workspaces, providers: providers, scopes: scopes) }
+        else { try validateCLIGrant(providers: providers, scopes: scopes) }
     }
 
-    private static func validateWorkspace(_ workspace: [String: Any], provider: String) throws {
-        guard identifier(workspace["project_id"]),
-              identifier(workspace["id"]), identifier(workspace["root_ref"]),
+    private static func validateCLIGrant(providers: [String], scopes: [String]) throws {
+        guard providers.count == 1, let provider = providers.first, ["claude", "codex"].contains(provider),
+              scopes == ["\(provider)_cli"] else { throw ClientError.invalidRequest }
+    }
+
+    private static func validateHost(_ value: Any, policy: Policy) throws {
+        let data = try JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed])
+        let host = try MachineHost(wire: JSONDecoder().decode(WatchValue.self, from: data))
+        guard policy != .mac || host.platform == "macos" else { throw ClientError.invalidRequest }
+    }
+
+    private static func validateWorkspace(_ workspace: [String: Any], policy: Policy) throws -> String {
+        guard Set(workspace.keys) == ["id", "project_id", "root_ref", "root_fingerprint", "binding_scope", "permission", "capabilities"],
+              identifier(workspace["project_id"]), identifier(workspace["id"]), identifier(workspace["root_ref"]),
               let fingerprint = workspace["root_fingerprint"] as? String, fingerprint.isDigest,
-              workspace["binding_scope"] as? String == "\(provider)_cli",
+              let scope = workspace["binding_scope"] as? String,
               let permission = workspace["permission"] as? String, ["read", "write"].contains(permission),
-              let capabilities = workspace["capabilities"] as? [String], !capabilities.isEmpty,
-              capabilities.count <= 64, capabilities.allSatisfy(identifier),
-              Array(Set(capabilities)).sorted() == capabilities else { throw ClientError.invalidRequest }
+              let capabilities = workspace["capabilities"] as? [String], AgentCapabilities.accepts(capabilities),
+              capabilities.sorted() == capabilities else { throw ClientError.invalidRequest }
+        guard policy != .mac || (permission == "write" && capabilities == AgentCapabilities.full) else { throw ClientError.invalidRequest }
+        return scope
+    }
+
+    private static func validateMacGrants(_ workspaces: [[String: Any]], providers: [String], scopes: [String]) throws {
+        let allowed = ["claude_desktop": "claude", "codex_desktop": "codex", "codex_cli": "codex"]
+        let matched = scopes.compactMap { allowed[$0] }
+        let distinct = ["id", "root_ref"].allSatisfy { field in
+            Set(workspaces.compactMap { $0[field] as? String }).count == workspaces.count
+        }
+        let projects = Set(workspaces.compactMap { $0["project_id"] as? String })
+        guard workspaces.count <= 32, matched.count == scopes.count, scopes.contains(where: { $0.hasSuffix("_desktop") }),
+              projects.count == 1, projects.first.map(MachineHost.validComputer) == true, distinct,
+              Set(matched).sorted() == providers else { throw ClientError.invalidRequest }
     }
 
     private static func object(_ value: Any?, keys: Set<String>) throws -> [String: Any] {
@@ -57,10 +90,7 @@ struct MachineApprovalIntent: Sendable {
         return object
     }
 
-    private static func identifier(_ value: Any?) -> Bool {
-        guard let string = value as? String, (1...512).contains(string.utf8.count) else { return false }
-        return string.utf8.allSatisfy {
-            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || [45, 46, 95].contains($0)
-        }
+    static func identifier(_ value: Any?) -> Bool {
+        (value as? String)?.isMachineIdentifier == true
     }
 }

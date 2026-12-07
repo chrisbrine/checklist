@@ -129,7 +129,13 @@ struct WatchDetailView: View {
     @ViewBuilder private func epic(_ id: WatchID) -> some View {
         if let row = WatchRow(detail.primary, project: id.project) {
             WatchEpicRow(row: row, showsFullBrief: true)
+            epicMembers(id)
+        } else {
+            empty("Epic unavailable")
         }
+    }
+
+    @ViewBuilder private func epicMembers(_ id: WatchID) -> some View {
         if let client = currentClient {
             GroupActionStrip(kind: .epic, id: id, record: detail.primary, client: client, refresh: model.refresh)
             EpicProgressSummary(id: id, record: detail.primary, client: client, invalidation: model.invalidationID)
@@ -285,7 +291,8 @@ private extension WatchDetailView {
     @ViewBuilder private func ticketSummary(_ id: WatchID) -> some View {
         let task = detail.primary
         ticketContext(id)
-        DetailTicketRequests(ticket: id, record: task, client: model.client, connected: currentClient != nil)
+        DetailTicketRequests(ticket: id, record: task, client: model.client, connected: currentClient != nil,
+                             generation: detail.ticketGeneration)
         if let brief = task.text("brief", "body", "description") {
             section("Brief") { WatchRichText(text: brief, role: .body, showsSource: true) }
         }

@@ -31,6 +31,7 @@ pub(super) async fn approve_machine_target(
     target: EnrollmentTarget,
 ) -> ApprovedEnrollment {
     let approval = MachineApproval {
+        host: None,
         providers: [binding.provider.clone()].into(),
         workspaces: vec![WorkspaceApproval {
             id: binding.workspace_id.clone(),

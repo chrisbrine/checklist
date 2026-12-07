@@ -1,6 +1,7 @@
 use super::fixtures::*;
 use checklist_domain::identity::{
-    Audience, BrokerBinding, EnrollmentPurpose, Envelope, KeyPurpose, Permission,
+    Audience, BrokerBinding, EnrollmentPurpose, Envelope, FULL_AGENT_CAPABILITY, KeyPurpose,
+    Permission,
 };
 use checklist_store_admission::Receipt;
 use checklist_store_core::{Error, Identity};
@@ -645,6 +646,51 @@ async fn assert_agent_grant_revocation(f: &Fixture, agent: &Credentials) {
         f.service
             .with_agent_authority(&agent.access_token, PROJECT, READ, read)
             .await,
+        "FORBIDDEN",
+    );
+}
+
+#[tokio::test]
+async fn full_native_grant_reenrollment_preserves_narrowing_and_revocation() {
+    let f = Fixture::new().await;
+    let key = Key::new();
+    let mut approval = machine_approval(Permission::Write);
+    approval.workspaces[0].capabilities = [FULL_AGENT_CAPABILITY.to_owned()].into();
+    let machine = f.enroll_approved_machine(MACHINE_ID, &key, approval).await;
+    let mut binding = native_binding();
+    binding.capabilities = [FULL_AGENT_CAPABILITY.to_owned()].into();
+    let initial = f.agent(&key, &machine, &binding).await;
+    let write = async |_: &mut PgConnection| Ok(());
+    assert!(
+        f.service
+            .with_agent_authority(&initial.access_token, PROJECT, WRITE, write)
+            .await
+            .is_ok()
+    );
+    binding.capabilities = [READ.capability.to_owned()].into();
+    f.agent(&key, &machine, &binding).await;
+    binding.capabilities = [FULL_AGENT_CAPABILITY.to_owned()].into();
+    let resumed = f.agent(&key, &machine, &binding).await;
+    assert_eq!(resumed.issuer_id, initial.issuer_id);
+    assert_eq!(resumed.issuer_generation, "3");
+    assert_agent_read_authority(&f, &resumed).await;
+    assert_agent_grant_revocation(&f, &resumed).await;
+
+    let mut envelope = f
+        .service
+        .agent_challenge(&machine.access_token, &binding)
+        .await
+        .expect("machine and workspace still authorized")
+        .envelope;
+    envelope.command_id = Uuid::new_v4();
+    let request = AgentEnroll {
+        challenge_id: envelope.challenge_id,
+        command_id: envelope.command_id,
+        binding,
+        signature: key.sign(&envelope),
+    };
+    error_code(
+        f.service.enroll_agent(&machine.access_token, request).await,
         "FORBIDDEN",
     );
 }

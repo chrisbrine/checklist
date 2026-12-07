@@ -45,7 +45,7 @@ fn closed<'a>(
         .transpose()
 }
 
-fn ids(value: Option<&Value>, max: usize) -> Result<Vec<&str>, Fault> {
+pub(super) fn ids(value: Option<&Value>, max: usize) -> Result<Vec<&str>, Fault> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -213,6 +213,7 @@ pub(super) fn input(
     round: &Record,
     manifest: Option<&Record>,
     filter: &Filter<'_>,
+    item_ids: Option<&[&str]>,
 ) -> QueryBuilder<Postgres> {
     let mut q = QueryBuilder::new("WITH member AS MATERIALIZED (");
     if let Some(manifest) = manifest.filter(|record| is_paged(record)) {
@@ -234,6 +235,9 @@ pub(super) fn input(
         .push(" AND i.round_id=")
         .push_bind(round.id());
     q.push("), selected AS (SELECT * FROM listed l WHERE true");
+    if let Some(ids) = item_ids {
+        q.push(" AND id=ANY(").push_bind(ids).push(")");
+    }
     if !filter.dispositions.is_empty() {
         q.push(" AND disposition=ANY(")
             .push_bind(&filter.dispositions)
@@ -283,19 +287,11 @@ fn append_suggestion_filters(q: &mut QueryBuilder<Postgres>, round: &Record, fil
 }
 
 fn suggestion_clause(q: &mut QueryBuilder<Postgres>, dismissed: &[&str]) {
-    q.push(
-        "EXISTS (SELECT 1 FROM checklist.media_records s WHERE s.project_id=l.project_id
-        AND s.round_id=l.round_id AND s.item_id=l.id AND s.family='media_suggestion'
-        AND s.details->>'review_basis_signature'=l.basis
-        AND (s.details->>'target_id'=l.target_id OR
-            (s.details->>'target_phase'='draft' AND s.details->>'target_id'=l.lineage))
-        AND (s.details->>'disposition' NOT IN ('changes_requested','needs_look')
-            OR (l.target_id<>ALL(",
-    )
-    .push_bind(dismissed.to_vec())
-    .push(") AND COALESCE(l.lineage,'')<>ALL(")
-    .push_bind(dismissed.to_vec())
-    .push(")))");
+    q.push(include_str!("current_suggestion.sql"))
+        .push_bind(dismissed.to_vec())
+        .push(") AND COALESCE(l.lineage,'')<>ALL(")
+        .push_bind(dismissed.to_vec())
+        .push(")))");
 }
 
 fn order_field(
@@ -351,9 +347,7 @@ pub(super) async fn ordered_rows(
     schema: &Value,
     limit: i64,
 ) -> Result<Vec<Value>, Fault> {
-    q.push("SELECT jsonb_build_object('id',id,'revision',revision,'target_id',target_id,'order',item_order,
-        'decision_id',decision_id,'disposition',disposition,
-        '_manifest_revision',target_revision,'_manifest_basis',review_basis_signature) FROM selected ORDER BY ");
+    q.push(include_str!("list_reference.sql"));
     for name in &list.groups {
         order_field(&mut q, schema, name, true, false);
     }

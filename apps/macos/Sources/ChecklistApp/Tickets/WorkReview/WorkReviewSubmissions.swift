@@ -1,6 +1,7 @@
 import ChecklistOwner
 import ChecklistStyle
 import ChecklistTransport
+import ChecklistWatchCore
 import SwiftUI
 
 struct WorkReviewSubmissionAccess {
@@ -18,8 +19,8 @@ struct WorkReviewSubmissions: View {
     @State private var selection: OpaqueID?
 
     private var current: OpaqueID? { snapshot.manifest.opaqueID }
-    private var manifests: [OpaqueID] { timeline.manifests(current: snapshot.manifest, recorded: snapshot.rows("manifests")) }
-    private var selected: OpaqueID? { selection ?? current ?? manifests.first }
+    private var manifests: [OpaqueID] { timeline.manifests(current: snapshot.manifest, recorded: snapshot.recordedSubmissions) }
+    private var selected: OpaqueID? { selection.flatMap { manifests.contains($0) ? $0 : nil } ?? manifests.first }
 
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
@@ -32,7 +33,16 @@ struct WorkReviewSubmissions: View {
                     selectedSubmission
                 }
             }
+            WorkFindingsView(rows: unlinkedFindings, enabled: access.enabled, canWaive: snapshot.canWaive) {
+                access.choose(.waiver($0))
+            }
         }
+    }
+
+    private var unlinkedFindings: [WorkReviewRecord] {
+        snapshot.rows("findings").filter {
+            $0.identifier("manifest_id") == nil && $0.identifier("first_manifest_id") == nil
+        }.compactMap(WorkReviewRecord.init)
     }
 
     private var manifestPicker: some View {
@@ -106,7 +116,20 @@ private struct WorkSelectedSubmission: View {
                  : "This history identifies the earlier submission. Its immutable evidence requires a retained submission record.")
                 .checklistFont(.caption).foregroundStyle(.secondary)
         }
-        WorkFindingsView(rows: findings, current: current, enabled: access.enabled) { access.choose(.waiver($0)) }
+        if let revision {
+            let query = WorkSubmissionInspectionQuery(ticket: snapshot.ticket, revision: revision, manifest: manifestID)
+            WorkSubmissionInspection(query: query, inline: inlineInspection,
+                                     legacy: manifest?["evidence"]["artifact_refs"].array ?? [], historical: !current,
+                                     client: access.read.client, open: access.hooks.openEvidence).id(query)
+        }
+        WorkFindingsView(rows: findings, enabled: access.enabled, canWaive: snapshot.canWaive) { access.choose(.waiver($0)) }
+    }
+
+    private var inlineInspection: [WatchValue]? {
+        guard let rows = manifest?.fields["inspection_targets"] ?? packet?.fields["inspection_targets"],
+              case .array(let targets) = rows,
+              targets.allSatisfy({ OwnerTicketContext.contains($0, on: snapshot.ticket) }) else { return nil }
+        return targets
     }
 
     private var findings: [WorkReviewRecord] {
@@ -118,7 +141,7 @@ private struct WorkSelectedSubmission: View {
     }
 
     private func appliesToSelectedSubmission(_ finding: WatchValue) -> Bool {
-        let target = finding["manifest_id"].string ?? finding["first_manifest_id"].string
+        guard let target = finding.identifier("manifest_id") ?? finding.identifier("first_manifest_id") else { return false }
         return target.opaqueID == manifestID || (current && finding["state"].string == "open")
     }
 
@@ -148,8 +171,8 @@ private struct WorkSelectedSubmission: View {
     }
 
     @ViewBuilder private func requestButtons(_ request: WorkReviewRequest) -> some View {
-        if current && request.canPrepare {
-            Button("Prepare reviewer instruction…") { preparing = request }
+        if current && request.canPrepareInstruction {
+            Button("Prepare independent review…") { preparing = request }
         }
         if current && request.canRetry {
             Button("Retry this gate…") { access.choose(.review(manifest: manifestID.rawValue, gate: request.gate, prior: request)) }
@@ -172,7 +195,7 @@ private struct WorkSelectedSubmission: View {
             $0.raw["manifest_id"].string.opaqueID == manifestID
         }
         return WorkVerdictRows(records: supplied, events: timeline.reviewEvents(for: manifestID.rawValue),
-                               ticket: snapshot.ticket, historical: !current, open: access.hooks.openEvidence)
+                               ticket: snapshot.ticket, open: access.hooks.openEvidence)
     }
 
     private func load() async {

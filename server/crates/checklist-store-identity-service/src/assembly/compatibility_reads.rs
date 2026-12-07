@@ -10,20 +10,13 @@ impl ReadContext<'_> {
         args: &Value,
     ) -> Result<Value, ReadError> {
         let audience = audience(access)?;
-        let owner = audience == Audience::Owner;
         let (mut tx, subject) = self.scoped_snapshot(access, audience).await?;
         compatibility_grant(&mut tx, &subject, project, method).await?;
         let data = match method {
             "diagnostics_summary" => diagnostics(&mut tx, project).await?,
             "source_execution_get" => {
                 let execution = args["execution_id"].as_str().ok_or(Error::InvalidInput)?;
-                source_execution(
-                    &mut tx,
-                    project.ok_or(Error::InvalidInput)?,
-                    execution,
-                    owner,
-                )
-                .await?
+                source_execution(&mut tx, project.ok_or(Error::InvalidInput)?, execution).await?
             }
             _ => return Err(Error::NotFound.into()),
         };
@@ -98,7 +91,6 @@ async fn source_execution(
     db: &mut PgConnection,
     project: &str,
     execution: &str,
-    owner: bool,
 ) -> Result<Value, Error> {
     let record: Option<Value> = sqlx::query_scalar(
         "SELECT details || jsonb_build_object('id',id,'project_id',project_id,'revision',revision,
@@ -109,11 +101,11 @@ async fn source_execution(
     .bind(execution)
     .fetch_optional(db)
     .await?;
-    Ok(project_execution(record.ok_or(Error::NotFound)?, owner))
+    Ok(project_execution(record.ok_or(Error::NotFound)?))
 }
 
-fn project_execution(mut record: Value, owner: bool) -> Value {
-    if !owner && let Some(fields) = record.as_object_mut() {
+fn project_execution(mut record: Value) -> Value {
+    if let Some(fields) = record.as_object_mut() {
         fields.remove("output_path");
         fields.remove("working_directory");
     }

@@ -18,6 +18,9 @@ use uncertainty::assert_claude_observation_uncertainty;
 #[path = "broker.rs"]
 mod broker;
 
+#[path = "hints_case.rs"]
+mod hints_case;
+
 const TASK: &str = "desktop-fixture-task";
 
 fn delivery(note: &Value) -> &Value {

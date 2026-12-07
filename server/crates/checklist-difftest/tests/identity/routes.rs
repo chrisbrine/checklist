@@ -328,7 +328,12 @@ async fn serve(f: &Fixture) -> (String, reqwest::Client, tokio::task::JoinHandle
         .await
         .expect("test-only loopback listener");
     let base = format!("http://{}", listener.local_addr().expect("test listener"));
-    let router = checklist_api::identity::router(f.service.clone(), json_projection);
+    let router = checklist_api::identity::router(f.service.clone(), json_projection, |name| {
+        matches!(
+            name,
+            "settings_read" | "settings_write" | "human_request_answer"
+        )
+    });
     let task = tokio::spawn(async move {
         axum::serve(listener, router)
             .await

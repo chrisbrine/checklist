@@ -2,6 +2,7 @@
 use super::{
     AgentAction, Audience, CredentialIdentity, Error, Permission, PgConnection, Value, grants,
 };
+use checklist_domain::identity::{CODEX_HANDOFF_REPORT_CAPABILITY, FULL_AGENT_CAPABILITY};
 use checklist_store_identity::broker::workspace_permits;
 
 #[derive(Eq, PartialEq)]
@@ -11,6 +12,7 @@ pub struct LiveAgentActions {
     permission: String,
     roles: Value,
     capabilities: [Value; 4],
+    owner_capabilities: Option<Value>,
 }
 
 fn contains_capability(values: &Value, name: &str) -> bool {
@@ -20,14 +22,35 @@ fn contains_capability(values: &Value, name: &str) -> bool {
             .is_some_and(|values| values.iter().any(|value| value == name))
 }
 
+fn allows(values: &Value, name: &str, worker: bool) -> bool {
+    let Some(items) = values.as_array() else {
+        return false;
+    };
+    if name == FULL_AGENT_CAPABILITY {
+        return false;
+    }
+    if items.iter().any(|item| item == FULL_AGENT_CAPABILITY) {
+        return worker && items.len() == 1;
+    }
+    items.iter().any(|item| item == name)
+}
+
 impl LiveAgentActions {
     pub fn permits(&self, action: AgentAction) -> bool {
+        let worker = action.role == "worker";
+        let [attested, agent, workspace, machine] = &self.capabilities;
+        let attested = self
+            .owner_capabilities
+            .as_ref()
+            .filter(|_| worker && action.capability != CODEX_HANDOFF_REPORT_CAPABILITY)
+            .unwrap_or(attested);
         contains_capability(&self.roles, action.role)
             && workspace_permits(&self.permission, action.permission)
-            && self
-                .capabilities
-                .iter()
-                .all(|caps| contains_capability(caps, action.capability))
+            && [attested, agent, workspace]
+                .into_iter()
+                .all(|caps| allows(caps, action.capability, worker))
+            // The workspace and native binding determine the permitted role.
+            && allows(machine, action.capability, true)
     }
 }
 
@@ -45,13 +68,14 @@ pub async fn live_agent_actions(
         permission: String,
         roles: Value,
         attested: Value,
+        owner_capabilities: Option<Value>,
         agent: Value,
         workspace: Value,
         machine: Value,
     }
     let row: Option<Grants> = sqlx::query_as(
         "SELECT w.project_id::text AS project,g.generation::bigint,w.permission,b.attestation->'roles' AS roles,
-            b.attestation->'capabilities' AS attested,g.capabilities AS agent,
+            b.attestation->'capabilities' AS attested,b.owner_capabilities,g.capabilities AS agent,
             wc.capabilities AS workspace,m.capabilities AS machine
          FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id
          JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
@@ -70,6 +94,7 @@ pub async fn live_agent_actions(
         permission: row.permission,
         roles: row.roles,
         capabilities: [row.attested, row.agent, row.workspace, row.machine],
+        owner_capabilities: row.owner_capabilities,
     }))
 }
 
@@ -235,6 +260,7 @@ mod tests {
             permission: "read".into(),
             roles: json!([role]),
             capabilities: std::array::from_fn(|_| json!([method])),
+            owner_capabilities: None,
         }
     }
 
@@ -266,5 +292,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn owner_override_extends_worker_calls_without_adding_roles_or_native_report_authority() {
+        let action = read_action("project_list");
+        let mut grants = live("worker", "project_list");
+        grants.capabilities[0] = json!([]);
+        grants.owner_capabilities = Some(json!(["full"]));
+        assert!(grants.permits(action));
+
+        let report = CODEX_HANDOFF_REPORT_CAPABILITY;
+        grants.capabilities[1..].fill(json!([report]));
+        assert!(!grants.permits(read_action(report)));
+
+        grants.roles = json!(["reviewer"]);
+        grants.capabilities[1..].fill(json!(["project_list"]));
+        assert!(!grants.permits(action));
+        assert!(!grants.permits(AgentAction {
+            role: "reviewer",
+            ..action
+        }));
     }
 }

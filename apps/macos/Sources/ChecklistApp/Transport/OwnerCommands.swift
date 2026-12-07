@@ -193,17 +193,19 @@ extension ChecklistClient {
     public func retryOwnerCommand(
         _ id: String, matching intent: OwnerIntent? = nil, verifyTarget: @Sendable () async throws -> Void
     ) async throws -> CommandReceipt {
-        if let intent {
-            guard let scope = binding?.scope,
-                  let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
-                  try command.intent.matches(intent) else { throw ClientError.stale }
-        }
+        if let intent { try requireOriginalIntent(id, matches: intent) }
         if let receipt = try await recoverCommand(id), receipt.outcome != "unknown" || intent == CutoverBackup.intent { return receipt }
         guard live, let scope = binding?.scope,
               let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID })
         else { throw ClientError.stale }
         guard !command.hasTerminalReceipt, intent != nil || command.feature == nil else { throw ClientError.stale }
         return try await submit(command, scope: scope, firstSend: false, verifyTarget: verifyTarget)
+    }
+
+    func requireOriginalIntent(_ id: String, matches intent: OwnerIntent) throws {
+        guard let scope = binding?.scope,
+              let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
+              try command.intent.matches(intent) else { throw ClientError.stale }
     }
 
     private func submit(
@@ -256,7 +258,7 @@ extension ChecklistClient {
         do {
             receipt = try CommandReceipt(reply: reply, id: id, enrollment: intent.isEnrollment, firstSend: firstSend)
         } catch {
-            throw ClientError.outcomeUnknown(id)
+            throw await receiptUnavailable(reply, record: record, stamp: stamp, firstSend: firstSend)
         }
         if receipt.outcome == "unknown" { throw ClientError.outcomeUnknown(id) }
         if receipt.terminal { try finish(receipt, scope: scope) }

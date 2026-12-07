@@ -1,13 +1,12 @@
 use super::*;
 
 #[test]
-fn source_execution_projection_removes_worker_and_reviewer_paths() {
+fn source_execution_metadata_never_contains_local_paths() {
     let record = json!({"id":"run","output_path":"private","working_directory":"private","state":"finished"});
-    let projected = project_execution(record.clone(), false);
+    let projected = project_execution(record);
     assert!(projected.get("output_path").is_none());
     assert!(projected.get("working_directory").is_none());
     assert_eq!(projected["state"], "finished");
-    assert_eq!(project_execution(record.clone(), true), record);
 }
 
 #[test]

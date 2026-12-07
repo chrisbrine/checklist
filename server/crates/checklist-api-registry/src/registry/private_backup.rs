@@ -27,14 +27,14 @@ use checklist_store_runtime::{
     },
     production::PrivateOperation,
 };
-use serde_json::json;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 use uuid::Uuid;
 
-use checklist_object_operations::backups::ExactStorage;
+use checklist_object_operations::{StorageError, backups::ExactStorage};
+use checklist_store_records::backup_records::attention::record_capture_failure;
 
 pub struct WorkerStorage {
     pub managed: ExactStorage,
@@ -164,16 +164,15 @@ impl BackupWorker {
                     .abort(id)
                     .await
                     .map_err(|_| Error::EffectRequiresReconciliation)?;
-                let code = error.code();
-                operation.finish(async move |db| {
-                    sqlx::query(
-                        "UPDATE checklist.backup_generations SET details=details || jsonb_build_object('failure_code',$2::text)
-                         WHERE id=$1 AND state='incomplete'"
-                    ).bind(id.to_string()).bind(code).execute(db).await?;
-                    Ok(TransactionWork::new(Terminal::Failure {
-                        code:code.into(),body:Some(ReceiptBody::Inline(json!({"failure_id":id}))),
-                    }))
-                }).await?;
+                let source = match error {
+                    StorageError::CaptureSourceMissing(object) => Some(object),
+                    _ => None,
+                };
+                operation
+                    .finish(async move |db| {
+                        record_capture_failure(db, id, error.code(), source).await
+                    })
+                    .await?;
             }
         }
         Ok(())

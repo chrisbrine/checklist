@@ -15,10 +15,9 @@ package struct OverviewView: View {
     @State private var search = ""
     @State private var cursor: String?
     @State private var summaryRead: Read?
-    @State private var state: WatchLoad<OverviewSummary> = .loading
-    @State private var insights = OverviewInsights.loading
-    @State private var loadedScope: DashboardScope.Stamp?
-    @State private var refreshed: Read?
+    @State private var summary: DashboardRead<OverviewSummary>?
+    @State private var insights: DashboardRead<OverviewGroups>?
+    @State private var insightsRead: Read?
     @State private var visit: Visit?
     @State private var focused: OverviewGroup?
     @State private var request: RequestSelection?
@@ -48,7 +47,7 @@ package struct OverviewView: View {
         .task(id: read) { await load() }
         .onChange(of: project) { resetResults() }
         .onChange(of: term) { resetResults() }
-        .onChange(of: scope?.stamp) { request = nil }
+        .onChange(of: scope?.stamp) { request = nil; resetResults() }
         .sheet(item: $request, content: requestPreview)
     }
 
@@ -60,7 +59,10 @@ package struct OverviewView: View {
 
     private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var searching: Bool { !term.isEmpty }
-    private var matchingSummary: Bool { summaryRead?.samePage(as: read) == true }
+    private var groups: OverviewGroups? {
+        guard insightsRead == read, case .loaded(let groups) = insights else { return nil }
+        return groups
+    }
 
     private var titleBar: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -75,10 +77,8 @@ package struct OverviewView: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let scope, loadedScope == scope.stamp {
+        if let scope {
             scopedContent(scope)
-        } else if scope != nil {
-            ProgressView("Loading Overview…")
         } else {
             Text(watcher.status == .current ? "Project unavailable" : WatchIssue.stale.title)
                 .foregroundStyle(Color.checklistSecondaryText)
@@ -86,20 +86,17 @@ package struct OverviewView: View {
     }
 
     @ViewBuilder private func scopedContent(_ scope: DashboardScope) -> some View {
-        if let focused, let visit {
+        if let focused, let visit, insightsRead?.scope == scope.stamp {
             OverviewGroupDetail(group: focused, scope: scope, since: visit.since,
-                                openTicket: openScopedTicket, close: closeFocus)
+                                links: .init(openTicket: openScopedTicket, openProject: openProject,
+                                             clearDigest: clearDigest, close: closeFocus))
                 .id(focused)
         } else {
-            if refreshed != read, state.value != nil {
-                Text("Refreshing Overview…").checklistFont(.caption)
-                    .foregroundStyle(Color.checklistSecondaryText)
-            }
             if !searching {
-                OverviewProjectCards(projects: activeProjects, selected: project,
-                                     summary: matchingSummary ? state.value : nil, open: openProject)
+                OverviewProjectCards(projects: scope.projects, counts: groups?.pages[.projectCounts], open: openProject,
+                                     showAll: { focused = .projectCounts })
             }
-            if matchingSummary { overviewSummary }
+            if summaryRead == read { overviewSummary }
             else { ProgressView("Loading tickets…") }
             if !searching { overviewInsights }
         }
@@ -110,11 +107,13 @@ package struct OverviewView: View {
     }
 
     @ViewBuilder private var overviewSummary: some View {
-        switch state {
-        case .loading: ProgressView("Loading tickets…")
+        switch summary {
+        case .none, .reset: ProgressView("Loading tickets…")
+        case .empty:
+            Text(searching ? "No matching tickets" : "No open requests").foregroundStyle(Color.checklistSecondaryText)
         case .failed(let issue): DashboardReadFailure(issue: issue, retry: refresh)
         case .loaded(let summary):
-            OverviewSummarySections(summary: summary, exactAttention: !searching && insights.hasAttention,
+            OverviewSummarySections(summary: summary, exactAttention: groups?.hasAttention == true,
                                     links: summaryLinks, searchPage: searching ? searchPagination(summary) : nil)
         }
     }
@@ -130,15 +129,16 @@ package struct OverviewView: View {
     }
 
     @ViewBuilder private var overviewInsights: some View {
-        switch insights {
-        case .loading: ProgressView("Loading work and review summaries…")
-        case .unsupported:
-            Text("Work, review, and completion summaries are unavailable on this server.")
-                .checklistFont(.caption).foregroundStyle(Color.checklistSecondaryText)
-        case .failed(let issue): DashboardReadFailure(issue: issue, retry: refresh)
-        case .loaded(let groups):
-            OverviewInsightsSections(groups: groups, openTicket: openScopedTicket, focus: { focused = $0 },
-                                     clearDigest: clearDigest, projectName: projectName)
+        if insightsRead != read {
+            ProgressView("Loading work and review summaries…")
+        } else {
+            switch insights {
+            case .none, .reset: ProgressView("Loading work and review summaries…")
+            case .failed(let issue): DashboardReadFailure(issue: issue, retry: refresh)
+            case .empty, .loaded:
+                OverviewInsightsSections(groups: groups ?? .empty, openTicket: openScopedTicket, focus: { focused = $0 },
+                                         clearDigest: clearDigest, projectName: projectName)
+            }
         }
     }
 
@@ -149,70 +149,59 @@ package struct OverviewView: View {
             cursor = nil
             return
         }
-        if loadedScope != scope.stamp {
-            state = .loading
-            insights = .loading
-            loadedScope = scope.stamp
-        }
         if searching {
-            try? await Task.sleep(for: .milliseconds(220))
+            if summaryRead?.term != request.term { try? await Task.sleep(for: .milliseconds(220)) }
             guard !Task.isCancelled, read == request else { return }
-            await loadTicketPage(scope, request: request)
-            if !Task.isCancelled, read == request { refreshed = request }
+            await loadSummary(scope, request: request)
         } else {
-            await loadOverview(scope, request: request)
+            async let summary: Void = loadSummary(scope, request: request)
+            await loadInsights(scope, request: request)
+            await summary
         }
     }
 
-    private func loadOverview(_ scope: DashboardScope, request: Read) async {
-        async let supplementary = loadInsights(scope, request: request)
-        await loadTicketPage(scope, request: request)
-        let result = await supplementary
+    private func loadSummary(_ scope: DashboardScope, request: Read) async {
+        if case .empty = summary, summaryRead?.sameEndpoint(as: request) == true {
+            summaryRead = request
+            return
+        }
+        let result = await OverviewSummary.read(scope: scope, text: term, cursor: cursor)
         guard !Task.isCancelled, read == request else { return }
-        insights = result
-        refreshed = request
-        recordVisit(result)
+        summary = result
+        summaryRead = request
+        if case .reset = result { cursor = nil }
     }
 
-    private func loadTicketPage(_ scope: DashboardScope, request: Read) async {
-        do {
-            let query = try OverviewSummary.query(project: scope.project?.project, text: term, cursor: cursor,
-                                                  generation: scope.generation)
-            let value = try await scope.read(query).decode(WatchValue.self)
-            guard !Task.isCancelled, read == request else { return }
-            state = .loaded(try OverviewSummary(value, allowed: scope.allowed, project: scope.project?.project))
-            summaryRead = request
-        } catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
-            if !Task.isCancelled, read == request { cursor = nil }
-        } catch {
-            guard !Task.isCancelled, read == request else { return }
-            state = .failed(WatchIssue(error))
-            summaryRead = request
+    private func loadInsights(_ scope: DashboardScope, request: Read) async {
+        if case .empty = insights, insightsRead?.sameEndpoint(as: request) == true {
+            insightsRead = request
+            return
         }
-    }
-
-    private func loadInsights(_ scope: DashboardScope, request: Read) async -> OverviewInsights {
         do {
             let key = try await OverviewDigest.key(scope: scope.client.currentScope(), project: scope.project?.project)
-            try Task.checkCancellation()
-            guard read == request else { return .loading }
-            if visit?.key != key { visit = Visit(key: key, saved: defaults.object(forKey: key) as? Date) }
-            var query = DashboardWorkspaceRequest(surface: "overview", project: scope.project?.project)
-            query.since = visit.map { OverviewDigest.wireTime($0.since) }
-            let value = try await scope.read(query.query(generation: scope.generation)).decode(WatchValue.self)
-            return .loaded(try OverviewGroups(value, allowed: scope.allowed))
+            guard !Task.isCancelled, read == request else { return }
+            let visit = visit.flatMap { $0.key == key ? $0 : nil }
+                ?? Visit(key: key, saved: defaults.object(forKey: key) as? Date)
+            self.visit = visit
+            let result = await OverviewGroups.read(scope: scope, since: visit.since)
+            guard !Task.isCancelled, read == request else { return }
+            insights = result
+            insightsRead = request
+            recordVisit(result)
         } catch {
-            return DashboardWorkspaceRequest.lacksSurface(error) ? .unsupported : .failed(WatchIssue(error))
+            guard !Task.isCancelled, read == request else { return }
+            insights = .failed(WatchIssue(error))
+            insightsRead = request
         }
     }
 
     private func selectRequest(_ id: WatchID) {
-        guard let scope, loadedScope == scope.stamp, scope.allowed.contains(id.project.opaqueID) else { return }
+        guard let scope, summaryRead == read, scope.allowed.contains(id.project.opaqueID) else { return }
         request = RequestSelection(id: id)
     }
 
     @ViewBuilder private func requestPreview(_ selection: RequestSelection) -> some View {
-        if let scope, loadedScope == scope.stamp, scope.allowed.contains(selection.id.project.opaqueID) {
+        if let scope, scope.allowed.contains(selection.id.project.opaqueID) {
             OverviewRequestPreview(request: selection.id, scope: scope) {
                 openNeedsYou(selection.id)
             }
@@ -224,11 +213,11 @@ package struct OverviewView: View {
     }
 
     private func openScopedTicket(_ id: WatchID) {
-        guard let scope, scope.stamp == loadedScope, scope.allowed.contains(id.project.opaqueID) else { return }
+        guard let scope, scope.allowed.contains(id.project.opaqueID) else { return }
         openTicket(id)
     }
 
-    private func recordVisit(_ result: OverviewInsights) {
+    private func recordVisit(_ result: DashboardRead<OverviewGroups>) {
         guard case .loaded(let groups) = result, let page = groups.pages[.completion], page.next == nil,
               let visit, page.rows.count == page.total else { return }
         let current = defaults.object(forKey: visit.key) as? Date
@@ -236,12 +225,12 @@ package struct OverviewView: View {
     }
 
     private func clearDigest() {
-        guard let visit, case .loaded(let groups) = insights, let page = groups.pages[.completion],
-              page.next == nil, page.rows.count == page.total, scope?.stamp == loadedScope,
-              refreshed == read else { return }
+        guard let visit, let scope, insightsRead?.scope == scope.stamp else { return }
         let cleared = Visit(key: visit.key, saved: .now)
-        defaults.set(cleared.since, forKey: visit.key)
+        let current = defaults.object(forKey: visit.key) as? Date
+        defaults.set(max(current ?? .distantPast, cleared.since), forKey: visit.key)
         self.visit = cleared
+        focused = nil
         refresh()
     }
 
@@ -268,8 +257,8 @@ private extension OverviewView {
             scope == other.scope && term == other.term && invalidation == other.invalidation
         }
 
-        func samePage(as other: Self) -> Bool {
-            scope == other.scope && term == other.term && cursor == other.cursor
+        func sameEndpoint(as other: Self) -> Bool {
+            scope == other.scope && refresh == other.refresh
         }
     }
 
@@ -283,17 +272,5 @@ private extension OverviewView {
             entered = .now
             since = OverviewDigest.baseline(saved, now: entered)
         }
-    }
-}
-
-enum OverviewInsights: Sendable {
-    case loading, unsupported, failed(WatchIssue), loaded(OverviewGroups)
-
-    var hasAttention: Bool {
-        if case .loaded(let groups) = self {
-            return OverviewGroup.work.allSatisfy { groups.pages[$0] != nil } &&
-                groups.pages[.review] != nil && groups.pages[.pickup] != nil
-        }
-        return false
     }
 }

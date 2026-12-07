@@ -1,13 +1,16 @@
 import AppKit
 import ChecklistOwner
 import ChecklistStyle
+import ChecklistTransport
 import SwiftUI
 
 struct BackupDetailView: View {
     let client: StorageClient
     let backup: BackupRow
     let projects: [StorageProject]
-    var retentionChanged: () -> Void = {}
+    var scope: InstallationScope?
+    var latestVerified: String?
+    var storageChanged: () -> Void = {}
     @Environment(\.dismiss) private var dismiss
     @State private var action = StorageAction()
     @State private var detail: WatchValue = .null
@@ -72,17 +75,18 @@ struct BackupDetailView: View {
     private var isPinned: Bool { pinReceipt["pinned"].bool ?? backup.pinned }
 
     private var hasHistoricalProtection: Bool {
-        pinReceipt == .null ? backup.historicalProtection : pinReceipt["upgrade_protection"].string == "historical"
+        backup.canRetireProtection(latestVerified: latestVerified) &&
+            (pinReceipt == .null || pinReceipt["upgrade_protection"].string == "historical")
     }
 
     private func confirmPin() {
         action.ask(isPinned ? "Unpin backup?" : "Pin backup?",
-                   "Change the retention pin on this exact backup.") { try backup.pin(set: !isPinned) }
+                   "Change the retention pin on this exact backup.") { try backup.pin(set: !isPinned, scope: scope) }
     }
 
     private func confirmRetirement() {
-        action.ask("Retire historical protection?", "The latest verified and currently protected copies stay retained.") {
-            try backup.pin(set: false, retireHistoricalProtection: true)
+        action.ask("Retire historical protection?", "Remove upgrade protection from \(backup.id). A new preview is required to retire its files.") {
+            try backup.pin(set: false, retireHistoricalProtection: true, scope: scope, latestVerified: latestVerified)
         }
     }
 
@@ -163,12 +167,13 @@ struct BackupDetailView: View {
            let validated = BackupRestorePreview(result.data, backup: backup.id, digest: digest) {
             preview = validated
             reviewingRestore = validated
+            storageChanged()
         }
         if let project = action.target?.projectID,
            let export = PortableBackupExport(result.data, project: project) { portable = export }
         if result.data["backup_id"].string == backup.id, result.data["pinned"].bool != nil {
             pinReceipt = result.data
-            retentionChanged()
+            storageChanged()
         }
     }
 }

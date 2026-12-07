@@ -215,6 +215,14 @@ pub struct RegisteredHost {
     home: PathBuf,
     registry: registry::Registry,
     process: (u32, u64),
+    gid: u32,
+    app: Option<AppRegistration>,
+}
+
+struct AppRegistration {
+    proof: AppProof,
+    workspace: PathBuf,
+    authority: Box<dyn Fn() -> bool + Send + Sync>,
 }
 
 impl RegisteredHost {
@@ -236,6 +244,9 @@ impl RegisteredHost {
             },
             home,
             process: (pid, start_micros),
+            // SAFETY: getgid reads the current process credentials.
+            gid: unsafe { libc::getgid() },
+            app: None,
         };
         let (observed, _, holds) = host.observe()?;
         (holds
@@ -248,6 +259,54 @@ impl RegisteredHost {
             })
             && observed.thread.source.as_deref() == Some("vscode"))
         .then_some(host)
+    }
+
+    pub fn bind_app(
+        target: Target,
+        proof: AppProof,
+        workspace: PathBuf,
+        authority: impl Fn() -> bool + Send + Sync + 'static,
+    ) -> Option<Self> {
+        if target.provider != Provider::Codex
+            || proof.active_workspace(target.conversation).as_ref() != Some(&workspace)
+            || !proof.current()
+        {
+            return None;
+        }
+        let (process, (uid, gid), home) = proof.dispatch_process();
+        Some(Self {
+            target,
+            registry: registry::Registry {
+                root: home.join(".codex"),
+                uid,
+            },
+            home,
+            process,
+            gid,
+            app: Some(AppRegistration {
+                proof,
+                workspace,
+                authority: Box::new(authority),
+            }),
+        })
+    }
+
+    pub fn loaded_for_wake(&self) -> bool {
+        self.app.is_some()
+            && self.observe().is_some_and(|(view, _, holds)| {
+                holds
+                    && view.signed_host.is_some()
+                    && view.before_signing.complete
+                    && view.after_queue_read.complete
+            })
+    }
+
+    fn current_app(&self) -> bool {
+        self.app.as_ref().is_none_or(|app| {
+            app.proof.current()
+                && app.proof.workspace(self.target.conversation).as_ref() == Some(&app.workspace)
+                && (app.authority)()
+        })
     }
 
     pub async fn record_closure(
@@ -280,6 +339,9 @@ impl RegisteredHost {
     }
 
     fn observe(&self) -> Option<(super::policy::Inspection, Option<i64>, bool)> {
+        if !self.current_app() {
+            return None;
+        }
         observe(
             &self.registry,
             &self.home,
@@ -347,15 +409,15 @@ impl super::CodexHost for RegisteredHost {
     fn queue(&mut self, host: &HostIdentity, conversation: Uuid, content: &str) -> QueueWrite {
         if conversation == self.target.conversation
             && (host.pid, host.started_at) == self.process
+            && (self.app.is_none() || self.loaded_for_wake())
             && self.registry.queue(conversation) == super::policy::Queue::Empty
         {
-            // SAFETY: getgid reads the current process credentials.
             let command = queue_command(
                 host,
                 conversation,
                 content,
                 &self.home,
-                (self.registry.uid, unsafe { libc::getgid() }),
+                (self.registry.uid, self.gid),
             );
             queue_result(
                 command
@@ -376,7 +438,7 @@ impl super::CodexHost for RegisteredHost {
     }
 
     fn open_evidence(&mut self, target: &Target) -> Option<super::OpenEvidence> {
-        if target != &self.target {
+        if target != &self.target || self.app.is_some() {
             return None;
         }
         let (inspection, rollout_quiet_seconds, _) = self.observe()?;
@@ -387,7 +449,10 @@ impl super::CodexHost for RegisteredHost {
     }
 
     fn open(&mut self, host: &HostIdentity, conversation: Uuid) -> OpenResult {
-        if conversation == self.target.conversation && (host.pid, host.started_at) == self.process {
+        if self.app.is_none()
+            && conversation == self.target.conversation
+            && (host.pid, host.started_at) == self.process
+        {
             open(host, conversation)
         } else {
             OpenResult::Refused

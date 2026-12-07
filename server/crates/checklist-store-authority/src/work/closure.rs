@@ -4,18 +4,16 @@ mod projects;
 mod session;
 use crate::events::EventDraft;
 
-use super::{
-    FenceSet, Result, StoreGeneration, Work, attempts, claims, namespaces, retry_discovery,
-};
+use super::{FenceSet, Result, StoreGeneration, namespaces, retry_discovery};
 use crate::{
     admission::TransactionWork,
-    projects::{Actor, Fault, ReadError, new_id, project},
-    tickets, triages,
+    projects::{Actor, Fault, ReadError, new_id},
+    triages,
 };
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy)]
 pub enum ClosureBasis<'a> {

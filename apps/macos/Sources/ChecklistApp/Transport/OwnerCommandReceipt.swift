@@ -55,3 +55,29 @@ public struct CommandReceipt: Sendable {
     }
 }
 
+extension ChecklistClient {
+    func receiptUnavailable(
+        _ reply: HTTPReply, record: Journal.Command, stamp: UUID, firstSend: Bool
+    ) async -> ClientError {
+        let id = record.admission.command_id
+        let unknown = ClientError.outcomeUnknown(id)
+        let refusal = ClientError.refused(status: reply.response.statusCode, code: reply.refusalCode)
+        let optionalRoutes = ["media_type_adopt_starter", "media_round_finish", MachineRevocation.method,
+                              "connection_allow", "connection_revoke", "backup_attention_dismiss", "storage_missing_settle",
+                              "backup_incomplete_preview", "backup_incomplete_retire", "work_claim_recover", "work_recover"]
+        let administration = MachineAdministration.Kind.allCases.contains { $0.method == record.intent.method }
+        let absentRoute = refusal.isUnavailableProjection && (administration || optionalRoutes.contains(record.intent.method))
+        let definiteRefusal = administration && reply.noStore && ["INVALID_INPUT", "FORBIDDEN", "CONFLICT"].contains(reply.refusalCode ?? "")
+        guard firstSend, absentRoute || definiteRefusal else { return unknown }
+        // Confirm the original command is absent under the same live authority.
+        guard let request = try? http.request("GET", ["v1", "commands", id], token: token()),
+              let status = try? await http.exchange(request), (try? checkStamp(stamp)) != nil,
+              (try? checkJournalTarget(record.intent.target)) != nil,
+              status.response.statusCode == 404, status.isAuthoritativeCommandAbsence,
+              let scope = binding?.scope, var pending = try? journal(scope) else { return unknown }
+        pending.commands.removeAll { $0.admission.command_id.opaqueID == id.opaqueID }
+        guard (try? save(pending, scope: scope)) != nil else { return unknown }
+        return refusal
+    }
+}
+

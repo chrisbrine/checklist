@@ -4,7 +4,7 @@ mod wire;
 mod write;
 use super::{
     AttachmentCommandFailure, Caller, Failure, ObjectCommands, Routes, append_transfer,
-    scalar_header,
+    missing::Settlement, scalar_header,
 };
 use crate::identity::owner_headers;
 use axum::{
@@ -16,7 +16,7 @@ use axum::{
 use checklist_object_operations::{
     reads::Read,
     uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
-    versions::{Issuer, Objects, attachment_changes::Update, missing::Selection},
+    versions::{Issuer, Objects, attachment_changes::Update},
 };
 use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
 use checklist_store_core::Error;
@@ -49,7 +49,7 @@ enum Intent {
     Release(Release),
     Add(Uuid, Add),
     Update(Update),
-    Settle(Selection, bool),
+    Settle(Settlement, bool),
 }
 
 #[derive(Clone, Deserialize)]
@@ -128,7 +128,7 @@ impl AttachmentCommand {
     }
 
     fn missing_settlement(args: Value, original: bool) -> Result<Self, AttachmentCommandFailure> {
-        let selector = Selection::parse(args.clone(), original)?;
+        let selector = Settlement::parse(args.clone(), original)?;
         Ok(Self {
             intent: Intent::Settle(selector, original),
             args,

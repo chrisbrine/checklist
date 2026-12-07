@@ -97,6 +97,8 @@ final class MediaWorkspaceTests: XCTestCase {
                     "upload_id": "ca9314cc-6b2f-4df9-9790-169528507c17", "object_id": "db9b96d0-e566-42b3-bbc5-74505b5ae25b",
                     "object_version": 1, "size": data.count, "sha256": data.ownerDigest
                 ])
+            case "/v1/projects/p/uploads/ca9314cc-6b2f-4df9-9790-169528507c17/reissue":
+                reply.send(404)
             default: return false
             }
             return true
@@ -112,6 +114,7 @@ final class MediaWorkspaceTests: XCTestCase {
                 } catch ClientError.invalidResponse {} catch { throw error }
             }
             XCTAssertEqual(fixture.requests("/v1/projects/p/uploads").count, 1)
+            XCTAssertEqual(fixture.requests("/v1/projects/p/uploads/ca9314cc-6b2f-4df9-9790-169528507c17/reissue").count, 1)
         }
     }
 
@@ -154,9 +157,9 @@ final class MediaWorkspaceTests: XCTestCase {
                              "target": ["id": "sample", "review_basis_signature": "example-basis"]])
         var historical = try wire(["decision_id": "decision", "winner_id": "win", "target_id": "sample",
                                    "review_basis_signature": "example-basis"]).fields
-        XCTAssertNoThrow(try MediaExampleDetail.verify(item, matches: .object(historical)))
+        XCTAssertNoThrow(try MediaExampleEvidence.verify(item, matches: .object(historical)))
         historical["winner_id"] = .string("different")
-        XCTAssertThrowsError(try MediaExampleDetail.verify(item, matches: .object(historical)))
+        XCTAssertThrowsError(try MediaExampleEvidence.verify(item, matches: .object(historical)))
     }
 
     func testAnimationStarterAndFilenameMappingsRespectExactFieldIDs() throws {

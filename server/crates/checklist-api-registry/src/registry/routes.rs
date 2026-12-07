@@ -1,5 +1,7 @@
 use super::Registry;
 use axum::http::Method;
+use checklist_api::object_routes::{OBJECT_GET_PATHS, OBJECT_POST_PATHS};
+use checklist_api::{agents, media_intake};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 macro_rules! route_manifest {
@@ -119,10 +121,15 @@ fn path_char(raw: &[u8]) -> Option<&[u8]> {
 
 fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     let mut pairs = BTreeMap::new();
-    for path in GET_PATHS {
+    let get_paths = [GET_PATHS, agents::GET_PATHS, OBJECT_GET_PATHS];
+    for path in get_paths.into_iter().flatten() {
         insert(&mut pairs, "GET", path, Access::Client)?;
     }
-    for path in POST_PATHS {
+    let post_paths = POST_PATHS.iter().chain(OBJECT_POST_PATHS).copied();
+    for path in post_paths
+        .chain(checklist_api::identity::post_paths())
+        .chain(media_intake::reader_paths())
+    {
         insert(&mut pairs, "POST", path, Access::Client)?;
     }
     command_routes(&mut pairs)?;
@@ -166,6 +173,7 @@ fn command_routes(pairs: &mut RoutePairs) -> Result<(), &'static str> {
         .chain(checklist_api::communication::WORKER_COMMANDS)
         .chain(checklist_api::communication::OWNER_COMMANDS)
         .chain(checklist_api::activity::COMMANDS)
+        .chain(checklist_store_owner_service::workspace_files::COMMANDS)
         .copied()
         .chain(
             checklist_api::backup_records::OWNER_COMMANDS
@@ -275,9 +283,8 @@ const GET_PATHS: &[&str] = &[
     checklist_api::communication::ALL_PROJECTS_INBOX,
     checklist_api::communication::DELIVERIES,
     checklist_api::communication::REQUEST,
-    checklist_api::agents::ROSTER_PATH,
-    checklist_api::agents::RECEIVED_PATH,
     checklist_api::activity::EVENTS_PATH,
+    checklist_api::desktop_observations::HINTS_PATH,
     checklist_api::activity::HISTORY_PATH,
     checklist_api::activity::HEALTH_PATH,
     "/v1/commands/{command_id}",
@@ -287,12 +294,10 @@ const GET_PATHS: &[&str] = &[
     "/v1/queries/project_resolve",
     "/v1/queries/import_receipt_get",
     "/v1/queries/diagnostics_summary",
+    "/v1/queries/delivery_host_status",
     "/v1/queries/source_execution_get",
     "/v1/queries/agent_resolve",
-    checklist_api::object_routes::ATTACHMENT_METADATA_PATH,
     checklist_api::object_routes::PROJECT_ICON_LEASE_PATH,
-    checklist_api::object_routes::ATTACHMENT_MISSING_LIST_PATH,
-    checklist_api::object_routes::STORAGE_MISSING_LIST_PATH,
     super::objects::SCHEDULE,
     super::objects::RESULT,
     super::objects::PART,
@@ -307,37 +312,13 @@ const GET_PATHS: &[&str] = &[
 ];
 
 const POST_PATHS: &[&str] = &[
+    "/v1/commands/connection_allow",
+    "/v1/commands/connection_revoke",
     "/mcp",
-    "/v1/command-admissions",
     super::reads::POLICY_PREVIEW,
-    "/v1/auth/owner/pair/challenge",
-    "/v1/auth/owner/pair/finish",
-    "/v1/auth/owner/challenges",
-    checklist_api::identity::OWNER_REAUTH_CHALLENGE,
-    checklist_api::identity::OWNER_REAUTH_FINISH,
-    "/v1/auth/owner/enrollments",
-    "/v1/auth/machines/enrollments",
-    "/v1/auth/machines/pair/challenge",
-    "/v1/auth/machines/pair",
-    "/v1/auth/agents/challenge",
-    "/v1/auth/agents/enroll",
-    "/v1/auth/token/challenge",
-    "/v1/auth/token/refresh",
-    "/v1/auth/issuers/{id}/revoke",
-    "/v1/auth/issuers/{id}/key-approvals",
-    "/v1/auth/project-grants/{project_id}/{issuer_id}/revoke",
     checklist_api::owner_settings_slice::SAVE_PATH,
-    checklist_api::object_routes::RESERVE_PATH,
-    checklist_api::object_routes::COMMIT_PATH,
-    checklist_api::object_routes::ATTACHMENT_ADD_PATH,
-    checklist_api::object_routes::ATTACHMENT_UPDATE_PATH,
-    checklist_api::object_routes::ATTACHMENT_MISSING_SETTLE_PATH,
-    checklist_api::object_routes::STORAGE_MISSING_SETTLE_PATH,
-    checklist_api::object_routes::ATTACHMENT_READ_PATH,
-    checklist_api::object_routes::ATTACHMENT_RELEASE_PATH,
     super::objects::APPLY,
     super::objects::EXPORT,
-    "/v1/commands/media_original_read",
     "/v1/commands/backup_attention_dismiss",
     "/v1/commands/t3_thread_start",
     "/v1/commands/source_capture_register",
@@ -346,6 +327,7 @@ const POST_PATHS: &[&str] = &[
     "/v1/commands/task_handoff_prepare",
     "/v1/host/observations",
     "/v1/host/deliveries/lease",
+    checklist_api::desktop_observations::HINTS_PATH,
     "/v1/host/deliveries/{delivery_id}/result",
     checklist_api::review::REVIEW_PREPARE,
 ];

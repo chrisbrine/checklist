@@ -480,6 +480,7 @@ pub fn native_binding() -> BrokerBinding {
 pub fn machine_approval(permission: Permission) -> MachineApproval {
     let binding = native_binding();
     MachineApproval {
+        host: None,
         providers: ["codex".to_owned()].into(),
         workspaces: vec![WorkspaceApproval {
             id: binding.workspace_id,

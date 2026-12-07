@@ -6,8 +6,7 @@ pub use checklist_api_identity::host_attestation;
 
 pub mod identity {
     pub use checklist_api_identity::identity::{
-        OWNER_REAUTH_CHALLENGE, OWNER_REAUTH_FINISH, ProjectResponse, StrictJson, owner_headers,
-        router,
+        ProjectResponse, StrictJson, owner_headers, post_paths, router,
     };
     pub(crate) use checklist_api_identity::identity::{bearer, field};
 }

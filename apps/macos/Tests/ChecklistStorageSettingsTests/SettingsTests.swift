@@ -54,13 +54,17 @@ final class SettingsTests: XCTestCase {
     func testDeliveryAlertsRequireTheExactNoteAndAnUnacknowledgedFailure() throws {
         let note = StorageLink.note(project: "p", ticket: "t", id: "n")
         let data = try wire(["task_id": "t", "message_id": "n", "deliveries": [
-            ["project_id": "p", "id": "failed", "route_receipt": ["result": "failed"]],
-            ["project_id": "q", "id": "foreign", "push_state": "unavailable"],
-            ["project_id": "p", "id": "addressed", "state": "acknowledged", "push_state": "unavailable"]
+            ["project_id": "p", "id": "failed", "message_id": "n", "recipient_authorization_generation": "3",
+             "route_receipt": ["result": "failed"]],
+            ["project_id": "q", "id": "foreign", "message_id": "n", "recipient_authorization_generation": "3",
+             "push_state": "unavailable"],
+            ["project_id": "p", "id": "addressed", "message_id": "n", "recipient_authorization_generation": "3",
+             "state": "acknowledged", "push_state": "unavailable"]
         ]])
         let issues = AlertProjection.deliveryIssues(data, target: note)
-        XCTAssertEqual(issues.map(\.id), ["failed"])
-        XCTAssertEqual(issues.first?.target, note)
+        let address = try XCTUnwrap(DeliveryAlertAddress(project: "p".opaqueID, ticket: "t".opaqueID,
+                                                       message: "n".opaqueID, delivery: "failed".opaqueID, generation: "3".opaqueID))
+        XCTAssertEqual(issues.map(\.target), [.delivery(address)])
         XCTAssertEqual(issues.first?.kind, .deliveryIssue)
         XCTAssertTrue(AlertProjection.deliveryIssues(data, target: .note(project: "p", ticket: "t", id: "other")).isEmpty)
     }

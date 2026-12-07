@@ -149,6 +149,163 @@ async fn assert_worker_scope(server: &Assembly, worker: &Credentials) {
     .await;
 }
 
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "assembled-3i"),
+    ignore = "requires assembled grant checks"
+)]
+async fn full_worker_grant_calls_new_catalog_tools_without_owner_authority() {
+    let server = Assembly::start().await;
+    let (key, machine) = server.machine(&["full"]).await;
+    let mut attested = binding("worker", "full-worker", &["full"]);
+    attested.roles.insert("reviewer".into());
+    let worker = server.enroll(&machine, &key, &attested).await;
+    let catalog = direct_catalog(&server, &worker.access_token).await;
+    assert_public_catalog_shape(&catalog);
+    assert!(catalog.contains_key("attachment_missing_list"));
+    assert!(!catalog.contains_key("review_record"));
+    let reply = catalog_tool(
+        &server,
+        &worker,
+        "attachment_missing_list",
+        json!({"project_id":PROJECT}),
+    )
+    .await;
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+
+    let scoped_page = send(server.get("/v1/tickets", &worker)).await;
+    assert_eq!(scoped_page.status(), StatusCode::OK);
+    let view = json!({"view":{"surface":"tickets","status_filter":"all","tag_filter":"all",
+        "group_by":"none","order_by":"manual"}});
+    let filter = checklist_domain::identity::encode_secret(
+        &checklist_domain::media_authoring::canonical_query_filter(&view).unwrap(),
+    );
+    let owner_page = send(server.get_query("/v1/tickets", &worker, &[("filter", &filter)])).await;
+    assert_eq!(owner_page.status(), StatusCode::FORBIDDEN);
+    assert_worker_scope(&server, &worker).await;
+    assert_owner_answer_refused(&server, &worker).await;
+    assert_owner_switch_refused(&server, &worker).await;
+
+    let caps = ["project_list"];
+    let attested = binding("worker", "explicit-worker", &caps);
+    let explicit = server.enroll(&machine, &key, &attested).await;
+    let catalog = direct_catalog(&server, &explicit.access_token).await;
+    assert!(catalog.contains_key("project_list"));
+    assert!(!catalog.contains_key("attachment_missing_list"));
+}
+
+async fn assert_owner_answer_refused(server: &Assembly, worker: &Credentials) {
+    let answer = json!({
+        "request_id":"request","expected_revision":1,"response":"answered",
+        "answers":[{"question_id":"verify","text":"Synthetic answer"}],
+    });
+    let admission = server.mint(worker).await;
+    let response = send(server.command(
+        "human_request_answer",
+        Some(PROJECT),
+        &answer,
+        worker,
+        &admission,
+    ))
+    .await;
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let request: (i64, String) = sqlx::query_as(
+        "SELECT revision::bigint, state FROM checklist.human_requests
+         WHERE project_id=$1 AND id='request'",
+    )
+    .bind(PROJECT)
+    .fetch_one(&server.db.pool)
+    .await
+    .unwrap();
+    assert_eq!(request, (1, "open".into()));
+}
+
+async fn assert_owner_switch_refused(server: &Assembly, worker: &Credentials) {
+    sqlx::query("UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&server.db.pool)
+        .await
+        .unwrap();
+    support::assert_admitted_refusal(
+        server,
+        worker,
+        "project_settings_save",
+        json!({
+            "project_id":PROJECT,"expected_revision":1,"reason":"Synthetic switch refusal",
+            "name":"Must not save","policy":{"agent_rule_changes":"owner_only"},
+        }),
+        "HUMAN_CHANNEL_REQUIRED",
+    )
+    .await;
+}
+
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "assembled-3i"),
+    ignore = "requires assembled grant checks"
+)]
+async fn signed_grant_validates_catalog_without_a_count_limit() {
+    let server = Assembly::start().await;
+    let caps = checklist_api_registry::registry::catalog_capabilities("worker");
+    assert!(caps.len() >= 129);
+    assert_eq!(
+        signed_machine_grant(&server, json!(caps)).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        signed_machine_grant(&server, json!(["full"])).await,
+        StatusCode::OK
+    );
+    for rejected in [
+        json!(["not_in_the_catalog"]),
+        json!(["human_request_answer"]),
+        json!(["full", "project_list"]),
+        json!(["project_list", "project_list"]),
+    ] {
+        assert_eq!(
+            signed_machine_grant(&server, rejected).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+async fn signed_machine_grant(server: &Assembly, caps: Value) -> StatusCode {
+    use checklist_domain::identity::{EnrollmentPurpose, KeyPurpose, Permission};
+
+    let key = Key::new();
+    let key_id = format!("capability-grant-{}", uuid::Uuid::new_v4());
+    let target = key.target(&key_id, KeyPurpose::MachineAttestation);
+    let mut approval = json!(machine_approval(Permission::Write));
+    approval["workspaces"][0]["capabilities"] = caps;
+    let body =
+        json!({"purpose":EnrollmentPurpose::MachineEnroll,"target":target,"machine":approval});
+    let admission = server.mint(&server.db.owner).await;
+    let path = "/v1/auth/machines/enrollments";
+    let proof = server
+        .owner_headers(
+            "POST /v1/auth/machines/enrollments",
+            None,
+            &body,
+            &admission,
+        )
+        .await;
+    let request = server
+        .request(Method::POST, path)
+        .bearer_auth(&server.db.owner.access_token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("Checklist-Command-Id", admission.id.to_string())
+        .header("Checklist-Command-Admission", &admission.proof)
+        .body(body.to_string());
+    send(assembly::sign(
+        request,
+        &server.db.owner,
+        &proof,
+        &server.db.owner_key,
+    ))
+    .await
+    .status()
+}
+
 async fn assert_reduced_catalog(
     server: &Assembly,
     machine: &Credentials,
@@ -251,32 +408,21 @@ async fn collect_role_catalog(
         .flat_map(|role| checklist_api_registry::registry::catalog_capabilities(role))
         .collect();
     let capabilities: Vec<_> = capabilities.into_iter().collect();
-    let mut role_tools = BTreeMap::new();
-    // A machine workspace has a bounded capability list. Combine catalogs
-    // from disjoint grants to observe the complete role vocabulary.
-    for (part, capabilities) in capabilities.chunks(128).enumerate() {
-        let name = format!("{scope}-{part}");
-        let mut binding = binding(roles[0], &name, capabilities);
-        binding
-            .roles
-            .extend(roles.iter().map(|role| (*role).to_owned()));
-        binding.workspace_id = format!("catalog-{name}");
-        let mut approval = machine_approval(checklist_domain::identity::Permission::Write);
-        approval.workspaces[0].id = binding.workspace_id.clone();
-        approval.workspaces[0].capabilities = binding.capabilities.clone();
-        let (key, machine) = server.pair_machine_with_approval(&name, approval).await;
-        let caller = server.enroll(&machine, &key, &binding).await;
-        let tools = modern_catalog(&mut Mcp::new(server.session(&caller))).await;
-        let https = direct_catalog(server, &caller.access_token).await;
-        assert!(
-            tools.keys().eq(https.keys()),
-            "{scope} broker changed tool names"
-        );
-        for (tool, schema) in tools {
-            if let Some(old) = role_tools.insert(tool, schema.clone()) {
-                assert_eq!(old, schema);
-            }
-        }
-    }
-    role_tools
+    let mut binding = binding(roles[0], scope, &capabilities);
+    binding
+        .roles
+        .extend(roles.iter().map(|role| (*role).to_owned()));
+    binding.workspace_id = format!("catalog-{scope}");
+    let mut approval = machine_approval(checklist_domain::identity::Permission::Write);
+    approval.workspaces[0].id = binding.workspace_id.clone();
+    approval.workspaces[0].capabilities = binding.capabilities.clone();
+    let (key, machine) = server.pair_machine_with_approval(scope, approval).await;
+    let caller = server.enroll(&machine, &key, &binding).await;
+    let tools = modern_catalog(&mut Mcp::new(server.session(&caller))).await;
+    let https = direct_catalog(server, &caller.access_token).await;
+    assert!(
+        tools.keys().eq(https.keys()),
+        "{scope} broker changed tool names"
+    );
+    tools
 }

@@ -18,6 +18,7 @@ pub const COMMANDS: &[&str] = &[
 
 pub const OWNER_COMMANDS: &[&str] = &[
     "work_claim",
+    "work_claim_recover",
     "work_checkpoint",
     "work_release",
     "work_recover",

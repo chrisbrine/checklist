@@ -6,11 +6,13 @@ struct OwnerResponseDelivery: View {
         let ticket: WatchID
         let message: OpaqueID
 
-        func read(using client: ChecklistClient) async throws -> [String] {
-            let result = try await client.ownerRead(
-                ["v1", "projects", ticket.project, "messages", message.rawValue, "deliveries"],
-                project: ticket.project, arguments: [.init(name: "task_id", value: ticket.id)]
-            )
+        func read(using client: ChecklistClient, namespace: String? = nil) async throws -> [String] {
+            let query = ProjectionQuery(["v1", "projects", ticket.project, "messages", message.rawValue, "deliveries"],
+                                        arguments: [.init(name: "task_id", value: ticket.id)],
+                                        projectID: ticket.project, scopeGeneration: namespace)
+            let result: WatchValue
+            do { result = try await client.read(query).decode(WatchValue.self) }
+            catch let error as ClientError where error.isUnavailableProjection { return [] }
             let rows = try result.requireArray("deliveries")
             guard result["message_id"].string.opaqueID == message,
                   result["task_id"].string.opaqueID == ticket.id.opaqueID,
@@ -28,15 +30,26 @@ struct OwnerResponseDelivery: View {
 
     let client: ChecklistClient
     let source: Source
+    @Environment(\.ownerInboxReadNamespace) private var namespace
     @State private var details: [String]?
+    @State private var loadID: UUID?
     var body: some View {
-        if let details {
-            ForEach(details.indices, id: \.self) { Text(details[$0]).textSelection(.enabled) }
+        VStack(alignment: .leading) {
+            if let details {
+                if details.isEmpty { Text("No delivery details").foregroundStyle(.secondary) }
+                ForEach(details.indices, id: \.self) { Text(details[$0]).textSelection(.enabled) }
+            }
+            Button(details == nil ? "Load delivery details" : "Refresh delivery details") { loadID = UUID() }
         }
-        Button(details == nil ? "Load delivery details" : "Refresh delivery details") {
-            Task {
-                do { details = try await source.read(using: client) }
-                catch { details = [ownerIssue(error)] }
+        .task(id: loadID) {
+            guard loadID != nil else { return }
+            details = nil
+            do {
+                let result = try await source.read(using: client, namespace: namespace)
+                try Task.checkCancellation()
+                details = result
+            } catch {
+                if !Task.isCancelled { details = [ownerIssue(error)] }
             }
         }
     }

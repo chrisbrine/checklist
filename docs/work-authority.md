@@ -1,5 +1,18 @@
 # Bounded work authority
 
+## Agent capability grants
+
+The owner can approve the canonical singleton `["full"]` for an enrolled agent
+workspace. Full is exclusive. An explicit set may contain any number of unique,
+known capability names and retains its existing scope.
+
+Each call resolves a full grant against the current worker catalog. A new worker
+tool becomes available within that grant's existing project, workspace, role,
+permission and native session boundaries. A narrower attestation, delegation or
+saved grant continues to limit the call. Re-enrollment cannot expand a narrowed
+grant or reinstate a revoked one. Only the trusted owner channel can answer or
+approve for the owner, use owner-only routes, or change `agent_rule_changes`.
+
 ## Checklist orchestrator (CL-532)
 
 The owner answers a request from the connected native worker in Checklist. That conversation applies the owner's latest complete answer to the current form with `orchestrator_designation_apply_answer`. The answer or selected option label must itself name the grantee and affirmatively grant access to all projects or every project. A scope-only answer refuses regardless of the question. The service designates that conversation and records the owner answer, its IDs and time. The command itself has agent provenance. Settings → General → Checklist orchestrator shows the session, the answer and its time, with a Revoke access action. The existing answer is the confirmation. [MCP contract](mcp-contract.md#checklist-orchestrator-cl-532)

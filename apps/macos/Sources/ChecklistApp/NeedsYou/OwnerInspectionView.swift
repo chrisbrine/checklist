@@ -3,7 +3,7 @@ import ChecklistTransport
 import SwiftUI
 import UniformTypeIdentifiers
 
-protocol OwnerInspectionTarget: Hashable, Sendable {
+package protocol OwnerInspectionTarget: Hashable, Sendable {
     var name: String { get }
     var objectVersion: Int64? { get }
     var sha256: String? { get }
@@ -13,30 +13,18 @@ protocol OwnerInspectionTarget: Hashable, Sendable {
 }
 
 extension OwnerInspectionTarget {
-    var inlineText: String? { nil }
-    var comparisonOnly: Bool { false }
+    package var inlineText: String? { nil }
+    package var comparisonOnly: Bool { false }
 }
 
 extension EvidenceTarget: OwnerInspectionTarget {
-    var comparisonOnly: Bool { retained != nil }
-    func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
-        let reader = EvidenceReader(client: client)
-        if let retained { return try await reader.readRetained(retained) }
-        return try await reader.read(self, as: .original)
+    package var comparisonOnly: Bool { retained != nil }
+    package func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
+        try await EvidenceReader(client: client).read(self, as: .original)
     }
 }
 
-public struct EvidencePlayback {
-    let image: (@MainActor (URL) -> AnyView)?
-    let comparison: (@MainActor ([URL]) -> AnyView?)?
-    public init(image: (@MainActor (URL) -> AnyView)? = nil, comparison: (@MainActor ([URL]) -> AnyView?)? = nil) {
-        self.image = image
-        self.comparison = comparison
-    }
-}
-public extension EnvironmentValues { @Entry var evidencePlayback = EvidencePlayback() }
-
-struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
+package struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
     let targets: [Target]
     let client: ChecklistClient
     @Binding var inspected: Set<Target>
@@ -49,7 +37,16 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
     @State private var quickLookURL: URL?
     @State private var showComparison = false
     @State private var showFrames = false
-    var body: some View {
+    private let optionalReader: Bool
+
+    package init(targets: [Target], client: ChecklistClient, inspected: Binding<Set<Target>>, optionalReader: Bool = false) {
+        self.targets = targets
+        self.client = client
+        _inspected = inspected
+        self.optionalReader = optionalReader
+    }
+
+    package var body: some View {
         if !targets.isEmpty {
             VStack(alignment: .leading, spacing: Spacing.small) {
                 Text("Exact evidence").checklistFont(.sectionTitle).accessibilityAddTraits(.isHeader)
@@ -188,6 +185,8 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             showFrames = false
             quickLookURL = file.url
         } catch is CancellationError { return }
+        catch ClientError.refused(404, nil) where optionalReader {}
+        catch ClientError.refused(501, _) where optionalReader {}
         catch {
             guard !Task.isCancelled, selected == target else { return }
             issue = ownerIssue(error)

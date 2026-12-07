@@ -9,7 +9,7 @@ use super::{
 use checklist_cli_capture::{BoundWorkspace, MachineProof, SourceSigner, stage};
 use checklist_client::{
     commands::{
-        Attestor, BrokerBinding, Installation, Machine, Server,
+        Attestor, BrokerBinding, Installation, Machine, MachineHost, Server,
         mcp::channel::{
             ChannelOptions, SourceCapture, read_frame, read_value, serve_with_workspace_and_source,
         },
@@ -43,6 +43,7 @@ struct Provision {
     ca_pem: Option<String>,
     attestor_pkcs8: Vec<u8>,
     machine_credentials: Value,
+    host: Option<MachineHost>,
     provider_pid: i32,
     workload_uid: u32,
     executable_sha256: String,
@@ -213,6 +214,9 @@ pub(super) async fn run() -> io::Result<()> {
         &mut provision.attestor_pkcs8,
         launch,
     )?;
+    machine
+        .set_host(provision.host.as_ref())
+        .map_err(io::Error::other)?;
     let conversation = serve_conversation(
         &mut machine,
         &binding,

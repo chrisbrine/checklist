@@ -17,6 +17,6 @@ JOIN LATERAL (
     ORDER BY started_at DESC LIMIT 1
 ) o ON true
 LEFT JOIN checklist.project_grants g ON g.project_id=m.project_id AND g.issuer_id=o.session_id
-    AND g.revoked_at IS NULL AND g.capabilities ? 'session_inbox'
+    AND g.revoked_at IS NULL AND checklist.capability_allows(g.capabilities, 'session_inbox', true)
     AND NOT EXISTS (SELECT FROM checklist.media_terminal_grant_changes c
                     WHERE c.project_id=g.project_id AND c.issuer_id=g.issuer_id AND c.revision>$4)

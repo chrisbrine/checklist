@@ -22,13 +22,18 @@ const ARM64_SHA256: &str = "c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e000
 
 pub(super) async fn run(store: Store) -> io::Result<()> {
     let config = store.codex_exec()?;
+    let account = mac_exec::Account {
+        uid: config.uid,
+        gid: config.gid,
+        workspace: config.workspace.clone(),
+    };
     let prompt = mac_exec::read_prompt()?;
     let binary = Path::new(DIRECTORY).join("codex");
     verify_binary(&binary)?;
     let (_socket, listener) = bind_supervisor()?;
     let (launch, running) = timeout(
         STARTUP,
-        mac_exec::start(&config.account, &binary, CLI_PATH, store.origin(), &prompt),
+        mac_exec::start(&account, &binary, CLI_PATH, store.origin(), &prompt),
     )
     .await??;
     let (channel, _) = timeout(STARTUP, listener.accept()).await??;

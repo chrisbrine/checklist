@@ -111,24 +111,14 @@ async fn publish_generation(
     operation_id: Uuid,
     verified: &VerifiedBackup,
 ) -> Result<Published, Error> {
-    let published: Option<Published> = sqlx::query_as(
-        "UPDATE checklist.backup_generations g SET state='complete',revision=g.revision+1,
-            completed_at=clock_timestamp(),verified_at=clock_timestamp(),manifest_object=$2,manifest_sha256=$3,
-            applied_event_head=b.source_head,cleanup_proof_order=nextval('checklist.cleanup_backup_proof_order'),
-            object_count=$4,logical_bytes=$5,receipt_principal=o.principal,receipt_command_id=o.command_id
-         FROM checklist.operations o
-         JOIN checklist.installation i ON i.incarnation=o.incarnation
-         JOIN checklist.backup_capture_barriers b ON b.backup_id=o.id::text AND b.state='capturing'
-         JOIN checklist.internal_receipts r ON r.id='operation-authority:' || o.id::text
-               AND r.family='operation_authority'
-         JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery'
-               AND m.state='available' AND m.sha256=$3
-         WHERE o.id=$1 AND o.method='backup_create' AND o.state='running'
-           AND g.id=b.backup_id AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL
-         RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text,
-                   o.intent,r.details#>>'{identity,issuer}' AS issuer,r.details#>>'{identity,kind}' AS issuer_kind",
-    ).bind(operation_id).bind(verified.manifest_object).bind(verified.manifest_sha256.as_bytes())
-        .bind(verified.object_count).bind(verified.logical_bytes).fetch_optional(&mut *db).await?;
+    let published: Option<Published> = sqlx::query_as(include_str!("publish_generation.sql"))
+        .bind(operation_id)
+        .bind(verified.manifest_object)
+        .bind(verified.manifest_sha256.as_bytes())
+        .bind(verified.object_count)
+        .bind(verified.logical_bytes)
+        .fetch_optional(&mut *db)
+        .await?;
     let published = published.ok_or(Error::Conflict)?;
     sqlx::query(
         "UPDATE checklist.backup_capture_barriers SET state='published' WHERE backup_id=$1",
@@ -136,13 +126,10 @@ async fn publish_generation(
     .bind(operation_id.to_string())
     .execute(&mut *db)
     .await?;
-    sqlx::query(
-        "UPDATE checklist.backup_capture_locators SET released_at=clock_timestamp()
-         WHERE backup_id=$1 AND released_at IS NULL",
-    )
-    .bind(operation_id.to_string())
-    .execute(&mut *db)
-    .await?;
+    sqlx::query(include_str!("release_capture_locators.sql"))
+        .bind(operation_id.to_string())
+        .execute(&mut *db)
+        .await?;
     Ok(published)
 }
 

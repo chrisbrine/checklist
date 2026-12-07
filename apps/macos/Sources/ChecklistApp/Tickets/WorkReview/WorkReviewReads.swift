@@ -20,7 +20,7 @@ struct WorkReviewRead: Sendable {
         return task
     }
 
-    func scope() async throws -> InstallationScope { try await client.currentScope() }
+    func scope() async throws -> InstallationScope { try await client.currentProjectScope(ticket.project) }
 
     func direction() async throws -> String {
         try await TicketDirections.read(for: ticket, using: client)
@@ -57,17 +57,6 @@ struct WorkReviewRead: Sendable {
               value["target_manifest"]["id"].string.opaqueID == request.manifest
         else { throw ClientError.stale }
         return value
-    }
-
-    func sourceExecution(_ id: String) async throws -> WatchValue {
-        let args: [URLQueryItem] = [.init(name: "project_id", value: ticket.project), .init(name: "execution_id", value: id)]
-        let value = try await client.ownerRead(["v1", "queries", "source_execution_get"],
-                                               project: ticket.project, arguments: args)
-        let record = value["execution"].fields.isEmpty ? value : value["execution"]
-        guard record["id"].string.opaqueID == id.opaqueID,
-              record["project_id"].string.opaqueID == ticket.project.opaqueID,
-              record["task_id"].string.opaqueID == ticket.id.opaqueID else { throw ClientError.stale }
-        return record
     }
 
     func reviewerPage(cursor: String? = nil) async throws -> WorkReviewPage {

@@ -185,14 +185,17 @@ async fn resume_orchestration(
 ) -> (Value, bool, Value, Value, bool) {
     let after = server.list(group).await;
     let fenced = after["orchestration_connection"] == "recovery_required";
-    let rejected_checkpoint = code(
-        &server
-            .response(
-                "triage_orchestrate",
-                orchestration_args(&after, "checkpoint"),
-                Some(new),
-            )
-            .await,
+    let refusal = server
+        .response(
+            "triage_orchestrate",
+            orchestration_args(&after, "checkpoint"),
+            Some(new),
+        )
+        .await;
+    let rejected_checkpoint = code(&refusal);
+    assert_eq!(
+        refusal["error"]["details"]["resume_command"]["arguments"]["expected_revision"],
+        after["revision"]
     );
     let duplicate_rebind = code(
         &server

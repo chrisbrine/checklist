@@ -1,5 +1,5 @@
 use super::*;
-use crate::mac_supervisor::provider::{Provider, Refuse};
+use crate::mac_supervisor::provider::Provider;
 use std::path::PathBuf;
 use uuid::Uuid;
 
@@ -19,6 +19,14 @@ struct Proof(VerifiedLaunch);
 impl ProviderLaunchProof for Proof {
     fn verify_launch(&self, _: &ObservedShim) -> io::Result<VerifiedLaunch> {
         Ok(self.0.clone())
+    }
+}
+
+struct Refuse;
+
+impl ProviderLaunchProof for Refuse {
+    fn verify_launch(&self, _: &ObservedShim) -> io::Result<VerifiedLaunch> {
+        Err(io::Error::other("missing fixture provider proof"))
     }
 }
 
@@ -61,6 +69,11 @@ async fn mac_supervisor_missing_wrong_or_root_peer_never_admits() {
         };
         assert!(Admission::check(&stream, &Peer(Some(wrong)), &proof).is_err());
     }
+    let unprotected = SignedProcess {
+        executable: PathBuf::from("/Applications/Checklist.app/Contents/MacOS/checklist"),
+        ..shim.clone()
+    };
+    assert!(Admission::check(&stream, &Peer(Some(unprotected)), &proof).is_err());
     assert!(Admission::check(&stream, &Peer(Some(shim)), &Refuse).is_err());
 }
 

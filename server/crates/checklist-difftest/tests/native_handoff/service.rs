@@ -263,6 +263,7 @@ fn approved_bindings(
         binding.capabilities.insert("codex_handoff_report".into());
     }
     let approval = MachineApproval {
+        host: None,
         providers: [binding.provider.clone()].into(),
         workspaces: vec![starter_workspace, approved_workspace(&other_workspace)],
     };

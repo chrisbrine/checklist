@@ -5,14 +5,10 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 pub(super) async fn verify_target(db: &mut PgConnection, row: &Pending) -> Result<(), Error> {
-    let revision: Option<i64> = sqlx::query_scalar(
-        "SELECT revision::bigint FROM checklist.tickets WHERE (project_id,id) =
-           (SELECT project_id,ticket_id FROM checklist.objects WHERE id=$1)
-         AND NOT purged AND NOT trashed",
-    )
-    .bind(row.object)
-    .fetch_optional(&mut *db)
-    .await?;
+    let revision: Option<i64> = sqlx::query_scalar(include_str!("ticket_revision.sql"))
+        .bind(row.object)
+        .fetch_optional(&mut *db)
+        .await?;
     if row.ticket_revision != revision || head(db, row.series).await? != row.previous {
         return Err(Error::Conflict);
     }
@@ -28,16 +24,12 @@ pub(super) async fn verify_target(db: &mut PgConnection, row: &Pending) -> Resul
             return Err(Error::Conflict);
         }
         if row.kind == "attachment" {
-            sqlx::query_scalar::<_, i32>(
-                "SELECT 1 FROM checklist.attachments a JOIN checklist.objects o ON o.project_id=a.project_id
-                 WHERE o.id=$1 AND a.id=$2 AND a.task_id=o.ticket_id AND a.mode='managed' AND NOT a.unlinked
-                 FOR UPDATE OF a",
-            )
-            .bind(row.object)
-            .bind(row.series.to_string())
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or(Error::Conflict)?;
+            sqlx::query_scalar::<_, i32>(include_str!("managed_attachment_lock.sql"))
+                .bind(row.object)
+                .bind(row.series.to_string())
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or(Error::Conflict)?;
         }
     }
     Ok(())
@@ -52,11 +44,14 @@ pub(super) async fn replace_link(
 ) -> Result<(), Error> {
     let series = row.series.to_string();
     if let Some(prior) = row.previous {
-        sqlx::query(
-            "UPDATE checklist.object_references SET active=false
-             WHERE object_id=$1 AND project_id=$2 AND ref_kind=$3 AND ref_id=$4 AND representation=$5",
-        ).bind(prior).bind(project).bind(kind).bind(&series).bind(representation)
-        .execute(&mut *db).await?;
+        sqlx::query(include_str!("retire_attachment_link.sql"))
+            .bind(prior)
+            .bind(project)
+            .bind(kind)
+            .bind(&series)
+            .bind(representation)
+            .execute(&mut *db)
+            .await?;
     }
     sqlx::query(
         "INSERT INTO checklist.object_references(object_id,ref_kind,ref_id,representation,project_id,ticket_id,active)
@@ -104,13 +99,10 @@ pub(super) async fn publish(
     row: &Pending,
     upload: Uuid,
 ) -> Result<CommitOutcome, Error> {
-    let moved = sqlx::query(
-            "UPDATE checklist.objects o SET state='available',revision=revision+1,updated_at=clock_timestamp(),
-                retain_until=(SELECT t.closed_at+make_interval(days=>p.closed_days)
-                   FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
-                   WHERE t.project_id=o.project_id AND t.id=o.ticket_id)
-             WHERE id=$1 AND state='verifying'",
-        ).bind(row.object).execute(&mut *db).await?;
+    let moved = sqlx::query(include_str!("available_object.sql"))
+        .bind(row.object)
+        .execute(&mut *db)
+        .await?;
     if moved.rows_affected() != 1 {
         return Err(Error::Conflict);
     }

@@ -57,10 +57,14 @@ private struct WorkReviewContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.section) {
             if snapshot.exactTicket {
-                WorkHealthView(health: snapshot.health)
+                if snapshot.health["revision"].integer == snapshot.revision {
+                    WorkHealthView(health: snapshot.health)
+                }
                 workActions
                 operationStatus
-                WorkAttemptHistory(snapshot: snapshot, state: state, read: read)
+                WorkAttemptHistory(snapshot: snapshot, state: state, read: read, canCheckClosure: enabled) {
+                    choose(.recovery($0))
+                }
                 WorkReviewSubmissions(snapshot: snapshot, timeline: state.timeline, policy: policy?["policy"],
                                       access: submissionsAccess)
                 WorkFindingHistory(supplied: snapshot.rows("finding_resolutions"), events: state.timeline.events)
@@ -87,6 +91,9 @@ private struct WorkReviewContent: View {
             }
             if let credential = state.credential, snapshot.activeAttempt.opaqueID == credential.attempt.opaqueID {
                 credentialActions(credential).disabled(!enabled)
+            } else if let attempt = snapshot.activeWorkAttempt, let original = state.originalClaim,
+                      original.matches(attempt), !state.unavailable.contains("work_claim_recover") {
+                Button("Recover my claim credential") { run(.claimRecovery(attempt, original: original)) }.disabled(!enabled)
             } else if snapshot.activeAttempt != nil && snapshot.ownerAssigned {
                 Text("There is an active claim. Its credential is unavailable in this window.")
                     .checklistFont(.caption).foregroundStyle(.secondary)
@@ -109,22 +116,25 @@ private struct WorkReviewContent: View {
                 Button("Submit recorded decision…") { choose(.decision(credential)) }
             }
         }
-        Button(credential.phase == "review" ? "Release prior owner review…" : "Release claim…") {
-            choose(.release(credential))
+        if credential.phase == "implementation" || snapshot.canReleasePriorReview(credential) {
+            Button(credential.phase == "review" ? "Release prior owner review…" : "Release claim…") {
+                choose(.release(credential))
+            }
         }
-        .disabled(!enabled)
     }
 
     @ViewBuilder private var ticketActions: some View {
         if snapshot.canAcknowledge {
-            Button("Acknowledge review rules…") { choose(.acknowledge) }.disabled(!enabled)
-        } else if snapshot.ownerAssigned, snapshot.activeAttempt != nil, hasPendingPolicy {
-            Text("The owner route accepts revised rules only after the active claim ends.")
+            Button("Acknowledge review rules…") { choose(.acknowledge(nil)) }.disabled(!enabled)
+        } else if let credential = state.credential, snapshot.pendingPolicy(for: credential) != nil {
+            Button("Acknowledge updated review rules…") { choose(.acknowledge(credential)) }.disabled(!enabled)
+        } else if snapshot.ownerAssigned, snapshot.activeAttempt != nil, snapshot.task["pending_policy_revision"].integer != nil {
+            Text("Recover the active implementation credential to acknowledge the pending rules.")
                 .checklistFont(.caption).foregroundStyle(.secondary)
         }
         completionAction
-        if let attempt = snapshot.activeAttempt {
-            Button("Recover stopped work…") { choose(.recovery(attempt, recoveryExecutions(attempt))) }
+        if let attempt = snapshot.activeWorkAttempt, attempt.state == "active", !state.unavailable.contains("work_recover") {
+            Button("Check stopped work…") { choose(.recovery(attempt)) }
                 .disabled(!enabled)
         }
     }
@@ -136,22 +146,6 @@ private struct WorkReviewContent: View {
         } else if snapshot.activeAttempt == nil, snapshot.manifest != nil {
             Button("Check gates and complete…") { choose(.complete) }.disabled(!enabled)
         }
-    }
-
-    private var hasPendingPolicy: Bool {
-        snapshot.task["pending_policy_revision"].integer != nil ||
-            snapshot.rows("attempts").contains {
-                $0["id"].string.opaqueID == snapshot.activeAttempt.opaqueID &&
-                    $0["pending_policy_revision"].integer != nil
-            }
-    }
-
-    private func recoveryExecutions(_ attempt: String) -> [RecoveryExecution] {
-        let reported = snapshot.health["running_jobs"].array
-        var seen = Set<OpaqueID>()
-        return (snapshot.rows("source_executions") + reported)
-            .compactMap { RecoveryExecution($0, attempt: attempt) }
-            .filter { seen.insert($0.id).inserted }
     }
 
     @ViewBuilder private var operationStatus: some View {

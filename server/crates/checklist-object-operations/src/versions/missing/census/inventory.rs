@@ -53,19 +53,13 @@ async fn load_losses(
         return Ok(());
     }
     let keys: Vec<_> = targets.iter().map(|(id, _)| id.as_str()).collect();
-    let settled: Vec<String> = sqlx::query_scalar(
-        "SELECT id::text FROM checklist.internal_receipts
-         WHERE id=ANY($1::text[]) AND project_id=$2 AND family='managed_file_loss'
-           AND state='settled' AND details->'loss' IS NOT NULL",
-    )
-    .bind(keys)
-    .bind(project)
-    .fetch_all(db)
-    .await?;
-    for (id, row) in targets {
-        if settled.contains(&id) {
-            row.settled_loss = Some(Value::Bool(true));
-        }
+    let settled: Vec<String> = sqlx::query_scalar(include_str!("settled_file_losses.sql"))
+        .bind(keys)
+        .bind(project)
+        .fetch_all(db)
+        .await?;
+    for (_, row) in targets.into_iter().filter(|(id, _)| settled.contains(id)) {
+        row.settled_loss = Some(Value::Bool(true));
     }
     Ok(())
 }

@@ -3,6 +3,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
+@testable import ChecklistApp
 @testable import ChecklistMedia
 @testable import ChecklistOwner
 @testable import ChecklistTransport
@@ -22,7 +23,8 @@ final class MediaWorkspaceRenderTests: XCTestCase {
             let header = try wire(Self.round(state: "open"))
             let first = try MediaRow(wire(Self.summary("opening", title: "Opening shot", disposition: "pending")))
             let focused = MediaItemDetail(api: api, header: header, row: first, openTicket: { _ in }, changed: {})
-            let scene = MediaWorkspace(project: "p", client: fixture.client, openTicket: { _ in })
+            let configuration = try await ProjectMediaConfiguration.read(project: "p", client: fixture.client, namespace: "render")
+            let scene = MediaWorkspace(project: "p", client: fixture.client, configuration: configuration, openTicket: { _ in })
             try await capture("media-browse", scene, folder: folder)
             try await capture("media-open", focused, folder: folder)
             let intake = MediaIntakeView(api: api, header: draft, initialIntakeID: "intake-one", changed: {})
@@ -45,10 +47,11 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         try await capture("media-item-list", round, folder: folder)
     }
 
-    private func capture<Content: View>(_ name: String, _ content: Content, folder: URL) async throws {
+    private func capture<Content: View>(_ name: String, _ content: Content, folder: URL,
+                                        title: String = "Sample Project") async throws {
         for mode in [ColorScheme.light, .dark] {
             let style = mode == .light ? "light" : "dark"
-            let image = try await render(content, mode: mode)
+            let image = try await render(content, mode: mode, title: title)
             let url = folder.appendingPathComponent("restored-\(name)-\(style)-1280x800.png")
             let output = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString,
                                                                       1, nil))
@@ -57,10 +60,10 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         }
     }
 
-    private func render<Content: View>(_ content: Content, mode: ColorScheme) async throws -> CGImage {
+    private func render<Content: View>(_ content: Content, mode: ColorScheme, title: String) async throws -> CGImage {
         let size = CGSize(width: 1280, height: 800)
         let bounds = CGRect(origin: .zero, size: size)
-        let host = NSHostingView(rootView: fixtureSurface(content, size: size, mode: mode))
+        let host = NSHostingView(rootView: fixtureSurface(content, size: size, mode: mode, title: title))
         let window = NSWindow(contentRect: bounds, styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: mode == .light ? .aqua : .darkAqua)
@@ -79,12 +82,11 @@ final class MediaWorkspaceRenderTests: XCTestCase {
         return try XCTUnwrap(renderer.cgImage)
     }
 
-    private func fixtureSurface<Content: View>(_ content: Content, size: CGSize, mode: ColorScheme) -> some View {
+    private func fixtureSurface<Content: View>(_ content: Content, size: CGSize, mode: ColorScheme, title: String) -> some View {
         VStack(spacing: 0) {
             HStack {
-                Label("Sample Project", systemImage: "folder")
+                Label(title, systemImage: "folder")
                 Spacer()
-                Text("Media")
             }.padding(18)
             Divider()
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -171,6 +173,41 @@ final class MediaWorkspaceRenderTests: XCTestCase {
 }
 
 extension MediaWorkspaceRenderTests {
+    func testProjectMediaTabsRenderConfiguredAndUnconfiguredProjects() async throws {
+        guard let destination = ProcessInfo.processInfo.environment["CHECKLIST_MEDIA_EVIDENCE"] else {
+            throw XCTSkip("Set CHECKLIST_MEDIA_EVIDENCE to render project Media tabs.")
+        }
+        let folder = URL(fileURLWithPath: destination, isDirectory: true)
+        let fixture = try OwnerFixture { request, reply, service in
+            if request.path == "/v1/queries/media_navigation", request.query == "project_id=q" {
+                OwnerFixture.respond(reply, data: ["types": []])
+                return true
+            }
+            return Self.respond(request, reply, service)
+        }
+        try await fixture.withSession { _ in
+            try await projectTabScene(fixture.client, project: "p", expected: true, folder: folder)
+            try await projectTabScene(fixture.client, project: "q", expected: false, folder: folder)
+        }
+    }
+
+    private func projectTabScene(_ client: ChecklistClient, project: String, expected: Bool, folder: URL) async throws {
+        let read = try await ProjectMediaConfiguration.read(project: project, client: client, namespace: "project-tab-render")
+        XCTAssertEqual(read.isEnabled, expected)
+        let scene = VStack(spacing: 0) {
+            ProjectWorkspaceTabs(selected: .tickets, mediaSelected: read.isEnabled, allowsMedia: read.isEnabled,
+                                 chooseTab: { _ in }, chooseMedia: {})
+            if read.isEnabled {
+                MediaWorkspace(project: project, client: client, configuration: read, openTicket: { _ in })
+            } else {
+                ContentUnavailableView("No tickets", systemImage: "checklist")
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        let name = expected ? "project-media-configured" : "project-media-unconfigured"
+        try await capture(name, scene, folder: folder, title: expected ? "Storybook Studio" : "Northstar Tools")
+    }
+
     func testDirectionGroupControlsRender() async throws {
         guard let destination = ProcessInfo.processInfo.environment["CHECKLIST_MEDIA_EVIDENCE"] else {
             throw XCTSkip("Set CHECKLIST_MEDIA_EVIDENCE to render the direction controls.")

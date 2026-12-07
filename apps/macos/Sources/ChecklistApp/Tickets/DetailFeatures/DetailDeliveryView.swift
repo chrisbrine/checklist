@@ -7,16 +7,41 @@ private enum DetailDeliveryLoad {
     case waiting, loaded(DetailDeliverySnapshot), issue(WatchIssue)
 }
 
-struct DetailDeliveryView: View {
+package struct DetailDeliveryView: View {
+    package struct Exact: Sendable {
+        let id: OpaqueID
+        let generation: OpaqueID
+
+        package init(id: OpaqueID, generation: OpaqueID) {
+            self.id = id
+            self.generation = generation
+        }
+
+        func matches(_ row: WatchValue, project: OpaqueID) -> Bool {
+            row["project_id"].string.opaqueID == project && row["id"].string.opaqueID == id &&
+                row["recipient_authorization_generation"].string.opaqueID == generation
+        }
+    }
+
     let subject: NoteSubject
     let message: OpaqueID
     let client: ChecklistClient
     let connected: Bool
-    @State private var expanded = false
+    let exact: Exact?
+    @State private var expanded: Bool
     @State private var load = DetailDeliveryLoad.waiting
 
-    var body: some View {
-        DisclosureGroup("Delivery details", isExpanded: $expanded) {
+    package init(subject: NoteSubject, message: OpaqueID, client: ChecklistClient, connected: Bool, exact: Exact? = nil) {
+        self.subject = subject
+        self.message = message
+        self.client = client
+        self.connected = connected
+        self.exact = exact
+        _expanded = State(initialValue: exact != nil)
+    }
+
+    package var body: some View {
+        DisclosureGroup(exact == nil ? "Delivery details" : "Linked delivery", isExpanded: $expanded) {
             if expanded { receipts }
         }
         .checklistFont(.caption)
@@ -37,9 +62,10 @@ struct DetailDeliveryView: View {
     }
 
     @ViewBuilder private func deliveryRows(_ snapshot: DetailDeliverySnapshot) -> some View {
-        if snapshot.savedForPickup { Text("Saved for pickup") }
-        if snapshot.rows.isEmpty && !snapshot.savedForPickup { Text("No delivery receipts") }
-        ForEach(Array(snapshot.rows.enumerated()), id: \.offset) { _, row in
+        let rows = snapshot.rows.filter { exact?.matches($0, project: subject.id.project.opaqueID) != false }
+        if exact == nil && snapshot.savedForPickup { Text("Saved for pickup") }
+        if rows.isEmpty && (exact != nil || !snapshot.savedForPickup) { Text("No delivery receipts") }
+        ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
             VStack(alignment: .leading, spacing: Spacing.tight) {
                 let name = row.text("recipient_display", "label", "recipient_session_id") ?? "Recipient"
                 LabeledContent(name, value: Self.deliveryState(row))

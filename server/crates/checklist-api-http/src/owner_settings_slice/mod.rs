@@ -17,7 +17,7 @@ use checklist_domain::{
 use checklist_store_admission::{CommandId, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
 use checklist_store_owner_service::owner_settings_slice::{
-    ContextPatch, Decision, SettingsPatch, View, view,
+    ContextPatch, Decision, SettingsPatch, View, owner_view,
 };
 use checklist_store_runtime::{
     identity::{IdentityService, Mutation},
@@ -123,13 +123,12 @@ async fn read_owner_settings(
     project: &str,
 ) -> Result<View, AuthError> {
     let (mut tx, subject) = identity.scoped_snapshot(access, Audience::Owner).await?;
-    let settings =
-        view(&mut tx, project, subject.issuer_id())
-            .await
-            .map_err(|error| match error {
-                Error::NotFound => Error::Unauthorized,
-                other => other,
-            })?;
+    let settings = owner_view(&mut tx, project, subject.issuer_id())
+        .await
+        .map_err(|error| match error {
+            Error::NotFound => Error::Unauthorized,
+            other => other,
+        })?;
     tx.commit().await.map_err(Error::from)?;
     Ok(settings)
 }

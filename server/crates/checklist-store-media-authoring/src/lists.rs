@@ -15,8 +15,10 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 mod query;
+mod selection;
 
 use query::{List, config, filter, group_counts, input, ordered_rows};
+pub(super) use selection::bulk_selection;
 
 const MAX_SNAPSHOT_BYTES: usize = 900_000;
 const MAX_SNAPSHOT_ROWS: i64 = (MAX_SNAPSHOT_BYTES / 100) as i64;
@@ -210,19 +212,15 @@ pub(super) async fn page(
     request: PageRequest<'_>,
     access: &mut PageAccess<'_>,
 ) -> Result<ItemPage, Fault> {
-    let PageRequest {
-        round,
-        manifest,
-        definition,
-        args,
-        method,
-    } = request;
+    let (round, manifest) = (request.round, request.manifest);
+    let (args, method) = (request.args, request.method);
     let auth = access.auth;
     let limit = bound(args, "limit", 100, 1, 100)? as usize;
-    let schema = &definition.body["schema"];
+    let schema = &request.definition.body["schema"];
     let parsed = Definition::parse(schema, required(&round.body, "type_id")?)?;
     let list = config(args.get("list"), schema)?;
     let filter = filter(args, &parsed)?;
+    let selected = || input(round, manifest, &filter, None);
     let scope = WindowScope::new(auth, method, round, args);
     let (snapshot, offset, refs, total, counts) = if let Some(cursor) = args.get("cursor") {
         let (snapshot, offset, refs) = scope.load(db, auth, cursor).await?;
@@ -230,7 +228,7 @@ pub(super) async fn page(
         let total = refs.len();
         (Some(snapshot), offset, refs, total, counts)
     } else {
-        let (total, counts) = select_counts(db, input(round, manifest, &filter)).await?;
+        let (total, counts) = select_counts(db, selected()).await?;
         if method == Method::ItemCounts {
             return Ok(ItemPage {
                 summary: summary(round, total as usize, counts),
@@ -240,7 +238,7 @@ pub(super) async fn page(
         if total > MAX_SNAPSHOT_ROWS {
             return Err(Fault::rule("RESULT_TOO_LARGE"));
         }
-        let refs = ordered_rows(db, input(round, manifest, &filter), &list, schema, total).await?;
+        let refs = ordered_rows(db, selected(), &list, schema, total).await?;
         let snapshot = store_snapshot(
             db,
             &scope,
@@ -322,13 +320,30 @@ async fn store_snapshot(
 async fn page_row(
     db: &mut PgConnection,
     round: &Record,
-    reference: Value,
+    mut reference: Value,
 ) -> Result<ItemRow, Fault> {
+    let (item, target) = scoped_target(db, round, &reference).await?;
+    let fields = reference.as_object_mut().expect("row object");
+    fields.remove("_manifest_revision");
+    fields.remove("_manifest_basis");
+    let task = task(db, &item).await?;
+    Ok(ItemRow {
+        reference,
+        item,
+        target,
+        task,
+    })
+}
+async fn scoped_target(
+    db: &mut PgConnection,
+    round: &Record,
+    reference: &Value,
+) -> Result<(Record, Record), Fault> {
     let item = child(
         db,
         round.project(),
         ITEM,
-        required(&reference, "id")?,
+        required(reference, "id")?,
         "round_id",
         round.id(),
     )
@@ -347,28 +362,13 @@ async fn page_row(
             db,
             round.project(),
             TARGET,
-            required(&reference, "target_id")?,
+            required(reference, "target_id")?,
             "item_id",
             item.id(),
         )
         .await?
     };
-    let mut reference = reference;
-    reference
-        .as_object_mut()
-        .expect("row object")
-        .remove("_manifest_revision");
-    reference
-        .as_object_mut()
-        .expect("row object")
-        .remove("_manifest_basis");
-    let task = task(db, &item).await?;
-    Ok(ItemRow {
-        reference,
-        item,
-        target,
-        task,
-    })
+    Ok((item, target))
 }
 
 async fn owner_row(

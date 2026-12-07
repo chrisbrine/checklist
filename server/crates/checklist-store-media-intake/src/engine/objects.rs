@@ -1,7 +1,7 @@
 //! The 4A byte side and owner transfer grants for managed media originals.
 
 use super::{
-    Admission, Fault, Record,
+    Admission, Fault,
     files::{FileVerifier, MediaFile, MediaInspection, SelectionRows},
     inspect, media, rule,
 };
@@ -106,14 +106,19 @@ impl MediaObjects {
         classify_verified(&source, file, permit).await
     }
 
-    pub(super) async fn grant(
+    pub async fn grant_original(
         &self,
         db: &mut PgConnection,
         auth: &Admission,
-        target: &Record,
         original: media::reads::ManagedOriginal,
-        seconds: u64,
+        grant: OriginalGrant<'_>,
     ) -> Result<Value, Fault> {
+        let OriginalGrant {
+            project,
+            target,
+            seconds,
+            example,
+        } = grant;
         let unavailable = || rule("OBJECT_STORE_UNAVAILABLE");
         let signer = self.signer.as_ref().ok_or_else(unavailable)?;
         let locator = Locator::new(&original.bucket, &original.key).map_err(|_| unavailable())?;
@@ -138,35 +143,88 @@ impl MediaObjects {
             .map_err(|_| unavailable())?;
         let binding = serde_json::to_value(&signed.binding).map_err(|_| unavailable())?;
         let hold = Uuid::new_v4().to_string();
-        let exact = json!({"media_target_id":target.id(),"object_version":original.version,
+        let mut exact = json!({"media_target_id":target,"object_version":original.version,
             "sha256":original.sha256});
-        let scope = ring::digest::digest(
-            &ring::digest::SHA256,
-            &super::canonical(&json!([auth.binding, target.project(), exact, original.id])),
-        );
+        if let Some(example) = example {
+            exact["media_example"] = example;
+        }
+        let scope = reader_scope(auth, project, &exact, original.id);
         // Keep the reader hold through the latest 4A transfer deadline, including
         // an admission one instant before the URL expires.
-        let expires: OffsetDateTime = sqlx::query_scalar(
-            "WITH times AS (SELECT clock_timestamp() AS now), reader AS (
-                INSERT INTO checklist.storage_holds
-                    (id,project_id,object_id,revision,owner_reference_id,kind,state,expires_at,details)
-                SELECT $1,$2,$3,1,$4,'reader','active',now+make_interval(secs=>$5+901),$6 FROM times
-                RETURNING expires_at
-             ), grant_row AS (
-                INSERT INTO checklist.transfer_grants
-                    (id,object_id,method,source_scope,generation,locator,expected_bytes,hold_id,
-                     created_at,expires_at,issuer_id,issuer_generation)
-                SELECT $7,$3,'GET',$8,$9,$10,$11,$1,now,
-                    now+make_interval(secs=>$5),$12,$13 FROM times CROSS JOIN reader
-                RETURNING expires_at
-             )
-             SELECT expires_at FROM grant_row",
-        )
-        .bind(&hold).bind(target.project()).bind(original.id).bind(&auth.principal)
-        .bind(seconds as f64).bind(exact).bind(id).bind(scope.as_ref()).bind(project_grant)
-        .bind(binding).bind(original.size).bind(&auth.issuer).bind(generation)
-        .fetch_one(db).await?;
+        let expires: OffsetDateTime = sqlx::query_scalar(include_str!("grant_original.sql"))
+            .bind(&hold)
+            .bind(project)
+            .bind(original.id)
+            .bind(&auth.principal)
+            .bind(seconds as f64)
+            .bind(exact)
+            .bind(id)
+            .bind(scope.as_ref())
+            .bind(project_grant)
+            .bind(binding)
+            .bind(original.size)
+            .bind(&auth.issuer)
+            .bind(generation)
+            .fetch_one(db)
+            .await?;
         original_response(original, signed, hold, expires)
+    }
+}
+
+pub struct OriginalGrant<'a> {
+    pub project: &'a str,
+    pub target: &'a str,
+    pub seconds: u64,
+    pub example: Option<Value>,
+}
+
+fn reader_scope(
+    auth: &Admission,
+    project: &str,
+    exact: &Value,
+    object: Uuid,
+) -> ring::digest::Digest {
+    ring::digest::digest(
+        &ring::digest::SHA256,
+        &super::canonical(&json!([auth.binding, project, exact, object])),
+    )
+}
+
+pub async fn release_original(
+    db: &mut PgConnection,
+    auth: &Admission,
+    project: &str,
+    id: Uuid,
+) -> Result<Value, Fault> {
+    let id = id.to_string();
+    let generation = auth.binding["generation"].as_i64();
+    let grant = auth.binding["grant"].as_i64();
+    let (object, exact, recorded): (Uuid, Value, Vec<u8>) =
+        sqlx::query_as(include_str!("release_original.sql"))
+            .bind(project)
+            .bind(&id)
+            .bind(&auth.principal)
+            .bind(&auth.issuer)
+            .bind(generation)
+            .bind(grant)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or_else(|| rule("NOT_FOUND"))?;
+    if reader_scope(auth, project, &exact, object).as_ref() != recorded {
+        return Err(rule("NOT_FOUND"));
+    }
+    let state = checklist_object_operations::reads::close_reader(db, &id, Some(object))
+        .await
+        .map_err(original_error)?;
+    Ok(json!({"lease_id":id,"closed":true,"state":state}))
+}
+
+pub fn original_error(error: checklist_object_operations::versions::Error) -> Fault {
+    use checklist_object_operations::versions::Error;
+    match error {
+        Error::Missing => rule("ORIGINAL_CLEANED"),
+        Error::Store(error) => error.into(),
+        _ => rule("OBJECT_STORE_UNAVAILABLE"),
     }
 }
 
@@ -275,24 +333,65 @@ pub struct OriginalRead {
 
 impl OriginalRead {
     pub(super) fn seconds(&self) -> Result<u64, Fault> {
-        use checklist_domain::identity::identifier_valid;
-        let seconds = self.seconds.unwrap_or(300);
-        if ![
-            &self.project_id,
-            &self.round_id,
-            &self.item_id,
-            &self.target_id,
-        ]
-        .iter()
-        .all(|id| identifier_valid(id))
-            || self
-                .representation
-                .as_deref()
-                .is_some_and(|repr| repr != "lease")
-            || !(1..=300).contains(&seconds)
+        if self
+            .representation
+            .as_deref()
+            .is_some_and(|mode| mode != "lease")
         {
             return Err(rule("INVALID_INPUT"));
         }
-        Ok(seconds)
+        reader_seconds(
+            [
+                &self.project_id,
+                &self.round_id,
+                &self.item_id,
+                &self.target_id,
+            ],
+            self.seconds,
+        )
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ExampleRead {
+    pub project_id: String,
+    pub round_id: String,
+    pub target_id: String,
+    pub decision_id: String,
+    pub reference_id: Uuid,
+    pub seconds: Option<u64>,
+}
+
+impl ExampleRead {
+    pub fn seconds(&self) -> Result<u64, Fault> {
+        reader_seconds(
+            [
+                &self.project_id,
+                &self.round_id,
+                &self.target_id,
+                &self.decision_id,
+            ],
+            self.seconds,
+        )
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OriginalRelease {
+    pub project_id: String,
+    pub lease_id: Uuid,
+}
+
+fn reader_seconds(ids: [&str; 4], seconds: Option<u64>) -> Result<u64, Fault> {
+    let seconds = seconds.unwrap_or(300);
+    if !ids
+        .into_iter()
+        .all(checklist_domain::identity::identifier_valid)
+        || !(1..=300).contains(&seconds)
+    {
+        return Err(rule("INVALID_INPUT"));
+    }
+    Ok(seconds)
 }

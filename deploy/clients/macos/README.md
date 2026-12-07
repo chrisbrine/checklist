@@ -1,5 +1,54 @@
 # Checklist Mac client templates
 
+## Mac supervisor installation
+
+The signed, hardened Checklist app stays user-owned. The installer copies the
+digest-pinned CLI to `/Library/ChecklistMachine/checklist` and checks its
+signature again before executing it as root. It saves the prior Checklist
+entries and merges the new entries into the default Claude Desktop and Codex
+profiles as the installing user. Python 3.11 or later parses TOML under that
+user's account.
+
+Supply public provisioning that identifies the approved server, incarnation,
+desktop `project_id`, the installing account and the exact workspace grants.
+The root installer emits the installation's attestor fingerprint and
+provisioning digest. Once staging and initialization succeed, it publishes
+the daemon plist and bootstraps launchd. The daemon keeps the provisioning
+lease while it receives the first approval and starts its workload listener.
+
+```sh
+./deploy/clients/macos/install-mac-host.sh --dry-run \
+  --provision "$approved_mac_provision" --cli-sha256 "$reviewed_cli_sha256"
+sudo ./deploy/clients/macos/install-mac-host.sh \
+  --provision "$approved_mac_provision" --cli-sha256 "$reviewed_cli_sha256"
+```
+
+Use `--candidate-cli` only on a dry run. It checks the uninstalled candidate
+with the same signing and digest requirements. A build with an exec grant
+also takes the pinned `--codex-binary` path. Standalone exec and the persistent
+desktop daemon share one lease and socket. This install does not qualify
+running exec alongside the daemon.
+
+The orchestrator computes the signed approval intent from the exact root
+receipt and the approved project. After the installed app has the matching
+signed permit and direct Mac pairing entry point, the same command accepts
+`--pair --owner-issuer "$owner_issuer" --authority-epoch "$authority_epoch"`.
+The app opens the root pairing socket directly and retains it for the
+acknowledgment. The launcher never reads the one-use code.
+
+```sh
+/usr/bin/python3 -IB deploy/clients/macos/prepare-mac-host-pairing.py \
+  --provision "$approved_mac_provision" --config-sha256 "$installed_config_sha256" \
+  --fingerprint "$machine_fingerprint" --issuer "$approved_machine_issuer" \
+  --project "$approved_project"
+```
+
+The currently installed app still needs the signed Mac approval entry point
+and matching permit. If a finish is uncertain, reconcile the original approval
+and command against persisted credentials before issuing another approval.
+
+## Shim setup
+
 Use these templates during the approved cutover in a disposable profile first.
 For Claude Desktop, apply the `checklist` object under `mcpServers`. For Codex,
 apply the `mcp_servers.checklist` table to the active TOML configuration.

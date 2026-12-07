@@ -2,6 +2,7 @@
 
 pub mod broker;
 pub mod challenges;
+pub mod host_report;
 pub mod owner;
 pub mod pairing;
 mod reauth;

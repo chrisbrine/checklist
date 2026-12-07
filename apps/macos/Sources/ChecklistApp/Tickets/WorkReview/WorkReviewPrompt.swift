@@ -13,11 +13,11 @@ struct WorkReviewPrompt: Identifiable {
         case release(WorkCredential)
         case artifacts(WorkCredential)
         case decision(WorkCredential)
-        case acknowledge
+        case acknowledge(WorkCredential?)
         case complete
         case review(manifest: String, gate: String, prior: WorkReviewRequest?)
         case waiver(WatchValue)
-        case recovery(String, [RecoveryExecution])
+        case recovery(WorkAttemptTarget)
     }
 }
 
@@ -53,8 +53,13 @@ struct WorkReviewPromptView: View {
             WorkDecisionForm(credential: credential, transactions: .init(read: read), enabled: enabled) {
                 send(.evidence(credential, .decision($0)))
             }
-        case .acknowledge:
-            text("Acknowledge current review rules", field: "Reason for acknowledging") { .acknowledge($0) }
+        case .acknowledge(let credential):
+            let guidance = credential.map { _ in
+                "Save a checkpoint under the pending rules before acknowledging them."
+            }
+            text("Acknowledge current review rules", field: "Reason for acknowledging", guidance: guidance) {
+                .acknowledge($0, credential: credential)
+            }
         case .complete:
             CompletionPrompt(enabled: enabled) { send(.complete(accepted: nil)) }
         case .review(let manifest, let gate, let prior):
@@ -66,8 +71,8 @@ struct WorkReviewPromptView: View {
                  guidance: "This records your reason for waiving the selected finding. Other review requirements still apply.") {
                 .waive(.init(finding: finding, reason: $0))
             }
-        case .recovery(let attempt, let executions):
-            WorkRecoveryForm(attempt: attempt, executions: executions, enabled: enabled) { send(.recover($0)) }
+        case .recovery(let attempt):
+            WorkRecoveryForm(attempt: attempt, enabled: enabled) { send(.recover(attempt)) }
         }
     }
 
