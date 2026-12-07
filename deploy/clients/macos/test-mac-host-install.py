@@ -21,6 +21,19 @@ ORIGIN = "https://checklist.nalgrove.home.arpa:8443"
 SERVER = "00000000-0000-4000-8000-000000000001"
 INCARNATION = "00000000-0000-4000-8000-000000000002"
 PROJECT = "00000000-0000-4000-8000-000000000003"
+# The public Caddy local root that signs the production origin (SHA-256 ab6b7044...a75470).
+PINNED_ROOT = """-----BEGIN CERTIFICATE-----
+MIIBojCCAUigAwIBAgIPIgSqaxsDr6MYqHdCPPalMAoGCCqGSM49BAMCMDAxLjAs
+BgNVBAMTJUNhZGR5IExvY2FsIEF1dGhvcml0eSAtIDIwMjYgRUNDIFJvb3QwHhcN
+MjYxMTI5MjMxMDI2WhcNMzYxMDA3MjMxMDI2WjAwMS4wLAYDVQQDEyVDYWRkeSBM
+b2NhbCBBdXRob3JpdHkgLSAyMDI2IEVDQyBSb290MFkwEwYHKoZIzj0CAQYIKoZI
+zj0DAQcDQgAEGxVgAFQnH+CxEn/xNftHDTqGoN4j1FltkG4/dy7p6L0kc+QCKfAM
+yMJwm58BOFHYyAneU7XUtWc4w6G/zWb1cKNFMEMwDgYDVR0PAQH/BAQDAgEGMBIG
+A1UdEwEB/wQIMAYBAf8CAQEwHQYDVR0OBBYEFGNAglYYY9ZdxCQoyMlyXfrHndz4
+MAoGCCqGSM49BAMCA0gAMEUCIQDpOtUmmM4YBAE6NNEjbMHsen+9/3nN3mUJoJ52
+T4Z3awIgBZRAAOoTCeLSV1UMdwGOwJGlc5URdcAHRV6EXFWiy78=
+-----END CERTIFICATE-----
+"""
 CLAUDE = '{"mcpServers":{"checklist":{"command":"%s","args":["mcp"]},"other":{"command":"/example"}}}\n' % LEGACY_CLI
 CODEX = ('[mcp_servers.other]\ncommand = "/example"\n\n[mcp_servers.checklist]\n'
          f'command = "{LEGACY_CLI}"\nargs = ["--server", "{ORIGIN}", "mcp"]\n\n[features]\nexample = true\n')
@@ -88,6 +101,7 @@ class Fixture(unittest.TestCase):
         rerun = self.run_command(install)
         self.assertEqual((rerun.returncode, rerun.stdout), (0, ""), rerun.stderr)
         self.check_upgrade(install, target, launchd, digest, daemon)
+        config = self.check_replacement(install, provision, target, config)
 
         protected_cli = target / "checklist"
         subprocess.run(["/bin/chmod", "+a", "everyone allow write", str(protected_cli)], check=True, timeout=5)
@@ -130,6 +144,34 @@ class Fixture(unittest.TestCase):
         self.assertNotEqual(loose.returncode, 0)
         self.assertIn("supervisor log differs", loose.stderr)
         log.chmod(0o640)
+
+    def check_replacement(self, install, provision, target, config):
+        """An unpaired machine may take a new pinned root; nothing else changes and pairing state blocks it."""
+        replace = install + ["--replace-provisioning"]
+        def attempt(value, extra=(), args=replace):
+            provision.write_text(json.dumps(dict(config, **value)))
+            return self.run_command(args + list(extra))
+        self.assertIn("destination differs", attempt({"ca_pem": PINNED_ROOT}, args=install).stderr)
+        self.assertIn("change only the pinned server root", attempt({"ca_pem": PINNED_ROOT, "project_id": SERVER}).stderr)
+        self.assertIn("one PEM certificate", attempt({"ca_pem": PINNED_ROOT * 2}).stderr)
+        leaf = subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt",
+                               "ec_paramgen_curve:prime256v1", "-nodes", "-keyout", "/dev/null", "-subj",
+                               "/CN=Fixture", "-days", "1"], check=True, capture_output=True, text=True).stdout
+        self.assertIn("not a self-signed CA", attempt({"ca_pem": leaf}).stderr)
+        pending = target / "pairing-pending.json"
+        pending.write_text("{}")
+        pending.chmod(0o600)
+        self.assertIn("has pairing state", attempt({"ca_pem": PINNED_ROOT}).stderr)
+        pending.rename(target / "pairing-pending.aside")
+        replaced = attempt({"ca_pem": PINNED_ROOT})
+        self.assertEqual(replaced.returncode, 0, replaced.stderr)
+        self.assertIn(f"0600 {target / 'config.json'}\n", replaced.stdout)
+        pinned = dict(config, ca_pem=PINNED_ROOT)
+        self.assertEqual(json.loads((target / "config.json").read_text()), pinned)
+        self.assertEqual(stat.S_IMODE((target / "config.json").stat().st_mode), 0o600)
+        rerun = self.run_command(install)
+        self.assertEqual((rerun.returncode, rerun.stdout), (0, ""), rerun.stderr)
+        return pinned
 
     def fixture(self, prefix):
         app = prefix / BUNDLE.relative_to("/")

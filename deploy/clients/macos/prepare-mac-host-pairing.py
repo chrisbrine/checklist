@@ -2,6 +2,7 @@
 """Prepare public, exact input for a signed Mac machine approval."""
 
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -18,6 +19,7 @@ SCOPES = {"claude": ("claude", "claude_desktop"), "codex": ("codex", "codex_desk
 APP = pathlib.Path("/Applications/Checklist.app")
 SIGNER = APP / "Contents/MacOS/ChecklistApp"
 SOCKET = pathlib.Path("/Library/ChecklistMachine/pairing.sock")
+PEM = re.compile(r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/]{1,64}={0,2}\n)+)-----END CERTIFICATE-----\n?")
 
 
 def require(valid, reason):
@@ -47,6 +49,20 @@ def unique(pairs):
     return result
 
 
+def pinned_root(pem):
+    """Null keeps platform trust; a string must be one self-signed CA certificate (the installer's rule)."""
+    if pem is None:
+        return
+    match = PEM.fullmatch(pem) if isinstance(pem, str) and len(pem) <= 8192 else None
+    require(match is not None, "the pinned server root must be one PEM certificate")
+    base64.b64decode(match.group(1).replace("\n", ""), validate=True)
+    text = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-text"], input=pem.encode(), check=True,
+                          timeout=10, capture_output=True).stdout.decode()
+    names = [re.findall(rf"(?m)^\s*{field}: (.*)$", text) for field in ("Issuer", "Subject")]
+    require(re.search(r"Basic Constraints:(?: critical)?\n\s*CA:TRUE", text) is not None and
+            len(names[0]) == 1 and names[0] == names[1], "the pinned server root is not a self-signed CA")
+
+
 def provisioning(path, installed_digest):
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, "rb") as source:
@@ -62,7 +78,8 @@ def provisioning(path, installed_digest):
             {"origin", "installation", "ca_pem", "grants"} <= config.keys() <=
             {"origin", "installation", "ca_pem", "grants", "cli_installation", "project_id"},
             "unexpected provisioning fields")
-    require(config["origin"] == ORIGIN and config["ca_pem"] is None, "unexpected origin or TLS configuration")
+    require(config["origin"] == ORIGIN, "unexpected origin")
+    pinned_root(config["ca_pem"])
     installation = config["installation"]
     require(set(installation) == {"server_id", "incarnation"} and all(map(wire_uuid, installation.values())),
             "invalid server installation pins")

@@ -342,12 +342,15 @@ impl MacStore {
     }
 
     fn server(&self) -> io::Result<Server> {
-        let trust = self
-            .config
+        Server::new(self.origin(), self.trust()).map_err(io::Error::other)
+    }
+
+    /// A pinned `ca_pem` is the only trusted root; without it the platform roots apply.
+    fn trust(&self) -> Trust<'_> {
+        self.config
             .ca_pem
             .as_ref()
-            .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()));
-        Server::new(self.origin(), trust).map_err(io::Error::other)
+            .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()))
     }
 
     fn attestor(&self) -> io::Result<Attestor> {

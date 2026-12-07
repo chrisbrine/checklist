@@ -57,6 +57,8 @@ fn require_root(uid: u32, gid: u32) -> io::Result<()> {
 
 async fn listen(store: provision::Store) -> io::Result<()> {
     log_event("supervisor", &"started");
+    // The check only logs; the daemon continues whatever the result.
+    tokio::spawn(store.check_server());
     store.await_pairing().await?;
     let (_socket, listener) = bind_supervisor()?;
     log_event("supervisor", &"serving workloads");

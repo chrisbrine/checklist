@@ -1,21 +1,26 @@
 use super::{DIRECTORY, MacStore, Saved, persist, read_json, write_private};
 use crate::shim::supervised::{app_signer_peer, log_event};
-use checklist_client::commands::{
-    Error as ClientError, Machine,
-    mcp::channel::{read_frame, write_frame},
+use checklist_client::{
+    commands::{
+        Error as ClientError, Machine,
+        mcp::channel::{read_frame, write_frame},
+    },
+    transport::Endpoint,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{
-    fs, io,
+    fs,
+    future::Future,
+    io,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt, chown},
     path::{Path, PathBuf},
     time::Duration,
 };
 use tokio::{
     io::BufReader,
-    net::{UnixListener, UnixStream},
-    time::timeout,
+    net::{TcpStream, UnixListener, UnixStream},
+    time::{error::Elapsed, timeout},
 };
 use uuid::Uuid;
 
@@ -25,6 +30,25 @@ const PAIR_LIMIT: Duration = Duration::from_secs(25);
 const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 impl MacStore {
+    /// One credential-free `GET /healthz` that only logs. It shows a trust failure before an approval is spent.
+    pub fn check_server(&self) -> impl Future<Output = ()> + Send + 'static {
+        let endpoint = Endpoint::new(self.origin(), self.trust());
+        let authority = authority(self.origin());
+        async move {
+            let result = match endpoint {
+                Ok(endpoint) => endpoint.check_health().await,
+                Err(reason) => Err(reason.to_owned()),
+            };
+            match result {
+                Ok(()) => log_event("server check", &"reachable"),
+                Err(status) if status.starts_with("server returned") => {
+                    log_event("server check failed", &status);
+                }
+                Err(_) => log_event("server check failed", &transport_kind(authority).await),
+            }
+        }
+    }
+
     pub async fn await_pairing(&self) -> io::Result<()> {
         if self.paired()? {
             return Ok(());
@@ -116,6 +140,7 @@ impl MacStore {
             },
         );
         let result = timeout(PAIR_LIMIT, request).await;
+        self.report_failure(&result).await;
         match result {
             Ok(Ok(machine)) => {
                 persist(&Saved::new(self.origin(), &machine)?)?;
@@ -135,6 +160,48 @@ impl MacStore {
             _ if finish.is_none() => Ok(false),
             _ => Err(reconcile()),
         }
+    }
+}
+
+impl MacStore {
+    /// Log only the kind of a failed exchange: never the code, approval secret or tokens.
+    async fn report_failure(&self, result: &Result<Result<Machine, ClientError>, Elapsed>) {
+        match result {
+            Ok(Ok(_)) => {}
+            Err(_) => log_event("pairing exchange failed", &"timeout"),
+            Ok(Err(error)) => {
+                log_event("pairing exchange failed", &failure(error));
+                if matches!(error, ClientError::Network) {
+                    // The client error hides the cause; one probe tells TLS trust from connect.
+                    self.check_server().await;
+                }
+            }
+        }
+    }
+}
+
+/// The HTTPS error text hides its cause. A plain TCP connect separates a refused chain from no route.
+async fn transport_kind(authority: Option<String>) -> &'static str {
+    let tcp = async { TcpStream::connect(authority?).await.ok() };
+    match timeout(INPUT_LIMIT, tcp).await {
+        Ok(Some(_)) => "TLS trust or request (TCP connects, HTTPS fails)",
+        _ => "connect",
+    }
+}
+
+fn authority(origin: &str) -> Option<String> {
+    let host = origin.strip_prefix("https://")?;
+    let port = host.rsplit_once(':').filter(|(_, port)| port.parse::<u16>().is_ok());
+    Some(port.map_or_else(|| format!("{host}:443"), |_| host.to_owned()))
+}
+
+fn failure(error: &ClientError) -> String {
+    match error {
+        ClientError::Network => "network (connect or TLS trust)".into(),
+        ClientError::Http(status) => format!("HTTP {}", status.as_u16()),
+        ClientError::Protocol(reason) => format!("decode or protocol: {reason}"),
+        ClientError::Invalid(reason) => format!("invalid: {reason}"),
+        ClientError::Unknown(_) => "outcome unknown".into(),
     }
 }
 
@@ -271,6 +338,45 @@ fn inherited_admin() -> io::Result<UnixStream> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_pairing_logs_only_the_failure_kind() {
+        assert_eq!(
+            failure(&ClientError::Invalid("Mac pairing fence failed")),
+            "invalid: Mac pairing fence failed"
+        );
+        assert_eq!(
+            failure(&ClientError::Network),
+            "network (connect or TLS trust)"
+        );
+        assert_eq!(
+            failure(&ClientError::Protocol("invalid challenge")),
+            "decode or protocol: invalid challenge"
+        );
+        assert_eq!(
+            failure(&ClientError::Unknown(Uuid::new_v4())),
+            "outcome unknown"
+        );
+    }
+
+    #[tokio::test]
+    async fn server_check_separates_tls_from_connect() {
+        assert_eq!(
+            authority("https://checklist.example:8443").as_deref(),
+            Some("checklist.example:8443")
+        );
+        assert_eq!(
+            authority("https://checklist.example").as_deref(),
+            Some("checklist.example:443")
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let open = listener.local_addr().unwrap().to_string();
+        assert!(transport_kind(Some(open)).await.starts_with("TLS trust"));
+        drop(listener);
+        // Port 0 never accepts a connection; a closed ephemeral port can be reused by a parallel test.
+        assert_eq!(transport_kind(Some("127.0.0.1:0".into())).await, "connect");
+        assert_eq!(transport_kind(None).await, "connect");
+    }
 
     #[test]
     fn mac_pairing_rejects_unknown_fields_nil_ids_and_invalid_codes() {

@@ -4,6 +4,7 @@ PATH=/usr/bin:/bin
 export PATH
 exec /usr/bin/python3 -I -B - "${0%/*}" "$@" <<'PY'
 import argparse
+import base64
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ TEAM = "M97PTQ2G59"
 LABEL = "com.checklist.mac-supervisor"
 LOG = "/Library/ChecklistMachine/supervisor.log"
 CONFIG_LIMIT = 64 * 1024
+PEM = re.compile(r"-----BEGIN CERTIFICATE-----\n((?:[A-Za-z0-9+/]{1,64}={0,2}\n)+)-----END CERTIFICATE-----\n?")
 
 
 class Refused(Exception):
@@ -122,12 +124,40 @@ def check_grant(grant, user):
     return grant["provider"], grant["workspace_path"]
 
 
+def pinned_root(pem):
+    """Null keeps platform trust. A string must be one self-signed CA certificate: the only root the daemon trusts."""
+    if pem is None:
+        return None
+    match = PEM.fullmatch(pem) if isinstance(pem, str) and len(pem) <= 8192 else None
+    require(match is not None, "the pinned server root must be one PEM certificate")
+    try:
+        der = base64.b64decode(match.group(1).replace("\n", ""), validate=True)
+        text = subprocess.run(["/usr/bin/openssl", "x509", "-noout", "-text"], input=pem.encode(), check=True,
+                              timeout=10, capture_output=True).stdout.decode()
+    except (ValueError, subprocess.CalledProcessError):
+        raise Refused("the pinned server root is not a readable certificate") from None
+    names = [re.findall(rf"(?m)^\s*{field}: (.*)$", text) for field in ("Issuer", "Subject")]
+    require(re.search(r"Basic Constraints:(?: critical)?\n\s*CA:TRUE", text) is not None and
+            len(names[0]) == 1 and names[0] == names[1], "the pinned server root is not a self-signed CA")
+    return hashlib.sha256(der).hexdigest()
+
+
+def provisioning_replacement(machine, config, owner):
+    """Replace the provisioning only to change the pinned root, and only before any pairing attempt."""
+    current = json.loads(read_file(machine / "config.json", CONFIG_LIMIT, owner, 0o600), object_pairs_hook=unique)
+    incoming = json.loads(config)
+    same = [{key: value for key, value in item.items() if key != "ca_pem"} for item in (current, incoming)]
+    require(same[0] == same[1], "a provisioning replacement may change only the pinned server root")
+    for name in ("credentials.json", "pairing-pending.json"):
+        require(not os.path.lexists(machine / name), "the machine has pairing state, so its provisioning stays fixed")
+
+
 def provisioning(path, user):
     config = json.loads(read_file(path, CONFIG_LIMIT), object_pairs_hook=unique)
     require(object_fields(config, ("origin", "installation", "ca_pem", "grants"), ("cli_installation", "project_id")),
             "unexpected machine provisioning fields")
-    require(config["origin"] == ORIGIN and config["ca_pem"] is None,
-            "expected the pinned HTTPS origin and macOS system trust")
+    require(config["origin"] == ORIGIN, "expected the pinned HTTPS origin")
+    server_root = pinned_root(config["ca_pem"])
     installation = config["installation"]
     require(object_fields(installation, ("server_id", "incarnation")) and
             all(valid_uuid(value) for value in installation.values()), "invalid server installation")
@@ -142,7 +172,7 @@ def provisioning(path, user):
     cli = [item["native_installation"] for item in grants if item["provider"] == "codex_cli"]
     selected = config.get("cli_installation")
     require(cli == ([] if selected is None else [selected]), "Codex exec requires one exact launch grant")
-    return json.dumps(config, sort_keys=True, separators=(",", ":")).encode() + b"\n", selected
+    return json.dumps(config, sort_keys=True, separators=(",", ":")).encode() + b"\n", selected, server_root
 
 
 def check_destination(path, data, owner, mode, limit, replace=False):
@@ -434,7 +464,7 @@ def main(args):
     binary = read_file(executable, 128 * 1024 * 1024)
     require(hashlib.sha256(binary).hexdigest() == args.cli_sha256, "installed CLI digest differs")
     require(fixture or CLI.encode() in binary, "installed CLI does not support the protected supervisor path")
-    config, cli = provisioning(args.provision, user)
+    config, cli, server_root = provisioning(args.provision, user)
     require((args.codex_binary is None) == (cli is None), "supply the pinned Codex binary for the exec grant")
     protected_directory(root, owner)
     protected_directory(daemon.parent, owner)
@@ -443,6 +473,9 @@ def main(args):
         protected_directory(machine, owner, 0o755)
         for name in ("lease", "attestor.pkcs8", "credentials.json", "pairing-pending.json", computer_id.name):
             protected_state(machine / name, owner)
+    require(not args.replace_provisioning or not create_machine, "there is no installed provisioning to replace")
+    if args.replace_provisioning:
+        provisioning_replacement(machine, config, owner)
     templates = canonical(pathlib.Path(args.templates).absolute())
     launchd = plistlib.loads(read_file(templates / (LABEL + ".plist"), 8192))
     require(launchd == {"Label": LABEL, "ProgramArguments": [CLI, "--server", ORIGIN, "mac-supervisor"],
@@ -454,7 +487,7 @@ def main(args):
     # (path, data, mode, verify, read limit for an existing copy, replaceable in place)
     entries = [(machine / "checklist", binary, 0o755, lambda p: signed(p, "org.checklist.app.cli", True),
                 128 * 1024 * 1024, True),
-               (machine / "config.json", config, 0o600, None, len(config), False)]
+               (machine / "config.json", config, 0o600, None, CONFIG_LIMIT, args.replace_provisioning)]
     if cli is not None:
         codex = canonical(args.codex_binary)
         data = read_file(codex, 256 * 1024 * 1024)
@@ -492,6 +525,10 @@ def main(args):
     if not fixture:
         if service_loaded():
             stop_service()
+    if args.replace_provisioning:
+        # The old supervisor could pair until it stopped, so check its state again before the write.
+        provisioning_replacement(machine, config, owner)
+    if not fixture:
         identity = record_computer_id(bundle, home, user)
         if check_destination(computer_id, identity, owner, 0o600, len(identity)):
             new_computer_id = identity
@@ -509,6 +546,7 @@ def main(args):
         require(re.fullmatch(rb"[0-9a-f]{64}\n", fingerprint), "supervisor did not return its public fingerprint")
         print("Machine attestor SHA-256", fingerprint.decode().strip(), flush=True)
         print("Installed provisioning SHA-256", hashlib.sha256(config).hexdigest(), flush=True)
+        print("Pinned server root SHA-256", server_root or "none (platform trust)", flush=True)
     client(home, user, args.client_python, "write", client_templates, json.dumps(client_pins))
     if new_log:
         create_log(log, log_owner)
@@ -529,6 +567,8 @@ parser.add_argument("--provision", type=pathlib.Path, required=True)
 parser.add_argument("--cli-sha256", required=True)
 parser.add_argument("--client-python", default="/opt/homebrew/bin/python3")
 parser.add_argument("--codex-binary", type=pathlib.Path)
+parser.add_argument("--replace-provisioning", action="store_true",
+                    help="replace an unpaired machine's provisioning; only ca_pem may change")
 try:
     os.umask(0o077)
     main(parser.parse_args())

@@ -19,7 +19,21 @@ lease while it receives the first approval and starts its workload listener.
 The same command upgrades an installed Mac in place. When the supervisor is
 loaded, the installer unloads it, replaces the protected CLI and daemon plist
 when they differ, keeps the provisioning, attestor and pairing state, and
-bootstraps the daemon again. A different provisioning file is still refused.
+bootstraps the daemon again. A different provisioning file is refused, with
+one exception: `--replace-provisioning` replaces it when only `ca_pem`
+changes and the machine has no `credentials.json` and no
+`pairing-pending.json`. The attestor key and lease stay. The installer prints
+the new provisioning digest and the pinned root's SHA-256.
+
+`ca_pem` is `null` (platform trust) or exactly one self-signed CA certificate
+in PEM form. With a certificate, the root daemon trusts only that root
+(`Trust::PemRoots`, which disables the built-in roots). Use the public Caddy
+local root of the production origin: the root daemon does not use the owner
+account's trust, and the owner does not allow Keychain trust changes. At
+start, the daemon makes one credential-free `GET /healthz` and logs
+`server check: reachable` or the failure kind (for example `TLS trust`). A
+failed pairing exchange logs its kind (`timeout`, `network`, `HTTP <status>`,
+`decode or protocol`), never the code or a token.
 The daemon writes one reason line for each pairing or workload refusal to
 `/Library/ChecklistMachine/supervisor.log` (root-owned, mode 0640, the
 installing account's group). The log restarts empty above 1 MiB.
@@ -65,9 +79,10 @@ absence for rollback. Stop if the existing entry differs from the expected
 configuration. Restore the saved entry or absence to roll back.
 
 The default origin is `https://checklist.nalgrove.home.arpa:8443`. An override must
-be a canonical HTTPS origin and must have its own enrollment. Install the
-approved Fleet CA through system trust. Keep bearer tokens, pairing codes and private
-keys out of both configuration files.
+be a canonical HTTPS origin and must have its own enrollment. The account's
+MCP entries use platform trust, which includes the owner account's Fleet CA;
+the root daemon uses the `ca_pem` pin above. Keep bearer tokens, pairing codes
+and private keys out of both configuration files.
 
 The machine host plist is disabled. The signed provider supervisor supplies
 a peer-checked private Unix control socket and a separately verified workload
