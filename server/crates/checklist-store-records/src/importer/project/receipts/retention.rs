@@ -1,11 +1,12 @@
-use super::{Error, OffsetDateTime, PgConnection, Result, Value, read_metadata};
+use super::{Error, OffsetDateTime, Result, Target, Value, read_metadata};
 use crate::importer::bundle::integer;
 use time::Duration;
 
-pub(super) struct Marks(Vec<(i64, OffsetDateTime)>);
+#[derive(Default)]
+pub(in crate::importer::project) struct Marks(Vec<(i64, OffsetDateTime)>);
 
 impl Marks {
-    pub(super) async fn read(db: &mut PgConnection) -> Result<Self> {
+    pub(in crate::importer::project) async fn read(db: &mut Target<'_>) -> Result<Self> {
         let Some(value) =
             read_metadata(db, "command_retention_marks", "command_retention_marks").await?
         else {
@@ -14,7 +15,7 @@ impl Marks {
         Self::parse(&value)
     }
 
-    fn parse(value: &Value) -> Result<Self> {
+    pub(super) fn parse(value: &Value) -> Result<Self> {
         let invalid = || Error::Unproved("command retention marks");
         let marks = value.as_array().ok_or_else(invalid)?;
         let mut result = Vec::with_capacity(marks.len());

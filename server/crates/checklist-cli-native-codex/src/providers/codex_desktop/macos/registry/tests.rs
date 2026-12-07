@@ -22,7 +22,11 @@ impl Fixture {
     }
 
     fn fill(&self, command: &str) {
-        let path = self.0.join("queue_1.sqlite");
+        self.fill_database("queue_1.sqlite", command);
+    }
+
+    fn fill_database(&self, name: &str, command: &str) {
+        let path = self.0.join(name);
         let path = CString::new(path.as_os_str().as_bytes()).unwrap();
         let command = CString::new(format!("PRAGMA journal_mode=MEMORY; {command}")).unwrap();
         let mut db = Database(ptr::null_mut());
@@ -134,4 +138,33 @@ fn assert_first_use_timing() {
         Err(Refusal::PredatesActivation)
     );
     assert_eq!(OPEN_COOLDOWN_SECONDS, 300);
+}
+
+#[test]
+fn codex_proof_workspace_uses_the_exact_active_app_thread_row() {
+    let fixture = Fixture::new();
+    let active = Uuid::new_v4();
+    let sibling = Uuid::new_v4();
+    let archived = Uuid::new_v4();
+    let standalone = Uuid::new_v4();
+    let root = fixture.0.display();
+    fixture.fill_database(
+        "state_5.sqlite",
+        &format!(
+            "CREATE TABLE threads(id TEXT PRIMARY KEY, source TEXT, archived INTEGER, cwd TEXT);
+        INSERT INTO threads VALUES
+            ('{active}','vscode',0,'{root}/one'),
+            ('{sibling}','vscode',0,'{root}/two'),
+            ('{archived}','vscode',1,'{root}/one'),
+            ('{standalone}','cli',0,'{root}/one');"
+        ),
+    );
+    std::fs::create_dir(fixture.0.join("one")).unwrap();
+    std::fs::create_dir(fixture.0.join("two")).unwrap();
+    let registry = fixture.registry();
+    assert_eq!(registry.workspace(active), Some(fixture.0.join("one")));
+    assert_eq!(registry.workspace(sibling), Some(fixture.0.join("two")));
+    for refused in [archived, standalone, Uuid::new_v4()] {
+        assert_eq!(registry.workspace(refused), None);
+    }
 }

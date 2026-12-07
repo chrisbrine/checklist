@@ -1,4 +1,5 @@
 mod application;
+mod cutover_owner_grant;
 mod dependencies;
 pub mod framing;
 mod health;
@@ -13,11 +14,13 @@ mod tls;
 use axum::{Router, http::uri::Authority};
 use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
 use checklist_store_runtime::Store;
+pub use cutover_owner_grant::grant_cutover_owner_project;
+pub use cutover_owner_grant::running::grant_owner_projects;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
 use settings::{Profile, Settings};
-use std::{error::Error, time::Duration};
+use std::{error::Error, io::Write, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
 
@@ -29,6 +32,31 @@ const OPERATOR_CONNECTIONS: usize = 8;
 
 pub async fn run() -> Result<(), Box<dyn Error>> {
     serve(Router::new(), Router::new(), true).await
+}
+
+pub async fn migrate_only() -> Result<(), Box<dyn Error>> {
+    let settings = Settings::load()?;
+    let pool = dependencies::database_at(&settings, settings.migration_database_url()?).await?;
+    Store::migrate(&pool)
+        .await
+        .map_err(|_| "database migration failed")?;
+    let mut connection = pool
+        .acquire()
+        .await
+        .map_err(|_| "could not connect to read migration ledger")?;
+    let ledger = dependencies::migration_ledger(&mut connection)
+        .await
+        .map_err(|_| "could not read migration ledger")?
+        .ok_or("migration ledger does not match this server")?;
+    let mut output = std::io::stdout().lock();
+    for (version, checksum, success) in ledger {
+        write!(output, "{version}:")?;
+        for byte in checksum {
+            write!(output, "{byte:02x}")?;
+        }
+        writeln!(output, ":{success}")?;
+    }
+    Ok(output.flush()?)
 }
 
 pub async fn run_private_backup_worker(

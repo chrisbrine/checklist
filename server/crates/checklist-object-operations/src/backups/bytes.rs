@@ -1,14 +1,9 @@
 use crate::backend::{self, Locator};
-use aws_sdk_s3::{
-    Client,
-    primitives::ByteStream,
-    types::{CompletedMultipartUpload, CompletedPart},
-};
-use ring::digest;
-use std::{os::fd::OwnedFd, path::Path};
+use aws_sdk_s3::{Client, primitives::ByteStream};
+use std::{os::fd::OwnedFd, path::Path, sync::Arc};
 use tokio::{
     fs::File,
-    io::{AsyncRead, AsyncReadExt, AsyncWrite},
+    io::{AsyncRead, AsyncWrite},
 };
 
 use super::{Error, root::BackupRoot};
@@ -16,12 +11,8 @@ use super::{Error, root::BackupRoot};
 mod proof;
 
 pub(super) use proof::copy_verified;
-use proof::finish;
 pub use proof::read_proof;
 pub use proof::{FileProof, StoredObject};
-
-const PART_BYTES: usize = 8 * 1024 * 1024;
-const MAX_PARTS: usize = 10_000;
 
 /// A private, single-namespace store for exact, verified objects.
 #[derive(Clone)]
@@ -37,6 +28,8 @@ enum StorageBackend {
 }
 
 impl ExactStorage {
+    pub const MANAGED_COPY_BATCH: usize = 32;
+
     pub fn connect(
         endpoint: &str,
         region: &str,
@@ -111,6 +104,26 @@ impl ExactStorage {
         self.recovery_root()?.write(locator, reader, expected).await
     }
 
+    /// Copy a bounded group of exact bodies to one encrypted recovery directory.
+    /// Returns only after every body and the shared directory are durable.
+    /// Retains the caller's effect fence until any blocking filesystem work ends.
+    pub async fn copy_managed_backup_batch(
+        &self,
+        target: &Self,
+        copies: &[(StoredObject, StoredObject)],
+        effect: Arc<dyn Send + Sync>,
+    ) -> Result<(), Error> {
+        self.s3()?;
+        for (source, destination) in copies {
+            self.require(&source.locator)?;
+            target.require(&destination.locator)?;
+        }
+        target
+            .recovery_root()?
+            .write_managed(self, copies, effect)
+            .await
+    }
+
     pub async fn open_backup_file(
         &self,
         locator: &Locator,
@@ -169,7 +182,7 @@ impl ExactStorage {
         }
     }
 
-    async fn open(&self, object: &StoredObject) -> Result<(ByteStream, String), Error> {
+    pub(super) async fn open(&self, object: &StoredObject) -> Result<(ByteStream, String), Error> {
         self.require(&object.locator)?;
         let response = self
             .s3()?
@@ -269,163 +282,31 @@ impl ExactStorage {
         }
     }
 
-    /// Stream between independent endpoints. This keeps at most one upload
-    /// part plus transport buffers in memory and verifies on both endpoints.
-    pub async fn copy_to(
-        &self,
-        source: &StoredObject,
-        target: &Self,
-        destination: &Locator,
-    ) -> Result<(), Error> {
-        self.require(&source.locator)?;
-        if let StorageBackend::BackupRoot(root) = &self.backend {
-            let file = root.read(&source.locator).await?;
-            return target.upload(destination, file, source.proof).await;
-        }
-        let (body, _) = self.open(source).await?;
-        target
-            .upload(destination, body.into_async_read(), source.proof)
-            .await
-    }
-
-    pub async fn upload_file(
-        &self,
-        locator: &Locator,
-        path: &Path,
-        expected: FileProof,
-    ) -> Result<(), Error> {
-        let file = tokio::fs::File::open(path)
-            .await
-            .map_err(|_| Error::Unproved)?;
-        self.upload(locator, file, expected).await
-    }
-
     pub async fn upload_bytes(&self, locator: &Locator, bytes: &[u8]) -> Result<FileProof, Error> {
-        let proof = FileProof::of(bytes);
-        self.upload(locator, bytes, proof).await?;
-        Ok(proof)
-    }
-
-    async fn upload(
-        &self,
-        locator: &Locator,
-        mut reader: impl tokio::io::AsyncRead + Unpin,
-        expected: FileProof,
-    ) -> Result<(), Error> {
         self.require(locator)?;
+        let proof = FileProof::of(bytes);
         if let StorageBackend::BackupRoot(root) = &self.backend {
-            return root.write(locator, reader, expected).await;
+            root.write(locator, bytes, proof).await?;
+            return Ok(proof);
         }
-        let client = self.s3()?;
-        if !self.absent(locator).await?
-            || expected.bytes.div_ceil(PART_BYTES as u64) > MAX_PARTS as u64
-        {
+        if !self.absent(locator).await? {
             return Err(Error::Changed);
         }
-        if expected.bytes <= PART_BYTES as u64 {
-            let mut bytes = Vec::with_capacity(expected.bytes as usize);
-            reader
-                .take(expected.bytes + 1)
-                .read_to_end(&mut bytes)
-                .await
-                .map_err(|_| Error::Unproved)?;
-            if FileProof::of(&bytes) != expected {
-                return Err(Error::Unproved);
-            }
-            client
-                .put_object()
-                .bucket(&self.bucket)
-                .key(locator.key())
-                .body(ByteStream::from(bytes))
-                .send()
-                .await
-                .map_err(|_| backend::Error::Store)?;
-        } else {
-            let created = client
-                .create_multipart_upload()
-                .bucket(&self.bucket)
-                .key(locator.key())
-                .send()
-                .await
-                .map_err(|_| backend::Error::Store)?;
-            let id = created.upload_id().ok_or(Error::Unproved)?;
-            if let Err(error) = self.multipart(locator, id, &mut reader, expected).await {
-                let _ = client
-                    .abort_multipart_upload()
-                    .bucket(&self.bucket)
-                    .key(locator.key())
-                    .upload_id(id)
-                    .send()
-                    .await;
-                return Err(error);
-            }
-        }
-        self.verify(&StoredObject {
-            locator: locator.clone(),
-            proof: expected,
-        })
-        .await
-    }
-
-    async fn multipart(
-        &self,
-        locator: &Locator,
-        id: &str,
-        reader: &mut (impl tokio::io::AsyncRead + Unpin),
-        expected: FileProof,
-    ) -> Result<(), Error> {
-        let client = self.s3()?;
-        let mut hash = digest::Context::new(&digest::SHA256);
-        let mut remaining = expected.bytes;
-        let mut parts = Vec::new();
-        while remaining > 0 {
-            let capacity = remaining.min(PART_BYTES as u64) as usize;
-            let mut part = vec![0; capacity];
-            reader
-                .read_exact(&mut part)
-                .await
-                .map_err(|_| Error::Unproved)?;
-            hash.update(&part);
-            let ordinal = parts.len() as i32 + 1;
-            let written = client
-                .upload_part()
-                .bucket(&self.bucket)
-                .key(locator.key())
-                .upload_id(id)
-                .part_number(ordinal)
-                .body(ByteStream::from(part))
-                .send()
-                .await
-                .map_err(|_| backend::Error::Store)?;
-            parts.push(
-                CompletedPart::builder()
-                    .part_number(ordinal)
-                    .e_tag(written.e_tag().ok_or(Error::Unproved)?)
-                    .build(),
-            );
-            remaining -= capacity as u64;
-        }
-        if reader.read(&mut [0]).await.map_err(|_| Error::Unproved)? != 0
-            || finish(hash.finish()) != expected.sha256
-        {
-            return Err(Error::Unproved);
-        }
-        client
-            .complete_multipart_upload()
+        self.s3()?
+            .put_object()
             .bucket(&self.bucket)
             .key(locator.key())
-            .upload_id(id)
-            .multipart_upload(
-                CompletedMultipartUpload::builder()
-                    .set_parts(Some(parts))
-                    .build(),
-            )
+            .body(ByteStream::from(bytes.to_vec()))
             .send()
             .await
             .map_err(|_| backend::Error::Store)?;
-        Ok(())
+        self.verify(&StoredObject {
+            locator: locator.clone(),
+            proof,
+        })
+        .await?;
+        Ok(proof)
     }
-
     pub async fn download(
         &self,
         object: &StoredObject,

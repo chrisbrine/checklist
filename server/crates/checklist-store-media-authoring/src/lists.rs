@@ -98,17 +98,13 @@ impl WindowScope {
         let reset = || Fault::rule("CURSOR_RESET");
         let (id, offset): (Uuid, usize) =
             serde_json::from_value(open(auth, &self.binding, cursor)?).map_err(|_| reset())?;
-        let payload: Uuid = sqlx::query_scalar(
-            "SELECT payload_id FROM checklist.query_snapshots
-             WHERE id=$1 AND scope_sha256=$2 AND query_sha256=$3
-             AND expires_at>statement_timestamp()",
-        )
-        .bind(id)
-        .bind(self.issuer.as_ref())
-        .bind(self.query.as_ref())
-        .fetch_optional(&mut *db)
-        .await?
-        .ok_or_else(reset)?;
+        let payload: Uuid = sqlx::query_scalar(include_str!("lists/read_snapshot.sql"))
+            .bind(id)
+            .bind(self.issuer.as_ref())
+            .bind(self.query.as_ref())
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or_else(reset)?;
         let mut rows: Vec<Value> =
             serde_json::from_value(read_receipt_payload(db, payload).await.map_err(|error| {
                 match error {
@@ -185,32 +181,18 @@ impl PendingSnapshot {
     pub async fn save(self, db: &mut PgConnection) -> Result<(), Fault> {
         // Reclaim a bounded batch of expired snapshots and their exclusively
         // owned payloads. The expiry index and SKIP LOCKED keep issuers independent.
-        sqlx::query(
-            "WITH expired AS (
-                DELETE FROM checklist.query_snapshots
-                WHERE id IN (
-                    SELECT id FROM checklist.query_snapshots
-                    WHERE expires_at<=statement_timestamp()
-                    ORDER BY expires_at LIMIT 32 FOR UPDATE SKIP LOCKED
-                )
-                RETURNING payload_id
-             )
-             DELETE FROM checklist.payloads WHERE id IN (SELECT payload_id FROM expired)",
-        )
-        .execute(&mut *db)
-        .await?;
+        sqlx::query(include_str!("lists/reclaim_snapshots.sql"))
+            .execute(&mut *db)
+            .await?;
         let payload = save_payload(db, &self.bytes).await?;
-        sqlx::query(
-            "INSERT INTO checklist.query_snapshots(id,scope_sha256,query_sha256,expires_at,payload_id)
-             VALUES($1,$2,$3,statement_timestamp()+make_interval(secs=>$4),$5)",
-        )
-        .bind(self.id)
-        .bind(self.issuer.as_ref())
-        .bind(self.query.as_ref())
-        .bind(MAX_CURSOR_AGE as f64)
-        .bind(payload)
-        .execute(db)
-        .await?;
+        sqlx::query(include_str!("lists/save_snapshot.sql"))
+            .bind(self.id)
+            .bind(self.issuer.as_ref())
+            .bind(self.query.as_ref())
+            .bind(MAX_CURSOR_AGE as f64)
+            .bind(payload)
+            .execute(db)
+            .await?;
         Ok(())
     }
 }

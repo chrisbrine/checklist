@@ -7,7 +7,12 @@ use super::{
     scalar_header,
 };
 use crate::identity::owner_headers;
-use axum::{body::Body, extract::Request, http::request::Parts, response::Response};
+use axum::{
+    body::Body,
+    extract::Request,
+    http::{Extensions, request::Parts},
+    response::Response,
+};
 use checklist_object_operations::{
     reads::Read,
     uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
@@ -182,7 +187,7 @@ impl ObjectCommands {
             &caller,
             &issuer,
             (&command.intent, project),
-            (proof_digest, agent_action),
+            (proof_digest, agent_action, None),
             receipt,
         )
         .await?;
@@ -208,16 +213,18 @@ pub(super) async fn handle(routes: Routes, action: Action, request: Request) -> 
         action => admit(&commands.identity, &commands.objects, action, &parts, body).await,
     };
     let result = match admitted {
-        Ok(admitted) => respond_to_admission(commands, admitted).await,
+        Ok(admitted) => respond_to_admission(&routes, &parts.extensions, admitted).await,
         Err(error) => Err(error),
     };
     routes.respond(&parts.extensions, result)
 }
 
 async fn respond_to_admission(
-    commands: &ObjectCommands,
+    routes: &Routes,
+    extensions: &Extensions,
     admitted: Admitted<'_>,
 ) -> Result<Value, Failure> {
+    let commands = &routes.commands;
     let Admitted {
         caller,
         project,
@@ -233,7 +240,11 @@ async fn respond_to_admission(
         &caller,
         &issuer,
         (&intent, project),
-        (proof_digest, agent_action),
+        (
+            proof_digest,
+            agent_action,
+            Some((routes.reserve, extensions)),
+        ),
         receipt,
     )
     .await?;
@@ -245,7 +256,7 @@ async fn settle_commit(
     caller: &Caller<'_>,
     issuer: &Issuer<'_>,
     (intent, project): (&Intent, &str),
-    (proof_digest, agent_action): (Option<String>, AgentAction),
+    (proof_digest, agent_action, budget): (Option<String>, AgentAction, Option<DecodeBudget<'_>>),
     receipt: Receipt,
 ) -> Result<Receipt, Failure> {
     let ReceiptOutcome::Operation(operation) = &receipt.outcome else {
@@ -272,7 +283,7 @@ async fn settle_commit(
             command,
             upload,
         },
-        proof_digest.as_deref().unwrap_or_default(),
+        (proof_digest.as_deref().unwrap_or_default(), budget),
     )
     .await
     .map_err(|failure| failure.with_command(receipt.command_id.clone(), "unknown"))?;
@@ -374,13 +385,15 @@ pub async fn admit_commit<'a>(
     .await
 }
 
+type DecodeBudget<'a> = (checklist_api_base::ReserveOutput, &'a Extensions);
+
 async fn drive_upload_commit(
     routes: &ObjectCommands,
     caller: &Caller<'_>,
     issuer: &Issuer<'_>,
     project: &str,
     operation: CommitOperation,
-    proof_digest: &str,
+    (proof_digest, budget): (&str, Option<DecodeBudget<'_>>),
 ) -> Result<(), Failure> {
     let begin = async || {
         let mut db = routes.transaction().await?;
@@ -395,7 +408,12 @@ async fn drive_upload_commit(
         .await?;
     db.commit().await.map_err(Error::from)?;
     if let Some(plan) = plan {
-        let result = routes.objects.copy(&plan).await?;
+        let result = routes
+            .objects
+            .copy_with_reservation(&plan, |bytes| {
+                budget.and_then(|(reserve, ext)| reserve(ext, bytes))
+            })
+            .await?;
         let mut db = begin().await?;
         routes
             .objects

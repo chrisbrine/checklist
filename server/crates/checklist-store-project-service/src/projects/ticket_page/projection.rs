@@ -4,30 +4,23 @@ use checklist_store_tickets::{projection, raw};
 pub(super) async fn hydrate(
     db: &mut PgConnection,
     units: &[Unit],
-    fields: &BTreeSet<String>,
+    context: &QueryContext<'_>,
+    owner: bool,
 ) -> Result<Projected, Fault> {
     let mut tasks = Vec::new();
     let mut ordinary = Vec::new();
     let mut groups = Vec::new();
     let mut seen = HashSet::new();
     for (pid, task, group, count) in units {
-        if let Some(group) = group {
-            if seen.insert((pid, group)) {
+        match (task, group) {
+            (_, Some(group)) if seen.insert((pid, group)) => {
                 groups.push(triage_summary(db, pid, group, units, *count).await?);
             }
-        } else if let Some(task) = task {
-            ordinary.push(task.clone());
+            (Some(task), None) => ordinary.push(task.clone()),
+            _ => {}
         }
         if let Some(task) = task {
-            let value = raw(db, pid, task).await?;
-            let mut value = projection(db, pid, value).await?;
-            if !fields.is_empty() {
-                value
-                    .as_object_mut()
-                    .ok_or(Error::Conflict)?
-                    .retain(|key, _| fields.contains(key));
-            }
-            tasks.push(value);
+            tasks.push(ticket_row(db, pid, task, context, owner).await?);
         }
     }
     Ok(Projected {
@@ -35,6 +28,28 @@ pub(super) async fn hydrate(
         ordinary,
         groups,
     })
+}
+
+async fn ticket_row(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+    context: &QueryContext<'_>,
+    owner: bool,
+) -> Result<Value, Fault> {
+    let mut value = if context.input.http_summary.is_some() {
+        summary::read(db, project, task, owner).await?
+    } else {
+        let value = raw(db, project, task).await?;
+        projection(db, project, value).await?
+    };
+    if !context.fields.is_empty() {
+        value
+            .as_object_mut()
+            .ok_or(Error::Conflict)?
+            .retain(|key, _| context.fields.contains(key));
+    }
+    Ok(value)
 }
 pub(super) async fn owner(
     db: &mut PgConnection,

@@ -1,12 +1,13 @@
 use super::*;
 use crate::desktop_providers::claude::{Endpoint, peer::Peer};
+use checklist_cli_native_proof::macos::processes::process_start;
 use checklist_client::commands::Digest;
 
 #[tokio::test]
 async fn mac_supervisor_pending_greeting_loss_closes_without_a_broker_request() {
     use tokio::io::AsyncReadExt;
 
-    let route = fixture();
+    let (route, _relay) = fixture(true);
     let (mut control, mut broker) = UnixStream::pair().unwrap();
     let (channel, _shim) = UnixStream::pair().unwrap();
     let result = tokio::time::timeout(
@@ -31,7 +32,7 @@ async fn mac_supervisor_pending_greeting_loss_closes_without_a_broker_request() 
 
 #[tokio::test]
 async fn mac_supervisor_pending_issuance_rechecks_binding_on_confirmation() {
-    let route = fixture();
+    let (route, _relay) = fixture(true);
     let (mut control, mut broker) = UnixStream::pair().unwrap();
     let (channel, _shim) = UnixStream::pair().unwrap();
     write_frame(&mut broker, &json!({"kind":"confirm"}))
@@ -54,7 +55,7 @@ async fn mac_supervisor_pending_issuance_rechecks_binding_on_confirmation() {
 
 #[tokio::test]
 async fn mac_supervisor_pending_issuance_confirmed_before_delivery() {
-    let route = fixture();
+    let (route, _relay) = fixture(true);
     let (mut control, mut broker) = UnixStream::pair().unwrap();
     let (channel, _shim) = UnixStream::pair().unwrap();
     let supervisor = route.exchange(&mut control, &channel, Instant::now() + BUDGET, || Ok(()));
@@ -70,6 +71,29 @@ async fn mac_supervisor_pending_issuance_confirmed_before_delivery() {
 }
 
 #[tokio::test]
+async fn mac_supervisor_pending_wrong_or_missing_relay_cannot_confirm_issuance() {
+    for missing in [false, true] {
+        let (route, relay) = fixture(missing);
+        let _live_relay = (!missing).then_some(relay);
+        let (mut control, mut broker) = UnixStream::pair().unwrap();
+        let (channel, _shim) = UnixStream::pair().unwrap();
+        write_frame(&mut broker, &json!({"kind":"confirm"}))
+            .await
+            .unwrap();
+        assert!(
+            route
+                .exchange(&mut control, &channel, Instant::now() + BUDGET, || Ok(()))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            broker.try_read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+    }
+}
+
+#[tokio::test]
 async fn mac_supervisor_pending_control_rejects_early_admission_and_wrong_attempt() {
     reject_request(json!({"kind":"admit"})).await;
     reject_request(json!({
@@ -79,7 +103,7 @@ async fn mac_supervisor_pending_control_rejects_early_admission_and_wrong_attemp
 }
 
 async fn reject_request(request: serde_json::Value) {
-    let route = fixture();
+    let (route, _relay) = fixture(true);
     let (mut control, mut broker) = UnixStream::pair().unwrap();
     let (channel, shim) = UnixStream::pair().unwrap();
     let supervisor = route.exchange(&mut control, &channel, Instant::now() + BUDGET, || Ok(()));
@@ -113,31 +137,55 @@ async fn confirm_fixture(broker: &mut UnixStream) {
     assert_eq!(reply, json!({"proof_current":true}));
 }
 
-fn fixture() -> Delivery {
+fn fixture(correct_peer: bool) -> (Delivery, RelayFixture) {
     let conversation = Uuid::new_v4();
+    let pid = std::process::id();
+    let (uid, started_at) = process_start(pid).unwrap();
+    let directory = Path::new("/tmp").join(format!("checklist-proof-{conversation}"));
+    fs::create_dir(&directory).unwrap();
+    let path = directory.join(format!("{pid}.sock"));
+    let socket = RelayFixture {
+        _listener: UnixListener::bind(&path).unwrap(),
+        path,
+    };
+    let stamp = fs::symlink_metadata(&socket.path).unwrap();
     let relay = ProofRelay::bind(
         Endpoint {
             conversation,
             peer: Peer {
-                pid: 50,
-                uid: 501,
-                started_at: 4,
+                pid,
+                uid,
+                started_at: started_at + u64::from(!correct_peer),
             },
-            path: "/fixture/50.sock".into(),
-            device: 12,
-            inode: 34,
+            path: socket.path.clone(),
+            device: std::os::unix::fs::MetadataExt::dev(&stamp),
+            inode: std::os::unix::fs::MetadataExt::ino(&stamp),
         },
         "uds:/fixture/owner.sock".into(),
     )
     .unwrap();
-    Delivery {
+    let delivery = Delivery {
         target: ConversationProofTarget {
             worker_generation: uuid::Builder::from_custom_bytes([1; 16]).into_uuid(),
             channel_pin: Digest::hash(b"fixture"),
             native_target: relay.target(),
             delivery_attempt: Uuid::new_v4(),
             reported_uuid: Some(conversation),
+            signed_location: None,
         },
         relay,
+    };
+    (delivery, socket)
+}
+
+struct RelayFixture {
+    _listener: UnixListener,
+    path: PathBuf,
+}
+
+impl Drop for RelayFixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_dir(self.path.parent().unwrap());
     }
 }

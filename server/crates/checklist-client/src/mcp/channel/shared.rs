@@ -1,0 +1,132 @@
+use super::*;
+
+/// MCP state for one proven thread. The host selects this entry for the
+/// current call before entering the normal broker dispatch path.
+pub struct SharedEnrollment {
+    enrolled: Enrollment,
+    source: Option<Arc<dyn SourceCapture>>,
+    mcp: Mcp,
+    refresh_at: Instant,
+}
+
+impl SharedEnrollment {
+    pub fn new(enrolled: Enrollment, source: Option<Arc<dyn SourceCapture>>) -> Self {
+        let refresh_at = refresh_deadline(&enrolled);
+        let mcp = Mcp::new(enrolled.session.clone());
+        Self {
+            enrolled,
+            source,
+            mcp,
+            refresh_at,
+        }
+    }
+
+    pub fn expired(&self) -> bool {
+        Instant::from_std(self.enrolled.expires_at) <= Instant::now()
+    }
+
+    pub async fn discover(
+        &mut self,
+        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    ) -> Option<Vec<Value>> {
+        let deadline = Instant::now() + REFRESH_BUDGET;
+        let mut check = LiveBinding::new(self.source.as_ref(), verify);
+        timeout_at(
+            deadline,
+            super::super::catalog::tool_definitions(&mut self.mcp, deadline, &mut check),
+        )
+        .await
+        .ok()?
+        .ok()
+    }
+
+    pub async fn exchange(
+        &mut self,
+        machine: &mut Machine,
+        io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+        mut verify: impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+        request: Value,
+        deadline: Instant,
+    ) -> io::Result<Option<BrokerReply>> {
+        let binding = self.enrolled.binding.clone();
+        let due = Instant::now() >= self.refresh_at;
+        let outcome = if due {
+            let mut check = LiveBinding::new(self.source.as_ref(), &mut verify);
+            let renewal = renew(machine, &mut self.enrolled, &binding, &mut check);
+            io.before_dispatch(&request["id"], deadline, renewal)
+                .await?
+        } else {
+            BeforeDispatch::Finished(Ok(()))
+        };
+        match outcome {
+            BeforeDispatch::Closed => return Ok(None),
+            BeforeDispatch::Finished(Ok(())) if due => {
+                update_session(&mut self.mcp, &self.enrolled);
+                self.refresh_at = refresh_deadline(&self.enrolled);
+            }
+            BeforeDispatch::Finished(Ok(())) => {}
+            BeforeDispatch::Cancelled => {
+                let reply = rpc_error(
+                    request["id"].clone(),
+                    -32800,
+                    "Checklist request cancelled.",
+                );
+                return Ok(Some((reply, Disposition::Revoked)));
+            }
+            _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
+        }
+        let window = RequestWindow {
+            id: request["id"].clone(),
+            replay: requested_write_id(&request),
+            deadline,
+        };
+        io.exchange(
+            &mut self.mcp,
+            &binding,
+            (self.source.as_ref(), &mut verify),
+            request,
+            window,
+        )
+        .await
+    }
+}
+
+impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
+    pub fn new(reader: &'a mut R, writer: &'a mut W) -> Self {
+        Self {
+            reader,
+            writer,
+            buffer: Vec::new(),
+        }
+    }
+
+    pub async fn next_request(&mut self) -> io::Result<Option<Value>> {
+        let frame = read_frame_into(self.reader, FRAME_BYTES, &mut self.buffer).await?;
+        frame.as_deref().map(decode_frame).transpose()
+    }
+
+    pub async fn before_dispatch<T>(
+        &mut self,
+        id: &Value,
+        deadline: Instant,
+        effect: impl Future<Output = T>,
+    ) -> io::Result<BeforeDispatch<T>> {
+        tokio::select! {
+            biased;
+            _frame = self.next_request() => match _frame? {
+                None => Ok(BeforeDispatch::Closed),
+                Some(frame) if frame == cancel_request(id) => Ok(BeforeDispatch::Cancelled),
+                _ => Err(io::Error::other("unexpected Checklist broker control frame")),
+            },
+            _ = sleep_until(deadline) => Ok(BeforeDispatch::Expired),
+            _result = effect => Ok(BeforeDispatch::Finished(_result)),
+        }
+    }
+}
+
+pub enum BeforeDispatch<T> {
+    Finished(T),
+    Cancelled,
+    Expired,
+    Closed,
+}

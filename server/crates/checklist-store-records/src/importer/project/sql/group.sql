@@ -3,12 +3,12 @@ WITH input AS (
 )
 , epic AS (
     INSERT INTO checklist.epics (project_id,id,key,revision,storage_order,name,archived,created_at,updated_at,details)
-    SELECT project,id,d->>'key',revision,ord,d->>'name',coalesce((d->>'archived')::boolean,false),
+    SELECT project,id,d->>'key',revision,ord,d->>'name',coalesce(d->'archived','false'::jsonb)::boolean,
         (d->>'created_at')::timestamptz,(d->>'updated_at')::timestamptz,d
     FROM input WHERE d->>'kind'='epic' RETURNING id
 ), triage AS (
     INSERT INTO checklist.triages (project_id,id,key,revision,storage_order,name,archived,created_at,updated_at,details)
-    SELECT project,id,d->>'key',revision,ord,d->>'name',coalesce((d->>'archived')::boolean,false),
+    SELECT project,id,d->>'key',revision,ord,d->>'name',coalesce(d->'archived','false'::jsonb)::boolean,
         (d->>'created_at')::timestamptz,(d->>'updated_at')::timestamptz,d - 'orchestrator'
     FROM input WHERE d->>'kind'='triage'
     RETURNING id

@@ -5,7 +5,8 @@ from pathlib import Path
 import sqlite3
 import subprocess
 
-from bundle import SEAL_FIELDS
+from bundle import stream_path
+from inventory_streams import SEAL_FIELDS
 from capture import collation, open_capture
 from evidence import canonical, decode, sha
 from record_contract import FAMILIES
@@ -56,7 +57,7 @@ def emit(root, table, label, rows, counts=None):
     path = None
     file = None
     if rows:
-        path = f"records/{table}--{label}.ndjson"
+        path = stream_path(table, label)
         (root / path).write_bytes(data)
         file = {"path": path, "bytes": str(len(data)), "sha256": digest, "record_count": len(rows)}
     counts = counts or ({"retained": len(rows)} if rows else {})

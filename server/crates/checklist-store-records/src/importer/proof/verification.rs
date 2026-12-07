@@ -39,12 +39,9 @@ impl Importer {
         .fetch_one(&mut *tx)
         .await?;
         let binding = verification_binding(&projected, namespace, run, build)?;
-        let changed = sqlx::query(
-            "INSERT INTO checklist.internal_receipts (id,family,revision,details)
-             VALUES ($1,'move_verification',1,$2)
-             ON CONFLICT (id) DO UPDATE SET details=EXCLUDED.details
-             WHERE internal_receipts.family=EXCLUDED.family",
-        )
+        let changed = sqlx::query(include_str!(
+            "statements/begin_verification_insert_internal_receipts.sql"
+        ))
         .bind(RUN_ID)
         .bind(serde_json::json!({"run_id":run,"verifier_build":crate::importer::hex(&build)}))
         .execute(&mut *tx)
@@ -70,11 +67,9 @@ pub(super) async fn verification_target(db: &mut PgConnection) -> Result<Verific
     )
     .fetch_one(&mut *db)
     .await?;
-    let (run, build): (Uuid, String) = sqlx::query_as(
-        "SELECT (details->>'run_id')::uuid,details->>'verifier_build'
-         FROM checklist.internal_receipts WHERE id=$1 AND family='move_verification'
-           AND details ? 'verifier_build' FOR UPDATE",
-    )
+    let (run, build): (Uuid, String) = sqlx::query_as(include_str!(
+        "statements/verification_target_select_internal_receipts.sql"
+    ))
     .bind(RUN_ID)
     .fetch_optional(db)
     .await?

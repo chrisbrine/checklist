@@ -77,7 +77,87 @@ async fn committed_events_wake_once_and_nonprefix_retirement_resets_the_window()
     );
     assert_failed_duplicate_event(&fixture, ids, &mut listener).await;
 
-    assert_nonprefix_retirement(&fixture, january, february, page.next, cutover).await;
+    assert_nonprefix_retirement(
+        &fixture,
+        january,
+        february,
+        page.next,
+        cutover,
+        &mut listener,
+    )
+    .await;
+}
+
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL 19"]
+async fn retirement_waits_for_an_event_writer_and_rechecks_coverage() {
+    let fixture = Fixture::ordinary().await;
+    let backup = Uuid::new_v4();
+    let identity = fixture.store.identity();
+    seed_retirement_backup(&fixture.pool, backup).await;
+    approve_retirement(&fixture.pool, identity, backup).await;
+    sqlx::query("SELECT checklist.maintain_event_partition(DATE '2020-01-01', true)")
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+    let metrics = checklist_store_core::PoolBeginMetrics::default();
+    let mut writer = checklist_store_core::begin_shared(&fixture.pool, false, &metrics)
+        .await
+        .unwrap();
+    append_late_event(&mut writer).await;
+
+    let mut caller = fixture.pool.acquire().await.unwrap();
+    let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *caller)
+        .await
+        .unwrap();
+    let retire = sqlx::query(
+        "SELECT checklist.maintain_event_partition(DATE '2020-01-01', false, $1, $2, $3, 5)",
+    )
+    .bind(identity.server_id)
+    .bind(identity.incarnation)
+    .bind(backup)
+    .execute(&mut *caller);
+    tokio::pin!(retire);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), &mut retire)
+            .await
+            .is_err()
+    );
+    let waits: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM pg_locks WHERE pid=$1 AND locktype='advisory' AND NOT granted)",
+    )
+    .bind(pid)
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert!(waits, "the direct call should wait for the admission fence");
+    writer.commit().await.unwrap();
+    let failure = retire.await.unwrap_err();
+    let refusal = failure.as_database_error().unwrap();
+    assert_eq!(refusal.code().as_deref(), Some("CL001"));
+    assert!(refusal.message().contains("does not cover every event"));
+    let preserved: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM checklist.events_2020_01 WHERE seq=6)
+            AND EXISTS (SELECT FROM checklist.installation WHERE event_floor=0 AND event_window_epoch=0)",
+    )
+    .fetch_one(&fixture.pool)
+    .await
+    .unwrap();
+    assert!(preserved);
+}
+
+async fn append_late_event(writer: &mut PgConnection) {
+    sqlx::raw_sql(
+        "INSERT INTO checklist.event_ids VALUES ('late',6,'2020-01-05T00:00:00Z');
+         INSERT INTO checklist.events (seq,occurred_at,id,project_id,actor,kind,visibility,payload)
+            SELECT seq,occurred_at,id,'test-project','legacy-actor','legacy','project','{}'
+            FROM checklist.event_ids WHERE id='late';
+         UPDATE checklist.installation SET event_head=6;",
+    )
+    .execute(writer)
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -162,18 +242,22 @@ async fn assert_cursor_reset(store: &Store, scope: Scope<'_>, position: Position
 
 async fn assert_event_wakes(listener: &mut WakeListener) {
     for expected in [Wake::Changes, Wake::Jobs] {
-        assert_eq!(
-            tokio::time::timeout(Duration::from_secs(2), listener.next())
-                .await
-                .unwrap()
-                .unwrap(),
-            expected
-        );
+        assert_wake(listener, expected).await;
     }
     assert!(
         tokio::time::timeout(Duration::from_millis(100), listener.next())
             .await
             .is_err()
+    );
+}
+
+async fn assert_wake(listener: &mut WakeListener, expected: Wake) {
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(2), listener.next())
+            .await
+            .unwrap()
+            .unwrap(),
+        expected
     );
 }
 
@@ -221,6 +305,7 @@ async fn assert_nonprefix_retirement(
     february: EventMonth,
     next: Position,
     cutover: CutoverProof,
+    listener: &mut WakeListener,
 ) {
     let store = &fixture.store;
     let backup = Uuid::new_v4();
@@ -234,32 +319,22 @@ async fn assert_nonprefix_retirement(
         store.retire_event_month(&approval).await,
         "RETENTION_UNPROVED",
     );
-    sqlx::query(
-        "INSERT INTO checklist.backup_generations (id,revision,state,created_at,verified_at,applied_event_head)
-         VALUES ($1,1,'complete',clock_timestamp(),clock_timestamp(),5)",
-    ).bind(backup.to_string()).execute(&fixture.pool).await.unwrap();
+    seed_retirement_backup(&fixture.pool, backup).await;
     let today = OffsetDateTime::now_utc().date();
     approval.month = EventMonth::new(today.year(), today.month()).unwrap();
     error(
         store.retire_event_month(&approval).await,
         "RETENTION_UNPROVED",
     );
+    approve_retirement(&fixture.pool, store.identity(), backup).await;
     approval.month = january;
     store.retire_event_month(&approval).await.unwrap();
+    assert_wake(listener, Wake::Changes).await;
     assert_cursor_reset(store, PROJECT_SCOPE, next).await;
-    let (floor, epoch): (i64, i64) =
-        sqlx::query_as("SELECT event_floor,event_window_epoch FROM checklist.installation")
-            .fetch_one(&fixture.pool)
-            .await
-            .unwrap();
-    assert_eq!((floor, epoch), (1, 1));
+    assert_stream_fence(&fixture.pool, (1, 1)).await;
     approval.month = february;
     store.retire_event_month(&approval).await.unwrap();
-    let floor: i64 = sqlx::query_scalar("SELECT event_floor FROM checklist.installation")
-        .fetch_one(&fixture.pool)
-        .await
-        .unwrap();
-    assert_eq!(floor, 2);
+    assert_stream_fence(&fixture.pool, (2, 1)).await;
     let reservations: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM checklist.event_ids WHERE seq <= 3")
             .fetch_one(&fixture.pool)
@@ -270,6 +345,50 @@ async fn assert_nonprefix_retirement(
         fence_for_rollback(&store.primary, cutover).await.unwrap(),
         RollbackDecision::KeepBothFenced
     );
+}
+
+async fn assert_stream_fence(pool: &PgPool, expected: (i64, i64)) {
+    let actual: (i64, i64) =
+        sqlx::query_as("SELECT event_floor,event_window_epoch FROM checklist.installation")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    assert_eq!(actual, expected);
+}
+
+async fn approve_retirement(pool: &PgPool, identity: Identity, backup: Uuid) {
+    sqlx::query(
+        "INSERT INTO checklist.event_partition_retirement_approvals
+            (month_start,server_id,incarnation,backup_id,covered_head)
+         VALUES ('2020-01-01',$1,$2,$3,5), ('2020-02-01',$1,$2,$3,5)",
+    )
+    .bind(identity.server_id)
+    .bind(identity.incarnation)
+    .bind(backup.to_string())
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn seed_retirement_backup(pool: &PgPool, backup: Uuid) {
+    sqlx::query(
+        "WITH manifest AS (
+             INSERT INTO checklist.objects
+                 (id,object_series_id,kind,revision,object_version,bucket,bucket_role,object_key,
+                  display_name,size,sha256,state,created_at,updated_at)
+             VALUES ($1,$1,'backup_manifest',1,1,'checklist-recovery','operator_recovery',$2,
+                     'Synthetic manifest',64,decode(repeat('00',32),'hex'),'available',now(),now())
+             RETURNING id,sha256
+         )
+         INSERT INTO checklist.backup_generations
+             (id,revision,state,created_at,completed_at,verified_at,applied_event_head,manifest_object,manifest_sha256)
+         SELECT $1::text,1,'complete',now(),now(),now(),5,id,sha256 FROM manifest",
+    )
+    .bind(backup)
+    .bind(format!("system/backups/{backup}/manifest/{backup}"))
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 async fn prepare_delivery_fixture(fixture: &Fixture) -> CutoverProof {

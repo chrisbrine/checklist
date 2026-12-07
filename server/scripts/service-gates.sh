@@ -13,6 +13,7 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath
+import stat
 import sys
 import tarfile
 
@@ -37,16 +38,30 @@ def server_input(name):
 def source_text(name):
     return name.endswith((b".rs", b"/Cargo.toml"))
 
-def update_hash(target, name, payload):
+def update_hash(target, name, payload, link=False):
+    if link:
+        target.update(b"\xff")
     target.update(len(name).to_bytes(8, "big"))
     target.update(name)
     target.update(sha256(payload).digest())
 
-def emit(name, payload, member=None):
-    update_hash(digest, name, payload)
+def emit(name, payload, member):
+    link = member.issym()
+    update_hash(digest, name, payload, link)
     if archive:
-        member.size = len(payload)
-        archive.addfile(member, io.BytesIO(payload))
+        member.size = 0 if link else len(payload)
+        archive.addfile(member, None if link else io.BytesIO(payload))
+
+def local_entry(path):
+    folder = root
+    try:
+        for name in path.relative_to(root).parts[:-1]:
+            folder /= name
+            if not stat.S_ISDIR(folder.lstat().st_mode):
+                return None
+        return path.lstat()
+    except FileNotFoundError:
+        return None
 
 captured = Path(references) / "candidate.tar" if references else None
 has_capture = captured and captured.is_file() and not captured.is_symlink()
@@ -64,24 +79,28 @@ def captured_members():
         for member in source:
             name = os.fsencode(member.name)
             path = PurePosixPath(member.name)
-            if not member.isfile() or name <= prior or len(path.parts) < 2 or (
+            if not (member.isfile() or member.issym()) or name <= prior or len(path.parts) < 2 or (
                 path.parts[0] != "server" or path.parts[1] == "target"
                 or ".." in path.parts or path.as_posix() != member.name
             ):
                 sys.exit("Invalid captured 3I source archive")
             prior = name
-            with source.extractfile(member) as file:
-                yield name, file.read(), member
+            if member.issym():
+                yield name, os.fsencode(member.linkname), member
+            else:
+                with source.extractfile(member) as file:
+                    yield name, file.read(), member
 
 if mode == "pack" and has_capture:
     for name, payload, member in captured_members():
         emit(name, payload, member)
 
+external_payloads = {}
 if scan:
     rust = {}
     if has_capture:
         for name, payload, member in captured_members():
-            if source_text(name) or name == b"server/scripts/check-quality.sh":
+            if member.isfile() and (source_text(name) or name == b"server/scripts/check-quality.sh"):
                 rust[os.fsdecode(name)] = payload
         if not rust.pop("server/scripts/check-quality.sh", None):
             sys.exit("Captured Rust source predates the quality checker. Recapture the paired candidate.")
@@ -89,14 +108,14 @@ if scan:
         for name in names:
             if server_input(name) and source_text(name):
                 path = root / os.fsdecode(name)
-                if path.is_file() and not path.is_symlink():
+                info = local_entry(path)
+                if info and stat.S_ISREG(info.st_mode):
                     rust[os.fsdecode(name)] = path.read_bytes()
     known = {os.fsdecode(name) for name in names}
-    external_payloads = {}
-
     def read_external(name, origin):
         path = root / name
-        if name not in known or not path.is_file() or path.resolve() != path:
+        info = local_entry(path)
+        if name not in known or not info or not stat.S_ISREG(info.st_mode):
             raise ValueError(f"Missing or excluded Rust build input {name} (referenced by {origin})")
         external_payloads[os.fsencode(name)] = path.read_bytes()
         return external_payloads[os.fsencode(name)]
@@ -118,13 +137,22 @@ for name in names:
     if not audit and (not is_server or mode == "pack" and has_capture):
         continue
     path = root / os.fsdecode(name)
-    if not path.is_file() or path.is_symlink():
+    info = local_entry(path)
+    if not info or not (stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)):
         continue
+    member = tarfile.TarInfo(os.fsdecode(name))
+    member.mode = stat.S_IMODE(info.st_mode)
+    if stat.S_ISLNK(info.st_mode):
+        member.type = tarfile.SYMTYPE
+        member.linkname = os.readlink(path)
+        payload = os.fsencode(member.linkname)
+    else:
+        payload = external_payloads.get(name)
+        if payload is None:
+            payload = path.read_bytes()
     if audit and is_server:
-        update_hash(live_pair, name, path.read_bytes())
+        update_hash(live_pair, name, payload, member.issym())
         continue
-    member = archive.gettarinfo(path, arcname=os.fsdecode(name)) if archive else None
-    payload = external_payloads[name] if audit and name in external_payloads else path.read_bytes()
     emit(name, payload, member)
 candidate = digest.hexdigest()
 if audit:
@@ -263,6 +291,34 @@ retire_gate_run() {
     exit "$status"
 }
 
+split_s5_cases() {
+    local gate cases case_name remaining=
+    local -a filtered=()
+    [[ ${CHECKLIST_3I_CASES:-} != "$s5_case" ]] || return 0
+    for gate; do
+        [[ $gate == scenarios ]] || continue
+        cases=,${CHECKLIST_3I_CASES:-$s5_case},
+        [[ $cases == *,"$s5_case",* ]] || return 0
+        IFS=, read -ra filtered <<< "${CHECKLIST_3I_CASES:-}"
+        for case_name in ${filtered[@]+"${filtered[@]}"}; do
+            [[ $case_name == "$s5_case" ]] || remaining+=${remaining:+,}$case_name
+        done
+        export CHECKLIST_3I_CASES="$remaining" CHECKLIST_GATE_SKIP_S5=1
+        split_s5=true
+        return 0
+    done
+}
+
+run_isolated_s5() {
+    local suffix=$1 worker status=0
+    CHECKLIST_3I_CASES=$s5_case CHECKLIST_GATE_SKIP_S5=0 \
+        start_gate_group "$parent_run-s5$suffix" test scenarios
+    worker=$!
+    wait "$worker" || status=$?
+    unset "active_workers[$worker]"
+    return "$status"
+}
+
 run_gate_groups() {
     root=$1 parent_run=$2 worker_source=$3 shared=$1/runs/$2
     shift 3
@@ -270,10 +326,11 @@ run_gate_groups() {
     local lease_wait=${CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS:-10}
     local group
     local -a groups=() workers=()
-    local exact_parity=false
+    local exact_parity=false split_s5=false status=0 s5_status=0 s5_case=s5::s5_move_and_catalog
     if [[ ${1:-} == --linux-audit ]]; then
         exec bash -c "$worker_source" -- "$root" "$parent_run" "$shared" audit --
     fi
+    split_s5_cases "$@"
     # Publish the selected binaries together so exact cases can be resolved
     # from all their libtest inventories before any case starts.
     if [[ -n ${CHECKLIST_3I_CASES:-} && $1 == parity_* ]]; then
@@ -287,7 +344,7 @@ run_gate_groups() {
         groups=()
         for target; do
             case $target in
-                catalog|catalog_scoped|harness|scenarios|parity_*|native_cli|native_desktop)
+                catalog|catalog_scoped|harness|scenarios|parity_*|native_cli|native_desktop|move_verify)
                     groups=("$*")
                     break ;;
             esac
@@ -311,7 +368,16 @@ run_gate_groups() {
         start_gate_group "$parent_run-$((group + 1))" test "${groups[group]}"
         workers+=("$!")
     done
-    wait_for_gate_groups
+    wait_for_gate_groups || status=$?
+    if $split_s5; then
+        run_isolated_s5 '' || s5_status=$?
+        if (( s5_status == 75 )); then
+            s5_status=0
+            run_isolated_s5 -retry || s5_status=$?
+        fi
+    fi
+    if (( status != 0 )); then return "$status"; fi
+    return "$s5_status"
 }
 
 if [[ ${1:-} == --help || ${1:-} == -h ]]; then
@@ -442,7 +508,7 @@ source_snapshot pack "$reference_dir" "$candidate" |
 
 # A remote terminal sends Ctrl-C to the remote process group and hangs it up
 # if the SSH connection drops. The remote EXIT trap owns container cleanup.
-dispatcher=$(declare -f gate_groups start_gate_group wait_for_gate_build wait_for_gate_groups stop_gate_run retire_gate_run run_gate_groups)
+dispatcher=$(declare -f gate_groups start_gate_group wait_for_gate_build wait_for_gate_groups stop_gate_run retire_gate_run split_s5_cases run_isolated_s5 run_gate_groups)
 dispatcher+=$'\nset -euo pipefail\numask 077\nrun_gate_groups "$@"'
 printf -v remote_command 'CHECKLIST_3I_PARITY_SCOPE=%q CHECKLIST_3I_CASES=%q CHECKLIST_3I_CANDIDATE=%q CHECKLIST_SERVICE_GATE_SLOTS=%q CHECKLIST_SERVICE_GATE_LEASE_WAIT_SECONDS=%q CHECKLIST_GATE_STRICT=%q bash -c %q -- %q %q %q' \
     "$parity_scope" "$assembly_cases" "$candidate" "$slots" "$lease_wait" "$strict" "$dispatcher" "$root" "$run" "$(cat scripts/service-gates-remote.sh)"
@@ -450,6 +516,10 @@ for gate in "${gates[@]}"; do printf -v remote_command '%s %q' "$remote_command"
 status=0
 budget=$((2040 + lease_wait))
 if (( slots > 1 && ${#gates[@]} > 1 )); then budget=$((budget + 1050)); fi
+if [[ " ${gates[*]} " == *" scenarios "* && $assembly_cases != s5::s5_move_and_catalog
+    && ,${assembly_cases:-s5::s5_move_and_catalog}, == *,s5::s5_move_and_catalog,* ]]; then
+    budget=$((budget + 1050 + 2 * lease_wait))
+fi
 bounded "$budget" "${remote[@]}" -tt Nalgrove "$remote_command" || status=$?
 echo "Service gates wall time (including upload): $((SECONDS - started))s"
 exit "$status"

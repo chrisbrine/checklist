@@ -9,6 +9,7 @@ fn fixture() -> (Config, VerifiedLaunch) {
             incarnation: Uuid::from_u128(2),
         },
         ca_pem: None,
+        cli_installation: None,
         grants: vec![Grant {
             provider: Provider::Claude,
             native_installation: Uuid::from_u128(3),
@@ -39,8 +40,27 @@ fn fixture() -> (Config, VerifiedLaunch) {
         installation: Uuid::from_u128(3),
         conversation: Uuid::from_u128(4),
         workspace: "/fixture/workspace".into(),
+        app: None,
+        worker_pid_version: Some(11),
     };
     (config, launch)
+}
+
+#[test]
+fn mac_codex_exec_uses_only_the_selected_unique_nonroot_cli_grant() {
+    let (mut config, _) = fixture();
+    config.cli_installation = Some(config.grants[0].native_installation);
+    assert!(config.codex_exec_grant().is_err());
+    config.grants[0].provider = Provider::CodexCli;
+    let grant = config.codex_exec_grant().unwrap();
+    assert!(grant.codex_exec().is_ok());
+    let (mut duplicate, _) = fixture();
+    duplicate.grants[0].provider = Provider::CodexCli;
+    config.grants.extend(duplicate.grants);
+    assert!(config.codex_exec_grant().is_err());
+    config.grants.pop();
+    config.grants[0].uid = 0;
+    assert!(config.codex_exec_grant().unwrap().codex_exec().is_err());
 }
 
 #[test]
@@ -81,6 +101,13 @@ fn mac_supervisor_two_claude_workers_with_one_report_keep_distinct_identities() 
         first_binding.conversation,
         config.grant(&second).unwrap().conversation
     );
+    second.worker_pid_version = Some(12);
+    assert_ne!(
+        first_binding.conversation,
+        config.grant(&second).unwrap().conversation
+    );
+    second.worker_pid_version = None;
+    assert!(config.grant(&second).is_err());
 }
 
 #[test]

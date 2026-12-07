@@ -13,21 +13,31 @@ pub(in crate::registry) fn stream_router(registry: Registry) -> Router {
 }
 
 pub(in crate::registry) fn protect(registry: Registry, router: Router) -> Router {
-    router.route_layer(middleware::from_fn(move |request: Request, next: Next| {
-        let registry = registry.clone();
-        let headers = request.headers().clone();
-        async move {
-            match authenticate(&registry, &headers).await {
-                Ok(_) => next.run(request).await,
-                Err(AuthError::Unauthenticated) => StatusCode::UNAUTHORIZED.into_response(),
-                Err(AuthError::Store(Error::Unauthorized)) => StatusCode::FORBIDDEN.into_response(),
-                Err(AuthError::Store(Error::InvalidInput)) => {
-                    StatusCode::BAD_REQUEST.into_response()
-                }
-                Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-            }
-        }
+    router.route_layer(middleware::from_fn(move |request, next| {
+        protected_exchange(registry.clone(), request, next)
     }))
+}
+
+async fn protected_exchange(registry: Registry, request: Request, next: Next) -> Response {
+    match authenticate(&registry, request.headers()).await {
+        Ok(_) if request.method() != axum::http::Method::POST => {
+            StatusCode::NOT_FOUND.into_response()
+        }
+        Ok(_) if public_protocol(request.headers()) => next.run(request).await,
+        Ok(_) | Err(AuthError::Store(Error::InvalidInput)) => {
+            StatusCode::BAD_REQUEST.into_response()
+        }
+        Err(AuthError::Unauthenticated) => StatusCode::UNAUTHORIZED.into_response(),
+        Err(AuthError::Store(Error::Unauthorized)) => StatusCode::FORBIDDEN.into_response(),
+        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+fn public_protocol(headers: &HeaderMap) -> bool {
+    single(headers, "mcp-protocol-version").ok() == Some(Some(MODERN))
+        && single(headers, "mcp-session-id").ok() == Some(None)
+        && single(headers, "mcp-method")
+            .is_ok_and(|method| !matches!(method, Some("initialize" | "notifications/initialized")))
 }
 
 pub(super) async fn authenticate<'a>(

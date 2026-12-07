@@ -122,7 +122,7 @@ impl Method {
     }
 
     pub fn owner(self) -> bool {
-        !matches!(self, TypeAdoptStarter | RoundList | RoundGet)
+        !matches!(self, RoundList | RoundGet)
     }
 
     fn fields(self) -> &'static [&'static str] {
@@ -400,6 +400,10 @@ async fn tag_observation(
     policy: &Value,
 ) -> Result<(Method, Value), Fault> {
     Ok(match method {
+        TypeAdoptStarter if auth.owner => {
+            revision(args, policy)?;
+            (Navigation, json!({}))
+        }
         TypeAdoptStarter => {
             revision(args, policy)?;
             let conflict = Fault::Rule(

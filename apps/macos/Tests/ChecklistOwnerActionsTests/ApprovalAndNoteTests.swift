@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
@@ -259,5 +259,23 @@ final class ApprovalAndNoteTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(writes[2].fields["correction_of"] as? String, "note")
         XCTAssertEqual(writes[3].fields["triage_id"] as? String, "triage-1")
         XCTAssertTrue(writes.allSatisfy { $0.fields["origin"] == nil })
+    }
+}
+
+extension ApprovalAndNoteTests {
+    func testRichNoteCompanionPreservesTheExactManagedAttachment() throws {
+        let digest = String(repeating: "a", count: 64)
+        let ticket = WatchID("p", "t")
+        let row = try wire(["project_id": "p", "task_id": "t", "id": "original", "name": "art@2x.png",
+                            "mime_type": "image/png", "mode": "managed", "availability": "available",
+                            "unlinked": false, "sha256": digest, "revision": 3])
+        XCTAssertNil(OwnerNoteAttachment(row, ticket: .init("q", "t")))
+        let attachment = try XCTUnwrap(OwnerNoteAttachment(row, ticket: ticket))
+        let companion = OwnerNoteCompanion(text: "Inspect this artwork.", attachments: [attachment])
+        XCTAssertEqual(companion.body, "Inspect this artwork.\n\nAttachment: art＠2x.png")
+        let block = try XCTUnwrap(companion.content["blocks"].array.last)
+        XCTAssertEqual(block["media_kind"].string, "image")
+        XCTAssertEqual(block["attachment_ref"], .object(["attachment_id": .string("original"),
+                                                         "sha256": .string(digest), "representation": .string("original")]))
     }
 }

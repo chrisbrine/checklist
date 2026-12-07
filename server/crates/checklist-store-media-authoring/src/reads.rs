@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 
+mod closure;
 mod items;
 mod worker;
 
@@ -175,22 +176,15 @@ async fn round_list(
         .transpose()?;
     let time = after.as_ref().and_then(|v| v[0].as_str());
     let after_id = after.as_ref().and_then(|v| v[1].as_str());
-    let mut rows = sqlx::query_scalar::<_,Value>(
-        "SELECT jsonb_build_object('id',m.id,'title',m.details->'title','state',m.state,'revision',m.revision,
-               'type_id',m.type_id,'created_at',COALESCE(m.details->'created_at',to_jsonb(m.authored_at)),
-               'task', CASE WHEN m.task_id IS NULL THEN 'null'::jsonb ELSE
-                   jsonb_build_object('id',m.task_id,'key',t.key) END,
-               '_time',COALESCE(m.authored_at,'-infinity'::timestamptz)::text)
-         FROM checklist.media_records m LEFT JOIN checklist.tickets t
-             ON (m.project_id,m.task_id)=(t.project_id,t.id) AND NOT t.purged
-         WHERE m.project_id=$1 AND m.family='media_round'
-           AND m.state IN ('draft','open','closed','canceled','archived')
-           AND (cardinality($2::text[])=0 OR m.state=ANY($2))
-           AND ($3::text IS NULL OR m.task_id=$3)
-           AND ($4::text IS NULL OR (COALESCE(m.authored_at,'-infinity'::timestamptz),m.id) > ($4::text::timestamptz,$5))
-         ORDER BY m.authored_at NULLS FIRST,m.id LIMIT $6")
-        .bind(project).bind(&states).bind(task_id.as_deref()).bind(time).bind(after_id)
-        .bind(limit+1).fetch_all(&mut *db).await?;
+    let mut rows = sqlx::query_scalar::<_, Value>(include_str!("reads/worker_round_list.sql"))
+        .bind(project)
+        .bind(&states)
+        .bind(task_id.as_deref())
+        .bind(time)
+        .bind(after_id)
+        .bind(limit + 1)
+        .fetch_all(&mut *db)
+        .await?;
     let next = if rows.len() > limit as usize {
         rows.pop();
         let last = rows.last().ok_or_else(|| Fault::rule("CURSOR_RESET"))?;
@@ -293,10 +287,13 @@ pub(super) async fn owner_header(
         false
     };
     result["project_context_approval_required"] = json!(approval_required);
-    result["manifest"] = manifest(db, round)
-        .await?
-        .map(|r| r.body)
-        .unwrap_or_else(|| json!({}));
+    let selected = manifest(db, round).await?;
+    if round.body["state"] == "open"
+        && let Some(selected) = &selected
+    {
+        closure::extend(db, round, selected, &mut result).await?;
+    }
+    result["manifest"] = selected.map_or_else(|| json!({}), |record| record.body);
     let intakes: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id',id,'state',state) FROM checklist.media_records
          WHERE project_id=$1 AND round_id=$2 AND family='media_intake' ORDER BY storage_order LIMIT 100")

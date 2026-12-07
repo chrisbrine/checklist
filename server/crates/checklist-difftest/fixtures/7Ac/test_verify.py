@@ -11,12 +11,15 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from bundle import Bundle, SEAL_FIELDS
+from bundle import Bundle
+from inventory_streams import FILES, MANAGED, SEAL_FIELDS
+from sealed_inventory import write_stream
 from capture import open_capture
 from evidence import Directory, Refusal, canonical, decode, sha
 from garage import expected_objects
 from projections import Ledger
 from record_contract import FAMILIES
+from source_preflight import scan_source
 from streams import check_staged, project_source, source_counts, source_line
 from verify import fixed_p256, verify, verification_binding
 
@@ -39,6 +42,18 @@ class Fixture(unittest.TestCase):
 
 
 class CaptureTests(Fixture):
+    def test_capture_cases_isolate_the_unrepresentable_message_id(self):
+        for case in ("normal", "valid", "compact-2", "compact-3", "embedded-nul-id"):
+            with self.subTest(case=case), open_capture(*self.legacy(case)) as capture, capture.sqlite() as db:
+                ids = [ident for ident, in db.execute("SELECT id FROM records WHERE type='message' ORDER BY id")]
+                expected = ["fixture-message", "m-a", "m-é", "m-é", "m-🧾"]
+                if case == "embedded-nul-id":
+                    expected.insert(2, "m-a\0z")
+                self.assertEqual(ids, expected)
+                if case == "embedded-nul-id":
+                    with self.assertRaisesRegex(Refusal, "U[+]0000"):
+                        scan_source(db).finish()
+
     def test_capture_sqlite_rejects_non_table_sources_and_unbounded_operations(self):
         from capture import collation, configure_capture_read
 
@@ -97,6 +112,22 @@ class CaptureTests(Fixture):
 
 
 class ProjectionTests(Fixture):
+    def test_cleanup_head_keeps_fraction_in_ledger(self):
+        from decimal import Decimal
+        from source_bundle import entry
+
+        stub = type("BundleProof", (), {"manifest": {"managed_inventory": []}})()
+        with closing(Ledger(":memory:", stub)) as ledger:
+            ledger.expect("records", "project", record("project", "fixture-project", {"name": "Synthetic project"}))
+            planning = decode(b'{"limits":[{"maximum":1.25}]}')
+            passes = decode(b'[{"bytes":1.25,"result":"pass"}]')
+            for label, value in (("ticket-cleanup-planning:", planning), ("ticket-cleanup-pass-results:", passes)):
+                ledger.expect("metadata", label, entry(label + "fixture-project", {"value": value}))
+            ledger.complete()
+            head = ledger.expected_row("project_cleanup_heads", "fixture-project")
+            self.assertEqual(head["planning"]["limits"][0]["maximum"], Decimal("1.25"))
+            self.assertEqual(head["pass_results"][0]["bytes"], Decimal("1.25"))
+
     def test_staged_command_ordinal_remains_in_sealed_bytes_only(self):
         line = {"key": ["owner", "command"], "source_ordinal": "4"}
         data = canonical(line) + b"\n"
@@ -220,21 +251,24 @@ class ProjectionTests(Fixture):
             self.assertEqual(ledger.expected_row("internal_receipts", key)["_body"], sha(canonical(catalog)))
 
     def test_epic_proof_tracks_literal_body_and_source_eligibility(self):
+        from epic_references import token_digest
+        from types import SimpleNamespace
+
         stub = type("BundleProof", (), {"manifest": {"managed_inventory": []}})()
         with closing(Ledger(self.work / "ledger.sqlite", stub, epic_ids=["epic"])) as ledger:
             ledger.record_epic_source("record", "ticket", "p", "payload_too_large",
                                       {"nested": [{"epic": "literal-key", "id": "ticket"}]})
-            ref = ledger.expected_row("epic_incoming_refs", "record", "ticket", "p", "epic")
-            self.assertEqual(ref["target"], "epic")
-            with self.assertRaisesRegex(Refusal, "missing verified epic_incoming_refs"):
-                ledger.expected_row("epic_incoming_refs", "record", "ticket", "p", "ticket")
             unproven = ledger.expected_row("epic_unproven_sources", "record", "ticket", "p")
             self.assertEqual(unproven["reason"], "payload_too_large")
             ledger.expected_epic_trigger("tickets", {"id": "ticket", "project_id": "p", "epic_id": "epic"},
                                          {"_epic_bytes": 123})
             key = "source:" + sha(b'["tickets", "ticket"]')
-            trigger = ledger.expected_row("epic_incoming_refs", "record", key, "p", "epic")
-            self.assertEqual(trigger["source_id"], key)
+            rows = [
+                ("record", "ticket", "p", 1, token_digest(["epic"])),
+                ("record", key, "p", 6, token_digest(["epic", "epic_id", "id", "p", "project_id", "ticket"])),
+            ]
+            count, _ = ledger.epic_references.verify(SimpleNamespace(rows=lambda _: iter(rows)))
+            self.assertEqual(count, 7)
 
     def test_source_record_and_postgres_staging(self):
         with open_capture(*self.legacy("normal")) as capture, capture.sqlite() as db:
@@ -443,6 +477,7 @@ class ProjectionTests(Fixture):
             ledger.expect("records", "task", source)
             row = {"project_id": "fixture-project", "title": "altered", "id": "t", "revision": 1,
                    "storage_order": 7, "assigned_owner": False, "archived": False, "trashed": False, "purged": False,
+                   "readiness": "draft",
                    "details": source["body"]["data"] | {"planned_assignee": None}}
             with self.assertRaisesRegex(Refusal, "title"):
                 ledger.match("tickets", ledger_layout("tickets"), NullFields(row))
@@ -611,7 +646,7 @@ def record(_family, ident, fields, order=None):
             "disposition": "retained", "body": {"project_id": "fixture-project", "data": body}}
 
 
-def sample_bundle(root, capture):
+def sample_bundle(root, capture, version=1):
     """Build one sealed synthetic inventory from published test descriptors."""
     root.mkdir()
     (root / "managed").mkdir()
@@ -637,6 +672,13 @@ def sample_bundle(root, capture):
                 "source_fingerprint": capture.fingerprint(), "format": "checklist-move", "version": 1,
                 "exporter_build": "synthetic", "schema_version": 6, "event_head": "0",
                 "sqlite_event_high_water": "0", "captured_at": capture.marker["captured_at"]}
+    if version == 2:
+        (root / "inventory").mkdir()
+        manifest["version"] = version
+        manifest["files"] = write_stream(root, FILES, sorted(blobs.values(), key=lambda file: file["path"]))
+        entries.sort(key=lambda item: canonical(tuple(item["source"][key] for key in (
+            "family", "source_ref", "representation", "project_id", "ticket_id")) + (None,)))
+        manifest["managed_inventory"] = write_stream(root, MANAGED, entries)
     manifest["source_snapshot_id"] = sha(canonical({key: manifest[key] for key in SEAL_FIELDS}))
     content = canonical(manifest) + b"\n"
     (root / "manifest.json").write_bytes(content)
@@ -657,14 +699,17 @@ class IdentityTests(Fixture):
             self.assertNotEqual(verification_binding(basis), verification_binding(wrong))
 
     def test_sealed_inventory_yields_exact_scoped_object_keys(self):
-        root = self.work / "bundle"
-        with open_capture(*self.legacy("normal")) as capture:
-            exact = sample_bundle(root, capture)
-            bundle = Bundle.load(root, capture, exact, FAMILIES)
-            incarnation = "00000000-0000-4000-8000-0000000000aa"
-            objects, links = expected_objects(bundle, incarnation)
-            self.assertEqual(len(objects), 5)
-            self.assertEqual(len(links), 3)
-            self.assertTrue(all(key.startswith("projects/fixture-project/tickets/fixture-task/") for key in links))
-            with self.assertRaises(Refusal):
-                Bundle.load(root, capture, HEX, FAMILIES)
+        captured = self.legacy("normal")
+        for version in (1, 2):
+            with self.subTest(version=version):
+                root = self.work / f"bundle-{version}"
+                with open_capture(*captured) as capture:
+                    exact = sample_bundle(root, capture, version)
+                    bundle = Bundle.load(root, capture, exact, FAMILIES)
+                    incarnation = "00000000-0000-4000-8000-0000000000aa"
+                    objects, links = expected_objects(bundle, incarnation)
+                    self.assertEqual(len(objects), 5)
+                    self.assertEqual(len(links), 3)
+                    self.assertTrue(all(key.startswith("projects/fixture-project/tickets/fixture-task/") for key in links))
+                    with self.assertRaises(Refusal):
+                        Bundle.load(root, capture, HEX, FAMILIES)

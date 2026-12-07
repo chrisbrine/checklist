@@ -1,0 +1,118 @@
+import ChecklistOwner
+import ChecklistStyle
+import ChecklistTransport
+import SwiftUI
+
+struct DetailAttachmentLinkEditor: View {
+    let link: DetailAttachmentLink
+    let client: ChecklistClient
+    let didChange: () -> Void
+
+    @State private var update: DetailAttachmentUpdate
+    @State private var pending: String?
+    @State private var scope: InstallationScope?
+    @State private var busy = false
+    @State private var confirm = false
+    @State private var issue: String?
+    @State private var receipt: String?
+
+    init(link: DetailAttachmentLink, client: ChecklistClient, didChange: @escaping () -> Void) {
+        self.link = link
+        self.client = client
+        self.didChange = didChange
+        _update = State(initialValue: .init(description: link.record["description"].string ?? "", revision: link.revision))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Spacing.group) {
+            heading(link.title)
+            facts(link.record, fields: ["description", "mode", "availability", "revision", "size", "sha256", "keep_original", "unlinked"])
+            form.disabled(busy || pending != nil || receipt != nil)
+            if let issue { Text(issue).foregroundStyle(Color.checklistSecondaryText) }
+            if let receipt {
+                Text("Attachment updated · \(receipt)").checklistFont(.caption).textSelection(.enabled)
+            } else { controls }
+        }
+        .task { await restore() }
+        .confirmationDialog(update.action.label + "?", isPresented: $confirm, titleVisibility: .visible) {
+            Button("Sign and apply", role: update.action == .unlink ? .destructive : nil, action: applyPressed)
+        }
+    }
+
+    private var form: some View {
+        VStack(alignment: .leading, spacing: Spacing.control) {
+            Picker("Change", selection: $update.action) {
+                ForEach(link.actions, id: \.self) { Text($0.label).tag($0) }
+            }
+            if update.action == .describe {
+                TextField("Description", text: $update.description, axis: .vertical)
+                    .textFieldStyle(.roundedBorder).lineLimit(3...8)
+            }
+        }
+    }
+
+    @ViewBuilder private var controls: some View {
+        if pending != nil {
+            Button("Check or retry saved update", action: applyPressed).disabled(busy)
+        } else {
+            Button("Review change") { confirm = true }
+                .buttonStyle(.borderedProminent).disabled(busy || scope == nil || !update.valid)
+        }
+    }
+
+    private func applyPressed() { Task { await apply() } }
+
+    private func restore() async {
+        do {
+            scope = try await client.currentScope()
+            guard let entry = try await client.featureCommand(for: link.journal) else { return }
+            pending = entry.id
+            guard let content = entry.content else { throw ClientError.invalidResponse }
+            update = try JSONDecoder().decode(DetailAttachmentUpdate.self, from: content)
+        } catch { issue = ownerIssue(error) }
+    }
+
+    private func apply() async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            issue = nil
+            try await restoreBeforeSend()
+            let result = try await execute()
+            pending = result.id
+            if case .committed(let id, let row) = result {
+                guard let changed = DetailAttachmentLink(row, ticket: link.ticket), changed.id == link.id,
+                      changed.revision > update.revision else { throw ClientError.invalidResponse }
+                try await client.retireFeature(link.journal, commandID: id)
+                pending = nil
+                receipt = id
+                didChange()
+            }
+        } catch {
+            issue = ownerIssue(error)
+            if let entry = try? await client.featureCommand(for: link.journal) { pending = entry.id }
+            else { pending = nil }
+        }
+    }
+
+    private func restoreBeforeSend() async throws {
+        if let entry = try await client.featureCommand(for: link.journal) {
+            guard let content = entry.content else { throw ClientError.invalidResponse }
+            let wasShown = pending.opaqueID == entry.id.opaqueID
+            pending = entry.id
+            update = try JSONDecoder().decode(DetailAttachmentUpdate.self, from: content)
+            guard wasShown else { throw WatchIssue.changed }
+        }
+    }
+
+    private func execute() async throws -> OwnerResult {
+        let action = try update.ownerAction(on: link, using: client)
+        guard let scope, try await client.currentScope() == scope else { throw ClientError.stale }
+        if let pending {
+            return try await action.retry(pending, using: client, scope: scope, feature: link.journal)
+        }
+        return try await action.send(using: client, scope: scope,
+                                     feature: .init(scope: link.journal, content: JSONEncoder().encode(update)))
+    }
+}

@@ -226,7 +226,11 @@ impl Row<'_> {
             }
             slice::from_raw_parts(text, n)
         };
-        std::str::from_utf8(bytes).map_err(|_| refusal("invalid SQLite UTF-8"))
+        let text = std::str::from_utf8(bytes).map_err(|_| refusal("invalid SQLite UTF-8"))?;
+        if text.contains('\0') {
+            return Err(refusal("U+0000 in SQLite text"));
+        }
+        Ok(text)
     }
 }
 

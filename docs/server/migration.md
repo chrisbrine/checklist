@@ -48,11 +48,33 @@ Take `source_incarnation` from the verified captured store's identity. Compute t
 source snapshot ID over the canonical source scope, source incarnation, fence ID and
 verified file/family inventories, excluding the snapshot ID field itself. Each file
 descriptor contains relative traversal-free path, byte count, SHA-256 and record count.
+In version 2, `files` and `managed_inventory` each hold a descriptor for a
+compact JSON stream, respectively `inventory/files.ndjson` and
+`inventory/managed.ndjson`. Both descriptors are part of the snapshot seal.
+File descriptors are ordered by their exact paths. Managed inventory lines
+carry the captured authority, unavailable, and external entries, ordered by the
+UTF-8 bytes of the compact JSON identity tuple (family, source ref,
+representation, project, ticket, pending-deletion source locator). Each
+identity occurs once. The pending-deletion locator is null for other entries.
+Admission checks each stream's path, SHA-256, byte length and row count,
+including LF delimiters. It reads at most one line at a time, with the same
+16 MiB line cap as record streams. The file catalog has at most 500,256
+descriptors, covering the source's 500,000 materialized paths and the fixed
+stream registry. The family list remains inline and uses only registered
+table/label pairs. The manifest limit remains 128 MiB. Readers also accept
+version 1 with inline file and managed inventories.
+The importer copies the managed stream to an anonymous local file and validates
+the sealed copy before using any managed rows for writes. Keep the bundle's private
+staging parent writable with space for one copy per concurrent importer. This
+local space is separate from the PostgreSQL and Garage staging budget.
 Each family has table/type label, counts by disposition and hash of the ordered logical
-records. Each NDJSON line is versioned
-`{key,revision,disposition,source_ordinal,source_epic_payload,body}` in RFC 8785
-canonical JSON, LF terminated with no extra whitespace. Decimal strings carry SQLite
-64-bit integers that could exceed the interoperable JSON integer range. For each
+records. Each NDJSON line has
+`{key,revision,disposition,source_ordinal,source_epic_payload,body}` in compact JSON
+with keys ordered by UTF-16 code units and an LF terminator. Every retained number
+inside an original SQLite JSON document keeps its source token, including its
+decimal digits, exponent spelling and signed zero. Typed SQLite integer envelope
+fields that exceed the interoperable range use decimal strings. Manifests and
+signing inputs keep their RFC 8785 serialization. For each
 order-bearing family in the [mapping](data-mapping.md#sqlite-tables),
 `source_ordinal` is the exact signed decimal `records.rowid` from the same fenced
 snapshot. Include it in the family hash and validate uniqueness across those rows.
@@ -166,6 +188,8 @@ sources. Record counts and reasons for exclusions. Store no secret in a move bun
    time, outcome, method-specific envelope and any earlier retirement. Do not
    create a private slot for it. Import any real old private link, including a
    retired one, and its original removal scope even after a successful retry.
+   A legacy attachment read may retain its historical success after its reply
+   expired under the [attachment read tombstone rule](data-mapping.md#historical-attachment-read-status).
    The current error lifetime remains independent. Imported operations never
    dispatch or readmit under old authority.
 5. Reconstruct the closed-retention schedule with explicit due dates, requiring fresh
@@ -244,17 +268,47 @@ completion or cleanup. Before creating workspace files, it compares directory
 identities throughout both trees and along both sets of ancestors. It refuses
 overlaps, shared file inodes, repeated directory identities and mounts inside either
 tree. It establishes the
-quiescent source baseline before the first fresh write.
-It checks the fresh destination before capture, captures
-the quiescent source, exports to a new directory, imports into the destination, and
-independently verifies the imported graph. A cutover then obtains the exact
+quiescent source baseline before the first fresh write. It projects the retained
+source read-only and refuses values the destination cannot represent exactly.
+The private refusal gives a total and at most 1,000 entries with record kind,
+stable ID, field path, reason and measured size. The owner corrects the listed
+source records in the legacy app. Rehearse from the newest protected backup to
+run the same check before cutover. This refusal creates no destination or
+attempt directory. The capture comparison still checks the original SQLite
+bytes. The independent verifier checks representability in its source projection.
+It captures the quiescent source and exports to a new attempt directory.
+Before provisioning PostgreSQL and Garage or discarding another attempt, it
+checks the actual sealed frames, manifest size, and captured managed keys,
+sizes and scopes. The pinned importer runs `move-import preflight` against the
+sealed manifest. It runs the projection's source conversions and encodes the
+SQL arguments in memory, with no connection to PostgreSQL or Garage. The
+receipt binds the manifest and importer build. It gives the total rejected
+rows and the first 1,000 private stream positions and reasons. The independent
+verifier derives the source projection from SQLite, compares it with the
+sealed export and completes its expected graph before provisioning. The initial
+SQLite scan checks the source grammar, scalar constraints and sealed input
+bounds. The independent projection checks the rendered PostgreSQL size once
+for each final evidence frame, including cleanup heads, expanded child rows,
+inline and split replay, and application joins. Any refusal at this step removes
+the new attempt directory.
+The source and export checks use the
+[move limit table](../../server/crates/checklist-move-json/src/limits.txt).
+The caps include 16,777,216 bytes per sealed line with its LF, 33,562,624 bytes
+per PostgreSQL evidence line with fixed-point numbers, 512 UTF-8 bytes per
+mapped entity ID, and 2,688 encoded bytes per staged identity. The
+[data mapping](data-mapping.md#postgresql-text-and-json-input) lists the
+payload, manifest and object bounds and how the preflight charges them.
+The driver verifies the fresh destination, imports the bundle and independently
+verifies the stored graph. PostgreSQL enforces its schema and transaction
+constraints during import. A cutover then obtains the exact
 owner approval, compares the current SQL graph digest under the same lock,
 reads the replay rows in the same snapshot, promotes the destination, and
 checks promotion's changes. Import and promotion force synchronous local WAL
 flush at commit. The mover and verifier clear statement, transaction, idle
 transaction and idle session deadlines at connection start. The mover keeps a
-bounded lock wait only on admission. Both clients pin PostgreSQL text rendering
-and parsing settings. The grant digest includes the database ACL, relevant role
+bounded lock wait only on admission. The verifier disables libpq client TCP
+keepalives and keeps a ten-second connect timeout. Both clients pin PostgreSQL
+text rendering and parsing settings. The grant digest includes the database ACL, relevant role
 attributes, membership options, and the roles each relevant role can inherit or
 assume. The verifier checks grants and performs a
 ticket read as the disabled service role at the end of the same promotion
@@ -267,8 +321,12 @@ completion. If that check fails, the driver retains the completed records and
 destination for investigation. A rehearsal discards its disposable destination
 after verification.
 
-Garage preflight reads the running container's mounted configuration and checks
-its provisioned bucket and one live storage node. The Nalgrove move accepts
+Garage preflight checks the rendered Compose service, mounted configuration
+and writable binds. With the Checklist service stopped, the mover recreates
+only Garage and waits for its health check. It requires a new container ID and
+process generation and verifies the same configuration and directory identities.
+It checks the provisioned bucket and one live storage node on that generation.
+The Nalgrove move accepts
 Garage 2.6.0 with replication factor 1, consistent mode, SQLite metadata and
 both `metadata_fsync` and `data_fsync` enabled. The block writer can reuse an
 existing file, and Garage's SQLite WAL `NORMAL` mode can acknowledge metadata
@@ -277,8 +335,9 @@ use writable ext4 with barriers. It checks the open SQLite database and WAL
 against that configuration and walks the storage trees once to refuse links.
 It holds the original filesystem descriptors through the final sync after object
 readback, when it rechecks the live deployment, mounted configuration, directory
-identities and SQLite handles. Start Garage with the rendered configuration
-before the move. Apply configuration changes with a restart before admission.
+identities and SQLite handles. The writer probe, object readback and final
+flush all require the recreated container and process. The process identity
+uses its PID, Linux start generation and an open pidfd.
 
 Each failed or interrupted attempt discards the whole destination, including
 its database, namespace and unfinished uploads, and deletes its private attempt
@@ -358,6 +417,70 @@ Once the destination is exposed, each semantic write marks
 commits `external_effect_admitted` before the provider or object effect. A lost
 response still crosses the boundary.
 
+### Scoped owner grant after promotion
+
+For a retained move that enrolled the owner without the approved project's
+grant, the release operator can apply one scope after promotion. Keep ingress
+closed through the grant and verify closed startup, the exact writable
+installation, and a clear cutoff first. The original importer, verifier, and
+signed owner approval stay in use for the move.
+
+Use the separately reviewed pre-promotion release decision to produce the final
+grant plan and its exact SHA-256. Mount the plan read-only at
+`/run/checklist-cutover-owner-grant.json` from a root-owned file. Run the pinned
+runtime helper with the established runtime database configuration:
+
+```text
+checklist-server --post-promotion-owner-grant /run/checklist-cutover-owner-grant.json PLAN_SHA256
+```
+
+The plan names the exact installation, original approved promotion evidence,
+owner principal, device, generation, signing-key fingerprint, and one project.
+The helper refuses a replaced, revoked, or differently scoped grant. The first
+insert and `semantic_write_seen` commit together with synchronous durability.
+From that commit the operator must recover forward. A retry of the same plan
+only acknowledges the exact active grant. Complete the owner read and signed
+backup before opening object ingress.
+
+### Additional owner project grants after the semantic cutoff
+
+On a running promoted installation, the release operator can grant the current
+owner device access to explicitly approved existing projects. Mount a root-owned
+plan read-only at `/run/checklist-owner-project-grants.json` and use the runtime
+database configuration. The one-shot starts no listener and applies no migrations.
+
+```text
+checklist-server --owner-project-grants /run/checklist-owner-project-grants.json PLAN_SHA256
+```
+
+The plan contains `server_id`, `incarnation`, `owner_principal`, `owner_device`,
+`owner_generation`, `owner_key_fingerprint`, and a nonempty `projects` array.
+Each entry contains an exact `project_id`. An explicitly approved restoration
+also supplies the current `revoked_generation`. A plan for a missing grant
+cannot undo a revocation. Restoring a revoked grant advances its generation.
+
+Each project commits independently with synchronous durability after the helper
+locks and verifies the installation, owner scope, and project. Unknown and
+archived projects are refused. Each successful commit emits one JSON line with
+`project_id` and an `outcome` of `granted` or `already_granted`. If a project
+cannot be confirmed, the helper reports it and exits nonzero after trying the
+remaining entries. Read back the grants for the exact device before relying on
+the result. An active grant keeps its generation when retried.
+
+### First signed backup after promotion
+
+Before the signed backup, read back the event partition maintenance function
+owner and the dump role's access to each attached partition, including
+partitions created after the initial runtime grant restore. Use the documented
+[Nalgrove role matrix](../../deploy/nalgrove/README.md#initialize-or-migrate-the-intended-target)
+to reconcile only the affected authority.
+
+The signed app normally recovers the first cutover backup intent. After the
+cause of a terminal rejection is fixed, verify that its operation has no
+pending work or retained effects. Then `--capture-cutover-backup PROJECT --retry-rejected OPERATION_ID`
+can retire that rejected local feature and sign one new request. An absent,
+pending, uncertain, or successful result does not authorize a new request.
+
 ### Rollback cutoff
 
 Before the first write or admitted external effect on the new server, fence and
@@ -414,15 +537,22 @@ and inventory and require a matching final object journal entry.
 Application projections and the promotion boundary commit in one transaction.
 Unknown or unrepresentable business data leaves the destination importing.
 The importer records a separate projection digest for the independent verifier.
+The v7 digest binds the destination, manifest, source snapshot, SQLite high-water
+mark and sorted part list. It encodes each part's row count and byte length as
+decimal strings.
+Event partition retirement approvals start empty and must be issued for the new
+installation.
 The independent verifier signs the target graph digest, the exact source fence
 digest and all capture and destination identities. Two different public keys
 must validate that receipt and its exact owner approval. During promotion the
 importer holds a shared lock on the source fence marker and verifies the current
 pinned destination owner signing key. The private operator profile names the
-owner device, principal, and public signing and recovery key files. The forward
-driver supplies the signed
-verification and approval from its private attempt directory. The importer reads
-the source marker without write access.
+owner device, principal, and public signing and recovery key files. The Mac's prepared
+Secure Enclave key signs the exact approval with interaction disabled. The forward driver
+supplies both signed files from its private attempt directory. Promotion registers the
+pinned owner device at generation 1. The app then uses the same key on the owner
+reauthentication routes and stores the issued refresh credential for silent reconnect.
+The importer reads the source marker without write access.
 
 The private recovery worker may pass independently verified restored PostgreSQL
 and managed bytes to the application recovery boundary after isolating and

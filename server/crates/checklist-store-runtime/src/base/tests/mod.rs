@@ -1,4 +1,6 @@
 use self::promotion::stage_cutover;
+mod context_notices;
+
 mod events_and_queues;
 mod operations;
 mod promotion;

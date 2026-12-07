@@ -343,6 +343,19 @@ impl Machine {
         Ok(())
     }
 
+    pub fn update_machine_credentials(&mut self, current_credentials: Value) -> Result<(), Error> {
+        // The supervisor owns machine rotation. Do not consume its refresh token.
+        let previous = self.credential()?;
+        let credentials: Credentials = serde_json::from_value(current_credentials)
+            .map_err(|_| Error::Invalid("invalid current machine credentials"))?;
+        credentials.validate(
+            Audience::Machine,
+            Some((&previous.issuer_id, &previous.issuer_generation)),
+        )?;
+        self.credentials = Some(credentials);
+        Ok(())
+    }
+
     pub(crate) async fn recover_session(
         &mut self,
         enrollment: &mut Enrollment,
@@ -355,15 +368,7 @@ impl Machine {
                 "current verification changed the broker binding",
             ));
         }
-        // The supervisor owns machine rotation. Do not consume its refresh token.
-        let previous = self.credential()?;
-        let credentials: Credentials = serde_json::from_value(current_credentials)
-            .map_err(|_| Error::Invalid("invalid current machine credentials"))?;
-        credentials.validate(
-            Audience::Machine,
-            Some((&previous.issuer_id, &previous.issuer_generation)),
-        )?;
-        self.credentials = Some(credentials);
+        self.update_machine_credentials(current_credentials)?;
         let next = self.enroll(binding, check).await?;
         if next.issuer_id != enrollment.issuer_id {
             return Err(Error::Protocol(

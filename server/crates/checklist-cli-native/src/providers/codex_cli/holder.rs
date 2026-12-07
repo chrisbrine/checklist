@@ -24,6 +24,14 @@ pub(crate) async fn verify_around_exchange<T>(
     Ok(reply)
 }
 
+pub(super) fn stage_verified_file<T>(
+    verify: impl FnOnce() -> io::Result<()>,
+    stage: impl FnOnce() -> io::Result<T>,
+) -> io::Result<T> {
+    verify()?;
+    stage()
+}
+
 fn unavailable() -> io::Error {
     io::Error::other("Linux broker endpoint ownership unavailable")
 }
@@ -140,6 +148,35 @@ mod tests {
         let (result, ()) = tokio::join!(exchange, supervisor);
         fs::remove_dir_all(root).unwrap();
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn linux_broker_staging_rechecks_the_holder_after_request_admission() {
+        let root = descriptor_inventory();
+        let verify = || verify_inventory(&root, 20, 45);
+        let admitted = verify();
+        symlink("socket:[45]", root.join("30/task/31/fd/3")).unwrap();
+        let staged = stage_verified_file(verify, unexpected_stage);
+        fs::remove_dir_all(root).unwrap();
+        assert!(admitted.is_ok());
+        assert!(staged.is_err());
+    }
+
+    #[tokio::test]
+    async fn linux_broker_revoked_launch_blocks_request_and_file_stage() {
+        let changed = || Err(io::Error::other("fixture launch changed"));
+        let request = verify_around_exchange(changed, unexpected_dispatch()).await;
+        let staged = stage_verified_file(changed, unexpected_stage);
+        assert!(request.is_err());
+        assert!(staged.is_err());
+    }
+
+    fn unexpected_stage() -> io::Result<()> {
+        panic!("a file was staged after the authority check should have refused")
+    }
+
+    async fn unexpected_dispatch() -> io::Result<()> {
+        panic!("a request ran after the authority check should have refused")
     }
 
     async fn await_reply(

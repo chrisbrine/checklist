@@ -1,4 +1,5 @@
 mod finalization;
+mod pickup_notice;
 mod routing_phase;
 mod validation;
 use super::reply::Original;
@@ -8,6 +9,7 @@ use super::{
     reply::{lock_original, reply_route},
     *,
 };
+pub use pickup_notice::{NativeRefusalNotice, native_refusal_notice};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -188,5 +190,13 @@ async fn deliver(
     .await?;
     finalization::correction(db, work, input, &mut note).await?;
     finalization::permit_reply(work, input, explicit, &route, &mut note, bounded_reply);
-    finalization::finish(db, work, note, route, reply, bounded_reply).await
+    finalization::finish(
+        db,
+        work,
+        note,
+        route,
+        reply.filter(|_| bounded_reply),
+        explicit,
+    )
+    .await
 }

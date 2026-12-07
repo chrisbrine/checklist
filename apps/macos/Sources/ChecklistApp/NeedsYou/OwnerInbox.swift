@@ -97,6 +97,15 @@ struct InboxEntry: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct OwnerInboxTarget: Equatable, Sendable {
+    let id: InboxEntry.ID
+
+    public init?(project: String, kind: String, id: String) {
+        guard !project.isEmpty, !id.isEmpty, let parsed = InboxEntry.Kind(rawValue: kind) else { return nil }
+        self.id = .init(project: project, kind: parsed, id: id)
+    }
+}
+
 struct OwnerInboxPage: Sendable {
     let entries: [InboxEntry]
     let actionableCount: Int
@@ -117,24 +126,31 @@ struct OwnerInboxPage: Sendable {
         else { throw ClientError.invalidResponse }
     }
 
-    static func read(_ client: ChecklistClient, status: InboxStatus, cursor: String? = nil) async throws -> Self {
+    static func read(_ client: ChecklistClient, status: InboxStatus, cursor: String? = nil,
+                     namespace: String? = nil) async throws -> Self {
         let arguments = query(status) + [URLQueryItem(name: "cursor", value: cursor)].filter { $0.value != nil }
-        let result = try await client.ownerRead(["v1", "workspace"], arguments: arguments)
+        let result = try await client.ownerRead(["v1", "workspace"], arguments: arguments, namespace: namespace)
         return try .init(result["owner_inbox"], status: status, isFirstPage: cursor == nil)
     }
 
     static func approval(_ client: ChecklistClient, for entry: InboxEntry) async throws -> WatchValue {
-        var arguments = query(.open) + [
-            .init(name: "owner_inbox_id", value: entry.id.id),
-            .init(name: "owner_inbox_kind", value: "approval"),
+        try await exact(client, id: entry.id, status: .open).record["approval"]
+    }
+
+    static func exact(_ client: ChecklistClient, id: InboxEntry.ID, status: InboxStatus,
+                      namespace: String? = nil) async throws -> InboxEntry {
+        var arguments = query(status) + [
+            .init(name: "owner_inbox_id", value: id.id),
+            .init(name: "owner_inbox_kind", value: id.kind.rawValue),
         ]
-        if let project = entry.id.project { arguments.append(.init(name: "owner_inbox_project_id", value: project)) }
-        let result = try await client.ownerRead(["v1", "workspace"], project: entry.id.project, arguments: arguments)
+        if let project = id.project { arguments.append(.init(name: "owner_inbox_project_id", value: project)) }
+        let result = try await client.ownerRead(["v1", "workspace"], project: id.project, arguments: arguments,
+                                                namespace: namespace)
         let rows = try result["owner_inbox"].requireArray("rows").map(InboxEntry.init)
-        guard let match = rows.first, rows.count == 1, match.id == entry.id, match.status == .open else {
+        guard let match = rows.first, rows.count == 1, match.id == id, match.status == status else {
             throw WatchIssue.changed
         }
-        return match.record["approval"]
+        return match
     }
 
     private static func query(_ status: InboxStatus) -> [URLQueryItem] {

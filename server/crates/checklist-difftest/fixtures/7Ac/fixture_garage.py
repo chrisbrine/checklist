@@ -69,7 +69,7 @@ def remove_bucket(bucket_id, destination):
     for page in garage.client.get_paginator("list_multipart_uploads").paginate(Bucket=garage.bucket):
         for item in page.get("Uploads", ()):
             garage.client.abort_multipart_upload(Bucket=garage.bucket, Key=item["Key"], UploadId=item["UploadId"])
-    admin("DeleteBucket", method="DELETE", id=bucket_id)
+    admin("DeleteBucket", method="POST", id=bucket_id)
 
 
 if __name__ == "__main__":

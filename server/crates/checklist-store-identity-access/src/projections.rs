@@ -32,10 +32,11 @@ impl IdentityService {
             project,
         )
         .await?;
-        let sessions = checklist_store_identity_service::assembly::session_views::session_rows(
+        let mut sessions = checklist_store_identity_service::assembly::session_views::session_rows(
             &mut tx, project, task,
         )
         .await?;
+        describe_session_proof(&mut tx, &mut sessions).await?;
         tx.commit().await?;
         checklist_store_identity_service::assembly::session_views::session_projection(sessions)
     }
@@ -58,6 +59,44 @@ impl IdentityService {
         tx.commit().await?;
         Ok(result)
     }
+}
+
+async fn describe_session_proof(
+    db: &mut PgConnection,
+    sessions: &mut [Value],
+) -> Result<(), ReadError> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<&str> = sessions
+        .iter()
+        .map(|session| session["id"].as_str().ok_or(Error::Database(None)))
+        .collect::<Result<_, _>>()?;
+    let levels: Vec<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT checklist.native_proof_level(s.conversation_proof_location,b.attestation->>'binding_scope'),
+                COALESCE(s.conversation_proof_location->>'binding',
+                    CASE WHEN s.conversation_proof_location->>'proof_level'='app_level'
+                         AND b.attestation->>'binding_scope'='claude_desktop' THEN 'exclusive_stdio' END)
+         FROM unnest($1::text[]) WITH ORDINALITY input(id,idx)
+         JOIN checklist.sessions s ON s.id=input.id
+         LEFT JOIN checklist.identity_broker_sessions b ON b.session_id=s.id ORDER BY input.idx",
+    )
+    .bind(ids)
+    .fetch_all(db)
+    .await
+    .map_err(Error::from)?;
+    if levels.len() != sessions.len() {
+        return Err(Error::Database(None).into());
+    }
+    for (session, (level, binding)) in sessions.iter_mut().zip(levels) {
+        if let Some(level) = level {
+            session["proof_level"] = json!(level);
+        }
+        if let Some(binding) = binding {
+            session["binding"] = json!(binding);
+        }
+    }
+    Ok(())
 }
 
 impl IdentityService {

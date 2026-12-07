@@ -5,6 +5,40 @@ import XCTest
 
 @MainActor
 final class WatchNativeTests: XCTestCase {
+    func testVisibleTicketTailRequestsNextPage() async throws {
+        let fixture = try WatchFixture { request, reply, _ in
+            switch request.path {
+            case "/v1/projects": WatchFixture.projects(reply)
+            case "/v1/tickets":
+                let cursor = WatchFixture.args(request)["cursor"]
+                let row = WatchFixture.record(cursor == nil ? "first" : "second", "p", "active")
+                reply.json(WatchFixture.page(tasks: [row], cursors: .init(next: cursor == nil ? "more" : nil)))
+            default: return false
+            }
+            return true
+        }
+        defer { fixture.server.close() }
+        let model = WatchModel()
+        let task = try await fixture.start(model)
+        defer { task.cancel() }
+        XCTAssertEqual(model.tickets.value?.tasks.map(\.id.id), ["first"])
+
+        _ = NSApplication.shared
+        let bounds = NSRect(x: 0, y: 0, width: 900, height: 650)
+        let window = NSWindow(contentRect: bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let host = NSHostingView(rootView: WatchView(model: model, connectionLabel: "Connected"))
+        window.contentView = host
+        host.layoutSubtreeIfNeeded()
+
+        try await waitForWatch { model.tickets.value?.tasks.map(\.id.id) == ["first", "second"] }
+        let cursors = fixture.server.requests.filter { $0.path == "/v1/tickets" }.compactMap {
+            WatchFixture.args($0)["cursor"]
+        }
+        XCTAssertEqual(cursors, ["more"])
+    }
+
     func testNativeLargeTextHostsListAndDetailAtBothContractSizes() async throws {
         let fixture = try WatchFixture { request, reply, _ in
             switch request.path {

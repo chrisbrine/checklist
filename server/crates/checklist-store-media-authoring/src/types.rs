@@ -99,17 +99,14 @@ async fn adopt_starter(
         .map(|v| text(v, 256))
         .transpose()?
         .unwrap_or(label);
-    let existing: Option<(String, String)> = sqlx::query_as(
-        "SELECT id::text,state FROM checklist.media_records WHERE project_id=$1
-        AND family='media_review_type' AND (details->>'starter_id'=$2 OR
-          lower(details->>'title') IN (lower($3),lower($4))) ORDER BY storage_order LIMIT 1",
-    )
-    .bind(project)
-    .bind(starter)
-    .bind(label)
-    .bind(title)
-    .fetch_optional(&mut *db)
-    .await?;
+    let existing: Option<(String, String)> =
+        sqlx::query_as(include_str!("types/existing_starter.sql"))
+            .bind(project)
+            .bind(starter)
+            .bind(label)
+            .bind(title)
+            .fetch_optional(&mut *db)
+            .await?;
     if let Some((id, state)) = existing {
         let code = if state == "retired" {
             "MEDIA_TYPE_RETIRED"
@@ -290,10 +287,10 @@ pub(super) async fn draft(db: &mut PgConnection, record: &Record) -> Result<Reco
 }
 
 async fn observation(db: &mut PgConnection, record: &Record) -> Result<Value, Fault> {
-    let sources: Vec<String> = sqlx::query_scalar(
-        "SELECT id::text FROM checklist.media_records WHERE project_id=$1 AND family='media_review_context'
-        AND details->>'kind' IN ('project_approval','instruction') ORDER BY storage_order")
-        .bind(record.project()).fetch_all(db).await?;
+    let sources: Vec<String> = sqlx::query_scalar(include_str!("types/type_observation.sql"))
+        .bind(record.project())
+        .fetch_all(db)
+        .await?;
     Ok(json!([record.body, sources]))
 }
 
@@ -377,7 +374,12 @@ pub(super) async fn list(
     }
     if navigation {
         let enabled: Vec<_> = values.iter().filter(|v| v["enabled"] == true).collect();
-        return Ok(json!({"types":values,"enabled":enabled}));
+        let revision: i64 =
+            sqlx::query_scalar("SELECT revision::bigint FROM checklist.projects WHERE id=$1")
+                .bind(project)
+                .fetch_one(db)
+                .await?;
+        return Ok(json!({"types":values,"enabled":enabled,"revision":revision}));
     }
     Ok(json!({"types":values}))
 }

@@ -75,9 +75,7 @@ fn selected_objects(
         if kind == Some("directory") || file.get("object_refs").is_none() {
             return Err(Fault::code("FILE_ACCESS_REQUIRED"));
         }
-        if file.as_object().is_none_or(|fields| fields.len() != 2) {
-            return Err(Fault::code("INVALID_INPUT"));
-        }
+        validate_file_fields(file, spec)?;
         let limit = if spec["multiple"] == true { 100 } else { 1 };
         let refs = file["object_refs"]
             .as_array()
@@ -101,4 +99,52 @@ fn selected_objects(
     }
 
     Ok(selected_objects)
+}
+
+fn validate_file_fields(file: &Value, spec: &Value) -> Result<(), Fault> {
+    if file.as_object().is_none_or(|fields| {
+        fields.keys().any(|key| {
+            !matches!(
+                key.as_str(),
+                "file_request_id" | "object_refs" | "explanation"
+            )
+        })
+    }) {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    if let Some(explanation) = file.get("explanation")
+        && (spec["optional_explanation"] != true
+            || explanation
+                .as_str()
+                .is_none_or(|text| text.is_empty() || text.len() > 16_000 || text.contains('\0')))
+    {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_explanation_requires_an_exact_question_opt_in_and_closed_fields() {
+        let allowed = json!({"optional_explanation":true});
+        let file = json!({"file_request_id":"fixture","object_refs":[],"explanation":"Compare this output"});
+        assert!(validate_file_fields(&file, &allowed).is_ok());
+        assert!(validate_file_fields(&file, &json!({})).is_err());
+        for value in [
+            Value::Null,
+            json!({"text":"fixture"}),
+            json!("x".repeat(16_001)),
+            json!("x\0y"),
+        ] {
+            let mut invalid = file.clone();
+            invalid["explanation"] = value;
+            assert!(validate_file_fields(&invalid, &allowed).is_err());
+        }
+        let mut invalid = file;
+        invalid["location"] = json!("fixture");
+        assert!(validate_file_fields(&invalid, &allowed).is_err());
+    }
 }

@@ -1,6 +1,7 @@
 //! Checklist domain rules and types.
 
 pub mod identity;
+pub mod json_input;
 pub mod owner_settings_slice;
 
 #[cfg(any(test, feature = "difftest-fixture"))]

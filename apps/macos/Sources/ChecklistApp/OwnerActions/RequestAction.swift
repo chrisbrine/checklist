@@ -1,65 +1,6 @@
 import ChecklistTransport
 import Foundation
 
-struct RequestDraft: Codable, Equatable, Sendable {
-    var text: [OpaqueID: String] = [:]
-    var selections: [OpaqueID: [OpaqueID]] = [:]
-    var files: [OpaqueID: [AnswerFile]] = [:]
-    var pendingFiles: [AnswerFileUpload.Pending] = []
-    var explanation = ""
-
-    func reconciled(from old: OwnerRequest, to current: OwnerRequest) -> Self {
-        let unchangedText = current.questions.filter { question in
-            question.type == "text" && old.questions.contains(question)
-        }
-        // Choices, file selections and checks always require a fresh selection.
-        return Self(text: text.filter { entry in unchangedText.contains { $0.id.opaqueID == entry.key } },
-                    explanation: explanation)
-    }
-}
-
-extension RequestDraft {
-    private struct LegacyKey: CodingKey {
-        let stringValue: String
-        var intValue: Int? { nil }
-        init(stringValue: String) { self.stringValue = stringValue }
-        init?(intValue: Int) { return nil }
-    }
-
-    init(from decoder: any Decoder) throws {
-        let fields = try decoder.container(keyedBy: CodingKeys.self)
-        // Older drafts stored JSON objects. OpaqueID dictionaries encode as key/value pairs.
-        func readMap<Value: Decodable>(_ key: CodingKeys) throws -> [OpaqueID: Value] {
-            if (try? fields.nestedUnkeyedContainer(forKey: key)) != nil {
-                return try fields.decode([OpaqueID: Value].self, forKey: key)
-            }
-            let legacy = try fields.nestedContainer(keyedBy: LegacyKey.self, forKey: key)
-            return try Dictionary(uniqueKeysWithValues: legacy.allKeys.map { ($0.stringValue.opaqueID, try legacy.decode(Value.self, forKey: $0)) })
-        }
-        text = try readMap(.text)
-        selections = try readMap(.selections)
-        files = try readMap(.files)
-        pendingFiles = try fields.decode([AnswerFileUpload.Pending].self, forKey: .pendingFiles)
-        explanation = try fields.decode(String.self, forKey: .explanation)
-    }
-}
-
-struct AnswerFile: Codable, Equatable, Sendable {
-    let objectID: String
-    let objectVersion: Int64
-    let sha256: String
-    let name: String
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.objectID.opaqueID == rhs.objectID.opaqueID && lhs.objectVersion == rhs.objectVersion &&
-            lhs.sha256 == rhs.sha256 && lhs.name == rhs.name
-    }
-
-    var wire: WatchValue {
-        .object(["object_id": .string(objectID), "object_version": .integer(objectVersion), "sha256": .string(sha256)])
-    }
-}
-
 struct RequestQuestion: Equatable, Sendable {
     struct Option: Equatable, Sendable {
         let id: String
@@ -85,7 +26,7 @@ struct RequestQuestion: Equatable, Sendable {
     init(_ row: WatchValue) throws {
         id = try row.requiredText("id")
         prompt = try row.requiredText("prompt")
-        type = try row.requiredText("type")
+        type = row["type"] == .null ? "text" : try row.requiredText("type")
         required = row["required"].bool ?? true
         multiple = row["multiple"].bool == true
         custom = row["allow_custom"].bool == true
@@ -145,19 +86,21 @@ struct RequestFileQuestion: Equatable, Sendable {
     let kind: String
     let multiple: Bool
     let required: Bool
+    let allowsExplanation: Bool
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id.opaqueID == rhs.id.opaqueID && lhs.prompt == rhs.prompt && lhs.kind == rhs.kind &&
-            lhs.multiple == rhs.multiple && lhs.required == rhs.required
+            lhs.multiple == rhs.multiple && lhs.required == rhs.required && lhs.allowsExplanation == rhs.allowsExplanation
     }
 
     init(_ row: WatchValue) throws {
         id = try row.requiredText("id")
         prompt = try row.requiredText("prompt")
-        kind = row.text("kind", "selection") ?? "file"
+        kind = row.text("kind", "selection") ?? "either"
         guard ["file", "directory", "either"].contains(kind) else { throw ClientError.invalidResponse }
         multiple = row["multiple"].bool == true
         required = row["required"].bool ?? true
+        allowsExplanation = row["optional_explanation"].bool == true
     }
 }
 
@@ -293,8 +236,19 @@ struct OwnerRequest: Sendable {
     }
 
     var title: String { record.text("title") ?? entry.title }
-    var instructions: String? { record.text("instructions", "body", "description") }
+    var instructions: String? {
+        record.text("instructions", "body", "description") ?? record["spec"].text("explanation") ??
+            record.text("explanation")
+    }
     var requesterSession: String? { record["requester_session_id"].string }
+
+    var previousEvidence: [EvidenceTarget] {
+        guard let project = entry.id.project, let task = record["task_id"].string else { return [] }
+        let rows = record["previous_inspection_targets"].array + review["previous_inspection_targets"].array
+        var known = Set(evidence)
+        return rows.compactMap { EvidenceTarget($0, ticket: WatchID(project, task), reference: true, previous: true) }
+            .filter { known.insert($0).inserted }
+    }
 
     func consume(_ result: OwnerResult, using client: ChecklistClient) async throws -> Bool {
         guard case .committed(let id, let data) = result else { return false }
@@ -316,6 +270,7 @@ struct OwnerRequest: Sendable {
             fields["snoozed"] = .boolean(response == .snooze)
         case .cancel:
             method = "human_request_cancel"
+            fields["reason"] = .string(draft.explanation.trimmingCharacters(in: .whitespacesAndNewlines))
         case .answer, .partial, .clarification, .cannotDo:
             method = "human_request_answer"
             try addResponse(response, draft: draft, inspected: inspected, fields: &fields)
@@ -332,7 +287,6 @@ struct OwnerRequest: Sendable {
         fields: inout [String: WatchValue]
     ) throws {
         let explanation = draft.explanation.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard explanation.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
         let answers = try questions.compactMap { try $0.answer(draft) }
         let incomplete = answers.contains { $0["result"].string == "not_checked" }
         if incomplete || response == .clarification || response == .cannotDo {
@@ -354,7 +308,19 @@ struct OwnerRequest: Sendable {
         fields["response"] = .string([.answer, .partial].contains(response) ? "answered" : response.rawValue)
         fields["answers"] = .array(answers)
         fields["files"] = .array(files)
-        fields["explanation"] = .string(explanation)
+        fields["explanation"] = .string(try explanationWithFileNotes(draft, explanation: explanation))
+    }
+
+    private func explanationWithFileNotes(_ draft: RequestDraft, explanation: String) throws -> String {
+        let notes = fileQuestions.compactMap { question -> String? in
+            guard question.allowsExplanation, draft.files[question.id.opaqueID]?.isEmpty == false,
+                  let note = draft.fileNotes[question.id.opaqueID]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !note.isEmpty else { return nil }
+            return "\(question.prompt)\n\(note)"
+        }
+        let recordedExplanation = ([explanation] + notes).filter { !$0.isEmpty }.joined(separator: "\n\n")
+        guard recordedExplanation.utf8.count <= 16_000 else { throw ClientError.invalidRequest }
+        return recordedExplanation
     }
 
     private func requireCompleteAnswer(

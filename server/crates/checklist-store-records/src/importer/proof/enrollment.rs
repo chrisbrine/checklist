@@ -48,13 +48,10 @@ impl CutoverOwner {
     }
 
     async fn insert(&self, db: &mut PgConnection) -> Result<()> {
-        let pristine: bool = sqlx::query_scalar(
-            "SELECT NOT (EXISTS (SELECT FROM checklist.issuer_bindings)
-                      OR EXISTS (SELECT FROM checklist.issuer_keys)
-                      OR EXISTS (SELECT FROM checklist.identity_owner_state))",
-        )
-        .fetch_one(&mut *db)
-        .await?;
+        let pristine: bool =
+            sqlx::query_scalar(include_str!("statements/insert_select_issuer_bindings.sql"))
+                .fetch_one(&mut *db)
+                .await?;
         if !pristine {
             return Err(Error::Unproved("pristine cutover owner authority"));
         }

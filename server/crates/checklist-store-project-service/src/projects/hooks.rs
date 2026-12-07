@@ -26,13 +26,12 @@ pub trait ProjectHooks: Send + Sync {
         change: PolicyChange<'a>,
         events: &'a mut Vec<EventDraft>,
     ) -> HookFuture<'a, Result<(), Fault>>;
-    fn context_notices<'a>(
+    fn queue_context_notice<'a>(
         &'a self,
         db: &'a mut PgConnection,
         project: &'a str,
         actor: &'a Actor,
-        tickets: &'a [String],
-        events: &'a mut Vec<EventDraft>,
+        notice: &'a ContextNotice,
     ) -> HookFuture<'a, Result<(), Fault>>;
     fn project_ticket<'a>(
         &'a self,

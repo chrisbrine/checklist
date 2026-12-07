@@ -25,6 +25,59 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn inventory_keeps_absence_rows_above_the_materialized_object_limit() -> Result<()> {
+    for format in 1..=3 {
+        let fixture = Fixture::new()?;
+        let root = Directory::open(&fixture.0)?;
+        let file = root.create(c"inventory.sqlite")?;
+        let db = Database::scratch(&file)?;
+        let body = absence_fixture(format, 500_001, false);
+        super::super::inventory::stage(&db, body.as_bytes(), format)?;
+        let mut rows = db.query("SELECT count(*),min(authority),max(reason) FROM absences")?;
+        let row = rows.next()?.expect("absence summary");
+        assert_eq!(row.integer(0)?, 500_001);
+        assert_eq!(row.text(1)?, "source_capture:fixture:item");
+        assert_eq!(row.text(2)?, "captured_deleted");
+    }
+    Ok(())
+}
+
+#[test]
+fn inventory_refuses_malformed_legacy_absence_rows() -> Result<()> {
+    for format in 1..=3 {
+        let fixture = Fixture::new()?;
+        let root = Directory::open(&fixture.0)?;
+        let file = root.create(c"inventory.sqlite")?;
+        let db = Database::scratch(&file)?;
+        let body = absence_fixture(format, 2, true);
+        assert!(super::super::inventory::stage(&db, body.as_bytes(), format).is_err());
+    }
+    Ok(())
+}
+
+fn absence_fixture(format: u32, count: usize, malformed: bool) -> String {
+    let objects = if format == 1 {
+        "[]"
+    } else {
+        r#"{"strings":[],"contents":[],"entries":[]}"#
+    };
+    let plain = r#"{"authority":"source_capture:fixture:item","reason":"captured_deleted"}"#;
+    let compact = r#"[0,0,"source_capture:fixture:item"]"#;
+    let entry = if format == 3 { compact } else { plain };
+    let valid = format!("{entry},").repeat(count - 1);
+    let last = match (malformed, format) {
+        (true, 3) => r#"[1,0,"source_capture:fixture:item"]"#,
+        (true, _) => r#"{"authority":"source_capture:fixture:item","reason":null}"#,
+        _ => entry,
+    };
+    let mut absences = format!("[{valid}{last}]");
+    if format == 3 {
+        absences = format!(r#"{{"reasons":["captured_deleted"],"entries":{absences}}}"#);
+    }
+    format!(r#"{{"objects":{objects},"unavailable":{absences},"externalReferences":[]}}"#)
+}
+
+#[test]
 fn command_export_keeps_exact_row_ids_in_key_order() -> Result<()> {
     for (disposition, result, second_principal) in [
         ("retained", "{}", "fixture-a"),

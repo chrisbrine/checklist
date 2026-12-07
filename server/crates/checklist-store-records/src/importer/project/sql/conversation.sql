@@ -3,7 +3,7 @@ WITH input AS (
 )
 , conversation AS (
     INSERT INTO checklist.conversations (project_id,id,revision,owner_participant,created_at,details)
-    SELECT project,id,revision,coalesce((d->>'owner_participant')::boolean,false),
+    SELECT project,id,revision,coalesce(d->'owner_participant','false'::jsonb)::boolean,
         (d->>'created_at')::timestamptz,d FROM input RETURNING project_id,id
 ), participants AS (
     INSERT INTO checklist.conversation_participants (project_id,conversation_id,session_id,generation)

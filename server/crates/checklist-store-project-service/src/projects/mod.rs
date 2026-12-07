@@ -15,6 +15,8 @@ use checklist_store_projects::compatibility_policy::retire_icon_reference;
 pub use records::create;
 pub use records::{ProjectIcon, icon_upload};
 use records::{edit, save_icon, save_settings, validate_settings};
+mod context_notice;
+pub use context_notice::ContextNotice;
 mod hooks;
 pub use hooks::{Context, Effects, HookFuture, PolicyChange, ProjectHooks, Projection};
 pub(crate) mod ticket_effects;

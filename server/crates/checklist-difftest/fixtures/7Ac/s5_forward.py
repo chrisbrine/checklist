@@ -27,6 +27,7 @@ OWNER = "w2-cutover-owner"
 
 def provision(root, attempt):
     destination = decode((root / "destination.json").read_bytes())
+    require(destination["build"] == os.environ["MOVE_VERIFY_IMPORTER_BUILD"], "wrong S5 importer build")
     created = admin("CreateBucket", body={"globalAlias": attempt.name})
     bucket_id = created["id"]
     access = allow_bucket(bucket_id)
@@ -70,7 +71,7 @@ def run(args):
 
 def source(root, preserved):
     path = root / "synthetic"
-    run([sys.executable, "-B", HERE.parent / "7Ab/make_projection.py", path, "exportable", preserved])
+    run([sys.executable, "-B", HERE.parent / "7Ab/make_projection.py", path, "exportable-move-bounds", preserved])
     preserved.mkdir(mode=0o700)
     shutil.copyfile(path / "capture/database.sqlite", preserved / "checklist.sqlite")
     shutil.copytree(path / "capture/managed", preserved / "managed", symlinks=True)
@@ -105,7 +106,8 @@ def signing_endpoint(root, owner_key):
     class Signer(BaseHTTPRequestHandler):
         def do_POST(self):
             length = int(self.headers["Content-Length"])
-            require(self.path == "/confirm" and 0 < length <= 16384, "invalid synthetic confirmation request")
+            require(self.path == "/confirm" and 0 < length <= 16 * 1024 * 1024,
+                    "invalid synthetic confirmation request")
             decision = canonical(confirm(owner_key, decode(self.rfile.read(length))))
             self.send_response(200)
             self.send_header("Content-Length", str(len(decision)))
@@ -147,6 +149,10 @@ def move_phase(root, phase, extras):
              "--fence", env["MOVE_VERIFY_FENCE"], "--fence-sha256", env["MOVE_VERIFY_FENCE_SHA256"],
              "--exporter-build", "s5-forward-fixture", "--output", env["MOVE_VERIFY_BUNDLE"]])
         return {}
+    if phase == "preflight_import":
+        return decode(run([env["CHECKLIST_3I_SERVER"], "move-import", "preflight",
+                           "--bundle", env["MOVE_VERIFY_BUNDLE"],
+                           "--manifest-sha256", env["MOVE_VERIFY_MANIFEST_SHA256"]]))
     return import_phase(root, work, phase, extras)
 
 
@@ -178,7 +184,8 @@ def configure(root):
     _, recovery_public, recovery = key_pair(root, "recovery")
     destination = decode((root / "destination.json").read_bytes())
     write_operator(root, destination, verifier_public, owner_public, recovery_public)
-    actions = ("source_offline", "capture", "export", "provision", "db_import", "begin_verification", "promote", "discard")
+    actions = ("source_offline", "capture", "export", "preflight_import", "provision", "db_import",
+               "begin_verification", "promote", "discard")
     script = [sys.executable, "-B", str(Path(__file__).resolve())]
     commands = {phase: [*script, str(root), phase] for phase in actions}
     commands["garage_durability"] = decode(hook)
@@ -208,8 +215,9 @@ def write_operator(root, destination, verifier, owner, recovery):
     storage = {key: destination[key] for key in ("endpoint", "region", "bucket")}
     storage |= {"access_key_file": os.environ["CHECKLIST_3I_S3_ACCESS_FILE"],
                 "secret_key_file": os.environ["CHECKLIST_3I_S3_SECRET_FILE"]}
+    # The near-16 MiB review alone needs nearly 192 MiB for staging plus projection.
     write_json(root / "operator.json", {"destination": installation, "storage": storage,
-               "database_url_file": str(root / "postgres"), "staging_budget_bytes": 64 * 1024 * 1024,
+               "database_url_file": str(root / "postgres"), "staging_budget_bytes": 256 * 1024 * 1024,
                "verification_key_file": str(verifier), "cutover_owner": {"device": OWNER, "principal": OWNER,
                "signing_key_file": str(owner), "recovery_key_file": str(recovery)}})
 

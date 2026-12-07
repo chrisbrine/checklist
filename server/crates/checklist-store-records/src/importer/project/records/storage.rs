@@ -1,7 +1,8 @@
 use super::Record;
 use crate::importer::{
     Importer, Result,
-    project::{Page, epic_proof},
+    bundle::Line,
+    project::{Page, Target, epic_proof},
 };
 use sqlx::{Postgres, Transaction};
 
@@ -16,8 +17,8 @@ impl Importer {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<()> {
-        for entry in &self.bundle.managed {
-            self.project_reference(tx, entry).await?;
+        for entry in self.bundle.managed()? {
+            self.project_reference(tx, &entry?).await?;
         }
         media_links::project(tx).await?;
         sqlx::raw_sql(include_str!("storage/artifact_links.sql"))
@@ -30,30 +31,44 @@ impl Importer {
         sqlx::raw_sql(include_str!("storage/cleanup_links.sql"))
             .execute(&mut **tx)
             .await?;
-        sqlx::query(
-            "UPDATE checklist.objects o SET retain_until=t.closed_at + make_interval(days=>p.closed_days)
-             FROM checklist.tickets t JOIN checklist.projects p ON p.id=t.project_id
-             LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-             WHERE o.project_id=t.project_id AND o.ticket_id=t.id AND o.bucket_role='managed'
-               AND t.closed_at IS NOT NULL AND (t.purged OR s.category IN ('done','completed','canceled','cancelled'))",
-        ).execute(&mut **tx).await?;
+        sqlx::query(include_str!(
+            "statements/project_storage_update_objects.sql"
+        ))
+        .execute(&mut **tx)
+        .await?;
         Ok(())
     }
 
     async fn project_storage_jobs(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-        let mut page = Page::new("records/records--storage_job.ndjson");
-        while let Some(lines) = page.next(tx).await? {
-            for row in lines {
+        Page::new("records/records--storage_job.ndjson")
+            .each(tx, async |db, row| {
                 let record = Record::new(&row)?;
-                match record.body["cause"].as_str() {
-                    Some("media_round_delete") => self.project_deletion(tx, &record).await?,
-                    Some("descriptor_page") => continue,
-                    _ if record.body["kind"] == "archive_cleanup_cursor" => continue,
-                    _ => jobs::project_job(tx, &record, false).await?,
-                }
-                epic_proof(tx, "record", record.id, record.project, &row, record.body).await?;
-            }
-        }
-        Ok(())
+                project_storage_row(&mut Target::Live(db), &row, &record).await
+            })
+            .await
     }
 }
+
+pub(super) async fn project_storage_row(
+    db: &mut Target<'_>,
+    row: &Line,
+    record: &Record<'_>,
+) -> Result<()> {
+    match record.body["cause"].as_str() {
+        Some("media_round_delete") => deletion::project_deletion(db, record).await?,
+        Some("descriptor_page") => return Ok(()),
+        _ if record.body["kind"] == "archive_cleanup_cursor" => return Ok(()),
+        _ => jobs::project_job(db, record, false).await?,
+    }
+    epic_proof(db, "record", record.id, record.project, row, record.body).await
+}
+
+pub(in crate::importer::project) async fn check_reference(
+    db: &mut Target<'_>,
+    entry: &crate::importer::bundle::Managed,
+    captured: time::OffsetDateTime,
+) -> Result<()> {
+    references::project_reference(db, entry, uuid::Uuid::nil(), "preflight", captured).await
+}
+
+pub(super) use media_links::check_row as check_media_links;

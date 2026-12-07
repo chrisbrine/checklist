@@ -18,11 +18,27 @@ project = "fictional-project"
 worker = "fictional-worker"
 owner = "legacy-owner"
 event_high_water = "9007199254740993"
-registry = Path(__file__).parents[3] / "checklist-store-records/src/importer/families.txt"
+registry = Path(__file__).parents[3] / "checklist-move-json/src/families.txt"
+
+
+exact_numbers = case in {"exportable-exact-numbers", "exportable-move-bounds"}
 
 
 def seal(value):
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()
+    text = json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    if exact_numbers or case == "committed-backup":
+        for tag, number in EXACT_NUMBERS.items():
+            text = text.replace(json.dumps(tag), number)
+    return text.encode()
+
+
+EXACT_NUMBERS = {
+    "fixture-exact-measure": "1.2345678901234568",
+    "fixture-exact-expiry": "1796155200.1234566",
+    "fixture-exact-exponent": "1.2300E2",
+    "fixture-review-bytes": "1.25",
+    "fixture-fixed-point": "1e-300",
+}
 
 
 def digest(value):
@@ -90,6 +106,7 @@ specified = {
 if case == "exportable-tags":
     specified["tag"] = [record("fictional-tag", 4, name="Fictional tag", sort_order=-9_007_199_254_740_993)]
     specified["storage_hold"] = [record("fictional-hold", kind="media_reference", owner_id="fictional-hold-owner",
+                                        owner_kind="media_target",
                                         state="active", attachment_id=attachment,
                                         sha256=file_hash, size=len(attachment_bytes))]
 if case == "exportable-received":
@@ -98,6 +115,48 @@ if case == "exportable-received":
              state="not_delivered_binding_stale", project_id=project, message_id="fictional-message"),
     ]
     specified["delivery"][0]["body"]["data"]["recipient_authorization_generation"] = "3"
+
+
+if exact_numbers:
+    manifest = "fictional-manifest"
+    request = "fictional-review-request"
+    specified["manifest"] = [record(manifest, task_id=ticket, digest=digest(b"fictional manifest"),
+                                    acceptance_revision=1, created_at=at)]
+    specified["review_request"] = [record(request, task_id=ticket, manifest_id=manifest, gate="review",
+                                          state="closed", created_at=at)]
+    specified["review"] = [record("fictional-review", task_id=ticket, manifest_id=manifest,
+                                  review_request_id=request, gate="review", actor=owner, verdict="pass",
+                                  created_at=at, checks=[dict(result="pass", bytes="fixture-review-bytes")] +
+                                  [dict(reason="x" * 3000)] * 100,
+                                  evidence_measures=["fixture-exact-measure", "fixture-exact-exponent"])]
+    specified["storage_hold"] = [record("fictional-expiring-hold", kind="reader", state="active",
+                                        attachment_id=attachment, expires_at="fixture-exact-expiry")]
+
+
+if case == "exportable-move-bounds":
+    table = registry.with_name("limits.txt")
+    limits = {key: int(value) for key, value in (line.split() for line in table.read_text().splitlines())}
+    specified["session"].append(record("s" * (limits["entity_id_bytes"] - 1), provider="codex",
+                                       project_ids=[project]))
+    fields = "task_id manifest_id review_request_id gate actor verdict created_at".split()
+    template = {key: specified["review"][0]["body"]["data"][key] for key in fields}
+    specified["review"].append(record("fictional-control-locator", **template,
+        checks=[dict(url="\u001cfile:///fictional/note.txt", bytes=1.25, result="pass")]))
+
+    sealed = record("fictional-sealed-limit", **template, checks=[""])
+    sealed["source_epic_payload"] = "payload_too_large"
+    sealed["body"]["data"]["checks"][0] = "x" * (limits["sealed_line_bytes"] - len(seal(sealed)) - 2)
+    specified["review"].append(sealed)
+
+    rendered = record("fictional-rendered-limit", **template,
+                       checks=[["fixture-fixed-point"] * 110_000, ""])
+    details = rendered["body"]["data"]
+    sql = {key: value for key, value in details.items() if key != "checks"}
+    sql.update(created_at=at.replace("Z", "+00:00"), supersedes_verdict_id=None, details=details)
+    base = len(json.dumps(sql, ensure_ascii=False).encode()) + 110_000 * (302 - len('"fixture-fixed-point"'))
+    proof_column = len(', "_epic_bytes": ') + 8
+    details["checks"][1] = "x" * (limits["verifier_row_bytes"] - base - proof_column - 2)
+    specified["review"].append(rendered)
 
 
 def storage_history():
@@ -175,6 +234,11 @@ if case.startswith("exportable"):
         ("store_identity", seal(identity).decode()),
         ("incarnation", source),
     ])
+    if case == "exportable-move-bounds":
+        db.executemany("INSERT INTO metadata VALUES (?,?)", [
+            ("ticket-cleanup-planning:" + project, '{"limits":[{"maximum":1.25}]}'),
+            ("ticket-cleanup-pass-results:" + project, '[{"bytes":1.25,"result":"pass"}]'),
+        ])
     if case == "exportable-backup-event":
         db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
             (1, "fictional-scoped-backup", project, None, "legacy-agent", "backup_created", at,
@@ -296,6 +360,19 @@ if case.startswith("exportable"):
         db.execute("INSERT INTO commands(rowid,principal,command_id,digest,result) VALUES (?,?,?,?,?)",
                    (4, owner, replay, digest(replay.encode()),
                     seal(dict(project_id=project, method="ticket_get", data={"id": ticket})).decode()))
+    if exact_numbers:
+        command_id = "00000000-0000-4000-8000-00000000009e"
+        db.execute("INSERT INTO commands VALUES (?,?,?,?)", (owner, command_id, digest(command_id.encode()),
+            seal(dict(project_id=project, method="ticket_get", data={"reason": "x" * 130_000,
+                      "evidence_measures": ["fixture-exact-exponent", "fixture-exact-measure"],
+                      "checks": [{"result": "pass", "bytes": "fixture-review-bytes"}]})).decode()))
+        inline_id = "00000000-0000-4000-8000-00000000009d"
+        db.execute("INSERT INTO commands VALUES (?,?,?,?)", (owner, inline_id, digest(inline_id.encode()),
+            seal(dict(project_id=project, method="ticket_get",
+                      data={"evidence_measures": ["fixture-exact-measure"],
+                            "checks": [{"result": "pass", "bytes": "fixture-review-bytes"}]})).decode()))
+        db.execute("INSERT INTO metadata VALUES (?,?)",
+                   ("command_retention_marks", seal([["fixture-exact-expiry", 2]]).decode()))
     # Reserve all explicit SQLite record rowids before allocating fixture-only
     # rows without storage order, including rows preceding the explicit IDs.
     rows = [(name, line) for name, lines in specified.items() for line in lines]
@@ -308,9 +385,12 @@ if case.startswith("exportable"):
     db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                (9, "fictional-unknown-event", project, ticket, owner, "future_event_variant", at,
                 seal(dict(key="FIC-1")).decode()))
+    created = {"key": "FIC-1"}
+    if exact_numbers:
+        created["evidence_measures"] = ["fixture-exact-measure"]
     db.execute("INSERT INTO events VALUES (?,?,?,?,?,?,?,?)",
                (10, "fictional-export-event", project, ticket, owner, "task_created", at,
-                seal(dict(key="FIC-1")).decode()))
+                seal(created).decode()))
     db.execute("UPDATE sqlite_sequence SET seq=? WHERE name='events'", (int(event_high_water),))
     db.commit()
     counts = {table: db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
@@ -393,6 +473,10 @@ if case in ("committed-backup", "foreign-backup"):
     manifest = digest(b"synthetic backup manifest")
     reply = {"command_id": interrupted, "data": {"format": "checklist-store-snapshot",
         "status": "complete", "operation_id": backup, "manifest_sha256": manifest}}
+    if case == "committed-backup":
+        reply["data"]["bytes"] = "fixture-exact-exponent"
+        reply["data"]["reason"] = "x" * int(next(line.split()[1] for line in registry.with_name("limits.txt").read_text().splitlines()
+                                                if line.startswith("inline_payload_bytes ")))
     commands.append(command(owner, interrupted, reply))
     original_error_slot = operation_id(owner, f"error:{operation}")
     op["error_result_command_id"] = original_error_slot

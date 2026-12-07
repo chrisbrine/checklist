@@ -5,7 +5,7 @@ pub mod supervised;
 use checklist_client::commands::{
     FRAME_BYTES,
     mcp::{
-        PROTOCOL,
+        MAX_MCP_REQUEST_BYTES, PROTOCOL,
         channel::{
             cancel_request, decode_frame, dispatch_acknowledgment, dispatched_command,
             read_frame_into, requested_write_id, stamp_deadline, write_frame,
@@ -39,6 +39,8 @@ pub struct Channel {
     hello_sent: bool,
     ready: bool,
     pending_proof: bool,
+    shared_proof: bool,
+    resources: bool,
     refresh_catalog: bool,
 }
 
@@ -46,14 +48,25 @@ impl Channel {
     pub async fn supervised(origin: &str, tool_timeout: u32) -> io::Result<Option<Self>> {
         #[cfg(target_os = "macos")]
         if std::env::var_os("CHECKLIST_BROKER_FD").is_none() {
-            let socket = supervised::connect_and_exec(origin, tool_timeout).await?;
-            let mut channel = Self::from_verified_stream(socket, origin);
-            channel.pending_proof = true;
-            return Ok(Some(channel));
+            let (socket, mode) = supervised::connect_and_exec(origin, tool_timeout).await?;
+            return Ok(Some(Self::from_supervised_stream(socket, origin, mode)));
         }
         #[cfg(not(target_os = "macos"))]
         let _ = tool_timeout;
         Self::discover(origin)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn from_supervised_stream(
+        socket: tokio::net::UnixStream,
+        origin: &str,
+        mode: supervised::Mode,
+    ) -> Self {
+        let mut channel = Self::from_verified_stream(socket, origin);
+        channel.pending_proof = matches!(mode, supervised::Mode::Pending);
+        channel.shared_proof = matches!(mode, supervised::Mode::Shared);
+        channel.resources = !matches!(mode, supervised::Mode::Direct);
+        channel
     }
 
     pub fn discover(origin: &str) -> io::Result<Option<Self>> {
@@ -82,6 +95,8 @@ impl Channel {
             hello_sent: false,
             ready: false,
             pending_proof: false,
+            shared_proof: false,
+            resources: true,
             refresh_catalog: false,
         }
     }
@@ -152,6 +167,7 @@ impl Channel {
             .await
             .map_err(|_| io::Error::other("Checklist broker did not reply"))
             .and_then(|reply| reply);
+        self.observe_shared_proof(request, &reply);
         exchange_outcome(request, reply, cancelled, dispatched)
     }
 
@@ -246,65 +262,13 @@ struct StdioInput {
     budget: Duration,
     queued: VecDeque<Request>,
     queued_bytes: usize,
+    shared_proof: bool,
 }
 
 struct Request {
     value: Result<Value, serde_json::Error>,
     deadline: Instant,
     bytes: usize,
-}
-
-impl StdioInput {
-    async fn read(&mut self) -> io::Result<Option<Request>> {
-        Ok(
-            read_frame_into(&mut self.reader, FRAME_BYTES, &mut self.buffer)
-                .await?
-                .map(|frame| Request {
-                    deadline: Instant::now() + self.budget,
-                    value: pending_channel::decode_stdio_request(&frame),
-                    bytes: frame.len(),
-                }),
-        )
-    }
-}
-
-impl StdioInput {
-    fn cancel_notification(&mut self, notification: &Value, id: Option<&Value>) -> bool {
-        let Some(target) = cancellation(notification) else {
-            return false;
-        };
-        if Some(target) == id {
-            return true;
-        }
-        self.queued.retain(|queued| {
-            if queued.value.as_ref().ok().is_some_and(|value| {
-                value["method"] != "initialize" && value.get("id") == Some(target)
-            }) {
-                self.queued_bytes -= queued.bytes;
-                return false;
-            }
-            true
-        });
-        false
-    }
-}
-
-fn notification(request: &Request) -> Option<&Value> {
-    request.value.as_ref().ok().filter(|value| {
-        value["jsonrpc"] == "2.0"
-            && value.get("id").is_none()
-            && value["method"]
-                .as_str()
-                .is_some_and(|method| !method.is_empty())
-    })
-}
-
-fn cancellation(notification: &Value) -> Option<&Value> {
-    if notification["method"] == "notifications/cancelled" {
-        notification["params"].get("requestId")
-    } else {
-        None
-    }
 }
 
 pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Result<()> {
@@ -314,6 +278,7 @@ pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Re
         budget: Duration::from_secs(tool_timeout_secs.into()),
         queued: VecDeque::new(),
         queued_bytes: 0,
+        shared_proof: channel.as_ref().is_some_and(|channel| channel.shared_proof),
     };
     let mut output = tokio::io::stdout();
     let mut initialized = false;
@@ -424,15 +389,19 @@ fn initialize(
     } else {
         format!("{INSTRUCTIONS} {DISCONNECTED}")
     };
-    let tools = if channel.is_some_and(|channel| channel.pending_proof) {
+    let tools = if channel.is_some_and(|channel| channel.pending_proof || channel.shared_proof) {
         json!({"listChanged":true})
     } else {
         json!({})
     };
+    let mut capabilities = json!({"tools":tools});
+    if channel.is_none_or(|channel| channel.resources) {
+        capabilities["resources"] = json!({});
+    }
     Some(json!({"jsonrpc":"2.0","id":id,"result":{
         "protocolVersion":version,
         "serverInfo":{"name":"Checklist","version":env!("CARGO_PKG_VERSION")},
-        "capabilities":{"tools":tools,"resources":{}},
+        "capabilities":capabilities,
         "instructions":instructions
     }}))
 }

@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import XCTest
 @testable import ChecklistApp
+import ChecklistOwner
 @testable import ChecklistTransport
 
 @MainActor
@@ -39,16 +40,14 @@ final class WatchTests: XCTestCase {
         XCTAssertEqual(model.tickets.value?.matched, 31)
         XCTAssertEqual(model.tickets.value?.scoped, 50)
         XCTAssertEqual(model.tickets.value?.tasks.first?.id, WatchID("p", "same-id"))
-        model.pageTickets(model.tickets.value?.next)
-        try await waitForWatch { model.tickets.value?.tasks.first?.id == WatchID("q", "same-id") }
-        model.pageTickets(model.tickets.value?.previous)
-        try await waitForWatch { model.tickets.value?.tasks.first?.id == WatchID("p", "same-id") }
+        model.loadNextTicketPage("global-next", in: try XCTUnwrap(model.tickets.value).readID)
+        try await waitForWatch { model.tickets.value?.tasks.map(\.id) == [.init("p", "same-id"), .init("q", "same-id")] }
 
         model.selectProject(WatchID("p", "p"))
         try await waitForWatch { model.tickets.value?.next == "p-next" }
         XCTAssertEqual(model.tickets.value?.facets["tags"]?.first?.title, "Tools")
-        model.pageTickets(model.tickets.value?.next)
-        try await waitForWatch { model.tickets.value?.previous == "p-first" }
+        model.loadNextTicketPage("p-next", in: try XCTUnwrap(model.tickets.value).readID)
+        try await waitForWatch { model.tickets.value?.next == nil && model.tickets.value != nil }
 
         var query = model.query
         query.text = "café + verification"
@@ -60,20 +59,21 @@ final class WatchTests: XCTestCase {
         try await waitForWatch { model.tickets.value?.matched == 0 }
         XCTAssertEqual(model.tickets.value?.triages.first?.id, WatchID("p", "triage"))
         XCTAssertTrue(model.tickets.value?.tasks.isEmpty == true)
-        XCTAssertNil(model.tickets.value?.previous)
         XCTAssertEqual(wire.values.last, [
             "surface": "tickets", "group_by": "status", "order_by": "manual", "status_filter": "active",
             "tag_filter": "tag-a", "epic_id": "epic", "triage_id": "triage", "text": "café + verification",
         ])
-        model.pageTickets(model.tickets.value?.next)
+        let filtered = try XCTUnwrap(model.tickets.value)
+        model.loadNextTicketPage("expired", in: filtered.readID)
         try await waitForWatch { model.pageNotice != nil }
         XCTAssertEqual(model.tickets.value?.matched, 0)
+        XCTAssertNotEqual(model.tickets.value?.readID, filtered.readID)
 
         query.archived = true
         query.status = "all"
         model.setQuery(query)
         try await waitForWatch { wire.values.last?["surface"] == "archived" && model.tickets.value != nil }
-        XCTAssertEqual(wire.values.first?["surface"], "overview")
+        XCTAssertEqual(wire.values.first?["surface"], "tickets")
     }
 
     nonisolated private static func routeCrossProjectPaging(
@@ -88,10 +88,11 @@ final class WatchTests: XCTestCase {
         case "/v1/tickets":
             wire.add(view)
             if args["cursor"] == "global-next" {
-                reply.json(WatchFixture.page(tasks: [WatchFixture.record("same-id", "q", "review")],
-                                             cursors: .init(previous: "global-first")))
+                reply.json(WatchFixture.page(tasks: [WatchFixture.record("same-id", "q", "review"),
+                    WatchFixture.record("same-id", "p", "active")]))
             } else {
-                reply.json(WatchFixture.page(tasks: [WatchFixture.record("same-id", "p", "active")], cursors: .init(next: "global-next")))
+                reply.json(WatchFixture.page(tasks: [WatchFixture.record("same-id", "p", "active")],
+                                             cursors: .init(next: "global-next")))
             }
         case "/v1/projects/p/tickets":
             wire.add(view.merging(["text": args["text"] ?? ""]) { first, _ in first })
@@ -248,9 +249,9 @@ final class WatchTests: XCTestCase {
                 ["task_id": "prior", "manifest_id": "manifest-old", "verdict": "pass"],
             ]]]])
         case "/v1/projects/p/epics":
-            if args["cursor"] == "epics-next" {
-                reply.json(["data": ["groups": [["id": "epic", "name": "Release tools", "brief": "Ship the tools",
-                                                 "project_id": "p", "task_ids": ["active"]]]]])
+            if args["epic_id"] == "epic" || args["cursor"] == "epics-next" {
+                reply.json(["data": ["groups": [["brief": args["epic_id"] == "epic" ? "Ship the tools" : "",
+                                                 "id": "epic", "name": "Release tools", "project_id": "p", "task_ids": ["active"]]]]])
             } else {
                 reply.json(["data": ["groups": [["id": "different", "name": "Different Epic"]],
                                      "next_cursor": "epics-next"]])

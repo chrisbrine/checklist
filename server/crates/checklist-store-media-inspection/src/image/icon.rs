@@ -1,11 +1,12 @@
 mod decode;
 mod orientation;
+mod webp;
 
 use orientation::Orientation;
 use std::fmt;
 
 const MAX_BYTES: usize = 5 * 1024 * 1024;
-const MAX_EDGE: u32 = 4096;
+const MAX_EDGE: u32 = 2048;
 const THUMBNAIL_EDGE: u32 = 256;
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 
@@ -21,8 +22,8 @@ pub enum IconError {
 impl fmt::Display for IconError {
     fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
         let message = match self {
-            Self::TooLarge => "Choose an image no larger than 5 MiB.",
-            Self::Dimensions => "Choose an image with 1 to 4,096 pixels per edge.",
+            Self::TooLarge => "Choose a smaller image that fits the upload and decoding limits.",
+            Self::Dimensions => "Choose an image with 1 to 2,048 pixels per edge.",
             Self::Animated => "Choose a still image.",
             Self::Unsupported => "Choose a PNG, JPEG or WebP image.",
             Self::Malformed => "The image is incomplete or cannot be decoded.",
@@ -33,11 +34,42 @@ impl fmt::Display for IconError {
 
 impl std::error::Error for IconError {}
 
+/// Validate the container and charge the decoder's simultaneous image buffers.
+pub fn project_icon_decoded_bytes(bytes: &[u8]) -> Result<usize, IconError> {
+    decode::working_bytes(bytes)
+}
+
 /// Decode one size-bounded still image into a PNG with no source metadata.
 pub fn normalize_project_icon(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
-    if bytes.len() > MAX_BYTES {
-        return Err(IconError::TooLarge);
+    project_icon_decoded_bytes(bytes)?;
+    normalize(bytes)
+}
+
+/// An icon checked against decoder limits, paired with the input that was measured.
+pub struct PreparedProjectIcon {
+    bytes: Vec<u8>,
+    decoded_bytes: usize,
+}
+
+impl PreparedProjectIcon {
+    pub fn prepare(bytes: Vec<u8>) -> Result<Self, IconError> {
+        let decoded_bytes = project_icon_decoded_bytes(&bytes)?;
+        Ok(Self {
+            bytes,
+            decoded_bytes,
+        })
     }
+
+    pub fn decoded_bytes(&self) -> usize {
+        self.decoded_bytes
+    }
+
+    pub fn normalize(self) -> Result<Vec<u8>, IconError> {
+        normalize(&self.bytes)
+    }
+}
+
+fn normalize(bytes: &[u8]) -> Result<Vec<u8>, IconError> {
     let image = if let Some(chunks) = bytes.strip_prefix(PNG) {
         decode::png(bytes, chunks)?
     } else if bytes.starts_with(b"\xff\xd8") {
@@ -125,6 +157,7 @@ impl Raster {
                 pixels.extend_from_slice(&self.average(rows.clone(), columns));
             }
         }
+        drop(self);
         let mut png = Vec::new();
         let mut output = png::Encoder::new(&mut png, target.0, target.1);
         output.set_color(png::ColorType::Rgba);

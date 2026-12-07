@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistNativeHandoff
+@testable import ChecklistOwner
 import ChecklistTransport
 
 final class CodexHandoffTests: XCTestCase, @unchecked Sendable {
@@ -20,6 +21,7 @@ final class CodexHandoffTests: XCTestCase, @unchecked Sendable {
             XCTAssertEqual(url.path, "/new")
             let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
             XCTAssertEqual(items, [.init(name: "prompt", value: draft.prompt)])
+            XCTAssertEqual(try draft.instruction(for: current), draft.prompt)
             XCTAssertTrue(draft.prompt.contains("ALPHA-8"))
             XCTAssertTrue(draft.prompt.contains("https://checklist.example/v1/projects/project-a/tickets/ticket-a"))
             XCTAssertTrue(draft.prompt.contains(preparation))
@@ -60,6 +62,7 @@ final class CodexHandoffTests: XCTestCase, @unchecked Sendable {
         for value in changed {
             let current = try XCTUnwrap(value)
             XCTAssertThrowsError(try draft.url(for: current))
+            XCTAssertThrowsError(try draft.instruction(for: current))
             XCTAssertNotEqual(current.target.journalScope, original.target.journalScope)
         }
         XCTAssertThrowsError(try draft.url(for: nil))
@@ -101,7 +104,15 @@ final class CodexHandoffTests: XCTestCase, @unchecked Sendable {
         XCTAssertEqual(observed.preparation, draft.preparation)
         XCTAssertEqual(observed.thread, UUID(uuidString: thread))
         XCTAssertNotEqual(observed.id, draft.preparation)
+        XCTAssertEqual(try after.sentThreadURL(for: observed).absoluteString, "codex://threads/" + thread)
+        XCTAssertThrowsError(try before.sentThreadURL(for: observed))
         XCTAssertThrowsError(try draft.url(for: after))
+        XCTAssertThrowsError(try draft.instruction(for: after))
+
+        var otherWire = wire
+        otherWire["thread_id"] = .string(UUID().uuidString.lowercased())
+        let replaced = try XCTUnwrap(CodexHandoff(id: ticket, record: record(send: .object(otherWire))))
+        XCTAssertThrowsError(try replaced.sentThreadURL(for: observed))
 
         let invalid: [String: WatchValue] = [
             "state": .string("prepared"), "receipt_id": .string(preparation), "thread_id": .null,
@@ -117,7 +128,7 @@ final class CodexHandoffTests: XCTestCase, @unchecked Sendable {
 
     func testUsesExistingSignedPreparationWithoutWorkMutationOrNativeStart() async throws {
         let target = try XCTUnwrap(CodexHandoff(id: ticket, record: record())).target
-        let client = ChecklistClient(origin: try origin(), keychainAccessGroup: "unused-gate-fixture")
+        let client = ChecklistClient(origin: try origin())
         let action = try target.action(using: client, selected: { false })
         XCTAssertEqual(action.intent.method, "task_handoff_prepare")
         XCTAssertNil(action.intent.route)

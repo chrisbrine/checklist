@@ -211,6 +211,7 @@ impl BrokerBinding {
         pid: u32,
         (uid, gid): (u32, u32),
         started: (u64, u64),
+        pid_version: Option<u32>,
     ) -> Result<Uuid, InvalidIdentity> {
         if !identifier_valid(installation)
             || pid <= 1
@@ -221,14 +222,20 @@ impl BrokerBinding {
         {
             return Err(InvalidIdentity);
         }
-        let digest = Digest::canonical(&(
+        let legacy = (
             "checklist-claude-desktop-worker-v1",
             installation,
             pid,
             uid,
             gid,
             started,
-        ))?;
+        );
+        let digest = match pid_version {
+            Some(version) => {
+                Digest::canonical(&("checklist-claude-desktop-worker-v2", legacy, version))?
+            }
+            None => Digest::canonical(&legacy)?,
+        };
         let bytes = digest.as_bytes()[..16]
             .try_into()
             .expect("fixed digest prefix");
@@ -265,17 +272,42 @@ impl BrokerBinding {
         &self,
         target: &ConversationProofTarget,
     ) -> Result<(), InvalidIdentity> {
-        if self.provider != "claude"
-            || self.binding_scope != "claude_desktop"
+        if !self.proof_target_matches(target)
             || self.subagent.is_some()
             || target.worker_generation.get_version() != Some(uuid::Version::Custom)
-            || self.conversation != target.worker_generation.to_string()
             || target.delivery_attempt.is_nil()
             || target.reported_uuid.is_some_and(|id| id.is_nil())
         {
             return Err(InvalidIdentity);
         }
+        if let Some(location) = &target.signed_location {
+            location.validate(self)?;
+        }
         Ok(())
+    }
+
+    fn proof_target_matches(&self, target: &ConversationProofTarget) -> bool {
+        match (self.provider.as_str(), self.binding_scope.as_str()) {
+            ("claude", "claude_desktop") => {
+                self.conversation == target.worker_generation.to_string()
+                    && (target.signed_location.is_none() || target.reported_uuid.is_some())
+            }
+            ("codex", "codex_desktop") => {
+                Uuid::parse_str(&self.conversation)
+                    .is_ok_and(|id| !id.is_nil() && id.to_string() == self.conversation)
+                    && target.signed_location.is_some()
+                    && target.reported_uuid.is_none()
+            }
+            _ => false,
+        }
+    }
+
+    pub fn conversation_proof_binding(&self) -> Option<&'static str> {
+        match (self.provider.as_str(), self.binding_scope.as_str()) {
+            ("codex", "codex_desktop") => Some("host_thread_meta"),
+            ("claude", "claude_desktop") => Some("exclusive_stdio"),
+            _ => None,
+        }
     }
 
     /// Extend the ordinary grant-bound enrollment digest with a closed native target.
@@ -289,16 +321,8 @@ impl BrokerBinding {
     }
 }
 
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-pub struct ConversationProofTarget {
-    pub worker_generation: Uuid,
-    pub channel_pin: Digest,
-    pub native_target: Digest,
-    pub delivery_attempt: Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reported_uuid: Option<Uuid>,
-}
+mod conversation;
+pub use conversation::{ConversationProofTarget, SignedConversationLocation};
 
 impl Envelope {
     /// The machine picks a fresh opening key and sends it only over trusted HTTPS.
@@ -409,3 +433,6 @@ fn capability_valid(value: &str) -> bool {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'.' | b'-')
         })
 }
+
+#[cfg(test)]
+mod tests;

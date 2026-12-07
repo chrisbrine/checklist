@@ -2,12 +2,7 @@
 
 use crate::commands::{BrokerBinding, Enrollment, Error, FRAME_BYTES, Machine};
 use serde_json::{Value, json};
-use std::{
-    io,
-    pin::pin,
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{io, pin::pin, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
     sync::oneshot,
@@ -21,10 +16,12 @@ mod frames;
 mod liveness;
 mod local_asset;
 mod proof;
-pub use proof::{proof_acceptance, serve_pending_proof, serve_proven_channel};
+pub use proof::{proof_acceptance, proof_catalog, serve_pending_proof, serve_proven_channel};
 #[cfg(test)]
 mod refresh_tests;
 mod setup;
+mod shared;
+pub use shared::{BeforeDispatch, SharedEnrollment};
 mod source;
 mod source_upload;
 #[cfg(test)]
@@ -35,28 +32,9 @@ pub(crate) use liveness::LiveBinding;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
 pub use source::{ChannelOptions, SourceCapture};
-const REQUEST_BUDGET: Duration = Duration::from_secs(46);
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
 pub(super) const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
-const DEADLINE: &str = "broker_deadline_ms";
-
-/// Convert the time left on the shim's monotonic cutoff to a same-host timestamp.
-pub fn stamp_deadline(request: &mut Value, deadline: Instant) -> io::Result<()> {
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_err(io::Error::other)?;
-    let remaining = deadline.saturating_duration_since(Instant::now());
-    request[DEADLINE] =
-        json!(u64::try_from((now + remaining).as_millis()).map_err(io::Error::other)?);
-    Ok(())
-}
-
-fn broker_deadline(request: &Value) -> Option<Instant> {
-    let expiry = UNIX_EPOCH.checked_add(Duration::from_millis(request[DEADLINE].as_u64()?))?;
-    let now = Instant::now();
-    let remaining = expiry.duration_since(SystemTime::now()).ok()?;
-    Some(now + remaining.min(REQUEST_BUDGET))
-}
+pub use frames::{broker_deadline, stamp_deadline};
 
 /// Serve a channel after the host verifies its peer and origin. The supervisor
 /// must reconfirm the same binding for each attestation and supply its current
@@ -103,11 +81,7 @@ pub async fn serve_with_workspace_and_source(
     options: ChannelOptions<'_>,
 ) -> io::Result<()> {
     let verify = &mut verify_binding;
-    let mut io = BrokerIo {
-        reader,
-        writer,
-        buffer: Vec::new(),
-    };
+    let mut io = BrokerIo::new(reader, writer);
     let Some(enrolled) = io.enroll(machine, binding, &options, verify).await? else {
         return Ok(());
     };
@@ -154,6 +128,9 @@ async fn serve_requests(
             // A cancellation can cross a reply that was already sent.
             continue;
         }
+        if let Some(source) = source {
+            source.verify_native_request(request["method"].as_str().unwrap_or_default(), &frame)?;
+        }
         let id = request["id"].clone();
         let replay = requested_write_id(&request);
         let Some(deadline) = broker_deadline(&request) else {
@@ -165,7 +142,7 @@ async fn serve_requests(
             replay,
             deadline,
         };
-        let Some((response, close)) = io
+        let Some((response, disposition)) = io
             .exchange(
                 mcp,
                 renewal.binding,
@@ -178,12 +155,16 @@ async fn serve_requests(
             return Ok(());
         };
         io.reply(&response).await?;
-        if close {
-            // An acknowledgment may still be in flight.
+        if disposition != Disposition::Continue {
             return Ok(());
         }
     }
     Ok(())
+}
+
+fn update_session(mcp: &mut Mcp, enrolled: &Enrollment) {
+    mcp.session = enrolled.session.clone();
+    mcp.catalog.clear();
 }
 
 struct Renewal<'a, V> {
@@ -198,14 +179,13 @@ impl<V: AsyncFnMut(bool) -> io::Result<Option<Value>>> Renewal<'_, V> {
     async fn refresh(&mut self, mcp: &mut Mcp) -> io::Result<()> {
         let mut check = LiveBinding::new(None, self.verify);
         renew(self.machine, self.enrolled, self.binding, &mut check).await?;
-        mcp.session = self.enrolled.session.clone();
-        mcp.catalog.clear();
+        update_session(mcp, self.enrolled);
         *self.at = refresh_deadline(self.enrolled);
         Ok(())
     }
 }
 
-struct BrokerIo<'a, R, W> {
+pub struct BrokerIo<'a, R, W> {
     reader: &'a mut R,
     writer: &'a mut W,
     buffer: Vec<u8>,
@@ -243,7 +223,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
         Ok(None)
     }
 
-    async fn reply(&mut self, response: &Value) -> io::Result<()> {
+    pub async fn reply(&mut self, response: &Value) -> io::Result<()> {
         timeout(FRAME_WRITE_BUDGET, write_frame(self.writer, response)).await?
     }
 
@@ -259,7 +239,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
         window: RequestWindow,
     ) -> io::Result<Option<BrokerReply>> {
         if let Some(reply) = proof::reject_after_enrollment(&request) {
-            return Ok(Some((reply, false)));
+            return Ok(Some((reply, Disposition::Continue)));
         }
         let (announce, notice) = oneshot::channel();
         let (acknowledge, acknowledged) = oneshot::channel();
@@ -272,7 +252,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
             let mut check = LiveBinding::new(source, verify);
             let response =
                 broker_exchange(mcp, binding, &mut check, request, deadline, dispatch).await;
-            (response, check.lost)
+            (response, Disposition::from_revocation(check.lost))
         };
         let mut dispatch = DispatchExchange {
             window,
@@ -309,7 +289,24 @@ struct RequestWindow {
     deadline: Instant,
 }
 
-type BrokerReply = (Value, bool);
+pub type BrokerReply = (Value, Disposition);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Disposition {
+    Continue,
+    Revoked,
+    Closing,
+}
+
+impl Disposition {
+    fn from_revocation(revoked: bool) -> Self {
+        if revoked {
+            Self::Revoked
+        } else {
+            Self::Continue
+        }
+    }
+}
 
 struct DispatchExchange {
     window: RequestWindow,
@@ -327,7 +324,12 @@ impl DispatchExchange {
             None
         };
         let response = request_timeout(self.window.id.clone(), command.or(self.window.replay));
-        (response, self.announced.is_some() && !confirmed)
+        let disposition = if self.announced.is_some() && !confirmed {
+            Disposition::Closing
+        } else {
+            Disposition::Continue
+        };
+        (response, disposition)
     }
 
     fn control(&mut self, control: Value) -> io::Result<Option<BrokerReply>> {
@@ -340,7 +342,7 @@ impl DispatchExchange {
         if control == cancel_request(id) {
             return Ok(Some((
                 rpc_error(id.clone(), -32800, "Checklist request cancelled."),
-                false,
+                Disposition::Continue,
             )));
         }
         let Some(command) = self.announced else {
@@ -354,7 +356,7 @@ impl DispatchExchange {
         if Instant::now() >= self.window.deadline {
             return Ok(Some((
                 request_timeout(id.clone(), self.window.replay),
-                true,
+                Disposition::Closing,
             )));
         }
         // A socket write alone does not prove the shim saw the notice.

@@ -4,14 +4,19 @@ from collections import Counter
 from decimal import Decimal
 from functools import lru_cache
 import hashlib
+import json
 from itertools import zip_longest
 from pathlib import Path
 import re
-import unicodedata
 
-from evidence import MAX_LINE, canonical, decode, exact, require, sha
+from evidence import NumberToken, canonical, exact, numeric_values, record_line, require, sha
+from move_limits import LIMITS
+from move_progress import pulse, report
+from projection_frames import canonical_identity, staged_frame
 from record_contract import wire_integer
 from retention import command_deadline, command_marks
+from destination_limits import check_command, check_event, check_metadata, check_record
+from source_preflight import Refusals, inspect
 
 
 ORDERED = {"project", "status", "tag", "group", "task", "message", "request", "delivery"}
@@ -41,22 +46,13 @@ LEGACY_CAPABILITY = re.compile(
 
 
 def portable_wire(value):
-    """Apply the exporter's source-only wide integer wire rule."""
-    if isinstance(value, dict):
-        return {key: portable_wire(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return list(map(portable_wire, value))
+    """Encode a typed SQLite integer outside the interoperable range."""
     return str(value) if type(value) is int and abs(value) >= 2**53 else value
 
 
 # These are the versioned portable field and literal-event registries. The
 # verifier evaluates them against SQLite without invoking the exporter.
 EXPORT_REGISTRY = Path(__file__).resolve().parents[3] / "checklist-cli-move/src/move_tool/export"
-DYNAMIC_MAPS = set("""
-counts counts_by_state retained_reasons retained_counts tags_by_id project_mapping task_mapping
-record_mapping participant_generations authorization_generations field_values values_by_field schema_properties
-explicit_metadata properties answers source_revisions
-""".split())
 CAPABILITY_SUFFIXES = """
 cursor cursors token tokenhash bookmark secret password privatekey signedurl capability callback handle
 authorizationheader apikey signingkey credentials credential secretkey bearermaterial
@@ -70,15 +66,9 @@ objectbytesbase64 plaintext encodedbytes eventcursor accesscursor nextcursor cur
 ownerproof ownersignature bootstrapkey socketpath capabilities pairing challenge sessioncredential
 workspacebookmark localcapabilities bearermaterial accesssecret capabilitydigest nonce recoverykey enrollmentsecret
 """.split())
-LOCATORS = set("""
-path relative_path relativePath source_locator locator file_path local_path root_path output_path source_root
-snapshot_path icon_path preview_path url href
-""".split())
-ABSOLUTE_PRIVATE = {"relative_path", "relativePath", "local_path", "root_path", "source_root"}
-BACKUP_FIELDS = set("""
-data command_id error code details reason message command_outcome format manifest_sha256 operation_id status
-restore_supported writer_lease_seconds receipt_id incarnation source_incarnation source_store_id project_id retention_days
-""".split())
+REDACTION_FILE = EXPORT_REGISTRY / "redaction.json"
+REDACTION = json.loads(REDACTION_FILE.read_text())
+ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 ORCHESTRATION = frozenset("""
 id session_id principal session_authorization_generation execution_domain provider actor_display state started_at
 revision previous_orchestration_id resumed_from_orchestration_id missed_note_orchestration_ids missed_note_windows
@@ -114,22 +104,30 @@ def registry(name):
 
 
 def private_locator(name, value, schema):
-    text = value.lstrip().lower()
-    live = text.startswith(("file://", "data:", "bearer ")) or any(
-        f"{separator}{query}" in text for separator in "?&"
-        for query in ("x-amz-", "x-goog-", "signature=", "access_token=")
+    text = value.lstrip(REDACTION["whitespace"]).translate(ASCII_LOWER)
+    live = text.startswith(tuple(REDACTION["live_prefixes"])) or any(
+        f"{separator}{query}" in text for separator in REDACTION["query_separators"]
+        for query in REDACTION["query_prefixes"]
     )
     if name == "stored_path":
-        return live or any(part in {"", ".", ".."} for part in value.split("/")) or "\x00" in value
-    return name in LOCATORS and (live or text.startswith("/") and (
-        schema in {"command", "backup"} or name in ABSOLUTE_PRIVATE))
+        return live or any(unsafe_component(part) for part in value.split("/"))
+    return name in REDACTION["locators"] and (live or text.startswith("/") and (
+        schema in {"command", "backup"} or name in REDACTION["absolute_private"]))
+
+
+def unsafe_component(part):
+    return part in {"", ".", ".."} or "\0" in part or len(part.encode()) > REDACTION["component_bytes"]
+
+
+def private_control(char):
+    return any(start <= char <= end for start, end in REDACTION["controls"])
 
 
 def media_shape(obj, rule):
     if rule in ("media_item_target", "media_intake_row"):
         return rule
     if all(isinstance(obj.get(key), str) for key in ("import_command_id", "capture_state", "disposition")):
-        index = obj.get("source_index")
+        index = numeric_values(obj.get("source_index"))
         if type(index) is int and 0 <= index < 2**64:
             return "media_intake_row"
     if isinstance(obj.get("item_id"), str):
@@ -147,10 +145,10 @@ def media_shape(obj, rule):
 def scalar_map(value, allow_null):
     if not isinstance(value, dict):
         return None
-    return {key: portable_wire(item) for key, item in value.items()
-            if key.strip() and len(key.encode()) <= 256 and not any(unicodedata.category(c) == "Cc" for c in key)
+    return {key: item for key, item in value.items()
+            if key.strip(REDACTION["whitespace"]) and len(key.encode()) <= 256 and not any(map(private_control, key))
             and not LEGACY_CAPABILITY.search(key)
-            and (type(item) in (int, Decimal, float, bool) or (item is None and allow_null)
+            and (type(item) in (int, Decimal, float, bool, NumberToken) or (item is None and allow_null)
                  or (isinstance(item, str) and not LEGACY_CAPABILITY.search(item)))}
 
 
@@ -172,16 +170,16 @@ def child_rule(name, rule):
             return frozenset(("native_closure_ref", "cutover_ref"))
         if name == "takeover_notice":
             return frozenset(("message_id", "recipient_session_id", "deliveries", "delivery_status", "native_push"))
-    return "dynamic" if name in DYNAMIC_MAPS else "known"
+    return "dynamic" if name in registry("dynamic-fields.txt") else "known"
 
 
 def project_source(value, schema, rule="known"):
     if isinstance(value, list):
         return [project_source(item, schema, rule) for item in value]
     if not isinstance(value, dict):
-        return None if isinstance(value, str) and LEGACY_CAPABILITY.search(value) else portable_wire(value)
+        return None if isinstance(value, str) and LEGACY_CAPABILITY.search(value) else value
     allowed = None if rule == "dynamic" else (
-        rule if isinstance(rule, frozenset) else BACKUP_FIELDS if schema == "backup" else registry("fields.txt")
+        rule if isinstance(rule, frozenset) else registry("backup-fields.txt" if schema == "backup" else "fields.txt")
     )
     shape = media_shape(value, rule)
     result = {}
@@ -198,32 +196,38 @@ def project_source(value, schema, rule="known"):
 
 
 def check_projection(line, original, expected, default="retained"):
-    disposition = default if exact(portable_wire(original), expected) else "redacted"
+    disposition = default if exact(original, expected) else "redacted"
     require(line["disposition"] == disposition, "source projection disposition differs")
     return expected
 
 
-def verify_payload(raw, line, exported, *, family=None, kind=None):
+def event_projection(original, kind):
+    if (kind in EVENT_FIELDS or kind in registry("event-kinds.txt")) and isinstance(original, dict):
+        return project_source(original, "event", EVENT_FIELDS.get(kind, "known"))
+    return UNKNOWN_EVENT
+
+
+def verify_payload(raw, line, original, expected, *, event=False):
     epic = "payload_too_large" if len(raw.encode()) > 2_000_000 else "valid"
     require(line["source_epic_payload"] == epic, "source Epic eligibility differs")
-    original = decode(raw)
-    if kind is not None:
-        known = kind in EVENT_FIELDS or kind in registry("event-kinds.txt")
-        expected = project_source(original, "event", EVENT_FIELDS.get(kind, "known")) if (
-            known and isinstance(original, dict)
-        ) else UNKNOWN_EVENT
-        if not known or not isinstance(original, dict):
-            require(line["disposition"] == "redacted" and exact(exported, UNKNOWN_EVENT)
-                    and type(exported["result_redacted"]) is bool, "unknown event redaction differs")
-        else:
+    exported = line["body"]["data"]
+    if expected is UNKNOWN_EVENT:
+        require(line["disposition"] == "redacted" and isinstance(exported, dict)
+                and type(exported.get("result_redacted")) is bool,
+                "unknown event redaction differs")
+    else:
+        if event:
             require(line["disposition"] != "redacted" or not exact(exported, UNKNOWN_EVENT),
                     "unexpected unknown event redaction")
-            check_projection(line, original, expected)
-    else:
-        require(isinstance(original, dict), "invalid SQLite record data")
-        expected = check_projection(line, original, project_source(original, "record", family))
+        check_projection(line, original, expected)
     require(exact(exported, expected), "exported source payload differs")
-    return original
+
+
+def inspected(table, **columns):
+    report = Refusals()
+    check, row, prefix = inspect(columns, table, report)
+    report.finish()
+    return check, row, prefix
 
 
 def command_projection(original):
@@ -231,9 +235,9 @@ def command_projection(original):
     if original.get("attachment_read_expired") is True or (original.get("pruned") is True and "data" not in original):
         state = "attachment_read_expired" if original.get("attachment_read_expired") is True else "pruned"
         result = {state: True}
-        days = original.get("retention_days")
+        days = numeric_values(original.get("retention_days"))
         if type(days) is int and 0 <= days < 2**64:
-            result["retention_days"] = portable_wire(days)
+            result["retention_days"] = days
         return "tombstoned", "tombstoned", result
     body = original.get("data", original)
     body = body if isinstance(body, dict) else {}
@@ -243,7 +247,7 @@ def command_projection(original):
     )) and not backup
     result = project_source(original, "backup" if backup else "command")
     base = "redacted" if redacted else "retained"
-    state = "redacted" if not backup and not exact(portable_wire(original), result) else base
+    state = "redacted" if not backup and not exact(original, result) else base
     return state, base, result
 
 
@@ -258,7 +262,13 @@ def source_record(db, family, line):
     require(exact((kind, portable_wire(revision), project), (family, line["revision"], body["project_id"])),
             "record family, scope or revision differs")
     require(set(body) == {"project_id", "data"}, "unexpected record fields")
-    payload = verify_payload(raw, line, body["data"], family=family)
+    check, row, _ = inspected("records", type=kind, id=id_, project_id=project, revision=revision, data=raw)
+    payload = row["data"]
+    require(isinstance(payload, dict), "invalid SQLite record data")
+    expected = project_source(payload, "record", family)
+    check_record(check, row, expected)
+    check.report.finish()
+    verify_payload(raw, line, payload, expected)
     require(payload.get("id") == id_ and exact(payload.get("revision"), revision)
             and (payload.get("project_id") == project if project is not None else "project_id" not in payload),
             "SQLite record envelope differs")
@@ -278,17 +288,30 @@ def source_event(db, line):
             and exact((id_, *(body[key] for key in names)), source[:-1])
             and line["source_ordinal"] is None and line["revision"] is None, "event identity or scope differs")
     require(set(body) == {*names, "data"}, "unexpected event fields")
-    verify_payload(source[-1], line, body["data"], kind=source[4])
+    check, row, _ = inspected("events", id=source[0], seq=wire_integer(seq), data=source[-1],
+                              **dict(zip(names, source[1:-1], strict=True)))
+    expected = event_projection(row["data"], row["kind"])
+    check_event(check, row, expected)
+    check.report.finish()
+    verify_payload(source[-1], line, row["data"], expected, event=True)
     return source
 
 
 def source_command(db, label, line):
+    from operation_projection import check_source_error_binding
+
     principal, command = line["key"]
     source = db.execute("SELECT digest,result,rowid FROM commands WHERE principal=? AND command_id=?",
                         (principal, command)).fetchone()
     require(source is not None and source[0] == line["body"]["legacy_digest"], "legacy command digest differs")
     require(exact(line["source_ordinal"], str(source[2])), "legacy command source order differs")
-    disposition, _base, result = command_projection(decode(source[1]))
+    check, row, _ = inspected("commands", principal=principal, command_id=command, digest=source[0],
+                              result=source[1])
+    projection = command_projection(row["result"])
+    check_source_error_binding(db, principal, command, source[0], row["result"])
+    check_command(check, row, projection)
+    check.report.finish()
+    disposition, _, result = projection
     require(label == line["disposition"] == disposition and exact(
         line["body"], {"legacy_digest": source[0], "result": result}
     ), "legacy command result or disposition differs")
@@ -310,16 +333,15 @@ def source_metadata(db, label, line, incarnation):
         return (value,)
     row = db.execute("SELECT value FROM metadata WHERE key=?", (key,)).fetchone()
     require(row is not None, "metadata has no SQLite row")
-    raw, = row
+    check, decoded, _ = inspected("metadata", key=key, value=row[0])
+    expected = decoded["value"]
+    value = project_source(expected, "metadata")
+    check_metadata(check, decoded, label, value)
+    check.report.finish()
     if label in {"ticket-cleanup-backup-seen:", "triage-note-cutover:"}:
-        expected = str(wire_integer(raw))
-    elif label in {"incarnation", "ticket-cleanup-first:",
-                   "command-operation-purge-epoch", "command-operation-purge-epoch:"}:
-        expected = raw
-    else:
-        expected = decode(raw)
-    projected = check_projection(line, expected, project_source(expected, "metadata"))
-    body = {"value": projected}
+        value = expected = str(wire_integer(expected))
+    check_projection(line, expected, value)
+    body = {"value": value}
     if label == "command-operation:":
         from operation_projection import source_operation_evidence
         body.update(source_operation_evidence(db, key, expected, incarnation))
@@ -365,14 +387,15 @@ def source_counts(db):
 
 
 def lines(stream):
-    while data := stream.readline(MAX_LINE + 1):
-        require(len(data) <= MAX_LINE and data.endswith(b"\n"), "invalid NDJSON frame")
+    limit = LIMITS["sealed_line_bytes"]
+    while data := stream.readline(limit + 1):
+        require(len(data) <= limit and data.endswith(b"\n"), "invalid NDJSON frame")
         yield data
 
 
 def check_staged(staged, data, line, table, ordinal):
     source_order = line["source_ordinal"] if table == "records" else None
-    require(exact(staged, [ordinal, canonical([table, line["key"]]).hex(),
+    require(exact(staged, [ordinal, canonical_identity(table, line["key"]).hex(),
                           wire_integer(source_order) if source_order is not None else None, data[:-1].hex()]),
             "PostgreSQL staged bytes, identity or ordinal differs")
 
@@ -397,6 +420,7 @@ class Streams:
                 actual_records[name] = sum(family["counts"].values())
             result = self.family(root, family, counts["cursors"])
             output.append(result)
+            report("sealed-families", len(output), "families")
             totals[table] += result["rows"]
         require(totals == Counter(counts), "SQLite and export table counts differ")
         require(+actual_records == Counter(record_counts), "SQLite and export record counts differ")
@@ -426,12 +450,15 @@ class Streams:
             for index, (data, staged) in enumerate(paired, 1):
                 require(data is not None, "unexpected PostgreSQL staged row")
                 line, previous = self.line(family, data, previous, source_hash)
+                if self.ledger is not None and self.ledger.refusals is not None:
+                    staged_frame(self.ledger.refusals, table, label, index, line, len(data))
                 if target_rows is not None:
                     check_staged(staged, data, line, table, index)
                 file_hash.update(data)
                 actual[line["disposition"]] += 1
                 bytes_ += len(data)
                 largest = max(largest, len(data))
+                pulse("sealed-rows", "rows", every=8192)
         require(file_hash.hexdigest() == family["sha256"] and exact(dict(actual), family["counts"])
                 and bytes_ == wire_integer(self.bundle.files[path]["bytes"]), "family digest, size or dispositions differ")
         return self.family_result(family, source_hash.hexdigest(), sum(actual.values()), bytes_, largest)
@@ -443,8 +470,8 @@ class Streams:
                 "target_staged_sha256": family["sha256"] if self.target is not None else None}
 
     def line(self, family, data, previous, source_hash):
-        line = decode(data)
-        require(set(line) == LINE_KEYS and canonical(line) + b"\n" == data, "noncanonical export line")
+        line = record_line(data)
+        require(isinstance(line, dict) and set(line) == LINE_KEYS, "noncanonical export line")
         table, label = family["table"], family["label"]
         key = (wire_integer(line["key"][0]),) if table == "events" else tuple(line["key"])
         require(previous is None or previous < key, "record key order or uniqueness differs")

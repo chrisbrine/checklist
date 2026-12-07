@@ -1,8 +1,12 @@
 use super::*;
-use crate::identity::owner::credential_identity;
+use crate::identity::owner::{credential_identity, project_generation};
 use checklist_store_identity_service::assembly::{
     live_actions::{owner_task_project, workflow_grant},
     source_archives::SourceArchiveInput,
+};
+
+use checklist_store_owner_service::owner_inbox::{
+    OwnerReviewRead, TicketHistory, extend_ticket_history, review_projection,
 };
 
 impl IdentityService {
@@ -130,7 +134,43 @@ impl IdentityService {
             result["task"]["t3"] =
                 crate::agents::t3::ticket_hint(db, self.t3_origin(), project, &id).await?;
         }
+        if input.owner && input.args["detail_level"] == "full" {
+            self.owner_ticket_history(db, input, &id, &mut result)
+                .await?;
+        }
         Ok(result)
+    }
+    async fn owner_ticket_history(
+        &self,
+        db: &mut PgConnection,
+        input: &WorkflowRead<'_>,
+        task: &str,
+        result: &mut Value,
+    ) -> Result<(), ReadError> {
+        let subject = input.subject;
+        let grant = project_generation(db, subject, input.project).await?;
+        let identity = self.store.identity;
+        let key = TicketHistory::cursor_key(&self.store.admission_key, identity);
+        let binding = json!([
+            identity.incarnation,
+            subject.issuer_id(),
+            subject.principal(),
+            subject.generation(),
+            subject.authority_epoch(),
+            grant
+        ]);
+        extend_ticket_history(
+            db,
+            &key,
+            TicketHistory {
+                project: input.project,
+                task,
+                args: input.args,
+                binding,
+            },
+            result,
+        )
+        .await
     }
     async fn review_context_projection(
         &self,
@@ -141,7 +181,19 @@ impl IdentityService {
             .as_str()
             .ok_or(Error::InvalidInput)?;
         if input.owner {
-            return self.owner_review_projection(db, input, request).await;
+            return review_projection(
+                &crate::review::direction_proof(&self.store),
+                db,
+                OwnerReviewRead {
+                    project: input.project,
+                    request,
+                    principal: input.subject.principal(),
+                    args: input.args,
+                    method: input.method,
+                    archives: input.archives,
+                },
+            )
+            .await;
         }
         if input.method == "review_prepare" {
             crate::review::prepare_review_with_archives(
@@ -162,37 +214,6 @@ impl IdentityService {
                 input.archives,
             )
             .await
-        }
-    }
-    async fn owner_review_projection(
-        &self,
-        db: &mut PgConnection,
-        input: &WorkflowRead<'_>,
-        request: &str,
-    ) -> Result<Value, ReadError> {
-        let principal = input.subject.principal();
-        if input.method == "review_context"
-            && input.args.as_object().is_some_and(|args| {
-                args.keys()
-                    .all(|key| matches!(key.as_str(), "review_request_id" | "project_id"))
-            })
-        {
-            crate::owner_inbox::review_context(&self.store, db, input.project, request, principal)
-                .await
-        } else {
-            let mut result = crate::review::owner_context_with_archives(
-                db,
-                input.project,
-                request,
-                input.args,
-                principal,
-                input.archives,
-            )
-            .await?;
-            if input.method == "review_prepare" {
-                result["mode"] = json!("copy_instruction");
-            }
-            Ok(result)
         }
     }
     async fn batch_projection(

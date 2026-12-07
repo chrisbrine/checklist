@@ -39,7 +39,7 @@ store or routes the action to a different server.
 | checklist-store-project-transfer | Project transfer serialization, staged objects, leased execution and materialization. | checklist-domain, checklist-object-operations, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-projects |
 | checklist-store-projects | Project metadata, effective policy, Epics and transaction-local project attribution. | checklist-domain, checklist-store-core, checklist-store-cursors, checklist-store-events |
 | checklist-store-queues | Durable job enqueueing on the admitted domain transaction. | checklist-store-core |
-| checklist-store-records | Portable import, backup and protected restore records. | checklist-domain, checklist-object-recovery, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-queues |
+| checklist-store-records | Portable import, backup and protected restore records. | checklist-domain, checklist-object-recovery, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-queues, checklist-move-json |
 | checklist-store-records-service | Admitted backup, restore and retention operations and runner transactions. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-events, checklist-store-identity, checklist-store-identity-access, checklist-store-records, checklist-store-retention, checklist-store-retention-effects |
 | checklist-store-retention | Archive, purge and retention plan execution over a scoped transaction. | checklist-domain, checklist-store-admission, checklist-store-core, checklist-store-cursors, checklist-store-events, checklist-store-project-transfer, checklist-store-projects, checklist-store-retention-effects, checklist-store-tickets |
 | checklist-store-retention-effects | Retention policies, removal fences, cancellation and cleanup preview updates. | checklist-domain, checklist-store-core |
@@ -67,7 +67,8 @@ store or routes the action to a different server.
 | checklist-cli-native-codex | Codex CLI and desktop observations and capability checks | checklist-cli-native-claude, checklist-cli-native-proof, checklist-client |
 | checklist-cli-native-proof | Shared desktop lifecycle proof and macOS process observations | checklist-client |
 | checklist-cli-capture | Source capture and machine-signed registration | checklist-client, dev:checklist-client |
-| checklist-cli-move | Offline legacy store export and migration import |  |
+| checklist-cli-move | Offline legacy store export and migration import. | checklist-move-json |
+| checklist-move-json | Exact numeric JSON for legacy move export, staging and projection. |  |
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
@@ -177,7 +178,7 @@ does not change observable behavior.
 ## Clients and native work
 
 - The Swift app keeps native views, accessible interaction, view state, drafts, file picking
-  and preview, Keychain and Secure Enclave enrollment, and intentional local native actions.
+  and preview, private owner credential files and Secure Enclave enrollment, and intentional local native actions.
   It sends network requests through a transport adapter with current view cancellation and
   reloads an affected projection after SSE. Define draft scope as server ID, incarnation,
   project and entity. Preserve drafts on disconnect and require confirmation before rebinding

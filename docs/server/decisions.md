@@ -79,8 +79,8 @@ through that private listener and strip untrusted forwarded identity. Authentica
 comes from the application credential or exact signed transfer grant.
 Figment precedence is compiled defaults, one TOML file, then `CHECKLIST_SERVER_` environment
 overrides. Read secret file paths from config. Bind and endpoint errors fail startup. Use
-Keychain through the native Security framework on Mac and private file/descriptor storage
-on Linux. Avoid desktop keyring daemons in containers.
+private owner credential files and Secure Enclave signing on Mac and private file/descriptor
+storage on Linux. Avoid desktop keyring daemons in containers.
 
 Use RMCP with defaults narrowed to the wire features in the [API](api.md). The modern
 transport and its compatibility mode are qualification gates. No JSON-RPC adapter may
@@ -109,3 +109,13 @@ No Linux static-link requirement applies to Mach-O. Sources checked 1 December 2
 [Zig release](https://ziglang.org/download/),
 [cargo-zigbuild targets](https://github.com/rust-cross/cargo-zigbuild),
 [Rust target support](https://doc.rust-lang.org/rustc/platform-support.html).
+
+
+## Owner device prompts (4 December 2026)
+
+The owner requires the paired Mac app to reconnect automatically and use its Secure Enclave
+signing key without Touch ID, passwords or other user-presence prompts. The same device key
+signs owner actions and the cutover approval. Promotion registers the device, then the app
+obtains its first refresh credential with that key. Any program running as the owner on the
+Mac can read the credential record and use the key. This is the same account-level exposure
+as the legacy Mac service and CL-374. See [owner devices](auth.md#owner-devices).

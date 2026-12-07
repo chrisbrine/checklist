@@ -1,9 +1,12 @@
-use super::{Page, opt_pg_text, pg_text, read_projected_line, split};
+use super::target::{ReadScalar as _, Target, WriteQuery as _};
+use super::{Page, opt_pg_text, pg_text, source_row, split};
+use crate::importer::project::sql_json;
 use crate::importer::{
     Error, Importer, Result,
-    bundle::{Line, timestamp},
+    bundle::{Bundle, Line, timestamp},
     digest_text,
 };
+use checklist_move_json as wire;
 use serde_json::Value;
 use sqlx::{PgConnection, Postgres, Transaction};
 use std::collections::HashSet;
@@ -12,7 +15,8 @@ use uuid::Uuid;
 
 fn receipt_ordinal(row: &Line, ordinals: &mut HashSet<i64>) -> Result<i64> {
     let ordinal = row
-        .ordinal()?
+        .ordinal()
+        .map_err(Error::Invalid)?
         .ok_or(Error::Invalid("legacy command source ordinal"))?;
     if !ordinals.insert(ordinal) {
         return Err(Error::Conflict("duplicate legacy command source ordinal"));
@@ -23,73 +27,126 @@ fn receipt_ordinal(row: &Line, ordinals: &mut HashSet<i64>) -> Result<i64> {
 mod operations;
 mod retention;
 
+pub(super) use retention::Marks;
+
 impl Importer {
     pub(super) async fn project_receipts(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-        let marks = retention::Marks::read(tx).await?;
+        let marks = Marks::read(&mut Target::Live(tx)).await?;
         sqlx::query(
             "CREATE TEMP TABLE move_receipt_names (id uuid PRIMARY KEY,name text COLLATE \"C\" NOT NULL)
              ON COMMIT DROP",
         ).execute(&mut **tx).await?;
         let mut command_ordinals = HashSet::new();
-        for family in self
+        for path in self
             .bundle
             .families
             .iter()
             .filter(|f| f.table == "commands")
+            .filter_map(|f| f.path.as_deref())
         {
-            let Some(path) = &family.path else {
-                continue;
-            };
-            self.project_receipt_stream(tx, path, &marks, &mut command_ordinals)
+            Page::new(path)
+                .each(tx, async |db, row| {
+                    project_receipt(
+                        &mut Target::Live(db),
+                        &row,
+                        &marks,
+                        &mut command_ordinals,
+                        self.bundle.incarnation,
+                    )
+                    .await
+                })
                 .await?;
         }
         Ok(())
     }
 
-    async fn project_receipt_stream(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        path: &str,
-        marks: &retention::Marks,
-        ordinals: &mut HashSet<i64>,
-    ) -> Result<()> {
-        let mut page = Page::new(path);
-        while let Some(lines) = page.next(tx).await? {
-            for row in lines {
-                let ordinal = receipt_ordinal(&row, ordinals)?;
-                self.project_receipt(tx, &row, marks, ordinal).await?;
-            }
-        }
-        Ok(())
+    pub(super) async fn project_backup_history(&self, db: &mut PgConnection) -> Result<()> {
+        Page::new(self.bundle.metadata_path("backup-generation:"))
+            .each(db, async |db, row| {
+                project_backup_generation(&mut Target::Live(db), &row, self.bundle.captured_at)
+                    .await
+            })
+            .await?;
+        Page::new(self.bundle.metadata_path("backup-historical-catalog:"))
+            .each(db, async |db, row| {
+                project_backup_catalog(&mut Target::Live(db), &row).await
+            })
+            .await
     }
+}
 
-    async fn project_receipt(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        row: &Line,
-        marks: &retention::Marks,
-        ordinal: i64,
-    ) -> Result<()> {
+pub(super) async fn project_receipt(
+    target: &mut Target<'_>,
+    row: &Line,
+    marks: &Marks,
+    ordinals: &mut HashSet<i64>,
+    incarnation: Uuid,
+) -> Result<()> {
+    let ordinal = receipt_ordinal(row, ordinals)?;
+    let source = ReceiptFields::read(row)?;
+    if let Some(original) = source.reported_command.filter(|id| *id != source.command) {
+        operations::check_error_identity(target, &source, original).await?;
+    }
+    reserve(target, source.command).await?;
+    let (inline, parts, deadline) = if source.expired {
+        (None, None, None)
+    } else {
+        let deadline = marks.deadline(Some(ordinal))?;
+        let (inline, parts) = split(target, source.result).await?;
+        (inline, parts, deadline)
+    };
+    sqlx::query(include_str!(
+        "statements/project_receipt_insert_commands.sql"
+    ))
+    .bind(source.principal)
+    .bind(source.command)
+    .bind(source.scope)
+    .bind(source.method)
+    .bind(source.legacy_digest)
+    .bind(incarnation)
+    .bind(source.state)
+    .bind(inline)
+    .bind(parts)
+    .bind(source.outcome)
+    .bind(source.committed)
+    .bind(deadline)
+    .write(target)
+    .await
+    .map(|_| ())
+}
+
+struct ReceiptFields<'a> {
+    command: &'a str,
+    principal: &'a str,
+    reported_command: Option<&'a str>,
+    result: &'a Value,
+    scope: Option<&'a str>,
+    method: Option<&'a str>,
+    legacy_digest: &'a str,
+    outcome: Option<&'a str>,
+    expired: bool,
+    state: &'static str,
+    committed: bool,
+}
+
+impl<'a> ReceiptFields<'a> {
+    fn read(row: &'a Line) -> Result<Self> {
         let command = pg_text(&row.key[1])?;
         let principal = pg_text(&row.key[0])?;
-        reserve(tx, command).await?;
         let result = &row.body["result"];
         let scope = opt_pg_text(&result["project_id"])?;
         let method = opt_pg_text(&result["method"])?;
         let reported_command = opt_pg_text(&result["command_id"])?;
-        if reported_command.is_some_and(|id| id != command) {
-            return Err(Error::Conflict("saved command identity"));
-        }
         let legacy_digest = pg_text(&row.body["legacy_digest"])?;
         let outcome = opt_pg_text(&result["error"]["code"])?;
         let expired = row.disposition == "tombstoned";
-        let deadline = if expired {
-            None
-        } else {
-            marks.deadline(Some(ordinal))?
-        };
+        let pruned = result["pruned"] == true;
+        let retired_read = result["attachment_read_expired"] == true;
+        if expired && (reported_command.is_some() || pruned == retired_read) {
+            return Err(Error::Unproved("legacy command tombstone marker"));
+        }
         let (state, committed) = if expired {
-            ("expired", result["pruned"] == true)
+            ("expired", pruned)
         } else if outcome.is_some() {
             ("failed", false)
         } else {
@@ -98,113 +155,127 @@ impl Importer {
         if !expired && !result["error"].is_null() && outcome.is_none() {
             return Err(Error::Unproved("legacy error receipt code"));
         }
-        let (inline, parts) = if expired {
-            (None, None)
-        } else {
-            split(tx, result).await?
-        };
-        sqlx::query(
-                        "INSERT INTO checklist.commands
-                            (principal,command_id,project_id,method,legacy_digest,incarnation,state,result,
-                             payload_id,outcome_code,semantic_committed,replay_until)
-                         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
-                    ).bind(principal).bind(command).bind(scope).bind(method).bind(legacy_digest)
-                        .bind(self.bundle.incarnation).bind(state).bind(inline).bind(parts).bind(outcome)
-                        .bind(committed).bind(deadline).execute(&mut **tx).await?;
-        Ok(())
-    }
-
-    pub(super) async fn project_backup_history(&self, db: &mut PgConnection) -> Result<()> {
-        let mut page = Page::new("records/metadata--backup-generation.ndjson");
-        while let Some(rows) = page.next(db).await? {
-            for row in rows {
-                self.project_backup_generation(db, &row).await?;
-            }
-        }
-        project_backup_catalogs(db).await?;
-        Ok(())
-    }
-
-    async fn project_backup_generation(&self, db: &mut PgConnection, row: &Line) -> Result<()> {
-        let id = pg_text(&row.key[0])?
-            .strip_prefix("backup-generation:")
-            .ok_or(Error::Invalid("backup generation key"))?;
-        let source = &row.body["value"];
-        if source["operation_id"] != id {
-            return Err(Error::Conflict("backup generation identity"));
-        }
-        let created = optional_time(&source["created_at"])?
-            .or(optional_time(&source["completed_at"])?)
-            .unwrap_or(self.bundle.captured_at);
-        let source_digest = opt_pg_text(&source["manifest_sha256"])?
-            .map(digest_text)
-            .transpose()?;
-        let mut details = source.clone();
-        details["historical_backup"] = true.into();
-        sqlx::query(
-                    "INSERT INTO checklist.backup_generations (id,revision,state,created_at,completed_at,
-                        manifest_sha256,applied_event_head,object_count,logical_bytes,pinned,details)
-                     VALUES ($1,1,'historical',$2,$3,$4,$5,$6,$7,$8,$9)",
-                ).bind(id).bind(created).bind(optional_time(&source["completed_at"])?)
-                    .bind(source_digest.as_ref().map(|sha| &sha[..]))
-                    .bind(source["applied_event_head"].as_i64()).bind(source["object_count"].as_i64())
-                    .bind(source["logical_bytes"].as_i64()).bind(source["pinned"] == true)
-                    .bind(&details).execute(&mut *db).await?;
-        Ok(())
+        Ok(Self {
+            command,
+            principal,
+            reported_command,
+            result,
+            scope,
+            method,
+            legacy_digest,
+            outcome,
+            expired,
+            state,
+            committed,
+        })
     }
 }
 
-async fn project_backup_catalogs(db: &mut PgConnection) -> Result<()> {
-    let mut page = Page::new("records/metadata--backup-historical-catalog.ndjson");
-    while let Some(rows) = page.next(db).await? {
-        for row in rows {
-            let key = pg_text(&row.key[0])?;
-            let body = &row.body["value"];
-            if !key.starts_with("backup-historical-catalog:") || !body.is_object() {
-                return Err(Error::Invalid("historical backup catalog receipt"));
-            }
-            let (inline, payload) = split(db, body).await?;
-            sqlx::query(
-                "INSERT INTO checklist.internal_receipts (id,family,revision,state,details,payload_id)
-                 VALUES ($1,'legacy_backup_catalog',1,'historical',COALESCE($2,'{}'::jsonb),$3)",
-            )
-            .bind(key).bind(inline).bind(payload).execute(&mut *db).await?;
-        }
+fn saved_source_receipt(source: ReceiptFields<'_>, incarnation: Uuid) -> Saved {
+    Saved {
+        digest: source.legacy_digest.into(),
+        state: source.state.into(),
+        committed: source.committed,
+        scope: source.scope.map(str::to_owned),
+        method: source.method.map(str::to_owned),
+        incarnation,
+        result: (!source.expired).then(|| source.result.clone()),
+        result_json: None,
     }
+}
+
+pub(super) async fn check_metadata(
+    target: &mut Target<'_>,
+    family: &str,
+    row: &Line,
+    bundle: &Bundle,
+) -> Result<()> {
+    match family {
+        "backup-generation:" => project_backup_generation(target, row, bundle.captured_at).await,
+        "backup-historical-catalog:" => project_backup_catalog(target, row).await,
+        "command_retention_marks" => Marks::parse(&row.body["value"]).map(|_| ()),
+        "command-operation:" => operations::project_operation(target, row, bundle).await,
+        _ => Ok(()),
+    }
+}
+
+async fn project_backup_generation(
+    db: &mut Target<'_>,
+    row: &Line,
+    captured_at: OffsetDateTime,
+) -> Result<()> {
+    let id = pg_text(&row.key[0])?
+        .strip_prefix("backup-generation:")
+        .ok_or(Error::Invalid("backup generation key"))?;
+    let source = &row.body["value"];
+    if source["operation_id"] != id {
+        return Err(Error::Conflict("backup generation identity"));
+    }
+    let created = optional_time(&source["created_at"])?
+        .or(optional_time(&source["completed_at"])?)
+        .unwrap_or(captured_at);
+    let source_digest = opt_pg_text(&source["manifest_sha256"])?
+        .map(digest_text)
+        .transpose()?;
+    let mut details = source.clone();
+    details["historical_backup"] = true.into();
+    sqlx::query(include_str!(
+        "statements/project_backup_generation_insert.sql"
+    ))
+    .bind(id)
+    .bind(created)
+    .bind(optional_time(&source["completed_at"])?)
+    .bind(source_digest.as_ref().map(|sha| &sha[..]))
+    .bind(source["applied_event_head"].as_i64())
+    .bind(source["object_count"].as_i64())
+    .bind(source["logical_bytes"].as_i64())
+    .bind(source["pinned"] == true)
+    .bind(sql_json(&details))
+    .write(db)
+    .await?;
+    Ok(())
+}
+
+async fn project_backup_catalog(db: &mut Target<'_>, row: &Line) -> Result<()> {
+    let key = pg_text(&row.key[0])?;
+    let body = &row.body["value"];
+    if !key.starts_with("backup-historical-catalog:") || !body.is_object() {
+        return Err(Error::Invalid("historical backup catalog receipt"));
+    }
+    let (inline, payload) = split(db, body).await?;
+    sqlx::query(
+        "INSERT INTO checklist.internal_receipts (id,family,revision,state,details,payload_id)
+         VALUES ($1,'legacy_backup_catalog',1,'historical',COALESCE($2,'{}'::jsonb),$3)",
+    )
+    .bind(key)
+    .bind(inline)
+    .bind(payload)
+    .write(db)
+    .await?;
     Ok(())
 }
 
 pub(super) async fn read_metadata(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     label: &str,
     key: &str,
 ) -> Result<Option<Value>> {
-    let identity = crate::importer::canonical(&("metadata", [key]))?;
-    let body: Option<Vec<u8>> = sqlx::query_scalar(
-        "SELECT line FROM checklist.move_import_rows WHERE part=$1 AND identity=$2",
-    )
-    .bind(format!("records/metadata--{label}.ndjson"))
-    .bind(identity)
-    .fetch_optional(db)
-    .await?;
-    body.map(|raw| read_projected_line(&raw).map(|mut row| row.body["value"].take()))
-        .transpose()
+    Ok(source_row(db, "metadata", label, key)
+        .await?
+        .map(|mut row| row.body["value"].take()))
 }
 
-async fn reserve(db: &mut PgConnection, id: &str) -> Result<()> {
+async fn reserve(db: &mut Target<'_>, id: &str) -> Result<()> {
     let uuid = Uuid::parse_str(id).map_err(|_| Error::Invalid("legacy command UUID"))?;
-    let exact: bool = sqlx::query_scalar(
-        "WITH seen AS (
-            INSERT INTO pg_temp.move_receipt_names (id,name) VALUES ($1,$2)
-            ON CONFLICT (id) DO UPDATE SET name=excluded.name
-            WHERE move_receipt_names.name=excluded.name RETURNING id
-         ), reserved AS (
-            INSERT INTO checklist.legacy_command_ids SELECT id FROM seen ON CONFLICT DO NOTHING
-         ) SELECT EXISTS (SELECT FROM seen)",
-    )
+    let dry_exact = db
+        .source()
+        .is_none_or(|source| source.reserve_command(uuid, id));
+    let exact: bool = sqlx::query_scalar(include_str!(
+        "statements/reserve_with_move_receipt_names.sql"
+    ))
     .bind(uuid)
     .bind(id)
-    .fetch_one(db)
+    .read_one(db, dry_exact)
     .await?;
     if !exact {
         return Err(Error::Conflict("differently spelled legacy command UUID"));
@@ -220,30 +291,40 @@ pub(super) struct Saved {
     pub scope: Option<String>,
     method: Option<String>,
     incarnation: Uuid,
+    #[sqlx(skip)]
     pub result: Option<Value>,
-    payload_id: Option<Uuid>,
+    result_json: Option<String>,
 }
 
 pub(super) async fn read_receipt(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     principal: &str,
     command: &str,
 ) -> Result<Option<Saved>> {
-    let receipt: Option<Saved> = sqlx::query_as(
-        "SELECT legacy_digest AS digest,state,semantic_committed AS committed,project_id::text AS scope,
-                method,incarnation,result::jsonb AS result,payload_id
-         FROM checklist.commands WHERE principal=$1 AND command_id=$2",
-    ).bind(principal).bind(command).fetch_optional(&mut *db).await?;
-    let Some(mut receipt) = receipt else {
-        return Ok(None);
-    };
-    if let Some(payload) = receipt.payload_id {
-        let bytes: Vec<u8> = sqlx::query_scalar(
-            "SELECT string_agg(data,''::bytea ORDER BY ordinal) FROM checklist.payload_parts WHERE payload_id=$1",
-        ).bind(payload).fetch_one(db).await?;
-        receipt.result = Some(crate::importer::parse(&bytes)?);
+    if let Some(source) = db.source() {
+        let incarnation = source.bundle.incarnation;
+        let Some(row) = source.command(principal, command)? else {
+            return Ok(None);
+        };
+        let fields = ReceiptFields::read(&row)?;
+        return Ok(Some(saved_source_receipt(fields, incarnation)));
     }
-    Ok(Some(receipt))
+    let receipt = sqlx::query_as(include_str!("statements/read_receipt_select_commands.sql"))
+        .bind(principal)
+        .bind(command)
+        .fetch_optional(db.live().expect("live move source"))
+        .await?;
+    receipt
+        .map(|mut receipt: Saved| {
+            receipt.result = receipt
+                .result_json
+                .take()
+                .as_deref()
+                .map(wire::decode_value)
+                .transpose()?;
+            Ok(receipt)
+        })
+        .transpose()
 }
 
 pub(super) fn optional_time(value: &Value) -> Result<Option<OffsetDateTime>> {
@@ -254,9 +335,24 @@ pub(super) fn optional_time(value: &Value) -> Result<Option<OffsetDateTime>> {
     }
 }
 
+/// These Swift records stored Date.timeIntervalSince1970. Their JSON details
+/// keep the original decimal token. Only the typed expiry is rounded.
+pub(super) fn legacy_expiry(value: &Value) -> Result<Option<OffsetDateTime>> {
+    let Some(seconds) = value.as_f64() else {
+        return optional_time(value);
+    };
+    if !seconds.is_finite() {
+        return Err(Error::Invalid("legacy expiry timestamp"));
+    }
+    let micros = (seconds * 1_000_000.0).round() as i128;
+    OffsetDateTime::from_unix_timestamp_nanos(micros.saturating_mul(1000))
+        .map(Some)
+        .map_err(|_| Error::Invalid("legacy expiry timestamp"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Error, HashSet, Line, receipt_ordinal};
+    use super::{Error, HashSet, Line, ReceiptFields, receipt_ordinal};
     use serde_json::{Value, json};
 
     #[test]
@@ -277,5 +373,32 @@ mod tests {
             receipt_ordinal(&row, &mut seen),
             Err(Error::Conflict("duplicate legacy command source ordinal"))
         ));
+    }
+
+    #[test]
+    fn tombstone_marker_distinguishes_attachment_expiry_from_proved_prune() {
+        let mut row = Line {
+            key: vec![json!("owner"), json!("command")],
+            revision: Value::Null,
+            disposition: "tombstoned".into(),
+            source_ordinal: json!("1"),
+            source_epic_payload: Value::Null,
+            body: json!({"legacy_digest": "1".repeat(64)}),
+        };
+        for (result, expected) in [
+            (json!({"pruned":true}), Some(true)),
+            (json!({"attachment_read_expired":true}), Some(false)),
+            (json!({}), None),
+            (json!({"pruned":true, "command_id":"command"}), None),
+            (json!({"pruned":true, "attachment_read_expired":true}), None),
+        ] {
+            row.body["result"] = result;
+            assert_eq!(
+                ReceiptFields::read(&row).map(|receipt| (receipt.state, receipt.committed)),
+                expected
+                    .map(|committed| ("expired", committed))
+                    .ok_or(Error::Unproved("legacy command tombstone marker"))
+            );
+        }
     }
 }

@@ -96,6 +96,29 @@ async fn garage(db: &mut PgConnection) {
             .strip_prefix("move-")
             .is_some_and(|id| id.len() == 32 && Uuid::try_parse(id).is_ok())
     );
+    let request: Value = serde_json::from_reader(io::stdin().lock()).unwrap();
+    let key = Path::parse(request["key"].as_str().unwrap()).unwrap();
+    let body = request["put"].as_array();
+    let scoped: bool = sqlx::query_scalar(
+        "WITH destination AS (
+             SELECT 'system/imports/'||target_incarnation||'/'||encode(manifest_digest,'hex')||'/' AS prefix
+               FROM checklist.move_import WHERE bucket=$2
+         )
+         SELECT EXISTS (SELECT FROM destination WHERE
+             (NOT $3 AND $1=prefix||'namespace') OR
+             EXISTS (SELECT FROM checklist.move_import_objects o WHERE o.object_key=$1
+                       AND (NOT $3 OR o.object_key=prefix||encode(o.digest,'hex'))))",
+    )
+    .bind(key.as_ref())
+    .bind(&bucket)
+    .bind(body.is_some())
+    .fetch_one(&mut *db)
+    .await
+    .unwrap();
+    assert!(
+        scoped,
+        "fixture Garage key is outside the admitted destination scope"
+    );
     let profile = GarageFixture::from_gate(bucket);
     let store = AmazonS3Builder::new()
         .with_endpoint(profile.endpoint)
@@ -106,22 +129,7 @@ async fn garage(db: &mut PgConnection) {
         .with_secret_access_key(profile.secret)
         .build()
         .unwrap();
-    let request: Value = serde_json::from_reader(io::stdin().lock()).unwrap();
-    let key = Path::parse(request["key"].as_str().unwrap()).unwrap();
-    let scoped: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM checklist.move_import WHERE
-           starts_with($1,'system/imports/'||target_incarnation||'/'||encode(manifest_digest,'hex')||'/'))",
-    ).bind(key.as_ref()).fetch_one(&mut *db).await.unwrap();
-    assert!(scoped, "fixture Garage key belongs to another destination");
-    if let Some(body) = request["put"].as_array() {
-        let staged: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM checklist.move_import_objects WHERE object_key=$1)",
-        )
-        .bind(key.as_ref())
-        .fetch_one(&mut *db)
-        .await
-        .unwrap();
-        assert!(staged, "fixture may replace only its staged object");
+    if let Some(body) = body {
         let bytes: Vec<u8> = body
             .iter()
             .map(|byte| u8::try_from(byte.as_u64().unwrap()).unwrap())

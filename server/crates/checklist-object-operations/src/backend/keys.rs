@@ -73,6 +73,13 @@ impl Locator {
             })
     }
 
+    pub(super) fn is_import_blob(&self) -> bool {
+        let parts: Vec<_> = self.key.split('/').collect();
+        matches!(parts.as_slice(), ["system", "imports", incarnation, manifest, blob]
+            if Uuid::parse_str(incarnation).is_ok_and(|id| id.to_string() == *incarnation)
+                && lowercase_sha256(manifest) && lowercase_sha256(blob))
+    }
+
     fn is_portable(&self) -> bool {
         matches!(
             self.key.split('/').collect::<Vec<_>>().as_slice(),
@@ -113,6 +120,13 @@ fn segment(part: &str) -> bool {
         && part != ".."
         && !part.contains(['%', '\\'])
         && !part.chars().any(char::is_control)
+}
+
+fn lowercase_sha256(part: &str) -> bool {
+    part.len() == 64
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 // Garage bucket aliases admit lowercase ASCII, digits and interior hyphens.

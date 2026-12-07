@@ -1,4 +1,7 @@
 use super::*;
+use checklist_api::base::limits::{
+    McpInputError, ORDINARY_FRAME_BYTES, mcp_tool_body_limit, read_mcp_body,
+};
 
 struct Exchange<'a> {
     registry: &'a Registry,
@@ -72,38 +75,34 @@ async fn read_body(
     headers: &HeaderMap,
     body: Body,
 ) -> Result<Bytes, Response> {
-    let limit = if single(headers, "mcp-name").ok().flatten() == Some("message_send") {
-        516 * 1024
-    } else {
-        256 * 1024
-    };
-    let Ok(bytes) = to_bytes(body, limit).await else {
-        return Err(registry.fail(
-            ext,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PAYLOAD_TOO_LARGE",
-            json!({}),
-        ));
-    };
-    if checklist_api::base::limits::decoded_json_charge(&bytes, 2 * 1024 * 1024).is_err() {
-        return Err(registry.fail(
-            ext,
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "PAYLOAD_TOO_LARGE",
-            json!({}),
-        ));
-    }
-    if serde_json::from_slice::<checklist_api::identity::StrictJson>(&bytes).is_err() {
-        return Err(rpc_error(
-            registry,
-            ext,
-            None,
-            -32700,
-            "Invalid JSON",
-            StatusCode::BAD_REQUEST,
-        ));
-    }
-    Ok(bytes)
+    let limit = single(headers, "mcp-name")
+        .ok()
+        .flatten()
+        .map_or(ORDINARY_FRAME_BYTES, mcp_tool_body_limit);
+    read_mcp_body(body, limit, parse_mcp_json)
+        .await
+        .map_err(|error| match error {
+            McpInputError::TooLarge => registry.fail(
+                ext,
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "PAYLOAD_TOO_LARGE",
+                json!({}),
+            ),
+            McpInputError::InvalidJson => rpc_error(
+                registry,
+                ext,
+                None,
+                -32700,
+                "Invalid JSON",
+                StatusCode::BAD_REQUEST,
+            ),
+        })
+}
+
+fn parse_mcp_json(raw: &[u8]) -> Option<Value> {
+    serde_json::from_slice::<checklist_api::identity::StrictJson>(raw)
+        .ok()
+        .map(|json| json.0)
 }
 
 impl Exchange<'_> {
@@ -119,11 +118,7 @@ impl Exchange<'_> {
         let Ok(rpc) = serde_json::from_slice::<Rpc<'_>>(bytes) else {
             return invalid();
         };
-        let valid_id = rpc
-            .id
-            .as_ref()
-            .is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64());
-        if rpc.jsonrpc != "2.0" || !valid_id {
+        if rpc.jsonrpc != "2.0" || !valid_rpc_id(rpc.id.as_ref()) {
             return invalid();
         }
         let raw = rpc.params.map_or("{}", RawValue::get);
@@ -328,4 +323,74 @@ fn invalid_request(registry: &Registry, ext: &Extensions) -> Response {
         "Invalid request",
         StatusCode::BAD_REQUEST,
     )
+}
+
+fn valid_rpc_id(id: Option<&Value>) -> bool {
+    id.is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64())
+}
+
+#[cfg(test)]
+mod review_size_tests {
+    use super::*;
+    use checklist_api::base::limits::{command_decode_budget, decoded_json_charge};
+
+    #[test]
+    fn mcp_uses_the_review_frame_limit_for_review_payloads() {
+        for name in ["review_record", "review_draft_save", "batch_review_record"] {
+            assert_eq!(mcp_tool_body_limit(name), ORDINARY_FRAME_BYTES);
+        }
+        assert_eq!(mcp_tool_body_limit("work_submit"), 256 * 1024);
+        assert_eq!(mcp_tool_body_limit("message_send"), 516 * 1024);
+    }
+
+    #[test]
+    fn small_structured_reviews_get_the_same_budget_as_large_reviews() {
+        let check = serde_json::json!({"result": "pass", "observations": vec![0; 100]});
+        let bytes = serde_json::to_vec(&vec![check; 100]).unwrap();
+        assert!(bytes.len() < 256 * 1024);
+        assert!(
+            decoded_json_charge(
+                &bytes,
+                command_decode_budget(mcp_tool_body_limit("review_record"))
+            )
+            .is_ok()
+        );
+        assert!(
+            decoded_json_charge(
+                &bytes,
+                command_decode_budget(mcp_tool_body_limit("work_submit"))
+            )
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn json_number_rpc_ids_admit_negative_zero_as_integer_zero() {
+    type NumberCase<'a> = (String, bool, Option<&'a str>, bool, Option<&'a str>);
+    let fixture = include_str!("../../../../checklist-api-base/tests/fixtures/json-numbers.json");
+    let cases: Vec<NumberCase<'_>> = serde_json::from_str(fixture).unwrap();
+    for (token, finite, _, integer_id, _) in cases {
+        let input = format!(r#"{{"jsonrpc":"2.0","id":{token},"method":"ping"}}"#);
+        let admission =
+            read_mcp_body(Body::from(input), ORDINARY_FRAME_BYTES, parse_mcp_json).await;
+        assert_eq!(admission.is_ok(), finite, "{token}");
+        let bytes = match admission {
+            Ok(bytes) => bytes,
+            Err(McpInputError::InvalidJson) => continue,
+            Err(McpInputError::TooLarge) => panic!("unexpected size refusal for {token}"),
+        };
+        assert_numeric_rpc_id(&bytes, &token, integer_id);
+    }
+}
+
+#[cfg(test)]
+fn assert_numeric_rpc_id(bytes: &[u8], token: &str, integer_id: bool) {
+    let rpc: Rpc<'_> = serde_json::from_slice(bytes).unwrap();
+    let id = rpc.id.as_ref();
+    assert_eq!(valid_rpc_id(id), integer_id, "{token}");
+    if token == "-0" {
+        assert_eq!(id.and_then(Value::as_i64), Some(0));
+    }
 }

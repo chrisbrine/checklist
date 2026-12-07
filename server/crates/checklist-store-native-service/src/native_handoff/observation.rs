@@ -1,6 +1,8 @@
 use super::{Observation, check_scope};
-use crate::desktop_observations::{DesktopProvider, DesktopTransaction, Target, require_target};
-use checklist_store_core::{Error, lock_project_work};
+use crate::desktop_observations::{
+    DesktopProvider, DesktopTransaction, NativePolicy, Target, require_target,
+};
+use checklist_store_core::{AuthError, Error, lock_project_work};
 use checklist_store_events::finish_transaction;
 use checklist_store_native::handoff::observation::{record_owner_send, record_start};
 use serde_json::Value;
@@ -9,13 +11,10 @@ pub async fn native_handoff_observe(
     context: DesktopTransaction,
     target: &Target,
     observation: Observation,
-) -> Result<Value, Error> {
+    policy: &impl NativePolicy,
+) -> Result<Value, AuthError> {
     let project = &target.project_id;
-    let DesktopTransaction {
-        mut tx,
-        machine,
-        epoch,
-    } = context;
+    let DesktopTransaction { mut tx, epoch } = context;
     sqlx::query("SELECT epoch FROM checklist.store_removal_fence FOR SHARE")
         .fetch_one(&mut *tx)
         .await?;
@@ -25,6 +24,7 @@ pub async fn native_handoff_observe(
         .await?
         .ok_or(Error::Unauthorized)?;
     lock_project_work(&mut tx, project).await?;
+    let machine = policy.require_machine_access(&mut tx, epoch).await?;
     require_target(&mut tx, &machine, epoch, target, false).await?;
     let (reply, event) = match &observation {
         Observation::CodexHandoffStart {

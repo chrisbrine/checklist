@@ -147,7 +147,290 @@ the settings and use a private password file for the worker's
 `checklist-backup` libpq service. Keep recovery credentials out of the API
 settings. Retain the qualified release and slot together and give new settings
 a new slot. Compose disables server startup migrations. Initialize or migrate
-the intended target through the approved procedure before starting the runtime.
+the intended target with the staged candidate before starting the runtime.
+
+### Initialize or migrate the intended target
+
+In `server/server.toml`, set `migration_database_url_file` to
+`/run/fleet/migration-database-url` and keep `migrate_on_start = false`.
+In the one-shot invocation, mount the slot's `migration/database-url` at
+that path as a private read-only file. The API and recovery mounts omit it.
+The URL must name the same database as the runtime URL and use its separate
+migration login. Grant only that role database `CREATE` and `CREATE` on
+`public` for the application schema and ledger. Use the configured database
+CA or the same private PostgreSQL dependency network as the runtime.
+
+Run this with the verified release binary, the same API settings file, and
+no published ports. Capture stdout only after the command exits successfully.
+
+```sh
+CHECKLIST_SERVER_CONFIG=/run/fleet/server.toml \
+  /release/checklist-server --migrate-only > migration-ledger
+```
+
+The command applies embedded migrations and emits the same ledger rows as the
+verification query below. It leaves installation identity and admission state
+to the approved initialization or move procedure. A new database still needs
+its pinned installation identity before runtime startup.
+
+The embedded migrations create schema objects without deployment role grants.
+After every successful migration, apply the following in the target database
+as its PostgreSQL administrator. Supply psql variables `api`, `recovery`,
+`dump`, `migration` and `api_login`. For an objects release also supply
+`edge` for the login in `CHECKLIST_EDGE_DATABASE_URL_FILE`. For an API-only
+release, leave `edge` unset and retire any old edge login's access to this
+database before qualifying. Use distinct roles, with `api` marked NOLOGIN
+and granted to `api_login`. The migration login owns the Checklist schema
+and objects, including the partition maintenance function. Fleet's
+`postgres` superuser is the administrator and readiness probe identity.
+Keep it out of service settings. Use `psql -X -v ON_ERROR_STOP=1`.
+
+```sql
+BEGIN;
+SELECT current_database() AS target_db \gset
+REVOKE CONNECT ON DATABASE :"target_db" FROM PUBLIC;
+GRANT CONNECT ON DATABASE :"target_db" TO :"migration", :"api_login", :"recovery", :"dump";
+GRANT CREATE ON DATABASE :"target_db" TO :"migration";
+GRANT CREATE ON SCHEMA public, checklist TO :"migration";
+REVOKE TEMPORARY ON DATABASE :"target_db" FROM PUBLIC, :"migration", :"api", :"api_login", :"recovery", :"dump";
+REVOKE CREATE ON DATABASE :"target_db" FROM PUBLIC, :"api", :"api_login", :"recovery", :"dump";
+REVOKE CREATE ON SCHEMA public FROM PUBLIC, :"api", :"api_login", :"recovery", :"dump";
+REVOKE CREATE ON SCHEMA checklist FROM PUBLIC, :"api", :"api_login", :"recovery", :"dump";
+ALTER ROLE :"api_login" IN DATABASE :"target_db" SET role TO :"api";
+
+-- Existing deployments can still have API-owned event tables.
+ALTER TABLE ONLY checklist.events OWNER TO :"migration";
+SELECT format('ALTER TABLE %s OWNER TO %I', inhrelid::regclass, :'migration')
+FROM pg_inherits WHERE inhparent = 'checklist.events'::regclass
+\gexec
+REVOKE :"api" FROM :"migration";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"api" IN SCHEMA checklist
+    REVOKE SELECT ON TABLES FROM :"dump";
+
+GRANT USAGE ON SCHEMA checklist TO :"api", :"recovery", :"dump";
+GRANT SELECT ON public._sqlx_migrations TO :"api", :"dump";
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA checklist TO :"api";
+GRANT USAGE ON ALL SEQUENCES IN SCHEMA checklist TO :"api", :"recovery";
+GRANT SELECT ON ALL TABLES IN SCHEMA checklist TO :"recovery", :"dump";
+GRANT SELECT ON ALL SEQUENCES IN SCHEMA checklist TO :"dump";
+
+-- Keep retirement approval and backup evidence outside API write authority.
+REVOKE ALL ON checklist.event_partition_retirement_approvals FROM :"api", :"api_login";
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON checklist.backup_generations FROM :"api", :"api_login";
+GRANT UPDATE (revision, details, pinned, upgrade_protection) ON checklist.backup_generations TO :"api";
+-- The objects trigger protects both old and new recovery rows. Its EXECUTE grant identifies the backup writer.
+REVOKE EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() FROM PUBLIC, :"api", :"api_login", :"dump";
+GRANT EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() TO :"recovery";
+REVOKE TRUNCATE ON checklist.objects FROM PUBLIC, :"api", :"api_login", :"recovery", :"dump";
+
+-- New monthly partitions receive the same table grants as existing ones.
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration" IN SCHEMA checklist
+    GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"api";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration" IN SCHEMA checklist
+    GRANT SELECT ON TABLES TO :"recovery", :"dump";
+REVOKE EXECUTE ON FUNCTION checklist.maintain_event_partition(date, boolean, uuid, uuid, uuid, bigint)
+    FROM PUBLIC, :"api_login", :"recovery", :"dump";
+GRANT EXECUTE ON FUNCTION checklist.maintain_event_partition(date, boolean, uuid, uuid, uuid, bigint)
+    TO :"api";
+
+-- The private worker updates its queues, recovery state and storage journals.
+GRANT INSERT, UPDATE ON checklist.commands, checklist.worker_jobs,
+    checklist.internal_receipts, checklist.backup_capture_barriers,
+    checklist.backup_capture_locators, checklist.backup_generations,
+    checklist.backup_object_pins, checklist.backup_objects, checklist.clear_schedules,
+    checklist.object_removal_intents, checklist.objects, checklist.storage_holds,
+    checklist.storage_jobs, checklist.storage_job_items TO :"recovery";
+GRANT INSERT ON checklist.event_ids, checklist.events, checklist.portable_exports,
+    checklist.portable_export_items, checklist.payloads, checklist.payload_parts TO :"recovery";
+GRANT INSERT, DELETE ON checklist.epic_incoming_refs, checklist.epic_unproven_sources TO :"recovery";
+GRANT UPDATE ON checklist.installation, checklist.object_references, checklist.operations,
+    checklist.promotion_boundary, checklist.tickets TO :"recovery";
+GRANT UPDATE (last_backup_proof_order) ON checklist.storage_job_descriptor_pages TO :"recovery";
+GRANT UPDATE (expires_at) ON checklist.transfer_grants TO :"recovery";
+GRANT UPDATE (id) ON checklist.projects TO :"recovery";
+GRANT UPDATE (epoch) ON checklist.store_removal_fence,
+    checklist.project_removal_fences TO :"recovery";
+GRANT UPDATE (singleton) ON checklist.epic_reference_fence TO :"recovery";
+-- Row locks during operation authority and event publication need column UPDATE.
+GRANT UPDATE (display_label) ON checklist.issuer_bindings TO :"recovery";
+GRANT UPDATE (project_id) ON checklist.project_grants TO :"recovery";
+GRANT UPDATE (challenge_id) ON checklist.owner_proofs TO :"recovery";
+GRANT UPDATE (issuer_id) ON checklist.identity_machines TO :"recovery";
+GRANT UPDATE (id) ON checklist.workspace_grants, checklist.sessions TO :"recovery";
+GRANT UPDATE (workspace_id) ON checklist.identity_workspace_capabilities TO :"recovery";
+GRANT UPDATE (session_id) ON checklist.identity_broker_sessions TO :"recovery";
+GRANT DELETE ON checklist.backup_object_pins, checklist.backup_objects,
+    checklist.clear_schedules TO :"recovery";
+
+\if :{?edge}
+GRANT CONNECT ON DATABASE :"target_db" TO :"edge";
+REVOKE TEMPORARY, CREATE ON DATABASE :"target_db" FROM :"edge";
+REVOKE CREATE ON SCHEMA public, checklist FROM :"edge";
+REVOKE EXECUTE ON FUNCTION checklist.guard_recovery_object_writes() FROM :"edge";
+REVOKE TRUNCATE ON checklist.objects, checklist.backup_generations,
+    checklist.event_partition_retirement_approvals FROM :"edge";
+GRANT USAGE ON SCHEMA checklist TO :"edge";
+-- Admission, authority checks and retained object lookups.
+GRANT SELECT ON checklist.installation, checklist.promotion_boundary,
+    checklist.transfer_grants, checklist.transfer_admissions, checklist.objects,
+    checklist.object_removal_intents, checklist.issuer_bindings, checklist.project_grants,
+    checklist.sessions, checklist.identity_broker_sessions, checklist.workspace_grants,
+    checklist.identity_machines, checklist.identity_workspace_capabilities,
+    checklist.storage_holds, checklist.uploads, checklist.portable_exports,
+    checklist.portable_export_items, checklist.epic_reference_fence TO :"edge";
+-- FOR SHARE needs UPDATE on at least one column of each locked relation.
+GRANT UPDATE (id) ON checklist.transfer_grants, checklist.objects, checklist.sessions,
+    checklist.workspace_grants, checklist.storage_holds, checklist.uploads,
+    checklist.portable_exports TO :"edge";
+GRANT UPDATE (display_label) ON checklist.issuer_bindings TO :"edge";
+GRANT UPDATE (project_id) ON checklist.project_grants TO :"edge";
+GRANT UPDATE (session_id) ON checklist.identity_broker_sessions TO :"edge";
+GRANT UPDATE (issuer_id) ON checklist.identity_machines TO :"edge";
+GRANT UPDATE (workspace_id) ON checklist.identity_workspace_capabilities TO :"edge";
+GRANT UPDATE (export_id) ON checklist.portable_export_items TO :"edge";
+-- BEGIN PROJECT ICON EDGE GRANTS
+-- FOR SHARE uses the reference predicate and needs one column UPDATE privilege.
+GRANT SELECT (project_id, ref_id, object_id, ticket_id, ref_kind, representation, active),
+    UPDATE (linked_at) ON checklist.object_references TO :"edge";
+-- END PROJECT ICON EDGE GRANTS
+-- The admission write trigger locks the retention proof fence.
+GRANT UPDATE (singleton) ON checklist.epic_reference_fence TO :"edge";
+GRANT INSERT (id, grant_id, started_at, deadline),
+    UPDATE (edge_ended_at, proxy_ended_at, finished_at) ON checklist.transfer_admissions TO :"edge";
+GRANT EXECUTE ON FUNCTION checklist.object_authority(text, text, boolean, text, text, boolean),
+    checklist.lock_portable_transfer(uuid, uuid, text, bigint) TO :"edge";
+\endif
+COMMIT;
+```
+
+For an existing objects installation whose migration ledger and other
+deployment grants have already been verified, extract the marked project
+icon grant from the transaction above. Save it as the reviewed operator
+input. Apply only that input as the database administrator using the same
+target and existing edge role. Check the effective column privileges
+through a read-only query before opening the icon route.
+
+```sh
+awk '
+    /^-- BEGIN PROJECT ICON EDGE GRANTS$/ { inside = 1; next }
+    /^-- END PROJECT ICON EDGE GRANTS$/ && inside { inside = 0; found++; next }
+    inside { print }
+    END { if (inside || found != 1) exit 1 }
+' deploy/nalgrove/README.md > "$GRANTS_SQL"
+psql -X --single-transaction -v ON_ERROR_STOP=1 -v edge="$EDGE_ROLE" \
+  --dbname="$TARGET_DATABASE" --file="$GRANTS_SQL"
+```
+
+The read-only dump login uses these grants through the `checklist-backup`
+libpq service. Before writing the verification record, run the following
+checks on the intended database for each login and for the API role. Leave the
+API login's automatic role selection in effect. Compare effective privileges,
+including inherited grants, against this table.
+
+| Role | Database TEMPORARY | Database CREATE | public CREATE | checklist CREATE | Checklist writes |
+| --- | --- | --- | --- | --- | --- |
+| Fleet administrator (`postgres`) | Yes | Yes | Yes | Yes | Unrestricted superuser. Administration and readiness probe only |
+| Migration | No | Yes | Yes | Yes | Owns Checklist objects and the ledger |
+| API role and API login | No | No | No | No | Application DML and sequence USAGE. Backup updates are limited to the listed columns. Recovery object writes are refused. The API role can execute partition maintenance and has no approval-table access. |
+| Recovery | No | No | No | No | Listed table and column grants, and USAGE on sequences |
+| Dump | No | No | No | No | None |
+| Transfer edge (objects release) | No | No | No | No | Listed row-lock column UPDATE, and column INSERT and UPDATE on `transfer_admissions` |
+
+First run this inventory check as `postgres`, with the same psql variables.
+PostgreSQL roles are cluster-wide. A login belongs to this database when it
+has effective CONNECT, including through role membership or superuser
+privilege. The check fails on missing, duplicate or unlisted database logins
+and on a login-enabled API group.
+
+```sql
+\if :{?edge}
+\else
+\set edge ''
+\endif
+WITH expected(login) AS (
+    SELECT login FROM (VALUES ('postgres'), (:'migration'), (:'api_login'),
+        (:'recovery'), (:'dump'), (:'edge')) AS listed(login) WHERE login <> ''
+), actual(login) AS (
+    SELECT rolname::text FROM pg_roles
+    WHERE rolcanlogin AND has_database_privilege(oid, current_database(), 'CONNECT')
+), mismatch AS (
+    (SELECT login FROM expected EXCEPT ALL SELECT login FROM actual)
+    UNION ALL
+    (SELECT login FROM actual EXCEPT ALL SELECT login FROM expected)
+)
+SELECT NOT EXISTS (SELECT FROM mismatch) AND EXISTS (
+    SELECT FROM pg_roles WHERE rolname = :'api' AND NOT rolcanlogin
+) AS login_matrix_matches \gset
+\if :login_matrix_matches
+\else
+DO $$ BEGIN RAISE EXCEPTION 'Checklist database login inventory differs from grant matrix'; END $$;
+\endif
+```
+
+Connect as each login and use these queries. Confirm the API login starts with
+the API role, then run the checks again with `SET ROLE NONE`. The login's own
+effective grants must stay within the API row. Compare every returned table,
+column and sequence with the grants above. Among service logins, only migration
+may own Checklist tables, truncate them or write the ledger. The partition
+function must be executable only by migration and the API among service roles.
+Only migration and recovery may execute the recovery object write guard.
+For the edge, verify SELECT on the listed relations, execution of the two
+authority functions, and the exact column grants above. The edge has no
+sequence privileges and no ledger access.
+
+```sql
+SELECT session_user, current_user,
+    has_database_privilege(current_database(), 'TEMPORARY') AS temp,
+    has_database_privilege(current_database(), 'CREATE') AS database_create,
+    has_schema_privilege('public', 'CREATE') AS public_create,
+    has_schema_privilege('checklist', 'CREATE') AS checklist_create,
+    has_function_privilege('checklist.maintain_event_partition(date,boolean,uuid,uuid,uuid,bigint)',
+        'EXECUTE') AS partition_maintenance,
+    has_function_privilege('checklist.guard_recovery_object_writes()', 'EXECUTE') AS recovery_object_write,
+    has_function_privilege('checklist.object_authority(text,text,boolean,text,text,boolean)',
+        'EXECUTE') AS managed_authority,
+    has_function_privilege('checklist.lock_portable_transfer(uuid,uuid,text,bigint)',
+        'EXECUTE') AS portable_authority;
+
+SELECT c.oid::regclass AS relation, pg_get_userbyid(c.relowner) AS owner,
+    p.privilege
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('DELETE'), ('TRUNCATE'), ('TRIGGER'), ('REFERENCES'), ('MAINTAIN')) p(privilege)
+WHERE ((n.nspname = 'checklist' AND c.relkind IN ('r', 'p', 'v'))
+    OR c.oid = 'public._sqlx_migrations'::regclass)
+    AND has_table_privilege(c.oid, p.privilege)
+ORDER BY 1, 3;
+
+SELECT c.oid::regclass AS relation, a.attname, p.privilege
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+CROSS JOIN (VALUES ('SELECT'), ('INSERT'), ('UPDATE'), ('REFERENCES')) p(privilege)
+WHERE ((n.nspname = 'checklist' AND c.relkind IN ('r', 'p', 'v'))
+    OR c.oid = 'public._sqlx_migrations'::regclass)
+    AND has_column_privilege(c.oid, a.attnum, p.privilege)
+    AND NOT has_table_privilege(c.oid, p.privilege)
+ORDER BY 1, 2, 3;
+
+SELECT c.oid::regclass AS sequence, p.privilege
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+CROSS JOIN (VALUES ('SELECT'), ('USAGE'), ('UPDATE')) p(privilege)
+WHERE n.nspname = 'checklist' AND c.relkind = 'S'
+    AND has_sequence_privilege(c.oid, p.privilege)
+ORDER BY 1, 2;
+```
+
+In a disposable database, qualify monthly partition creation and retirement
+through the API login. The trusted retention/restore verifier uses the migration
+login to record `month_start`, `server_id`, `incarnation`, `backup_id` and
+`covered_head` in `checklist.event_partition_retirement_approvals` after checking
+history policy and that the named backup contains the exact month. Pass those
+values to the retirement call. Verify that an unapproved request, an unverified
+backup, an unavailable recovery manifest and a month ending less than 48 hours
+ago each leave the partition and stream fence intact. Confirm the dump login can
+read existing and new partitions. Check that the API login can still write
+ordinary objects and that the database refuses its recovery object writes,
+proof-field changes and partition DDL. Keep the migration and recovery roles
+outside the API and transfer-edge role memberships.
 
 After verifying the release, its settings and its target, record the
 qualification in the release directory at `verified-settings/SETTINGS_SLOT`.
@@ -158,7 +441,8 @@ Use `-` for an API-only release. For an objects release, include the staged
 same release and slot. The ledger digest comes from the exact candidate's
 verified PostgreSQL database. On that target, hash this query's unaligned,
 tuples-only `psql -XAtqw -v ON_ERROR_STOP=1` output with SHA-256. Use a
-pipeline with `set -o pipefail`.
+pipeline with `set -o pipefail`. Require the digest to match the captured
+`--migrate-only` output before recording the receipt.
 
 ```sql
 SELECT version::text || ':' || encode(checksum,'hex') || ':' || success::text

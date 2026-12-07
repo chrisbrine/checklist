@@ -8,13 +8,13 @@ pub use retention::{
 };
 
 use checklist_store_core::Error;
-use sqlx::PgConnection;
 use sqlx::postgres::PgListener;
 #[cfg(feature = "difftest-fixture")]
 use {
     checklist_store_admission::{Access, Authorize, Caller, Scope, check_caller},
     checklist_store_core::{Identity, Lane, Primary},
     ring::digest::{Context, SHA256},
+    sqlx::PgConnection,
     time::{Duration, OffsetDateTime},
 };
 
@@ -61,15 +61,15 @@ pub struct Page {
     pub caught_up: bool,
 }
 
+#[cfg(feature = "difftest-fixture")]
 struct Window {
     floor: i64,
     head: i64,
-    #[cfg(feature = "difftest-fixture")]
     epoch: i64,
-    #[cfg(feature = "difftest-fixture")]
     now: OffsetDateTime,
 }
 
+#[cfg(feature = "difftest-fixture")]
 async fn window(db: &mut PgConnection) -> Result<Window, Error> {
     let row = sqlx::query!(
         r#"SELECT event_floor AS "floor!", event_head AS "head!", event_window_epoch AS "epoch!",
@@ -81,9 +81,7 @@ async fn window(db: &mut PgConnection) -> Result<Window, Error> {
     Ok(Window {
         floor: row.floor,
         head: row.head,
-        #[cfg(feature = "difftest-fixture")]
         epoch: row.epoch,
-        #[cfg(feature = "difftest-fixture")]
         now: row.now,
     })
 }

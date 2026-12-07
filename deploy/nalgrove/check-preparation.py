@@ -4,12 +4,14 @@
 import argparse
 import hashlib
 import os
+import re
 import runpy
 import shlex
 import socket
 import subprocess
 import tempfile
 import time
+import tomllib
 from pathlib import Path
 
 
@@ -25,6 +27,26 @@ def expect(result, code, lines):
     assert result.stdout.splitlines() == lines, result.stdout
 
 
+MOCK_GATE_CLOSURE = r"""
+    mock_gate_closure() {
+        case "$*" in
+            'nft flush set inet fleet_app_access checklist_object_endpoints')
+                printf 'close objects\n'
+                [[ "$fixture_case" != objects-gate-failed && "$fixture_case" != both-gates-failed ]]
+                ;;
+            'nft flush set inet fleet_app_access checklist_api_ports')
+                printf 'close direct API\n'
+                [[ "$fixture_case" != api-gate-failed && "$fixture_case" != both-gates-failed ]]
+                ;;
+            *) die 'unexpected firewall command' ;;
+        esac
+    }
+"""
+
+
+CLOSED_GATES = ["close objects", "close direct API"]
+
+
 def check_rollback(functions, stack, scope):
     fixture = r"""
     die() { printf '%s\n' "$*" >&2; exit 1; }
@@ -35,6 +57,7 @@ def check_rollback(functions, stack, scope):
     private_port="$3"
     fixture_case="$4"
     fixture_mode="${5:-replace}"
+    object_unit=checklist-object-listener.service
     stat() { printf '0 644\n'; }
     check_backup() { [[ "$fixture_case" != exposed-backup ]] || die 'backup exposed'; }
     verify_backup_identity() { :; }
@@ -58,11 +81,7 @@ def check_rollback(functions, stack, scope):
     timeout() {
         shift 3
         case "$1" in
-            nft)
-                [[ "$*" == "nft flush set inet fleet_app_access checklist_api_ports" ]] || die 'wrong API gate'
-                printf 'close direct API\n'
-                [[ "$fixture_case" != api-gate-failed ]]
-                ;;
+            nft) mock_gate_closure "$@" ;;
             systemctl) printf 'close %s\n' "$3" ;;
             ip)
                 if [[ "$fixture_case" != not-local ]]; then
@@ -95,15 +114,15 @@ def check_rollback(functions, stack, scope):
     start_runtime() { printf 'start %s\n' "$1"; }
     rollback "$fixture_mode"
     """
-    stop_ingress = [
-        "close direct API", "close checklist-object-listener.service", "close checklist-private-ingress.service", "route",
+    stop_ingress = CLOSED_GATES + [
+        "close checklist-object-listener.service", "close checklist-private-ingress.service", "route",
         "probe checklist.example.invalid https GET /health/live",
         "probe checklist.example.invalid https POST /mcp",
         "probe checklist-objects.example.invalid https PUT /checklist-managed/staging/rollback-probe",
         "probe checklist.example.invalid http POST /mcp",
         "probe checklist-objects.example.invalid http GET /",
     ]
-    fenced = ["stop postgres garage", "stop server recovery", "stop edge"]
+    fenced = ["stop postgres garage", "stop server recovery garage-tls", "stop edge"]
     config = scope / "ingress.conf"
     with socket.socket() as objects, socket.socket() as private:
         for listener in (objects, private):
@@ -116,14 +135,18 @@ def check_rollback(functions, stack, scope):
         ready_to_fence = stop_ingress + listener_probes
 
         def rollback(case, mode="replace"):
-            return run("bash", functions + fixture, [str(scope), str(object_port), str(private_port), case, mode])
+            return run("bash", functions + MOCK_GATE_CLOSURE + fixture,
+                       [str(scope), str(object_port), str(private_port), case, mode])
 
         expect(rollback("missing-inventory"), 1, [])
         config.write_text(
             f"shared enabled\nobjects 127.0.0.1 {object_port}\nprivate-hooks 127.0.0.1 {private_port}\n"
         )
         expect(rollback("exposed-backup"), 1, [])
-        expect(rollback("api-gate-failed"), 1, ["close direct API"])
+        for case in ("objects-gate-failed", "api-gate-failed", "both-gates-failed"):
+            result = rollback(case)
+            expect(result, 1, CLOSED_GATES)
+            assert "cannot close all Checklist firewall gates" in result.stderr
         result = rollback("both-open")
         expect(result, 1, ready_to_fence)
         assert "object ingress is closed" in result.stderr and "private ingress is closed" in result.stderr
@@ -134,16 +157,17 @@ def check_rollback(functions, stack, scope):
         private.close()
         expect(rollback("both-closed", "isolate"), 0, ready_to_fence + fenced)
         expect(rollback("both-closed"), 0, ready_to_fence + fenced + ["start compatible"])
-        expect(rollback("shared-open"), 1, stop_ingress[:7])
+        expect(rollback("shared-open"), 1, stop_ingress[:-2])
         expect(rollback("fence-failed"), 1, ready_to_fence + [fenced[0]])
-        expect(rollback("missing-unit"), 1, stop_ingress[:2])
+        expect(rollback("missing-unit"), 1, CLOSED_GATES + stop_ingress[2:3])
         expect(rollback("wildcard"), 1, stop_ingress + listener_probes[:1])
         expect(rollback("not-local"), 1, stop_ingress)
         config.write_text((stack / "ingress.conf.example").read_text())
-        expect(rollback("disabled-listeners"), 0, stop_ingress[:1] + stop_ingress[3:] + fenced + ["start compatible"])
+        expect(rollback("disabled-listeners"), 0,
+               CLOSED_GATES + stop_ingress[2:3] + stop_ingress[4:] + fenced + ["start compatible"])
         config.write_text("shared enabled\nobjects 127.0.0.999 443\nprivate-hooks disabled\n")
         expect(rollback("bad-address"), 1, [])
-    return 14
+    return 16
 
 
 def check_route_noop(functions, stack):
@@ -182,7 +206,6 @@ def check_startup(functions):
     fixture = r"""
     backup=/synthetic/backup
     CHECKLIST_SETTINGS_DIR=/synthetic/settings
-    topology=api
     die() { printf '%s\n' "$*" >&2; exit 1; }
     check_backup() {
         printf 'check backup %s\n' "$backup"
@@ -194,7 +217,12 @@ def check_startup(functions):
         printf 'stage TLS %s\n' "$1"
         [[ "$fixture_case" != invalid-tls ]] || die 'TLS staging refused'
     }
-    compose() { printf 'compose %s\n' "$*"; }
+    compose() {
+        printf 'compose %s\n' "$*"
+        case "$fixture_case:$*" in
+            relay-config:*' config '*|relay-unready:*' up '*garage-tls|relay-invalid:*' exec '*) return 1 ;;
+        esac
+    }
     stop_services() { printf 'stop %s\n' "$*"; }
     runtime_compose() {
         if [[ "$1" == ps ]]; then
@@ -206,8 +234,9 @@ def check_startup(functions):
     attach_network() { :; }
     timeout() {
         shift 3
-        if [[ "$*" == "nft flush set inet fleet_app_access checklist_api_ports" ]]; then
-            printf 'close direct API\n'
+        if [[ "$1" == nft ]]; then mock_gate_closure "$@"; return; fi
+        if [[ "$*" == 'systemctl start synthetic-edge.service' ]]; then
+            printf 'start edge\n'
             return
         fi
         case "$2:$3" in
@@ -232,28 +261,54 @@ def check_startup(functions):
         if [[ "$fixture_case" == process-only ]]; then SECONDS=100; fi
     }
     fixture_case="$1"
+    topology="$2"
+    edge_unit=synthetic-edge.service
+    CHECKLIST_RELEASE_DIR=/synthetic/release
+    active_executable() { [[ "$*" == "$edge_unit $CHECKLIST_RELEASE_DIR/checklist-transfer-edge" ]]; }
     api_ready=no
     inspect_state=true
     ready_marker=''
-    if [[ "$fixture_case" == ready ]]; then ready_marker=/run/checklist-recovery/ready; fi
+    if [[ "$fixture_case" != process-only ]]; then ready_marker=/run/checklist-recovery/ready; fi
     verify_live_schema() { [[ "$fixture_case" != incompatible ]]; }
     start_runtime compatible
     """
-    paths = [
-        "close direct API", "check backup /synthetic/backup", "stage TLS /synthetic/settings/server",
-        "compose up -d --wait --wait-timeout 70 --no-deps postgres garage", "compose create server recovery",
+    dependencies = CLOSED_GATES + [
+        "check backup /synthetic/backup", "stage TLS /synthetic/settings/server",
+        "compose up -d --wait --wait-timeout 70 --no-deps postgres garage",
+    ]
+    runtime = [
+        "compose create server recovery",
         "compose up -d --no-deps server", "check backup /synthetic/backup", "compose up -d --no-deps recovery",
     ]
-    expect(run("bash", functions + fixture, ["ready"]), 0, paths)
-    expect(run("bash", functions + fixture, ["api-unready"]), 1, paths[:6])
-    expect(run("bash", functions + fixture, ["incompatible"]), 1, paths[:4] + ["stop postgres garage"])
-    expect(run("bash", functions + fixture, ["process-only"]), 1, paths + ["stop server recovery"])
-    expect(run("bash", functions + fixture, ["worker-exits"]), 1, paths + ["stop server recovery"])
-    expect(run("bash", functions + fixture, ["exposed-backup"]), 1, paths[:2])
-    expect(run("bash", functions + fixture, ["missing-key"]), 1, paths[:2])
-    expect(run("bash", functions + fixture, ["invalid-tls"]), 1, paths[:3])
-    expect(run("bash", functions + fixture, ["exposure-after-api"]), 1, paths[:7] + ["stop server recovery"])
-    return 9
+    relay = [
+        "compose --profile objects config --quiet",
+        "compose --profile objects up -d --wait --wait-timeout 70 --no-deps garage-tls",
+        "compose --profile objects exec -T garage-tls caddy validate --adapter caddyfile --config /etc/caddy/Caddyfile",
+    ]
+    stopped = ["stop server recovery"]
+    api_cases = (
+        ("ready", 0, dependencies + runtime),
+        ("api-unready", 1, dependencies + runtime[:2]),
+        ("process-only", 1, dependencies + runtime + stopped),
+        ("worker-exits", 1, dependencies + runtime + stopped),
+        ("exposed-backup", 1, dependencies[:3]),
+        ("missing-key", 1, dependencies[:3]),
+        ("invalid-tls", 1, dependencies[:4]),
+        ("exposure-after-api", 1, dependencies + runtime[:3] + stopped),
+        ("incompatible", 1, dependencies + ["stop postgres garage"]),
+    )
+    object_cases = (
+        ("ready", 0, dependencies + relay + runtime + ["start edge"]),
+        ("incompatible", 1, dependencies + ["stop postgres garage"]),
+        ("relay-config", 1, dependencies + relay[:1]),
+        ("relay-unready", 1, dependencies + relay[:2]),
+        ("relay-invalid", 1, dependencies + relay),
+        ("objects-gate-failed", 1, CLOSED_GATES),
+    )
+    for topology, cases in (("api", api_cases), ("objects", object_cases)):
+        for case, code, lines in cases:
+            expect(run("bash", functions + MOCK_GATE_CLOSURE + fixture, [case, topology]), code, lines)
+    return len(api_cases) + len(object_cases)
 
 
 def check_tls_reload(functions):
@@ -359,6 +414,38 @@ def check_api_open(functions):
     for name in ("stopped", "watch", "certificate", "live", "operator", "recovery"):
         expect(run("bash", functions + fixture, [name]), 1, [])
     return 7
+
+
+def check_relay_compose(source):
+    match = re.search(r"^  garage-tls:\n((?:^ {4,}[^\n]*\n)+)", source, re.M)
+    assert match, "missing garage-tls Compose service"
+    service = match[1]
+    assert re.search(r"^    image: caddy:[\w.-]+@sha256:[0-9a-f]{64}$", service, re.M), "unpinned stock Caddy image"
+    assert "    profiles: [objects]\n" in service, "relay must use only the objects profile"
+    assert "    networks: [data]\n" in service and re.search(r"^  data: \{internal: true\}$", source, re.M), \
+        "relay must use only the internal data network"
+    assert not re.search(r"^    (ports|network_mode):", service, re.M), "relay must have no host publication"
+    return 1
+
+
+def check_relay_files(stack):
+    compose = check_relay_compose((stack / "compose.yml").read_text())
+    config = (stack / "garage-tls.caddy").read_text()
+    global_options, site, site_body = config.partition("\nhttps://garage-tls:9443 {")
+    assert site, "missing relay HTTPS site"
+    global_directives = {line.strip() for line in global_options.splitlines()}
+    for directive in (
+        "admin off", "auto_https off", "exclude http.log.access http.handlers.reverse_proxy http.log.error http.log.trace",
+    ):
+        assert directive in global_directives, f"missing relay option: {directive}"
+    directives = {line.strip() for line in site_body.splitlines()}
+    assert "tls /run/garage-tls/chain.pem /run/garage-tls/key.pem" in directives, "relay requires explicit TLS"
+    assert "reverse_proxy http://garage:3900" in directives, "relay must preserve signed requests to Garage"
+    assert not re.search(r"^\s*log(?:\s|$)", site_body, re.M), "relay has an access log"
+    assert tomllib.loads((stack / "server-objects.toml.example").read_text()) == {
+        "s3_endpoint": "https://garage-tls:9443", "s3_ca_file": "/run/fleet/s3-ca.pem",
+    }, "objects slot must use the relay with its scoped CA"
+    return compose + 2
 
 
 def check_backup_format(stack, scope):
@@ -534,7 +621,7 @@ def main():
     parser.add_argument("stack", type=Path, help="path to Fleet's stacks/checklist")
     stack = parser.parse_args().stack.resolve()
     started = time.monotonic()
-    scope = Path(tempfile.mkdtemp(prefix=".prep-check-", dir=Path(__file__).resolve().parent))
+    scope = Path(tempfile.mkdtemp(prefix="checklist-8a-prep-check-"))
     source = (stack / "manage.sh").read_text()
     functions = "set -euo pipefail\n" + source[source.index("\ncompose() {"):source.index('\ncase "${1:-}" in')]
     try:
@@ -545,6 +632,7 @@ def main():
             check_startup(functions),
             check_tls_reload(functions),
             check_api_open(functions),
+            check_relay_files(stack),
             check_backup_format(stack, scope),
             check_backup_views(stack),
             check_candidate_receipt(functions, scope),

@@ -3,9 +3,10 @@ import Security
 
 public enum ClientError: Error, Equatable, Sendable {
     case invalidOrigin, invalidRequest, invalidResponse, responseTooLarge
-    case trust, offline, identityChanged, pairingRequired, invalidProof, presenceRequired
+    case trust, offline, identityChanged, pairingRequired, invalidProof, signingUnavailable
     case stale, revoked, reset, transferInterrupted, integrity, journalFull
-    case keychain(Int32)
+    case fileStore(Int32)
+    case credentialMismatch
     case refused(status: Int, code: String?)
     case ownerProofRefused(String?)
     case outcomeUnknown(String)
@@ -27,7 +28,7 @@ public enum ClientError: Error, Equatable, Sendable {
 
 public struct ServerOrigin: Hashable, Codable, Sendable, CustomStringConvertible {
     public static let prefilled = "https://checklist.nalgrove.home.arpa:8443"
-    public static let defaultTransfer = "https://checklist-objects.nalgrove.home.arpa"
+    public static let defaultTransfer = "https://checklist-objects.nalgrove.home.arpa:9443"
     public let description: String
 
     public init(_ input: String) throws {
@@ -174,6 +175,8 @@ struct HTTPS: Sendable {
         configuration.httpShouldSetCookies = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         configuration.timeoutIntervalForRequest = 45
+        // The watch owns retry timing. A request waiting for a route can outlast the outage.
+        configuration.waitsForConnectivity = false
         configuration.timeoutIntervalForResource = 20 * 60
         policy = SessionPolicy(testRoots: testRoots)
         session = URLSession(configuration: configuration, delegate: policy, delegateQueue: nil)
@@ -204,18 +207,27 @@ struct HTTPS: Sendable {
         return request
     }
 
-    func exchange(_ request: URLRequest, limit: Int = 256 * 1024) async throws -> HTTPReply {
+    func exchange(_ request: URLRequest, limit: Int? = nil) async throws -> HTTPReply {
+        let limit = limit ?? protocolReplyLimit(for: request)
         let (bytes, response) = try await open(request)
         defer { bytes.task.cancel() }
-        guard response.expectedContentLength <= Int64(limit) else { throw ClientError.responseTooLarge }
+        if let limit, response.expectedContentLength > Int64(limit) { throw ClientError.responseTooLarge }
         var body = Data()
         do {
             for try await byte in bytes {
-                guard body.count < limit else { throw ClientError.responseTooLarge }
+                if let limit, body.count >= limit { throw ClientError.responseTooLarge }
                 body.append(byte)
             }
             return HTTPReply(response: response, body: body)
         } catch { throw ClientError.network(error) }
+    }
+
+    private func protocolReplyLimit(for request: URLRequest) -> Int? {
+        let path = request.url?.path ?? ""
+        // The receipt envelope applies to signed commands and their status routes.
+        let signedCommand = request.value(forHTTPHeaderField: "Checklist-Command-Admission") != nil
+        let protocolRead = request.httpMethod == "GET" && (path == "/v1/service" || path.hasPrefix("/v1/commands/"))
+        return signedCommand || protocolRead ? 256 * 1024 : nil
     }
 
     func open(_ request: URLRequest, transferOrigin: ServerOrigin? = nil) async throws

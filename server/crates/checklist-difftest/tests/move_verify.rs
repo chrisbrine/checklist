@@ -14,6 +14,7 @@ fn immutable_capture_and_legacy_inventory() {
 #[test]
 fn sealed_rows_and_independent_projection() {
     run("test_verify.ProjectionTests");
+    run("test_operation_projection.OperationProjection");
 }
 
 #[test]
@@ -32,6 +33,13 @@ fn promotion_and_rehearsal_boundaries() {
     ] {
         run(case);
     }
+}
+
+#[test]
+fn source_refusals_are_reported_before_destination_writes() {
+    run("test_source_preflight.SourcePreflight");
+    run("test_move_size_limits.MoveSizeLimits");
+    run("test_import_preflight_routes.ImportPreflightRoutes");
 }
 
 #[test]

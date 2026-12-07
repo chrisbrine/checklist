@@ -2,14 +2,14 @@ import ChecklistTransport
 import CryptoKit
 import Foundation
 
-struct MediaSelection: Codable, Equatable, Sendable {
+public struct MediaSelection: Codable, Equatable, Sendable {
     let id: String
-    let revision: Int64
+    public let revision: Int64
     let target: String
     let basis: String
-    let title: String
+    public let title: String
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id.opaqueID == rhs.id.opaqueID && lhs.revision == rhs.revision &&
             lhs.target.opaqueID == rhs.target.opaqueID && lhs.basis == rhs.basis && lhs.title == rhs.title
     }
@@ -23,26 +23,25 @@ struct MediaSelection: Codable, Equatable, Sendable {
         title = row.text("title") ?? id
     }
 
-    var wire: WatchValue {
+    public var wire: WatchValue {
         .object(["item_id": .string(id), "expected_revision": .integer(revision),
                  "target_id": .string(target), "review_basis_signature": .string(basis)])
     }
 }
 
-struct MediaPublication: Codable, Equatable, Sendable {
-    struct Summary: Codable, Equatable, Sendable {
+public struct MediaPublication: Codable, Equatable, Sendable {
+    public struct Summary: Codable, Equatable, Sendable {
         let round: String
         let revision: Int64
         let contextToken: String
         let count: Int
         let digest: String
 
-        static func == (lhs: Self, rhs: Self) -> Bool {
+        public static func == (lhs: Self, rhs: Self) -> Bool {
             lhs.round.opaqueID == rhs.round.opaqueID && lhs.revision == rhs.revision &&
                 lhs.contextToken.opaqueID == rhs.contextToken.opaqueID && lhs.count == rhs.count && lhs.digest == rhs.digest
         }
     }
-
     private struct SelectionDigest {
         private var hash = SHA256()
         private let encoder: JSONEncoder = {
@@ -64,24 +63,23 @@ struct MediaPublication: Codable, Equatable, Sendable {
         }
     }
 
-    let round: String
-    let revision: Int64
-    let contextToken: String
-    let items: [MediaSelection]
-    var stagedSelection: String? = nil
+    public let round: String
+    public let revision: Int64
+    public let contextToken: String
+    public let items: [MediaSelection]
+    public internal(set) var stagedSelection: String? = nil
 
-    static func == (lhs: Self, rhs: Self) -> Bool {
+    public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.round.opaqueID == rhs.round.opaqueID && lhs.revision == rhs.revision &&
             lhs.contextToken.opaqueID == rhs.contextToken.opaqueID && lhs.items == rhs.items &&
             lhs.stagedSelection.opaqueID == rhs.stagedSelection.opaqueID
     }
 
-    static func read(_ client: ChecklistClient, project: String, round: String) async throws -> Self {
+    public static func read(_ client: ChecklistClient, project: String, round: String) async throws -> Self {
         var confirmed: [MediaSelection] = []
         let summary = try await scan(client, project: project, round: round) { confirmed.append($0) }
         return Self(round: round, revision: summary.revision, contextToken: summary.contextToken, items: confirmed)
     }
-
     private static func scan(
         _ client: ChecklistClient, project: String, round: String, visit: (MediaSelection) -> Void = { _ in }
     ) async throws -> Summary {
@@ -136,13 +134,13 @@ struct MediaPublication: Codable, Equatable, Sendable {
         }
     }
 
-    func summary() throws -> Summary {
+    public func summary() throws -> Summary {
         var ready = SelectionDigest()
         for item in items { try ready.append(item) }
         return ready.summary(round: round, revision: revision, contextToken: contextToken)
     }
 
-    func staged(using client: ChecklistClient, project: String) async throws -> Self {
+    public func staged(using client: ChecklistClient, project: String) async throws -> Self {
         guard items.count > 200, stagedSelection == nil else { return self }
         var cursor: String?
         for start in stride(from: 0, to: items.count, by: 25) {
@@ -220,7 +218,6 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
     let selected: Target
     let stagedSelection: String?
     var item: String { selected.item }
-
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.summary == rhs.summary && lhs.selected == rhs.selected && lhs.stagedSelection.opaqueID == rhs.stagedSelection.opaqueID
     }
@@ -244,7 +241,6 @@ struct MediaPublicationConfirmation: Codable, Equatable, Sendable {
                       stagedSelection: try data.decodeIfPresent(String.self, forKey: .stagedSelection))
         }
     }
-
     private init(summary: MediaPublication.Summary, selected: Target, stagedSelection: String?) {
         self.summary = summary
         self.selected = selected

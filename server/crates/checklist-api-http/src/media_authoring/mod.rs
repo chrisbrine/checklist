@@ -1,7 +1,9 @@
 //! Media registration fragment. The public router and its MCP assembly are owned by 3I.
 
 mod catalog;
-use crate::base::apply_media_revision;
+#[cfg(test)]
+mod query_filter_tests;
+use crate::base::{QueryJson, apply_media_revision};
 
 pub use catalog::worker_tools;
 
@@ -12,20 +14,18 @@ use crate::{
 use axum::{
     Router,
     body::to_bytes,
-    extract::{Query, Request, State},
+    extract::{Request, State},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use checklist_domain::{
-    identity::identifier_valid,
-    media_authoring::{canonical_query_filter, decode_query_filter},
-};
+use checklist_domain::identity::identifier_valid;
 use checklist_store_admission::{
     CommandId, Interruption, OperationState, Receipt, ReceiptBody, ReceiptOutcome, Terminal,
 };
 use checklist_store_core::{AuthError, Error};
 use checklist_store_media_authoring::{Fault, METHODS, Method};
+use checklist_store_projects::ReadError;
 use checklist_store_runtime::identity::{IdentityService, Mutation};
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
@@ -79,7 +79,11 @@ async fn read(routes: Routes, method: Method, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
         let access = bearer(&parts.headers)?;
-        let mut query = query(&parts, method)?;
+        let mut decoder = QueryJson::new(&parts.extensions);
+        let mut query = query(&parts.uri, method, &mut decoder).map_err(|error| match error {
+            ReadError::Auth(error) => Fault::Auth(error),
+            ReadError::Rule(code, details) => Fault::Rule(code, details),
+        })?;
         let project = project_id(query.remove("project_id"))?;
         let conditional = field(&parts.headers, "if-none-match")?;
         let request_has_cursor = query.contains_key("cursor");
@@ -120,9 +124,12 @@ async fn read(routes: Routes, method: Method, request: Request) -> Response {
     result.unwrap_or_else(|err| fault(&routes, &parts.extensions, err, None))
 }
 
-fn query(parts: &axum::http::request::Parts, method: Method) -> Result<Map<String, Value>, Fault> {
-    let Query(raw): Query<Vec<(String, String)>> =
-        Query::try_from_uri(&parts.uri).map_err(|_| Error::InvalidInput)?;
+fn query(
+    uri: &axum::http::Uri,
+    method: Method,
+    decoder: &mut QueryJson<'_>,
+) -> Result<Map<String, Value>, ReadError> {
+    let raw = QueryJson::pairs(uri, true)?;
     let mut args = Map::new();
     for (key, value) in raw {
         if value.contains('\0') || value.len() > 65_536 {
@@ -142,15 +149,7 @@ fn query(parts: &axum::http::request::Parts, method: Method) -> Result<Map<Strin
         let decoded = match key.as_str() {
             "limit" | "offset" => json!(value.parse::<i64>().map_err(|_| Error::InvalidInput)?),
             "filter" if matches!(method, Method::ItemPage | Method::ItemCounts) => {
-                let bytes = decode_query_filter(&value).ok_or(Error::InvalidInput)?;
-                let StrictJson(value) =
-                    serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
-                if !value.is_object()
-                    || canonical_query_filter(&value).as_deref() != Some(bytes.as_slice())
-                {
-                    return Err(Error::InvalidInput.into());
-                }
-                value
+                Value::Object(decoder.compound(&value)?)
             }
             "filter" | "list" => return Err(Error::InvalidInput.into()),
             _ => json!(value),
@@ -159,17 +158,24 @@ fn query(parts: &axum::http::request::Parts, method: Method) -> Result<Map<Strin
             return Err(Error::InvalidInput.into());
         }
     }
-    // The compound item query uses one filter object. Its optional list
-    // configuration is separate from the predicates in the logical arguments.
+    apply_item_filter(&mut args)?;
+    Ok(args)
+}
+
+/// Normalize the item-list filter shared by the direct and named GET handlers.
+pub(crate) fn apply_item_filter(args: &mut Map<String, Value>) -> Result<(), Error> {
     if let Some(Value::Object(filter)) = args.get_mut("filter")
         && let Some(list) = filter.remove("list")
     {
+        if !list.is_object() {
+            return Err(Error::InvalidInput);
+        }
         if filter.is_empty() {
             args.remove("filter");
         }
         args.insert("list".into(), list);
     }
-    Ok(args)
+    Ok(())
 }
 
 async fn command(routes: Routes, method: Method, request: Request) -> Response {
@@ -392,6 +398,7 @@ fn bearer(headers: &HeaderMap) -> Result<&str, AuthError> {
 
 fn status(code: &str) -> StatusCode {
     match code {
+        "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
         "INVALID_INPUT" => StatusCode::BAD_REQUEST,
         "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
         "COMMAND_ADMISSION_REQUIRED" => StatusCode::CONFLICT,

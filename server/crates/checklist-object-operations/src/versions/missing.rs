@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-pub use census::{Lists, census};
+pub use census::{Census, INVENTORY_SQL, InventoryPage, Seek, census_within, run_census};
 pub use settlement::{Observation, PreparedObservation, Selection, prepare_observation, settle};
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, Ord, PartialOrd)]
@@ -21,10 +21,11 @@ pub enum Family {
     SourceCapture,
     SourceExecutionOutput,
     FinalizedAttachmentImport,
+    HistoricalBackupCatalog,
 }
 
 impl Family {
-    const ALL: [Self; 6] = [
+    pub const PROJECT: [Self; 6] = [
         Self::AttachmentOriginal,
         Self::AttachmentPreview,
         Self::ProjectIcon,
@@ -33,7 +34,7 @@ impl Family {
         Self::FinalizedAttachmentImport,
     ];
 
-    fn name(self) -> &'static str {
+    pub fn name(self) -> &'static str {
         match self {
             Self::AttachmentOriginal => "attachment_original",
             Self::AttachmentPreview => "attachment_preview",
@@ -41,6 +42,7 @@ impl Family {
             Self::SourceCapture => "source_capture",
             Self::SourceExecutionOutput => "source_execution_output",
             Self::FinalizedAttachmentImport => "finalized_attachment_import",
+            Self::HistoricalBackupCatalog => "historical_backup_catalog",
         }
     }
 }
@@ -61,6 +63,7 @@ struct Requirement {
     sha256: Option<String>,
     original_loss: Option<Value>,
     settled_loss: Option<Value>,
+    catalog_key: Option<String>,
 }
 
 impl Requirement {
@@ -69,11 +72,11 @@ impl Requirement {
     }
 
     fn view(&self, project: &str, state: &str) -> Value {
-        let path = self.locator(project);
+        let global = self.family == Family::HistoricalBackupCatalog;
         let mut view = json!({
-            "family":self.family, "record_id":self.record_id,"project_id":project,
-            "task_id":self.task_id,"revision":self.revision,
-            "relative_path":path.as_ref().map(Locator::key),
+            "family":self.family, "record_id":self.record_id,"project_id":(!global).then_some(project),
+            "task_id":self.task_id,"revision":(!global).then_some(self.revision),
+            "relative_path":self.locator(project).and(self.relative_path.as_deref()),
             "state":state,
         });
         if let Some(authority) = self.authority_record_id.as_deref() {
@@ -84,6 +87,12 @@ impl Requirement {
 
     fn locator(&self, project: &str) -> Option<Locator> {
         let key = self.relative_path.as_deref()?;
+        let bucket = self.bucket.as_deref()?;
+        if self.family == Family::HistoricalBackupCatalog {
+            key.strip_prefix("objects/backup-catalogs/")?;
+            Locator::new(bucket, key).ok()?;
+            return Locator::new(bucket, self.catalog_key.as_deref()?).ok();
+        }
         let mut parts = key.split('/');
         if parts.next()? != "projects" || parts.next()? != project {
             return None;
@@ -93,38 +102,55 @@ impl Requirement {
             None if parts.next()? == "shared" => (),
             _ => return None,
         }
-        Locator::new(self.bucket.as_deref()?, key).ok()
+        Locator::new(bucket, key).ok()
     }
 
     async fn status(&self, objects: &Objects, project: &str) -> Status {
-        if self
+        let retained_loss = self
             .original_loss
             .as_ref()
-            .is_some_and(|loss| !original_loss_valid(loss, self))
-        {
+            .map(|loss| original_loss_valid(loss, self));
+        if retained_loss == Some(false) {
             return Status::Uncheckable;
         }
         let Some(locator) = self.locator(project) else {
-            return match &self.original_loss {
-                Some(loss) if self.object_id.is_none() && original_loss_valid(loss, self) => {
-                    Status::Absent
-                }
+            return match (self.object_id, retained_loss) {
+                (None, Some(true)) => Status::Absent,
                 _ => Status::Uncheckable,
             };
         };
-        match objects.maintenance.present(&locator).await {
+        let catalog = self.family == Family::HistoricalBackupCatalog;
+        match objects.maintenance.present(&locator, catalog).await {
             Ok(true) => Status::Present,
             Ok(false) => Status::Absent,
             Err(_) => Status::Uncheckable,
         }
     }
 
+    fn loss_id(&self, project: &str) -> String {
+        let basis = serde_json::to_vec(&(
+            project,
+            self.family,
+            &self.record_id,
+            self.object_id,
+            &self.authority_record_id,
+        ))
+        .expect("serializable loss identity");
+        use ring::digest::{SHA256, digest};
+        format!(
+            "managed-loss:{}",
+            super::hash_text(digest(&SHA256, &basis).as_ref())
+        )
+    }
+
     fn settled(&self) -> bool {
-        self.settled_loss.is_some()
-            || self
-                .original_loss
+        if self.family == Family::HistoricalBackupCatalog {
+            return self
+                .settled_loss
                 .as_ref()
-                .is_some_and(|loss| original_loss_valid(loss, self))
+                .is_some_and(|loss| original_loss_valid(loss, self));
+        }
+        self.settled_loss.is_some() || self.original_loss.is_some()
     }
 }
 
@@ -147,7 +173,7 @@ fn original_loss_valid(loss: &Value, target: &Requirement) -> bool {
             .is_some_and(|size| loss["last_known_size"] == size)
 }
 
-fn checked_now() -> String {
+pub fn checked_now() -> String {
     timestamp(OffsetDateTime::now_utc())
 }
 

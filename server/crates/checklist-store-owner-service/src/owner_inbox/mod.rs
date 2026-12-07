@@ -1,5 +1,18 @@
 //! Owner-only Needs You projections. The production registry owns composition.
 
+mod activity;
+mod admission;
+mod overview;
+mod request_search;
+mod ticket_history;
+mod workspace_page;
+
+pub use activity::{WorkspaceActivityQuery, workspace_activity};
+pub use admission::{WorkspaceAdmissionQuery, workspace_admission};
+pub use overview::{WorkspaceOverviewQuery, overview_surface, workspace_overview};
+pub use request_search::{WorkspaceRequestSearch, workspace_request_search};
+pub use ticket_history::{TicketHistory, extend_ticket_history};
+
 use checklist_store_owner::inbox_cursor as cursor;
 
 pub use checklist_store_owner::request_detail::{
@@ -8,15 +21,34 @@ pub use checklist_store_owner::request_detail::{
 };
 pub use cursor::WorkspaceCursorKey;
 
-use checklist_domain::identity::{Digest, identifier_valid};
-use checklist_store_core::{AuthError, Error};
+use checklist_domain::identity::{Audience, Digest, identifier_valid};
+use checklist_store_activity_service::activity::{
+    ActivityRequest, ActivitySubject, AuthorizeActivity,
+};
+use checklist_store_core::{AuthError, Error, Identity, Lane, Primary};
 use checklist_store_media_authoring as media;
 use checklist_store_projects::ReadError;
-use checklist_store_review_mutations::review::{DirectionProof, owner_direction_cursor};
+use checklist_store_review_mutations::review::{
+    Archives, DirectionProof, owner_context_with_archives, owner_direction_cursor,
+};
 use ring::digest::{Context, SHA256};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
+
+pub enum WorkspaceRead<'a> {
+    Requests(&'a WorkspaceQuery),
+    RequestSearch(&'a WorkspaceRequestSearch),
+    Activity(&'a WorkspaceActivityQuery),
+    Admission(&'a WorkspaceAdmissionQuery),
+    Overview(&'a WorkspaceOverviewQuery),
+}
+
+impl<'a> From<&'a WorkspaceQuery> for WorkspaceRead<'a> {
+    fn from(query: &'a WorkspaceQuery) -> Self {
+        Self::Requests(query)
+    }
+}
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +115,7 @@ struct WorkspacePage {
 }
 
 pub async fn workspace(
-    auth: &impl WorkspaceAuthority,
+    snapshot: WorkspaceSnapshot,
     input: &WorkspaceQuery,
     cursors: &WorkspaceCursorKey,
 ) -> Result<Value, AuthError> {
@@ -92,7 +124,8 @@ pub async fn workspace(
         mut db,
         projects,
         binding,
-    } = auth.snapshot().await?;
+        ..
+    } = snapshot;
     let projects: Vec<&str> = projects.iter().map(String::as_str).collect();
     if let Some(project) = &input.owner_inbox_project_id
         && !projects.contains(&project.as_str())
@@ -231,8 +264,45 @@ fn media_error(fault: media::Fault) -> Error {
     }
 }
 
-/// Only call this for an admitted owner read with no agent review selectors.
-pub async fn review_context(
+/// Select the canonical review context shape after owner project admission.
+pub struct OwnerReviewRead<'a> {
+    pub project: &'a str,
+    pub request: &'a str,
+    pub principal: &'a str,
+    pub args: &'a Value,
+    pub method: &'static str,
+    pub archives: &'a Archives,
+}
+
+pub async fn review_projection(
+    proof: &DirectionProof<'_>,
+    db: &mut PgConnection,
+    read: OwnerReviewRead<'_>,
+) -> Result<Value, ReadError> {
+    if read.method == "review_context"
+        && read.args.as_object().is_some_and(|args| {
+            args.keys()
+                .all(|key| matches!(key.as_str(), "review_request_id" | "project_id"))
+        })
+    {
+        return review_context(proof, db, read.project, read.request, read.principal).await;
+    }
+    let mut result = owner_context_with_archives(
+        db,
+        read.project,
+        read.request,
+        read.args,
+        read.principal,
+        read.archives,
+    )
+    .await?;
+    if read.method == "review_prepare" {
+        result["mode"] = json!("copy_instruction");
+    }
+    Ok(result)
+}
+
+async fn review_context(
     proof: &DirectionProof<'_>,
     db: &mut PgConnection,
     project: &str,
@@ -252,9 +322,61 @@ pub struct WorkspaceSnapshot {
     pub db: Transaction<'static, Postgres>,
     pub projects: Vec<String>,
     pub binding: Value,
+    subject: ActivitySubject,
+    identity: Identity,
+    writable: bool,
 }
-pub trait WorkspaceAuthority: Send + Sync {
-    fn snapshot(&self) -> impl Future<Output = Result<WorkspaceSnapshot, AuthError>> + Send;
+
+impl WorkspaceSnapshot {
+    pub async fn read(
+        primary: &Primary,
+        authority: &impl AuthorizeActivity,
+    ) -> Result<Self, AuthError> {
+        let (mut db, installation) = primary.begin(Lane::Snapshot).await?;
+        let coverage = authority
+            .authorize(
+                &mut db,
+                ActivityRequest {
+                    method: "workspace",
+                    project: None,
+                },
+            )
+            .await?;
+        if coverage.subject().audience != Audience::Owner {
+            return Err(Error::Unauthorized.into());
+        }
+        Ok(Self {
+            db,
+            projects: coverage
+                .project_ids()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            binding: coverage.binding(primary.identity()),
+            subject: coverage.subject().clone(),
+            identity: primary.identity(),
+            writable: installation.writable,
+        })
+    }
+}
+async fn scoped_projects(
+    db: &mut PgConnection,
+    allowed: &[String],
+    project: Option<&str>,
+    allow_archived: bool,
+) -> Result<Vec<String>, Error> {
+    if project.is_some_and(|id| !allowed.iter().any(|allowed| allowed == id)) {
+        return Err(Error::Unauthorized);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT id::text FROM checklist.projects WHERE id::text=ANY($1::text[])
+         AND ($2::text IS NULL OR id=$2) AND (NOT archived OR ($2 IS NOT NULL AND $3)) ORDER BY id",
+    )
+    .bind(allowed)
+    .bind(project)
+    .bind(allow_archived)
+    .fetch_all(db)
+    .await?)
 }
 pub fn validate_query(input: &WorkspaceQuery) -> Result<(), Error> {
     input.status().map(|_| ())

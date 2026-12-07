@@ -22,6 +22,12 @@ use uuid::Uuid;
 
 const STATUS_WINDOW: Duration = Duration::from_secs(300);
 
+#[cfg(target_os = "macos")]
+tokio::task_local! {
+    // Scoped to one dispatch write. Launch-proof traffic uses its own timeout.
+    static DELIVERY_DEADLINE: Instant;
+}
+
 #[derive(Clone, Eq, PartialEq)]
 pub struct Endpoint {
     pub conversation: Uuid,
@@ -213,7 +219,10 @@ async fn send_admitted(
         && host.endpoint(&receipt.target).as_ref() == Some(&receipt.endpoint)
         && before_deadline(deadline)
     {
-        host.write(&receipt.endpoint, frame).await
+        let write = async { host.write(&receipt.endpoint, frame).await };
+        #[cfg(target_os = "macos")]
+        let write = DELIVERY_DEADLINE.scope(deadline, write);
+        write.await
     } else {
         PeerWrite::RefusedBeforeWrite
     };

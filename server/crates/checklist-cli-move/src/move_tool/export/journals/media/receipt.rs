@@ -121,15 +121,16 @@ fn inline_first_reply(reply: &mut Map<String, Value>, receipt: &Value) -> Result
     };
     reply.remove("byte_deletion_receipt_id");
 
-    // Swift copies the audit verbatim and adds an empty kept list only when the key is absent.
+    // Pre-CL-450 Swift copied the audit as stored. Later Swift adds an empty
+    // kept list when reading one of those older audits.
     let audit = &receipt["deletion"];
     let mismatch = || refusal("media deletion first reply differs from receipt audit");
-    let kept = reply
-        .get("kept_attachments")
-        .and_then(Value::as_array)
-        .ok_or_else(mismatch)?;
-    if kept.is_empty() && audit.get("kept_attachments").is_none() {
-        reply.remove("kept_attachments");
+    match (audit.get("kept_attachments"), reply.get("kept_attachments")) {
+        (None, None) | (Some(Value::Array(_)), Some(Value::Array(_))) => {}
+        (None, Some(Value::Array(kept))) if kept.is_empty() => {
+            reply.remove("kept_attachments");
+        }
+        _ => return Err(mismatch()),
     }
     if !reply.get("counts").is_some_and(Value::is_object) || audit.as_object() != Some(reply) {
         return Err(mismatch());

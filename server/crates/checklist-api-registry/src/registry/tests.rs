@@ -37,6 +37,9 @@ static OUTPUT: LazyLock<Arc<Semaphore>> =
 #[derive(Clone, Copy)]
 struct RefuseOutput(StatusCode);
 
+#[derive(Clone, Copy)]
+struct RefuseQuery;
+
 fn raw(ext: &Extensions, data: &str) -> Response {
     if let Some(refuse) = ext.get::<RefuseOutput>() {
         return refuse.0.into_response();
@@ -64,6 +67,10 @@ impl Drop for Fixture {
 
 impl Fixture {
     async fn start() -> Option<Self> {
+        Self::start_with(false).await
+    }
+
+    async fn start_with(public_mcp: bool) -> Option<Self> {
         let Ok(dsn) = std::env::var("CHECKLIST_TEST_DATABASE_URL") else {
             eprintln!("registry test skipped: CHECKLIST_TEST_DATABASE_URL unset");
             return None;
@@ -99,7 +106,7 @@ impl Fixture {
         ));
         store.prepare_event_window().await.unwrap();
         let (service, registry) = Self::registry(&pool, store);
-        let (port, server) = Self::serve(registry).await;
+        let (port, server) = Self::serve(registry, public_mcp).await;
         Self::seed_project(&pool).await;
         Some(Self {
             pool,
@@ -132,7 +139,7 @@ impl Fixture {
             |ext, value| raw(ext, &value.to_string()),
             raw,
             |ext, bytes| {
-                if ext.get::<RefuseOutput>().is_some() {
+                if ext.get::<RefuseOutput>().is_some() || ext.get::<RefuseQuery>().is_some() {
                     return None;
                 }
                 OUTPUT
@@ -144,29 +151,23 @@ impl Fixture {
         (service, registry)
     }
 
-    async fn serve(registry: Registry) -> (u16, tokio::task::JoinHandle<()>) {
+    async fn serve(registry: Registry, public_mcp: bool) -> (u16, tokio::task::JoinHandle<()>) {
         let routers = registry.routers();
+        let mcp = if public_mcp {
+            registry.protect_mcp(routers.mcp)
+        } else {
+            routers.mcp
+        };
         let app = routers
             .ordinary
             .merge(routers.streams)
-            .merge(routers.mcp)
-            .layer(middleware::from_fn(
-                |mut request: Request, next: Next| async move {
-                    let refusal = match request
-                        .headers()
-                        .get("x-core-test-budget")
-                        .and_then(|v| v.to_str().ok())
-                    {
-                        Some("small") => Some(StatusCode::PAYLOAD_TOO_LARGE),
-                        Some("full") => Some(StatusCode::TOO_MANY_REQUESTS),
-                        _ => None,
-                    };
-                    if let Some(status) = refusal {
-                        request.extensions_mut().insert(RefuseOutput(status));
-                    }
-                    next.run(request).await
-                },
-            ));
+            .merge(mcp)
+            .layer(middleware::from_fn(fixture_budget));
+        let app = if public_mcp {
+            app.layer(middleware::from_fn(fixture_allowlist))
+        } else {
+            app
+        };
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -344,6 +345,37 @@ impl Fixture {
     }
 }
 
+async fn fixture_budget(mut request: Request, next: Next) -> Response {
+    match request
+        .headers()
+        .get("x-core-test-budget")
+        .and_then(|v| v.to_str().ok())
+    {
+        Some("small") => {
+            request
+                .extensions_mut()
+                .insert(RefuseOutput(StatusCode::PAYLOAD_TOO_LARGE));
+        }
+        Some("full") => {
+            request
+                .extensions_mut()
+                .insert(RefuseOutput(StatusCode::TOO_MANY_REQUESTS));
+        }
+        Some("query") => {
+            request.extensions_mut().insert(RefuseQuery);
+        }
+        _ => {}
+    }
+    next.run(request).await
+}
+
+async fn fixture_allowlist(request: Request, next: Next) -> Response {
+    if Registry::client_route_allowed(request.method(), request.uri().path()) {
+        return next.run(request).await;
+    }
+    StatusCode::NOT_FOUND.into_response()
+}
+
 fn synthetic_verifier(identity: Identity, token: Uuid, secret: &[u8; 32]) -> Digest {
     // Token-sealing fixture for a generated disposable credential.
     let mut message = b"checklist:identity:verifier:v1\0".to_vec();
@@ -411,6 +443,7 @@ async fn assembled_mcp_keeps_durable_ids_when_json_and_sse_projections_fail() {
 }
 
 mod policy;
+mod request_boundary;
 
 #[tokio::test]
 async fn assembled_policy_and_session_methods_dispatch_and_enforce_scope() {

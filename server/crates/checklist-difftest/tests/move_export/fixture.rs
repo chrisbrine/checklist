@@ -140,6 +140,17 @@ impl Fixture {
             .collect()
     }
 
+    pub(crate) fn inventory(&self, output: &str, descriptor: &Value) -> Vec<Value> {
+        let path = self
+            .root
+            .join(output)
+            .join(descriptor["path"].as_str().unwrap());
+        BufReader::new(fs::File::open(path).unwrap())
+            .lines()
+            .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+            .collect()
+    }
+
     pub(crate) fn verify_source_unchanged(&self) {
         let path = self.root.join("capture/database.sqlite");
         assert_eq!(self.source_digest, file_sha(&path));
@@ -159,11 +170,15 @@ impl Fixture {
             manifest["source_snapshot_id"],
             sha(&serde_json::to_vec(&seal).unwrap())
         );
-        for f in manifest["files"].as_array().unwrap() {
+        let files = self.inventory(output, &manifest["files"]);
+        for f in files
+            .iter()
+            .chain([&manifest["files"], &manifest["managed_inventory"]])
+        {
             let bytes = fs::read(self.root.join(output).join(f["path"].as_str().unwrap())).unwrap();
             assert_eq!(f["sha256"], sha(&bytes));
             assert_eq!(f["bytes"], bytes.len().to_string());
-            if f["path"].as_str().unwrap().starts_with("records/") {
+            if !f["path"].as_str().unwrap().starts_with("managed/") {
                 assert_eq!(
                     f["record_count"],
                     bytes.iter().filter(|b| **b == b'\n').count()
@@ -173,7 +188,11 @@ impl Fixture {
     }
 
     pub(crate) fn assert_no_capabilities(&self, manifest: &Value) {
-        for f in manifest["files"].as_array().unwrap() {
+        let files = self.inventory("output", &manifest["files"]);
+        for f in files
+            .iter()
+            .chain([&manifest["files"], &manifest["managed_inventory"]])
+        {
             let bytes =
                 fs::read(self.root.join("output").join(f["path"].as_str().unwrap())).unwrap();
             assert!(!String::from_utf8_lossy(&bytes).contains("SYNTHETIC-CAPABILITY-FIXTURE"));

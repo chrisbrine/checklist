@@ -1,0 +1,65 @@
+import ChecklistOwner
+import ChecklistTransport
+import Foundation
+
+enum ContinuationProvider: String, CaseIterable, Identifiable {
+    case codex, claude
+
+    var id: Self { self }
+    var title: String { self == .codex ? "Codex" : "Claude" }
+    var bundleID: String { self == .codex ? "com.openai.codex" : "com.anthropic.claudefordesktop" }
+}
+
+struct NativeTicketTarget: Equatable, Hashable, Sendable {
+    let ticket: WatchID
+    let revision: Int64
+    let key: OpaqueID
+
+    init?(id: WatchID, record: WatchValue) {
+        let open = ["draft", "ready", "queued", "active", "in_progress", "working", "review", "blocked", "parked"]
+        guard Self.matches(id, record), record["archived"].bool != true, record["trashed"].bool != true,
+              let category = record["status_category"].string, open.contains(category),
+              let revision = try? record.requiredRevision(),
+              let key = try? record.requiredText("key"), key.utf8.count <= 320,
+              !key.utf8.contains(where: { $0 < 32 || $0 == 127 }) else { return nil }
+        ticket = id
+        self.revision = revision
+        self.key = key.opaqueID
+    }
+
+    static func matches(_ id: WatchID, _ record: WatchValue) -> Bool {
+        record["project_id"].string.opaqueID == id.project.opaqueID && record["id"].string.opaqueID == id.id.opaqueID
+    }
+
+    static func read(_ id: WatchID, using client: ChecklistClient) async throws -> WatchValue {
+        let page = try await client.ownerRead(["v1", "projects", id.project, "tickets", id.id], project: id.project)
+        let ticket = page["task"].fields.isEmpty ? page : page["task"]
+        guard matches(id, ticket) else { throw ClientError.invalidResponse }
+        return ticket
+    }
+
+    func requireCurrent(_ current: Self?) throws {
+        guard current == self else { throw WatchIssue.changed }
+    }
+
+    func instruction(origin: ServerOrigin) throws -> String {
+        let identifiers = [ticket.project, ticket.id]
+        guard identifiers.allSatisfy({ value in
+            !value.isEmpty && value != "." && value != ".." && !value.contains("/") && !value.contains("\\") &&
+                !value.contains("%") && !value.utf8.contains { $0 < 32 || $0 == 127 }
+        }), var link = URLComponents(string: origin.description) else { throw ClientError.invalidRequest }
+        link.path = "/v1/projects/\(ticket.project)/tickets/\(ticket.id)"
+        guard let ticketURL = link.url else { throw ClientError.invalidRequest }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let selectors = try encoder.encode(["project_id": ticket.project, "task_id": ticket.id])
+        return """
+            Use Checklist for ticket \(key.rawValue).
+            Ticket link: \(ticketURL.absoluteString)
+            Read this exact ticket and its project rules through Checklist.
+            Attach this verified conversation using the Checklist MCP tool `session_attach_task` with these selectors:
+            \(String(decoding: selectors, as: UTF8.self))
+            Attachment leaves the ticket's claim and assignment unchanged.
+            """
+    }
+}

@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import ChecklistApp
+import ChecklistOwner
 @testable import ChecklistTransport
 
 @MainActor

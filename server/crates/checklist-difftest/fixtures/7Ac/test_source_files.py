@@ -21,7 +21,7 @@ class SourceFiles(Fixture):
         self.db = sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         self.db.executescript("CREATE TABLE records(type,id,project_id,data); CREATE TABLE metadata(key,value);")
-        self.bundle = SimpleNamespace(manifest={"managed_inventory": []}, capture=SimpleNamespace(
+        self.bundle = SimpleNamespace(root=self.work / "bundle", manifest={"managed_inventory": []}, capture=SimpleNamespace(
             manifest={"format": 1, "objects": []}))
         self.inventory = self.bundle.manifest["managed_inventory"]
         self.descriptors = self.bundle.capture.manifest["objects"]
@@ -50,6 +50,35 @@ class SourceFiles(Fixture):
         self.inventory.append(dict(source=dict(family=family, source_ref=ident, representation=representation,
                                                project_id=PROJECT, ticket_id=TICKET),
                                    state="settled_missing", reason=reason))
+
+    def test_unicode_scope_still_checks_the_exact_managed_locator(self):
+        row = {"task_id": "ticket\U00010000", "output_path": "source-executions/output", "output_sha256": DIGEST}
+        self.db.execute("INSERT INTO records VALUES(?,?,?,?)",
+                        ("source_execution", "exec", PROJECT, canonical(row)))
+        entry = self.file("source_execution", "exec", "output", "source-executions/output")
+        entry["source"]["ticket_id"] = row["task_id"]
+        source_references(self.bundle, self.db)
+        entry["source_locator"] = "source-executions/other"
+        with self.assertRaisesRegex(Refusal, "SQLite path differs"):
+            source_references(self.bundle, self.db)
+
+    def test_loss_receipt_compares_the_exact_scope(self):
+        path, task = "source-executions/output", "ticket\U00010000"
+        data = {"task_id": task, "output_path": path, "output_sha256": DIGEST}
+        self.db.execute("INSERT INTO records VALUES(?,?,?,?)",
+                        ("source_execution", "exec", PROJECT, canonical(data)))
+        self.absence("source_execution", "exec", "output", "managed_file_loss")
+        self.inventory[0]["source"]["ticket_id"] = task
+        fields = ["source_execution:exec:output", path, "file", DIGEST, "", "0", ""]
+        key = "storage-managed-loss:" + sha("\0".join(fields).encode())
+        receipt = dict(format=1, authority=fields[0], record_id="exec", relative_path=path,
+                       project_id=PROJECT, task_id=task, kind="file", executable=False, expected_sha256=DIGEST)
+        self.insert("metadata", key, **receipt)
+        source_references(self.bundle, self.db)
+        receipt["task_id"] = "ticket\ufffd"
+        self.db.execute("UPDATE metadata SET value=? WHERE key=?", (canonical(receipt), key))
+        with self.assertRaisesRegex(Refusal, "SQLite managed loss receipt differs"):
+            source_references(self.bundle, self.db)
 
     def test_every_file_reference_rejects_omission_and_reassignment(self):
         self.insert("attachment", "image", mode="managed", availability="available", path="objects/original",

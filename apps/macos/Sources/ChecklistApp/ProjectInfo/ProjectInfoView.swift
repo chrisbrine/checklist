@@ -1,4 +1,7 @@
 import ChecklistTransport
+#if canImport(ChecklistProjectSettings)
+import ChecklistProjectSettings
+#endif
 import SwiftUI
 
 struct ProjectInfoView: View {
@@ -8,6 +11,7 @@ struct ProjectInfoView: View {
     let client: ChecklistClient?
     let connected: Bool
     let refresh: () -> Void
+    var projectStorage: (() -> AnyView)? = nil
     @State private var choice: AgentRule?
     @State private var confirm = false
     @State private var issue: WatchIssue?
@@ -17,6 +21,7 @@ struct ProjectInfoView: View {
         VStack(alignment: .leading, spacing: 18) {
             heading(project?.title ?? "Project info")
             if let project {
+                settingsButton(project)
                 facts(project.value, fields: ["id", "key_prefix", "workspace_label", "archived", "brief", "revision", "origin"])
             }
             facts(detail.primary, fields: ["settings_revision", "policy_revision", "updated_by", "updated_at"])
@@ -47,6 +52,16 @@ struct ProjectInfoView: View {
         .onChange(of: detail.primary["revision"].integer) { _, _ in choice = nil; confirm = false }
         .confirmationDialog("Change who can edit project rules and settings?", isPresented: $confirm) {
             Button("Apply project setting", action: apply)
+        }
+    }
+
+    private func settingsButton(_ project: WatchRow) -> some View {
+        OwnerProjectSettingsButton(project: project.value, client: connected ? client : nil, refresh: refresh) {
+            if let projectStorage {
+                projectStorage()
+            } else {
+                Text("Project storage is unavailable.").foregroundStyle(.secondary)
+            }
         }
     }
 

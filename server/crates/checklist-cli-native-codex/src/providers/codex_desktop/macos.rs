@@ -1,6 +1,8 @@
 //! Bounded effects for the signed host selected by the desktop supervisor.
 
 mod processes;
+mod proof;
+pub use proof::AppProof;
 mod registry;
 
 use super::{
@@ -29,9 +31,7 @@ use uuid::Uuid;
 const COMMAND_LIMIT: Duration = Duration::from_secs(5);
 const OUTPUT_LIMIT: usize = 512;
 
-fn still_same_host(host: &HostIdentity, home: &Path) -> bool {
-    // SAFETY: getuid takes no arguments.
-    let uid = unsafe { libc::getuid() };
+fn still_same_host(host: &HostIdentity, home: &Path, uid: u32) -> bool {
     if !host.has_bundle_path()
         || !(host.executable.starts_with("/Applications")
             || host.executable.starts_with(home.join("Applications")))
@@ -68,9 +68,9 @@ pub fn handoff_peer(socket: &tokio::net::UnixStream, pid: u32, started_at: u64) 
             file_inode: file.ino(),
         };
         let home = home_directory()?;
-        (still_same_host(&identity, &home)
+        (still_same_host(&identity, &home, peer.uid())
             && signature::verifies(pid, &identity.executable, false)
-            && still_same_host(&identity, &home))
+            && still_same_host(&identity, &home, peer.uid()))
         .then_some(())
     };
     verify().is_some()
@@ -80,6 +80,7 @@ fn command(executable: &Path, home: &Path) -> Command {
     let mut process = Command::new(executable);
     process
         .env_clear()
+        .current_dir(home)
         .env("HOME", home)
         .env("CODEX_HOME", home.join(".codex"))
         .env("PATH", "/usr/bin:/bin:/usr/sbin:/sbin")
@@ -89,19 +90,25 @@ fn command(executable: &Path, home: &Path) -> Command {
 }
 
 /// Only a locally verified host identity and a canonical UUID reach the command.
-fn queue(host: &HostIdentity, thread: Uuid, content: &str) -> QueueWrite {
-    let Some(home) = home_directory() else {
-        return QueueWrite::RefusedBeforeSpawn;
-    };
+fn queue_command(
+    host: &HostIdentity,
+    thread: Uuid,
+    content: &str,
+    home: &Path,
+    user: (u32, u32),
+) -> Option<Command> {
     if thread.is_nil()
         || content.is_empty()
         || content.len() > MAX_CONTENT
         || content.contains('\0')
-        || !still_same_host(host, &home)
+        || !still_same_host(host, home, user.0)
     {
-        return QueueWrite::RefusedBeforeSpawn;
+        return None;
     }
-    let mut cmd = command(&host.executable, &home);
+    let mut cmd = command(&host.executable, home);
+    if !proof::queue_credentials(&mut cmd, user) {
+        return None;
+    }
     cmd.args([
         "queue",
         "--thread",
@@ -110,7 +117,11 @@ fn queue(host: &HostIdentity, thread: Uuid, content: &str) -> QueueWrite {
         content,
     ])
     .stdout(Stdio::piped());
-    match run(&mut cmd) {
+    Some(cmd)
+}
+
+fn queue_result(result: Result<Option<Vec<u8>>, BoundedError>, thread: Uuid) -> QueueWrite {
+    match result {
         Ok(Some(output)) => QueueWrite::Accepted(observed_item(&output, thread).map(str::to_owned)),
         Ok(None) => QueueWrite::Accepted(None),
         Err(BoundedError::NotSpawned) => QueueWrite::RefusedBeforeSpawn,
@@ -122,7 +133,8 @@ fn open(host: &HostIdentity, thread: Uuid) -> OpenResult {
     let Some(home) = home_directory() else {
         return OpenResult::Refused;
     };
-    if thread.is_nil() || !still_same_host(host, &home) {
+    // SAFETY: getuid reads the current process credentials.
+    if thread.is_nil() || !still_same_host(host, &home, unsafe { libc::getuid() }) {
         return OpenResult::Refused;
     }
     let mut cmd = command(Path::new("/usr/bin/open"), &home);
@@ -143,7 +155,10 @@ enum BoundedError {
 }
 
 fn run(command: &mut Command) -> Result<Option<Vec<u8>>, BoundedError> {
-    let mut child = command.spawn().map_err(|_| BoundedError::NotSpawned)?;
+    wait_child(command.spawn().map_err(|_| BoundedError::NotSpawned)?)
+}
+
+fn wait_child(mut child: std::process::Child) -> Result<Option<Vec<u8>>, BoundedError> {
     let output = child.stdout.take();
     let result = wait(&mut child, output);
     if result.is_err() {
@@ -265,47 +280,60 @@ impl RegisteredHost {
     }
 
     fn observe(&self) -> Option<(super::policy::Inspection, Option<i64>, bool)> {
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        let id = self.target.conversation;
-        let row = self.registry.thread(id, now)?;
-        let rollout = row.rollout.as_deref();
-        let first = processes::observe(self.registry.uid, &self.home, rollout, self.process);
-        let signed = first
-            .view
-            .host
-            .as_ref()
-            .filter(|host| {
-                (host.pid, host.started_at) == self.process
-                    && still_same_host(host, &self.home)
-                    && signature::verifies(host.pid, &host.executable, false)
-            })
-            .cloned();
-        let queue = self.registry.queue(id);
-        let last = processes::observe(self.registry.uid, &self.home, rollout, self.process);
-        let holds = first.exact_registration_holds && last.exact_registration_holds;
-        let quiet = rollout
-            .and_then(|path| std::fs::symlink_metadata(path).ok())
-            .filter(std::fs::Metadata::is_file)
-            .map(|metadata| now.saturating_sub(metadata.mtime()));
-        Some((
-            super::policy::Inspection {
-                thread: super::policy::Thread {
-                    thread_id: id,
-                    source: Some(row.source),
-                    archived: row.archived,
-                    selected: row.selected,
-                    root: true,
-                },
-                registered_process: self.process,
-                before_signing: first.view,
-                signed_host: signed,
-                queue,
-                after_queue_read: last.view,
-            },
-            quiet,
-            holds,
-        ))
+        observe(
+            &self.registry,
+            &self.home,
+            self.process,
+            self.target.conversation,
+        )
     }
+}
+
+fn observe(
+    registry: &registry::Registry,
+    home: &Path,
+    process: (u32, u64),
+    id: Uuid,
+) -> Option<(super::policy::Inspection, Option<i64>, bool)> {
+    let now = time::OffsetDateTime::now_utc().unix_timestamp();
+    let row = registry.thread(id, now)?;
+    let rollout = row.rollout.as_deref();
+    let first = processes::observe(registry.uid, home, rollout, process);
+    let signed = first
+        .view
+        .host
+        .as_ref()
+        .filter(|host| {
+            (host.pid, host.started_at) == process
+                && still_same_host(host, home, registry.uid)
+                && signature::verifies(host.pid, &host.executable, false)
+        })
+        .cloned();
+    let queue = registry.queue(id);
+    let last = processes::observe(registry.uid, home, rollout, process);
+    let holds = first.exact_registration_holds && last.exact_registration_holds;
+    let quiet = rollout
+        .and_then(|path| std::fs::symlink_metadata(path).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| now.saturating_sub(metadata.mtime()));
+    Some((
+        super::policy::Inspection {
+            thread: super::policy::Thread {
+                thread_id: id,
+                source: Some(row.source),
+                archived: row.archived,
+                selected: row.selected,
+                root: true,
+            },
+            registered_process: process,
+            before_signing: first.view,
+            signed_host: signed,
+            queue,
+            after_queue_read: last.view,
+        },
+        quiet,
+        holds,
+    ))
 }
 
 impl super::CodexHost for RegisteredHost {
@@ -321,7 +349,20 @@ impl super::CodexHost for RegisteredHost {
             && (host.pid, host.started_at) == self.process
             && self.registry.queue(conversation) == super::policy::Queue::Empty
         {
-            queue(host, conversation, content)
+            // SAFETY: getgid reads the current process credentials.
+            let command = queue_command(
+                host,
+                conversation,
+                content,
+                &self.home,
+                (self.registry.uid, unsafe { libc::getgid() }),
+            );
+            queue_result(
+                command
+                    .ok_or(BoundedError::NotSpawned)
+                    .and_then(|mut command| run(&mut command)),
+                conversation,
+            )
         } else {
             QueueWrite::RefusedBeforeSpawn
         }

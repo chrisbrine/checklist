@@ -7,6 +7,32 @@ use tokio::time::Instant;
 const MAX_TOOLS: usize = 512;
 const MAX_PAGES: usize = 16;
 
+pub(super) async fn tool_definitions(
+    mcp: &mut Mcp,
+    deadline: Instant,
+    check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>>,
+) -> Result<Vec<Value>, Error> {
+    let mut definitions = Vec::new();
+    let mut params = json!({});
+    for _ in 0..MAX_PAGES {
+        let mut reply = mcp
+            .catalog_page(&json!("checklist-catalog"), &params, Some(deadline), check)
+            .await?;
+        let Some(page) = reply["result"]["tools"].as_array_mut() else {
+            return Err(Error::Protocol("server did not supply a tool catalog"));
+        };
+        if definitions.len() + page.len() > MAX_TOOLS {
+            break;
+        }
+        definitions.append(page);
+        let Some(cursor) = reply["result"]["nextCursor"].as_str() else {
+            return Ok(definitions);
+        };
+        params["cursor"] = json!(cursor);
+    }
+    Err(Error::Protocol("invalid tool catalog pagination"))
+}
+
 impl Mcp {
     pub(super) async fn tool_spec(
         &mut self,

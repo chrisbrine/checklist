@@ -3,6 +3,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -126,7 +127,7 @@ class BuildInputUploadTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory(prefix="checklist-gate-inputs-")
         self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name)
+        self.root = Path(directory.name).resolve()
         self.files = {
             RUST: b'include_str!("../../../../assets/needed.txt");',
             MANIFEST: DEFAULT_MANIFEST,
@@ -197,6 +198,33 @@ class BuildInputUploadTests(unittest.TestCase):
             self.assertIn("assets/needed.txt", archive.getnames())
             self.assertNotIn("assets/unrelated.txt", archive.getnames())
 
+    def test_live_and_paired_packs_preserve_snapshot_links(self):
+        link = "server/linked-input"
+        hidden = "server/linked-input/outside.txt"
+        outside = self.root / "outside"
+        outside.mkdir()
+        (outside / "outside.txt").write_bytes(b"outside")
+        (self.root / link).symlink_to(outside, target_is_directory=True)
+        self.files.update({link: b"", hidden: b""})
+        digest = self.snapshot("digest")
+        self.assertEqual(digest.returncode, 0, digest.stderr)
+        capture = self.snapshot("pack", expected=digest.stdout.decode().strip())
+        self.assertEqual(capture.returncode, 0, capture.stderr)
+        reference = self.root / "pair"
+        reference.mkdir()
+        (reference / "candidate.tar").write_bytes(capture.stdout)
+        (reference / "manifest.json").write_text(json.dumps({
+            "candidate_archive_sha256": sha256(capture.stdout).hexdigest(),
+        }))
+        paired = self.snapshot("pack", reference, digest.stdout.decode().strip())
+        self.assertEqual(paired.returncode, 0, paired.stderr)
+        for result in (capture, paired):
+            with tarfile.open(fileobj=io.BytesIO(result.stdout)) as archive:
+                member = archive.getmember(link)
+                self.assertTrue(member.issym())
+                self.assertEqual(member.linkname, str(outside))
+                self.assertNotIn(hidden, archive.getnames())
+
     def test_remote_preflight_refuses_omitted_and_changed_manifest_members(self):
         lane, work, trash = (self.root / name for name in ("lane", "work", "trash"))
         work.mkdir()
@@ -215,6 +243,276 @@ class BuildInputUploadTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 1, result.stderr)
                 self.assertIn(message + b" Rust build input assets/needed.txt in service-gate upload", result.stderr)
                 self.assertFalse(lane.exists())
+
+
+class ServiceGateSyncLinkTests(unittest.TestCase):
+    def setUp(self):
+        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-")).resolve()
+        self.addCleanup(self.retire_fixture, fixture)
+        self.lane, self.work, self.trash, self.outside = (
+            fixture / name for name in ("lane", "work", "run-trash", "outside")
+        )
+        for directory in (self.lane, self.work, self.trash, self.outside):
+            directory.mkdir()
+        self.source = self.work / "source.tar"
+        self.quality = self.work / "quality.tar"
+
+    @staticmethod
+    def retire_fixture(fixture):
+        trash = Path.home() / ".Trash"
+        trash.mkdir(exist_ok=True)
+        fixture.rename(trash / fixture.name)
+
+    def archive(self, bundle, files, external=None):
+        with tarfile.open(bundle, "w") as snapshot:
+            if bundle == self.quality:
+                files = {".gate-build-inputs.json": json.dumps(external or {}).encode(), **files}
+            for name, data in files.items():
+                member = tarfile.TarInfo(name)
+                if isinstance(data, str):
+                    member.type = tarfile.SYMTYPE
+                    member.linkname = data
+                    snapshot.addfile(member)
+                else:
+                    member.mode = 0o644
+                    member.size = len(data)
+                    snapshot.addfile(member, io.BytesIO(data))
+
+    def sync(self, source=None, quality=None, external=None):
+        self.archive(self.source, source or {})
+        self.archive(self.quality, quality or {}, external)
+        return subprocess.run(
+            ["python3", "-B", "-", self.lane, self.source, self.work, self.trash],
+            input=SYNC, capture_output=True, text=True, timeout=12,
+        )
+
+    def plant(self, destination, placement, contents=None):
+        parent = destination.parent if placement == "parent" else destination
+        parent.parent.mkdir(parents=True, exist_ok=True)
+        target = self.outside if placement == "parent" else self.outside / "outside-entry"
+        parent.symlink_to(target, target_is_directory=placement == "parent")
+        entry = self.outside / destination.name if placement == "parent" else target
+        if contents is not None:
+            entry.write_bytes(contents)
+            entry.chmod(0o600)
+        return entry
+
+    def inventory(self):
+        return {
+            str(entry.relative_to(self.outside)): (
+                stat.S_IMODE(entry.stat().st_mode),
+                entry.stat().st_mtime_ns,
+                entry.read_bytes() if entry.is_file() else None,
+            )
+            for entry in self.outside.rglob("*")
+        }
+
+    def test_directory_creation_refuses_links(self):
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                self.lane = self.outside.parent / f"slot-{placement}"
+                self.lane.mkdir()
+                destination = self.lane / "server/target"
+                self.plant(destination, placement)
+                before = self.inventory()
+                self.assertNotEqual(self.sync().returncode, 0)
+                self.assertEqual(self.inventory(), before)
+
+    def check_regular_link(self, placement, contents, payload, external=False, directory_target=False):
+        self.lane = self.outside.parent / f"slot-{placement}"
+        self.lane.mkdir()
+        name = "external/data.txt" if external else "server/src/input.txt"
+        target = self.plant(self.lane / name, placement, contents)
+        if placement == "leaf" and directory_target:
+            target.mkdir()
+        before = self.inventory()
+        if external:
+            result = self.sync(quality={name: payload}, external={name: sha256(payload).hexdigest()})
+        else:
+            result = self.sync({name: payload})
+        self.assertEqual(self.inventory(), before)
+        if placement == "leaf":
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse((self.lane / name).is_symlink())
+            self.assertEqual((self.lane / name).read_bytes(), payload)
+            self.assertEqual(stat.S_IMODE((self.lane / name).stat().st_mode), 0o644)
+        else:
+            self.assertNotEqual(result.returncode, 0, result.stderr)
+
+    def test_compare_refuses_links(self):
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                contents = None if placement == "leaf" else b"old"
+                self.check_regular_link(placement, contents, b"new", directory_target=True)
+
+    def test_write_refuses_links(self):
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                self.check_regular_link(placement, None, b"new", external=True)
+
+    def test_permissions_refuse_links(self):
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                self.check_regular_link(placement, b"same", b"same")
+
+    def test_snapshot_links_are_copied_as_links(self):
+        path = "server/src/input"
+        stale = self.plant(self.lane / path, "leaf", b"outside")
+        before = self.inventory()
+        link = str(stale) + ".missing"
+        result = self.sync({path: link})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(os.readlink(self.lane / path), link)
+        self.assertEqual(self.inventory(), before)
+
+    def test_snapshot_link_creation_refuses_linked_parent(self):
+        path = "server/links/input"
+        self.plant(self.lane / path, "parent")
+        before = self.inventory()
+        self.assertNotEqual(self.sync({path: "target"}).returncode, 0)
+        self.assertEqual(self.inventory(), before)
+
+    def test_failed_link_replace_unlinks_only_temporary_entry(self):
+        name = "server/links/input"
+        destination = self.lane / name
+        destination.mkdir(parents=True)
+        (destination / "keep").write_bytes(b"existing directory")
+        (self.outside / "keep").write_bytes(b"outside data")
+        before = self.inventory()
+        result = self.sync({name: str(self.outside)})
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(destination.parent.iterdir()), [destination])
+        self.assertEqual((destination / "keep").read_bytes(), b"existing directory")
+        self.assertEqual(self.inventory(), before)
+
+    def test_manifest_refuses_links(self):
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                self.lane = self.outside.parent / f"slot-{placement}"
+                self.plant(self.lane / "source-files", placement, b"")
+                before = self.inventory()
+                self.assertNotEqual(self.sync().returncode, 0)
+                self.assertEqual(self.inventory(), before)
+
+    def test_retirement_does_not_follow_links(self):
+        name = "server/stale/old"
+        self.plant(self.lane / name, "leaf", b"outside")
+        (self.lane / "source-files").write_text(f"{name}\n")
+        before = self.inventory()
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.trash / name).is_symlink())
+        self.assertEqual(self.inventory(), before)
+
+    def test_retirement_refuses_linked_source_and_destination_parents(self):
+        for endpoint in ("source", "trash"):
+            with self.subTest(endpoint=endpoint):
+                self.lane = self.outside.parent / f"slot-{endpoint}"
+                self.trash = self.outside.parent / f"trash-{endpoint}"
+                name = f"server/stale/{endpoint}"
+                start = self.lane / name
+                if endpoint == "source":
+                    self.plant(start, "parent", b"outside")
+                else:
+                    start.parent.mkdir(parents=True)
+                    start.write_bytes(b"retired")
+                    self.plant(self.trash / name, "parent")
+                (self.lane / "source-files").write_text(f"{name}\n")
+                before = self.inventory()
+                self.assertNotEqual(self.sync().returncode, 0)
+                self.assertEqual(self.inventory(), before)
+
+    def test_empty_folder_retirement_does_not_follow_links(self):
+        (self.outside / "empty").mkdir()
+        (self.lane / "server").mkdir()
+        stale = self.lane / "server/stale"
+        stale.symlink_to(self.outside, target_is_directory=True)
+        before = self.inventory()
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(stale.is_symlink())
+        self.assertEqual(self.inventory(), before)
+
+    def test_empty_folder_retirement_refuses_linked_scope_parent(self):
+        (self.outside / "macos/Sources/empty").mkdir(parents=True)
+        (self.lane / "apps").symlink_to(self.outside, target_is_directory=True)
+        before = self.inventory()
+        self.assertNotEqual(self.sync().returncode, 0)
+        self.assertEqual(self.inventory(), before)
+
+    def test_empty_folder_retirement_refuses_linked_trash_parent(self):
+        path = "server/empty"
+        (self.lane / path).mkdir(parents=True)
+        self.plant(self.trash / "empty-source-folders" / path, "parent")
+        before = self.inventory()
+        self.assertNotEqual(self.sync().returncode, 0)
+        self.assertEqual(self.inventory(), before)
+        self.assertTrue((self.lane / path).is_dir())
+
+    def test_reference_refuses_linked_leaf_and_parent(self):
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                self.work = self.outside.parent / f"work-{placement}"
+                self.work.mkdir()
+                self.source, self.quality = self.work / "source.tar", self.work / "quality.tar"
+                self.plant(self.work / "reference/catalog.json", placement)
+                before = self.inventory()
+                self.assertNotEqual(self.sync({"reference/catalog.json": b"{}"}).returncode, 0)
+                self.assertEqual(self.inventory(), before)
+
+    def test_mount_roots_refuse_links(self):
+        self.plant(self.lane / "Package.swift", "leaf", b"outside")
+        before = self.inventory()
+        result = self.sync(quality={"Package.swift": str(self.outside)})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Linked service-gate mount source", result.stderr)
+        self.assertEqual(os.readlink(self.lane / "Package.swift"), str(self.outside))
+        self.assertEqual(self.inventory(), before)
+
+    def test_bundle_retirement_does_not_follow_trash_leaf(self):
+        self.plant(self.trash / "source.tar", "leaf", b"outside")
+        before = self.inventory()
+        result = self.sync()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.trash / "source.tar").is_symlink())
+        with tarfile.open(self.trash / "source.tar") as snapshot:
+            self.assertEqual(snapshot.getnames(), [])
+        self.assertEqual(self.inventory(), before)
+
+    def test_bundle_retirement_refuses_linked_trash_parent(self):
+        self.trash = self.outside.parent / "linked-trash"
+        self.trash.symlink_to(self.outside, target_is_directory=True)
+        before = self.inventory()
+        self.assertNotEqual(self.sync().returncode, 0)
+        self.assertTrue(self.source.is_file())
+        self.assertEqual(self.inventory(), before)
+
+    def test_slot_lease_refuses_linked_leaf_and_parent(self):
+        start = REMOTE.index("\nslot_path_is_linked() {")
+        end = REMOTE.index("\nacquire_slot() {", start)
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                root = self.outside.parent / f"root-{placement}"
+                lane = root / "slots/2"
+                self.plant(lane / "lease", placement, b"outside")
+                before = self.inventory()
+                script = REMOTE[start:end] + '\nroot=$1; slot_path_is_linked "$2"\n'
+                result = subprocess.run(["bash", "-c", script, "--", root, lane], timeout=12)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(self.inventory(), before)
+
+    def test_host_input_refuses_linked_leaf_and_parent(self):
+        start = REMOTE.index("\ncheck_host_input() {")
+        end = REMOTE.index("\nprepare_s5_scratch() {", start)
+        script = REMOTE[start:end] + '\nlane=$1; check_host_input server/tests/fixture\n'
+        for placement in ("leaf", "parent"):
+            with self.subTest(placement=placement):
+                self.lane = self.outside.parent / f"slot-{placement}"
+                self.plant(self.lane / "server/tests/fixture", placement, b"outside")
+                before = self.inventory()
+                result = subprocess.run(["bash", "-c", script, "--", self.lane], timeout=12)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(self.inventory(), before)
 
 
 class LinuxAuditTests(unittest.TestCase):

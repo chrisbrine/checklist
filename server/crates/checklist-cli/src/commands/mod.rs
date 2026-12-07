@@ -145,21 +145,27 @@ impl Command {
                 }
             }
             #[cfg(target_os = "macos")]
-            "mac-supervisor" => {
-                use checklist_cli_native::mac_supervisor::Mode;
-                Self::MacSupervisor(if args.get_flag("initialize") {
-                    Mode::Initialize
-                } else if args.get_flag("pair") {
-                    Mode::Pair
-                } else {
-                    Mode::Listen
-                })
-            }
+            "mac-supervisor" => Self::MacSupervisor(mac_supervisor_mode(&args)),
             #[cfg(target_os = "macos")]
             "mac-workspace-stage" => Self::MacWorkspaceStage,
             "host" => Self::Host,
             _ => unreachable!("Clap validates the subcommand"),
         }
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_supervisor_mode(args: &ArgMatches) -> checklist_cli_native::mac_supervisor::Mode {
+    use checklist_cli_native::mac_supervisor::Mode;
+    match (
+        args.get_flag("initialize"),
+        args.get_flag("pair"),
+        args.get_flag("codex_exec"),
+    ) {
+        (true, _, _) => Mode::Initialize,
+        (_, true, _) => Mode::Pair,
+        (_, _, true) => Mode::CodexExec,
+        _ => Mode::Listen,
     }
 }
 
@@ -177,6 +183,13 @@ fn mac_supervisor() -> Parser {
                 .long("pair")
                 .action(clap::ArgAction::SetTrue)
                 .conflicts_with("initialize"),
+        )
+        .arg(
+            Arg::new("codex_exec")
+                .long("codex-exec")
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with_all(["initialize", "pair"])
+                .help("Read one prompt on stdin and run the approved Mac Codex exec workload"),
         )
 }
 
@@ -277,6 +290,14 @@ mod tests {
             parse(vec!["checklist", "mac-supervisor", "--initialize"]),
             Command::MacSupervisor(Mode::Initialize)
         ));
+        assert!(matches!(
+            parse(vec!["checklist", "mac-supervisor", "--codex-exec"]),
+            Command::MacSupervisor(Mode::CodexExec)
+        ));
+        assert!(
+            crate::Cli::try_parse_from(["checklist", "mac-supervisor", "--pair", "--codex-exec",])
+                .is_err()
+        );
         assert!(matches!(
             parse(vec!["checklist", "mac-workspace-stage"]),
             Command::MacWorkspaceStage

@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Security
 @testable import ChecklistTransport
 
 enum ActivityFrame {
@@ -45,7 +44,9 @@ final class MemoryVault: PrivateStorage, @unchecked Sendable {
     func readAllJournals() -> [Data] { lock.withLock { items.filter { $0.key.hasPrefix("journal:") }.map(\.value) } }
 
     func read(_ account: String) throws -> Data? { lock.withLock { items[account] } }
-    func write(_ data: Data, to account: String) throws { lock.withLock { items[account] = data } }
+    func update(_ account: String, _ replace: (Data?) throws -> Data?) throws {
+        try lock.withLock { items[account] = try replace(items[account]) }
+    }
 }
 
 final class SoftwareDevice: DeviceSigning, @unchecked Sendable {
@@ -63,11 +64,11 @@ final class SoftwareDevice: DeviceSigning, @unchecked Sendable {
     func permit(_ count: Int = 1) { lock.withLock { permits += count } }
     func corruptSignature() { lock.withLock { tamper = true } }
     func restoreSignature() { lock.withLock { tamper = false } }
-    func publicKey(in account: String) throws -> Data { key.publicKey.x963Representation }
+    func publicKey(in installation: OwnerInstallation) throws -> Data { key.publicKey.x963Representation }
 
-    func authorizeSigning(in account: String, reason: String) async throws -> sending DeviceSigner {
+    func authorizeSigning(in installation: OwnerInstallation, ownerAction: Bool) async throws -> sending DeviceSigner {
         try lock.withLock {
-            guard permits > 0 else { throw ClientError.presenceRequired }
+            guard permits > 0 else { throw ClientError.signingUnavailable }
             permits -= 1
         }
         return { message in
@@ -88,7 +89,7 @@ final class ScriptedService: @unchecked Sendable {
     let approval = UUID().uuidString.lowercased()
     let serverID: String
     let incarnation = UUID().uuidString.lowercased()
-    let issuer = "mock-owner"
+    let issuer: String
     let code = ScriptedService.randomSecret()
     private let access = "owner.access.\(UUID().uuidString.lowercased()).\(ScriptedService.randomSecret())"
     private var refresh = "owner.refresh.\(UUID().uuidString.lowercased()).\(ScriptedService.randomSecret())"
@@ -104,10 +105,17 @@ final class ScriptedService: @unchecked Sendable {
 
     var refreshCount: Int { lock.withLock { rotations } }
 
-    init(origin: ServerOrigin, fingerprint: String, serverID: String = UUID().uuidString.lowercased()) {
+    init(origin: ServerOrigin, fingerprint: String, serverID: String = UUID().uuidString.lowercased(),
+         issuer: String = "mock-owner") {
         self.serverID = serverID
         self.origin = origin
         self.fingerprint = fingerprint
+        self.issuer = issuer
+    }
+
+    func registerImportedKey(_ point: Data) throws {
+        let imported = try P256.Signing.PublicKey(x963Representation: point)
+        lock.withLock { key = imported }
     }
 
     func advertiseWrongPairOrigin() { lock.withLock { wrongProofOrigin = true } }
@@ -192,13 +200,16 @@ final class ScriptedService: @unchecked Sendable {
         }
     }
 
-    func verifiesCommand(_ request: LoopbackHTTPS.Request, projectIDInBody: Bool = false) -> Bool {
+    func verifiesCommand(_ request: LoopbackHTTPS.Request, projectIDInBody: Bool = false, commandIDInBody: Bool = false) -> Bool {
         lock.withLock {
             guard let key, let challenge = commandChallenge, request.headers["checklist-device-id"] == issuer,
                   request.headers["authorization"] == "Bearer \(access)",
                   request.headers["checklist-command-id"] == challenge["command_id"] as? String,
                   let digest = challenge["payload_sha256"] as? String else { return false }
             var args = request.fields
+            if commandIDInBody {
+                guard args.removeValue(forKey: "command_id") as? String == challenge["command_id"] as? String else { return false }
+            }
             if projectIDInBody {
                 guard let project = args.removeValue(forKey: "project_id") as? String,
                       let scope = challenge["project_id"] as? String, project.utf8.elementsEqual(scope.utf8) else {
@@ -276,40 +287,5 @@ final class Record<T: Sendable>: @unchecked Sendable {
 
     @discardableResult func add(_ value: T) -> Int {
         lock.withLock { items.append(value); return items.count }
-    }
-}
-
-// Exercise actual Security persistence in a disposable file keychain. The SwiftPM
-// test runner has no app Keychain entitlement and does not touch the login vault.
-final class FixtureKeychain: PrivateStorage, @unchecked Sendable {
-    private let keychain: SecKeychain
-    init(_ keychain: SecKeychain) { self.keychain = keychain }
-
-    private func query(_ account: String) -> [CFString: Any] {
-        [kSecClass: kSecClassGenericPassword, kSecAttrAccount: account,
-         kSecAttrService: "Checklist.mock", kSecMatchSearchList: [keychain]]
-    }
-
-    func read(_ account: String) throws -> Data? {
-        var fields = query(account)
-        fields[kSecReturnData] = true
-        fields[kSecMatchLimit] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(fields as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw ClientError.keychain(status) }
-        return data
-    }
-
-    func write(_ data: Data, to account: String) throws {
-        var fields = query(account)
-        let status = SecItemUpdate(fields as CFDictionary, [kSecValueData: data] as CFDictionary)
-        if status == errSecSuccess { return }
-        guard status == errSecItemNotFound else { throw ClientError.keychain(status) }
-        fields[kSecMatchSearchList] = nil
-        fields[kSecUseKeychain] = keychain
-        fields[kSecValueData] = data
-        let added = SecItemAdd(fields as CFDictionary, nil)
-        guard added == errSecSuccess else { throw ClientError.keychain(added) }
     }
 }

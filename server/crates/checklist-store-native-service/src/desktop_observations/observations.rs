@@ -1,7 +1,7 @@
 mod closure;
 use super::{
-    DesktopProvider, Followup, Observation, OpenOutcome, ProcessProof, RegistryProof, Target,
-    delivery::delivery_event, lock_codex_thread, require_target, valid_item,
+    AuthError, DesktopProvider, Followup, Observation, OpenOutcome, ProcessProof, RegistryProof,
+    Target, delivery::delivery_event, lock_codex_thread, require_target, valid_item,
 };
 use super::{DesktopTransaction, NativePolicy};
 use checklist_domain::identity::Digest;
@@ -12,7 +12,7 @@ use checklist_store_core::{Error, mark_external, mark_semantic};
 use checklist_store_events::finish_transaction;
 use checklist_store_projects::ReadError;
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
-pub use closure::desktop_closure;
+use closure::desktop_closure;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -22,15 +22,12 @@ pub async fn desktop_observation(
     target: &Target,
     observation: Observation,
     policy: &impl NativePolicy,
-) -> Result<Value, Error> {
+) -> Result<Value, AuthError> {
     if let Observation::Closure { process, registry } = observation {
-        return desktop_closure(context, target, process, registry).await;
+        return desktop_closure(context, target, process, registry, policy).await;
     }
-    let DesktopTransaction {
-        mut tx,
-        machine,
-        epoch,
-    } = context;
+    let DesktopTransaction { mut tx, epoch } = context;
+    let machine = policy.require_machine_access(&mut tx, epoch).await?;
     let recipient = require_target(&mut tx, &machine, epoch, target, false).await?;
     let fields = observation_fields(target.provider, &observation)?;
     let delivery = fields.delivery.to_string();
@@ -56,6 +53,7 @@ pub async fn desktop_observation(
         policy,
     )
     .await
+    .map_err(AuthError::from)
 }
 struct ObservationContext {
     tx: sqlx::Transaction<'static, sqlx::Postgres>,

@@ -7,11 +7,12 @@ registration is enabled.
 
 ## Owner devices
 
-1. In the signed Mac app, the owner chooses the HTTPS origin and checks the server
-   ID with the operator. The app first generates a non-exportable P-256 Secure Enclave
-   signing key, with device-only Keychain access and required user presence. Show the
-   SHA-256 fingerprint of the 65-byte SEC1 public key in the signed app. Fail when
-   hardware or policy cannot meet the key requirement. Do not export a key backup.
+1. For first pairing, use the signed app at the verified HTTPS origin and confirm
+   the server ID with the operator. The app creates a non-exportable P-256 Secure Enclave
+   signing key with device-only access and the private-key-usage flag. The app shows the
+   SHA-256 fingerprint of the 65-byte SEC1 public key. The owner directed on 4 December 2026
+   that key creation and signing run without Touch ID, passwords or any user-presence prompt.
+   The app disables interaction and fails if the Secure Enclave cannot use the key.
 2. For the first pairing, the operator uses `checklist admin pair-owner` on the
    owner-only server admin socket. Verify the full fingerprint directly with the
    owner at the device through an independent trusted channel. The operator
@@ -32,23 +33,22 @@ registration is enabled.
    and unused challenge/code. Register the device and consume approval, challenge
    and code in the same transaction. Simultaneous first finishes allow one
    winner. Successor keys are unusable before proof and atomic activation.
-   Keep the saved refresh credential in the signed app's Keychain access group.
-4. To answer a request, issue a direction, record an owner approval/verdict or exercise
-   another owner mutation, the app renders the specific action and target. It obtains a
-   challenge from `POST /v1/auth/owner/challenges`, authenticates the owner locally, and
-   submits the request with the signature. This includes `agent_rule_changes`, device and
-   machine grants, explicit waivers, human work commands, and destructive operations.
-   A server-issued challenge expires in 120 seconds. Combining ordinary changes through
-   an existing atomic bulk command requires one signature over the exact whole selection.
-   The same `owner_command` proof signs an exact-recipient owner note and
-   **Start in T3**. For a note it binds the recipient generation and optional
-   ticket. For a start it binds the ticket revision, exact machine and T3
-   project, the displayed binding's digest and the exact approval receipt
-   version. The binding digest commits to the
-   approved environment, verified workspace identity, provider and instance,
-   and model. Compare both at admission and under the launch fence before
-   dispatch. See [Start in T3](api.md#t3-code-host-adapter). A host result
-   records host provenance. Drafts and navigation use no owner signature.
+   The signed app keeps one owner device record per server installation under
+   `~/Library/Application Support/<bundle ID>/OwnerPrivate/`. The record holds the
+   refresh credential and CryptoKit's sealed Secure Enclave key representation.
+   Only this Mac's Secure Enclave can use the representation. Any program running under
+   the owner's Mac account can read the record and use the key, the same account-level
+   exposure as the legacy Mac service and [CL-374](../database-storage.md#agent-installation-credentials-cl-374).
+   The app refuses a record whose bundle ID, data root or installation differs. The
+   directory is mode 0700 and the file is mode 0600. The app opens each path component
+   without following links, atomically replaces the file, flushes the file and directory,
+   and reads the saved value back. An origin pin requires explicit confirmation before
+   accepting a replacement. The app uses no Keychain API or provisioning profile.
+4. After pairing, the app reconnects automatically with the saved refresh credential and
+   owner key. If the refresh credential is absent or rejected, the registered key can
+   complete owner reauthentication. During cutover, promotion registers the prepared device
+   with its pinned key. The operator's hidden app command verifies the destination,
+   reauthenticates that device and saves its first refresh credential before normal use.
 
 Pairing claims key possession. A bare public key proves no Apple hardware attestation.
 Production trusts independently confirmed device fingerprints and the signed app's key creation controls.
@@ -220,15 +220,27 @@ workspace. Record T3 environment details only from a protected binding to the
 backing conversation. Agent-supplied names, paths and URLs carry reported
 provenance and never participate in enrollment or routing.
 
-**Native conversation delivery proof.** The paired machine broker must establish the candidate conversation through a protected provider launch observation and bind it to the isolated MCP peer, its process generation, channel endpoint and approved workspace. A native delivery route may issue one fixed proof message before enrollment under the current machine and workspace grant. The server binds a sealed 32-byte nonce to that candidate, exact native target, delivery attempt, server incarnation and grant generations for at most 60 seconds. Keep plaintext and opening key in trusted server and broker control. The broker may attest the response only after that candidate returns the sealed value on its own MCP channel and the route supplies matching delivery evidence. Validate and consume the nonce atomically with session enrollment.
+**Native conversation proof.** The Linux 6A launchers and verified T3 backing CLIs use `isolated` proof. The paired Mac may use `app_level` proof. Both levels use the existing agent authority and grant checks. App-level proof requires the exact native conversation, a live audit-token-bound Checklist shim with Hardened Runtime, an approved signed app lineage and a verified workspace. Claude Desktop requires a single holder of the provider-side MCP endpoint. The Codex app verifies the thread of each call on a potentially shared MCP connection. A native delivery route may issue one fixed proof message under the current machine and workspace grant. The server binds a sealed 32-byte nonce to the candidate, exact native target, delivery attempt, server incarnation and grant generations for at most 60 seconds. Keep plaintext and the opening key in trusted server and broker control. The broker may attest the response only after that candidate returns the sealed value on the verified MCP channel and the route supplies matching delivery evidence. Validate and consume the nonce atomically with session enrollment.
 
-Delivery evidence records its transport outcome separately from proof of receipt and message acknowledgment. A copied value, caller-selected identity, shared endpoint or ambiguous provider target grants no authority. A separately qualified isolated launch can enroll with the existing attestation and receive messages by authenticated MCP pickup when native delivery is unavailable. Owner reads expose `proven_location` with the native proof method, server origin, machine, provider, approved workspace and worker generation. `reported_location` contains the provider-reported Claude UUID when available. It supplies no enrollment or routing authority.
+Delivery evidence records its transport outcome separately from proof of receipt and message acknowledgment. A copied value, caller-selected identity, endpoint ownership alone or ambiguous provider target grants no authority. A separately qualified isolated launch can enroll with the existing attestation and receive messages by authenticated MCP pickup when native delivery is unavailable. For app-level proof, the owner location record must identify the proof level, method, server origin, paired Mac, provider, signed app build, approved workspace root device and inode, and worker generation. Show the level in the Agents roster and `session_list`. `reported_location` keeps any provider-reported UUID, name or path separate. Reported fields supply no enrollment or routing authority.
 
-A Claude Desktop broker derives the canonical conversation UUID from the protected worker process generation and native installation. Each proof target carries that generation and must match the attested canonical binding. The provider-reported UUID stays separate. CLI providers use the conversation ID from their protected launch frame.
+A Claude Desktop broker derives the canonical conversation UUID from the native installation and protected worker PID, credentials, start time and kernel PID version. A new shim can prove the same live worker again. A worker re-exec changes its PID version and cannot resume that binding. Each proof target carries the derived generation and must match the attested canonical binding. The provider-reported UUID stays separate. CLI providers use the conversation ID from their protected launch frame.
+
+The machine signature covers the optional `signed_location` in the proof
+target. The location supplies the verified Desktop application's code-directory
+hash (`app_cdhash`) and the workspace root device and inode as decimal strings.
+The server checks those workspace numbers against the approved root fingerprint
+and saves the location with `proof_level=app_level` in the same transaction as
+nonce consumption and enrollment. Existing targets can omit the field. An
+app-level session needs a signed location again on reconnect.
 
 A reported Claude UUID can be associated with at most one live worker generation across the installation. A valid proof that collides with the current holder consumes its challenge and appends a receipt to the contender project's owner-only history. Roster records show refusal receipts for the incumbent and any existing contender within a 16 KiB field budget. Project history keeps each receipt. A contender without an existing session receives no session. Confirmed closure releases the live constraint. The original report remains tied to its own generation in history.
 
-Recheck the live binding and current grants on refresh and before every executing send or retry, including after the shim acknowledges dispatch. This also covers broker-owned upload reserve, transfer, commit and registration writes. End admission on peer loss, revocation or failed isolation. Recover uncertain results using the original command ID and fresh proof of the same canonical conversation. Native closure requires independent process and registry evidence.
+Recheck the live binding and current grants on refresh, at dispatch and before every executing send or retry, including after the shim acknowledges dispatch. This also covers broker-owned upload reserve, transfer, commit and registration writes. End admission on peer loss, revocation, failed binding, re-exec, PID reuse or loss of the route's required single-holder evidence. Recover uncertain results using the original command ID and fresh proof of the same canonical conversation. Native closure requires independent process and registry evidence.
+
+A malicious process running as the owner's macOS user can tamper with an app-level session. The legacy Mac service has the same exposure.
+Claude Desktop app-level authority is scoped to the top-level worker, including
+MCP calls it delegates. The proof grants no independently attested subagent identity.
 
 ### Mac broker control
 
@@ -245,7 +257,7 @@ peers before reading and uses the receipts from its own dispatches.
 
 The repository ships a disabled Mac host template. The signed supervisor
 must supply the private control socket and protected per-conversation binding
-before a proof message can run. In pending mode the shim handles MCP setup and
+before a proof message can run. In Claude pending mode the shim handles MCP setup and
 offers only `checklist_conversation_proof`. The initial list triggers one delivery
 attempt. The broker requires a successful pinned relay write, the exact sealed
 value on the same shim, and a fresh supervisor check before signing. The
@@ -255,13 +267,94 @@ expires within 60 seconds and ends on control or conversation loss, an invalid
 proof call or failed verification. A lost proof-backed refresh requires a fresh
 channel and native proof.
 
-The bundled supervisor refuses until a qualified provider supplies continuous
-isolation and a protected launch observation. The Mac CLI route needs a
-launcher that owns provider stdout and binds its Claude init or Codex start,
-resume or exec frame to one kernel-pinned shim. The broker parser shares the
-existing 6A version pins. Ordinary desktop dispatch and lifecycle reporting require
-verified enrollment and their respective triggers. The Linux debug fixture uses
-a separate loopback installation and recorded provider facts.
+For Claude Desktop, the supervisor samples the shim's kernel audit token and
+checks its PID, start time, PID version and live code. The signed Claude worker
+and Desktop lineage must satisfy the live Apple code-signing requirement for
+Team `Q6L2SF6YDW`. The Desktop worker and shim must own reciprocal MCP stdio
+endpoints and have the same verified workspace root. Before requesting a
+nonce, the supervisor connects to the pinned relay endpoint and verifies
+the kernel peer. Delivery rechecks the endpoint and live binding. Claude Code
+CLI on the Mac requires its own native proof path.
+
+The Codex app uses `app_level` proof with binding `host_thread_meta`
+in the location record and `session_list`. The shim's parent lineage must
+pass live signing for Team `2DC432GLL2` and the existing audit-token and
+PID-version checks. The machine host uses the exact-thread CL-413 queue
+route to deliver one challenge. The response must carry the same thread in
+the host's `params._meta.threadId` on the verified Checklist MCP channel.
+Queue acceptance records a transport outcome. Enrollment requires the matching
+response and atomic nonce consumption. The Codex binding records the signed
+app-server build and its kernel process generation. The canonical conversation
+ID remains the Codex thread UUID. Claude Desktop records `exclusive_stdio`.
+
+The pinned Codex core writes `threadId` from its current session into the
+request metadata, separately from model-generated arguments. The app-server's
+direct tool-call handler writes the ID of the loaded thread. The pinned
+runtime can share MCP connections negotiated under MCP 2026-07-28. Each call
+must select its enrolled session on the machine using its own thread ID.
+A missing, invalid or unenrolled thread ID refuses the call before it acts.
+Selecting a second enrolled thread leaves the first thread's grants bound to
+its own session. Software running as the same macOS user can call the shim
+directly, as with the legacy Mac service. Sources checked 4 December 2026.
+[Model dispatch](https://github.com/openai/codex/blob/3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9/codex-rs/core/src/mcp_tool_call.rs#L597-L634) ·
+[Direct dispatch](https://github.com/openai/codex/blob/3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9/codex-rs/app-server/src/request_processors/mcp_processor.rs#L795-L872) ·
+[Connection pool](https://github.com/openai/codex/blob/3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9/codex-rs/codex-mcp/src/connection_pool.rs#L555-L568) ·
+[Upstream regression](https://github.com/openai/codex/blob/3bfb8fc4d7cc324c5b7cbe30557317ba59fdfbd9/codex-rs/core/tests/suite/rmcp_client.rs#L2793-L2801)
+
+A new Codex thread calls `service_info` to start proof. The supervisor checks
+the loaded root thread and its approved workspace before issuing a nonce. It
+runs the CL-413 queue command under the verified nonroot user's UID, GID and
+home. An inactive, unreadable or ineligible target receives a refusal. The
+proof route does not open a thread. A busy queue or uncertain queue write
+cannot admit the thread. The supervisor holds one pending proof per native
+thread across shims until admission, cancellation or expiry. A missing,
+mismatched, expired or replayed proof cannot consume another thread's
+challenge.
+
+The shared shim keeps proof available after enrollment. Normal tool calls
+select only the thread from that call's host metadata, with independent
+enrollment, source workspace, refresh and command state for each thread.
+The broker refreshes the selected thread on demand and keeps its command
+recovery state through credential rotation. It requires fresh proof when
+that thread loses enrollment. Canceling proof or refresh affects only the
+selected thread. Discovery without thread metadata returns bootstrap
+tools and cached tool definitions. It uses no session credentials. A proof
+becomes available for tool dispatch only after the broker loads the scoped
+catalog. Each executing request checks its selected binding and grant again.
+Ordinary desktop dispatch and lifecycle reporting require
+verified enrollment and their respective triggers. The Linux debug fixture
+keeps its separate loopback installation and recorded provider facts.
+
+### Mac Codex exec
+
+A root-owned Checklist supervisor can run one fresh local stock Codex exec
+workload using `mac-supervisor --codex-exec`. The supervisor must already
+have the bound server installation and its paired machine credential. Set
+`cli_installation` in protected Mac provisioning to the native installation
+of one approved `codex_cli` workspace grant. Provision the pinned OpenAI-signed
+Codex 0.173.0 Apple Silicon executable as `/Library/ChecklistMachine/codex`.
+The supervisor checks its executable digest before spawning and checks live
+signature, hardening, UID, GID and exact process generation before admission.
+
+Redirect a local prompt file to the supervisor's standard input. The supervisor starts
+stock `codex exec` with a fresh ephemeral thread and the scoped Checklist
+stdio entry passed through `-c`. It refuses resume, fork and remote modes by
+constructing the launch itself. It runs as the granted nonroot user with a
+read-only model sandbox. It reads the initial `thread.started` on its private
+output pipe. The signed Checklist shim must be the direct child of that native
+process, hold both reciprocal exclusive MCP pipe endpoints, and use the same
+kernel-observed workspace directory as the protected grant.
+The supervisor admits that same shim in process to preserve its kernel audit
+generation through enrollment.
+
+Every tool call must carry the observed root thread in the host-authored
+`params._meta.threadId`. A missing, invalid or different thread closes the
+channel. Enrollment, dispatch and renewal recheck the live launch and grant.
+The supervisor reports the observed native thread ID after the bounded run.
+Service receipts separately establish which reads actually ran.
+
+[Codex 0.173.0 exec startup](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/exec/src/lib.rs#L1234-L1266) ·
+[Codex 0.173.0 tool metadata](https://github.com/openai/codex/blob/rust-v0.173.0/codex-rs/core/src/mcp_tool_call.rs#L1528-L1542)
 
 Start the broker with `action.kind=desktop` after native enrollment. Pass
 the `BrokerBinding` from the attested enrollment, project ID, canonical
@@ -270,10 +363,12 @@ session ID and recipient generation with the provider fields. Wait for
 `dispatch` or `lifecycle` command and read its reply before sending the
 next command. Keep the same connection for lifecycle observations after
 the original process exits.
-For a generation-bound Claude Desktop registration, provide the original
+For a legacy generation-bound Claude Desktop registration, provide the original
 provider `reported_uuid` in the private host record. The broker matches the
 signed process to the canonical generation and the native registry to the
-reported UUID. Dispatch and closure use the canonical server target.
+reported UUID. Dispatch and closure use the canonical server target. The
+new app-level binding uses supervised MCP after enrollment. The separate
+desktop registration has no live shim witness and refuses that binding.
 
 ### Codex ticket handoff
 
@@ -344,10 +439,12 @@ connection and wait for the broker to exit. It must close the connection if it
 loses exclusive control of the provider input or cannot account for the roots.
 Shared process hosts and unverified native children operate in diagnostics mode.
 
-The Claude adapter requires the pinned Claude Code 2.1.304 `system/init` frame
-from the actual stream-json launch. Its session ID must match the supervisor's
-`--session-id`. The Codex adapter requires the pinned Codex 0.166.0-alpha.5.1
-app-server reply for the exact root thread and outstanding request. Its path
+The Claude adapter requires the exact Claude Code 2.1.304 or 2.1.334
+`system/init` frame from the actual stream-json launch. Its session ID must
+match the supervisor's `--session-id`. The Codex adapter accepts the pinned
+0.166.0-alpha.5.1 app-server, and accepts 0.173.0 only with the captured request
+and its matching reply for the exact root thread. The Linux `codex exec`
+proof remains pinned to 0.166.0-alpha.5.1. The reported path
 must name that thread's rollout within the assigned profile's `sessions`
 directory. Launch Codex app-server with only its standard I/O listener
 (`app-server --listen stdio://`). The broker matches the captured rollout profile
@@ -489,19 +586,19 @@ verifiers until the maximum associated token lifetime. Issue no acceptance of an
 credential because an MCP or SSE stream remains open.
 
 Owner reauthentication issues a short-lived challenge without the lost credential.
-Finishing requires the registered presence key. The two client routes and their issuance
+Finishing requires the registered owner signing key. The two client routes and their issuance
 limits are in the [deployment route set](api.md#deployment-route-set).
 
 Request a refresh challenge from `POST /v1/auth/token/challenge` by presenting the current
 refresh token. The challenge grants no access and binds the issuer, token family and
-refresh proof. Owner refresh requires device proof (using a separately registered device
-transport key if background refresh is needed). Owner mutation still uses the user-presence
-key. Machine refresh requires its attestor proof. Native agent refresh requires a current
+refresh proof. The Mac signs owner refresh and owner mutations with its registered,
+prompt-free signing key. Machine refresh requires its attestor proof. Native agent refresh requires a current
 host attestation. Keep access and refresh in the trusted broker under the isolation
 above. An inherited private FD may carry the authenticated channel only inside an
 isolated process tree. Never embed a token in provider MCP config, process arguments, app
-links, project data or migration output. The Mac owner refresh credential stays in
-Keychain. Linux machine keys are owned by the trusted host UID with equivalent private
+links, project data or migration output. The Mac owner refresh credential stays in the
+private file described under [Owner devices](#owner-devices).
+Linux machine keys are owned by the trusted host UID with equivalent private
 storage. Restrict logs and core dumps for processes handling credentials.
 
 Owner-signed revocation at `POST /v1/auth/issuers/{id}/revoke` bumps device, machine or

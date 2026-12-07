@@ -1,10 +1,16 @@
 import Foundation
 import XCTest
 @testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 @MainActor
 final class OwnerInboxStreamTests: XCTestCase {
+    func testOwnerCredentialsAreDisabledForWindowSmoke() {
+        XCTAssertTrue(ConnectionModel(windowSmoke: false).credentialsEnabled)
+        XCTAssertFalse(ConnectionModel(windowSmoke: true).credentialsEnabled)
+    }
+
     func testWorkspace503ReplaysOrdinaryRequestThroughSharedCallback() async throws {
         try await assertWorkspaceFailureReplays(overlap: false)
     }
@@ -208,7 +214,7 @@ final class OwnerInboxStreamTests: XCTestCase {
         let client = try await pairInboxClient(fixture)
         let watcher = WatchModel()
         let inbox = OwnerInboxModel()
-        let connection = ConnectionModel(group: "", client: client)
+        let connection = ConnectionModel(windowSmoke: true, client: client)
         connection.watcher = watcher
         connection.inbox = inbox
         inbox.setOpen(true)

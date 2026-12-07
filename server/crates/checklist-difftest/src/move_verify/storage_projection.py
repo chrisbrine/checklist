@@ -2,7 +2,8 @@
 
 from datetime import datetime, timedelta, timezone
 
-from evidence import exact, canonical, require, sha
+from rendered_limits import JsonBody
+from evidence import exact, require
 from record_contract import Route, pick, source_row, time, wire_integer
 
 
@@ -34,7 +35,7 @@ def plain_job(ledger, family, line):
     data = body["data"]
     row = source_row(JOB, ident, body["project_id"], wire_integer(line["revision"]), None, data)
     row.update(state=data["state"] if data["state"] in TERMINAL else "quarantined",
-               summary=data.get("summary") or {}, **cleanup_history(ledger, ident))
+               summary=job_summary(data), **cleanup_history(ledger, ident))
     row.update(pick(data, JOB_SUMMARY))
     if family == "cleanup_job":
         archive_job(data, row)
@@ -57,6 +58,11 @@ def plain_job(ledger, family, line):
         item(ledger, family, row, section, ordinal, value)
 
 
+def job_summary(data):
+    summary = data.get("summary")
+    return {} if summary is None else summary
+
+
 def archive_job(data, row):
     details = dict(data)
     if "preview_id" in data:
@@ -75,7 +81,7 @@ def archive_job(data, row):
               "item_count": len(items),
               "processed_count": sum(state in {"removed", "canceled", "already_missing"} for state, _ in items)}
     row.update({field: total for field, total in totals.items() if row[field] is None})
-    row.update(kind="archive_cleanup", _body=sha(canonical(details)))
+    row.update(kind="archive_cleanup", _body=JsonBody(details))
 
 
 def archive_plan_scope(project, data, preview, digest):
@@ -108,7 +114,7 @@ def item(ledger, family, job, section, ordinal, body, state=None):
     ledger.row("storage_job_items", family,
                {"job_id": job["id"], "section": section, "ordinal": ordinal, "object_id": object_id,
                 "state": state if state is not None else text_or(body, "state", "status"),
-                "reason": text_or(body, "reason", "failure_code"), "_body": sha(canonical(body)),
+                "reason": text_or(body, "reason", "failure_code"), "_body": JsonBody(body),
                 "size": size, "sha256": body.get("sha256")})
 
 
@@ -126,7 +132,7 @@ def metadata_history(ledger, label, line):
         ledger.backup_generations[ident] = body
         ledger.row("backup_generations", label, {"id": ident, "revision": 1, "state": "historical",
                    "pinned": body.get("pinned") is True, "cleanup_proof_order": None,
-                   "_body": sha(canonical(body | {"historical_backup": True}))} |
+                   "_body": JsonBody(body | {"historical_backup": True})} |
                    pick(body, "completed_at manifest_sha256 applied_event_head object_count logical_bytes") |
                    {"created_at": time(body.get("created_at") or body.get("completed_at")
                                        or ledger.bundle.manifest["captured_at"])})
@@ -134,7 +140,7 @@ def metadata_history(ledger, label, line):
         ledger.kept[key.removeprefix(label)] = body
     elif label == "backup-historical-catalog:":
         ledger.row("internal_receipts", label, {"id": key, "family": "legacy_backup_catalog", "revision": 1,
-                   "state": "historical", "_body": sha(canonical(body))})
+                   "state": "historical", "_body": JsonBody(body)})
     elif label == "storage-managed-loss:":
         ledger.managed_loss[key] = body
     elif label.startswith("ticket-cleanup-"):
@@ -213,7 +219,7 @@ def deletion(ledger, ident, line):
     if round_ not in ledger.scopes["media_round", project]:
         ledger.row("media_records", "derived_media_round_tombstone",
                    {"id": round_, "project_id": project, "revision": 1, "family": "media_round",
-                    "state": "tombstone", "_body": sha(canonical({}))})
+                    "state": "tombstone", "_body": JsonBody({})})
     command, reply = ledger.command_graph.pop(ident, (None, None))
     require(reply is None or (reply["project_id"], reply["round_id"]) == (project, round_),
             "media first reply belongs to another scope")
@@ -222,11 +228,10 @@ def deletion(ledger, ident, line):
     row["task_id"] = None
     count, initial = deletion_objects(ledger, row, groups)
     kept = kept_items(ledger, row, data["deletion"])
-    audit = data["deletion"] | {"byte_deletion_receipt_id": ident, "legacy_first_reply": reply,
-                                "legacy_graph_cleanup_state": data.get("media_graph_cleanup_state")}
+    audit = deletion_details(ident, data, reply)
     row.update(media_round_id=round_, state=data["state"], item_count=count,
-               descriptor_page_generation=data.get("descriptor_page_generation"), _body=sha(canonical(audit)),
-               summary=data.get("summary") or {},
+               descriptor_page_generation=data.get("descriptor_page_generation"), _body=JsonBody(audit),
+               summary=job_summary(data),
                **cleanup_history(ledger, ident))
     row.update(pick(data, JOB_SUMMARY.replace("item_count ", "")))
     ledger.row("storage_jobs", "storage_job", row)
@@ -235,15 +240,24 @@ def deletion(ledger, ident, line):
         publish_replay(ledger, ident, command, reply, audit, initial, kept)
 
 
+def deletion_details(ident, data, reply):
+    return data["deletion"] | {"byte_deletion_receipt_id": ident, "legacy_first_reply": reply,
+                               "legacy_graph_cleanup_state": data.get("media_graph_cleanup_state")}
+
+
+def graph_deletion_reply(audit, files, kept):
+    clean = {key: value for key, value in audit.items()
+             if key not in {"legacy_first_reply", "legacy_graph_cleanup_state", "kept_attachment_count"}}
+    return clean | {"cleanup_state": audit["legacy_graph_cleanup_state"], "files": files,
+                    "kept_attachments": kept}
+
+
 def publish_replay(ledger, ident, command, reply, audit, initial, kept):
     if reply.get("_media_deletion_receipt") == ident:
-        clean = {key: value for key, value in audit.items()
-                 if key not in {"legacy_first_reply", "legacy_graph_cleanup_state", "kept_attachment_count"}}
         require(len(initial) == wire_integer(ledger.deletions[ident]["body"]["data"].get("descriptor_count", len(initial))),
                 "graph deletion first reply is incomplete")
-        result = clean | {"cleanup_state": audit["legacy_graph_cleanup_state"], "files": initial,
-                          "kept_attachments": kept}
-        command.update(method="media_round_delete", project_id=audit["project_id"], _body=sha(canonical(result)))
+        result = graph_deletion_reply(audit, initial, kept)
+        command.update(method="media_round_delete", project_id=audit["project_id"], _body=JsonBody(result))
     ledger.row("commands", "commands", command)
 
 
@@ -264,7 +278,7 @@ def finish_history(ledger):
         task = task if project is not None and task in ledger.scopes["task", project] else None
         ledger.row("workflow_records", "storage-managed-loss:",
                    {"id": key, "family": "legacy_managed_loss", "revision": 1, "project_id": project,
-                    "task_id": task, "state": "historical", "_body": sha(canonical(body))})
+                    "task_id": task, "state": "historical", "_body": JsonBody(body)})
     for project in project_ids:
         ledger.row("project_cleanup_heads", "project_cleanup",
                    {"project_id": project, "first_receipt_id": first_cleanup_receipt(ledger, project),
@@ -284,5 +298,5 @@ def first_cleanup_receipt(ledger, project):
         return first
     ledger.row("internal_receipts", "ticket-cleanup-first:",
                {"id": key, "project_id": project, "family": "legacy_cleanup_first", "revision": 1,
-                "state": "unresolved", "_body": sha(canonical({"receipt_id": first}))})
+                "state": "unresolved", "_body": JsonBody({"receipt_id": first})})
     return None

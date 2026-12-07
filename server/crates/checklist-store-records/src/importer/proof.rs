@@ -133,13 +133,9 @@ impl Importer {
             .bind(&exact[..])
             .execute(&mut *db)
             .await?;
-        let promoted: Option<time::OffsetDateTime> = sqlx::query_scalar(
-            "UPDATE checklist.promotion_boundary SET promoted_at=clock_timestamp()
-             WHERE source_snapshot_id=$1 AND source_fence_id=$2 AND target_incarnation=$3
-               AND promoted_at IS NULL AND NOT semantic_write_seen AND NOT external_effect_admitted
-               AND NOT EXISTS (SELECT FROM checklist.events_default)
-             RETURNING promoted_at",
-        )
+        let promoted: Option<time::OffsetDateTime> = sqlx::query_scalar(include_str!(
+            "statements/record_promotion_update_promotion_boundary.sql"
+        ))
         .bind(&self.bundle.snapshot[..])
         .bind(self.bundle.fence)
         .bind(self.destination.incarnation)
@@ -199,13 +195,9 @@ pub(super) async fn owner_key(
     issuer: &str,
     generation: i64,
 ) -> Result<(String, Vec<u8>)> {
-    let row: (String, Vec<u8>) = sqlx::query_as(
-        "SELECT i.principal::text,k.public_key FROM checklist.issuer_bindings i
-         JOIN checklist.issuer_keys k ON k.issuer_id=i.id AND k.generation=i.generation
-         WHERE i.id=$1 AND i.generation=$2 AND i.kind='owner_device' AND i.revoked_at IS NULL
-           AND k.purpose='owner_signing' AND k.revoked_at IS NULL
-         FOR SHARE OF i,k",
-    )
+    let row: (String, Vec<u8>) = sqlx::query_as(include_str!(
+        "statements/owner_key_select_issuer_bindings.sql"
+    ))
     .bind(issuer)
     .bind(generation)
     .fetch_optional(db)
@@ -335,7 +327,7 @@ struct CaptureScope {
 }
 
 fn capture_scope(path: &Path) -> Result<(CaptureScope, Digest)> {
-    const LIMIT: u64 = 512 * 1024 * 1024;
+    let limit = checklist_move_json::limits::get("capture_manifest_bytes") as u64;
     let parent = path
         .parent()
         .ok_or(Error::Invalid("source manifest path"))?;
@@ -344,12 +336,12 @@ fn capture_scope(path: &Path) -> Result<(CaptureScope, Digest)> {
         .and_then(|s| s.to_str())
         .ok_or(Error::Invalid("source manifest name"))?;
     let file = Root::open(parent)?.file(name)?;
-    if file.metadata()?.len() > LIMIT {
+    if file.metadata()?.len() > limit {
         return Err(Error::Invalid("source manifest size"));
     }
     // Hash the same bounded byte stream parsed for the 7Aa fingerprint preimage.
     let mut reader = HashReader {
-        inner: file.take(LIMIT + 1),
+        inner: file.take(limit + 1),
         hash: Context::new(&SHA256),
     };
     let scope = serde_json::from_reader(BufReader::new(&mut reader))

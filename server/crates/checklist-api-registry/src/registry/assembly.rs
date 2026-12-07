@@ -1,6 +1,7 @@
 use super::{Registry, Routers, Services, commands, host, mcp, objects, reads};
-use axum::Router;
+use axum::{Extension, Router};
 use checklist_api::activity::StreamAuthority;
+use checklist_api::base::QueryReserve;
 use checklist_store_core::AuthError;
 use checklist_store_runtime::identity::{AgentAction, ReceiptAddress};
 use std::sync::Arc;
@@ -131,8 +132,9 @@ impl Registry {
                 object.objects.clone(),
                 *respond,
                 &config.cursor_key,
+                self.0.reserve,
             ));
         }
-        ordinary
+        ordinary.layer(Extension(QueryReserve(self.0.reserve)))
     }
 }

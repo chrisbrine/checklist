@@ -99,7 +99,7 @@ impl Coverage {
         self.0.binding(identity)
     }
 }
-struct Authority<'a, A>(&'a A);
+pub(crate) struct Authority<'a, A>(pub(crate) &'a A);
 impl<A: AuthorizeActivity> service::AuthorizeActivity for Authority<'_, A> {
     async fn authorize(
         &self,

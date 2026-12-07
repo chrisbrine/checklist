@@ -2,7 +2,7 @@ import ChecklistTransport
 import CryptoKit
 import Foundation
 
-struct AnswerFileUpload: Sendable {
+@MainActor public struct AnswerFileUpload {
     struct Pending: Codable, Equatable, Sendable {
         let id: String
         let questionID: String
@@ -27,11 +27,17 @@ struct AnswerFileUpload: Sendable {
         case uploaded(AnswerFile), pending(Pending)
     }
 
+    let file: URL
     let request: OwnerRequest
     let question: RequestFileQuestion
     let client: ChecklistClient
-
-    func stage(_ file: URL) async throws -> Result {
+    private final class Reservation {
+        var value: WatchValue?
+        var scope: InstallationScope?
+        var pending: String?
+    }
+    private let reservation = Reservation()
+    func stage() async throws -> Result {
         let hasAccess = file.startAccessingSecurityScopedResource()
         defer { if hasAccess { file.stopAccessingSecurityScopedResource() } }
         guard question.kind != "directory", let ticket = request.record["task_id"].string,
@@ -49,24 +55,15 @@ struct AnswerFileUpload: Sendable {
                                       fields: ["task_id": .string(ticket), "kind": .string("attachment"),
                                                "size": .integer(size), "sha256": .string(digest), "name": .string(name)],
                                       route: base, verify: verify)
-        let reservation = try await reserve.send(using: client, scope: scope)
-        guard case .committed(_, let upload) = reservation else { throw ClientError.outcomeUnknown(reservation.id) }
+        let upload = try await reserved(reserve, scope: scope)
         let uploadID = try upload.requiredText("upload_id")
         guard UUID(uuidString: uploadID) != nil,
               upload["size"].integer == size, upload["sha256"].string == digest else { throw WatchIssue.changed }
         let answer = try AnswerFile(objectID: upload.requiredText("object_id"),
                                     objectVersion: upload.requiredRevision("object_version"), sha256: digest, name: name)
-        let transfer = upload["transfer"]
-        let date = ISO8601DateFormatter()
-        date.formatOptions.insert(.withFractionalSeconds)
-        let expires = try transfer.requiredText("expires_at")
-        guard let url = transfer["url"].string.flatMap(URL.init(string:)),
-              let expiry = date.date(from: expires) ?? ISO8601DateFormatter().date(from: expires),
-              transfer["headers"].fields.count == transfer["headers"].fields.compactMapValues(\.string).count
-        else { throw ClientError.invalidResponse }
-        try await client.upload(file, with: .init(url: url, scope: scope, projectID: project,
-                                                 payload: .init(bytes: size, sha256: digest), expiresAt: expiry,
-                                                 headers: transfer["headers"].fields.compactMapValues(\.string)))
+        let grant = try EvidenceReader.transferGrant(upload["transfer"], project: project, scope: scope,
+                                                      bytes: size, digest: digest)
+        try await client.upload(file, with: grant)
         let commit = try OwnerAction("upload_commit", project: project, subject: uploadID,
                                      fields: ["upload_id": .string(uploadID)], route: base + [uploadID, "commit"], verify: verify)
         let final = try await commit.send(using: client, scope: scope)
@@ -75,10 +72,24 @@ struct AnswerFileUpload: Sendable {
         case .committed(_, let object): return try .uploaded(answer.validated(by: object))
         }
     }
+    private func reserved(_ action: OwnerAction, scope: InstallationScope) async throws -> WatchValue {
+        guard reservation.scope == nil || reservation.scope == scope else { throw ClientError.stale }
+        reservation.scope = scope
+        if let cached = reservation.value { return cached }
+        let result = try await resolve(action, scope: scope)
+        if case .pending(let id) = result { reservation.pending = id; throw ClientError.outcomeUnknown(id) }
+        guard case .committed(_, let data) = result else { throw ClientError.invalidResponse }
+        reservation.value = data
+        return data
+    }
 
-    private static func hash(_ file: URL) async throws -> (Int64, String) {
-        // Hash the explicitly selected file in bounded chunks. The shared upload
-        // path checks these same bytes and hash again before allowing commit.
+    private func resolve(_ action: OwnerAction, scope: InstallationScope) async throws -> OwnerResult {
+        guard let id = reservation.pending else { return try await action.send(using: client, scope: scope) }
+        let result = try await OwnerResult.recover(id, project: request.entry.id.project, using: client, scope: scope)
+        if case .committed = result { return result }
+        return try await action.retry(id, using: client, scope: scope)
+    }
+    nonisolated public static func hash(_ file: URL) async throws -> (Int64, String) {
         let values = try file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink != true, let length = values.fileSize,
               (0...536_870_912).contains(length) else { throw ClientError.invalidRequest }

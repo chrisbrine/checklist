@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import ChecklistApp
+import ChecklistOwner
 @testable import ChecklistTransport
 
 final class AgentRosterTests: XCTestCase, @unchecked Sendable {
@@ -272,7 +273,7 @@ final class AgentRosterTests: XCTestCase, @unchecked Sendable {
         let model = AgentsModel()
         let watcher = WatchModel()
         let inbox = OwnerInboxModel()
-        let connection = ConnectionModel(group: "", client: client)
+        let connection = ConnectionModel(windowSmoke: true, client: client)
         connection.watcher = watcher
         connection.inbox = inbox
         connection.agents = model

@@ -58,7 +58,7 @@ struct ActiveRead {
 }
 
 struct ProjectionCache {
-    private static let byteLimit = 8 * 1024 * 1024
+    private static let byteLimit = 64 * 1024 * 1024
     private static let entryLimit = 128
     private var entries: [ProjectionKey: Projection] = [:]
     private var usage: [ProjectionKey] = []
@@ -111,12 +111,11 @@ extension String {
 extension ChecklistClient {
     public func read(_ query: ProjectionQuery) async throws -> Projection {
         var (request, key) = try projectionRequest(query)
-        let canReuse = query.reusable && (query.projectID == nil || query.scopeGeneration != nil) &&
-            !query.arguments.contains { $0.name == "cursor" }
+        let canReuse = query.reusable && (query.projectID == nil || query.scopeGeneration != nil)
         let cached = canReuse ? cache.value(for: key) : nil
         if let etag = cached?.etag { request.setValue(etag, forHTTPHeaderField: "If-None-Match") }
 
-        return try await exchangeProjection(request, key: key, limit: 256 * 1024) { reply in
+        return try await exchangeProjection(request, key: key) { reply in
             if reply.response.statusCode == 304 {
                 guard let cached, !reply.noStore, let etag = reply.response.value(forHTTPHeaderField: "ETag"),
                       etag == cached.etag else {
@@ -140,7 +139,7 @@ extension ChecklistClient {
     public func readPlainText(_ query: ProjectionQuery) async throws -> String {
         var (request, key) = try projectionRequest(query)
         request.setValue("text/plain", forHTTPHeaderField: "Accept")
-        return try await exchangeProjection(request, key: key, limit: 8 * 1024 * 1024) { reply in
+        return try await exchangeProjection(request, key: key) { reply in
             try reply.validate()
             guard reply.response.statusCode == 200, reply.noStore,
                   reply.response.mimeType == "text/plain", reply.response.textEncodingName?.lowercased() == "utf-8"
@@ -156,7 +155,10 @@ extension ChecklistClient {
         try ensureOpen()
         if let project = query.projectID, deniedProjects.contains(project.opaqueID) { throw ClientError.revoked }
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
-        let request = try http.request("GET", query.path, query: query.arguments, token: token())
+        let bearer: String
+        do { bearer = try token() }
+        catch ClientError.pairingRequired { throw ClientError.stale }
+        let request = try http.request("GET", query.path, query: query.arguments, token: bearer)
         let key = ProjectionKey(
             installation: scope,
             query: QueryIdentity(url: request.url!, projectID: query.projectID, generation: query.scopeGeneration)
@@ -165,14 +167,14 @@ extension ChecklistClient {
     }
 
     private func exchangeProjection<Result>(
-        _ request: URLRequest, key: ProjectionKey, limit: Int, process: (HTTPReply) throws -> Result
+        _ request: URLRequest, key: ProjectionKey, process: (HTTPReply) throws -> Result
     ) async throws -> Result {
         // Only the latest request for an exact projection can publish.
         let requestID = UUID()
         let stamp = authorityStamp
         guard reads[key] != nil || reads.count < 64 else { throw ClientError.stale }
         reads[key]?.task.cancel()
-        let task = Task { [http] in try await http.exchange(request, limit: limit) }
+        let task = Task { [http] in try await http.exchange(request) }
         reads[key] = ActiveRead(id: requestID, task: task)
         defer { if reads[key]?.id == requestID { reads[key] = nil } }
         let reply = try await withTaskCancellationHandler {

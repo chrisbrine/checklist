@@ -16,6 +16,7 @@ pub use checklist_store_communication::destination::owner_note_destination;
 pub use checklist_store_routing::designation::Designation;
 pub use checklist_store_routing::designation::request_designation;
 pub use designation::{current_designation, set_owner};
+pub use messages::{NativeRefusalNotice, native_refusal_notice};
 
 pub use reads::{
     InboxBudget, InboxSelection, ReceivedPage, ReceivedQuery, bounded_inbox, delivery_list, inbox,

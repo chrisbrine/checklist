@@ -1,0 +1,205 @@
+import ChecklistOwner
+import ChecklistTransport
+import Foundation
+import Observation
+
+@MainActor @Observable
+package final class WatchModel {
+    package internal(set) var projects: WatchLoad<[WatchRow]> = .loading
+    package internal(set) var tickets: WatchLoad<WatchTicketPage> = .loading
+    package internal(set) var epics: WatchLoad<[WatchRow]> = .loading
+    package internal(set) var detail: WatchLoad<WatchDetail> = .loading
+    package internal(set) var navigation = WatchNavigation()
+    package internal(set) var status: StreamStatus = .resynchronizing
+    package internal(set) var selectedProject: WatchID?
+    package internal(set) var tab = WatchTab.tickets
+    package internal(set) var query = WatchQuery()
+    package internal(set) var expandedTriages: Set<WatchID> = []
+    package internal(set) var available = false
+    package internal(set) var pageNotice: String?
+    package internal(set) var continuationIssue: WatchIssue?
+    package internal(set) var invalidationID = UUID()
+    package internal(set) var iconScopeRevision = 0
+    var ticketRefreshes: Set<UUID> = []
+    package internal(set) var epicNext: String?
+    package internal(set) var epicPreviousAvailable = false
+
+    @ObservationIgnored package internal(set) var client: ChecklistClient?
+    @ObservationIgnored var action: Task<Void, Never>?
+    @ObservationIgnored var continuation: Task<Void, Never>?
+    @ObservationIgnored var selection = UUID()
+    @ObservationIgnored var epicCursors: [String] = []
+    @ObservationIgnored var deniedProjects: Set<OpaqueID> = []
+    @ObservationIgnored weak var workspacePeers: WatchWorkspacePeers?
+    let windowID: UUID?
+
+    package init(windowID: UUID? = nil) { self.windowID = windowID }
+
+    package var detailPreviousAvailable: Bool { navigation.current?.cursors.isEmpty == false }
+    package var project: WatchRow? { projects.value?.first { $0.id == selectedProject } }
+    package var canRefresh: Bool { client != nil && (status == .current || status == .stale) }
+    package var isRefreshingTickets: Bool { !ticketRefreshes.isEmpty }
+
+    package func reconcile(_ bootstrap: WorkspaceBootstrap?, changes: [ResourceInvalidation],
+                           generation: ReconciliationGeneration, client: ChecklistClient) async throws {
+        let events = WatchInvalidations(bootstrap, changes)
+        let watchers = [self] + (workspacePeers?.liveWatchers ?? [])
+        var work: [WatchReconciliation] = []
+        try generation.publish {
+            work = watchers.map { $0.prepare(events, client: client) }
+        }
+        defer { work.forEach { $0.watcher.endTicketRefresh($0.refresh) } }
+        try workspacePeers?.prepareAuxiliary?(events.bootstrap, changes, generation)
+        for step in work {
+            try await step.watcher.readPrepared(events, listing: step.listing, generation: generation, client: client)
+        }
+        try await workspacePeers?.reconcileAuxiliary?(bootstrap, changes, generation, client)
+    }
+
+    private func prepare(_ events: WatchInvalidations, client: ChecklistClient) -> WatchReconciliation {
+        let listing = events.reloadListing(project: selectedProject)
+        prepareReconciliation(client, bootstrap: events.bootstrap, revoked: events.revoked,
+                              grantChanged: listing && events.grantChanged)
+        if events.changed { invalidationID = UUID() }
+        if events.scopeChanged { iconScopeRevision += 1 }
+        return WatchReconciliation(watcher: self, listing: listing, refresh: beginTicketRefresh(listing))
+    }
+
+    private func readPrepared(_ events: WatchInvalidations, listing: Bool,
+                              generation: ReconciliationGeneration, client: ChecklistClient) async throws {
+        let detailAffected = navigation.current.map {
+            events.affected.contains($0.destination.id.project.opaqueID) ||
+                ((events.grantChanged || !events.revoked.isEmpty) && detail.isLoading)
+        } ?? false
+        guard listing || detailAffected || events.refreshProjects else { return }
+        // Revalidate after a foreground read to apply the later snapshot.
+        await action?.value
+        try Task.checkCancellation()
+        guard self.client === client else { return }
+        try await load(projects: events.refreshProjects, listing: listing,
+                       detail: events.global || detailAffected, generation: generation)
+    }
+
+    func joinWorkspace(from primary: WatchModel) {
+        detachLocal()
+        applyConnectionStatus(primary.status)
+        guard let client = primary.client, primary.available else { return }
+        self.client = client
+        deniedProjects = primary.deniedProjects
+        iconScopeRevision = primary.iconScopeRevision
+        projects = primary.projects
+        available = true
+        run(listing: true)
+    }
+
+    package func connectionStatus(_ status: StreamStatus?) {
+        applyConnectionStatus(status)
+        workspacePeers?.liveWatchers.forEach { $0.applyConnectionStatus(status) }
+    }
+
+    private func applyConnectionStatus(_ status: StreamStatus?) {
+        guard let status else { detachLocal(); return }
+        self.status = status
+        if status == .revoked || status == .authenticationRequired {
+            clearPages()
+            selectedProject = nil
+            query = WatchQuery()
+            navigation.close(restoreFocus: false)
+            projects = .failed(.denied)
+            tickets = .failed(.denied)
+            available = false
+        }
+        if status == .resynchronizing { clearPages() }
+    }
+
+    package func detach() {
+        detachLocal()
+        workspacePeers?.liveWatchers.forEach { $0.detachLocal() }
+    }
+
+    func detachLocal() {
+        client = nil
+        available = false
+        status = .resynchronizing
+        selectedProject = nil
+        tab = .tickets
+        query = WatchQuery()
+        expandedTriages = []
+        navigation.close(restoreFocus: false)
+        clearPages()
+    }
+
+    package func selectProject(_ id: WatchID?, actualAssignee: String? = nil) {
+        guard selectedProject != id || tab != .tickets || actualAssignee != nil else { return }
+        selectedProject = id
+        tab = .tickets
+        expandedTriages = []
+        navigation.close(restoreFocus: false)
+        var next = WatchQuery(project: id?.project, actualAssignee: actualAssignee)
+        next.applyDisplayDefaults(project?.value)
+        if next == query { reloadList() }
+        else { setQuery(next) }
+    }
+
+    package func selectTab(_ value: WatchTab) {
+        guard tab != value, selectedProject != nil else { return }
+        tab = value
+        navigation.close(restoreFocus: false)
+        reloadList()
+    }
+
+    package func setQuery(_ value: WatchQuery, debounce: Bool = false) {
+        guard query != value else { return }
+        query = value
+        reloadList(debounce: debounce)
+    }
+
+    package func toggle(_ triage: WatchID) {
+        if expandedTriages.remove(triage) == nil { expandedTriages.insert(triage) }
+    }
+
+    package func pageEpics(forward: Bool) {
+        if forward, let epicNext { epicCursors.append(epicNext) }
+        else if !forward, !epicCursors.isEmpty { epicCursors.removeLast() }
+        else { return }
+        epics = .loading
+        run(listing: true)
+    }
+
+    package func open(_ destination: WatchDestination, from source: WatchFocus? = nil) {
+        guard !deniedProjects.contains(destination.id.project.opaqueID) else { return }
+        navigation.open(destination, source: source ?? .row(destination))
+        reloadDetail()
+    }
+
+    package func back() { navigation.back(); reloadDetail() }
+
+    package func close() {
+        navigation.close()
+        reloadDetail()
+    }
+
+    package func setPanel(_ panel: TicketPanel) {
+        guard panel != navigation.current?.panel else { return }
+        navigation.setPanel(panel)
+        reloadDetail()
+    }
+
+    package func setEpicArchived(_ value: Bool) {
+        guard value != navigation.current?.archived else { return }
+        navigation.setArchived(value)
+        reloadDetail()
+    }
+
+    package func pageDetail(forward: Bool) {
+        if forward, let next = detail.value?.next { navigation.advance(next) }
+        else if !forward, detailPreviousAvailable { navigation.previousPage() }
+        else { return }
+        run(detail: true)
+    }
+
+    package func refresh() {
+        invalidationID = UUID()
+        run(projects: true, listing: true, detail: true)
+    }
+}

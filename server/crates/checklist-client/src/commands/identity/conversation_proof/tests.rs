@@ -133,6 +133,7 @@ fn proof_binding() -> (BrokerBinding, ConversationProofTarget) {
         native_target: Digest::hash(b"fixture target"),
         delivery_attempt: Uuid::new_v4(),
         reported_uuid: None,
+        signed_location: None,
     };
     (binding, target)
 }
@@ -177,6 +178,35 @@ fn proof_reply_parser_rejects_duplicate_fields_and_alternate_tools() {
     ] {
         assert!(validate_conversation_proof_reply(invalid.as_bytes()).is_err());
     }
+}
+
+#[tokio::test]
+async fn conversation_proof_local_copied_or_expired_return_cannot_reach_enrollment() {
+    let (machine, wire) = fixture();
+    let (binding, target) = proof_binding();
+    let original = wire.sealed_challenge.clone();
+    let pending = PendingConversationProof {
+        wire,
+        binding,
+        target,
+        key: [7; 32],
+        deadline: Instant::now(),
+    };
+    let reply = |sealed: &str| {
+        serde_json::to_vec(&json!({
+            "jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":CONVERSATION_PROOF_TOOL,"arguments":{"sealed_challenge":sealed}
+            }
+        }))
+        .unwrap()
+    };
+    assert!(pending.reply_id(&reply(&encode_secret(&[9; 60]))).is_err());
+    let result = machine
+        .finish_conversation_proof(pending, &reply(&original), async || {
+            panic!("expired proof reached enrollment")
+        })
+        .await;
+    assert!(matches!(result, Err(error) if error.kind() == io::ErrorKind::TimedOut));
 }
 
 fn fixture() -> (Machine, SealedChallenge) {
@@ -226,4 +256,33 @@ fn fixture() -> (Machine, SealedChallenge) {
             sealed_challenge: encode_secret(&[2; 60]),
         },
     )
+}
+
+#[test]
+fn conversation_proof_local_codex_reply_matches_only_the_host_thread() {
+    let (_, wire) = fixture();
+    let (mut binding, target) = proof_binding();
+    let thread = Uuid::new_v4();
+    binding.provider = "codex".into();
+    binding.binding_scope = "codex_desktop".into();
+    binding.conversation = thread.to_string();
+    let sealed = wire.sealed_challenge.clone();
+    let pending = PendingConversationProof {
+        wire,
+        key: [7; 32],
+        binding,
+        target,
+        deadline: Instant::now() + Duration::from_secs(60),
+    };
+    let mut call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":CONVERSATION_PROOF_TOOL,"arguments":{"sealed_challenge":sealed}
+    }});
+    let matches = |call: &Value| pending.reply_id(&serde_json::to_vec(call).unwrap()).is_ok();
+    assert!(!matches(&call));
+    call["params"]["_meta"]["threadId"] = json!(Uuid::new_v4());
+    assert!(!matches(&call));
+    call["params"]["_meta"]["threadId"] = json!(thread);
+    assert!(matches(&call));
+    call["params"]["arguments"]["sealed_challenge"] = json!(encode_secret(&[9; 60]));
+    assert!(!matches(&call));
 }

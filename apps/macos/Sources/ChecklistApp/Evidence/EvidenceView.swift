@@ -1,30 +1,35 @@
+import AppKit
+import ChecklistStyle
 import ChecklistTransport
 import Quartz
 import SwiftUI
+import UniformTypeIdentifiers
 
-struct EvidenceView: View {
+public struct EvidenceView: View {
     let target: EvidenceTarget
     let client: ChecklistClient?
     let connected: Bool
+    let inspect: ((EvidenceFile) -> AnyView)?
     @State private var pending: EvidenceRepresentation?
     @State private var file: EvidenceFile?
     @State private var issue: WatchIssue?
     @State private var showQuickLook = false
 
-    var body: some View {
+    public init(target: EvidenceTarget, client: ChecklistClient?, connected: Bool, inspect: ((EvidenceFile) -> AnyView)? = nil) {
+        self.target = target
+        self.client = client
+        self.connected = connected
+        self.inspect = inspect
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             heading(target.name)
             facts(target.metadata, fields: ["source", "revision", "object_version", "sha256", "availability"])
             if target.mode != nil && target.mode != "managed" {
                 Text("The original is on its source machine.").foregroundStyle(.secondary)
             }
-            HStack {
-                Button("Preview") { select(.preview) }
-                Button("Original") { select(.original) }
-                Button("Quick Look") { showQuickLook.toggle() }
-                    .disabled(file == nil || !connected)
-            }
-            .disabled(!connected || client == nil)
+            controls
             if pending != nil && file == nil && issue == nil { ProgressView("Verifying file…") }
             if let issue { Text(issue.title).foregroundStyle(.secondary) }
             if let file {
@@ -36,6 +41,15 @@ struct EvidenceView: View {
         }
         .onChange(of: connected) { _, live in if !live { clear() } }
         .onDisappear(perform: clear)
+    }
+
+    private var controls: some View {
+        HStack {
+            if target.retained == nil { Button("Preview") { select(.preview) } }
+            Button("Original") { select(.original) }
+            Button("Quick Look") { showQuickLook.toggle() }.disabled(file == nil || !connected)
+        }
+        .disabled(!connected || client == nil)
     }
 
     private func readSelection() async {
@@ -61,11 +75,29 @@ struct EvidenceView: View {
             Text("The server did not confirm release. The hold expires automatically.")
                 .foregroundStyle(.secondary)
         }
+        if connected {
+            Menu("Open file") {
+                Button("Open with default app") { NSWorkspace.shared.open(file.url) }
+                Button("Open in…") { chooseApp(for: file) }
+            }
+            if let inspect, file.representation == .original { inspect(file).id(file.url) }
+        }
         if showQuickLook {
             EvidenceQuickLook(url: file.url)
                 .frame(height: 360)
                 .id(file.url)
                 .accessibilityLabel("Quick Look preview of \(target.name)")
+        }
+    }
+
+    private func chooseApp(for file: EvidenceFile) {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.application]
+        panel.directoryURL = URL(filePath: "/Applications")
+        panel.prompt = "Open"
+        panel.begin { response in
+            guard response == .OK, let app = panel.url, connected, self.file?.url == file.url else { return }
+            NSWorkspace.shared.open([file.url], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration())
         }
     }
 

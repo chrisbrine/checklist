@@ -3,5 +3,6 @@ WITH input AS (
 )
 INSERT INTO checklist.statuses (project_id,id,revision,storage_order,name,category,color,sort_order,retired,updated_at)
 SELECT project,id,revision,ord,d->>'name',d->>'category',d->>'color',
-    (d->>'sort_order')::bigint,coalesce((d->>'retired')::boolean,false),(d->>'updated_at')::timestamptz
+    CASE WHEN d ? 'sort_order' THEN (d->>'sort_order')::bigint ELSE 0 END,
+    coalesce(d->'retired','false'::jsonb)::boolean,(d->>'updated_at')::timestamptz
 FROM input

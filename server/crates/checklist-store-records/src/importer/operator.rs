@@ -49,6 +49,9 @@ struct Storage {
 /// never launches ordinary ingress or a backup worker.
 pub async fn run_private_operator(args: &[OsString]) -> Result<()> {
     let (mode, mut flags) = Invocation::parse(args)?;
+    if flags.operation.as_deref() == Some("preflight") {
+        return preflight(flags).await;
+    }
     let profile: Profile = parse(&read_private(&flags.take("operator-config")?, 16_384)?)?;
     if profile.destination.build != executable_digest()? {
         return Err(Error::Unproved("profile pins the running executable build"));
@@ -89,13 +92,26 @@ pub async fn run_private_operator(args: &[OsString]) -> Result<()> {
     Ok(())
 }
 
+async fn preflight(mut flags: Invocation) -> Result<()> {
+    let bundle = flags.take("bundle")?;
+    let approved = flags.take("manifest-sha256")?;
+    let digest = approved
+        .to_str()
+        .ok_or(Error::Invalid("approved manifest digest"))?;
+    flags.finish()?;
+    super::project::preflight::check(&bundle, digest_text(digest)?, executable_digest()?).await
+}
+
 async fn promote_private(
     profile: &Profile,
     importer: &Importer,
     fence: &Path,
     mut flags: Invocation,
 ) -> Result<()> {
-    let verification = flags.signed("verification")?;
+    let verification = parse(&read_private(
+        &flags.take("verification")?,
+        16 * 1024 * 1024,
+    )?)?;
     let approval = flags.signed("owner-approval")?;
     flags.finish()?;
     let key = public_key(&profile.verification_key_file)?;

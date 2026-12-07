@@ -157,14 +157,16 @@ fn backup_proof(
     }
     let (disposition, projection) = command_shape(&receipt)?;
     let (receipt, _) = command_body(receipt, projection, disposition)?;
+    let mut proof = json!({
+        "source_incarnation":incarnation,"principal":principal,"command_id":command,
+        "intent_digest":digest,"method":method,"project_id":project,"semantic_commit":true,
+        "command_disposition":disposition,"backup_id":witness.operation,"manifest_sha256":witness.manifest,
+        "event_id":witness.id,
+    });
+    proof["receipt"] = receipt;
     Ok(OperationEvidence {
         command_anchor: None,
-        backup_commit_proof: Some(json!({
-            "source_incarnation":incarnation,"principal":principal,"command_id":command,
-            "intent_digest":digest,"method":method,"project_id":project,"semantic_commit":true,
-            "command_disposition":disposition,"backup_id":witness.operation,"manifest_sha256":witness.manifest,
-            "event_id":witness.id,"receipt":receipt,
-        })),
+        backup_commit_proof: Some(proof),
     })
 }
 

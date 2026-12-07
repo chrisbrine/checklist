@@ -1,39 +1,42 @@
 mod pending;
+mod shared;
 
 use super::{
-    lifecycle,
     provider::{ProviderLaunchProof, VerifiedLaunch},
     provision::Store,
 };
-use crate::machine_host::mac_channel;
+use crate::{desktop_providers::claude::macos::audited_peer, machine_host::mac_channel};
 use checklist_cli_capture::BoundWorkspace;
 use checklist_cli_host::shim::supervised::{
-    ADMITTED, CLI_PATH, PENDING_PROOF, SignedProcess, inherit, isolated_workload_peer,
+    ADMITTED, CLI_ADMITTED, CLI_PATH, PENDING_PROOF, SignedProcess, isolated_workload_peer,
+    provisioning_request, spawn, supervise_control, write_mode,
 };
-use checklist_client::commands::{BrokerBinding, mcp::channel::write_frame};
+use checklist_cli_native_codex::mac_exec::Launch;
+use checklist_client::commands::mcp::channel::write_frame;
 use serde_json::json;
 use std::time::Duration;
-use std::{
-    io,
-    os::fd::{AsRawFd, OwnedFd},
-    path::Path,
-    process::{Child, Command, Stdio},
-};
+use std::{io, path::Path};
 use tokio::{
-    io::Interest,
     net::UnixStream,
-    time::{Instant, timeout, timeout_at},
+    time::{Instant, timeout},
 };
 
 pub(super) trait PeerSource: Send + Sync {
-    fn observe_isolated(&self, stream: &UnixStream) -> io::Result<SignedProcess>;
+    fn observe(&self, stream: &UnixStream) -> io::Result<(SignedProcess, [u32; 8])>;
 }
 
 pub(super) struct Kernel;
 
 impl PeerSource for Kernel {
-    fn observe_isolated(&self, stream: &UnixStream) -> io::Result<SignedProcess> {
-        isolated_workload_peer(stream)
+    fn observe(&self, stream: &UnixStream) -> io::Result<(SignedProcess, [u32; 8])> {
+        let process = isolated_workload_peer(stream)?;
+        let audit = audited_peer(
+            stream,
+            process.pid,
+            (process.uid, process.gid),
+            process.started,
+        )?;
+        Ok((process, audit))
     }
 }
 
@@ -41,6 +44,7 @@ impl PeerSource for Kernel {
 pub(super) struct ObservedShim {
     pub(super) process: SignedProcess,
     pub(super) channel_pin: (i32, u64),
+    pub(super) audit_token: [u32; 8],
 }
 
 struct Admission {
@@ -54,20 +58,12 @@ impl Admission {
         source: &dyn PeerSource,
         proof: &dyn ProviderLaunchProof,
     ) -> io::Result<Self> {
-        let shim = source.observe_isolated(channel)?;
-        if shim.uid == 0
-            || shim.gid == 0
-            || shim.pid <= 1
-            || shim.started.0 == 0
-            || shim.executable != Path::new(CLI_PATH)
-        {
-            return Err(io::Error::other("expected a nonroot Mac workload peer"));
-        }
-        let shim = ObservedShim {
-            process: shim,
-            channel_pin: mac_channel::socket_pin(channel)?,
-        };
-        let launch = proof.verify_isolated_launch(&shim)?;
+        let shim = ObservedShim::observe(channel, source)?;
+        Self::from_shim(shim, proof)
+    }
+
+    fn from_shim(shim: ObservedShim, proof: &dyn ProviderLaunchProof) -> io::Result<Self> {
+        let launch = proof.verify_launch(&shim)?;
         let process = &launch.process;
         if (process.uid, process.gid) != (shim.process.uid, shim.process.gid)
             || process.pid <= 1
@@ -99,14 +95,56 @@ impl Admission {
     }
 }
 
+impl ObservedShim {
+    fn observe(channel: &UnixStream, source: &dyn PeerSource) -> io::Result<Self> {
+        let (shim, audit_token) = source.observe(channel)?;
+        if shim.uid == 0
+            || shim.gid == 0
+            || shim.pid <= 1
+            || shim.started.0 == 0
+            || shim.executable != Path::new(CLI_PATH)
+        {
+            return Err(io::Error::other("expected a nonroot Mac workload peer"));
+        }
+        Ok(Self {
+            process: shim,
+            channel_pin: mac_channel::socket_pin(channel)?,
+            audit_token,
+        })
+    }
+
+    fn wire(&self) -> serde_json::Value {
+        json!({
+            "channel_pin": self.channel_pin,
+            "gid": self.process.gid,
+            "start": self.process.started,
+            "code_hash": self.process.code_hash,
+        })
+    }
+}
+
 pub(super) async fn serve(
     channel: UnixStream,
     store: &Store,
     source: &dyn PeerSource,
     proof: &dyn ProviderLaunchProof,
 ) -> io::Result<()> {
-    let admission = Admission::check(&channel, source, proof)?;
-    let _workload = store.claim_peer(admission.shim.process.uid)?;
+    let shim = ObservedShim::observe(&channel, source)?;
+    if let Some(app) = shared::identify(&shim) {
+        return shared::serve(channel, store, source, shim, app).await;
+    }
+    let admission = Admission::from_shim(shim, proof)?;
+    serve_exclusive(channel, store, source, proof, admission).await
+}
+
+async fn serve_exclusive(
+    channel: UnixStream,
+    store: &Store,
+    source: &dyn PeerSource,
+    proof: &dyn ProviderLaunchProof,
+    admission: Admission,
+) -> io::Result<()> {
+    let _workload = store.claim_peer(admission.launch.canonical_conversation()?)?;
     let grant = store.grant(&admission.launch)?;
     let root = BoundWorkspace::from_observed_root(&admission.launch.workspace, &grant)?;
     let check = || {
@@ -117,23 +155,81 @@ pub(super) async fn serve(
         }
         Ok(())
     };
+    let callback = pending::Callback::bind()?;
+    let pending = pending::Delivery::pin(&admission, &grant, &callback)?;
     let credentials = store.credentials().await?;
     check()?;
     let (mut control, child) = spawn(&channel, store.origin())?;
-    let pending = pending::Delivery::pin(proof, &admission)?;
-    let action = request(&channel, &admission, grant.clone(), pending.as_ref())?;
+    let action = provisioning_request(
+        &channel,
+        (&admission.shim.process, admission.shim.wire()),
+        &admission.launch.workspace,
+        &grant,
+        Some(&pending.target),
+    )?;
     let payload = store.provision(credentials, action);
     timeout(Duration::from_secs(5), write_frame(&mut control, &payload)).await??;
-    if let Some(pending) = pending {
-        let deadline = Instant::now() + pending::BUDGET;
-        write_mode(&channel, PENDING_PROOF, &check).await?;
-        pending
-            .exchange(&mut control, &channel, deadline, &check)
-            .await?;
-    } else {
-        acknowledge_admission(&channel, &check).await?;
+    let deadline = Instant::now() + pending::BUDGET;
+    write_mode(&channel, PENDING_PROOF, &check).await?;
+    pending
+        .exchange(&mut control, &channel, deadline, &check)
+        .await?;
+    drop(callback);
+    supervise_control(control, &grant, || store.credentials(), check).await?;
+    drop(child);
+    Ok(())
+}
+
+pub(super) async fn serve_codex_exec(
+    channel: UnixStream,
+    store: &Store,
+    source: &dyn PeerSource,
+    launch: &Launch,
+    config: &super::provision::CodexExec,
+) -> io::Result<()> {
+    let shim = ObservedShim::observe(&channel, source)?;
+    let stdio = || {
+        let process = &shim.process;
+        launch.stdio(
+            process.pid,
+            (process.uid, process.gid),
+            process.started,
+            &shim.audit_token,
+        )
+    };
+    let pinned = stdio()?;
+    let _workload = store.claim_peer(launch.thread)?;
+    let grant = store.codex_exec_binding(config, launch.thread)?;
+    let workspace = launch.workspace();
+    let root = BoundWorkspace::from_observed_root(&workspace.path, &grant)?;
+    if !root.matches_identity(workspace.device, workspace.inode) {
+        return Err(io::Error::other(
+            "Mac Codex exec workspace identity changed",
+        ));
     }
-    lifecycle::control(control, &grant, || store.credentials(), check).await?;
+    let check = || {
+        if ObservedShim::observe(&channel, source)? != shim
+            || stdio()? != pinned
+            || store.codex_exec_binding(config, launch.thread)? != grant
+        {
+            return Err(io::Error::other("Mac Codex exec launch changed"));
+        }
+        root.verify()
+    };
+    let credentials = store.credentials().await?;
+    check()?;
+    let (mut control, child) = spawn(&channel, store.origin())?;
+    let action = provisioning_request(
+        &channel,
+        (&shim.process, shim.wire()),
+        &workspace.path,
+        &grant,
+        None,
+    )?;
+    let payload = store.provision(credentials, action);
+    timeout(Duration::from_secs(5), write_frame(&mut control, &payload)).await??;
+    write_mode(&channel, CLI_ADMITTED, &check).await?;
+    supervise_control(control, &grant, || store.credentials(), check).await?;
     drop(child);
     Ok(())
 }
@@ -143,95 +239,6 @@ async fn acknowledge_admission(
     check: impl Fn() -> io::Result<()>,
 ) -> io::Result<()> {
     write_mode(channel, ADMITTED, check).await
-}
-
-async fn write_mode(
-    channel: &UnixStream,
-    mode: u8,
-    check: impl Fn() -> io::Result<()>,
-) -> io::Result<()> {
-    let deadline = Instant::now() + Duration::from_secs(2);
-    timeout_at(
-        deadline,
-        channel.async_io(Interest::WRITABLE, || {
-            check()?;
-            if Instant::now() >= deadline {
-                return Err(io::Error::other("Mac supervisor admission expired"));
-            }
-            let byte = [mode];
-            // SAFETY: the stream owns the descriptor and byte is a live buffer.
-            let count = unsafe { libc::send(channel.as_raw_fd(), byte.as_ptr().cast(), 1, 0) };
-            if count == 1 {
-                Ok(())
-            } else {
-                Err(io::Error::last_os_error())
-            }
-        }),
-    )
-    .await?
-}
-
-fn request(
-    channel: &UnixStream,
-    admission: &Admission,
-    binding: BrokerBinding,
-    pending: Option<&pending::Delivery>,
-) -> io::Result<serde_json::Value> {
-    let workspace = admission
-        .launch
-        .workspace
-        .to_str()
-        .ok_or_else(|| io::Error::other("Mac workspace path is not valid UTF-8"))?;
-    let shim = &admission.shim.process;
-    Ok(json!({
-        "kind":"serve",
-        "channel_fd":channel.as_raw_fd(),
-        "peer_uid":shim.uid,
-        "peer_pid":shim.pid,
-        "mac_peer":{
-            "channel_pin":admission.shim.channel_pin,
-            "gid":shim.gid,
-            "start":shim.started,
-            "code_hash":shim.code_hash,
-        },
-        "binding":binding,
-        "workspace_path":workspace,
-        "pending_proof":pending.map(|delivery| &delivery.target),
-    }))
-}
-
-fn host_command(origin: &str, control: OwnedFd) -> Command {
-    let mut command = Command::new(CLI_PATH);
-    command
-        .args(["--server", origin, "host"])
-        .env_clear()
-        .stdin(Stdio::from(control))
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    command
-}
-
-fn spawn(channel: &UnixStream, origin: &str) -> io::Result<(UnixStream, Worker)> {
-    use std::os::unix::process::CommandExt;
-
-    let (control, child_end) = std::os::unix::net::UnixStream::pair()?;
-    control.set_nonblocking(true)?;
-    let fd = channel.as_raw_fd();
-    let mut command = host_command(origin, child_end.into());
-    // SAFETY: the channel stays open until spawn returns. All unrelated
-    // supervisor descriptors have CLOEXEC and stdin is the private socket.
-    unsafe { command.pre_exec(move || inherit(fd)) };
-    let child = Worker(command.spawn()?);
-    Ok((UnixStream::from_std(control)?, child))
-}
-
-struct Worker(Child);
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 #[cfg(test)]

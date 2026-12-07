@@ -307,7 +307,7 @@ async fn retire_verified(
     assert_eq!(closed["state"], "ended");
 }
 
-async fn roster_item(f: &Fixture, session: &str) -> Value {
+pub(super) async fn roster_item(f: &Fixture, session: &str) -> Value {
     sqlx::query_scalar(
         "SELECT item FROM checklist.agents_roster_sessions WHERE project_id=$1 AND session_id=$2",
     )
@@ -316,6 +316,48 @@ async fn roster_item(f: &Fixture, session: &str) -> Value {
     .fetch_one(&f.pool)
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn conversation_proof_l2_app_level_downgrade_cannot_flag_another_worker() {
+    let f = collision_fixture().await;
+    let (key, machine, binding) = desktop_machine(&f).await;
+    let mut sibling = binding.clone();
+    sibling.conversation = worker_generation(2).to_string();
+    let first = app_target();
+    let mut second = target(worker_generation(2));
+    second.reported_uuid = Some(Uuid::new_v4());
+    let mut sessions = Vec::new();
+    for (binding, proof) in [(&binding, &first), (&sibling, &second)] {
+        let envelope = issue(&f, &machine, binding, proof).await;
+        let result = f
+            .service
+            .enroll_agent_with_proof(
+                &machine.access_token,
+                signed_enrollment(&key, binding, &envelope),
+                Some(proof),
+            )
+            .await
+            .unwrap();
+        sessions.push(result.issuer_id);
+    }
+
+    let mut downgrade = target(first.worker_generation);
+    downgrade.reported_uuid = second.reported_uuid;
+    let envelope = issue(&f, &machine, &binding, &downgrade).await;
+    error_code(
+        f.service
+            .enroll_agent_with_proof(
+                &machine.access_token,
+                signed_enrollment(&key, &binding, &envelope),
+                Some(&downgrade),
+            )
+            .await,
+        "FORBIDDEN",
+    );
+    for session in sessions {
+        assert!(roster_item(&f, &session).await["reported_uuid_collision"].is_null());
+    }
 }
 
 #[tokio::test]

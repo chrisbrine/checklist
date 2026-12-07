@@ -1,5 +1,7 @@
-use axum::{extract::Query, http::Uri};
+use axum::http::Uri;
+use checklist_api::base::{QueryJson, matches_query_field, named_query};
 use checklist_store_core::Error;
+use checklist_store_projects::ReadError;
 use serde_json::{Value, json};
 
 pub(super) fn schema(method: &str) -> Option<Value> {
@@ -51,14 +53,7 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), Error> {
     let fields = args.as_object().ok_or(Error::InvalidInput)?;
     for (field, value) in fields {
         let field_schema = schema["properties"].get(field).ok_or(Error::InvalidInput)?;
-        if !matches_type(value, &field_schema["type"]) {
-            return Err(Error::InvalidInput);
-        }
-        if let Some(items) = value.as_array()
-            && !items
-                .iter()
-                .all(|item| matches_type(item, &field_schema["items"]["type"]))
-        {
+        if !matches_query_field(value, field_schema) {
             return Err(Error::InvalidInput);
         }
     }
@@ -74,53 +69,12 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-fn matches_type(value: &Value, expected: &Value) -> bool {
-    if let Some(types) = expected.as_array() {
-        return types.iter().any(|expected| matches_type(value, expected));
-    }
-    match expected.as_str() {
-        Some("string") => value.is_string(),
-        Some("integer") => value.is_i64() || value.is_u64(),
-        Some("number") => value.is_number(),
-        Some("boolean") => value.is_boolean(),
-        Some("array") => value.is_array(),
-        Some("object") => value.is_object(),
-        Some("null") => value.is_null(),
-        _ => true,
-    }
-}
-
-pub(super) fn query_arguments(uri: &Uri, method: &str) -> Result<Value, Error> {
-    let escaped: Uri = format!("/?{}", uri.query().unwrap_or("").replace('+', "%2B"))
-        .parse()
-        .map_err(|_| Error::InvalidInput)?;
-    let Query(raw) =
-        Query::<Vec<(String, String)>>::try_from_uri(&escaped).map_err(|_| Error::InvalidInput)?;
-    arguments(raw, method)
-}
-
-pub(super) fn arguments(query: Vec<(String, String)>, method: &str) -> Result<Value, Error> {
+pub(super) fn query_arguments(
+    uri: &Uri,
+    method: &str,
+    decoder: &mut QueryJson<'_>,
+) -> Result<Value, ReadError> {
     let schema = schema(method).ok_or(Error::NotFound)?;
-    let mut fields = serde_json::Map::new();
-    for (key, raw) in query {
-        let field = schema["properties"].get(&key).ok_or(Error::InvalidInput)?;
-        if field["type"] == "array" {
-            let values = fields.entry(key).or_insert_with(|| json!([]));
-            values
-                .as_array_mut()
-                .ok_or(Error::InvalidInput)?
-                .push(json!(raw));
-            continue;
-        }
-        let value = match field["type"].as_str() {
-            Some("integer") => json!(raw.parse::<i64>().map_err(|_| Error::InvalidInput)?),
-            Some("boolean") => json!(raw.parse::<bool>().map_err(|_| Error::InvalidInput)?),
-            Some("object") => return Err(Error::InvalidInput),
-            _ => json!(raw),
-        };
-        if fields.insert(key, value).is_some() {
-            return Err(Error::InvalidInput);
-        }
-    }
-    Ok(Value::Object(fields))
+    let item_filter = matches!(method, "media_item_page" | "media_item_counts");
+    named_query(uri, &schema["properties"], item_filter, decoder)
 }

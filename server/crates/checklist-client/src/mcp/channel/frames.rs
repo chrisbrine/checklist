@@ -1,7 +1,9 @@
 use crate::commands::FRAME_BYTES;
-use serde_json::Value;
+use serde_json::{Value, json};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{future::poll_fn, io, pin::pin, task::Poll};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::time::Instant;
 
 use super::{cancel_request, liveness::while_shim_idle};
 
@@ -150,4 +152,25 @@ pub async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) 
     frame.push(b'\n');
     output.write_all(&frame).await?;
     output.flush().await
+}
+
+const REQUEST_BUDGET: Duration = Duration::from_secs(46);
+const DEADLINE: &str = "broker_deadline_ms";
+
+/// Convert the time left on the shim's monotonic cutoff to a same-host timestamp.
+pub fn stamp_deadline(request: &mut Value, deadline: Instant) -> io::Result<()> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    request[DEADLINE] =
+        json!(u64::try_from((now + remaining).as_millis()).map_err(io::Error::other)?);
+    Ok(())
+}
+
+pub fn broker_deadline(request: &Value) -> Option<Instant> {
+    let expiry = UNIX_EPOCH.checked_add(Duration::from_millis(request[DEADLINE].as_u64()?))?;
+    let now = Instant::now();
+    let remaining = expiry.duration_since(SystemTime::now()).ok()?;
+    Some(now + remaining.min(REQUEST_BUDGET))
 }

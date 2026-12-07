@@ -1,0 +1,20 @@
+[
+  ["18446744073709551616", true, null, false, null],
+  ["9007199254740993", true, null, true, null],
+  ["1.0", true, "1", false, null],
+  ["1.00", true, "1", false, null],
+  ["-0", true, "0", true, null],
+  ["0.1234567890123456789", true, "0.12345678901234568", false, null],
+  ["1e400", false, null, false, null],
+  ["-1e400", false, null, false, null],
+  ["-9007199254740993", true, null, true, null],
+  ["9007199254740991", true, "9007199254740991", true, null],
+  ["1E3", true, "1000", false, "1e+3"],
+  ["1e-400", true, "0", false, null],
+  ["-0.0", true, "0", false, null],
+  ["9007199254740992", true, "9007199254740992", true, null],
+  ["{\"$serde_json::private::Number\":\"1\"}", false, null, false, null],
+  ["{\"$serde_json::private::RawValue\":\"1\"}", false, null, false, null],
+  ["{\"a\":0,\"\\u0024serde_json::private::Number\":null}", false, null, false, null],
+  ["{\"a\":0,\"$serde_json::private::RawVal\\u0075e\":null}", false, null, false, null]
+]

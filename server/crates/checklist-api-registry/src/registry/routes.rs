@@ -62,7 +62,6 @@ fn public_client_route(route: &Route) -> bool {
             "/health/ready" | "/readyz" | "/metrics"
         )
         && !route.path.starts_with("/v1/host/hooks/")
-        && (route.path != "/mcp" || route.method == "POST")
 }
 
 fn path_matches(template: &str, raw_path: &str) -> bool {
@@ -123,7 +122,6 @@ fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     for path in GET_PATHS {
         insert(&mut pairs, "GET", path, Access::Client)?;
     }
-    insert(&mut pairs, "DELETE", "/mcp", Access::Client)?;
     for path in POST_PATHS {
         insert(&mut pairs, "POST", path, Access::Client)?;
     }
@@ -292,12 +290,12 @@ const GET_PATHS: &[&str] = &[
     "/v1/queries/source_execution_get",
     "/v1/queries/agent_resolve",
     checklist_api::object_routes::ATTACHMENT_METADATA_PATH,
+    checklist_api::object_routes::PROJECT_ICON_LEASE_PATH,
     checklist_api::object_routes::ATTACHMENT_MISSING_LIST_PATH,
     checklist_api::object_routes::STORAGE_MISSING_LIST_PATH,
     super::objects::SCHEDULE,
     super::objects::RESULT,
     super::objects::PART,
-    "/mcp",
     "/v1/queries/storage_status",
     "/v1/projects/{project_id}/tickets/{task_id}/context",
     "/v1/queries/task_context",
@@ -362,6 +360,21 @@ mod route_tests {
         } else {
             part
         }
+    }
+
+    #[test]
+    fn project_icon_lease_is_a_public_get_in_the_generated_manifest() {
+        let mut leases = deployment_routes()
+            .unwrap()
+            .into_iter()
+            .filter(|route| route.path == checklist_api::object_routes::PROJECT_ICON_LEASE_PATH);
+        let lease = leases.next().unwrap();
+        assert!(leases.next().is_none());
+        assert_eq!((lease.method, lease.access), ("GET", Access::Client));
+        let path = "/v1/projects/project-id/icon/lease";
+        assert!(Registry::client_route_allowed(&Method::GET, path));
+        assert!(!Registry::client_route_allowed(&Method::HEAD, path));
+        assert!(!Registry::client_route_allowed(&Method::POST, path));
     }
 
     #[test]

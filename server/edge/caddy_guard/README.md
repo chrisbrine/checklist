@@ -86,9 +86,10 @@ the directory while serving. On restart it replaces an owner-matched socket
 only when the lock is free and the old socket refuses connections. If upgrading
 from a binary without this lock, stop it before starting the new binary.
 
-Give the edge role read access to the authority and exact transfer rows it
-checks, row-lock privileges on those rows, and insert/update rights on
-`transfer_admissions`. Scope the database role and private network separately
+Use the [Nalgrove transfer-edge grants and verification](../../../deploy/nalgrove/README.md#initialize-or-migrate-the-intended-target).
+The edge login reads the authority and transfer relations, takes row locks,
+and inserts and updates only the listed `transfer_admissions` columns.
+Scope the database role and private network separately
 from Garage credentials. The edge itself needs no Garage key. The API signer
 uses only managed and portable export credentials. The maintenance role alone
 can dispatch a final copy. The operator recovery bucket uses separate

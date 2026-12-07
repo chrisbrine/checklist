@@ -1,6 +1,7 @@
 mod stage;
 
 use checklist_cli_capture::BoundWorkspace;
+use checklist_cli_host::shim::supervised::verify_host_thread;
 use checklist_client::commands::{BrokerBinding, mcp::channel::SourceCapture};
 use std::{
     fs::File,
@@ -41,6 +42,13 @@ pub(super) fn open(
 }
 
 impl SourceCapture for Workspace {
+    fn verify_native_request(&self, method: &str, frame: &[u8]) -> io::Result<()> {
+        if self.binding.binding_scope == "codex_cli" {
+            verify_host_thread(method, &self.binding.conversation, frame)?;
+        }
+        Ok(())
+    }
+
     fn git_capture_available(&self) -> bool {
         false
     }

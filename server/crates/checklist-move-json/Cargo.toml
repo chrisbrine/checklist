@@ -1,0 +1,12 @@
+[package]
+name = "checklist-move-json"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision", "raw_value"] }
+
+[lints]
+workspace = true

@@ -1,4 +1,7 @@
-use super::super::{Mcp, ToolIntent, tool_error, unknown_outcome};
+use super::super::{
+    Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size, tool_error,
+    unknown_outcome,
+};
 use super::SourceCapture;
 use super::source::{CaptureFailure, receipt_failure, refusal, stage_failure};
 use super::source_upload::{complete_upload, transfer_request, upload_command};
@@ -80,14 +83,15 @@ impl Asset {
         let Some(source) = check.source else {
             return reply(id, refusal("FILE_ACCESS_REQUIRED"));
         };
-        let basis = Digest::canonical(&(self.name(), &intent.logical_args))
-            .expect("serializable local intent");
+        let Ok(basis) = intent_digest(self.name(), &intent.logical_args) else {
+            return reply(id, refusal("INVALID_INPUT"));
+        };
         let stages = mcp.stages.clone();
         let normalized = match staged_args(
             self,
             source,
             &mcp.session,
-            intent,
+            (intent, &request),
             &stages,
             (basis, deadline, check),
         )
@@ -168,7 +172,7 @@ async fn staged_args(
     asset: Asset,
     source: &Arc<dyn SourceCapture>,
     session: &Session,
-    intent: ToolIntent,
+    (intent, request): (ToolIntent, &Value),
     stages: &StageReceipts,
     (basis, deadline, check): (
         Digest,
@@ -180,6 +184,7 @@ async fn staged_args(
         Some(command) => stages.restore(command, basis)?,
         None => {
             let args = LocalInput::new(asset, intent.logical_args)?;
+            args.check_forwarded_size(asset, request)?;
             args.upload(asset, source, session, deadline, check).await?
         }
     };
@@ -202,16 +207,9 @@ impl LocalInput {
     fn new(asset: Asset, mut args: Map<String, Value>) -> Result<Self, CaptureFailure> {
         let invalid = || refusal("INVALID_INPUT");
         if matches!(asset, Asset::Icon)
-            && [
-                "source",
-                "task_id",
-                "description",
-                "name",
-                "mode",
-                "expected_sha256",
-            ]
-            .iter()
-            .any(|key| args.contains_key(*key))
+            && args
+                .keys()
+                .any(|key| !matches!(key.as_str(), "path" | "project_id" | "expected_revision"))
         {
             return Err(invalid());
         }
@@ -236,10 +234,7 @@ impl LocalInput {
             .map(serde_json::from_value)
             .transpose()
             .map_err(|_| invalid())?;
-        let allowed = match asset {
-            Asset::Attachment => &["project_id", "task_id", "description", "expected_revision"][..],
-            Asset::Icon => &["project_id", "expected_revision"][..],
-        };
+        let allowed = ["project_id", "task_id", "description", "expected_revision"];
         if args.keys().any(|key| !allowed.contains(&key.as_str())) {
             return Err(invalid());
         }
@@ -284,7 +279,6 @@ impl LocalInput {
         let (upload, object) = self
             .put(asset, session, (file, size, digest), check)
             .await?;
-        check.verify().await?;
         if matches!(asset, Asset::Icon) {
             let published =
                 complete_upload(session, &self.project, &upload, deadline, check).await?;
@@ -298,12 +292,21 @@ impl LocalInput {
             {
                 return Err(refusal("SOURCE_CHANGED"));
             }
-        } else {
-            self.args.insert("name".into(), json!(self.name));
-            self.args.insert("expected_sha256".into(), json!(digest));
         }
-        self.args.insert("staged_upload".into(), json!(upload));
-        Ok(Value::Object(self.args))
+        Ok(staged_arguments(
+            self.args, &self.name, asset, digest, &upload,
+        ))
+    }
+
+    fn check_forwarded_size(&self, asset: Asset, request: &Value) -> Result<(), CaptureFailure> {
+        let projected = staged_arguments(
+            self.args.clone(),
+            &self.name,
+            asset,
+            Digest::hash(b""),
+            &Uuid::nil().to_string(),
+        );
+        check_asset_forward_size(request, projected).map_err(|_| refusal("INVALID_INPUT"))
     }
 
     async fn put(
@@ -359,6 +362,21 @@ impl LocalInput {
     }
 }
 
+fn staged_arguments(
+    mut args: Map<String, Value>,
+    name: &str,
+    asset: Asset,
+    digest: Digest,
+    upload: &str,
+) -> Value {
+    if matches!(asset, Asset::Attachment) {
+        args.insert("name".into(), json!(name));
+        args.insert("expected_sha256".into(), json!(digest));
+    }
+    args.insert("staged_upload".into(), json!(upload));
+    Value::Object(args)
+}
+
 fn check_icon_header(file: &mut File) -> Result<(), CaptureFailure> {
     let mut header = [0; 12];
     file.read_exact(&mut header)
@@ -408,24 +426,19 @@ fn parse_id(value: Option<&Value>) -> Option<&str> {
 fn take_path(asset: Asset, args: &mut Map<String, Value>) -> Result<String, CaptureFailure> {
     let path = args.remove("path").map(input_string).transpose()?;
     let source = args.remove("source");
-    if matches!(asset, Asset::Icon) && source.is_some() || path.is_some() && source.is_some() {
-        return Err(refusal("INVALID_INPUT"));
-    }
-    let path = match (path, source) {
-        (Some(path), None) => path,
-        (None, Some(Value::Object(source)))
+    let path = match (asset, path, source) {
+        (_, Some(path), None) => path,
+        (Asset::Attachment, None, Some(Value::Object(mut source)))
             if source
                 .keys()
                 .all(|key| matches!(key.as_str(), "kind" | "path"))
-                && source
-                    .get("kind")
-                    .is_none_or(|kind| kind == "workspace_file") =>
+                && source.get("kind").and_then(Value::as_str) == Some("workspace_file") =>
         {
-            source
-                .get("path")
-                .and_then(Value::as_str)
-                .ok_or_else(|| refusal("INVALID_INPUT"))?
-                .to_owned()
+            input_string(
+                source
+                    .remove("path")
+                    .ok_or_else(|| refusal("INVALID_INPUT"))?,
+            )?
         }
         _ => return Err(refusal("INVALID_INPUT")),
     };

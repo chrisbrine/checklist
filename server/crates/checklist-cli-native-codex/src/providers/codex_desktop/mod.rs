@@ -1,6 +1,13 @@
 //! Existing Mac desktop relays, driven only by a qualified machine broker.
 
 pub mod policy;
+mod shared_channel;
+mod shared_control;
+pub use shared_channel::serve_shared_channel;
+pub use shared_control::{
+    SharedCandidate, SharedControlInbox, SharedController, SharedRequest, SupervisorControl,
+    SupervisorEvent, shared_control_loop, shared_controller,
+};
 #[cfg(test)]
 mod proof_tests;
 

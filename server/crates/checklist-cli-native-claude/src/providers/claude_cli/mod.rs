@@ -10,8 +10,6 @@ pub use arguments::verify_launch_arguments;
 #[cfg(test)]
 mod tests;
 
-pub(super) const VERSION: &str = "2.1.304";
-
 #[derive(Deserialize)]
 struct Init {
     r#type: String,
@@ -27,11 +25,14 @@ struct Init {
 /// A matching JSON object alone supplies no proof of its source. Transcripts,
 /// hooks running in the workspace, and environment IDs have no role.
 pub fn root(event: Value, launch_id: Uuid) -> io::Result<ObservedRoot> {
+    if !event.is_object() {
+        return Err(proof_refused());
+    }
     let event: Init = serde_json::from_value(event).map_err(|_| proof_refused())?;
     let conversation = canonical_id(&event.session_id)?;
     if event.r#type != "system"
         || event.subtype != "init"
-        || event.claude_code_version != VERSION
+        || !matches!(event.claude_code_version.as_str(), "2.1.304" | "2.1.334")
         || conversation != launch_id
         || !event.cwd.is_absolute()
         || event

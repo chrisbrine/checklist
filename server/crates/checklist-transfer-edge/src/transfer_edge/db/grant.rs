@@ -1,5 +1,6 @@
 use super::{Error, Request};
 use crate::backend::{BucketNames, GrantBinding, ReadRange, Transfer, checksum};
+use checklist_object_operations::reads::LOCK_PROJECT_ICON_REFERENCE;
 use serde_json::Value;
 use sqlx::{Postgres, Row, Transaction};
 use time::OffsetDateTime;
@@ -288,11 +289,7 @@ impl Grant {
         deadline: OffsetDateTime,
     ) -> Result<(), Error> {
         if let Some(hold) = &self.hold {
-            sqlx::query_scalar::<_, i32>(
-                "SELECT 1 FROM checklist.storage_holds WHERE id=$1 AND object_id=$2
-                 AND project_id IS NOT DISTINCT FROM $3::text AND state='active' AND expires_at >= $4 FOR SHARE",
-            ).bind(hold).bind(self.object_id).bind(&self.project).bind(deadline)
-                .fetch_optional(&mut **tx).await?.ok_or(Error::Forbidden)?;
+            self.check_read_hold(tx, hold, deadline).await?;
         } else if let Some(upload) = self.upload {
             sqlx::query_scalar::<_, i32>(
                 "SELECT 1 FROM checklist.uploads u JOIN checklist.issuer_bindings i ON i.principal=u.principal
@@ -305,6 +302,47 @@ impl Grant {
         } else {
             return Err(Error::Forbidden);
         }
+        Ok(())
+    }
+
+    async fn check_read_hold(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        hold: &str,
+        deadline: OffsetDateTime,
+    ) -> Result<(), Error> {
+        let icon: bool = sqlx::query_scalar(
+            "SELECT h.kind='project_icon_reader'
+             FROM checklist.storage_holds h JOIN checklist.objects o ON o.id=h.object_id
+             WHERE h.id=$1 AND h.object_id=$2 AND h.project_id IS NOT DISTINCT FROM $3::text
+               AND h.state='active' AND h.expires_at >= $4
+               AND (h.kind='project_icon_reader')=(o.kind='project_icon')
+               AND (h.kind<>'project_icon_reader' OR (h.attachment_id IS NULL AND o.ticket_id IS NULL
+                    AND h.owner_reference_id=$5 AND h.details->'object_version'=to_jsonb(o.object_version)
+                    AND h.details->>'sha256'=encode(o.sha256,'hex')))
+             FOR SHARE OF h",
+        )
+        .bind(hold)
+        .bind(self.object_id)
+        .bind(&self.project)
+        .bind(deadline)
+        .bind(&self.principal)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(Error::Forbidden)?;
+        if !icon {
+            return Ok(());
+        }
+        if self.put {
+            return Err(Error::Forbidden);
+        }
+        let project = self.project.as_deref().ok_or(Error::Forbidden)?;
+        sqlx::query_scalar::<_, i32>(LOCK_PROJECT_ICON_REFERENCE)
+            .bind(project)
+            .bind(self.object_id)
+            .fetch_optional(&mut **tx)
+            .await?
+            .ok_or(Error::Forbidden)?;
         Ok(())
     }
 }

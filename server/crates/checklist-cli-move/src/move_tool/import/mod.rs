@@ -1,86 +1,11 @@
 //! Command-line argument boundary for the private destination operator.
 
 use crate::{required_option, required_path};
-use clap::Command as Parser;
+use clap::{ArgMatches, Command as Parser};
 use std::{
     ffi::{OsStr, OsString},
-    path::PathBuf,
     process::{Command, ExitCode},
 };
-
-struct Arguments {
-    operator_config: PathBuf,
-    bundle: PathBuf,
-    manifest_sha256: String,
-    capture_manifest: PathBuf,
-    source_fence: PathBuf,
-    source_fence_sha256: String,
-    operation: Operation,
-}
-
-enum Operation {
-    Stage,
-    Project,
-    LinkIdentity {
-        link_receipt: PathBuf,
-        present_authority_signature: PathBuf,
-    },
-    Promote {
-        verification: PathBuf,
-        owner_approval: PathBuf,
-    },
-}
-
-impl Arguments {
-    fn try_parse_from(
-        args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
-    ) -> Result<Self, clap::Error> {
-        let mut command = import_command().try_get_matches_from(args)?;
-        let (name, mut args) = command
-            .remove_subcommand()
-            .expect("required import operation");
-        let operation = match name.as_str() {
-            "stage" => Operation::Stage,
-            "project" => Operation::Project,
-            "link-identity" => Operation::LinkIdentity {
-                link_receipt: args
-                    .remove_one("link-receipt")
-                    .expect("required link receipt"),
-                present_authority_signature: args
-                    .remove_one("present-authority-signature")
-                    .expect("required current authority signature"),
-            },
-            "promote" => Operation::Promote {
-                verification: args
-                    .remove_one("verification")
-                    .expect("required verification"),
-                owner_approval: args
-                    .remove_one("owner-approval")
-                    .expect("required owner approval"),
-            },
-            _ => unreachable!("Clap validates the import operation"),
-        };
-        Ok(Self {
-            operator_config: command
-                .remove_one("operator-config")
-                .expect("required configuration"),
-            bundle: command.remove_one("bundle").expect("required bundle"),
-            manifest_sha256: command
-                .remove_one("manifest-sha256")
-                .expect("required manifest digest"),
-            capture_manifest: command
-                .remove_one("capture-manifest")
-                .expect("required capture manifest"),
-            source_fence: command
-                .remove_one("source-fence")
-                .expect("required source fence"),
-            source_fence_sha256: command
-                .remove_one("source-fence-sha256")
-                .expect("required source fence digest"),
-            operation,
-        })
-    }
-}
 
 fn import_command() -> Parser {
     Parser::new(env!("CARGO_PKG_NAME"))
@@ -155,49 +80,14 @@ pub fn dispatch_import() -> Option<ExitCode> {
     {
         return None;
     }
-    let command = Arguments::try_parse_from(
-        std::iter::once(OsString::from("checklist move import")).chain(args),
-    )
-    .unwrap_or_else(|error| error.exit());
+    let matches = import_command()
+        .try_get_matches_from(std::iter::once(OsString::from("checklist move import")).chain(args))
+        .unwrap_or_else(|error| error.exit());
+    let args = private_args(matches);
     let result = std::env::current_exe().and_then(|cli| {
-        let mut process = Command::new(cli.with_file_name("checklist-server"));
-        process
-            .arg("move-import")
-            .arg("--operator-config")
-            .arg(command.operator_config)
-            .arg("--bundle")
-            .arg(command.bundle)
-            .arg("--manifest-sha256")
-            .arg(command.manifest_sha256)
-            .arg("--capture-manifest")
-            .arg(command.capture_manifest)
-            .arg("--source-fence")
-            .arg(command.source_fence)
-            .arg("--source-fence-sha256")
-            .arg(command.source_fence_sha256);
-        match command.operation {
-            Operation::Stage => process.arg("stage"),
-            Operation::Project => process.arg("project"),
-            Operation::LinkIdentity {
-                link_receipt,
-                present_authority_signature,
-            } => process
-                .arg("link-identity")
-                .arg("--link-receipt")
-                .arg(link_receipt)
-                .arg("--present-authority-signature")
-                .arg(present_authority_signature),
-            Operation::Promote {
-                verification,
-                owner_approval,
-            } => process
-                .arg("promote")
-                .arg("--verification")
-                .arg(verification)
-                .arg("--owner-approval")
-                .arg(owner_approval),
-        };
-        process.status()
+        Command::new(cli.with_file_name("checklist-server"))
+            .args(args)
+            .status()
     });
     Some(match result {
         Ok(status) if status.success() => ExitCode::SUCCESS,
@@ -209,9 +99,72 @@ pub fn dispatch_import() -> Option<ExitCode> {
     })
 }
 
+fn private_args(mut matches: ArgMatches) -> Vec<OsString> {
+    let (operation, operands) = matches
+        .remove_subcommand()
+        .expect("required import operation");
+    let mut args = vec!["move-import".into()];
+    args.extend(validated_flags(&matches));
+    args.push(operation.into());
+    args.extend(validated_flags(&operands));
+    args
+}
+
+fn validated_flags(matches: &ArgMatches) -> impl Iterator<Item = OsString> + '_ {
+    matches.ids().flat_map(|id| {
+        let name = id.as_str();
+        let value = matches
+            .get_raw(name)
+            .and_then(|mut values| values.next())
+            .expect("validated option value");
+        [format!("--{name}").into(), value.to_os_string()]
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_operator_receives_normalized_args_after_clap_validation() {
+        let args = private_args(
+            import_command()
+                .try_get_matches_from([
+                    "import",
+                    "--bundle=sealed",
+                    "--operator-config=isolated",
+                    "--manifest-sha256",
+                    &"a".repeat(64),
+                    "--capture-manifest",
+                    "swift-capture.json",
+                    "--source-fence",
+                    "marker",
+                    "--source-fence-sha256",
+                    &"b".repeat(64),
+                    "promote",
+                    "--verification=verified",
+                    "--owner-approval",
+                    "approved",
+                ])
+                .unwrap(),
+        );
+        assert_eq!(args[0], "move-import");
+        assert!(args.windows(2).any(|pair| pair == ["--bundle", "sealed"]));
+        let promote = args
+            .iter()
+            .position(|argument| argument == "promote")
+            .unwrap();
+        assert!(
+            args[promote..]
+                .windows(2)
+                .any(|pair| pair == ["--verification", "verified"])
+        );
+        assert!(
+            args[promote..]
+                .windows(2)
+                .any(|pair| pair == ["--owner-approval", "approved"])
+        );
+    }
 
     #[test]
     fn promotion_requires_exact_manifest_and_both_receipt_paths() {
@@ -235,11 +188,14 @@ mod tests {
             "--owner-approval",
             "approved",
         ];
-        assert!(Arguments::try_parse_from(arguments).is_ok());
+        assert!(import_command().try_get_matches_from(arguments).is_ok());
         for flag in ["--verification", "--owner-approval"] {
             let index = arguments.iter().position(|value| *value == flag).unwrap();
             let incomplete = arguments[..index].iter().chain(&arguments[index + 2..]);
-            let error = Arguments::try_parse_from(incomplete).err().unwrap();
+            let error = import_command()
+                .try_get_matches_from(incomplete)
+                .err()
+                .unwrap();
             assert_eq!(
                 error.kind(),
                 clap::error::ErrorKind::MissingRequiredArgument
@@ -270,7 +226,10 @@ mod tests {
             "--owner-approval",
             "approved",
         ];
-        let error = Arguments::try_parse_from(arguments).err().unwrap();
+        let error = import_command()
+            .try_get_matches_from(arguments)
+            .err()
+            .unwrap();
         assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
     }
 }

@@ -1,3 +1,4 @@
+import itertools
 import subprocess
 import sys
 import unittest
@@ -28,5 +29,27 @@ class RenderSiteTests(unittest.TestCase):
                 self.assertNotIn("reverse_proxy", sites)
 
     def test_fleet_import_preserves_sites_and_exposes_log_exclusions(self):
-        self.assertEqual(render("--site-only", str(PREP_PATH)), PREP)
+        for profile in ("application", "recovery"):
+            with self.subTest(profile=profile):
+                self.assertEqual(render("--profile", profile, "--site-only", str(PREP_PATH)), PREP)
         self.assertEqual(render("--log-exclude"), "exclude " + " ".join(LOGGERS) + "\n")
+
+    def test_both_profiles_and_output_modes_refuse_noncanonical_routing(self):
+        variants = {
+            "upstream": PREP.replace("respond @waiting 503", "reverse_proxy 127.0.0.1:9"),
+            "extra handler": PREP.replace("respond @waiting 503", "respond @waiting 200"),
+            "import": PREP + "\nimport extra-site.caddy\n",
+            "matcher": PREP.replace("method GET", "method POST"),
+            "extra site": PREP + "\nexample.invalid {\n\trespond 200\n}\n",
+        }
+        for (variant, body), profile, mode in itertools.product(
+            variants.items(), ("application", "recovery"), ((), ("--site-only",))
+        ):
+            with self.subTest(variant=variant, profile=profile, site_only=bool(mode)):
+                result = subprocess.run(
+                    [sys.executable, str(HERE / "render-api-site.py"),
+                     "--profile", profile, *mode, "/dev/stdin"],
+                    input=body, capture_output=True, text=True, check=False,
+                )
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")

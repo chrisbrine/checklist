@@ -1,0 +1,36 @@
+{
+  "registry": "https://git.nalgrove.home.arpa",
+  "owner": "chris",
+  "groups": {
+    "media-fixtures": {
+      "default": true,
+      "paths": [
+        "server/crates/checklist-store-media-inspection/fixtures"
+      ],
+      "package": "checklist-media-fixtures",
+      "version": "2026.12.07-1",
+      "file": "media-fixtures.tar.gz",
+      "sha256": "ebff2364b2ff7db3b4e3424fa56e1de684486c1009abe397d6087a5547c9c41d",
+      "size": 7006,
+      "files": {
+        "server/crates/checklist-store-media-inspection/fixtures/icon-adam7-rgba16.png": "f76377a2e0015f5c814a5141047c07d89d9a01b68d032ad4d192c2983d7b9630",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-animated.webp": "270d2561904c8c7df70022d9cc24980311d603e0c7cedc60945ff674094777f2",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-gray.jpg": "e99683033a080608751047c189ab5bd87655493328ea019dafb638d83f158c72",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-lossless-2048-rgb.webp": "fa89d7525affde7bc86178e4db5a32852f1a812f86190a3e48471961f0d70f10",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-lossless.webp": "b339f5dcc0c109dcccd6ae5b79090d33d95c5fc1bce66e62aeb48b4f023f491e",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-lossy-alpha.webp": "f8cb4f1727de3cd5d2221b97b8cd03be30a986730bbd9d44898e1a7a05ca8577",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-progressive-cmyk-2048.jpg": "f8a4bd9b1b456e32cd7adc2f3bd6d5f3883e1b5f9ec4e4bf6d129ad09b635185",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-progressive-cmyk-vertical-2048.jpg": "21603f46b122fbd016892d1fa5d5098788937475ac61f1635516f62d2f821d1f",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-progressive-gray-sampled.jpg": "bd273c96d9e322d97e7400c3a776d21b59c746ef7ca6a2859e14fe2659eac33e",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-progressive-ycbcr-2048.jpg": "1a3518acbcae2d82f89f7f67e5fe0fc9a5c0901d8bb88e337a31ad974e6a48dd",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-progressive.jpg": "4a0948f6a7cd2c9a9bb3fd03abd83cc577c5284935e7ca978cb926f70cc4a5ad",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-sequential-cmyk-2048.jpg": "bfa0d3f23405cd12efdf76ddaf906a60c9822e26d149a3f141908d8ad5981b64",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-sequential-cmyk-mixed-2048.jpg": "ea1d225830cb9a1367f9ea4181c95843132efe9c295a467fc47771762dde5a7d",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-sequential-cmyk-mixed-2048x32.jpg": "ff3da93e21461d12f67800d4915eb8066594d909382db8b831e76a293fd58d9d",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-sequential-multiscan.jpg": "63657d86a06e53a6ea2394811b8d70ee37a3ce858af9094d265d411612b361fb",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-sequential-ycbcr-restart.jpg": "86d432aaef7f7e8d2d665e4522241ee69baf7f7f2334bca49a29658cd378429a",
+        "server/crates/checklist-store-media-inspection/fixtures/icon-vp8-1024.webp": "ac1fe4585a78500a6fbabab092a6cc6bfc52bccc821f84864aedc3faf54825e9"
+      }
+    }
+  }
+}

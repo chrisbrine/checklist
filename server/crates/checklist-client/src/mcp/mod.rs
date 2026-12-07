@@ -2,8 +2,13 @@
 
 pub mod channel;
 
+mod call_metadata;
+pub(crate) use call_metadata::CallMetadata;
+pub use call_metadata::host_thread;
 mod catalog;
 mod http;
+mod request_limits;
+pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 
 use crate::commands::{
     Admission, Digest, Error, REQUEST_TIME, Session, known_outcome, validate_name,
@@ -220,8 +225,7 @@ impl Mcp {
             return proven_reply(reply, command);
         }
 
-        let intent = Digest::canonical(&json!([name, logical_args]))
-            .map_err(|_| Error::Invalid("invalid intent arguments"))?;
+        let intent = intent_digest(&name, &logical_args)?;
         let (command, new_pending) = self.admission(prior_id, name, intent, tool, check).await?;
 
         place_id(params, tool, arg_field, command);
@@ -477,4 +481,8 @@ fn existing_id(id: Option<&Value>) -> Result<Option<Uuid>, Error> {
             .ok_or(Error::Invalid("invalid command UUID"))
     })
     .transpose()
+}
+
+fn intent_digest(name: &str, args: &Map<String, Value>) -> Result<Digest, Error> {
+    Digest::canonical(&(name, args)).map_err(|_| Error::Invalid("invalid intent arguments"))
 }

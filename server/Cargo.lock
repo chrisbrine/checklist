@@ -966,6 +966,7 @@ dependencies = [
 name = "checklist-cli-move"
 version = "0.1.0"
 dependencies = [
+ "checklist-move-json",
  "clap",
  "libc",
  "libsqlite3-sys",
@@ -1119,6 +1120,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-move-json"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "checklist-object-operations"
 version = "0.1.0"
 dependencies = [
@@ -1148,6 +1157,8 @@ dependencies = [
  "checklist-object-operations",
  "futures-util",
  "libc",
+ "object_store",
+ "reqwest",
  "ring",
  "serde",
  "serde_json",
@@ -1740,6 +1751,7 @@ name = "checklist-store-records"
 version = "0.1.0"
 dependencies = [
  "checklist-domain",
+ "checklist-move-json",
  "checklist-object-recovery",
  "checklist-store-admission",
  "checklist-store-core",

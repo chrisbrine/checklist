@@ -349,10 +349,35 @@ with its original event ID and sets the head to the greater of the maximum retai
 sequence and the SQLite allocated `sqlite_sequence` high-water. Keep deleted tails
 and gaps unavailable for allocation. Public
 history projections preserve durable records with their existing policies. Partitioning
-does not itself authorize expiration. A partition can be retired only after a complete
-retention and restore proof. Keep past event IDs reserved. Retain at least 48 hours of
-usable stream history and reset expired, purged or invalid cursors independent of
-history retention. Advance the floor only for a proven contiguous
+does not itself authorize expiration. The trusted verifier records an exact-month
+retention and restore approval in `event_partition_retirement_approvals` under
+migration authority. It checks history policy and that the selected backup contains
+the month. Each record binds the installation server and incarnation, UTC month,
+verified backup ID and approved event head. The API role can call the maintenance
+function. The following fields establish retirement authority.
+
+| Proof | Fields read | Write authority |
+| --- | --- | --- |
+| `event_partition_retirement_approvals` | `month_start`, `server_id`, `incarnation`, `backup_id`, `covered_head` | Migration owner. Partition maintenance consumes the matching approval. |
+| `backup_generations` | `id`, `state`, `verified_at`, `completed_at`, `applied_event_head`, `manifest_object`, `manifest_sha256` | Migration owner and recovery worker. The API can update the listed backup metadata columns in the runbook. |
+| `objects` recovery rows | `id`, `sha256`, `bucket_role`, `state`, `provider_version`, `bucket`, `object_key` | Migration owner and recovery worker. The trigger checks the old and new row on writes involving `operator_recovery`, using its `EXECUTE` grant to identify backup authority. Ordinary object writes and dump reads keep their existing grants. |
+
+The maintenance function requires a writable installation and the exact attached
+UTC child. The month must have ended at least 48 hours before the database clock.
+Under the admission fence it locks the event tables and the proof. The selected
+backup must still be complete and verified, with its matching recovery manifest
+available. The live state checks use `installation` (`singleton`, `server_id`,
+`incarnation`, `admission_mode`, `event_head`, `event_floor`, `event_window_epoch`),
+`promotion_boundary.promoted_at`, the presence of default-partition rows, and
+`events.seq` and `events.occurred_at`. The runtime and recovery roles maintain
+operational state and publish events under their existing grants. The migration
+owner controls the partition attachment, bounds and function. Every event in the month must be
+covered by the approval, backup and installation heads. The function consumes the
+approval with the drop and publishes the stream fence in the same transaction.
+Empty months leave the fence intact. An absent month with valid identity, age and
+verified backup is a no-op. Keep past event IDs reserved. Retain at least 48 hours
+of usable stream history and reset expired, purged or invalid cursors independent
+of history retention. Advance the floor only for a proven contiguous
 sequence prefix with no surviving required event below it. A UTC partition may contain
 late/backdated events at higher sequences; don't infer a prefix from time. A non-prefix
 hole leaves the floor at the last proved prefix and atomically bumps

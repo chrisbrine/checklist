@@ -1,10 +1,13 @@
 """Check imported command lineage, retained errors, and historical owner metadata."""
 
 from datetime import datetime, timedelta
+import re
 from uuid import UUID
 
 from capture import uuid_text
+from rendered_limits import JsonBody
 from evidence import Refusal, canonical, decode, exact, require, sha
+from move_limits import LIMITS
 from record_contract import time, wire_integer
 
 TYPED = {"OPERATION_INTERRUPTED", "OPERATION_RESTORED"}
@@ -16,6 +19,64 @@ def operation_id(principal, key):
     return str(UUID(hex=sha((principal + "\0" + key).encode())[:32]))
 
 
+def error_digest(digest):
+    return sha(("operation-error:" + digest).encode())
+
+
+def check_source_error_binding(db, principal, slot, digest, result):
+    reported = result.get("command_id")
+    if reported is None or reported == slot:
+        return
+    require(isinstance(reported, str) and isinstance(principal, str), "SQLite saved command identity differs")
+    uuid_text(reported)
+    ident = operation_id(principal, reported)
+    row = db.execute("SELECT value FROM metadata WHERE key=?", ("command-operation:" + ident,)).fetchone()
+    operation = decode(row[0]) if row else None
+    require(isinstance(operation, dict) and operation.get("command_id") == reported
+            and operation.get("principal") == principal and operation.get("operation_id") == ident,
+            "SQLite saved command identity lacks operation proof")
+    check_private_error(operation, slot, digest, result)
+
+
+def check_private_error(operation, slot, digest, result):
+    original_digest = operation.get("digest")
+    require(isinstance(original_digest, str) and re.fullmatch(r"[0-9a-f]{64}", original_digest)
+            and slot == operation.get("error_result_command_id")
+            and slot == operation_id(operation["principal"], "error:" + operation["operation_id"])
+            and digest == error_digest(original_digest),
+            "SQLite private operation error slot differs")
+    require(isinstance(result, dict) and result.get("attachment_read_expired") is not True,
+            "SQLite private operation error result differs")
+    reported = result.get("command_id")
+    if result.get("pruned") is True and "data" not in result:
+        require(reported in (None, operation["command_id"]), "SQLite private operation error result differs")
+    else:
+        error = result.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        require(reported == operation["command_id"] and isinstance(code, str)
+                and 0 < len(code.encode()) <= LIMITS["entity_id_bytes"] and "\0" not in code,
+                "SQLite private operation error result differs")
+
+
+def check_source_error_slot(db, key, operation):
+    if "error_result_command_id" not in operation:
+        return
+    principal, command = operation.get("principal"), operation.get("command_id")
+    require(isinstance(principal, str) and isinstance(command, str)
+            and key == "command-operation:" + operation_id(principal, command),
+            "SQLite operation identity differs")
+    uuid_text(command)
+    ident = key.removeprefix("command-operation:")
+    slot = operation_id(principal, "error:" + ident)
+    require(operation.get("operation_id") == ident and operation["error_result_command_id"] == slot,
+            "SQLite private operation error slot differs")
+    saved = db.execute("SELECT digest,result FROM commands WHERE principal=? AND command_id=?",
+                       (principal, slot)).fetchone()
+    if saved is not None:
+        observed = saved[0].decode("utf-8") if isinstance(saved[0], bytes) else saved[0]
+        check_private_error(operation, slot, observed, decode(saved[1]))
+
+
 def source_operation_evidence(db, key, value, incarnation):
     from streams import command_projection
 
@@ -25,12 +86,7 @@ def source_operation_evidence(db, key, value, incarnation):
     project = value.get("project_id")
     require(ident == operation_id(principal, command) == value["operation_id"],
             "SQLite operation identity differs")
-    if "error_result_command_id" in value:
-        slot = operation_id(principal, "error:" + ident)
-        saved = db.execute("SELECT digest FROM commands WHERE principal=? AND command_id=?", (principal, slot)).fetchone()
-        require(value["error_result_command_id"] == slot and
-                (saved is None or saved[0] == sha(("operation-error:" + digest).encode())),
-                "SQLite private operation error slot differs")
+    check_source_error_slot(db, key, value)
     source = db.execute("SELECT digest,result FROM commands WHERE principal=? AND command_id=?",
                         (principal, command)).fetchone()
     context = {"principal": principal, "command_id": command, "intent_digest": digest,
@@ -95,7 +151,7 @@ def command_defaults(source, ident, digest, state):
     return {"principal": source["principal"], "command_id": ident, "method": source["method"],
             "project_id": source.get("project_id"), "legacy_digest": digest,
             "incarnation": uuid_text(source["incarnation"]), "state": state,
-            "outcome_code": None, "semantic_committed": False, "_body": sha(canonical(None)),
+            "outcome_code": None, "semantic_committed": False, "_body": JsonBody(None),
             "receipt_kind": "command", "replay_until": None}
 
 
@@ -143,8 +199,8 @@ def prove_commit(ledger, operation, proof, parent):
     return True
 
 
-def interruption(source, committed):
-    if committed:
+def interruption(source, successful):
+    if successful:
         return "succeeded", None, False
     state = source["state"]
     unknown = source.get("outcome_unknown") is True
@@ -161,10 +217,11 @@ def error_slot(ledger, operation):
         return None
     principal, ident = operation["principal"], operation["operation_id"]
     require(slot == operation_id(principal, "error:" + ident), "private error identity differs")
-    digest = sha(("operation-error:" + operation["digest"]).encode())
+    digest = error_digest(operation["digest"])
     stored = ledger.pop_command(principal, slot)
     linked = stored or command_defaults(operation, slot, digest, "expired")
-    require(linked["legacy_digest"] == digest and linked["state"] in {"failed", "expired"},
+    require(linked["legacy_digest"] == digest and linked["state"] in {"failed", "expired"}
+            and linked["project_id"] in (None, operation.get("project_id")),
             "private error digest or disposition differs")
     linked.update(receipt_kind="operation_error", method=operation["method"], project_id=operation.get("project_id"),
                   incarnation=uuid_text(operation["incarnation"]), semantic_committed=False)
@@ -187,7 +244,11 @@ def operation_row(ledger, key, body):
     require(parent["legacy_digest"] == source["digest"] and parent["project_id"] in (None, source.get("project_id"))
             and parent["method"] in (None, source["method"]), "operation's command parent differs")
     committed = prove_commit(ledger, source, body.get("backup_commit_proof"), parent)
-    state, code, unknown = interruption(source, committed)
+    # An expired attachment reply records retirement without proving a semantic commit.
+    retired_read = (source["state"] == "succeeded" and source["method"] == "attachment_read"
+                    and uuid_text(source["incarnation"]) == ledger.bundle.manifest["source_incarnation"]
+                    and parent["state"] == "expired" and not parent["semantic_committed"])
+    state, code, unknown = interruption(source, committed or retired_read)
     slot = error_slot(ledger, source)
     require(state != "failed" or code is not None or slot is not None, "operation has no retained interruption")
     update_operation_parent(ledger, source, parent, committed)
@@ -228,27 +289,34 @@ def save_history(ledger, family, body, at=None, actor=None):
     ledger.row("workflow_records", family,
                {"id": ident, "family": family, "revision": 1, "state": "historical", "project_id": None,
                 "task_id": None, "parent_id": None, "created_at": time(at), "actor": actor,
-                "_body": sha(canonical(body))})
+                "_body": JsonBody(body)})
 
 
 def protection(value):
     return {key: item for key, item in value.items() if key in PROTECTION} if value is not None else None
 
 
-def retention(ledger, rows):
-    keys = {"backup-retention-settings", "preupgrade_snapshot", "backup-protected-history"}
-    if not keys.intersection(rows):
-        return
-    source, current, earlier = (rows.get(key, {}).get("value") for key in
-                                ("backup-retention-settings", "preupgrade_snapshot", "backup-protected-history"))
+RETENTION_INPUTS = ("backup-retention-settings", "preupgrade_snapshot", "backup-protected-history")
+
+
+def retention_data(source, current, earlier):
     source = source or {}
-    confirmation = source.get("owner_confirmation") or {}
-    data = {"newest_count": wire_integer(source.get("newest_count", 5)), "daily_days": wire_integer(source.get("daily_days", 7)),
+    return {"newest_count": wire_integer(source.get("newest_count", 5)),
+            "daily_days": wire_integer(source.get("daily_days", 7)),
             "daily_timezone": "UTC", "automatic_prune": source.get("automatic_prune"),
             "owner_confirmed": source.get("owner_confirmed"), "owner_confirmation": source.get("owner_confirmation"),
             "pins": [{"manifest_sha256": pin["manifest_sha256"]} for pin in source.get("pins", [])],
-            "upgrade_protection": {"current": protection(current), "historical": [protection(row) for row in earlier or []]}}
-    save_history(ledger, "legacy_backup_retention", data, confirmation.get("confirmed_at"), confirmation.get("principal"))
+            "upgrade_protection": {"current": protection(current),
+                                   "historical": [protection(row) for row in earlier or []]}}
+
+
+def retention(ledger, rows):
+    if not any(key in rows for key in RETENTION_INPUTS):
+        return
+    source, current, earlier = (rows.get(key, {}).get("value") for key in RETENTION_INPUTS)
+    confirmation = (source or {}).get("owner_confirmation") or {}
+    save_history(ledger, "legacy_backup_retention", retention_data(source, current, earlier),
+                 confirmation.get("confirmed_at"), confirmation.get("principal"))
 
 
 def designation(ledger, source):

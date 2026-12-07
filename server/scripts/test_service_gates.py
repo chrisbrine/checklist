@@ -1,9 +1,12 @@
 from pathlib import Path
 from shlex import quote
 import json
+import os
+import stat
 import subprocess
 import tarfile
 import tempfile
+import time
 import unittest
 
 
@@ -11,7 +14,15 @@ REMOTE = Path(__file__).with_name("service-gates-remote.sh").read_text()
 LOCAL = Path(__file__).with_name("service-gates.sh").read_text()
 # Run the real launch, traps and cleanup with no Docker or workspace writes.
 LIFECYCLE = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index("\n# Use one subnet")]
-ACQUISITION = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index('\nmkdir -p "$lane/server"')]
+ACQUISITION = REMOTE[REMOTE.index("\nstarted=$SECONDS"):REMOTE.index("\n# Preserve unchanged source")]
+
+
+def retire_sync_fixture(fixture):
+    trash = Path.home() / ".Trash"
+    trash.mkdir(exist_ok=True)
+    fixture.rename(trash / fixture.name)
+
+
 INVENTORY_SHIM = r"""
 import json
 import subprocess
@@ -271,6 +282,160 @@ class ServiceGateCleanupTests(unittest.TestCase):
         )
 
 
+class ServiceGateMoveFixtureTests(unittest.TestCase):
+    def test_mixed_scenarios_schedule_s5_separately_from_ordinary_cases(self):
+        start = LOCAL.index("split_s5_cases() {")
+        end = LOCAL.index("run_gate_groups() {", start)
+        harness = r'''
+s5_case=s5::s5_move_and_catalog
+split_s5=false
+CHECKLIST_3I_CASES=$1
+split_s5_cases "$2"
+printf '%s|%s|%s\n' "$split_s5" "$CHECKLIST_3I_CASES" "${CHECKLIST_GATE_SKIP_S5:-0}"
+'''
+        for cases, gate, expected in (
+            ("", "scenarios", "true||1"),
+            ("s5::s5_move_and_catalog,s1::worker", "scenarios", "true|s1::worker|1"),
+            ("s5::s5_move_and_catalog", "scenarios", "false|s5::s5_move_and_catalog|0"),
+            ("s1::worker", "scenarios", "false|s1::worker|0"),
+            ("", "move_verify", "false||0"),
+        ):
+            with self.subTest(cases=cases, gate=gate):
+                result = subprocess.run(["bash", "-euc", LOCAL[start:end] + harness, "--", cases, gate],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), expected)
+
+    def test_binds_ext4_only_inside_the_scenario_runner(self):
+        start = LIFECYCLE.index("\nprepare_s5_scratch() {")
+        end = LIFECYCLE.index("\ncontainers_removed() {")
+        harness = r'''
+set -euo pipefail
+work=$1/run
+mkdir "$work"
+cargo_env=()
+cargo_mounts=()
+truncate() { [[ $1 == -s && $2 == 2G ]]; touch "$3"; }
+timeout() { printf '%s\n' "${*:4}"; }
+findmnt() { printf '%s\n' ext4; }
+mountpoint() { [[ $* == '-q scratch' ]]; }
+prepare_s5_scratch
+printf 'bind=%s\nenv=%s\n' "${cargo_mounts[*]}" "${cargo_env[*]}"
+timeout() { if [[ $* == *losetup* ]]; then return 0; fi; printf '%s\n' "${*:4}"; }
+remove_s5_scratch
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(["bash", "-c", LIFECYCLE[start:end] + harness, "--", folder],
+                                    capture_output=True, text=True, timeout=12)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            protected = f"{folder}/run-s5"
+            self.assertIn(f"mount -t ext4 -o loop,nodev,nosuid,noexec {protected}/scratch.ext4", result.stdout)
+            self.assertIn(f"src={protected}/scratch/workspace,dst=/srv/appdata/checklist/move/gate", result.stdout)
+            self.assertIn(f"mkdir -m 0700 {protected}/scratch/workspace {protected}/scratch/garage", result.stdout)
+            self.assertIn("env=-e CHECKLIST_GATE_S5_SCRATCH=/srv/appdata/checklist/move/gate", result.stdout)
+            self.assertIn("sudo -n umount scratch", result.stdout)
+            self.assertFalse(Path(protected).exists())
+
+    def test_s5_hook_uses_private_socket_and_host_tool_with_exact_slot_identity(self):
+        start = LIFECYCLE.index("\nstart_s5_durability() {")
+        end = LIFECYCLE.index("\nremove_s5_scratch() (")
+        harness = r'''
+set -euo pipefail
+run=fictional-run-2
+lane=/fixture-slot
+work=/fixture-slot/runs/$run
+slot=2
+pg_id=fixture-database
+garage_image_id=fixture-image
+cargo_env=()
+check_host_input() { :; }
+timeout() { printf '%s\n' "${*:4}"; }
+until_ready() { printf '%s\n' "$*"; }
+start_s5_durability
+wait "$s5_helper"
+printf '%s\n' "${cargo_env[@]}"
+'''
+        result = subprocess.run(["bash", "-c", LIFECYCLE[start:end] + harness],
+                                capture_output=True, text=True, timeout=12)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        relative = "server/crates/checklist-difftest/fixtures/7Ac/s5_durability.py"
+        self.assertIn(f"sudo -n python3 -IB /fixture-slot/{relative} host fictional-run-2 2 "
+                      "fixture-database fixture-image", result.stdout)
+        self.assertIn("10 test -S /fixture-slot/runs/fictional-run-2/s5-garage.sock", result.stdout)
+        assignment, = (line for line in result.stdout.splitlines() if line.startswith("CHECKLIST_7AC_"))
+        self.assertEqual(json.loads(assignment.split("=", 1)[1]),
+                         ["python3", "-B", f"/scratch/{relative}", "relay",
+                          "/scratch/runs/fictional-run-2/s5-garage.sock"])
+
+    def test_admin_is_loopback_with_one_read_only_fixture_token_file(self):
+        setup = REMOTE.split("\nprepare_move_admin() {", 1)[1].split("\nif $has_s3; then", 1)[0]
+        harness = r'''
+set -euo pipefail
+umask 077
+work=$1
+admin_port=20102
+garage_mounts=()
+cargo_mounts=()
+cargo_env=()
+prepare_move_admin
+printf '%s\n' "${garage_mounts[*]}" "${cargo_mounts[*]}" "${cargo_env[*]}"
+'''
+        with tempfile.TemporaryDirectory() as folder:
+            result = subprocess.run(["bash", "-c", "prepare_move_admin() {" + setup + harness, "--", folder],
+                                    capture_output=True, text=True, timeout=12)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            garage, cargo, environment = result.stdout.splitlines()
+            self.assertEqual(garage, cargo)
+            self.assertIn(f"src={folder}/garage-admin-token,dst=/run/checklist-gate-garage-admin,readonly", garage)
+            self.assertIn("CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN=http://127.0.0.1:20102", environment)
+            self.assertIn("CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=/run/checklist-gate-garage-admin", environment)
+            config = (Path(folder) / "garage.toml").read_text()
+            self.assertIn('api_bind_addr = "127.0.0.1:20102"', config)
+            self.assertIn('admin_token_file = "/run/checklist-gate-garage-admin"', config)
+            self.assertEqual((Path(folder) / "garage-admin-token").stat().st_mode & 0o777, 0o600)
+
+    def test_move_sdk_is_bootstrapped_only_when_needed(self):
+        start = REMOTE.index("        if [[ -n ${CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE:-} ]]")
+        end = REMOTE.index("        if [[ -v CHECKLIST_4B_PG_TOOLS ]]", start)
+        harness = r'''
+present=$1
+if [[ $present != ordinary ]]; then
+    CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=/fixture-token
+fi
+python3() { [[ $present == installed ]]; }
+timeout() { printf '%s\n' "${*:3}"; }
+'''
+        for present in ("ordinary", "installed", "missing"):
+            with self.subTest(present=present):
+                result = subprocess.run(["bash", "-euc", harness + REMOTE[start:end], "--", present],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if present == "missing":
+                    self.assertEqual(result.stdout.splitlines(), [
+                        "90 apt-get -qq update",
+                        "90 apt-get -qq install -y --no-install-recommends python3-boto3",
+                    ])
+                else:
+                    self.assertEqual(result.stdout, "")
+
+    def test_exact_s5_starts_without_precreating_its_managed_bucket(self):
+        start = REMOTE.index('    buckets=("$(fixture_constant EXPORTS)")')
+        end = REMOTE.index("    for bucket", start)
+        harness = r'''
+s5_case=s5::s5_move_and_catalog
+CHECKLIST_3I_CASES=$1
+fixture_constant() { printf '%s\n' "$1"; }
+'''
+        for cases, buckets in (("", ["EXPORTS", "MANAGED"]),
+                               ("s5::s5_move_and_catalog", ["EXPORTS"])):
+            with self.subTest(cases=cases):
+                script = harness + REMOTE[start:end] + 'printf "%s\\n" "${buckets[@]}"'
+                result = subprocess.run(["bash", "-euc", script, "--", cases],
+                                        capture_output=True, text=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.splitlines(), buckets)
+
+
 class ServiceGateInventoryTests(unittest.TestCase):
     def run_acquisition(self, scenario):
         runner = ACQUISITION.replace('<>"$lane/lease"', '<>/dev/null')
@@ -385,7 +550,12 @@ run() {
         printf 'busy: %s\n' "${selected[*]}"
         return 75
     fi
-    printf '%s: %s\n' "$role" "${selected[*]}"
+    if [[ $role == test && $run_id == *-s5* ]]; then
+        [[ $CHECKLIST_3I_CASES == s5::s5_move_and_catalog && $CHECKLIST_GATE_SKIP_S5 == 0 ]]
+        printf 'isolated: %s\n' "${selected[*]}"
+    else
+        printf '%s: %s\n' "$role" "${selected[*]}"
+    fi
     if [[ $role == build && $scenario == build-fails ]]; then return 42; fi
     if [[ $role == test && $scenario == test-fails && ${selected[0]} == activity ]]; then return 101; fi
     if [[ $role == build && $scenario == cancel ]]; then
@@ -414,19 +584,20 @@ run "$@"
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "single: activity\n")
 
-    def test_single_assembly_target_uses_the_prebuilt_dispatcher(self):
-        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage"):
+    def test_single_target_with_root_setup_uses_the_prebuilt_dispatcher(self):
+        for gate in ("catalog", "catalog_scoped", "scenarios", "parity_projects", "parity_storage", "move_verify"):
             with self.subTest(gate=gate):
                 result = self.run_selection("success", gate)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(result.stdout, f"compile: {gate}\nbuild: {gate}\n")
+                isolated = "isolated: scenarios\n" if gate == "scenarios" else ""
+                self.assertEqual(result.stdout, f"compile: {gate}\nbuild: {gate}\n{isolated}")
 
     def test_capture_gates_can_use_read_only_test_workers(self):
         result = self.run_selection("success", "object_lifecycle", "native_capture", "scenarios")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertCountEqual(result.stdout.splitlines(), [
             "compile: object_lifecycle native_capture scenarios", "build: object_lifecycle",
-            "test: native_capture", "test: scenarios",
+            "test: native_capture", "test: scenarios", "isolated: scenarios",
         ])
 
     def test_build_failure_starts_no_consumers(self):
@@ -455,10 +626,49 @@ run "$@"
 
 
 class ServiceGateWarmSyncTests(unittest.TestCase):
+    def assert_shared_file_replaced(self, incoming, mode):
+        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-")).resolve()
+        self.addCleanup(retire_sync_fixture, fixture)
+        lane, work, trash = (fixture / name for name in ("lane", "work", "run-trash"))
+        work.mkdir()
+        relative = Path("server/input.txt")
+        destination = lane / relative
+        destination.parent.mkdir(parents=True)
+        outside = fixture / "outside.txt"
+        outside.write_bytes(b"original")
+        outside.chmod(0o600)
+        destination.hardlink_to(outside)
+        source_file = fixture / "input.txt"
+        source_file.write_bytes(incoming)
+        source_file.chmod(mode)
+        source = fixture / "source.tar"
+        with tarfile.open(source, "w") as archive:
+            archive.add(source_file, arcname=str(relative))
+        marker = fixture / ".gate-build-inputs.json"
+        marker.write_text("{}")
+        with tarfile.open(fixture / "quality.tar", "w") as archive:
+            archive.add(marker, arcname=marker.name)
+
+        self.run_sync(lane, source, work, trash)
+
+        self.assertEqual(outside.read_bytes(), b"original")
+        self.assertEqual(stat.S_IMODE(outside.stat().st_mode), 0o600)
+        self.assertFalse(destination.samefile(outside))
+        self.assertEqual(destination.read_bytes(), incoming)
+        self.assertEqual(stat.S_IMODE(destination.stat().st_mode), mode)
+
+    def test_compare_replaces_shared_file(self):
+        self.assert_shared_file_replaced(b"original", 0o600)
+
+    def test_write_replaces_shared_file(self):
+        self.assert_shared_file_replaced(b"updated", 0o600)
+
+    def test_permissions_replace_shared_file(self):
+        self.assert_shared_file_replaced(b"original", 0o640)
+
     def test_retires_empty_crate_folders_and_keeps_incoming_folders(self):
-        trash_root = Path.home() / ".Trash"
-        trash_root.mkdir(exist_ok=True)
-        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-", dir=trash_root))
+        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-")).resolve()
+        self.addCleanup(retire_sync_fixture, fixture)
         lane, work, trash = (fixture / name for name in ("lane", "work", "run-trash"))
         work.mkdir()
         retired = Path("server/crates/retired/src/lib.rs")
@@ -478,13 +688,7 @@ class ServiceGateWarmSyncTests(unittest.TestCase):
         with tarfile.open(fixture / "quality.tar", "w") as archive:
             archive.add(marker, arcname=marker.name)
 
-        sync = REMOTE.split('# without deleting them.', 1)[1].split("\nPY\n", 1)[0]
-        sync = sync.split("<<'PY'\n", 1)[1]
-        result = subprocess.run(
-            ["python3", "-B", "-", lane, source, work, trash],
-            input=sync, capture_output=True, text=True, timeout=12,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
+        self.run_sync(lane, source, work, trash)
         self.assertFalse((lane / retired.parents[1]).exists())
         self.assertFalse((lane / stale.parent).exists())
         self.assertEqual((trash / retired).read_text(), "retired contents\n")
@@ -492,6 +696,15 @@ class ServiceGateWarmSyncTests(unittest.TestCase):
         self.assertTrue((trash / "empty-source-folders" / stale).is_dir())
         self.assertEqual((lane / kept).read_text(), "incoming contents\n")
         self.assertTrue((lane / cache).is_dir())
+
+    def run_sync(self, lane, source, work, trash):
+        sync = REMOTE.split('# without deleting them.', 1)[1].split("\nPY\n", 1)[0]
+        sync = sync.split("<<'PY'\n", 1)[1]
+        result = subprocess.run(
+            ["python3", "-B", "-", lane, source, work, trash],
+            input=sync, capture_output=True, text=True, timeout=12,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ServiceGateArtifactTests(unittest.TestCase):
@@ -640,14 +853,21 @@ cargo() { printf 'cargo=%s\n' "$*"; }
 
     def test_split_catalog_and_move_verifier_gates_register_their_dependencies(self):
         config = REMOTE.split("\nconfigure_gates() {", 1)[1].split("\nconfigure_gates", 1)[0]
-        for gate, flags in (("catalog_scoped", "true true true true false false"),
-                            ("move_verify", "true true true false true false"),
-                            ("parity_projects", "true true false true false false"),
-                            ("native_capture", "true true true false false true"),
-                            ("scenarios", "true true true true true true")):
-            with self.subTest(gate=gate):
-                script = ("configure_gates() {" + config + '\nrole=test\nconfigure_gates "$@"\n'
-                          'echo "$has_s3 $has_db $has_client $has_assembly $has_move_import $has_native_capture"\n'
+        for gate, cases, flags in (
+            ("catalog_scoped", "", "true true true true false false false false"),
+            ("move_import", "", "true true true false true false false false"),
+            ("move_verify", "", "true true true false true false true false"),
+            ("parity_projects", "", "true true false true false false false false"),
+            ("native_capture", "", "true true true false false true false false"),
+            ("scenarios", "", "true true true true true true true true"),
+            ("scenarios", "s1::s1_agent_work_cycle", "true true true true true true false false"),
+            ("scenarios", "s5::s5_move_and_catalog", "true true true true true true true true"),
+        ):
+            with self.subTest(gate=gate, cases=cases):
+                script = ("configure_gates() {" + config + f'\nCHECKLIST_3I_CASES={quote(cases)}\n'
+                          'role=test\nconfigure_gates "$@"\n'
+                          'echo "$has_s3 $has_db $has_client $has_assembly $has_move_import $has_native_capture '
+                          '$has_move_admin $has_s5"\n'
                           'echo "${test_flags[*]}"')
                 result = subprocess.run(["bash", "-euc", script, "--", gate],
                                         capture_output=True, text=True, timeout=12)
@@ -686,8 +906,10 @@ run_case() {
         harness = r'''
 CHECKLIST_GATE_USER=42:43
 CHECKLIST_GATE_ASSEMBLIES='catalog_scoped scenarios parity_storage'
+CHECKLIST_GATE_S5_SCRATCH=/srv/appdata/checklist/move/gate
+CHECKLIST_3I_SCRATCH=/gate-run
 setpriv() { printf 'dropped %s\n' "$*"; }
-probe() { printf 'direct %s\n' "$*"; }
+probe() { printf 'direct %s %s\n' "$CHECKLIST_3I_SCRATCH" "$*"; }
 run_gate_binary scenarios probe exact-scenario
 run_gate_binary catalog probe ordinary-catalog
 run_gate_binary parity_storage probe exact-parity
@@ -699,11 +921,11 @@ run_gate_binary client_protocol probe ordinary
                                 capture_output=True, text=True, timeout=12)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.splitlines(), [
-            "direct exact-scenario",
+            "direct /srv/appdata/checklist/move/gate exact-scenario",
             "dropped --reuid 42 --regid 43 --clear-groups -- probe ordinary-catalog",
-            "direct exact-parity",
+            "direct /gate-run exact-parity",
             "dropped --reuid 42 --regid 43 --clear-groups -- probe capture",
-            "direct ordinary",
+            "direct /gate-run ordinary",
         ])
 
     def test_partial_case_output_cannot_interrupt_another_slot_line(self):
@@ -732,6 +954,172 @@ wait "$worker"
         )
         self.assertEqual(result.returncode, 42, result.stderr)
         self.assertEqual(result.stdout.splitlines(), ["Disposable containers removed.", "test fixture ... ok"])
+
+
+TRIM = REMOTE.split('"$root/.Trash/$run/stale-cargo-output"', 1)[1]
+TRIM = TRIM.split("<<'PY' ||\n", 1)[1].split("\nPY\n", 1)[0]
+HOUR = 3600
+STALE_HASH, FRESH_HASH, NESTED_HASH = "a" * 16, "b" * 16, "c" * 16
+
+
+class ServiceGateTargetTrimTests(unittest.TestCase):
+    def setUp(self):
+        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-trim-")).resolve()
+        self.addCleanup(retire_sync_fixture, fixture)
+        self.target, self.trash = fixture / "target", fixture / "run-trash"
+        self.now = time.time()
+
+    def put(self, relative, age_hours, content=b"x"):
+        path = self.target / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content)
+        self.age(path, age_hours)
+        return path
+
+    def age(self, path, age_hours):
+        moment = self.now - age_hours * HOUR
+        os.utime(path, (moment, moment))
+
+    def age_folders(self, age_hours):
+        for folder in sorted((p for p in self.target.rglob("*") if p.is_dir()), reverse=True):
+            self.age(folder, age_hours)
+
+    def trim(self, cap_gb="0", keep_hours="48", every_hours="6"):
+        result = subprocess.run(
+            ["python3", "-", str(self.target), str(self.trash), cap_gb, keep_hours, every_hours],
+            input=TRIM, capture_output=True, text=True, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def build_lane(self, fresh_hours=0, stale_hours=100):
+        # One current unit whose .d file nobody reads, one obsolete unit, an
+        # obsolete incremental cache, a nested profile and unhashed files.
+        self.put(f"debug/deps/libcore_crate-{FRESH_HASH}.rlib", fresh_hours)
+        self.put(f"debug/deps/core_crate-{FRESH_HASH}.d", stale_hours)
+        self.put(f"debug/.fingerprint/core_crate-{FRESH_HASH}/lib-core_crate", fresh_hours)
+        self.put(f"debug/deps/libold_crate-{STALE_HASH}.rlib", stale_hours)
+        self.put(f"debug/.fingerprint/old_crate-{STALE_HASH}/lib-old_crate", stale_hours)
+        self.put(f"debug/build/old_crate-{STALE_HASH}/out/generated.rs", stale_hours)
+        self.put("debug/incremental/old_crate-1x2y3z/s-old/query-cache.bin", stale_hours)
+        self.put("debug/incremental/core_crate-4u5v6w/s-new/query-cache.bin", fresh_hours)
+        self.put(f"x86_64-unknown-linux-musl/release/deps/libnested-{NESTED_HASH}.rlib", stale_hours)
+        self.put(f"x86_64-unknown-linux-musl/release/.fingerprint/nested-{NESTED_HASH}/lib-nested", stale_hours)
+        self.put("debug/checklist", stale_hours)
+        self.age_folders(stale_hours)
+
+    def test_moves_whole_stale_units_and_keeps_current_ones(self):
+        self.build_lane()
+        output = self.trim()
+        self.assertIn("moved 3 stale units", output)
+        for kept in (f"debug/deps/core_crate-{FRESH_HASH}.d", f"debug/deps/libcore_crate-{FRESH_HASH}.rlib",
+                     f"debug/.fingerprint/core_crate-{FRESH_HASH}/lib-core_crate",
+                     "debug/incremental/core_crate-4u5v6w/s-new/query-cache.bin", "debug/checklist"):
+            self.assertTrue((self.target / kept).is_file(), kept)
+        for moved in (f"debug/deps/libold_crate-{STALE_HASH}.rlib",
+                      f"debug/.fingerprint/old_crate-{STALE_HASH}/lib-old_crate",
+                      f"debug/build/old_crate-{STALE_HASH}/out/generated.rs",
+                      "debug/incremental/old_crate-1x2y3z/s-old/query-cache.bin",
+                      f"x86_64-unknown-linux-musl/release/deps/libnested-{NESTED_HASH}.rlib",
+                      f"x86_64-unknown-linux-musl/release/.fingerprint/nested-{NESTED_HASH}/lib-nested"):
+            self.assertFalse((self.target / moved).exists(), moved)
+            self.assertTrue((self.trash / moved).is_file(), moved)
+        self.assertTrue((self.target / ".gate-trim-stamp").is_file())
+
+    def test_counts_back_from_the_newest_read_in_an_idle_lane(self):
+        self.build_lane(fresh_hours=200, stale_hours=300)
+        self.assertIn("moved 3 stale units", self.trim())
+        self.assertTrue((self.target / f"debug/deps/libcore_crate-{FRESH_HASH}.rlib").is_file())
+
+    def test_a_listed_folder_does_not_keep_its_unit(self):
+        self.build_lane()
+        self.age(self.target / f"debug/build/old_crate-{STALE_HASH}/out", 100)
+        stale_folder = self.target / f"debug/build/old_crate-{STALE_HASH}"
+        info = stale_folder.stat()
+        os.utime(stale_folder, (self.now, info.st_mtime))
+        self.assertIn("moved 3 stale units", self.trim())
+
+    def test_under_the_cap_moves_nothing(self):
+        self.build_lane()
+        self.assertIn("moved 0 stale units", self.trim(cap_gb="1"))
+        self.assertFalse(self.trash.exists())
+
+    def test_recent_stamp_skips_the_scan(self):
+        self.build_lane()
+        (self.target / ".gate-trim-stamp").touch()
+        self.assertEqual(self.trim(), "")
+        self.assertTrue((self.target / f"debug/deps/libold_crate-{STALE_HASH}.rlib").is_file())
+
+    def test_missing_target_is_a_no_op(self):
+        self.assertEqual(self.trim(), "")
+
+    def test_warns_when_no_cargo_profile_is_found(self):
+        self.put("unknown-layout/file", 100)
+        self.assertIn("warning: no Cargo profile folder", self.trim())
+
+    def test_old_stamp_starts_a_new_scan(self):
+        self.build_lane()
+        self.age(self.put(".gate-trim-stamp", 7, b""), 7)
+        self.assertIn("moved 3 stale units", self.trim())
+
+    def test_default_window_boundary(self):
+        self.put(f"debug/deps/libnewest-{FRESH_HASH}.rlib", 0)
+        self.put(f"debug/deps/libinside-{STALE_HASH}.rlib", 35)
+        self.put(f"debug/deps/liboutside-{NESTED_HASH}.rlib", 37)
+        self.put(f"debug/.fingerprint/newest-{FRESH_HASH}/lib-newest", 0)
+        self.age_folders(100)
+        self.assertIn("moved 1 stale units", self.trim(keep_hours="36"))
+        self.assertTrue((self.target / f"debug/deps/libinside-{STALE_HASH}.rlib").is_file())
+        self.assertTrue((self.trash / f"debug/deps/liboutside-{NESTED_HASH}.rlib").is_file())
+
+    def test_window_never_drops_below_relatime_margin(self):
+        self.put(f"debug/deps/libnewest-{FRESH_HASH}.rlib", 0)
+        self.put(f"debug/deps/libread_yesterday-{STALE_HASH}.rlib", 23)
+        self.put(f"debug/.fingerprint/newest-{FRESH_HASH}/lib-newest", 0)
+        self.age_folders(100)
+        self.assertIn("moved 0 stale units", self.trim(keep_hours="1"))
+
+    def test_future_time_does_not_age_the_working_set(self):
+        self.build_lane()
+        self.put("debug/build/unpacked-" + "d" * 16 + "/out/archive.txt", -100)
+        self.assertIn("moved 3 stale units", self.trim())
+        self.assertTrue((self.target / f"debug/deps/libcore_crate-{FRESH_HASH}.rlib").is_file())
+
+    def test_used_build_script_run_keeps_its_out_dir(self):
+        # A no-op build reads the run unit's fingerprint but not its OUT_DIR files.
+        self.build_lane()
+        self.put(f"debug/build/core_crate-{FRESH_HASH}/out/generated.rs", 100)
+        self.age_folders(100)
+        self.trim()
+        self.assertTrue((self.target / f"debug/build/core_crate-{FRESH_HASH}/out/generated.rs").is_file())
+
+    def test_failed_move_takes_the_fingerprint_first_and_goes_on(self):
+        self.build_lane()
+        blocker = self.trash / f"debug/build/old_crate-{STALE_HASH}/blocker"
+        blocker.parent.mkdir(parents=True)
+        blocker.write_text("")
+        output = self.trim()
+        self.assertIn("moved 2 stale units", output)
+        self.assertIn("1 units not moved", output)
+        self.assertFalse((self.target / f"debug/.fingerprint/old_crate-{STALE_HASH}").exists())
+        self.assertTrue((self.target / f"debug/build/old_crate-{STALE_HASH}/out/generated.rs").is_file())
+
+    def test_python_failure_does_not_fail_the_gate_run(self):
+        ending = "could not trim its build folder; continuing.\" >&2\n"
+        start = REMOTE.rindex('python3 - "$lane/server/target"', 0, REMOTE.index("stale-cargo-output"))
+        end = REMOTE.index(ending) + len(ending)
+        lane = self.target.parent / "lane"
+        script = ("set -euo pipefail\ntrap 'exit 9' ERR\n"
+                  f"lane={quote(str(lane))} root={quote(str(self.trash))} run=r slot=1\n"
+                  "CHECKLIST_SERVICE_GATE_TARGET_CAP_GB=not-a-number\n"
+                  + REMOTE[start:end] + "echo after\n")
+        self.build_lane()
+        (lane / "server").mkdir(parents=True)
+        self.target.rename(lane / "server" / "target")
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines()[-1], "after")
+        self.assertIn("could not trim its build folder", result.stderr)
 
 
 if __name__ == "__main__":

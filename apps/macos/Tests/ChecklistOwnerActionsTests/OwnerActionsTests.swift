@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
@@ -304,7 +305,7 @@ final class OwnerActionsTests: XCTestCase, @unchecked Sendable {
             do {
                 try await AgentRule.allowed.save(client, project: project, observed: value)
                 XCTFail("A device signature requires presence")
-            } catch { XCTAssertEqual(error as? ClientError, .presenceRequired) }
+            } catch { XCTAssertEqual(error as? ClientError, .signingUnavailable) }
             XCTAssertTrue(fixture.requests("/v1/commands/project_settings_save").isEmpty)
             fixture.device.permit()
             try await AgentRule.allowed.save(client, project: project, observed: value)

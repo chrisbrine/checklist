@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 func mediaEntry(_ id: String = "selected", state: String = "draft", target: String? = nil) -> [String: Any] {

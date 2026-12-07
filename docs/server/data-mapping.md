@@ -51,7 +51,7 @@ The following conversions occur at named storage boundaries.
 
 | Rule | Accepted representation | Refused near match |
 | --- | --- | --- |
-| Portable wide integer | The exporter writes source integers with magnitude at least 2^53 as canonical decimal strings. The source-to-export check applies that rule on the SQLite side. | A PostgreSQL JSON number cannot match a string retained from the export. |
+| Typed SQLite envelope integer | The exporter writes wide SQLite integers used as envelope fields, such as event sequences and record revisions, as canonical decimal strings. Numbers inside stored JSON retain their type and exact source token. | A PostgreSQL JSON number cannot match a retained source JSON string. |
 | Typed integer or byte count | The source reader decodes integer fields and canonical base-ten strings for their declared numeric SQL columns, ordinals, sizes and counters. | Reject booleans, fractional numbers, signs on positive strings, leading zeroes and surrounding whitespace. PostgreSQL numeric columns must return JSON integers. |
 | Typed flags | The projected default is false for absent or null optional flags. Compact inventory executable flags use integer 0 or 1 and are decoded before comparison. | Reject storage flags supplied as strings or numbers and compact flags supplied as booleans. |
 | Typed timestamp | A timestamp with `Z` or a numeric offset and up to six fractional digits maps to its UTC instant. The separately declared replay sentinel remains `infinity`. | Reject missing offsets, excess precision and changes to any JSON text timestamp. |
@@ -59,9 +59,90 @@ The following conversions occur at named storage boundaries.
 | UUID column | A dashed UUID can be encoded in either hex case. Its typed destination form is lowercase and dashed. | Reject braces, undashed values and non-UUID text. Legacy identifiers that use text columns keep their exact bytes. |
 | Unordered inventories | Compare row membership and multiplicity independently of retrieval order. Order files and entries by their defined keys before hashing. | Reject a missing, changed or repeated occurrence. Keep the order of JSON arrays, payload parts and source ordinals. |
 
-Swift retention marks use their stored binary64 seconds and the documented
-microsecond rounding before deriving command deadlines. The source policy
-transforms and exact redaction variants below still apply to their named fields.
+Swift retention marks and numeric storage-hold and recipient-target expiries
+use their original binary64 seconds and microsecond rounding to derive typed
+timestamps. The historical detail still holds the exact source JSON number.
+
+### Sealed row stream names
+
+A version 1 manifest binds each exact `(table, label)` pair to its row file
+under `records/`. The filename is `TABLE--LABEL.ndjson`. In the filename only,
+lowercase ASCII letters, digits, hyphens and underscores stay literal. Every
+other UTF-8 byte is written as `~hh` with two lowercase hexadecimal digits.
+For example, `command-operation-purge-epoch:` ends in `~3a` and the singleton
+`command-operation-purge-epoch` has no suffix. Case-only and Unicode spelling
+differences have different names even on a case-insensitive filesystem.
+The manifest keeps the original label, and each staged row part uses the sealed
+path. Readers also accept historical version 1 paths with trailing colons
+omitted, provided each file belongs to exactly one family. A family without a
+stream has a null path. Managed payloads keep their content-addressed
+`managed/SHA256` locators.
+
+### PostgreSQL text and JSON input
+
+The move screens the retained source before a destination is created. U+0000 in
+text or decoded JSON, an unpaired surrogate in a value or member name, invalid
+UTF-8, malformed JSON, out-of-range numbers and values outside destination
+limits refuse the move. Valid surrogate pairs and literal escape spellings
+remain intact. PostgreSQL 19 `numeric` supports 131,072 integral digits and
+16,383 fractional digits. PostgreSQL `jsonb` can change number formatting.
+The verifier compares exact decimal values in the stored graph and exact framed
+bytes in staging. [PostgreSQL numeric types](https://www.postgresql.org/docs/19/datatype-numeric.html) · [PostgreSQL JSON types](https://www.postgresql.org/docs/19/datatype-json.html)
+
+After export, the importer runs its own row conversions and SQL argument
+encoders in memory before any destination exists. The same text check covers
+every field bound through `pg_text`, including the session provider. The
+independent verifier also compares its SQLite-derived projection with the
+sealed export before provisioning.
+
+The [move limit table](../../server/crates/checklist-move-json/src/limits.txt)
+supplies the importer and verifier. Sizes below are inclusive.
+
+| Value | Limit and source refusal |
+| --- | --- |
+| Sealed row | 16,777,216 UTF-8 bytes, counting the compact envelope, key, escapes, original number tokens and LF. The reader accepts values at depths 0–127, including the sealed body wrapper. Preflight screens source rows and measures actual sealed streams before provisioning. |
+| PostgreSQL evidence row | 33,562,624 UTF-8 bytes, counting LF and PostgreSQL's fixed-point numbers, JSON separators and escapes. Preflight checks full reviews and budgets the other projected rows, typed copies and joined documents. Those estimates reserve up to 8,192 bytes for fixed SQL fields and proof framing. Staged and payload hex charge two bytes per source byte. Replay and graph hashes return fixed-size rows. |
+| Indexed identity | Every mapped entity_id column, including sessions.id, accepts 1–512 UTF-8 bytes. The staged unique key accepts at most 2,688 bytes of canonical JSON for the table and key tuple. An escape can expand the tuple even if each ID fits its typed column. |
+| Logical payload | Canonical payloads, including reconstructed receipt and backup payloads, accept up to 16,777,216 bytes. Payloads above 122,880 bytes are stored in ordered parts of up to 262,144 bytes. Preflight checks the assembled payload size. |
+| Manifests and managed objects | The sealed move manifest accepts 134,217,728 bytes and the capture manifest accepts 536,870,912 bytes. A managed object key accepts 1–1,024 UTF-8 bytes. A captured object accepts at most 10,000 parts of 8,388,608 bytes. Check generated keys, manifest sizes and captured object sizes before provisioning. |
+
+Capability redaction follows the source JSON type at each recursion level.
+String rules and the command array rules apply to strings and arrays
+respectively. Retained review checks and command replays preserve decimal
+numbers and wide integers, including numeric bytes fields. The exporter and
+verifier use the same [locator and character table](../../server/crates/checklist-cli-move/src/move_tool/export/redaction.json).
+
+| Boundary | Numeric representation |
+| --- | --- |
+| SQLite records, event bodies, command results and JSON metadata | Read the SQLite TEXT bytes, then decode each JSON number from its original token. Retained fields keep the token through export projection and JSONL serialization. |
+| Stage admission and reopening | Read the sealed stream as bounded bytes, validate its JSON and number range, and write the original frame to bytea. Projection reads those same bytes. |
+| Inline and directly projected PostgreSQL values | Decode into a distinct number value that retains its exact source token. The same SQL JSON encoder binds receipt, record, event, cleanup-head and storage-history fields. PostgreSQL interprets the token as numeric. |
+| Split receipts, archive records, and assembled replay payloads | Encode compact parts from exact decimal values. A read of jsonb or parts for assembly uses text and parses it again without binary64. Part bytes stay sealed by their stored digest. |
+| Source export and projected graph verification | Decode source and PostgreSQL numeric values in Python using integers or Decimal. The wire validator checks compact JSON while preserving number tokens. Graph comparison normalizes equivalent decimal spellings. |
+| Typed expiry and command-retention timestamps | Round the legacy Swift seconds to UTC microseconds for the typed timestamp only. |
+
+Use the [destination and field inventory](../../server/crates/checklist-difftest/fixtures/7Ac/text-input-inventory.md)
+for byte, character and source-specific limits. `small_json` uses the PostgreSQL
+native jsonb limit for storage, including `reviews.details`. The old 262,144-byte
+rendered cap was lower than valid Swift review and note sizes. Swift bounds the
+number of review checks to 100 and the number of additional requirements to 100.
+It has no aggregate byte limit on a review and no byte cap on a free-form check
+item. REST and MCP admit up to 1,048,576 bytes per new review record, review draft
+or batch review request within the existing frame envelope. This covers the
+protected backup's oversized review. The SQLite ceiling, server input frame,
+move frame, native jsonb and indexed identity ceilings apply independently.
+
+The source scan checks grammar and scalar input limits. The final typed
+projection supplies the single PostgreSQL frame admission check before
+provisioning. Native JSONB uses PostgreSQL numeric display scale, and a copy
+stored as SQL text adds the outer string's escaping. Split payload evidence
+uses the part and proof hex lengths. The complete frame includes UTF-8,
+separators and the terminating LF.
+
+The private refusal lists up to 1,000 affected fields and the total. Each entry
+gives the record kind, original stable ID, field path, reason and measured size.
+The rehearsal from the newest protected backup makes this check available
+before cutover.
 
 The destination's typed-record triggers index retained strings and object keys up
 to 512 UTF-8 bytes. Preserved source payloads contribute matches to existing Epic
@@ -78,6 +159,35 @@ transform, strip and retirement reason in the import manifest's counts. Preserve
 field absence and historical type variants where they are observable. Free text, author
 snapshots and historic details remain private and scoped. A purged or already-redacted
 payload stays redacted.
+
+Projection v9 applies defaults to absent Swift fields in typed destination columns.
+The retained JSON body keeps each field's original presence. An absent project
+policy, taxonomy, settings or context revision starts at 1. The ticket counter
+also starts at 1. Absent Epic and Triage counters start above the greatest
+valid positive number already used by that group type, or at 1 in an empty
+group. The project key prefix defaults to `TASK` and the absent rule-change mode
+defaults to `allowed`. An absent cleanup settings object enables both cleanup
+switches with the legacy 15-day period. A present cleanup settings object must
+supply its switches and period.
+
+Taxonomy sort order defaults to 0, live ticket readiness to `draft` and relation
+state to `active`. Purged ticket tombstones keep their absent readiness. Message
+kind defaults to `note` and request state defaults to `pending`. Request
+and response form revisions and the response row revision default to 1. Archive,
+Trash, purge, retirement, action, pickup, original retention, unlink, owner
+participation, blocking and snooze flags default to false. An explicit null
+in a required value or a non-positive revision or counter is refused.
+
+Swift creates a work submission's initial review requests without a creation
+timestamp. The importer uses the creation time of that request's exact
+same-project, same-ticket manifest. An explicit request timestamp takes precedence.
+The original body keeps the omission. An explicit null or a missing matching
+manifest fails projection.
+
+Reader holds expire when imported. If their attachment no longer exists in
+the same project, clear the typed attachment link and keep the original
+attachment ID in the hold's historical JSON. Durable holds still require
+their scoped target when they name an attachment.
 
 | Source type | Count | Data bytes | Max bytes | Target | Transform and retention |
 |---|---:|---:|---:|---|---|
@@ -106,14 +216,14 @@ payload stays redacted.
 | `project_context_revision` | 21 | 114,941 | 11,294 | project_revisions | family=project_context_revision; project_revision→version. Keep brief/decision revisions, previous context and approved origin. |
 | `relation` | 823 | 296,707 | 724 | relations | Type source and raw target IDs, kind, required and state. Preserve removed/unresolved rows and source/target legacy refs/actors. Known foreign and cycles fail validation. |
 | `request` | 43 | 118,368 | 5,112 | human_requests, request_responses and object_references | Type task, blocking/state, owner snooze, form revision and target IDs/hash. Map an absent legacy state to the empty value used by the Overview predicate. Map requester kind and original label separately from nullable verified session/generation. Owner and system sentinels grant no session. Preserve questions, file requests, previous forms and continuation snapshots; expand responses by stable response ID with legacy owner origin preserved and no new signature. |
-| `review` | 1,392 | 24,442,974 | 291,325 | reviews and payloads | Type exact request, task, manifest, gate, actor, verdict and supersession. Preserve assessment/checks, findings/resolutions, inspections, blocked-on role, return lineage and immutable requirement snapshot; externalize oversized logical details to parts. |
+| `review` | 1,392 | 24,442,974 | 291,325 | reviews | Type exact request, task, manifest, gate, actor, verdict and supersession. Preserve assessment/checks, findings/resolutions, inspections, blocked-on role, return lineage and immutable requirement snapshot in native jsonb. |
 | `review_request` | 1,405 | 542,046 | 1,997 | review_requests | Type task, manifest, gate/state, prior request and time. Preserve latest verdict, supplemental evidence, not_run checks and current return lineage. |
 | `session` | 2,741 | 2,114,061 | 2,296 | sessions and session_projects | Type provider, native identity where attested, state/time and map opaque authorization generation. Expand project associations in the verified source enrollment order into `inbox_ordinal`; preserve history and label provenance. Drop live pairing and assistant grants. Verified re-enrollment restores eligible authority at the new generation. Scope comes from current authority; the ordinal supplies order only. |
 | `source_capture` | 519 | 70,733,168 | 225,564 | workflow_records, payloads and object_references | family=source_capture; task, parent_id=attempt_id, captured_at→created_at. Keep repo/base/Git/index/relevance digests, ordered files, link text and checksums; resolve snapshot_path to managed entries. |
 | `source_execution` | 8 | 408,417 | 66,051 | workflow_records and object_references | family=source_execution; task, parent_id=attempt_id, actor, state/time. Keep stdout digest/metadata, captured inputs and stop proof. Map managed output; PID and working-directory values are historical observations only. |
 | `status` | 37 | 7,247 | 239 | statuses | Copy typed name, category, display, sort_order, retirement and revision. Do not infer category from name. |
 | `storage_hold` | 1,935 | 904,903 | 474 | storage_holds | Type holder reference, kind/state/expiry/attachment. Resolve object where available. Preserve durable Keep/media/ref holds; expire read leases from the previous incarnation. |
-| `storage_job` | 26,254 | 1,460,584,541 | 4,992,018 | storage_jobs, storage_job_items and worker_jobs | Type kind, cause, state, parent command, counts, byte summary and error/time. For `cause=media_round_delete` on a deletion receipt, verify legacy `task_id` equals `round_id` where both exist. Map it to the same-project `media_round_id`, leaving the ticket FK null. Resolve a deleted round to its scoped tombstone. Keep the original receipt ID, first-reply state, and ordered descriptor pages/items including initial files and page-generation identity. Ticket cleanups use the ticket FK. Preserve intent, author, conditions, policy and settled outcomes; rebuild only supported current jobs from exact ownership. |
+| `storage_job` | 26,254 | 1,460,584,541 | 4,992,018 | storage_jobs, storage_job_items and worker_jobs | Type kind, cause, state, parent command, counts, byte summary and error/time. For `cause=media_round_delete` on a deletion receipt, verify legacy `task_id` equals `round_id` where both exist. Map it to the same-project `media_round_id`, leaving the ticket FK null. Resolve a deleted round to its scoped tombstone. Keep the original receipt ID, first-reply state, and ordered descriptor pages/items including initial files and page-generation identity. Pre-CL-450 audits can omit `kept_attachments`. A matching inline first reply can omit it or carry an empty array, the default added by later legacy readers. Both source values are retained as stored, with zero kept items and an empty list on the current deletion read. An explicit audit array must match the reply array in order. Ticket cleanups use the ticket FK. Preserve intent, author, conditions, policy and settled outcomes; rebuild only supported current jobs from exact ownership. |
 | `tag` | 16 | 2,825 | 200 | tags | Copy typed name/color/retirement/order/revision. Ticket tag_ids become scoped join rows. |
 | `task` | 1,543 | 3,488,370 | 18,085 | tickets and ticket_tags | Type key, Epic/status/attempt/manifest, title, priority/order, readiness, archive/trash/purge, and valid close timestamps. Convert planned assignment union to typed owner/session plus original provenance. Keep acceptance and work-health fields; keep exact minimal purged tombstone. |
 | `task_alias` | 90 | 54,956 | 619 | workflow_records | family=task_alias, task, actor and state. Keep original alias bytes/namespace, import origin and retirement. No alias becomes mutation authority. |
@@ -242,7 +352,7 @@ original end time and predecessor. A source-active row is fenced at capture.
 | `ticket-cleanup-copy-retry-seen:<receipt-or-page>` | Set `legacy_copy_retry_consumed` on the exact storage job or descriptor page from key presence, including retained canceled and completed receipts. Never reset a consumed retry. Preserve an unconsumed allowance under the original predicates and current proof checks. |
 | `ticket-cleanup-{cursor,next,sweep-next}:<project>` | Recompute scheduler state from current store/clock and policy. These cursors and scan times carry no authority. |
 | `command-operation-purge-epoch`, `command-operation-purge-epoch:<project>` | Initialize fresh monotone store/project fences while retaining recognized historical lineage. An imported pre-cutover epoch can never authorize a changed result publication. |
-| `command-operation:<operation-id>` | Map original UUID, method, scope, digest, state/uncertainty, canonical result, immutable historical error-slot link and original removal scope, and parent authority. Map safe inline interruptions to the current typed code and independent deadline, including when no private slot exists. Keep any superseded private slot and retirement. Reconcile failed backup metadata only when both rows match the verified enclosing source incarnation and exact semantic receipt. Preserve result, expiry and ID with no redispatch. Keep a terminal backup error unchanged without proof. Incarnation change fences readmission. Keep result and error tombstones. |
+| `command-operation:<operation-id>` | Map original UUID, method, scope, digest, state/uncertainty, canonical result, immutable historical error-slot link and original removal scope, and parent authority. Map safe inline interruptions to the current typed code and independent deadline, including when no private slot exists. Keep any superseded private slot and retirement. Reconcile failed backup metadata only when both rows match the verified enclosing source incarnation and exact semantic receipt. Preserve result, expiry and ID with no redispatch. Keep a terminal backup error unchanged without proof. Incarnation change fences readmission. Keep result and error tombstones, including [attachment read tombstones](#historical-attachment-read-status). |
 | `restore_receipt` | Preserve exact restore generation, captured source boundary and verified fence as historical recovery evidence. It does not renew an owner answer or grant. |
 | `backup-retention-settings` | Preserve the rule, confirmation history and ordered pin manifest SHA-256 values in `legacy_backup_retention`. A settings pin can exist without a pinned generation row. |
 | `preupgrade_snapshot`, `backup-protected-history` | Preserve current and earlier upgrade protection receipts in `legacy_backup_retention` with their source operation, manifest and migration evidence. Omit source filesystem paths. |
@@ -255,6 +365,40 @@ original end time and predecessor. A source-active row is fenced at capture.
 | Project root bindings, workspace keys, files/bookmarks and role bindings | Preserve only project relationships and redacted historical references. Regrant on enrolled machines. Strip old credentials, local file capabilities and any executable form. |
 | Managed missing settlements, policy/retention receipts, deletions and byte progress | Preserve exact references, author, state and descriptor digests. Mark unfinished deletion as requiring new proof. Preserve protected terminal outcomes and backup attention. |
 | Cursor seals, read leases, health/retention scan cursors, ephemeral staging, cached summaries, retry counters and UI-only preferences | Recreate from live configuration/DB or keep local to the original app. Keep canonical due work, semantic attempt history and effective policy. Ephemeral values supply no proof after cutover. |
+
+### Historical operation errors
+
+The legacy operation failure writer uses a private command key derived from
+the principal and `error:<operation-id>`. It stores a digest of
+`operation-error:<original-intent-digest>`. The result reports the original
+client command ID, while the operation metadata names the private key. The
+importer and independent verifier require the same principal, the derived
+operation and error keys, the matching intent digest, and the original
+reported ID for a retained error. The exporter seals a pruned receipt as
+a content-free tombstone without a reported ID. Its linked slot stays expired.
+
+The target keeps one private `operation_error` receipt under the derived key
+with `semantic_committed = false`. The original command retains its canonical
+receipt or its proved operation anchor. When replay supplies a verified legacy
+principal binding and the exact original intent digest, admission resolves the
+original operation and reads its private receipt for a terminal failure. A
+later successful retry keeps its own outcome and the old error remains private
+history. The projection binds the canonical and private identities separately,
+including the error's body digest or expiry. Both importer and verifier use
+projection version 8.
+
+### Historical attachment read status
+
+An imported `attachment_read` in the verified source incarnation keeps its
+recorded `succeeded` state when its exact parent command carries the legacy
+`attachment_read_expired` tombstone. Keep the terminal time and any stored
+result expiry. The expired command retains `semantic_committed = false` and
+has no result or payload reference. The operation adds no semantic commit and
+cannot readmit or redispatch. Canonical result lookup treats the reply as
+expired, as Swift did. For other success records the exact commit check still
+applies.
+Missing or incompatible parent evidence and foreign incarnations cannot
+establish this historical status exception.
 
 Use [migration](migration.md) for counts, per-family hashes, object inventory and promotion
 verification. [Storage baseline](../database-storage.md) and

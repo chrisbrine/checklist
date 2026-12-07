@@ -111,7 +111,7 @@ fn export(
     let file = output.create(&pending)?;
     let index = Database::scratch(&file)?;
     capture.managed(&db, &index, &output)?;
-    manifest::write(&file, index, &capture, &rows, build)?;
+    manifest::write(&file, index, &capture, &rows, build, &output)?;
     capture.check()?;
     output.publish_manifest(&pending)
 }

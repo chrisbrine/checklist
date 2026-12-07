@@ -1,17 +1,25 @@
 """Compare independently reconstructed typed rows and ordered child expansions."""
 
+from inventory_streams import managed_rows
 from collections import defaultdict
 from datetime import datetime, timedelta
 from uuid import UUID
 from dataclasses import dataclass
 import hashlib
 import json
+import re
 import sqlite3
 
+from epic_references import EpicReferences
 from evidence import canonical, decode, exact, require, sha
 from generations import GENERATION_FIELDS, Generations
+from move_limits import LIMITS
+from move_progress import pulse
 from postgres import relation
-from record_contract import MEDIA, REVISIONS, ROUTES, WORKFLOW, Route, pick, source_columns, target_column, source_row, time, transformed, wire_integer
+from projection_frames import derived_frames, overview_text_width, projected_frame, sql_columns
+from record_contract import (MEDIA, REVISIONS, ROUTES, WORKFLOW, Route, bounded_default, pick,
+                             source_columns, target_column, source_row, time, transformed, wire_integer)
+from rendered_limits import JsonBody, rendered_json_size
 from streams import UNKNOWN_EVENT
 
 
@@ -119,25 +127,40 @@ COLUMN_EXCLUSIONS = {
 PAYLOAD_COLUMNS = {table: [(layout.payload, layout.body)] for table, layout in TABLES.items() if layout.payload}
 
 
+def literal_reference(text):
+    return 1 <= len(text.encode()) <= LIMITS["entity_id_bytes"] and "\0" not in text
+
+
 def text_members(value):
     if isinstance(value, dict):
-        yield from (name for name in value if 1 <= len(name.encode()) <= 512 and "\0" not in name)
+        yield from filter(literal_reference, value)
         for nested in value.values():
             yield from text_members(nested)
     elif isinstance(value, list):
         for nested in value:
             yield from text_members(nested)
-    elif isinstance(value, str) and 1 <= len(value.encode()) <= 512 and "\0" not in value:
+    elif isinstance(value, str) and literal_reference(value):
         yield value
 
 
+def attachment_losses(bundle):
+    for item in managed_rows(bundle):
+        source = item["source"]
+        if (source["family"] == "attachment" and source["representation"] in ("", "original")
+                and item["state"] in {"cleaned", "settled_missing", "excluded"}):
+            yield canonical((source["project_id"], source["source_ref"])), item["state"]
+
+
 class Ledger:
-    def __init__(self, path, bundle, destination=None, epic_ids=(), private_refs=()):
+    def __init__(self, path, bundle, destination=None, epic_ids=(), private_refs=(), *, refusals=None):
         self.db = sqlite3.connect(path)
         self.db.execute("PRAGMA temp_store=FILE")
         self.db.execute("""CREATE TABLE expected (kind TEXT, key TEXT, family TEXT, fields TEXT, seen TEXT,
+                        body_sizes TEXT, source_text_width INTEGER,
                         PRIMARY KEY(kind,key)) WITHOUT ROWID""")
         self.bundle = bundle
+        self.refusals = refusals
+        self.epic_references = EpicReferences(self.db) if refusals is None else None
         self.epic_ids = frozenset(epic_ids)
         self.generations = Generations()
         self.waiting = []
@@ -162,7 +185,6 @@ class Ledger:
         self.cleanup_applied = defaultdict(list)
         self.cleanup_receipt_scopes = {}
         self.managed_loss = {}
-        self.attachment_lost = {}
         self.object_sources = {}
         self.held_objects = set()
         self.job_rows = []
@@ -181,11 +203,13 @@ class Ledger:
         self.wanted_objects = {(link[1], link[4], link[5]) for link in self.object_links.values()}
         self.finalized_originals = {(link[1], link[5]): link for link in self.object_links.values()
                                     if link[4] == "storage_job"}
-        for item in bundle.manifest["managed_inventory"]:
-            source = item["source"]
-            if source["family"] == "attachment" and source["representation"] in ("", "original"):
-                if item["state"] in {"cleaned", "settled_missing", "excluded"}:
-                    self.attachment_lost[(source["project_id"], source["source_ref"])] = item["state"]
+        self.db.execute("CREATE TABLE attachment_loss (scope BLOB PRIMARY KEY, state TEXT) WITHOUT ROWID")
+        self.db.executemany("INSERT OR REPLACE INTO attachment_loss VALUES (?,?)", attachment_losses(bundle))
+
+    def attachment_loss(self, project, ident):
+        row = self.db.execute("SELECT state FROM attachment_loss WHERE scope=?",
+                              (canonical((project, ident)),)).fetchone()
+        return row[0] if row else None
 
     def close(self):
         self.db.close()
@@ -193,12 +217,40 @@ class Ledger:
     def row(self, table, family, fields, *, identical=False):
         fields = source_columns(fields)
         layout = TABLES.get(table, Layout())
-        key = canonical([fields[name] for name in layout.key.split()]).decode()
-        value = (table, key, family, canonical(fields).decode())
-        if identical:
-            self.db.execute("INSERT OR IGNORE INTO expected VALUES (?,?,?,?,NULL)", value)
-        else:
-            self.db.execute("INSERT INTO expected VALUES (?,?,?,?,NULL)", value)
+        key = [fields[name] for name in layout.key.split()]
+        sizes = self.body_proof(table, family, key, fields)
+        text_width = None
+        deferred = table in {"commands", "events"}
+        if self.refusals is not None and not deferred:
+            row = self.frame(table, family, key, fields, sizes)
+            text_width = overview_text_width(table, row)
+        value = (table, canonical(key).decode(), family, canonical(fields).decode(),
+                 canonical(sizes).decode() if deferred and sizes else None, text_width)
+        insert = "INSERT OR IGNORE" if identical else "INSERT"
+        self.db.execute(f"{insert} INTO expected VALUES (?,?,?,?,NULL,?,?)", value)
+
+    def frame(self, table, family, key, fields, sizes):
+        layout = TABLES.get(table, Layout())
+        row = sql_columns(table, FENCED_COLUMNS.get(table, {}) | fields)
+        if table == "events":
+            row["visibility"], row["visibility_key"] = self.event_visibility(fields, fields["_known_event"])
+        if layout.payload:
+            row[layout.payload] = None
+        projected_frame(self.refusals, table, family, key, row, layout, sizes, table in EPIC_TRIGGER_TABLES)
+        return row
+
+    def body_proof(self, table, family, key, fields):
+        previous = fields.pop("_body_sizes", None)
+        if not isinstance(body := fields.get("_body"), JsonBody):
+            return previous
+        encoded = canonical(body.value)
+        fields["_body"] = sha(encoded)
+        if self.refusals is not None:
+            derived_frames(self.refusals, table, family, key, fields, body.value)
+            layout = TABLES.get(table, Layout())
+            inline = not layout.payload or table == "project_revisions" or len(encoded) <= LIMITS["inline_payload_bytes"]
+            return len(encoded), rendered_json_size(body.value) if inline else None
+        return None
 
     def expect(self, table, label, line):
         if table == "records":
@@ -241,6 +293,12 @@ class Ledger:
             return
         if family in {*GENERATION_FIELDS, "conversation", "triage_membership_interval"}:
             self.waiting.append((family, line))
+        elif family == "project" and not {"next_epic_number", "next_triage_number"} <= data.keys():
+            self.waiting.append((family, line))
+        elif family == "review_request" and "created_at" not in data:
+            self.waiting.append((family, line))
+        elif family == "storage_hold" and data.get("kind") == "reader":
+            self.waiting.append((family, line))
         else:
             self.record_ready(family, line)
 
@@ -264,12 +322,34 @@ class Ledger:
             route = ROUTES[family]
         row = source_row(route, ident, project, revision, line["source_ordinal"], data)
         row = transformed(route, data, row)
+        if family == "project":
+            self.complete_group_counters(data, row)
+        if family == "review_request":
+            if "created_at" not in data:
+                manifest = self.expected_row("manifests", project, data["manifest_id"])
+                require(manifest is not None and manifest["task_id"] == data["task_id"],
+                        "review request has no matching manifest timestamp")
+                row["created_at"] = manifest["created_at"]
+            require(row["created_at"] is not None, "review request creation time is null")
         if family == "cleanup_preview":
             from storage_projection import applied_cleanup_job
             row["applied_job_id"] = applied_cleanup_job(self, project, data)
         from expansions import expand
         expand(self, family, data, row)
         self.row(route.table, family, row)
+
+    def complete_group_counters(self, data, row):
+        for field, table, marker in (("next_epic_number", "epics", "E"),
+                                     ("next_triage_number", "triages", "T")):
+            if field in data:
+                continue
+            keys = self.db.execute("""SELECT json_extract(fields,'$.key') FROM expected
+                                      WHERE kind=? AND json_extract(fields,'$.project_id')=?""",
+                                   (table, row["id"]))
+            used = (int(match[1]) for key, in keys
+                    if (match := re.search(rf"-[{marker}{marker.lower()}]([+]?[0-9]+)\Z", key)))
+            latest = max((number for number in used if 0 < number <= 2**63 - 1), default=0)
+            row[field] = bounded_default({}, field, latest + 1)
 
     def event(self, line):
         seq, ident = line["key"]
@@ -285,7 +365,7 @@ class Ledger:
         row |= pick(body, "project_id entity_id actor kind")
         row.update(owner_proof_id=None, entity_kind=None, entity_revision=None)
         self.record_epic_source("event", ident, body["project_id"], line["source_epic_payload"], payload)
-        row["_body"] = sha(canonical(payload))
+        row["_body"] = JsonBody(payload)
         row["_known_event"] = line["disposition"] != "redacted" or canonical(data) != canonical(UNKNOWN_EVENT)
         self.row("events", "events", row)
 
@@ -324,7 +404,7 @@ class Ledger:
                "receipt_kind": "command", "replay_until": deadline,
                "project_id": result.get("project_id"), "method": result.get("method"),
                "semantic_committed": result.get("pruned") is True if tombstone else error is None,
-               "_body": sha(canonical(None if tombstone else result))}
+               "_body": JsonBody(None if tombstone else result)}
         result_data = result.get("data") or result
         if isinstance(result_data, dict):
             receipt = result_data.get("_media_deletion_receipt") or result_data.get("byte_deletion_receipt_id")
@@ -335,9 +415,12 @@ class Ledger:
 
     def pop_command(self, principal, ident):
         key = canonical([principal, ident]).decode()
-        result = self.db.execute("DELETE FROM expected WHERE kind='commands' AND key=? RETURNING fields",
+        result = self.db.execute("DELETE FROM expected WHERE kind='commands' AND key=? RETURNING fields,body_sizes",
                                  (key,)).fetchone()
-        return decode(result[0]) if result is not None else None
+        if result is None:
+            return None
+        fields, sizes = result
+        return decode(fields) | ({"_body_sizes": decode(sizes)} if sizes is not None else {})
 
     def metadata(self, label, line):
         from storage_projection import metadata_history
@@ -351,10 +434,19 @@ class Ledger:
         require(not self.exits, "membership exit has no source interval")
         from expansions import finish_orchestrations
         finish_orchestrations(self)
+        pulse("projection-completion", "checks", every=1)
         from storage_projection import finish_history
         finish_history(self)
         if self.object_projection is not None:
             self.object_projection.finish()
+        pulse("projection-completion", "checks", every=1)
+        if self.refusals is not None:
+            # Operations can replace command rows, and event visibility depends
+            # on the completed scopes. Measure each final frame once.
+            rows = self.db.execute("SELECT kind,family,key,fields,body_sizes FROM expected "
+                                   "WHERE kind IN ('commands','events')")
+            for table, family, key, fields, sizes in rows:
+                self.frame(table, family, decode(key), decode(fields), decode(sizes) if sizes else None)
         self.db.commit()
 
     def record_epic_source(self, kind, ident, project, source_status, body):
@@ -362,25 +454,34 @@ class Ledger:
         key = {"source_kind": kind, "source_id": ident, "source_project_id": project}
         if reason not in ("valid", None):
             self.row("epic_unproven_sources", "epic_source_proof", key | {"reason": reason}, identical=True)
-        for target in self.epic_ids.intersection(text_members(body)):
+        targets = self.epic_ids.intersection(text_members(body))
+        if self.epic_references is not None:
+            self.epic_references.add((kind, ident, project), targets)
+            return
+        for target in targets:
             self.row("epic_incoming_refs", "epic_source_proof", key | {"target": target}, identical=True)
 
     def verify(self, target):
         for table in sorted(self.tables - EPIC_PROOF_TABLES):
             self.verify_table(target, table)
+            pulse("projected-tables", "tables", every=1)
         for table in ("objects", "object_references"):
             self.verify_table(target, table, proof_only=True)
-        for table in sorted(EPIC_PROOF_TABLES):
-            self.verify_table(target, table)
+        self.verify_table(target, "epic_unproven_sources")
+        reference_count, reference_digest = self.epic_references.verify(target)
         require(self.db.execute("SELECT count(*) FROM expected WHERE seen IS NULL").fetchone() == (0,),
                 "destination is missing projected rows")
         digests = defaultdict(hashlib.sha256)
         counts = defaultdict(int)
+        if reference_count:
+            counts["epic_source_proof"] = reference_count
+            digests["epic_source_proof"].update(canonical(["epic_incoming_refs", reference_digest]) + b"\n")
         for kind, key, family, seen in self.db.execute("SELECT kind,key,family,seen FROM expected ORDER BY kind,key"):
             digests[family].update(canonical([kind, key, seen]) + b"\n")
             counts[family] += 1
-        return {family: {"rows": counts[family], "sha256": digest.hexdigest()}
-                for family, digest in sorted(digests.items())}
+        families = {family: {"rows": counts[family], "sha256": digest.hexdigest()}
+                    for family, digest in sorted(digests.items())}
+        return families, (reference_count, reference_digest)
 
     def verify_table(self, target, table, *, proof_only=False):
         layout = TABLES.get(table, Layout())
@@ -396,8 +497,8 @@ class Ledger:
             full += " || jsonb_build_object('_payload',encode(p.sha256,'hex'))"
             join = f"LEFT JOIN checklist.payloads p ON p.id=r.{layout.payload}"
             if table in EPIC_TRIGGER_TABLES:
-                full += """ || jsonb_build_object('_epic_payload_bytes',p.bytes,'_epic_payload',
-                            CASE WHEN p.bytes<=2000000 THEN (SELECT encode(string_agg(f.data,''::bytea ORDER BY f.ordinal),'hex')
+                full += f""" || jsonb_build_object('_epic_payload_bytes',p.bytes,'_epic_payload',
+                            CASE WHEN p.bytes<={LIMITS["epic_payload_proof_bytes"]} THEN (SELECT encode(string_agg(f.data,''::bytea ORDER BY f.ordinal),'hex')
                                  FROM checklist.payload_parts f WHERE f.payload_id=p.id) END)"""
         query = f"SELECT {full} FROM {physical} r {join} WHERE {where}"
         for raw in target.rows(query):
@@ -418,7 +519,7 @@ class Ledger:
             ident = "source:" + sha(json.dumps([table, source], ensure_ascii=False).encode())
         payload = proof.get("_epic_payload")
         reason = None
-        if max(proof["_epic_bytes"], proof.get("_epic_payload_bytes") or 0) > 2_000_000:
+        if max(proof["_epic_bytes"], proof.get("_epic_payload_bytes") or 0) > LIMITS["epic_payload_proof_bytes"]:
             reason = "payload_too_large"
         key = {"source_kind": kind, "source_id": ident, "source_project_id": project}
         if reason is not None:
@@ -428,8 +529,7 @@ class Ledger:
         targets = set(text_members(doc))
         if payload is not None:
             targets.update(text_members(decode(bytes.fromhex(payload))))
-        for target in targets:
-            self.row("epic_incoming_refs", "epic_source_proof", key | {"target": target}, identical=True)
+        self.epic_references.add((kind, ident, project), targets)
 
     def match(self, table, layout, raw, *, schema_columns=False):
         key = canonical([raw[name] for name in layout.key.split()]).decode()

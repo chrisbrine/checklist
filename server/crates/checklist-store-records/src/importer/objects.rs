@@ -1,10 +1,11 @@
-use super::measurements::{active, observe};
-use super::{Digest, Error, Importer, Result, budget::object_charge, bundle, digest};
-use checklist_object_recovery::backups::{ExactStorage, FileProof, StoredObject};
+use super::measurements::{Measurements, observe};
+use super::{Digest, Error, Importer, Result, bundle, digest};
+use checklist_move_json::limits::get as move_limit;
+use checklist_object_recovery::backups::{ExactStorage, FileProof};
 use object_store::{
-    Certificate, ClientOptions, ObjectStoreExt, RetryConfig,
-    aws::{AmazonS3, AmazonS3Builder},
-    multipart::MultipartStore,
+    MultipartId, ObjectStoreExt, PutPayload,
+    aws::AmazonS3,
+    multipart::{MultipartStore, PartId},
     path::Path,
 };
 use ring::digest::{Context, SHA256};
@@ -14,8 +15,11 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
-const PART_BYTES: u64 = 8 * 1024 * 1024;
-const MAX_PARTS: u64 = 10_000;
+mod requests;
+
+use checklist_object_recovery::backups::move_requests;
+use requests::request;
+
 const MULTIPART_PENDING: &str = "checklist:multipart-initiation-pending";
 
 #[derive(Clone, Copy)]
@@ -32,6 +36,81 @@ pub struct ImportStorage {
 }
 
 impl ImportStorage {
+    fn path(&self, key: &str) -> Result<Path> {
+        self.exact.locator(key).map_err(|_| Error::Objects)?;
+        Path::parse(key).map_err(|_| Error::Objects)
+    }
+
+    async fn put(&self, path: &Path, bytes: Vec<u8>, step: &'static str) -> Result<()> {
+        let payload = PutPayload::from(bytes);
+        request(step, true, async || {
+            self.multipart.put(path, payload.clone()).await
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn absent(&self, path: &Path) -> Result<bool> {
+        request("object HEAD", true, async || {
+            match self.multipart.head(path).await {
+                Ok(_) => Ok(false),
+                Err(object_store::Error::NotFound { .. }) => Ok(true),
+                Err(error) => Err(error),
+            }
+        })
+        .await
+    }
+
+    async fn read(&self, path: &Path, proof: FileProof) -> Result<()> {
+        request("object readback", true, async || {
+            move_requests::verify(&self.multipart, path, proof).await
+        })
+        .await
+    }
+
+    async fn create(&self, path: &Path) -> Result<String> {
+        request("create", false, async || {
+            self.multipart.create_multipart(path).await
+        })
+        .await
+    }
+
+    async fn part(
+        &self,
+        path: &Path,
+        id: &MultipartId,
+        index: usize,
+        bytes: Vec<u8>,
+    ) -> Result<PartId> {
+        let payload = PutPayload::from(bytes);
+        request("part", true, async || {
+            self.multipart
+                .put_part(path, id, index, payload.clone())
+                .await
+        })
+        .await
+    }
+
+    async fn complete(&self, path: &Path, id: &MultipartId, mut parts: Vec<PartId>) -> Result<()> {
+        request("complete", false, async || {
+            self.multipart
+                .complete_multipart(path, id, std::mem::take(&mut parts))
+                .await
+        })
+        .await?;
+        Ok(())
+    }
+
+    async fn abort(&self, path: &Path, id: &MultipartId) -> Result<()> {
+        request("abort", false, async || {
+            match self.multipart.abort_multipart(path, id).await {
+                Err(object_store::Error::NotFound { .. }) => Ok(()),
+                result => result,
+            }
+        })
+        .await
+    }
+
     pub fn connect(
         endpoint: &str,
         region: &str,
@@ -42,26 +121,7 @@ impl ImportStorage {
     ) -> Result<Self> {
         let exact = ExactStorage::connect(endpoint, region, access, secret, ca, bucket)?;
         let endpoint = endpoint.trim_end_matches('/');
-        let mut options = ClientOptions::new()
-            .with_allow_http(endpoint.starts_with("http:"))
-            .with_timeout(Duration::from_secs(60));
-        if let Some(ca) = ca {
-            for certificate in Certificate::from_pem_bundle(ca).map_err(|_| Error::Objects)? {
-                options = options.with_root_certificate(certificate);
-            }
-        }
-        let multipart = AmazonS3Builder::new()
-            .with_endpoint(endpoint)
-            .with_region(region)
-            .with_bucket_name(bucket)
-            .with_access_key_id(access)
-            .with_secret_access_key(secret)
-            .with_client_options(options)
-            .with_retry(RetryConfig {
-                max_retries: 0,
-                ..Default::default()
-            })
-            .build()
+        let multipart = move_requests::connect(endpoint, region, access, secret, ca, bucket)
             .map_err(|_| Error::Objects)?;
         let namespace = digest(&super::canonical(&(
             "checklist-move-object-store-v1",
@@ -85,45 +145,27 @@ impl Importer {
                 .fetch_one(&mut *tx)
                 .await?;
         tx.commit().await?;
-        let locator = self
-            .objects
-            .exact
-            .locator(&format!(
-                "system/imports/{}/{}/namespace",
-                self.destination.incarnation,
-                super::hex(&self.bundle.manifest),
-            ))
-            .map_err(|_| Error::Objects)?;
-        let object = StoredObject {
-            locator,
-            proof: FileProof::of(token.as_bytes()),
-        };
-        if !verified
-            && mode == "importing"
-            && allow_create
-            && self.objects.exact.absent(&object.locator).await?
-        {
-            self.reserve_namespace().await?;
-            let key = Path::parse(object.locator.key()).map_err(|_| Error::Objects)?;
+        let key = format!(
+            "system/imports/{}/{}/namespace",
+            self.destination.incarnation,
+            super::hex(&self.bundle.manifest)
+        );
+        let path = self.objects.path(&key)?;
+        let proof = FileProof::of(token.as_bytes());
+        if !verified && mode == "importing" && allow_create && self.objects.absent(&path).await? {
+            let mut tx = self.begin_importing().await?;
+            self.reserve(&mut tx, checklist_move_json::budget::NAMESPACE_BYTES)
+                .await?;
+            tx.commit().await?;
             self.objects
-                .multipart
-                .put(&key, token.as_bytes().to_vec().into())
-                .await
-                .map_err(|error| multipart_error("namespace upload", error))?;
-            observe(|stats| stats.object_written(object.proof.bytes, object.proof.bytes));
+                .put(&path, token.as_bytes().to_vec(), "namespace upload")
+                .await?;
+            observe(|stats| stats.object_written(proof.bytes, proof.bytes));
         }
-        self.readback(&object, None).await?;
+        self.readback(&path, proof, None).await?;
         if !verified {
             self.confirm_namespace(allow_create).await?;
         }
-        Ok(())
-    }
-
-    async fn reserve_namespace(&self) -> Result<()> {
-        let mut tx = self.begin_importing().await?;
-        self.reserve(&mut tx, super::budget::NAMESPACE_BYTES)
-            .await?;
-        tx.commit().await?;
         Ok(())
     }
 
@@ -152,16 +194,12 @@ impl Importer {
             bytes: size as u64,
             sha256: blob.digest()?,
         };
-        if proof.bytes.div_ceil(PART_BYTES) > MAX_PARTS {
+        if proof.bytes
+            > (move_limit("multipart_part_bytes") * move_limit("multipart_max_parts")) as u64
+        {
             return Err(Error::Invalid("object exceeds multipart part limit"));
         }
-        let locator = self
-            .objects
-            .exact
-            .locator(key)
-            .map_err(|_| Error::Objects)?;
-        let object = StoredObject { locator, proof };
-        let path = Path::parse(key).map_err(|_| Error::Objects)?;
+        let path = self.objects.path(key)?;
         let (mut tx, mode) = self.begin().await?;
         self.require_capture(&mut tx).await?;
         let previous: Option<(bool, bool, Option<String>)> = sqlx::query_as(
@@ -174,11 +212,11 @@ impl Importer {
         }
         require_known_upload(upload.as_deref())?;
         let source = self.bundle.root.file(&blob.path)?;
-        let already_present = !self.objects.exact.absent(&object.locator).await?;
-        observe_stage_recheck(phase, lookup_start);
+        let already_present = !self.objects.absent(&path).await?;
+        observe_stage(phase, lookup_start, |stats| &mut stats.stage_recheck);
         if already_present {
             return self
-                .verify_existing_object(blob, &object, source, phase, verified)
+                .verify_existing_object(blob, (&path, proof), source, phase, verified)
                 .await;
         }
         if verified || mode != "importing" {
@@ -186,46 +224,42 @@ impl Importer {
         }
         if let Some(id) = upload {
             let started = Instant::now();
-            match self.objects.multipart.abort_multipart(&path, &id).await {
-                Ok(()) | Err(object_store::Error::NotFound { .. }) => {}
-                Err(error) => return Err(multipart_error("abort", error)),
-            }
+            self.objects.abort(&path, &id).await?;
             self.record_upload(key, None, false).await?;
-            observe_stage_recheck(phase, started);
+            observe_stage(phase, started, |stats| &mut stats.stage_recheck);
             observe(|stats| stats.s3_retries += 1);
         }
 
         let started = Instant::now();
         self.reserve_object(key, size, proof).await?;
-        observe_stage_copy(phase, started);
-        self.upload_object(key, &path, &object, source, phase).await
+        observe_stage(phase, started, |stats| &mut stats.initial_object_copy);
+        self.upload_object(&path, proof, source, phase).await
     }
 
     async fn verify_existing_object(
         &self,
         blob: &bundle::Blob,
-        object: &StoredObject,
+        (path, proof): (&Path, FileProof),
         mut source: File,
         phase: ObjectPhase,
         verified: bool,
     ) -> Result<()> {
         let started = Instant::now();
         bundle::verify_file(&mut source, blob)?;
-        self.readback(object, Some(phase)).await?;
-        if !verified {
-            self.record_upload(object.locator.key(), None, true).await?;
-        }
+        self.readback(path, proof, Some(phase)).await?;
         if verified {
-            observe_stage_recheck(phase, started);
+            observe_stage(phase, started, |stats| &mut stats.stage_recheck);
         } else {
-            observe_stage_verify(phase, started);
+            self.record_upload(path.as_ref(), None, true).await?;
+            observe_stage(phase, started, |stats| &mut stats.initial_object_verify);
         }
         Ok(())
     }
 
     async fn reserve_object(&self, key: &str, size: i64, proof: FileProof) -> Result<()> {
         let mut tx = self.begin_importing().await?;
-        self.reserve(&mut tx, object_charge(size)?).await?;
+        self.reserve(&mut tx, checklist_move_json::budget::object_charge(size)?)
+            .await?;
         sqlx::query(
             "INSERT INTO checklist.move_import_objects (object_key,digest,bytes) VALUES ($1,$2,$3)
              ON CONFLICT (object_key) DO NOTHING",
@@ -236,74 +270,53 @@ impl Importer {
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;
-
         Ok(())
     }
 
     async fn upload_object(
         &self,
-        key: &str,
         path: &Path,
-        object: &StoredObject,
+        proof: FileProof,
         source: File,
         phase: ObjectPhase,
     ) -> Result<()> {
-        if object.proof.bytes <= PART_BYTES && !active() {
-            self.objects
-                .exact
-                .upload_file(
-                    &object.locator,
-                    &super::files::descriptor_path(&source),
-                    object.proof,
-                )
-                .await?;
-            return self.record_upload(key, None, true).await;
-        }
         let started = Instant::now();
-        if object.proof.bytes <= PART_BYTES {
-            self.upload_small(path, source, object.proof).await?;
-            record_object_write(phase, object.proof.bytes);
+        if proof.bytes <= move_limit("multipart_part_bytes") as u64 {
+            self.upload_small(path, source, proof).await?;
+            record_object_write(phase, proof.bytes);
         } else {
-            let id = self.start_multipart(key, path).await?;
-            self.upload_parts(path, &id, source, object, phase).await?;
+            let id = self.start_multipart(path).await?;
+            self.upload_parts(path, &id, source, proof, phase).await?;
         }
-        observe_stage_copy(phase, started);
+        observe_stage(phase, started, |stats| &mut stats.initial_object_copy);
         let started = Instant::now();
-        self.readback(object, Some(phase)).await?;
-        self.record_upload(key, None, true).await?;
-        observe_stage_verify(phase, started);
+        self.readback(path, proof, Some(phase)).await?;
+        self.record_upload(path.as_ref(), None, true).await?;
+        observe_stage(phase, started, |stats| &mut stats.initial_object_verify);
         Ok(())
     }
 
-    async fn start_multipart(&self, key: &str, path: &Path) -> Result<String> {
+    async fn start_multipart(&self, path: &Path) -> Result<String> {
         // Fence the key before asking Garage to create an upload.
-        self.record_upload(key, Some(MULTIPART_PENDING), false)
+        self.record_upload(path.as_ref(), Some(MULTIPART_PENDING), false)
             .await?;
-        let id = self
-            .objects
-            .multipart
-            .create_multipart(path)
-            .await
-            .map_err(|error| multipart_error("create", error))?;
+        let id = self.objects.create(path).await?;
         require_known_upload(Some(&id))?;
-        self.record_upload(key, Some(&id), false).await?;
+        self.record_upload(path.as_ref(), Some(&id), false).await?;
         Ok(id)
     }
 
-    async fn readback(&self, object: &StoredObject, phase: Option<ObjectPhase>) -> Result<()> {
-        self.objects
-            .exact
-            .verify(object)
-            .await
-            .map_err(|_| Error::ObjectStep {
-                step: "object readback",
-                reason: "length or digest unproved",
-            })?;
+    async fn readback(
+        &self,
+        path: &Path,
+        proof: FileProof,
+        phase: Option<ObjectPhase>,
+    ) -> Result<()> {
+        self.objects.read(path, proof).await?;
+        let final_bytes = proof.bytes * u64::from(matches!(phase, Some(ObjectPhase::Final)));
         observe(|stats| {
-            stats.object_read(object.proof.bytes);
-            if matches!(phase, Some(ObjectPhase::Final)) {
-                stats.final_object_bytes += object.proof.bytes;
-            }
+            stats.object_read(proof.bytes);
+            stats.final_object_bytes += final_bytes;
         });
         Ok(())
     }
@@ -317,12 +330,7 @@ impl Importer {
         if FileProof::of(&bytes) != proof {
             return Err(Error::Conflict("source object digest or length"));
         }
-        self.objects
-            .multipart
-            .put(path, bytes.into())
-            .await
-            .map_err(|error| multipart_error("small object upload", error))?;
-        Ok(())
+        self.objects.put(path, bytes, "small object upload").await
     }
 
     async fn record_upload(&self, key: &str, upload: Option<&str>, verified: bool) -> Result<()> {
@@ -340,28 +348,21 @@ impl Importer {
     async fn upload_parts(
         &self,
         path: &Path,
-        id: &str,
+        id: &MultipartId,
         file: File,
-        object: &StoredObject,
+        proof: FileProof,
         phase: ObjectPhase,
     ) -> Result<()> {
-        let proof = object.proof;
         let mut file = tokio::fs::File::from_std(file);
         let mut hash = Context::new(&SHA256);
         let mut parts = Vec::new();
         let mut remaining = proof.bytes;
-        let id = id.to_owned();
         while remaining > 0 {
-            let count = remaining.min(PART_BYTES) as usize;
+            let count = remaining.min(move_limit("multipart_part_bytes") as u64) as usize;
             let mut bytes = vec![0; count];
             file.read_exact(&mut bytes).await?;
             hash.update(&bytes);
-            let part = self
-                .objects
-                .multipart
-                .put_part(path, &id, parts.len(), bytes.into())
-                .await
-                .map_err(|error| multipart_error("part", error))?;
+            let part = self.objects.part(path, id, parts.len(), bytes).await?;
             record_object_write(phase, count as u64);
             parts.push(part);
             remaining -= count as u64;
@@ -369,39 +370,26 @@ impl Importer {
         if file.read(&mut [0]).await? != 0 || super::finish(hash) != proof.sha256 {
             return Err(Error::Conflict("source object digest or length"));
         }
-        self.objects
-            .multipart
-            .complete_multipart(path, &id, parts)
-            .await
-            .map_err(|error| multipart_error("complete", error))?;
-        Ok(())
+        self.objects.complete(path, id, parts).await
     }
 }
 
 fn require_known_upload(upload: Option<&str>) -> Result<()> {
-    if upload == Some(MULTIPART_PENDING) {
-        return Err(Error::Unproved(
+    match upload {
+        Some(MULTIPART_PENDING) => Err(Error::Unproved(
             "Garage multipart initiation outcome; discard disposable target",
-        ));
-    }
-    Ok(())
-}
-
-fn observe_stage_recheck(phase: ObjectPhase, started: Instant) {
-    if matches!(phase, ObjectPhase::Staging) {
-        observe(|stats| stats.stage_recheck += started.elapsed());
+        )),
+        _ => Ok(()),
     }
 }
 
-fn observe_stage_copy(phase: ObjectPhase, started: Instant) {
+fn observe_stage(
+    phase: ObjectPhase,
+    started: Instant,
+    field: impl FnOnce(&mut Measurements) -> &mut Duration,
+) {
     if matches!(phase, ObjectPhase::Staging) {
-        observe(|stats| stats.initial_object_copy += started.elapsed());
-    }
-}
-
-fn observe_stage_verify(phase: ObjectPhase, started: Instant) {
-    if matches!(phase, ObjectPhase::Staging) {
-        observe(|stats| stats.initial_object_verify += started.elapsed());
+        observe(|stats| *field(stats) += started.elapsed());
     }
 }
 
@@ -414,28 +402,5 @@ fn record_object_write(phase: ObjectPhase, bytes: u64) {
     });
 }
 
-fn multipart_error(step: &'static str, error: object_store::Error) -> Error {
-    use object_store::Error::*;
-    let reason = match error {
-        NotFound { .. } => "not found",
-        PermissionDenied { .. } => "refused",
-        Unauthenticated { .. } => "unauthenticated",
-        _ => "storage failure",
-    };
-    Error::ObjectStep { step, reason }
-}
-
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn multipart_create_without_saved_id_blocks_key_reuse() {
-        assert!(require_known_upload(None).is_ok());
-        assert!(require_known_upload(Some("known-upload-id")).is_ok());
-        assert!(matches!(
-            require_known_upload(Some(MULTIPART_PENDING)),
-            Err(Error::Unproved(_))
-        ));
-    }
-}
+mod tests;

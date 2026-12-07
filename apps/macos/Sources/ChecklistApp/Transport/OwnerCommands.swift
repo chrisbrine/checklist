@@ -1,60 +1,5 @@
 import Foundation
 
-public struct PairingHandoff: Decodable, Equatable, Sendable {
-    public let approvalID: String
-    public let code: String
-
-    private enum CodingKeys: String, CodingKey { case approvalID = "approval_id", code }
-
-    public static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.approvalID.opaqueID == rhs.approvalID.opaqueID && lhs.code == rhs.code
-    }
-}
-
-public struct CommandReceipt: Sendable {
-    public let id: String
-    public let outcome: String
-    public let operationID: String?
-    public let body: Data
-    public let pairingHandoff: PairingHandoff?
-
-    public var terminal: Bool { outcome != "accepted" && outcome != "unknown" }
-
-    struct ResultFields: Decodable {
-        let command_id: String
-        let command_outcome: String
-        let operation_id: String?
-    }
-
-    init(reply: HTTPReply, id: String, enrollment: Bool = false, firstSend: Bool = false) throws {
-        try CanonicalJSON.validate(reply.body)
-        let result = try JSONDecoder().decode(ResultFields.self, from: reply.body)
-        guard result.command_id.opaqueID == id.opaqueID,
-              ["accepted", "succeeded", "committed", "rejected", "failed", "unknown"].contains(result.command_outcome),
-              result.operation_id.map({ $0.isWireUUID }) != false,
-              (result.command_outcome != "accepted" || result.operation_id != nil) else {
-            throw ClientError.invalidResponse
-        }
-        self.id = id
-        outcome = result.command_outcome
-        operationID = result.operation_id
-        if enrollment, var envelope = try JSONSerialization.jsonObject(with: reply.body) as? [String: Any],
-           var data = envelope["data"] as? [String: Any], data.removeValue(forKey: "code") != nil {
-            guard firstSend, reply.noStore, outcome == "succeeded" else { throw ClientError.invalidResponse }
-            let handoff = try reply.privateData(PairingHandoff.self)
-            guard handoff.approvalID.isWireUUID, Data(base64URL: handoff.code, count: 32) != nil else {
-                throw ClientError.invalidResponse
-            }
-            pairingHandoff = handoff
-            envelope["data"] = data
-            body = try JSONSerialization.data(withJSONObject: envelope)
-        } else {
-            pairingHandoff = nil
-            body = reply.body
-        }
-    }
-}
-
 private extension HTTPReply {
     var ownerProofRefusal: ClientError? {
         guard response.statusCode == 403, response.mimeType == "application/json", noStore,
@@ -71,90 +16,7 @@ private extension HTTPReply {
     }
 }
 
-private struct Admission: Codable {
-    let command_id: String
-    let command_admission: String
-
-    func validate() throws {
-        guard command_id.isWireUUID, command_id.dropFirst(14).first == "4",
-              command_admission.isOpaqueHeader, command_admission.utf8.count <= 512 else {
-            throw ClientError.invalidResponse
-        }
-    }
-}
-
-private struct Journal: Codable {
-    enum MediaDecisionReceipt: String, Codable {
-        case awaitingLookup, committed, succeeded
-    }
-
-    struct Command: Codable {
-        let admission: Admission
-        let intent: OwnerIntent
-        var feature: CommandFeature? = nil
-        var settled: Bool? = nil
-        var decisionReceipt: MediaDecisionReceipt? = nil
-
-        var isLinkedMediaDecision: Bool { feature != nil && intent.method == "media_decide" }
-        var hasTerminalReceipt: Bool { settled == true || decisionReceipt == .committed || decisionReceipt == .succeeded }
-    }
-
-    struct Draft: Codable {
-        let target: DraftScope
-        let content: Data
-    }
-
-    var commands: [Command] = []
-    var drafts: [Draft] = []
-}
-
-public struct CommandFeature: Codable, Equatable, Sendable {
-    public let scope: DraftScope
-    public let content: Data?
-
-    public init(scope: DraftScope, content: Data? = nil) {
-        self.scope = scope
-        self.content = content
-    }
-}
-
 extension ChecklistClient {
-    private func journalAccount(_ scope: InstallationScope) -> String {
-        let fields = [scope.origin.description, scope.serverID, scope.incarnation, scope.authorityEpoch, scope.issuer, scope.issuerGeneration]
-        return "journal:" + Data(fields.joined(separator: "\n").utf8).sha256
-    }
-
-    private func journal(_ scope: InstallationScope) throws -> Journal {
-        guard let data = try storage.read(journalAccount(scope)) else { return Journal() }
-        return try JSONDecoder().decode(Journal.self, from: data)
-    }
-
-    private func save(_ journal: Journal, scope: InstallationScope) throws {
-        let data = try JSONEncoder().encode(journal)
-        guard journal.commands.filter({ $0.settled != true }).count <= 16,
-              journal.drafts.count <= 32, data.count <= 512 * 1024 else {
-            throw ClientError.journalFull
-        }
-        try storage.write(data, to: journalAccount(scope))
-    }
-
-    public func saveDraft(_ content: Data, target: DraftScope) throws {
-        try checkJournalTarget(target)
-        guard let scope = binding?.scope, (1...512).contains(target.form.utf8.count) else {
-            throw ClientError.pairingRequired
-        }
-        var value = try journal(scope)
-        value.drafts.removeAll { $0.target == target }
-        value.drafts.append(.init(target: target, content: content))
-        try save(value, scope: scope)
-    }
-
-    public func draft(for target: DraftScope) throws -> Data? {
-        try checkJournalTarget(target)
-        guard let scope = binding?.scope else { throw ClientError.pairingRequired }
-        return try journal(scope).drafts.first { $0.target == target }?.content
-    }
-
     /// By default, includes linked media decisions waiting for feature acknowledgement.
     public func pendingCommandIDs(awaitingReceiptOnly: Bool = false) throws -> [String] {
         guard let scope = binding?.scope else { return [] }
@@ -170,24 +32,44 @@ extension ChecklistClient {
             .map { ($0.admission.command_id, $0.feature?.content) }
     }
 
+    func exactFeatureCommand(_ intent: OwnerIntent, scope: InstallationScope) throws -> String {
+        try checkJournalTarget(intent.target)
+        guard binding?.scope == scope,
+              let command = try journal(scope).commands.first(where: { $0.feature?.scope == intent.target }),
+              command.feature == CommandFeature(scope: intent.target),
+              try command.intent.matches(intent)
+        else { throw ClientError.stale }
+        return command.admission.command_id
+    }
+
+    func retireExactTerminalFeature(_ intent: OwnerIntent, commandID: String, scope: InstallationScope) throws {
+        guard binding?.scope == scope, !commandFlights.contains(commandID.opaqueID)
+        else { throw ClientError.stale }
+        try retireFeature(intent.target, commandID: commandID, removeDraft: false) { command in
+            guard command.hasTerminalReceipt, command.feature == CommandFeature(scope: intent.target)
+            else { return false }
+            return try command.intent.matches(intent)
+        }
+    }
+
     public func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool = false) throws {
         try retireFeature(target, commandID: commandID, removeDraft: removeDraft) { $0.hasTerminalReceipt }
     }
 
     private func retireFeature(_ target: DraftScope, commandID: String, removeDraft: Bool,
-                               when canRetire: (Journal.Command) -> Bool) throws {
+                               when canRetire: (Journal.Command) throws -> Bool) throws {
         try checkJournalTarget(target)
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
         var value = try journal(scope)
         guard let index = value.commands.firstIndex(where: { $0.feature?.scope == target }),
               value.commands[index].admission.command_id.opaqueID == commandID.opaqueID,
-              canRetire(value.commands[index]) else { throw ClientError.stale }
+              try canRetire(value.commands[index]) else { throw ClientError.stale }
         value.commands.remove(at: index)
         if removeDraft { value.drafts.removeAll { $0.target == target } }
         try save(value, scope: scope)
     }
 
-    private func checkJournalTarget(_ target: DraftScope) throws {
+    func checkJournalTarget(_ target: DraftScope) throws {
         try ensureOpen()
         guard target.projectID.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.revoked }
     }
@@ -231,8 +113,42 @@ extension ChecklistClient {
         return try await submit(record, scope: scope, firstSend: true, verifyTarget: verifyTarget)
     }
 
+    package func sendReservedMediaChunk(
+        project: String, operation: String, chunk: String, commandID: String,
+        verifyTarget: @Sendable () async throws -> Void
+    ) async throws -> CommandReceipt {
+        guard !project.isEmpty, operation.isWireUUID, chunk.isWireUUID, commandID.isWireUUID else {
+            throw ClientError.invalidRequest
+        }
+        guard live, let scope = binding?.scope else { throw ClientError.stale }
+        let fields = ["project_id": project, "operation_id": operation, "chunk_id": chunk]
+        let intent = OwnerIntent(method: "media_bulk_apply", target: .init(projectID: project, form: "media-bulk:\(operation):\(chunk)"),
+                                 arguments: try JSONEncoder().encode(fields),
+                                 bodyFields: .init(commandID: true, projectID: true))
+        try await verifyCurrentAuthority()
+        guard live, binding?.scope == scope else { throw ClientError.stale }
+        let saved = try journal(scope)
+        if saved.commands.contains(where: { $0.admission.command_id.opaqueID == commandID.opaqueID }) {
+            return try await retryOwnerCommand(commandID, matching: intent, verifyTarget: verifyTarget)
+        }
+        try checkConflict(intent, feature: nil, in: saved)
+        let record = Journal.Command(admission: Admission(command_id: commandID, command_admission: nil), intent: intent)
+        return try await submit(record, scope: scope, firstSend: true, verifyTarget: verifyTarget)
+    }
+
     /// A 404 leaves the original intent pending unless a fresh read has superseded its saved context confirmation.
     public func recoverCommand(_ id: String, retiringSupersededContext target: DraftScope? = nil) async throws -> CommandReceipt? {
+        try await recoverCommand(id, retiringSupersededContext: target, rejectedCutoverOperation: nil)
+    }
+
+    func recoverRejectedCutoverCommand(_ id: String, operation: String) async throws -> CommandReceipt? {
+        guard operation.isWireUUID else { throw ClientError.invalidRequest }
+        return try await recoverCommand(id, retiringSupersededContext: nil, rejectedCutoverOperation: operation)
+    }
+
+    private func recoverCommand(
+        _ id: String, retiringSupersededContext target: DraftScope?, rejectedCutoverOperation: String?
+    ) async throws -> CommandReceipt? {
         try ensureOpen()
         guard id.isWireUUID, let scope = binding?.scope,
               let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID })
@@ -245,7 +161,7 @@ extension ChecklistClient {
         try checkJournalTarget(command.intent.target)
         let status = reply.response.statusCode
         noteRefusal(status, project: command.intent.target.projectID)
-        if status == 404 {
+        if status == 404 && (command.intent != CutoverBackup.intent || reply.isAuthoritativeCommandAbsence) {
             if let target {
                 try retireFeature(target, commandID: id, removeDraft: false) {
                     !commandFlights.contains(id.opaqueID) && !$0.hasTerminalReceipt && $0.feature?.content != nil &&
@@ -254,18 +170,25 @@ extension ChecklistClient {
             }
             return nil
         }
-        if [401, 410].contains(status) { try reply.validate() }
+        if [401, 404, 410].contains(status) { try reply.validate() }
         let receipt: CommandReceipt
         do {
             receipt = try CommandReceipt(reply: reply, id: id, enrollment: command.intent.isEnrollment)
         } catch where status == 403 {
             throw ClientError.outcomeUnknown(id)
         }
+        if let rejectedCutoverOperation {
+            guard receipt.terminal, receipt.outcome == "rejected",
+                  receipt.operationID.opaqueID == rejectedCutoverOperation.opaqueID,
+                  status == 409, reply.response.mimeType == "application/json", reply.noStore,
+                  reply.refusalCode == "OBJECT_EFFECT_UNPROVED"
+            else { throw ClientError.stale }
+        }
         if receipt.terminal { try finish(receipt, scope: scope) }
         return receipt
     }
 
-    /// Retry is an explicit continuation of the exact form, with a new presence challenge
+    /// Retry is an explicit continuation of the exact form, with a new signing challenge
     /// and the saved proof and ID. The caller revalidates the displayed target again.
     public func retryOwnerCommand(
         _ id: String, matching intent: OwnerIntent? = nil, verifyTarget: @Sendable () async throws -> Void
@@ -275,7 +198,7 @@ extension ChecklistClient {
                   let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID }),
                   try command.intent.matches(intent) else { throw ClientError.stale }
         }
-        if let receipt = try await recoverCommand(id), receipt.outcome != "unknown" { return receipt }
+        if let receipt = try await recoverCommand(id), receipt.outcome != "unknown" || intent == CutoverBackup.intent { return receipt }
         guard live, let scope = binding?.scope,
               let command = try journal(scope).commands.first(where: { $0.admission.command_id.opaqueID == id.opaqueID })
         else { throw ClientError.stale }
@@ -340,58 +263,6 @@ extension ChecklistClient {
         return receipt
     }
 
-    private func prepareSubmission(
-        _ record: Journal.Command, scope: InstallationScope, service: ServiceIdentity, stamp: UUID,
-        verifyTarget: @Sendable () async throws -> Void
-    ) async throws -> URLRequest {
-        let intent = record.intent
-        let id = record.admission.command_id
-        let project = intent.target.projectID
-        let fields = try intent.parts()
-
-        let digest = try commandDigest(intent: intent, normalized: fields.normalized)
-
-        var challengeFields = ["method": intent.method, "command_id": id, "payload_sha256": digest]
-        challengeFields["project_id"] = project
-        let challengeReply = try await post(["v1", "auth", "owner", "challenges"], fields: challengeFields, token: token())
-        try checkStamp(stamp)
-        noteRefusal(challengeReply.response.statusCode, project: project)
-        let challenge = try challengeReply.privateData(SigningChallenge.self)
-        let proof = try challenge.message(
-            at: origin, service: service, purpose: "owner_command", method: intent.method,
-            binding: .init(issuer: scope.issuer, generation: scope.issuerGeneration, project: project, command: id, digest: digest)
-        )
-        let signature: String
-        let accessToken: String
-        do {
-            let signer = try await authorizeOwnerSigning(reason: "Authorize this Checklist action.")
-            try checkStamp(stamp)
-            try await verifyTarget()
-            try checkStamp(stamp)
-            guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
-            accessToken = try token()
-            signature = try encodedSignature(for: proof.data, using: signer)
-        }
-        let path = intent.route ?? ["v1", "commands", intent.method]
-        var request = try http.request("POST", path, token: accessToken)
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
-        request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
-        request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
-        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id")
-        request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
-        if intent.idInBody {
-            guard var body = try JSONSerialization.jsonObject(with: fields.wire) as? [String: Any] else {
-                throw ClientError.invalidRequest
-            }
-            body["command_id"] = id
-            request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        } else {
-            request.httpBody = fields.wire
-        }
-        return request
-    }
-
     private func commandDigest(intent: OwnerIntent, normalized: Data) throws -> String {
         let project = intent.target.projectID
         let projectJSON = try project.map { try JSONEncoder().encode($0) } ?? Data("null".utf8)
@@ -423,42 +294,55 @@ extension ChecklistClient {
 }
 
 extension ChecklistClient {
-    public enum MediaRead: String, Sendable {
-        case publicationPreview = "media_publication_preview"
-        case originalLease = "media_original_read"
-    }
+    private func prepareSubmission(
+        _ record: Journal.Command, scope: InstallationScope, service: ServiceIdentity, stamp: UUID,
+        verifyTarget: @Sendable () async throws -> Void
+    ) async throws -> URLRequest {
+        let intent = record.intent
+        let id = record.admission.command_id
+        let project = intent.target.projectID
+        let fields = try intent.parts()
 
-    public func readMedia(_ operation: MediaRead, project: String, body: Data) async throws -> Projection {
-        try ensureOpen()
-        guard body.count <= 16 * 1024,
-              let fields = try JSONSerialization.jsonObject(with: body) as? [String: Any],
-              (fields["project_id"] as? String).opaqueID == project.opaqueID else {
-            throw ClientError.invalidRequest
-        }
-        let canonical = try CanonicalJSON.encode(body)
-        guard !deniedProjects.contains(project.opaqueID) else { throw ClientError.revoked }
-        guard let scope = binding?.scope else { throw ClientError.pairingRequired }
-        let stamp = authorityStamp
-        var request = try http.request("POST", ["v1", "commands", operation.rawValue], token: token())
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = canonical
-        let key = ProjectionKey(installation: scope,
-                                query: QueryIdentity(url: request.url!, projectID: project, generation: canonical.sha256))
-        let id = UUID()
-        guard reads[key] != nil || reads.count < 64 else { throw ClientError.stale }
-        reads[key]?.task.cancel()
-        let outgoing = request
-        let task = Task { [http] in try await http.exchange(outgoing) }
-        reads[key] = ActiveRead(id: id, task: task)
-        defer { if reads[key]?.id == id { reads[key] = nil } }
-        let reply = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
+        let digest = try commandDigest(intent: intent, normalized: fields.normalized)
+
+        var challengeFields = ["method": intent.method, "command_id": id, "payload_sha256": digest]
+        challengeFields["project_id"] = project
+        let challengeReply = try await post(["v1", "auth", "owner", "challenges"], fields: challengeFields, token: token())
         try checkStamp(stamp)
-        guard !deniedProjects.contains(project.opaqueID) else { throw ClientError.revoked }
-        guard reads[key]?.id == id else { throw ClientError.stale }
-        noteRefusal(reply.response.statusCode, project: project)
-        try reply.validate()
-        guard reply.noStore, reply.response.mimeType == "application/json" else { throw ClientError.invalidResponse }
-        try CanonicalJSON.validate(reply.body)
-        return Projection(body: reply.body, etag: nil)
+        noteRefusal(challengeReply.response.statusCode, project: project)
+        let challenge = try challengeReply.privateData(SigningChallenge.self)
+        let proof = try challenge.message(
+            at: origin, service: service, purpose: "owner_command", method: intent.method,
+            binding: .init(issuer: scope.issuer, generation: scope.issuerGeneration, project: project, command: id, digest: digest)
+        )
+        let signature: String
+        let accessToken: String
+        do {
+            let signer = try await authorizeOwnerSigning()
+            try checkStamp(stamp)
+            try await verifyTarget()
+            try checkStamp(stamp)
+            guard live, project.map({ !deniedProjects.contains($0.opaqueID) }) != false else { throw ClientError.stale }
+            accessToken = try token()
+            signature = try encodedSignature(for: proof.data, using: signer)
+        }
+        let path = intent.route ?? ["v1", "commands", intent.method]
+        var request = try http.request("POST", path, token: accessToken)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(id, forHTTPHeaderField: "Checklist-Command-Id")
+        request.setValue(record.admission.command_admission, forHTTPHeaderField: "Checklist-Command-Admission")
+        request.setValue(scope.issuer, forHTTPHeaderField: "Checklist-Device-Id")
+        request.setValue(challenge.challenge_id, forHTTPHeaderField: "Checklist-Challenge-Id")
+        request.setValue(signature, forHTTPHeaderField: "Checklist-Signature")
+        if intent.idInBody {
+            guard var body = try JSONSerialization.jsonObject(with: fields.wire) as? [String: Any] else {
+                throw ClientError.invalidRequest
+            }
+            body["command_id"] = id
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        } else {
+            request.httpBody = fields.wire
+        }
+        return request
     }
 }

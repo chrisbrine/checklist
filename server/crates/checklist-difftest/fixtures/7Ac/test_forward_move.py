@@ -1,6 +1,6 @@
 """Offline move ordering, isolation, and discard boundaries."""
 
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 import json
 from pathlib import Path
 import os
@@ -16,8 +16,10 @@ from confirmation import confirm_owner
 from evidence import Directory, MOVE_FILESYSTEMS, Refusal, canonical, decode, sha, sync_local, write_json
 from garage import Garage, probe_key
 from garage_durability import SETTINGS
+from move_progress import PreserveVerification
 from postgres import require_isolated
-from rehearsal import check_bucket_provision, operate, workspace_lock
+from sealed_inventory import write_manifest
+from rehearsal import check_bucket_provision, operate, preflight_source, workspace_lock
 from rehearsal_metrics import stamp, step_metrics
 from s5_forward import key_pair, signing_endpoint
 from test_verify import Fixture, HEX
@@ -26,7 +28,7 @@ from verify import check_preserved_capture
 
 DESTINATION = {"server": str(uuid4()), "incarnation": str(uuid4()), "build": HEX,
                "endpoint": "https://garage.invalid", "bucket": "fictional-move"}
-PHASES = ("provision", "capture", "export", "import", "verification", "approval", "promotion")
+PHASES = ("capture", "export", "provision", "import", "verification", "approval", "promotion")
 
 
 class ForwardMove(Fixture):
@@ -38,7 +40,7 @@ class ForwardMove(Fixture):
         self.preserved.mkdir(mode=0o700)
         (self.preserved / "checklist.sqlite").write_bytes(b"preserved")
         (self.preserved / "settings.json").write_bytes(b"unchanged")
-        commands = ("source_offline", "capture", "export", "provision", "garage_durability", "db_import",
+        commands = ("source_offline", "capture", "export", "preflight_import", "provision", "garage_durability", "db_import",
                     "begin_verification", "promote", "discard")
         self.profile = {"scratch": str(self.scratch), "preserved": {"root": str(self.preserved)},
                         "commands": {name: [name] for name in commands},
@@ -61,6 +63,7 @@ class ForwardMove(Fixture):
         for name in ("check_preserved_capture", "capture_material"):
             stack.enter_context(patch(f"rehearsal.{name}", return_value={"capture": HEX}))
         stack.enter_context(patch("rehearsal.verify", side_effect=self.verify))
+        self.preflight = stack.enter_context(patch("rehearsal.preflight_source"))
         self.graph = stack.enter_context(patch("rehearsal.require_current_graph"))
         stack.enter_context(patch("rehearsal.postgres"))
         self.isolation = stack.enter_context(patch("rehearsal.require_isolated"))
@@ -82,20 +85,32 @@ class ForwardMove(Fixture):
 
     @contextmanager
     def garage_hook(self, _action, env, _lock):
-        phases = iter(("preflight", "before_promotion"))
+        phases = iter(("preflight", "after_probe", "before_readback", "after_readback", "before_promotion"))
         process = Mock()
         process.stdout.readline.side_effect = lambda _limit: canonical(
             self.hook([next(phases)], env, "garage_durability", _lock)) + b"\n"
         yield process
 
     def hook(self, action, env, phase, _lock):
+        if phase == "preflight_import":
+            entries = [{"stream": "records/records--session.ndjson", "ordinal": 1,
+                        "reason": "source identity cannot be represented in PostgreSQL"}]
+            if self.fail_at != phase:
+                entries = []
+            return {"manifest_sha256": env["MOVE_VERIFY_MANIFEST_SHA256"], "importer_build": HEX,
+                    "refusals": {"total": len(entries), "entries": entries}}
         event = action[-1] if phase == "garage_durability" else phase
         self.events.append(event)
         if phase == "export":
             bundle = Path(env["MOVE_VERIFY_BUNDLE"])
             bundle.mkdir(mode=0o700)
-            write_json(bundle / "manifest.json", {"files": []})
+            write_manifest(bundle, {
+                "families": [], "files": [], "managed_inventory": [], "format": "checklist-move", "version": 1,
+                "schema_version": 6, "captured_at": "", "event_head": "0", "sqlite_event_high_water": "0",
+                "source_fingerprint": HEX, "source_fence_id": "", "source_incarnation": "", "exporter_build": "fixture",
+            })
         if phase == "provision":
+            self.assertEqual(env["MOVE_VERIFY_IMPORTER_BUILD"], HEX)
             self.live.add(env["MOVE_VERIFY_ATTEMPT"])
         if event == self.fail_at:
             raise KeyboardInterrupt
@@ -113,12 +128,12 @@ class ForwardMove(Fixture):
             return measurement(env["MOVE_VERIFY_INVOCATION"], env["MOVE_VERIFY_MANIFEST_SHA256"])
         elif phase == "garage_durability":
             return {"attempt": env["MOVE_VERIFY_ATTEMPT"], "bucket_id": env["MOVE_VERIFY_GARAGE_BUCKET_ID"],
-                    "phase": event, "synced": True,
+                    "phase": event, "synced": event in {"preflight", "before_promotion"},
                     "storage": {"settings": SETTINGS | {"metadata_dir": "/var/lib/garage/meta",
                                                         "data_dir": "/var/lib/garage/data"},
                                 "node": "b" * 64 if self.drift_at == event else HEX,
                                 "directories": [[1, 1], [1, 2]], "config_sha256": HEX, "container": HEX,
-                                "started": "2026-12-03T00:00:00Z"}}
+                                "process": [81, 1000]}}
         return {
             "source_offline": {"stopped": True, "checkpointed": True, "launch_agent_disabled": self.source_offline,
                                "newest_protected_backup_copy": True,
@@ -133,7 +148,12 @@ class ForwardMove(Fixture):
                           "garage_probe": garage_probe(env.get("MOVE_VERIFY_GARAGE_PROBE", ""))},
         }.get(phase, {})
 
-    def verify(self, _profile, *, identity):
+    def verify(self, _profile, *, identity=None, source_only=False, preflight=False):
+        if source_only:
+            self.assertTrue(preflight)
+            if self.fail_at == "source_projection":
+                raise Refusal("source projection differs from SQLite")
+            return {"status": "source_verified"}
         self.events.append("verify")
         if self.fail_at == "verify":
             raise Refusal("fixture independent verification failure")
@@ -197,11 +217,13 @@ class ForwardMove(Fixture):
             self.assertEqual(list(self.scratch.iterdir()), [])
         self.assertEqual(self.events, ["source_offline", "source_offline"])
 
-    def test_rehearsal_checks_provision_then_runs_and_discards(self):
+    def test_rehearsal_finishes_source_checks_before_provision_and_discards(self):
         outcome = self.run_move("rehearse")
         self.assertEqual(tuple(outcome["phases"]), PHASES[:5])
-        self.assertEqual(self.events, ["source_offline", "provision", "preflight", "capture", "source_offline", "export",
-                                       "db_import", "begin_verification", "verify", "source_offline",
+        self.assertEqual(outcome["phases"]["provision"]["observed"]["garage_storage"]["process"], [81, 1000])
+        self.assertEqual(self.events, ["source_offline", "capture", "source_offline", "export",
+                                       "provision", "preflight", "after_probe", "db_import", "begin_verification",
+                                       "before_readback", "verify", "after_readback", "source_offline",
                                        "before_promotion", "discard"])
         self.assertFalse(self.live)
         self.assertFalse(list(self.scratch.glob("attempt-*")))
@@ -214,6 +236,9 @@ class ForwardMove(Fixture):
         self.assertLess(self.events.index("owner_approval"), self.events.index("promote"))
         self.assertLess(self.events.index("owner_approval"), self.events.index("before_promotion"))
         self.assertLess(self.events.index("before_promotion"), self.events.index("promote"))
+        self.assertEqual(self.events[self.events.index("after_readback"):],
+                         ["after_readback", "source_offline", "owner_approval",
+                          "before_promotion", "promote", "source_offline"])
         self.assertEqual(self.live, {outcome["attempt"]})
         self.graph.assert_called_once()
         self.delta.assert_called_once()
@@ -225,19 +250,20 @@ class ForwardMove(Fixture):
             self.run_move("rehearse")
 
     def test_every_interrupted_phase_discards_and_retry_starts_at_capture(self):
-        for phase in ("capture", "export", "provision", "preflight", "db_import", "begin_verification", "verify",
+        for phase in ("capture", "export", "provision", "preflight", "after_probe", "db_import",
+                      "begin_verification", "before_readback", "verify", "after_readback",
                       "owner_approval", "before_promotion", "promote"):
             with self.subTest(phase=phase):
                 self.fail_at = phase
                 with self.assertRaises((KeyboardInterrupt, Refusal)):
                     self.run_move("cutover")
-                self.assertEqual(self.events[-1], "discard")
+                self.assertEqual(self.events[-1], phase if phase in ("capture", "export") else "discard")
                 self.assertFalse(self.live)
                 self.assertFalse(list(self.scratch.glob("attempt-*")))
                 self.events.clear()
                 self.fail_at = None
                 self.run_move("rehearse")
-                self.assertEqual(self.events[:4], ["source_offline", "provision", "preflight", "capture"])
+                self.assertEqual(self.events[:5], ["source_offline", "capture", "source_offline", "export", "provision"])
 
     def test_changed_garage_deployment_cannot_promote(self):
         self.drift_at = "before_promotion"
@@ -267,6 +293,21 @@ class ForwardMove(Fixture):
         self.assertFalse(self.live)
         self.assertFalse(list(self.scratch.glob("attempt-*")))
 
+    def test_parked_import_remains_intact_across_a_normal_rerun(self):
+        with (patch("rehearsal.Move.verification",
+                    side_effect=PreserveVerification("operator run window reached")),
+              self.assertRaises(PreserveVerification)):
+            self.run_move("cutover")
+        attempt, = self.scratch.glob("attempt-*")
+        self.assertEqual(self.live, {attempt.name})
+        self.assertTrue((attempt / "retained-import.json").is_file())
+        self.assertNotIn("discard", self.events)
+        self.events.clear()
+        with self.assertRaisesRegex(Refusal, "retained for explicit verification recovery"):
+            self.run_move("cutover")
+        self.assertEqual(self.live, {attempt.name})
+        self.assertFalse(self.events)
+
     def test_failed_publication_and_failed_discard_are_reaped_on_the_next_run(self):
         def publication(path, value):
             write_json(path, value)
@@ -283,7 +324,7 @@ class ForwardMove(Fixture):
         self.events.clear()
         self.fail_at = None
         self.run_move("rehearse")
-        self.assertEqual(self.events[:2], ["discard", "source_offline"])
+        self.assertEqual(self.events[:5], ["source_offline", "capture", "source_offline", "export", "discard"])
         self.assertFalse(self.live)
         self.assertFalse(attempt.exists())
 
@@ -405,7 +446,7 @@ class ForwardMove(Fixture):
         self.assertEqual(self.events, [])
         self.assertTrue(self.run_move("cutover")["already_completed"])
 
-    def test_stale_attempt_is_discarded_before_the_next_capture(self):
+    def test_stale_attempt_is_discarded_before_the_next_provision(self):
         attempt = "attempt-" + str(uuid4())
         interrupted = self.scratch / attempt
         interrupted.mkdir(mode=0o700)
@@ -413,7 +454,7 @@ class ForwardMove(Fixture):
         (interrupted / "bundle").mkdir()
         self.live.add(attempt)
         result = self.run_move("rehearse")
-        self.assertEqual(self.events[:2], ["discard", "source_offline"])
+        self.assertEqual(self.events[:5], ["source_offline", "capture", "source_offline", "export", "discard"])
         self.assertNotEqual(result["attempt"], attempt)
         self.assertFalse(interrupted.exists())
         self.assertFalse(self.live)
@@ -424,16 +465,80 @@ class ForwardMove(Fixture):
         write_json(stale / "cutover.fsync.json", {"marker_sha256": "1" * 64})
         self.events.clear()
         self.run_move("rehearse")
-        self.assertEqual(self.events[0], "discard")
+        self.assertEqual(self.events[:5], ["source_offline", "capture", "source_offline", "export", "discard"])
         self.assertFalse(stale.exists())
 
     def test_source_changes_before_promotion_cannot_publish_a_cutover(self):
         self.drift_at = "owner_approval"
         with self.assertRaisesRegex(Refusal, "preserved Swift bytes changed"):
             self.run_move("cutover")
-        self.assertNotIn("promote", self.events)
+        self.assertIn("promote", self.events)
+        self.delta.assert_called_once()
         self.assertFalse(self.live)
         self.assertFalse(list(self.scratch.glob("attempt-*")))
+
+    def test_source_refusal_keeps_workspace_and_destination_untouched(self):
+        capture, _, _ = self.legacy("exportable")
+        source = self.preserved / "checklist.sqlite"
+        shutil.copyfile(capture / "database.sqlite", source)
+        record = {"id": "note", "project_id": "fixture-project", "revision": 1, "body": "A\0B"}
+        with closing(sqlite3.connect(source)) as db, db:
+            db.create_collation("checklist_storage_v2", collation)
+            db.execute("INSERT INTO records(id,type,project_id,revision,data) VALUES(?,?,?,?,?)",
+                       ("note", "message", "fixture-project", 1, canonical(record).decode()))
+        before = source.read_bytes()
+        self.preflight.side_effect = preflight_source
+        with self.assertRaisesRegex(Refusal, 'source values cannot be moved.*"/data/body"'):
+            operate(self.profile, HEX, "cutover")
+        self.assertEqual(self.events, ["source_offline"])
+        self.assertFalse(self.live)
+        self.assertFalse(list(self.scratch.iterdir()))
+        self.assertEqual(source.read_bytes(), before)
+
+    def test_managed_source_refusal_happens_before_any_provisioning(self):
+        with patch("rehearsal.check_managed_projection", side_effect=Refusal("objects.object_key exceeds bound")):
+            with self.assertRaisesRegex(Refusal, "objects.object_key"):
+                self.run_move("cutover")
+        self.assertEqual(self.events, ["source_offline", "capture", "source_offline", "export"])
+        self.assertFalse(self.live)
+        self.assertFalse(list(self.scratch.glob("attempt-*")))
+
+    def test_independent_projection_disagreement_refuses_before_provisioning(self):
+        self.fail_at = "source_projection"
+        with self.assertRaisesRegex(Refusal, "source projection differs from SQLite"):
+            self.run_move("cutover")
+        self.assertEqual(self.events, ["source_offline", "capture", "source_offline", "export"])
+        self.assertFalse(self.live)
+
+    def test_importer_refusal_stops_before_provisioning(self):
+        self.fail_at = "preflight_import"
+        with self.assertRaisesRegex(Refusal, r'source rows cannot be imported: .*"total":1'):
+            self.run_move("cutover")
+        self.assertEqual(self.events, ["source_offline", "capture", "source_offline", "export"])
+        self.assertFalse(self.live)
+
+    def test_managed_source_refusal_does_not_discard_an_interrupted_attempt(self):
+        outcome = self.run_move("cutover")
+        stale = self.scratch / outcome["attempt"]
+        write_json(stale / "cutover.fsync.json", {"marker_sha256": "1" * 64})
+        self.events.clear()
+        with patch("rehearsal.check_managed_projection", side_effect=Refusal("objects.object_key exceeds bound")):
+            with self.assertRaisesRegex(Refusal, "objects.object_key"):
+                self.run_move("rehearse")
+        self.assertEqual(self.events, ["source_offline", "capture", "source_offline", "export"])
+        self.assertEqual(self.live, {outcome["attempt"]})
+        self.assertEqual(list(self.scratch.glob("attempt-*")), [stale])
+
+    def test_source_refusal_does_not_discard_an_interrupted_attempt(self):
+        outcome = self.run_move("cutover")
+        stale = self.scratch / outcome["attempt"]
+        write_json(stale / "cutover.fsync.json", {"marker_sha256": "1" * 64})
+        self.events.clear()
+        self.preflight.side_effect = Refusal("source values cannot be moved")
+        with self.assertRaisesRegex(Refusal, "source values cannot be moved"):
+            self.run_move("rehearse")
+        self.assertEqual(self.events, ["source_offline"])
+        self.assertTrue(stale.exists())
 
     def test_any_sqlite_sidecar_refuses_the_source(self):
         for suffix in ("-wal", "-shm", "-journal"):
@@ -502,17 +607,17 @@ class ForwardMove(Fixture):
         self.assertIsNone(retry["stop_to_durable_ns"])
 
     def test_preflight_checks_source_launch_agent_and_destination_service(self):
-        for property_name in ("source_offline", "service_stopped"):
+        for property_name, forbidden in (("source_offline", "capture"), ("service_stopped", "db_import")):
             with self.subTest(property_name=property_name):
                 setattr(self, property_name, False)
                 self.events.clear()
                 with self.assertRaises(Refusal):
                     self.run_move("cutover")
-                self.assertNotIn("capture", self.events)
+                self.assertNotIn(forbidden, self.events)
                 setattr(self, property_name, True)
 
     def test_checks_refuse_role_session_graph_and_service_read_failures(self):
-        for gate, forbidden in ((self.isolation, "capture"), (self.graph, "promote"), (self.delta, "discard")):
+        for gate, forbidden in ((self.isolation, "db_import"), (self.graph, "promote"), (self.delta, "discard")):
             with self.subTest(gate=gate):
                 gate.side_effect = Refusal("fixture gate refused")
                 self.events.clear()

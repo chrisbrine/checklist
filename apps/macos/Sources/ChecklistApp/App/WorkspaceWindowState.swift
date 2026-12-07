@@ -1,0 +1,85 @@
+import ChecklistOwner
+import ChecklistTransport
+import ChecklistWatchCore
+import Foundation
+import Observation
+
+@MainActor @Observable
+final class WorkspaceWindowState {
+    let windowID: UUID?
+    let preferences: UserDefaults
+    let watcher: WatchModel
+    let inbox: OwnerInboxModel
+    let agents: AgentsModel
+    var destination = WorkspaceDestination.tickets
+    var sheet: WorkspaceSheet?
+    var inboxLink: OwnerInboxLink?
+    var noteLink: OwnerNoteLink?
+
+    private static let navigationKey = "workspace.navigation.v1"
+    private var synchronizedScope: InstallationScope?
+    private weak var synchronizedClient: ChecklistClient?
+
+    init(windowID: UUID?, preferences: UserDefaults) {
+        self.windowID = windowID
+        self.preferences = preferences
+        watcher = WatchModel(windowID: windowID)
+        inbox = OwnerInboxModel(windowID: windowID)
+        agents = AgentsModel(windowID: windowID)
+    }
+
+    var captureDraftKey: String { windowID?.uuidString.lowercased() ?? "primary" }
+
+    var navigation: WorkspaceWindowNavigation { .init(destination: destination, watcher: watcher) }
+
+    var restoreKey: WorkspaceWindowRestoreKey {
+        .init(status: watcher.status, hasRoster: watcher.projects.value != nil, client: watcher.client.map(ObjectIdentifier.init))
+    }
+
+    func restoreNavigation() async {
+        if !watcher.available {
+            synchronizedScope = nil
+            synchronizedClient = nil
+            destination = .tickets
+        }
+        let before = navigation
+        guard watcher.status == .current, let client = watcher.client, watcher.projects.value != nil,
+              let scope = try? await client.currentScope() else { return }
+        guard !Task.isCancelled, watcher.client === client, watcher.status == .current,
+              let projects = watcher.projects.value else { return }
+        guard synchronizedClient !== client || synchronizedScope != scope else { return }
+        synchronizedScope = scope
+        synchronizedClient = client
+        guard navigation == before else { saveNavigation(); return }
+        if let navigation = WorkspaceWindowSnapshot.read(preferences.data(forKey: Self.navigationKey), installation: scope) {
+            destination = navigation.restore(watcher, visibleProjects: projects)
+        }
+    }
+
+    func saveNavigation() {
+        guard watcher.status == .current, watcher.client === synchronizedClient,
+              let synchronizedScope else { return }
+        let snapshot = WorkspaceWindowSnapshot(installation: synchronizedScope, navigation: navigation)
+        if let data = try? JSONEncoder().encode(snapshot) { preferences.set(data, forKey: Self.navigationKey) }
+    }
+
+    func openInbox(project: String, kind: String, id: String) {
+        guard let target = OwnerInboxTarget(project: project, kind: kind, id: id) else { return }
+        inboxLink = OwnerInboxLink(target: target)
+        destination = .needsYou
+    }
+
+    func openTicket(_ ticket: WatchID) {
+        if let project = watcher.projects.value?.first(where: { $0.id.project.opaqueID == ticket.project.opaqueID }) {
+            watcher.selectProject(project.id)
+        }
+        destination = .tickets
+        watcher.open(.ticket(ticket), from: .search)
+    }
+}
+
+struct WorkspaceWindowRestoreKey: Equatable {
+    let status: StreamStatus
+    let hasRoster: Bool
+    let client: ObjectIdentifier?
+}

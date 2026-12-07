@@ -1,0 +1,155 @@
+import ChecklistTransport
+import Foundation
+import UserNotifications
+
+@MainActor
+public final class DesktopAlertDelivery: NSObject, UNUserNotificationCenterDelegate {
+    public let preferences: DesktopAlertPreferences
+    private let center: UNUserNotificationCenter
+    private let open: (StorageLink) -> Void
+    private var installation: String?
+    private var preferencesInstallation: String?
+    private var planner = DesktopAlertPlanner()
+    private var routes: [String: AlertNotificationRoute] = [:]
+    private var latest: [DesktopAlertSignal] = []
+    private var opening: AlertNotificationRoute?
+    private var generation = UUID()
+    private var restoredInstallation: String?
+
+    public init(preferences: DesktopAlertPreferences, open: @escaping (StorageLink) -> Void) {
+        self.preferences = preferences
+        self.open = open
+        center = .current()
+        super.init()
+        center.delegate = self
+    }
+
+    public func update(_ signals: [DesktopAlertSignal], installation: String, preferencesInstallation: String) async {
+        let newScope = self.installation != installation
+        if newScope { clear(); self.installation = installation }
+        self.preferencesInstallation = preferencesInstallation
+        latest = signals
+        let snapshot = UUID()
+        generation = snapshot
+        let status = await center.notificationSettings().authorizationStatus
+        guard current(snapshot) else { return }
+        let allowed = status == .authorized || status == .provisional
+        if restoredInstallation != installation { await restoreDelivered(generation: snapshot, authorized: allowed) }
+        guard current(snapshot) else { return }
+        let plan = planner.update(signals, preferences: preferences, installation: preferencesInstallation, authorized: allowed)
+        remove(plan.remove.map {
+            AlertNotificationRoute.identifier(project: $0.project, id: $0.id, kind: $0.kind, installation: installation)
+        })
+        routePendingClick()
+        for signal in plan.send {
+            guard current(snapshot) else { return }
+            await deliver(signal, installation: installation, generation: snapshot)
+        }
+    }
+
+    package func setProjectDefaults(_ values: [OpaqueID: String]) {
+        preferences.updateProjectDefaults(values)
+    }
+
+    public func preferencesChanged() async {
+        if let installation, let preferencesInstallation {
+            await update(latest, installation: installation, preferencesInstallation: preferencesInstallation)
+        }
+    }
+
+    public func clear() {
+        generation = UUID()
+        remove(Array(routes.keys))
+        installation = nil
+        preferencesInstallation = nil
+        latest = []
+        restoredInstallation = nil
+        planner = DesktopAlertPlanner()
+    }
+
+    func signals(for installation: String) -> [DesktopAlertSignal] {
+        self.installation == installation ? latest : []
+    }
+
+    public func revoke(project: String) {
+        generation = UUID()
+        latest.removeAll { $0.project == project }
+        remove(routes.compactMap { $0.value.project == project ? $0.key : nil })
+        if opening?.project == project { opening = nil }
+    }
+
+    private func current(_ snapshot: UUID) -> Bool { generation == snapshot && !Task.isCancelled }
+
+    private func restoreDelivered(generation: UUID, authorized: Bool) async {
+        let delivered = await center.deliveredNotifications()
+        guard current(generation), let installation, let preferencesInstallation else { return }
+        let eligible = authorized ? latest.filter { preferences.allows($0, installation: preferencesInstallation) } : []
+        let records = Dictionary(eligible.map {
+            (AlertNotificationRoute(installation: installation, signal: $0).identifier, $0)
+        }, uniquingKeysWith: { _, latest in latest })
+        for notification in delivered where notification.request.identifier.hasPrefix("checklist.") {
+            let id = notification.request.identifier
+            let payload = notification.request.content.userInfo["route"] as? Data
+            if let signal = records[id], let route = AlertNotificationRoute.decode(payload, identifier: id),
+               route.authorizedTarget(installation: installation, eligible: [signal]) != nil {
+                routes[id] = route
+                planner.didSend(signal)
+            } else {
+                remove([id])
+            }
+        }
+        restoredInstallation = installation
+    }
+
+    private func deliver(_ signal: DesktopAlertSignal, installation: String, generation: UUID) async {
+        let route = AlertNotificationRoute(installation: installation, signal: signal)
+        guard let payload = try? JSONEncoder().encode(route) else { return }
+        let content = UNMutableNotificationContent()
+        content.title = signal.kind == .needsYou ? "Checklist · Needs You" : "Checklist · Delivery needs attention"
+        content.body = signal.kind == .needsYou ? "Open the item in Checklist." : "Open Checklist for the delivery receipt."
+        content.userInfo = ["route": payload]
+        let id = route.identifier
+        routes[id] = route
+        do {
+            try await center.add(.init(identifier: id, content: content, trigger: nil))
+            if current(generation) {
+                planner.didSend(signal)
+            } else if routes[id] == nil {
+                remove([id])
+            }
+        } catch { if routes[id] == route { routes[id] = nil } }
+    }
+
+    private func remove(_ identifiers: [String]) {
+        guard !identifiers.isEmpty else { return }
+        center.removePendingNotificationRequests(withIdentifiers: identifiers)
+        center.removeDeliveredNotifications(withIdentifiers: identifiers)
+        for id in identifiers { routes[id] = nil }
+    }
+
+    private func routePendingClick() {
+        guard let route = opening, let installation, let preferencesInstallation else { return }
+        opening = nil
+        let eligible = latest.filter { preferences.allows($0, installation: preferencesInstallation) }
+        guard let target = route.authorizedTarget(installation: installation, eligible: eligible) else { return }
+        remove([route.identifier])
+        open(target)
+    }
+
+    nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                                    didReceive response: UNNotificationResponse) async {
+        guard response.actionIdentifier == UNNotificationDefaultActionIdentifier else { return }
+        let request = response.notification.request
+        guard let route = AlertNotificationRoute.decode(request.content.userInfo["route"] as? Data,
+                                                        identifier: request.identifier) else { return }
+        await MainActor.run {
+            opening = route
+            routePendingClick()
+        }
+    }
+
+    nonisolated public func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                                    willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .list]
+    }
+}

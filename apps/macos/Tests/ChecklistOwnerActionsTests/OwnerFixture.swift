@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 final class OwnerFixture: @unchecked Sendable {
@@ -40,7 +40,8 @@ final class OwnerFixture: @unchecked Sendable {
         return replacement
     }
 
-    func withSession(_ test: (InstallationScope) async throws -> Void) async throws {
+    func withSession(isolation: isolated (any Actor)? = #isolation,
+                     _ test: (InstallationScope) async throws -> Void) async throws {
         defer { server.close() }
         _ = try await client.probe()
         device.permit()
@@ -105,11 +106,11 @@ private struct PresenceDevice: DeviceSigning {
     let device: SoftwareDevice
     let onPresence: @Sendable () -> Void
 
-    func publicKey(in account: String) throws -> Data { try device.publicKey(in: account) }
+    func publicKey(in installation: OwnerInstallation) throws -> Data { try device.publicKey(in: installation) }
 
-    func authorizeSigning(in account: String, reason: String) async throws -> sending DeviceSigner {
-        if reason == "Authorize this Checklist action." { onPresence() }
-        return try await device.authorizeSigning(in: account, reason: reason)
+    func authorizeSigning(in installation: OwnerInstallation, ownerAction: Bool) async throws -> sending DeviceSigner {
+        if ownerAction { onPresence() }
+        return try await device.authorizeSigning(in: installation, ownerAction: ownerAction)
     }
 }
 

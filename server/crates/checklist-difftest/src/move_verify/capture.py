@@ -1,7 +1,6 @@
 """Reread the original Swift capture and match its independent file inventory."""
 
 from contextlib import contextmanager
-from collections import Counter
 from dataclasses import dataclass
 import re
 import fcntl
@@ -15,6 +14,8 @@ from uuid import UUID
 from evidence import Directory, canonical, checksum, decode, digest_file, directory_entries, exact, require, sha
 
 
+from move_limits import LIMITS
+from move_progress import pulse
 from record_contract import time
 
 
@@ -117,7 +118,7 @@ class Capture:
         """Hash every declared source byte, including symlink text."""
         with Directory(self.root) as directory:
             check_sidecars(directory)
-            require(directory.json("manifest.json")[1] == self.manifest_sha, "capture manifest changed")
+            require(directory.json("manifest.json", LIMITS["capture_manifest_bytes"])[1] == self.manifest_sha, "capture manifest changed")
             if not defer_database:
                 checksum(directory, "database.sqlite", self.file_proof())
             files = read_managed(directory, self.manifest, missing_files=missing_files, check_links=check_links)
@@ -155,10 +156,16 @@ def compare_sqlite(source, capture):
         "schema version": "PRAGMA user_version",
     }
     queries.update({name: f"SELECT rowid,* FROM {name} ORDER BY rowid" for name in sorted(CAPTURE_TABLES)})
-    for name, sql in queries.items():
-        original, snapshot = source.execute(sql), capture.execute(sql)
-        for left, right in zip_longest(original, snapshot):
-            require(exact(left, right), f"protected capture differs from preserved SQLite {name}")
+    factories = source.text_factory, capture.text_factory
+    source.text_factory = capture.text_factory = bytes
+    try:
+        for name, sql in queries.items():
+            original, snapshot = source.execute(sql), capture.execute(sql)
+            for left, right in zip_longest(original, snapshot):
+                require(left == right and tuple(map(type, left)) == tuple(map(type, right)),
+                        f"protected capture differs from preserved SQLite {name}")
+    finally:
+        source.text_factory, capture.text_factory = factories
 
 
 @contextmanager
@@ -172,7 +179,7 @@ def open_capture(root, fence, approved):
             data = marker_fd.read(16385)
             require(len(data) <= 16384 and sha(data) == approved, "source fence digest differs")
             marker = decode(data)
-            manifest, manifest_digest = capture.json("manifest.json")
+            manifest, manifest_digest = capture.json("manifest.json", LIMITS["capture_manifest_bytes"])
             require(marker["format"] == "checklist-source-fence" and exact(marker["version"], 1)
                     and marker["source_manifest_sha256"] == manifest_digest, "source fence lineage differs")
             require(manifest["kind"] == "checklist-store-snapshot" and type(manifest["format"]) is int and manifest["format"] in (1, 2, 3)
@@ -184,14 +191,12 @@ def open_capture(root, fence, approved):
             require(sha(marker_fd.read(16385)) == approved, "source fence bytes changed")
 
 
-def unpack_strings(items):
+def expanded_strings(items):
     previous = b""
-    values = []
     for prefix, suffix in items:
         require(type(prefix) is int and 0 <= prefix <= len(previous), "invalid inventory prefix")
         previous = previous[:prefix] + suffix.encode()
-        values.append(previous.decode("utf-8"))
-    return values
+        yield previous.decode("utf-8")
 
 
 def at(items, index):
@@ -204,7 +209,7 @@ def descriptors(manifest):
     if manifest["format"] == 1:
         yield from values
         return
-    pool = unpack_strings(values["strings"])
+    pool = list(expanded_strings(values["strings"]))
     for path, kind, expected, size, executable, link, content, *authorities in values["entries"]:
         actual, length = at(values["contents"], content)
         descriptor = {"relativePath": at(pool, path), "kind": at(pool, kind),
@@ -220,7 +225,7 @@ def descriptors(manifest):
         yield {"descriptor": descriptor, "sha256": at(pool, actual), "size": length}
 
 
-def read_managed(root, manifest, prefix="managed/", *, missing_files=(), check_links=True):
+def read_managed(root, manifest, prefix="managed/", *, missing_files=(), check_links=True, live_source=False):
     paths, links = {}, {}
     for entry in descriptors(manifest):
         descriptor = entry["descriptor"]
@@ -238,10 +243,14 @@ def read_managed(root, manifest, prefix="managed/", *, missing_files=(), check_l
         else:
             require(kind == "file" and exact(descriptor.get("expectedSize", expected[0]), expected[0]), "managed file descriptor differs")
             with root.regular(prefix + loc) as stream:
-                executable = bool(os.fstat(stream.fileno()).st_mode & 0o111)
-                require(exact(executable, descriptor["executable"]), "managed executable mode differs")
+                # Backup files have private storage permissions. The sealed
+                # descriptor retains the original executable flag.
+                if live_source:
+                    executable = bool(os.fstat(stream.fileno()).st_mode & 0o111)
+                    require(exact(executable, descriptor["executable"]), "managed executable mode differs")
                 require(exact(digest_file(stream, expected[0]), expected), "file length or SHA-256 differs")
         paths[loc] = (loc, kind, descriptor["executable"], *expected, sorted(descriptor["authorities"]))
+        pulse("managed-capture", "files", every=8192)
     if check_links:
         omitted = dict(missing_files)
         graph = links | {path: target for path, target in omitted.items() if target is not None}
@@ -277,10 +286,13 @@ def inventory_absences(manifest):
     unavailable = manifest["unavailable"]
     if manifest["format"] == 3:
         reasons = unavailable["reasons"]
-        authorities = unpack_strings((prefix, suffix) for _reason, prefix, suffix in unavailable["entries"])
-        unavailable = [{"authority": authority, "reason": at(reasons, item[0])}
-                       for item, authority in zip(unavailable["entries"], authorities, strict=True)]
-    return Counter((item["authority"], item["reason"]) for item in unavailable)
+        entries = unavailable["entries"]
+        authorities = expanded_strings((prefix, suffix) for _reason, prefix, suffix in entries)
+        for item, authority in zip(entries, authorities, strict=True):
+            yield authority, at(reasons, item[0])
+    else:
+        for item in unavailable:
+            yield item["authority"], item["reason"]
 
 
 def preserved_tree(config):
@@ -304,6 +316,7 @@ def preserved_inventory(root, database):
             if path != database:
                 mode = item.stat(follow_symlinks=False).st_mode
                 result.append((path, mode, *preserved_file(root, path, mode)))
+                pulse("original-tree", "files", every=8192)
     return result
 
 

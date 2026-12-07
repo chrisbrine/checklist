@@ -66,18 +66,30 @@ fn requires_the_exact_inline_deletion_audit() {
 }
 
 #[test]
-fn defaults_kept_attachments_only_when_the_legacy_audit_omits_them() {
-    let fixture = Fixture::new("media-inline-legacy-kept");
-    fixture.succeeds("output");
-    let results = fixture.rows("output", "commands--retained");
-    let reply = &results
-        .iter()
-        .find(|row| row["body"]["result"]["byte_deletion_receipt_id"] == "fixture-receipt")
-        .unwrap()["body"]["result"];
-    assert_eq!(reply["kept_attachments"], serde_json::json!([]));
-
+fn keeps_each_historical_inline_reply_shape_without_rewriting_it() {
+    for (case, kept) in [
+        ("media-inline-legacy-kept", Some(serde_json::json!([]))),
+        ("media-inline-legacy-kept-missing", None),
+    ] {
+        let fixture = Fixture::new(case);
+        fixture.succeeds("output");
+        let results = fixture.rows("output", "commands--retained");
+        let reply = &results
+            .iter()
+            .find(|row| row["body"]["result"]["byte_deletion_receipt_id"] == "fixture-receipt")
+            .unwrap()["body"]["result"];
+        assert_eq!(reply.get("kept_attachments"), kept.as_ref());
+        let jobs = fixture.rows("output", "records--storage_job");
+        let audit = &jobs
+            .iter()
+            .find(|row| row["key"][0] == "fixture-receipt")
+            .unwrap()["body"]["data"]["deletion"];
+        assert!(audit.get("kept_attachments").is_none());
+    }
     for case in [
-        "media-inline-legacy-kept-missing",
+        "media-inline-legacy-kept-extra",
+        "media-inline-legacy-kept-null",
+        "media-inline-explicit-kept-missing",
         "media-inline-null-kept-audit",
     ] {
         Fixture::new(case).refuses(

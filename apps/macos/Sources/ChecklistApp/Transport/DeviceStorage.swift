@@ -3,103 +3,52 @@ import Foundation
 import LocalAuthentication
 import Security
 
-protocol PrivateStorage: Sendable {
-    func read(_ account: String) throws -> Data?
-    func write(_ data: Data, to account: String) throws
-}
-
-struct KeychainStorage: PrivateStorage {
-    let service: String
-    let accessGroup: String
-    private func query(_ account: String) -> [CFString: Any] {
-        [
-            kSecClass: kSecClassGenericPassword, kSecAttrAccount: account,
-            kSecAttrService: service, kSecUseDataProtectionKeychain: true,
-            kSecAttrAccessGroup: accessGroup, kSecAttrSynchronizable: false,
-        ]
-    }
-
-    func read(_ account: String) throws -> Data? {
-        var fields = query(account)
-        fields[kSecReturnData] = true
-        fields[kSecMatchLimit] = kSecMatchLimitOne
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(fields as CFDictionary, &result)
-        if status == errSecItemNotFound { return nil }
-        guard status == errSecSuccess, let data = result as? Data else { throw ClientError.keychain(status) }
-        return data
-    }
-
-    func write(_ data: Data, to account: String) throws {
-        var fields = query(account)
-        let status = SecItemUpdate(fields as CFDictionary, [kSecValueData: data] as CFDictionary)
-        if status == errSecSuccess { return }
-        guard status == errSecItemNotFound else { throw ClientError.keychain(status) }
-        fields[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-        fields[kSecValueData] = data
-        let added = SecItemAdd(fields as CFDictionary, nil)
-        guard added == errSecSuccess else { throw ClientError.keychain(added) }
-    }
-
-
-}
-
 typealias DeviceSigner = (Data) throws -> Data
 
 protocol DeviceSigning: Sendable {
-    func publicKey(in account: String) throws -> Data
-    func authorizeSigning(in account: String, reason: String) async throws -> sending DeviceSigner
+    func publicKey(in installation: OwnerInstallation) throws -> Data
+    func authorizeSigning(in installation: OwnerInstallation, ownerAction: Bool) async throws -> sending DeviceSigner
 }
 
 struct EnclaveDevice: DeviceSigning {
-    let storage: any PrivateStorage
+    let storage: OwnerDeviceStore
 
-    private struct Key: Codable {
-        let publicKey: Data
-        let sealedReference: Data
-    }
+    static let protection = kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String
+    static let flags: SecAccessControlCreateFlags = [.privateKeyUsage]
 
-    private final class SigningPresence {
-        let context = LAContext()
-
-        deinit { context.invalidate() }
-    }
-
-    private func signingAccessControl() throws -> SecAccessControl {
-        guard let access = SecAccessControlCreateWithFlags(
-            nil, kSecAttrAccessibleWhenUnlockedThisDeviceOnly, [.privateKeyUsage, .userPresence], nil
-        ) else { throw ClientError.presenceRequired }
-        return access
-    }
-
-    func publicKey(in account: String) throws -> Data {
-        if let key = try storage.read(account) {
-            return try JSONDecoder().decode(Key.self, from: key).publicKey
+    func publicKey(in installation: OwnerInstallation) throws -> Data {
+        if let key = try storage.read(installation)?.key { return key.publicKey }
+        let record = try storage.update(installation) { record in
+            if record.key == nil { record.key = try Self.makeSigningKey() }
         }
-        guard SecureEnclave.isAvailable else { throw ClientError.presenceRequired }
-        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: signingAccessControl())
-        let value = Key(publicKey: key.publicKey.x963Representation, sealedReference: key.dataRepresentation)
-        try storage.write(JSONEncoder().encode(value), to: account)
-        return value.publicKey
+        guard let key = record.key else { throw ClientError.pairingRequired }
+        return key.publicKey
     }
 
-    func authorizeSigning(in account: String, reason: String) async throws -> sending DeviceSigner {
-        guard let data = try storage.read(account) else { throw ClientError.pairingRequired }
-        let record = try JSONDecoder().decode(Key.self, from: data)
-        let presence = SigningPresence()
-        presence.context.touchIDAuthenticationAllowableReuseDuration = 0
-        do {
-            try await presence.context.evaluateAccessControl(signingAccessControl(), operation: .useKeySign, localizedReason: reason)
-        } catch { throw ClientError.presenceRequired }
-        // A key operation after target verification must never prompt again.
-        presence.context.interactionNotAllowed = true
+    static func makeSigningKey() throws -> OwnerDeviceRecord.Key {
+        guard SecureEnclave.isAvailable, let access = SecAccessControlCreateWithFlags(
+            nil, protection as CFString, flags, nil
+        ) else { throw ClientError.signingUnavailable }
+        let key = try SecureEnclave.P256.Signing.PrivateKey(accessControl: access, authenticationContext: noninteractive())
+        return .init(publicKey: key.publicKey.x963Representation, sealedReference: key.dataRepresentation)
+    }
+
+    static func noninteractive() -> LAContext {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        return context
+    }
+
+    func authorizeSigning(in installation: OwnerInstallation, ownerAction: Bool) async throws -> sending DeviceSigner {
+        guard let record = try storage.read(installation)?.key else { throw ClientError.pairingRequired }
         return { message in
             do {
                 let key = try SecureEnclave.P256.Signing.PrivateKey(
-                    dataRepresentation: record.sealedReference, authenticationContext: presence.context
+                    dataRepresentation: record.sealedReference, authenticationContext: Self.noninteractive()
                 )
+                guard key.publicKey.x963Representation == record.publicKey else { throw ClientError.invalidProof }
                 return try key.signature(for: message).rawRepresentation
-            } catch { throw ClientError.presenceRequired }
+            } catch { throw ClientError.signingUnavailable }
         }
     }
 }

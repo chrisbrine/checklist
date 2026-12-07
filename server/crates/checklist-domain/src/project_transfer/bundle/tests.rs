@@ -83,3 +83,38 @@ fn unsafe_paths_and_unexpected_stage_entries_cannot_select_bytes() {
         "IMPORT_SHAPE_INVALID"
     );
 }
+
+#[test]
+fn json_number_project_import_admits_retained_source_fields() {
+    type NumberCase<'a> = (String, bool, Option<&'a str>, bool, Option<&'a str>);
+    let fixture = include_str!("../../../../checklist-api-base/tests/fixtures/json-numbers.json");
+    let cases: Vec<NumberCase<'_>> = serde_json::from_str(fixture).unwrap();
+    let exact = serde_json::from_str::<Value>("1.00").unwrap()
+        != serde_json::from_str::<Value>("1.0").unwrap();
+    for (token, accepted, _, _, spelling) in cases {
+        let document = format!(
+            r#"{{"format":"checklist-project","schema_version":1,"project":{{"detail":[{token}]}}}}"#
+        );
+        let stage = Stage {
+            document: document.into_bytes(),
+            files: Vec::new(),
+        };
+        let result = Bundle::read(stage, "checklist-project/1");
+        if !accepted {
+            assert_eq!(result.unwrap_err(), "IMPORT_SHAPE_INVALID", "{token}");
+            continue;
+        }
+        let retained = exact.then_some(spelling.unwrap_or(&token));
+        assert_retained_number(&result.unwrap(), &token, retained);
+    }
+}
+
+fn assert_retained_number(bundle: &Bundle, token: &str, retained: Option<&str>) {
+    let detail = &bundle.document["project"]["detail"];
+    assert_eq!(&bundle.entries[0].payload["detail"], detail);
+    let decoded: Value = serde_json::from_str(&format!("[{token}]")).unwrap();
+    assert_eq!(detail, &decoded, "{token}");
+    if let Some(retained) = retained {
+        assert_eq!(detail.to_string(), format!("[{retained}]"), "{token}");
+    }
+}

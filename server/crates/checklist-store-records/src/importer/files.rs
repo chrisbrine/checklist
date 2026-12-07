@@ -6,7 +6,7 @@ use std::{
     io,
     os::fd::{AsRawFd, FromRawFd},
     os::unix::ffi::OsStrExt,
-    path::{Component, Path, PathBuf},
+    path::{Component, Path},
 };
 
 #[cfg(target_os = "macos")]
@@ -61,13 +61,4 @@ impl Root {
         }
         open(&self.0, path.as_bytes(), false)
     }
-}
-
-/// ExactStorage takes a path. Reopen the pinned file, never the supplied name.
-pub(super) fn descriptor_path(file: &File) -> PathBuf {
-    #[cfg(target_os = "linux")]
-    let directory = "/proc/self/fd";
-    #[cfg(target_os = "macos")]
-    let directory = "/dev/fd";
-    Path::new(directory).join(file.as_raw_fd().to_string())
 }

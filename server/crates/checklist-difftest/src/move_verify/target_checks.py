@@ -6,6 +6,7 @@ import re
 
 from derived import DERIVED_READS, VIEW_READS, verify_derived
 from evidence import canonical, decode, exact, require
+from move_limits import LIMITS
 from postgres import literal, relation
 from received import verify_received
 from record_contract import wire_integer
@@ -106,7 +107,7 @@ def verify_payloads(db, referenced):
             if ordinal is not None:
                 require(exact(ordinal, seen), "payload part order differs")
                 chunk = bytes.fromhex(data)
-                require(len(chunk) == min(262_144, size - bytes_), "payload part size differs")
+                require(len(chunk) == min(LIMITS["payload_part_bytes"], size - bytes_), "payload part size differs")
                 digest.update(chunk)
                 seen += 1
                 bytes_ += len(chunk)
@@ -136,6 +137,17 @@ def verify_application(db, ledger):
     return reports
 
 
+OVERVIEW_SOURCE = """
+     FROM expected h JOIN expected p ON p.kind='projects'
+          AND p.key=json_array(h.fields->>'$.project_id')
+     LEFT JOIN expected t ON t.kind='tickets'
+          AND t.key=json_array(h.fields->>'$.project_id',h.fields->>'$.task_id')
+     WHERE h.kind='human_requests' AND h.fields->>'$.state'
+           NOT IN ('answered','canceled','cancelled','superseded','resolved')
+     ORDER BY CAST(h.fields->>'$.storage_order' AS INTEGER)
+"""
+
+
 APPLICATION_READS = [
     ("overview_requests", """
      SELECT json_build_array(h.project_id,h.id,COALESCE(t.key,''),p.name)
@@ -145,14 +157,7 @@ APPLICATION_READS = [
      ORDER BY h.storage_order
      """, """
      SELECT json_array(h.fields->>'$.project_id',h.fields->>'$.id',COALESCE(t.fields->>'$.key',''),p.fields->>'$.name')
-     FROM expected h JOIN expected p ON p.kind='projects'
-          AND p.key=json_array(h.fields->>'$.project_id')
-     LEFT JOIN expected t ON t.kind='tickets'
-          AND t.key=json_array(h.fields->>'$.project_id',h.fields->>'$.task_id')
-     WHERE h.kind='human_requests' AND h.fields->>'$.state'
-           NOT IN ('answered','canceled','cancelled','superseded','resolved')
-     ORDER BY CAST(h.fields->>'$.storage_order' AS INTEGER)
-     """),
+     """ + OVERVIEW_SOURCE),
     ("ticket_facets", """
      WITH members AS (
        SELECT t.project_id,t.id,t.status_id FROM checklist.tickets t
@@ -304,6 +309,7 @@ RELATION_EXCLUSIONS = {
 
 EMPTY_RELATIONS = {
     "agents_scope_revision": "Destination-local cursor revisions begin at the empty frontier.",
+    "event_partition_retirement_approvals": "Partition retirement approval belongs to this installation.",
     "ticket_search_grams": "Unused derived index starts empty.",
 }
 for reason, names in (

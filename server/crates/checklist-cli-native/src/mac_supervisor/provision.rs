@@ -30,6 +30,9 @@ use std::{
 use tokio::{io::BufReader, sync::Mutex, time::timeout};
 use uuid::Uuid;
 
+mod codex_exec;
+pub(super) use codex_exec::CodexExec;
+
 pub(super) const DIRECTORY: &str = "/Library/ChecklistMachine";
 const APP: &str = "/Applications/Checklist.app/Contents/MacOS/ChecklistApp";
 const MAX_FILE: u64 = 64 * 1024;
@@ -41,6 +44,7 @@ struct Config {
     installation: Installation,
     ca_pem: Option<String>,
     grants: Vec<Grant>,
+    cli_installation: Option<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -79,19 +83,45 @@ impl Config {
             .next()
             .filter(|_| matches.next().is_none())
             .ok_or_else(|| io::Error::other("Mac launch has no unique workspace grant"))?;
-        let (provider, scope) = grant.provider.binding();
+        grant.binding(launch.canonical_conversation()?)
+    }
+
+    fn desktop_grant(
+        &self,
+        owner: (u32, u32),
+        provider: Provider,
+        workspace: &Path,
+    ) -> io::Result<&Grant> {
+        let mut matches = self.grants.iter().filter(|grant| {
+            (
+                grant.provider,
+                grant.uid,
+                grant.gid,
+                grant.workspace_path.as_path(),
+            ) == (provider, owner.0, owner.1, workspace)
+        });
+        matches
+            .next()
+            .filter(|_| matches.next().is_none())
+            .ok_or_else(|| io::Error::other("Mac app has no unique workspace grant"))
+    }
+}
+
+impl Grant {
+    fn binding(&self, conversation: Uuid) -> io::Result<BrokerBinding> {
+        let (provider, scope) = self.provider.binding();
         let mut binding = BrokerBinding {
             provider: provider.into(),
             binding_scope: scope.into(),
-            native_installation: launch.installation.to_string(),
-            conversation: launch.canonical_conversation()?.to_string(),
+            native_installation: self.native_installation.to_string(),
+            conversation: conversation.to_string(),
             subagent: None,
             parent_session: None,
-            workspace_id: grant.workspace_id.clone(),
-            root_ref: grant.root_ref.clone(),
-            root_fingerprint: grant.root_fingerprint,
-            roles: grant.roles.clone(),
-            capabilities: grant.capabilities.clone(),
+            workspace_id: self.workspace_id.clone(),
+            root_ref: self.root_ref.clone(),
+            root_fingerprint: self.root_fingerprint,
+            roles: self.roles.clone(),
+            capabilities: self.capabilities.clone(),
         };
         binding
             .capabilities
@@ -101,9 +131,7 @@ impl Config {
             .map_err(|_| io::Error::other("invalid Mac workspace grant"))?;
         Ok(binding)
     }
-}
 
-impl Grant {
     fn matches(&self, launch: &VerifiedLaunch) -> bool {
         (self.uid, self.gid) == (launch.process.uid, launch.process.gid)
             && self.provider == launch.provider
@@ -139,7 +167,7 @@ pub(super) struct Store {
     config: Config,
     key: Vec<u8>,
     rotation: Mutex<()>,
-    peers: PeerMutex<BTreeSet<u32>>,
+    peers: PeerMutex<BTreeSet<Uuid>>,
 }
 
 impl Store {
@@ -156,17 +184,17 @@ impl Store {
         })
     }
 
-    pub(super) fn claim_peer(&self, uid: u32) -> io::Result<Workload<'_>> {
+    pub(super) fn claim_peer(&self, conversation: Uuid) -> io::Result<Workload<'_>> {
         let mut peers = self
             .peers
             .lock()
             .map_err(|_| io::Error::other("Mac workload ledger unavailable"))?;
-        if !peers.insert(uid) {
-            return Err(io::Error::other("Mac workload already has a broker"));
+        if !peers.insert(conversation) {
+            return Err(io::Error::other("Mac conversation already has a broker"));
         }
         Ok(Workload {
             peers: &self.peers,
-            uid,
+            conversation,
         })
     }
 
@@ -179,6 +207,33 @@ impl Store {
     }
 
     pub(super) fn grant(&self, launch: &VerifiedLaunch) -> io::Result<BrokerBinding> {
+        self.current_config()?.grant(launch)
+    }
+
+    pub(super) fn desktop_installation(
+        &self,
+        provider: Provider,
+        (uid, gid): (u32, u32),
+        workspace: &Path,
+    ) -> io::Result<Uuid> {
+        Ok(self
+            .current_config()?
+            .desktop_grant((uid, gid), provider, workspace)?
+            .native_installation)
+    }
+
+    pub(super) fn codex_grant(
+        &self,
+        owner: (u32, u32),
+        workspace: &Path,
+        thread: Uuid,
+    ) -> io::Result<BrokerBinding> {
+        self.current_config()?
+            .desktop_grant(owner, Provider::Codex, workspace)?
+            .binding(thread)
+    }
+
+    fn current_config(&self) -> io::Result<Config> {
         let current: Config = read_json("config.json")?;
         if current.origin != self.origin()
             || current.installation != self.config.installation
@@ -186,7 +241,7 @@ impl Store {
         {
             return Err(io::Error::other("Mac supervisor installation changed"));
         }
-        current.grant(launch)
+        Ok(current)
     }
 
     pub(super) async fn credentials(&self) -> io::Result<Value> {
@@ -264,14 +319,14 @@ impl Store {
 }
 
 pub(super) struct Workload<'a> {
-    peers: &'a PeerMutex<BTreeSet<u32>>,
-    uid: u32,
+    peers: &'a PeerMutex<BTreeSet<Uuid>>,
+    conversation: Uuid,
 }
 
 impl Drop for Workload<'_> {
     fn drop(&mut self) {
         if let Ok(mut peers) = self.peers.lock() {
-            peers.remove(&self.uid);
+            peers.remove(&self.conversation);
         }
     }
 }

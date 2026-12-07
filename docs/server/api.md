@@ -8,6 +8,8 @@ errors with its domain group. The route manifest below is exhaustive for the sou
 and shim, including gated and retired methods. Documented representations and aliases are
 called out. A role sees only its enabled tools; absence from a catalog grants no call bypass.
 
+The server and CLI keep and store exact JSON number text without rounding digits. The decoder may normalize exponent spelling. JSON requests and staged project import documents reject numbers that cannot round to a finite binary64 value. They also reject the reserved object keys `$serde_json::private::Number` and `$serde_json::private::RawValue` at any depth. These failures use the existing invalid-JSON or invalid import error. Integer readers treat `-0` as zero, including for JSON-RPC IDs and revisions. Canonicalization for signed inputs refuses integers that cannot safely round-trip through its binary64 representation.
+
 ## HTTP resources
 
 Routes use their specified authentication. Liveness is public. Ready and metrics are
@@ -25,6 +27,10 @@ On both ticket list routes, pass the compound ticket view as `filter={"view": �
 encoded as above. Percent-encode spaces in ticket search text as `%20`. A plus
 in the query is literal. The legacy raw `view` parameter still accepts form-encoded
 query values, including `+` for spaces.
+For media item pages and counts, the compound object carries item predicates
+and an optional `list` object. For approved examples and rework preview, it
+carries `examples` and `items` respectively. The shared transient arena admits
+decoded query JSON before parsing. Exhaustion returns HTTP 429.
 
 | HTTP surface | Class | Access and result |
 |---|---|---|
@@ -32,7 +38,7 @@ query values, including `+` for spaces.
 | `GET /health/ready`, `GET /readyz`, `GET /metrics` | Operator | Dependency readiness and private metrics. |
 | `GET /v1/service` | Client | Pre-pairing installation identity, authority epoch, version and enabled capabilities. |
 | `GET /v1/workspace/bootstrap` | Client | Authenticated project projection and its event cursor. |
-| `GET /v1/workspace` | Client | Owner-device request and Needs You projection with `surface=requests`. |
+| `GET /v1/workspace` | Client | Owner-device Needs You, Activity, Overview, and admission projections. |
 | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Client | A scoped resource. The manifest lists other typed resources. |
 | `GET /v1/queries/{name}`, `POST /v1/commands/{name}` | Manifest | These are route families. Forward only concrete names assigned a class by the manifest. |
 | `POST /v1/command-admissions` | Client | Mint a new command UUID and its admission proof for an authenticated logical principal. Empty request body. |
@@ -45,7 +51,7 @@ query values, including `+` for spaces.
 | `GET /v1/projects/{project_id}/exports/{export_id}/parts/{part_id}` | Client | The current owner grant and `manifest_sha256` authorize a short-lived URL for this exact portable part. |
 | `POST /v1/host/observations`, `POST /v1/host/deliveries/lease`, `POST /v1/host/deliveries/{delivery_id}/result` | Client | Machine-only native evidence, bounded lease and exact fenced result. The [T3 adapter](#t3-code-host-adapter) reuses these routes. |
 | `GET /v1/events`, `POST /mcp` | Client | Application SSE and MCP Streamable HTTP, respectively. |
-| `GET /mcp`, `DELETE /mcp` | Client, legacy MCP only | Enabled and negotiated compatibility profile with valid session headers and current enrolled authority. |
+| `GET /mcp`, `DELETE /mcp` | Compatibility only | Negotiated legacy session with valid headers and current enrolled authority on a separately mounted compatibility handler. |
 
 Strong ETags include the decimal revision and an opaque digest of installation ID, store
 incarnation, authority epoch, issuer/scope and generation, representation parameters and
@@ -58,7 +64,8 @@ current revision for existing write preconditions. A 304 preserves the covered s
 media reads and complete intake reads require an exact current scoped tag.
 
 Require `Cache-Control: no-store` on every response with a live capability, claim token,
-challenge, credential, authorized file URL or cursor. Other scoped reads may use
+challenge, credential, authorized file URL or cursor, except the ticket page cursors
+described below. Other scoped reads may use
 `private, no-cache`. Capability-bearing responses and their redirects never undergo
 conditional reuse. A successful command or status read may project a fresh handle with
 current authorization. The durable receipt contains only a typed reference and outcome.
@@ -86,6 +93,64 @@ Responses use `Cache-Control: no-store`. Omitting the owner inbox selector
 uses the request-only projection. Workspace bootstrap remains the route for
 project and event-stream bootstrap.
 
+To search Human Requests, add nonempty `text` (up to 4,000 bytes) to
+`surface=requests`. Matching covers request text, messages visible to the owner
+and saved responses. An optional `project_id` must have a live owner grant.
+Select `owner_inbox_status=open` (the default), `snoozed` or `answered`.
+Results use the `owner_inbox` envelope with an exact filtered `total`, up to 50
+rows and query-bound `next_cursor` and `previous_cursor`. The search keeps the
+status's normal visibility rules. Media and enrollment items remain available
+through their existing projections.
+
+`GET /v1/workspace?surface=activity` accepts optional `project_id`, `text`,
+`limit` (1–50), and `cursor`. A project selector requires a live grant and can
+select an archived project. The default covers the owner's active projects.
+The search matches event kind and reason case-insensitively, including the kind
+with underscores rendered as spaces. The response contains `workspace_version: 1`,
+`surface: "activity"`, `rows`, exact filtered `total`, `has_more`,
+`next_cursor`, and `previous_cursor`. Rows show the newest visible project
+events first and include their exact ID, project, kind, time and up to 256
+characters of the recorded reason. Installation-only events and other
+payload fields are omitted. Pages carry the original event cutoff and bind
+the normalized query, owner device, project grants, active project coverage,
+and retention window. A changed binding returns `CURSOR_RESET` while the
+requested project is still authorized. Responses use `Cache-Control: no-store`.
+
+`GET /v1/workspace?surface=overview` returns `workspace_version: 1`,
+`surface: "overview"`, and initial group pages in `groups`. Use an optional
+live `project_id` grant to select a project. The groups include exact project ticket
+counts, ready tickets for pickup, queued review gates, work attention, and the
+latest three verdicts per project. A UTC
+`since` adds tickets still Done whose recorded completion is newer than the cutoff.
+The initial pages contain up to five pickup or review tickets per group,
+12 recent verdicts and 20 completions. Fetch a focused page with
+`surface=project_counts`, `needs_pickup`, `needs_review`, `needs_active`, `needs_quiet`,
+`needs_recovery`, `recent_reviews`, or `completed_since`.
+Each project count row has `id`, `project_id` and `ticket_count`. The count covers current Overview
+tickets and includes zero-count projects. The combined response includes the first 20 project counts.
+Work pages include up to five rows each in the combined response. They use the ticket's
+active attempt, current session and grant state, recorded waits, and the attempt's
+checkpoint and accepted-child progress. An active agent attempt without a reported wait
+becomes quiet after 30 minutes without a checkpoint or substantive progress. Blocked tickets
+and attempts with ended, revoked or unresolved handlers appear in recovery attention. Rows
+with a recorded active attempt expose a bounded `active_work` summary. Claim changes
+and native closure keep their existing authority requirements.
+Focused pages accept `limit` (1–50) and `cursor`. Keep the same `since` on
+every completion page. Each group reports its exact total and previous and
+next cursors. The cursor fences the group's ordered projection as well as
+the live owner grant and query. These reads do not grant work, review or
+host authority. Responses use `Cache-Control: no-store`.
+
+`GET /v1/workspace?surface=admission` returns the installation's effective
+`write_admission` (`writable` or `read_only`), the last recoverable successful
+change, an exact `pending_count`, and up to 20 queued or running operations.
+The authenticated owner's original-device receipts define the feed within
+live project grants and the current store incarnation. Pending operations must
+still match the current project grant generation. Select an exact project with
+`project_id`. Use `command_status` or `operation_get` for the full receipt and
+its authorized result. The feed returns IDs, methods, states and dates.
+Responses use `Cache-Control: no-store`.
+
 Rows carry `kind`, `id`, `project_id`, `project_name`, `title`, `status` and
 available ticket metadata. A linked owner review uses the review request ID as
 `id` and gives the Human Request as `request_id`. Media rows carry `round_id`,
@@ -110,6 +175,10 @@ against that size and digest before signing for the target. Inline entries
 do not need an object-read lease.
 
 The owner request detail adds `owner_actions` and `inspection_targets`.
+Saved responses include their exact `continuation_message_id` when a single
+matching note belongs to the same project, ticket, request and response.
+Imported responses use their retained owner note provenance. A missing
+or ambiguous note leaves the response without a delivery link.
 An owner context read without agent selectors resolves the Human Request's
 exact review target and returns `task`, `review_request`, `target_manifest`
 and `direction_cursor`. A key or machine grant approval still uses the existing
@@ -123,7 +192,7 @@ resource table, auth list and manifest. A placeholder is one validated path
 segment. The **Manifest** aliases above add no entries. **Operator** HTTP paths
 stay on the internal listener, and **Shim private** paths stay on the private
 host ingress. The route registry rejects conflicting class assignments for an
-exact pair. Keep each pair's auth checks. Nalgrove serves only `POST /mcp`.
+exact pair. Keep each pair's auth checks. Nalgrove serves only modern `POST /mcp`.
 Match the raw path before decoding and reject alternate encoded route aliases.
 Each auth path below has class **Client** and allows only POST.
 
@@ -378,9 +447,40 @@ unadorned scoped list. The closed view has required `surface`, `status_filter`,
 Per-project calls without a view return exactly
 `{tasks,total,has_more,next_cursor,previous_cursor}`. With a view, return
 `{schema_version:1,tickets_page:{query_key,content_cursor,tasks,scoped_count,matched_count,has_more,next_cursor,previous_cursor,triages,ordinary_ids,projects,statuses,tags,epics,filter_triages,outstanding_request_count,human_task_count,overview_requests,overview_request_count,service}}`.
+
+Both HTTP list routes return summary ticket rows, including Triage members in
+`tickets_page.tasks`. A row carries `id`, `project_id`, `key`, `title`,
+`revision`, `status_id`, `status_name`, `status_category`, `status_reason`,
+`priority`, `kind`, `readiness` and `tags` with ID, name and color.
+It includes `epic_id`, `triage_id`, `triage_name`, `triage_entered_at`, the
+kind of `planned_assignee`, and the labels `assignee_display`, `holder_display`
+and `orchestrator_display` when available. `active_attention` and `work_health`
+carry flags. `prerequisite_blockers` is empty or contains one
+`{"required":true,"satisfied":false}` indicator. `attachment_count` counts
+linked attachments. Owner calls also include `note_count` and `request_count`.
+`created_at`, `updated_at`, `closed_at`, `order`, `archived` and `trashed`
+describe placement in the list. Missing optional values may be omitted. The
+inherited `fields` selector returns the requested fields that are present in
+the summary and always retains ID, key and revision.
+
+The list search still uses the stored text and its existing visibility rules.
+`GET /v1/projects/{project_id}/tickets/{task_ref}` provides the full ticket,
+including the brief and acceptance. The app calls it when a ticket opens.
+MCP `task_list` and its named compatibility read retain the full row projection
+and their existing field selection.
+
 Retain the source projection's ancillary facets, header and member shapes. Header and
 ticket units spend distinct page slots; counts count distinct tickets, with and without
-the original facets/text respectively. Include a header-only match wherever the Swift
+the original facets/text respectively. Ticket pages are bounded by row count. The app
+requests 25 rows and reads the complete response at any byte size. Clients should request
+the next page as the reader approaches the end. Both HTTP lists send
+`Cache-Control: private, no-cache` and a strong, scoped ETag for first and
+continuation pages. A matching `If-None-Match` returns 304 after the server checks
+current authority and any submitted cursor. Each 200 has its own tag, bound to the
+grant generation, query, cursor and content fence. On pages that carry cursors,
+tags revalidate only in their hour of issue so clients refresh the tokens before
+they expire. Pages containing
+Overview Human Request forms use `no-store`. Include a header-only match wherever the Swift
 Tickets or Archived view does. Overview and Trash omit Triage units. Preserve the Swift
 sort/group order, including localized Triage labels, timestamp/ID ties and the original
 storage order where used. The cursor seals the offset, ordered project set, scope and
@@ -544,11 +644,10 @@ Apply normal scope and revocation rules to all reads and events.
 
 ## MCP transport
 
-Serve one HTTPS endpoint `/mcp`. Support protocol 2026-07-28 by POST, with its protocol
-headers and request metadata; for this profile return 405 on GET and forbid protocol
-sessions. Reply with JSON or a request-scoped SSE result. Also support the 2025-11-25
-and 2025-03-26 initialization paths for existing clients in a separate compatibility
-handler at the same path, selected by the protocol initialization/header rules. For legacy
+The client listener serves protocol 2026-07-28 by POST at `/mcp` with its protocol
+headers and request metadata. It refuses legacy requests and protocol session headers.
+Reply with JSON or a request-scoped SSE result. A separately mounted compatibility
+handler supports 2025-11-25 and 2025-03-26. For legacy
 calls negotiate capabilities and protocol at initialize, bind a random MCP session to the
 authenticated issuer/generation and implement GET/DELETE only for this handler. Keep legacy
 state bounded to the transport and expire idle sessions after 30 min. None of these protocol
@@ -562,6 +661,7 @@ and expiry/refresh handling; the endpoint provides no interactive OAuth flow.
 transport if the client supports it, otherwise reload after a scope/generation change.
 `tools/call` goes through the same typed dispatch and authorization as HTTP. Return the
 existing MCP success/error envelope as structured output and the compatible text content.
+When a tool accepts `project_id`, a supplied value must be a valid project identifier.
 Tool/domain failures set `isError`; malformed JSON-RPC, unsupported protocol headers and
 unknown RPC methods use protocol errors. Retain `checklist://service/status` and
 `checklist://projects` with current auth and setup behavior. A disconnected verified workspace
@@ -621,6 +721,27 @@ from the enrolled caller. A note grants no authority or assignment and
 creates no new conversation. An eligible native relay can wake an existing
 thread under its own gate.
 
+For an explicit agent-to-session send to a pickup-only enrollment, the primary
+commits a Checklist system note for the sender alongside the original queued
+inbox copy. The sender reads it through the ordinary scoped inbox. Its
+`delivery_notice` records the original `message_id`, exact
+`recipient_session_id`, `reason: "not_connected"` and
+`delivery_status: "saved_for_pickup"`. An exact command replay returns the
+original receipt. Later pickup of either copy produces no new notice. Current
+desktop enrollments qualify live effects on their machine's dispatch pass.
+
+When Codex or Claude reports `result.kind: "refused"` for an admitted desktop
+delivery, the primary keeps the original inbox copy available for pickup.
+In the same transaction it queues one Checklist system note to the original
+sender with `reason: "route_refused"` and the same `delivery_notice` fields.
+The sender can receive it on an eligible native route or read it through scoped
+MCP pickup.
+Repeated results and refusals of another copy of the same message add no
+notice. Timeouts, uncertain writes, successful results and system notes
+produce no notice. When an older send lacks the saved sender authority, or
+the original sender generation, grant or scoped inbox is no longer current,
+the primary records the reason privately on the refusal result.
+
 | Swift method/tool | HTTP route or disposition | Source |
 |---|---|---|
 | Agents groups and received | `GET /v1/agents`; `GET /v1/agents/{session_id}/received`. Owner-device-only, 6B registrar. | App |
@@ -646,7 +767,7 @@ thread under its own gate.
 | `codex_hook_pickup` | `GET /v1/host/hooks/codex/pickup`. Private shim hook scope only. | Shim IPC |
 | `command_status` | `GET /v1/commands/{command_id}` | Catalog, App |
 | `history_list` | `GET /v1/projects/{project_id}/history` | Catalog, App |
-| `human_request_answer` | `POST /v1/commands/human_request_answer`. A file answer carries `files: [{file_request_id, object_refs: [{object_id, object_version, sha256}]}]` with exact published owner uploads on the request ticket. `partial: true` keeps the request pending. | App |
+| `human_request_answer` | `POST /v1/commands/human_request_answer`. A file answer carries `files: [{file_request_id, object_refs: [{object_id, object_version, sha256}]}]` with exact published owner uploads on the request ticket. Questions that set `optional_explanation: true` accept a separate `explanation` on that file-answer entry. `partial: true` keeps the request pending. | App |
 | `human_request_cancel` | `POST /v1/commands/human_request_cancel` | Catalog, App |
 | `human_request_create` | `POST /v1/commands/human_request_create` | Catalog |
 | `human_request_edit` | Docs alias; use human_request_revise. |  |
@@ -686,7 +807,7 @@ thread under its own gate.
 | `backup_create` | `POST /v1/commands/backup_create` | Catalog, App |
 | `backup_incomplete_preview` | POST /v1/commands/backup_incomplete_preview. Admits a scoped preview operation. | Catalog |
 | `backup_incomplete_retire` | `POST /v1/commands/backup_incomplete_retire` | Catalog |
-| `backup_pin` | `POST /v1/commands/backup_pin` | Catalog, App |
+| `backup_pin` | `POST /v1/commands/backup_pin`. Historical upgrade protection can be retired only under the backup lock, while the row is historical and is outside newest verified protection. | Catalog, App |
 | `backup_prune` | `POST /v1/commands/backup_prune` | Catalog, App |
 | `backup_prune_preview` | POST /v1/commands/backup_prune_preview. Admits a scoped preview operation. | Catalog, App |
 | `backup_retention_apply_answer` | Legacy POST. Returns `BACKUP_RETENTION_ANSWER_REFUSED` with `owner_settings_required` for a locally proved answer or `answer_from_other_installation` for an imported or pre-restore answer. | Catalog |
@@ -711,7 +832,24 @@ thread under its own gate.
 | `source_review_execute` | Drop execution. Retired Swift executor. Keep historical source evidence and receipts. | Catalog |
 | `storage_missing_list` | `GET /v1/queries/storage_missing_list` | Catalog |
 | `storage_missing_settle` | `POST /v1/commands/storage_missing_settle` | Catalog, App |
-| `storage_status` | `GET /v1/queries/storage_status` | App |
+| `storage_status` | `GET /v1/queries/storage_status`. Scoped to the installation's owner device. | App |
+
+`storage_status` retains `latest`, which can be an incomplete backup. It
+also reports the newest available verified generation as
+`last_verified_backup`. `last_verified_rehearsal` is present for a successful
+owner-signed restore preview verified in the current incarnation. `managed_bytes`
+sums the sizes of available managed versions, including retained versions.
+`retained_bytes` sums the logical sizes of available verified backup generations
+when all those sizes are known. These counts exclude recovery-storage overhead
+and can count the same source bytes in multiple generations. Automatic schedule
+information is omitted when the service has no scheduler record.
+
+Backup prune and incomplete previews include `upgrade_protection` as
+`current`, `prepared`, `historical`, or null. That value participates in the
+preview digest. Retiring historical protection removes only the protection
+and owner pin. Retirement of backup bytes still requires a new matching
+prune preview. The newest verified backup and current or prepared protection
+are refused even if an earlier view offered the action.
 | `ticket_cleanup_preview` | Drop. Retired lifecycle command. Use ticket_cleanup_receipts for pass history and the clear schedule resource. |  |
 | `ticket_cleanup_receipts` | `GET /v1/queries/ticket_cleanup_receipts` | Catalog, App |
 
@@ -751,7 +889,9 @@ the supervisor's dispatch and lifecycle triggers.
 | `POST /v1/host/observations` with tagged `observation` | An exact Codex item observation, open evidence or [ticket handoff result](#codex-ticket-handoff), an exact Claude status or reply, or a closure observation. |
 
 On the verified conversation channel, `attachment_add` accepts a path or a
-`source.kind=workspace_file` path. `project_icon_import` accepts a path.
+`source.kind=workspace_file` path. `project_icon_import` accepts a path to a still PNG, JPEG or WebP up to 5 MiB and 2,048 pixels per edge.
+Before decoding, the server reserves memory from a shared 48 MiB arena. The JPEG charge includes component sampling buffers and any retained coefficient planes. The WebP charge includes prefix tables, color caches and compressed alpha.
+A JPEG or WebP charge that exceeds the arena returns `FILE_TOO_LARGE`. A charge that fits but is temporarily unavailable returns `OBJECT_WORK_BUSY`.
 The signed Mac supervisor supplies the canonical enrolled workspace path on
 the private control channel. The host checks its directory fingerprint against
 the binding.
@@ -1023,6 +1163,31 @@ current files on the machine.
 
 ### Project and ticket projections and edits
 
+On the server, use `project_settings_save` to change `brief` or
+`pinned_decisions`. `project_edit` returns `CONTEXT_CHANGE_UNAVAILABLE` if
+either value changes. For an agent save, the edit and notice job commit together. The
+operation can succeed before delivery starts. The worker checks the agent's
+current grant and examines up to 32 tickets per transaction, through the last
+ticket present at the save. It sends one ordinary agent note per eligible
+active ticket. For a pin-only change, the ticket's applicable decisions must
+have changed. Notes and the page checkpoint commit together. A failed batch
+rolls back and retries under the worker retry policy. A restart resumes from
+the last committed checkpoint, and replaying the save returns its receipt.
+
+The signed owner application save accepts `brief` and `pinned_decisions`
+with the current project revision. A context-only save can omit `policy`.
+An omitted context field keeps its saved value. An empty brief or pin array
+clears that field. Send at most 25 pins with `body` and optional `id`, `title`,
+`task_kinds`, and `tag_ids`. New pins receive server IDs. Existing IDs and
+tag IDs must belong to the project. The save retains the previous context
+and records the owner proof on the settings event. The server derives author
+fields for changed pins and preserves attribution on unchanged pins. An
+effective brief change sends an ordinary owner note to each active ticket.
+A pin-only change sends a note when the active ticket's applicable decisions
+change. The edits and notices commit together. The settings revision and
+ETag advance with the change. Ticket directions and media approval use their
+separately authorized commands.
+
 `epic_delete` runs the [bounded deletion proof](schema.md#epic-deletion) and preserves
 the source conflict codes. The route requires the current Epic revision.
 
@@ -1031,7 +1196,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `epic_create` | `POST /v1/commands/epic_create` | Catalog, App |
 | `epic_delete` | `POST /v1/commands/epic_delete` | Catalog |
 | `epic_edit` | `POST /v1/commands/epic_edit` | Catalog, App |
-| `epic_list` | `GET /v1/projects/{project_id}/epics`. Pass `epic_id` for one exact project-scoped Epic. An exact lookup returns the usual `groups` array without a cursor. Use at most one of `epic_id`, `key` and `cursor`. | Catalog |
+| `epic_list` | `GET /v1/projects/{project_id}/epics`. Pass `epic_id` for one exact project-scoped Epic with full fields. An exact lookup returns the usual `groups` array without a cursor. Use at most one of `epic_id`, `key` and `cursor`. Owner catalog selectors `text`, `archived`, `include_archived=false` or `projection=summary` return compact rows with exact counts. Compact pages contain up to 50 rows and bound the key and name previews. | Catalog, App |
 | `epic_save` | Docs alias. Route create to epic_create and update to epic_edit. |  |
 | `group_membership` | `POST /v1/commands/group_membership` | Catalog, App |
 | `policy_acknowledge` | `POST /v1/commands/policy_acknowledge` | Catalog, App |
@@ -1044,10 +1209,11 @@ the source conflict codes. The route requires the current Epic revision.
 | `project_edit` | `POST /v1/commands/project_edit` | Catalog, App |
 | `project_icon_clear` | `POST /v1/commands/project_icon_clear` | Catalog, App |
 | `project_icon_import` | `POST /v1/commands/project_icon_import` | Catalog, App |
-| `project_list` | `GET /v1/projects` | Catalog, App |
+| Project icon lease | `GET /v1/projects/{project_id}/icon/lease` with `object_id`, `object_version` and `sha256` from the authorized catalog row. The owner or an agent with the project's current `project_list` authorization can lease the exact active icon. The no-store reply returns the project and object IDs, version, digest, size and short-lived transfer URL, expiry and headers. The transfer rechecks the grant and active icon. | Catalog, App |
+| `project_list` | `GET /v1/projects` returns each authorized row's `grant_generation` and, for an available managed icon, `icon_asset.object_id`, `object_version`, `sha256` and `availability`. | Catalog, App |
 | `project_resolve` | `GET /v1/queries/project_resolve. Resolve a registered workspace from host proof/binding; no server path discovery.` | Catalog |
-| `project_settings_get` | `GET /v1/projects/{project_id}/settings` | Catalog |
-| `project_settings_save` | `POST /v1/commands/project_settings_save` | Catalog, App |
+| `project_settings_get` | `GET /v1/projects/{project_id}/settings`. The app's authorized owner projection includes the stored validated `archive_storage` policy or its default. Its ETag changes with the project and settings revisions. | Catalog, App |
+| `project_settings_save` | `POST /v1/commands/project_settings_save` | Catalog, App. Signed owners can save project brief and pinned decisions against the current revision. |
 | `relation_import` | `POST /v1/commands/relation_import` | Catalog |
 | `relation_list` | `GET /v1/projects/{project_id}/tickets/{task_id}/relations` | Catalog |
 | `snapshot` | `GET /v1/workspace/bootstrap` | App |
@@ -1061,7 +1227,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `task_bulk_edit` | `POST /v1/commands/task_bulk_edit`. Large responses keep every applied row and revision. When snapshots exceed the transport budget, the journal keeps them for Undo. | Catalog, App |
 | `task_bulk_undo` | `POST /v1/commands/task_bulk_undo` with the same bulk receipt projection. | Catalog, App |
 | `task_complete` | `POST /v1/commands/task_complete` | Catalog, App |
-| `task_context` | `GET /v1/projects/{project_id}/tickets/{task_id}/context`. The app supplies selected project; owner-only unbound lookup by exact global task ID is `GET /v1/queries/task_context` with the inherited UI projection modes. | Catalog, App |
+| `task_context` | `GET /v1/projects/{project_id}/tickets/{task_id}/context`. The app supplies the selected project and can request the owner-only full record page. The named GET `/v1/queries/task_context` takes `project_id` and `task_id`. | Catalog, App |
 | `task_create` | `POST /v1/commands/task_create` | Catalog, App |
 | `task_edit` | `POST /v1/commands/task_edit` | Catalog, App |
 | `task_get` | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Catalog, App |
@@ -1079,6 +1245,29 @@ the source conflict codes. The route requires the current Epic revision.
 | `triage_orchestrate` | `POST /v1/commands/triage_orchestrate` | Catalog, App |
 | `triage_save` | Docs alias. Route create to triage_create and update to triage_edit. |  |
 | `triage_transition` | `POST /v1/commands/triage_transition` | Catalog, App |
+
+An owner can pass `detail_level=full` to either ticket context GET. The usual
+ticket context fields are followed by `collections`, grouped by record family.
+The page can contain attempts, checkpoints, manifests, review requests, verdicts
+(`reviews`), findings, finding resolutions, source execution references, and
+Human Request references with the exact latest saved response ID when one exists.
+Read form details and responses through the existing scoped request resource.
+Recorded submission evidence is returned as stored. A reference without a recorded
+immutable file version remains metadata. Verdict rows can include `evidence_refs` for
+up to 20 available reports from the exact review attempt. Each link uses the recorded
+object identity, its version, size and digest. Read those bytes through the existing
+scoped `attachment_read` command. Claim credentials stay in the claim protocol.
+
+The first page omits `history_cursor`. Later pages use `next_history_cursor` while
+`has_more_records` is true. Pages walk records newest first and return up to 50
+complete records within the ordinary response budget. A single record that
+cannot fit returns `TICKET_CONTEXT_RECORD_TOO_LARGE`. The cursor expires after
+24 hours and is bound to the ticket and record revisions, project, live grant generation,
+owner device credential generation, authority epoch and store incarnation.
+A changed binding or mismatched optional `expected_revision` returns
+`CURSOR_RESET` if the owner still has project access. Revoked scope is refused
+before the read. Worker and reviewer projections keep their existing scope and
+response shape. Both GET pairs keep their existing client manifest entries.
 
 ### Media
 
@@ -1121,7 +1310,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `media_round_deletion_get` | `GET /v1/queries/media_round_deletion_get`. Observe active deletion or the latest stored scoped round receipt, including when the round is a tombstone. | Catalog, App |
 | `media_round_finish` | `POST /v1/commands/media_round_finish` | Catalog, App |
 | `media_round_get` | `GET /v1/queries/media_round_get` | Catalog |
-| `media_round_header` | `GET /v1/queries/media_round_header` | App |
+| `media_round_header` | `GET /v1/queries/media_round_header`. The open round header includes unfiltered `closure_readiness` counts and up to 20 exact blocker references from the verified published manifest. | App |
 | `media_round_link_task` | `POST /v1/commands/media_round_link_task` | Catalog, App |
 | `media_round_list` | `GET /v1/queries/media_round_list` | Catalog |
 | `media_round_page` | `GET /v1/queries/media_round_page` | App |
@@ -1131,7 +1320,7 @@ the source conflict codes. The route requires the current Epic revision.
 | `media_suggest` | `POST /v1/commands/media_suggest` | Catalog |
 | `media_suggestion_dismiss` | `POST /v1/commands/media_suggestion_dismiss` | App |
 | `media_type_adopt` | `POST /v1/commands/media_type_adopt` | Catalog, App |
-| `media_type_adopt_starter` | `POST /v1/commands/media_type_adopt_starter` | Catalog |
+| `media_type_adopt_starter` | `POST /v1/commands/media_type_adopt_starter`. A signed owner can adopt a built-in starter using the live project revision or the current owner `media_navigation` ETag. The server supplies its definition and records the owner proof. | Catalog, App |
 | `media_type_create` | `POST /v1/commands/media_type_create` | Catalog, App |
 | `media_type_get` | `GET /v1/queries/media_type_get` | Catalog, App |
 | `media_type_list` | `GET /v1/queries/media_type_list` | Catalog |

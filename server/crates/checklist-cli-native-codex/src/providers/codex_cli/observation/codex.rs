@@ -1,5 +1,5 @@
 use super::{ObservedRoot, canonical_id, proof_refused};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::{
     io,
@@ -7,8 +7,9 @@ use std::{
 };
 use uuid::Uuid;
 
-// New installed versions remain refused until their real captures qualify.
+// The legacy app-server receipt and exec event retain their original pin.
 pub(super) const CODEX_VERSION: &str = "0.166.0-alpha.5.1";
+const APP_SERVER_REQUEST_VERSION: &str = "0.173.0";
 
 #[derive(Deserialize)]
 struct Reply {
@@ -41,6 +42,12 @@ struct Parameters {
     cwd: PathBuf,
     #[serde(rename = "threadId")]
     thread_id: Option<String>,
+    #[serde(default, deserialize_with = "explicit_bool")]
+    ephemeral: Option<bool>,
+}
+
+fn explicit_bool<'de, D: Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(value).map(Some)
 }
 
 /// The request and reply must come from the supervisor's owned app-server pipes.
@@ -51,13 +58,21 @@ pub(super) fn requested_root(
     request: Value,
     reply: Value,
 ) -> io::Result<ObservedRoot> {
+    if !matches!(version, CODEX_VERSION | APP_SERVER_REQUEST_VERSION) {
+        return Err(proof_refused());
+    }
     let request: Request = serde_json::from_value(request).map_err(|_| proof_refused())?;
-    let expected = match (request.method.as_str(), request.params.thread_id) {
-        ("thread/start", None) => None,
-        ("thread/resume", Some(id)) => Some(canonical_id(&id)?),
+    let expected = match (
+        request.method.as_str(),
+        request.params.thread_id,
+        request.params.ephemeral,
+    ) {
+        ("thread/start", None, None) => None,
+        ("thread/start", None, Some(false)) if version == APP_SERVER_REQUEST_VERSION => None,
+        ("thread/resume", Some(id), None) => Some(canonical_id(&id)?),
         _ => return Err(proof_refused()),
     };
-    let thread = read_thread(version, request.id, home, reply)?;
+    let thread = read_thread(request.id, home, reply)?;
     let conversation = canonical_id(&thread.id)?;
     if expected.is_some_and(|id| id != conversation) || request.params.cwd != thread.cwd {
         return Err(proof_refused());
@@ -75,7 +90,10 @@ pub(super) fn root(
     home: &Path,
     reply: Value,
 ) -> io::Result<ObservedRoot> {
-    let thread = read_thread(version, request, home, reply)?;
+    if version != CODEX_VERSION {
+        return Err(proof_refused());
+    }
+    let thread = read_thread(request, home, reply)?;
     let conversation = canonical_id(&thread.id)?;
     if expected != conversation {
         return Err(proof_refused());
@@ -86,8 +104,8 @@ pub(super) fn root(
     })
 }
 
-fn read_thread(version: &str, request: u64, home: &Path, reply: Value) -> io::Result<Thread> {
-    if version != CODEX_VERSION || reply.get("error").is_some() {
+fn read_thread(request: u64, home: &Path, reply: Value) -> io::Result<Thread> {
+    if reply.get("error").is_some() {
         return Err(proof_refused());
     }
     let reply: Reply = serde_json::from_value(reply).map_err(|_| proof_refused())?;

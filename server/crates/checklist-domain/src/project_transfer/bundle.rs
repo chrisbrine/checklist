@@ -155,7 +155,8 @@ fn read_document(stage: &Stage, schema: &str) -> Result<Value, &'static str> {
     if stage.document.len() > MAX_DOCUMENT || stage.files.len() > MAX_FILES {
         return Err("IMPORT_SHAPE_INVALID");
     }
-    let raw: Value = serde_json::from_slice(&stage.document).map_err(|_| "IMPORT_SHAPE_INVALID")?;
+    let raw: Value =
+        crate::json_input::decode(&stage.document).map_err(|_| "IMPORT_SHAPE_INVALID")?;
     let canonical = schema == "checklist-project/1";
     if !raw.is_object() || !schema_matches(&raw, schema, canonical) {
         return Err("IMPORT_SHAPE_INVALID");

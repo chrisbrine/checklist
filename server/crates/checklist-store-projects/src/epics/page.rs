@@ -17,13 +17,20 @@ pub async fn list(
     {
         return Err(Fault::code("INVALID_INPUT"));
     }
+    if let Some(catalog) = super::catalog::Filter::parse(args, state.owner)? {
+        if key.is_some() || epic_id.is_some() {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+        let compact_limit = args["limit"].as_i64().unwrap_or(50);
+        if !(1..=50).contains(&compact_limit) {
+            return Err(Fault::code("INVALID_INPUT"));
+        }
+        return catalog
+            .page(db, p, args["cursor"].as_str(), compact_limit, state)
+            .await;
+    }
     if let Some(epic_id) = epic_id {
-        let groups = match get(db, p, epic_id).await {
-            Ok(epic) => vec![projection(db, p, epic).await?],
-            Err(Error::NotFound) => Vec::new(),
-            Err(error) => return Err(error.into()),
-        };
-        return Ok(json!({"groups":groups}));
+        return exact(db, p, epic_id).await;
     }
     let binding = Digest::canonical(&(&state.binding, "epic_list", p, limit))?.to_string();
     let now = time::OffsetDateTime::now_utc().unix_timestamp();
@@ -56,6 +63,15 @@ pub async fn list(
         data["next_cursor"] = json!(cursor);
     }
     Ok(data)
+}
+
+async fn exact(db: &mut PgConnection, project: &str, epic_id: &str) -> CommandResult {
+    let groups = match get(db, project, epic_id).await {
+        Ok(epic) => vec![projection(db, project, epic).await?],
+        Err(Error::NotFound) => Vec::new(),
+        Err(error) => return Err(error.into()),
+    };
+    Ok(json!({"groups":groups}))
 }
 
 fn require_unambiguous(rows: &[(i64, Value)], key: Option<&str>) -> Result<(), Fault> {

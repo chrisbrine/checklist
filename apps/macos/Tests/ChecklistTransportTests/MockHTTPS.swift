@@ -175,7 +175,8 @@ final class LoopbackHTTPS: @unchecked Sendable {
                 let first = lines[0].split(separator: " ")
                 guard first.count == 3 else { connection.cancel(); return }
                 if isProxy {
-                    guard first[0] == "CONNECT", first[1] == "checklist.nalgrove.home.arpa:8443" else {
+                    let testHosts = ["checklist.nalgrove.home.arpa:8443", "checklist-objects.nalgrove.home.arpa:9443"]
+                    guard first[0] == "CONNECT", testHosts.contains(String(first[1])) else {
                         Reply(connection: connection).send(403)
                         return
                     }
@@ -250,7 +251,7 @@ final class LoopbackHTTPS: @unchecked Sendable {
             "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
             "-nodes", "-keyout", "/dev/stdout", "-out", "/dev/stdout", "-days", "2",
             "-subj", "/CN=Checklist loopback fixture",
-            "-addext", "subjectAltName=DNS:localhost,DNS:checklist.nalgrove.home.arpa",
+            "-addext", "subjectAltName=DNS:localhost,DNS:checklist.nalgrove.home.arpa,DNS:checklist-objects.nalgrove.home.arpa",
             "-addext", "basicConstraints=critical,CA:TRUE",
             "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
             "-addext", "extendedKeyUsage=serverAuth",

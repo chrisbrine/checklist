@@ -107,7 +107,7 @@ struct MediaReview: Sendable {
         }
     }
 
-    private static func originals(for item: WatchValue, scope targetScope: MediaOriginal.Target) throws -> [MediaOriginal] {
+    static func originals(for item: WatchValue, scope targetScope: MediaOriginal.Target) throws -> [MediaOriginal] {
         let target = item["target"]
         let originals = try item.requireArray("originals")
         let references = try originals.map { try $0.requiredText("reference_id").opaqueID }
@@ -331,7 +331,7 @@ enum MediaOriginal: OwnerInspectionTarget {
                   file["object_version"].integer == version, file["sha256"].string == digest,
                   file["size"].integer == bytes else { throw WatchIssue.changed }
             let grant = try EvidenceReader.transferGrant(lease["transfer"], project: target.project.rawValue, scope: scope,
-                                                         bytes: bytes, digest: digest, representation: .original)
+                                                         bytes: bytes, digest: digest)
             let url = try await reader.verifiedFile(grant, name: name, type: nil)
             return EvidenceFile(url: url, representation: .original, version: version, sha256: digest, released: false)
         }

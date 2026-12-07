@@ -57,6 +57,12 @@ class Destination(unittest.TestCase):
         self.assertEqual(outcome["target"]["journal"]["mode"], "read_only")
         self.assertGreater(outcome["target"]["objects"]["references"], 0)
         self.assertEqual(outcome["promotion_proof"]["statement"]["discrepancies"], 0)
+        # Leave an unfinished upload alongside the imported objects for fixture teardown.
+        from fixture_garage import data_plane
+
+        data_plane()
+        client = Garage(self.target, 10).client
+        client.create_multipart_upload(Bucket=self.target["bucket"], Key="fixture-unfinished-upload")
 
     def test_postgres_row_mutation(self):
         self.check()
@@ -190,7 +196,7 @@ class Destination(unittest.TestCase):
             self.mutate(f"UPDATE checklist.installation SET event_head={before}")
 
     def test_garage_digest_mutation(self):
-        receipt = self.check()
+        self.check()
         garage = self.garage(self.target, 10)
         with open_capture(self.profile["capture"], self.profile["fence"], self.profile["fence_sha256"]) as capture:
             bundle = Bundle.load(self.profile["bundle"], capture, self.profile["manifest_sha256"], FAMILIES)
@@ -198,7 +204,14 @@ class Destination(unittest.TestCase):
             with Directory(Path(self.profile["bundle"])) as directory, directory.regular(file["path"]) as stream:
                 original = stream.read(1024)
                 self.assertEqual(len(original), int(file["bytes"]))
-            key = import_prefix(bundle, self.target["incarnation"]) + file["sha256"]
+            prefix = import_prefix(bundle, self.target["incarnation"])
+            key = prefix + file["sha256"]
+        if self.identity is not None:
+            with self.postgres() as read:
+                final_key = read.one("SELECT to_jsonb(object_key) FROM checklist.objects ORDER BY object_key LIMIT 1")
+            for forbidden in (prefix + "namespace", final_key):
+                with self.subTest(key=forbidden), self.assertRaisesRegex(Refusal, "disposable Garage PUT failed"):
+                    garage.client.put_object(Bucket=garage.bucket, Key=forbidden, Body=b"forbidden")
         try:
             garage.client.put_object(Bucket=garage.bucket, Key=key, Body=bytes([original[0] ^ 1]) + original[1:])
             with self.assertRaisesRegex(Refusal, "Garage object bytes differ"):
@@ -285,14 +298,13 @@ class Destination(unittest.TestCase):
                     self.mutate(f"UPDATE checklist.agents_received_rows SET receipt={receipt}::jsonb WHERE {where}")
 
     def test_foreign_schema_attached_partition(self):
-        from derived import VIEW_READS
-        from schema_audit import verify_definitions
-
+        with self.postgres() as read:
+            verify_definitions(read, VIEW_READS)
         self.mutate("CREATE SCHEMA move_extra")
         try:
             self.mutate("CREATE TABLE move_extra.events_2100_01 PARTITION OF checklist.events "
                         "FOR VALUES FROM ('2100-01-01') TO ('2100-02-01')")
-            with self.postgres() as read, self.assertRaisesRegex(Refusal, "unsupported"):
+            with self.postgres() as read, self.assertRaisesRegex(Refusal, "target catalog object kind requires a rule"):
                 verify_definitions(read, VIEW_READS)
         finally:
             self.mutate("DROP SCHEMA move_extra CASCADE")

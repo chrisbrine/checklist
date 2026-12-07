@@ -11,12 +11,14 @@ use axum::{
     routing::{get, post},
 };
 use checklist_domain::{
-    identity::identifier_valid,
+    identity::{Audience, identifier_valid},
     owner_settings_slice::{Policy, REVISION_CONFLICT},
 };
 use checklist_store_admission::{CommandId, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_core::{AuthError, Error};
-use checklist_store_owner_service::owner_settings_slice::SettingsPatch;
+use checklist_store_owner_service::owner_settings_slice::{
+    ContextPatch, Decision, SettingsPatch, View, view,
+};
 use checklist_store_runtime::{
     identity::{IdentityService, Mutation},
     owner_settings_slice as settings,
@@ -83,7 +85,11 @@ async fn read(
         }
         let access = bearer(&parts.headers)?;
         let conditional = field(&parts.headers, "if-none-match")?;
-        let view = settings::read(&routes.identity, access, &project).await?;
+        let view = if routes.extended && access.starts_with("owner.access.") {
+            read_owner_settings(&routes.identity, access, &project).await?
+        } else {
+            settings::read(&routes.identity, access, &project).await?
+        };
         let mut response = if conditional.is_some_and(|tags| {
             tags.split(',')
                 .map(str::trim)
@@ -111,17 +117,36 @@ async fn read(
     result.unwrap_or_else(|error| auth_error(&routes, &parts.extensions, error, None, false))
 }
 
+async fn read_owner_settings(
+    identity: &IdentityService,
+    access: &str,
+    project: &str,
+) -> Result<View, AuthError> {
+    let (mut tx, subject) = identity.scoped_snapshot(access, Audience::Owner).await?;
+    let settings =
+        view(&mut tx, project, subject.issuer_id())
+            .await
+            .map_err(|error| match error {
+                Error::NotFound => Error::Unauthorized,
+                other => other,
+            })?;
+    tx.commit().await.map_err(Error::from)?;
+    Ok(settings)
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SaveArgs {
     project_id: String,
     command_id: Option<String>,
     expected_revision: Option<i64>,
-    policy: Policy,
+    policy: Option<Policy>,
     mode: Option<ApplyMode>,
     reason: Option<String>,
     ticket_cleanup: Option<checklist_domain::retention_records::ClosedPolicy>,
     work_health_settings: Option<Value>,
+    brief: Option<String>,
+    pinned_decisions: Option<Vec<Decision>>,
 }
 
 #[derive(Deserialize)]
@@ -148,7 +173,12 @@ async fn save_owner(routes: Routes, request: Request) -> Response {
         if parts.uri.query().is_some() {
             return Err(Error::InvalidInput.into());
         }
-        let bytes = match to_bytes(body, BODY_BYTES).await {
+        let limit = if routes.extended {
+            256 * 1024
+        } else {
+            BODY_BYTES
+        };
+        let bytes = match to_bytes(body, limit).await {
             Ok(bytes) => bytes,
             Err(_) => {
                 return Ok(refusal(
@@ -161,18 +191,11 @@ async fn save_owner(routes: Routes, request: Request) -> Response {
                 ));
             }
         };
-        let args = decode_save_args(&bytes)?;
+        let args = decode_save_args(&bytes, routes.extended)?;
         let (wire_id, id) = save_command_id(&parts.headers, args.command_id.as_deref())?;
         command_id = id;
         let if_match = field(&parts.headers, "if-match")?.map(|tag| tag.trim_matches([' ', '\t']));
-        let tagged_revision = if_match.map(tag_revision).transpose()?;
-        if tagged_revision
-            .zip(args.expected_revision)
-            .is_some_and(|(tag, body)| tag != body)
-        {
-            return Err(Error::InvalidInput.into());
-        }
-        let Some(expected_revision) = args.expected_revision.or(tagged_revision) else {
+        let Some(expected_revision) = save_revision(args.expected_revision, if_match)? else {
             return Ok(refusal(
                 &routes,
                 &parts.extensions,
@@ -182,10 +205,6 @@ async fn save_owner(routes: Routes, request: Request) -> Response {
                 "rejected",
             ));
         };
-        if !(1..=MAX_EXACT_JSON_INTEGER).contains(&expected_revision) {
-            return Err(Error::InvalidInput.into());
-        }
-
         let receipt = submit_save(
             &routes,
             &parts.headers,
@@ -213,10 +232,11 @@ fn save_command_id<'a>(
     Ok((wire_id, head.or(body)))
 }
 
-fn decode_save_args(bytes: &[u8]) -> Result<SaveArgs, Error> {
+fn decode_save_args(bytes: &[u8], extended: bool) -> Result<SaveArgs, Error> {
     // The closed structs reject repeated and unknown keys at both levels.
     let args: SaveArgs = serde_json::from_slice(bytes).map_err(|_| Error::InvalidInput)?;
     if !identifier_valid(&args.project_id)
+        || !extended && (args.brief.is_some() || args.pinned_decisions.is_some())
         || args
             .reason
             .as_ref()
@@ -225,6 +245,17 @@ fn decode_save_args(bytes: &[u8]) -> Result<SaveArgs, Error> {
         return Err(Error::InvalidInput);
     }
     Ok(args)
+}
+
+fn save_revision(body: Option<i64>, if_match: Option<&str>) -> Result<Option<i64>, Error> {
+    let tagged = if_match.map(tag_revision).transpose()?;
+    let selected = body.or(tagged);
+    if tagged.zip(body).is_some_and(|(tag, body)| tag != body)
+        || selected.is_some_and(|value| !(1..=MAX_EXACT_JSON_INTEGER).contains(&value))
+    {
+        return Err(Error::InvalidInput);
+    }
+    Ok(selected)
 }
 
 async fn submit_save(
@@ -256,6 +287,10 @@ async fn submit_save(
         SettingsPatch {
             ticket_cleanup: args.ticket_cleanup,
             work_health_settings: args.work_health_settings,
+            context: ContextPatch {
+                brief: args.brief,
+                pinned_decisions: args.pinned_decisions,
+            },
         },
     )
     .await

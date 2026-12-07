@@ -29,7 +29,7 @@ struct ConnectionView: View {
     private func installation(_ identity: ServiceIdentity) -> some View {
         Section("Installation") {
             LabeledContent("Server ID", value: identity.serverID)
-            if connection.canReplace { LabeledContent("Incarnation", value: identity.incarnation) }
+            LabeledContent("Incarnation", value: identity.incarnation)
             LabeledContent("Version", value: identity.version)
             if !identity.capabilities.isEmpty {
                 LabeledContent("Capabilities", value: identity.capabilities.joined(separator: ", "))
@@ -47,17 +47,17 @@ struct ConnectionView: View {
         .textSelection(.enabled)
     }
 
+    private var canPair: Bool { !connection.bound && connection.identity != nil }
+
     @ViewBuilder
     private var authentication: some View {
         if connection.canReplace {
             replacement
-        } else if connection.bound, connection.streamStatus != .current {
-            Section("Device") {
-                Button(connection.refreshAvailable ? "Unlock connection" : "Authenticate device") {
-                    Task { await connection.unlock() }
-                }
+        } else if canPair, connection.fingerprint == nil {
+            Section("Pair this Mac") {
+                Button("Show device fingerprint") { Task { await connection.preparePairing() } }
             }
-        } else if !connection.bound, connection.identity != nil {
+        } else if canPair {
             pairing
         }
     }
@@ -85,8 +85,6 @@ struct ConnectionView: View {
                     .onSubmit { Task { await connection.pair() } }
                 Button("Pair") { Task { await connection.pair() } }
                     .disabled(!connection.verifiedServer || connection.approval.isEmpty || connection.pairingCode.isEmpty)
-            } else {
-                Button("Show device fingerprint") { Task { await connection.preparePairing() } }
             }
         }
     }

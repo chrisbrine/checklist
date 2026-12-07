@@ -1,5 +1,6 @@
 //! Relay bytes only while the endpoint and signed process remain pinned.
 
+use super::super::DELIVERY_DEADLINE;
 use super::{Endpoint, Peer, PeerWrite, process_start, processes, signature};
 use std::{
     os::{
@@ -64,6 +65,10 @@ async fn write_verified(
     frame: &[u8],
     signed_peer: impl Fn() -> bool,
 ) -> PeerWrite {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = DELIVERY_DEADLINE
+        .try_with(|lease| deadline.min(Instant::from_std(*lease)))
+        .unwrap_or(deadline);
     let current_endpoint = || {
         std::fs::symlink_metadata(&endpoint.path).is_ok_and(|m| {
             m.file_type().is_socket()
@@ -72,10 +77,14 @@ async fn write_verified(
                 && m.ino() == endpoint.inode
         })
     };
-    if frame.is_empty() || frame.len() > 256 * 1024 || !signed_peer() || !current_endpoint() {
+    if frame.is_empty()
+        || frame.len() > 256 * 1024
+        || !signed_peer()
+        || !current_endpoint()
+        || Instant::now() >= deadline
+    {
         return PeerWrite::RefusedBeforeWrite;
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
     let Ok(Ok(socket)) = timeout_at(deadline, UnixStream::connect(&endpoint.path)).await else {
         return PeerWrite::RefusedBeforeWrite;
     };
@@ -92,17 +101,17 @@ async fn write_checked(
 ) -> PeerWrite {
     let mut remaining = frame;
     while !remaining.is_empty() {
-        if !matches!(timeout_at(deadline, socket.writable()).await, Ok(Ok(()))) {
-            return PeerWrite::Uncertain;
-        }
-        if !connected() || Instant::now() >= deadline {
+        if !matches!(timeout_at(deadline, socket.writable()).await, Ok(Ok(())))
+            || !connected()
+            || Instant::now() >= deadline
+        {
             break;
         }
         match socket.try_write(remaining) {
-            Ok(0) => return PeerWrite::Uncertain,
+            Ok(0) => break,
             Ok(written) => remaining = &remaining[written..],
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => (),
-            Err(_) => return PeerWrite::Uncertain,
+            Err(_) => break,
         }
     }
     if remaining.len() == frame.len() {
@@ -154,6 +163,65 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.endpoint.path);
         }
+    }
+
+    #[tokio::test]
+    async fn claude_relay_expired_lease_refuses_before_connect() {
+        let fixture = SocketFixture::new();
+        let expired = std::time::Instant::now();
+        let result = DELIVERY_DEADLINE
+            .scope(
+                expired,
+                write_verified(&fixture.endpoint, b"fixture\n", || true),
+            )
+            .await;
+        assert!(matches!(result, PeerWrite::RefusedBeforeWrite));
+        assert!(
+            timeout_at(Instant::now(), fixture.listener.accept())
+                .await
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn claude_relay_expired_lease_while_checking_peer_writes_no_bytes() {
+        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(10);
+        let result = write_checked(&sender, b"fixture\n", deadline, late_peer_check).await;
+        assert!(matches!(result, PeerWrite::RefusedBeforeWrite));
+        drop(sender);
+        assert_eq!(receiver.read(&mut [0; 1]).await.unwrap(), 0);
+    }
+
+    fn late_peer_check() -> bool {
+        std::thread::sleep(Duration::from_millis(15));
+        true
+    }
+
+    #[tokio::test]
+    async fn claude_relay_partial_write_at_lease_expiry_is_uncertain() {
+        let (sender, mut receiver) = UnixStream::pair().unwrap();
+        let size: libc::c_int = 4096;
+        // SAFETY: the borrowed socket is live and the size points to one initialized integer.
+        let status = unsafe {
+            libc::setsockopt(
+                sender.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&size as *const libc::c_int).cast(),
+                std::mem::size_of_val(&size) as libc::socklen_t,
+            )
+        };
+        assert_eq!(status, 0);
+        let frame = vec![b'x'; 256 * 1024];
+        let deadline = Instant::now() + Duration::from_millis(100);
+        let result = write_checked(&sender, &frame, deadline, || true).await;
+        assert!(matches!(result, PeerWrite::Uncertain));
+        drop(sender);
+        let mut received = Vec::new();
+        receiver.read_to_end(&mut received).await.unwrap();
+        assert!(!received.is_empty());
+        assert!(received.len() < frame.len());
     }
 
     #[tokio::test]

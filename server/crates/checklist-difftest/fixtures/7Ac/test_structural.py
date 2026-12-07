@@ -6,10 +6,12 @@ import re
 import sqlite3
 from types import SimpleNamespace
 from unittest.mock import patch
+import zlib
 
 import test_verify as base
 from capture import uuid_text
 from derived import VIEW_READS
+from epic_references import EpicReferences, token_digest
 from evidence import Refusal, canonical, decode, exact
 from projections import Ledger
 from record_contract import flag, target_column, time, wire_integer
@@ -138,6 +140,17 @@ class DerivedDefinitions(base.Fixture):
             representatives.setdefault(name.split(":", 1)[0], name)
         representatives["enabled media trigger"] = "trigger:media_records.media_terminal_sync_link"
         representatives["proof routine"] = "routine:agents_conversation_proof_location()"
+        representatives["proof level routine"] = "routine:native_proof_level(location jsonb, binding_scope text)"
+        representatives["retirement age routine"] = (
+            "routine:event_month_retirement_age(month_end date, checked_at timestamp with time zone)"
+        )
+        representatives["recovery object guard routine"] = "routine:guard_recovery_object_writes()"
+        representatives["recovery object guard trigger"] = "trigger:objects.guard_recovery_object_writes"
+        representatives["partition maintenance routine"] = (
+            "routine:maintain_event_partition(month_start date, create_partition boolean, expected_server uuid, "
+            "expected_incarnation uuid, verified_backup uuid, approved_head bigint)"
+        )
+        representatives["partition retirement approval"] = "table:event_partition_retirement_approvals"
         representatives["proof index"] = "index:sessions.sessions_live_reported_claude_uuid"
         representatives["proof projection trigger"] = "trigger:agents_roster_sessions.agents_conversation_proof_location"
         representatives["proof refresh trigger"] = "trigger:sessions.agents_conversation_proof_changed"
@@ -181,16 +194,42 @@ class DerivedDefinitions(base.Fixture):
                     "tickets", {"id": "source", "project_id": "p", "nested": [{token: "edge"}]},
                     {"_epic_bytes": 123},
                 )
-                class Destination:
-                    def rows(self, sql):
-                        rows = (decode(row) for row, in ledger.db.execute(
-                            "SELECT fields FROM expected WHERE kind='epic_incoming_refs'"
-                        ))
-                        if "FROM checklist.epic_incoming_refs" in sql:
-                            return (row for row in rows if row["target"] != token)
-                        return ()
-                with self.assertRaisesRegex(Refusal, "destination is missing projected rows"):
-                    ledger.verify(Destination())
+                scope, packed = ledger.db.execute("SELECT source,targets FROM epic_reference_sets").fetchone()
+                targets = decode(zlib.decompress(packed))
+                self.assertIn(token, targets)
+                changed = [item for item in targets if item != token]
+                observed = [(*decode(scope), len(changed), token_digest(changed))]
+                destination = SimpleNamespace(rows=lambda sql: observed if "FROM checklist.epic_incoming_refs" in sql else ())
+                with self.assertRaisesRegex(Refusal, "destination Epic reference set differs"):
+                    ledger.verify(destination)
+
+    def test_compact_epic_reference_proofs_merge_and_keep_scopes_exact(self):
+        first, second = ("record", "source", None), ("record", "source", "p")
+        good_targets, other_targets = [",", "legacy", "é"], ["legacy"]
+        good = (*first, 3, token_digest(good_targets))
+        other = (*second, 1, token_digest(other_targets))
+        cases = (
+            ("exact", [good, other], None),
+            ("wrong tokens", [(*first, 3, token_digest([",", "other", "é"])), other], "set differs"),
+            ("wrong count", [(*first, 1, good[-1]), other], "set differs"),
+            ("wrong scope", [(*first[:2], "q", *good[-2:]), other], "unexpected or duplicate"),
+            ("duplicate group", [good, good, other], "unexpected or duplicate"),
+            ("missing group", [good], "missing an Epic reference source"),
+        )
+        for label, rows, failure in cases:
+            with self.subTest(label=label), closing(sqlite3.connect(":memory:")) as db:
+                proof = EpicReferences(db)
+                proof.add(first, {"legacy", ","})
+                proof.add(first, {",", "é"})
+                proof.add(second, {"legacy"})
+                target = SimpleNamespace(rows=lambda _: iter(rows))
+                if failure:
+                    with self.assertRaisesRegex(Refusal, failure):
+                        proof.verify(target)
+                else:
+                    count, digest = proof.verify(target)
+                    self.assertEqual(count, 4)
+                    self.assertEqual(len(digest), 64)
 
     def test_catalog_definition_compares_body_options_and_columns(self):
         rows = [("view", "v", ["v", None, "SELECT NULL AS x;", [["x", "text", None]]]),

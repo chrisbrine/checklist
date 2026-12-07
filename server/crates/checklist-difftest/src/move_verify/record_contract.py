@@ -2,9 +2,12 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import math
 import re
 
-from evidence import canonical, require, sha
+from rendered_limits import JsonBody
+from evidence import require
 
 
 TIMESTAMP = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:[.][0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-9]{2})")
@@ -30,6 +33,23 @@ def time(value):
             "timestamp is not an offset ISO instant at microsecond precision")
     parsed = datetime.fromisoformat(value.removesuffix("Z") + ("+00:00" if value.endswith("Z") else ""))
     return parsed.astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
+def swift_epoch_seconds(value):
+    seconds = float(value)
+    require(math.isfinite(seconds), "legacy timestamp is outside the supported range")
+    fraction, whole = math.modf(seconds * 1_000_000)
+    rounded = int(whole) + (int(math.copysign(1, fraction)) if abs(fraction) >= 0.5 else 0)
+    return datetime.fromtimestamp(0, timezone.utc) + timedelta(microseconds=rounded)
+
+
+def legacy_expiry(value):
+    if type(value) in (int, Decimal):
+        try:
+            return time(swift_epoch_seconds(value).isoformat())
+        except (OverflowError, ValueError):
+            require(False, "legacy timestamp is outside the supported range")
+    return time(value)
 
 
 def typed_time(field, value):
@@ -84,9 +104,15 @@ def policy_without(body, *keys):
 
 
 def flag(body, name):
-    value = body.get(name)
-    require(value is None or type(value) is bool, "expected a typed source boolean")
-    return value is True
+    value = body.get(name, False)
+    require(type(value) is bool, "expected a typed source boolean")
+    return value
+
+
+def bounded_default(body, field, default=1, minimum=1, maximum=2**63 - 1):
+    value = wire_integer(body.get(field, default))
+    require(minimum <= value <= maximum, f"source {field} is outside its supported range")
+    return value
 
 
 @dataclass(frozen=True)
@@ -116,7 +142,7 @@ ROUTES = {
     "profile": Route("internal_receipts", scoped=False),
     "project": Route("projects", "name key_prefix policy_revision taxonomy_revision settings_revision context_revision "
                      "next_ticket_number=next_number next_epic_number next_triage_number created_at updated_at", scoped=False),
-    "recipient_target": Route("recipient_targets", "profile_id session_id source_principal=principal source_scope=scope issued_at expires_at"),
+    "recipient_target": Route("recipient_targets", "profile_id session_id source_principal=principal source_scope=scope issued_at"),
     "relation": Route("relations", "target_task_id required state created_at"),
     "request": Route("human_requests", "task_id requester_label=requester target_attachment_id target_manifest_id "
                      "target_digest created_at updated_at"),
@@ -162,7 +188,7 @@ def source_row(route, ident, project, revision, order, data):
     if order is not None:
         row["storage_order"] = int(order)
     if route.details:
-        row["_body"] = sha(canonical(data))
+        row["_body"] = JsonBody(data)
     return row
 
 
@@ -196,10 +222,12 @@ def transformed(route, data, row):
     table = route.table
     if table == "attachments":
         row.update(keep_original=flag(data, "keep_original"), unlinked=flag(data, "unlinked"),
-                   _body=sha(canonical(without(data, "path", "preview_path"))))
+                   _body=JsonBody(without(data, "path", "preview_path")))
     elif table == "messages":
+        kind = data.get("kind", "note")
+        require(type(kind) is str, "invalid source message kind")
         row.update(author_kind=author_kind(data.get("author")), origin=origin(data.get("origin"), "legacy_other"),
-                   effective_audience=data.get("audience") or "all", requires_action=flag(data, "requires_action"),
+                   kind=kind, effective_audience=data.get("audience") or "all", requires_action=flag(data, "requires_action"),
                    pickup_pending=flag(data, "pickup_pending"))
     elif table in {"attempts", "deliveries"}:
         state = data.get("state")
@@ -207,7 +235,8 @@ def transformed(route, data, row):
         if table == "deliveries":
             row["external_outcome"] = delivery_outcome(data)
     elif table in {"statuses", "tags"}:
-        row["retired"] = flag(data, "retired")
+        row.update(retired=flag(data, "retired"),
+                   sort_order=bounded_default(data, "sort_order", 0, -(2**63)))
     elif table == "cleanup_previews":
         created = data.get("created_at")
         expires = data.get("expires_at")
@@ -215,11 +244,16 @@ def transformed(route, data, row):
             cap = datetime.fromisoformat(time(created)) + timedelta(days=1)
             expires = min(cap, datetime.fromisoformat(time(expires))) if expires is not None else cap
         row["expires_at"] = time(expires.isoformat() if isinstance(expires, datetime) else expires)
+    elif table in {"recipient_targets", "storage_holds"}:
+        row["expires_at"] = legacy_expiry(data.get("expires_at"))
+        if table == "storage_holds":
+            row["state"] = "expired" if data.get("kind") == "reader" else data.get("state", "active")
     elif table == "conversations":
         row["owner_participant"] = flag(data, "owner_participant")
     elif table == "relations":
         row.update(source_task_id=data.get("source_task_id") or data.get("task_id"),
-                   relation=data.get("relation") or data.get("kind"))
+                   relation=data.get("relation") or data.get("kind"), state=data.get("state", "active"))
+        require(type(row["state"]) is str, "invalid source relation state")
     elif table == "handoffs":
         row["from_attempt_id"] = data.get("from_attempt_id") or data.get("attempt_id")
     elif table == "projects":
@@ -228,9 +262,23 @@ def transformed(route, data, row):
 
 
 def project_fields(data, row):
-    cleanup = data.get("ticket_cleanup") or {}
-    row.update(archived=flag(data, "archived"),
-               agent_rule_changes=(data.get("policy") or {}).get("agent_rule_changes") or "owner_only",
-               closed_days=cleanup.get("closed_days", 30), closed_purge_enabled=flag(cleanup, "closed_purge_enabled"),
+    cleanup = data.get("ticket_cleanup", {"closed_days": 15, "closed_purge_enabled": True,
+                                          "done_evidence_enabled": True})
+    require(isinstance(cleanup, dict) and {"closed_days", "closed_purge_enabled", "done_evidence_enabled"} == cleanup.keys(),
+            "invalid source ticket cleanup settings")
+    require(type(cleanup["closed_days"]) is int, "source cleanup days are not an integer")
+    policy = data.get("policy", {})
+    require(isinstance(policy, dict), "invalid source policy")
+    rule_changes = policy.get("agent_rule_changes", "allowed")
+    require(rule_changes in ("allowed", "owner_only"), "invalid source rule change mode")
+    key_prefix = data.get("key_prefix", "TASK")
+    require(type(key_prefix) is str, "invalid source key prefix")
+    for field in ("policy_revision", "taxonomy_revision", "settings_revision", "context_revision",
+                  "next_epic_number", "next_triage_number"):
+        row[field] = bounded_default(data, field)
+    row.update(archived=flag(data, "archived"), key_prefix=key_prefix,
+               agent_rule_changes=rule_changes, next_ticket_number=bounded_default(data, "next_number"),
+               closed_days=bounded_default(cleanup, "closed_days", maximum=36500),
+               closed_purge_enabled=flag(cleanup, "closed_purge_enabled"),
                done_evidence_enabled=flag(cleanup, "done_evidence_enabled"),
-               _body=sha(canonical(policy_without(data, "assistant_relay_grants", "coordinator_session_id"))))
+               _body=JsonBody(policy_without(data, "assistant_relay_grants", "coordinator_session_id")))

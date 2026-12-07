@@ -1,0 +1,10 @@
+SELECT NOT (
+    EXISTS (SELECT FROM checklist.promotion_boundary)
+ OR EXISTS (SELECT FROM checklist.projects)
+ OR EXISTS (SELECT FROM checklist.event_ids)
+ OR EXISTS (SELECT FROM checklist.sessions)
+ OR EXISTS (SELECT FROM checklist.commands)
+ OR EXISTS (SELECT FROM checklist.issuer_bindings)
+ OR EXISTS (SELECT FROM checklist.objects)
+ OR EXISTS (SELECT FROM checklist.worker_jobs)
+) AND (SELECT event_head=0 AND event_floor=0 FROM checklist.installation)

@@ -7,9 +7,10 @@ use reqwest::Url;
 use serde::Deserialize;
 use std::{
     env,
-    fs::File,
+    fs::{self, File},
     io::Read,
     net::{IpAddr, SocketAddr},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -37,6 +38,7 @@ pub(super) struct Settings {
     pub tls_certificate_file: Option<PathBuf>,
     pub tls_key_file: Option<PathBuf>,
     pub database_url_file: Option<PathBuf>,
+    migration_database_url_file: Option<PathBuf>,
     pub database_ca_file: Option<PathBuf>,
     s3_endpoint: Option<String>,
     pub s3_ca_file: Option<PathBuf>,
@@ -95,6 +97,7 @@ impl Default for Settings {
             tls_certificate_file: None,
             tls_key_file: None,
             database_url_file: None,
+            migration_database_url_file: None,
             database_ca_file: None,
             s3_endpoint: None,
             s3_ca_file: None,
@@ -183,20 +186,14 @@ impl Settings {
     }
 
     pub(super) fn database_url(&self) -> Result<Url, &'static str> {
-        let secret = read_secret(&self.database_url_file, "invalid database URL file")?;
-        let url = Url::parse(&secret).map_err(|_| "invalid database URL")?;
-        if !matches!(url.scheme(), "postgres" | "postgresql")
-            || url.host().is_none()
-            || url.username().is_empty()
-            || url.password().is_none_or(str::is_empty)
-            || url.path().trim_matches('/').is_empty()
-            || url.port() == Some(0)
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err("invalid database URL");
-        }
-        Ok(url)
+        database_url(&self.database_url_file, "invalid database URL file")
+    }
+
+    pub(super) fn migration_database_url(&self) -> Result<Url, &'static str> {
+        database_url(
+            &self.migration_database_url_file,
+            "invalid migration database URL file",
+        )
     }
 
     pub(super) fn object_url(&self) -> Result<Url, &'static str> {
@@ -240,6 +237,23 @@ impl Settings {
         .map_err(|_| "could not resolve private Compose dependency")?;
         approved_compose_address(addresses).map(Some)
     }
+}
+
+fn database_url(file: &Option<PathBuf>, file_error: &'static str) -> Result<Url, &'static str> {
+    let secret = read_secret(file, file_error)?;
+    let url = Url::parse(&secret).map_err(|_| "invalid database URL")?;
+    if !matches!(url.scheme(), "postgres" | "postgresql")
+        || url.host().is_none()
+        || url.username().is_empty()
+        || url.password().is_none_or(str::is_empty)
+        || url.path().trim_matches('/').is_empty()
+        || url.port() == Some(0)
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err("invalid database URL");
+    }
+    Ok(url)
 }
 
 fn approved_compose_address(
@@ -288,6 +302,24 @@ pub(super) fn read_secret(
 fn read_text(path: &Path, cap: usize, private: bool) -> Result<String, std::io::Error> {
     String::from_utf8(read_file(path, cap, private)?)
         .map_err(|_| std::io::Error::other("invalid UTF-8"))
+}
+
+pub(super) fn read_protected_file(path: &Path, cap: usize) -> Option<Vec<u8>> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let path = fs::canonicalize(path).ok()?;
+    // The service user must not be able to replace the file or an ancestor.
+    if !path.ancestors().all(|ancestor| {
+        fs::symlink_metadata(ancestor).is_ok_and(|metadata| {
+            (metadata.is_file() || metadata.is_dir())
+                && metadata.uid() == 0
+                && metadata.mode() & 0o022 == 0
+        })
+    }) {
+        return None;
+    }
+    read_file(&path, cap, false).ok()
 }
 
 pub(super) fn read_file(path: &Path, cap: usize, private: bool) -> std::io::Result<Vec<u8>> {

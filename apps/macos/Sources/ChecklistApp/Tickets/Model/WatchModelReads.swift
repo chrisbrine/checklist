@@ -1,0 +1,249 @@
+import ChecklistOwner
+import ChecklistTransport
+import Foundation
+
+extension WatchModel {
+    func reloadList(debounce: Bool = false) {
+        cancelContinuation()
+        epicNext = nil
+        epicCursors = []
+        epicPreviousAvailable = false
+        pageNotice = nil
+        tickets = .loading
+        epics = .loading
+        run(listing: true, debounce: debounce)
+    }
+
+    func reloadDetail() {
+        detail = .loading
+        run(detail: navigation.current != nil)
+    }
+
+    func run(projects: Bool = false, listing: Bool = false, detail: Bool = false, debounce: Bool = false) {
+        selection = UUID()
+        action?.cancel()
+        let includeProjects = projects || self.projects.isLoading
+        let includeListing = listing || (tab == .tickets ? tickets.isLoading : epics.isLoading)
+        let includeDetail = detail || (navigation.current != nil && self.detail.isLoading)
+        let refresh = beginTicketRefresh(includeListing)
+        action = Task { [weak self] in
+            defer { self?.endTicketRefresh(refresh) }
+            do {
+                if debounce { try await Task.sleep(for: .milliseconds(250)) }
+                try await self?.load(projects: includeProjects, listing: includeListing, detail: includeDetail, generation: nil)
+            } catch { return }
+        }
+    }
+
+    func load(projects: Bool, listing: Bool, detail: Bool, generation: ReconciliationGeneration?) async throws {
+        try await WatchWindowReads.$windowID.withValue(windowID) {
+            try await loadWindow(projects: projects, listing: listing, detail: detail, generation: generation)
+        }
+    }
+
+    private func loadWindow(projects readProjects: Bool, listing readListing: Bool, detail readDetail: Bool,
+                            generation: ReconciliationGeneration?) async throws {
+        guard let client, status != .revoked, status != .authenticationRequired else { return }
+        let stamp = selection
+        let query = self.query
+        let entry = navigation.current
+        let denied = deniedProjects
+        let listingAllowed = query.project.opaqueID.map { !denied.contains($0) } ?? true
+        let tab = self.tab
+        let detailCursor = entry?.cursors.last
+        let epicCursor = epicCursors.last
+        let scopeGeneration = projectGeneration(query.project)
+        let detailGeneration = projectGeneration(entry?.destination.id.project)
+
+        async let newProjects = capture(readProjects) {
+            try await fetchProjects(client, denied: denied)
+        }
+        async let newTickets = capture(readListing && listingAllowed && tab == .tickets) {
+            try await fetchTickets(client, query: query, cursor: nil, generation: scopeGeneration, denied: denied).page
+        }
+        async let newEpics = capture(readListing && listingAllowed && tab == .epics) {
+            guard let project = query.project else { throw ClientError.invalidRequest }
+            return try await fetchEpics(client, project: project, cursor: epicCursor, generation: scopeGeneration)
+        }
+        async let newDetail = capture(readDetail && entry != nil) {
+            guard let entry else { throw ClientError.invalidRequest }
+            return try await WatchDetail.read(client, entry: entry, cursor: detailCursor, generation: detailGeneration)
+        }
+        let result = await (newProjects, newTickets, newEpics, newDetail)
+        try Task.checkCancellation()
+        guard stamp == selection, self.client === client, denied == deniedProjects else { return }
+
+        func publish() {
+            publishLoad(projects: result.0, tickets: result.1, epics: result.2, detail: result.3)
+        }
+        if let generation {
+            try generation.publish(publish)
+            // Keep the transport cursor at the last reconciled snapshot after a connection loss.
+            if result.0?.isStale == true || result.1?.isStale == true || result.2?.isStale == true ||
+                result.3?.isStale == true || result.3?.value?.issues.values.contains(.stale) == true {
+                throw ClientError.offline
+            }
+        } else {
+            publish()
+        }
+    }
+
+    private func publishLoad(
+        projects newProjects: WatchLoad<[WatchRow]>?,
+        tickets newTickets: WatchLoad<WatchTicketPage>?,
+        epics newEpics: WatchLoad<(rows: [WatchRow], next: String?, reset: Bool)>?,
+        detail newDetail: WatchLoad<WatchDetail>?
+    ) {
+        if let value = newProjects, !value.isStale || projects.value == nil { projects = value }
+        if let value = newTickets { publishTicketRead(value) }
+        if let value = newEpics, !value.isStale || epics.value == nil {
+            if value.value?.reset == true { epicCursors = [] }
+            epicNext = value.value?.next
+            epicPreviousAvailable = !epicCursors.isEmpty
+            epics = value.map { $0.rows }
+        }
+        if let value = newDetail, !value.isStale || detail.value == nil {
+            if value.value?.reset == true { navigation.resetCurrentPage() }
+            detail = value
+        }
+    }
+}
+
+extension WatchModel {
+    func prepareReconciliation(_ client: ChecklistClient, bootstrap: Bool,
+                                       revoked: Set<OpaqueID>, grantChanged: Bool) {
+        if self.client !== client { detachLocal(); self.client = client; deniedProjects = [] }
+        if bootstrap {
+            deniedProjects = []
+            clearPages()
+        }
+        if !revoked.isEmpty {
+            deniedProjects.formUnion(revoked)
+            concealRevoked()
+        }
+        if grantChanged {
+            selection = UUID()
+            action?.cancel()
+            cancelContinuation()
+            tickets = .loading
+        }
+        available = true
+    }
+
+    func clearPages() {
+        selection = UUID()
+        action?.cancel()
+        cancelContinuation()
+        ticketRefreshes.removeAll()
+        projects = .loading
+        tickets = .loading
+        epics = .loading
+        detail = .loading
+        navigation.resetPages()
+        epicCursors = []
+        epicNext = nil
+        epicPreviousAvailable = false
+        pageNotice = nil
+    }
+
+    private func concealRevoked() {
+        selection = UUID()
+        action?.cancel()
+        cancelContinuation()
+        if let rows = projects.value {
+            projects = .loaded(rows.filter { !deniedProjects.contains($0.id.project.opaqueID) })
+        }
+        if navigation.entries.contains(where: { deniedProjects.contains($0.destination.id.project.opaqueID) }) {
+            navigation.close(restoreFocus: false)
+            detail = .failed(.denied)
+        }
+        if let selectedProject, deniedProjects.contains(selectedProject.project.opaqueID) {
+            self.selectedProject = nil
+            tab = .tickets
+            query = WatchQuery()
+        }
+        tickets = .loading
+        epics = .loading
+    }
+}
+
+extension WatchModel {
+    func beginTicketRefresh(_ listing: Bool) -> UUID? {
+        guard listing, tab == .tickets else { return nil }
+        cancelContinuation()
+        let id = UUID()
+        ticketRefreshes.insert(id)
+        return id
+    }
+
+    func endTicketRefresh(_ id: UUID?) {
+        if let id { ticketRefreshes.remove(id) }
+    }
+
+    private func publishTicketRead(_ value: WatchLoad<WatchTicketPage>) {
+        if value.isStale, let page = tickets.value {
+            if page.next != nil { continuationIssue = .stale }
+            return
+        }
+        cancelContinuation()
+        pageNotice = nil
+        tickets = value
+    }
+
+    package func loadNextTicketPage(_ cursor: String, in pageID: UUID, retry: Bool = false) {
+        guard !isRefreshingTickets, let client, tab == .tickets, let page = tickets.value, page.readID == pageID,
+              page.next.opaqueID == cursor.opaqueID, continuation == nil,
+              (continuationIssue == nil || retry) else { return }
+        let query = self.query
+        let generation = projectGeneration(query.project)
+        let denied = deniedProjects
+        continuationIssue = nil
+        let windowID = self.windowID
+        continuation = Task { [weak self] in
+            let result = await WatchWindowReads.$windowID.withValue(windowID) {
+                await capture(true) {
+                    try await fetchTickets(client, query: query, cursor: cursor, generation: generation, denied: denied)
+                }
+            }
+            guard !Task.isCancelled, let self else { return }
+            continuation = nil
+            guard tickets.value?.readID == pageID,
+                  projectGeneration(query.project).opaqueID == generation.opaqueID else { return }
+            publishContinuation(result, after: page, cursor: cursor)
+        }
+    }
+
+    private func publishContinuation(_ result: WatchLoad<(page: WatchTicketPage, reset: Bool)>?,
+                                     after loaded: WatchTicketPage, cursor: String) {
+        switch result {
+        case .loaded(let updated):
+            let repeatedCursor = updated.page.next.opaqueID == cursor.opaqueID
+            if updated.reset {
+                tickets = .loaded(updated.page)
+                pageNotice = "The list changed. Showing its first page."
+            } else if !repeatedCursor {
+                tickets = .loaded(loaded.appending(updated.page))
+            }
+            if repeatedCursor { continuationIssue = .failed }
+        case .failed(let issue):
+            continuationIssue = issue
+        default: break
+        }
+    }
+
+    private func cancelContinuation() {
+        continuation?.cancel()
+        continuation = nil
+        continuationIssue = nil
+    }
+
+    private func projectGeneration(_ scope: String?) -> String? {
+        projects.value?.first { $0.id.project.opaqueID == scope.opaqueID }?.value["grant_generation"].display
+    }
+}
+
+private func capture<T: Sendable>(_ enabled: Bool, load: @Sendable () async throws -> T) async -> WatchLoad<T>? {
+    guard enabled else { return nil }
+    do { return .loaded(try await load()) }
+    catch { return .failed(WatchIssue(error)) }
+}

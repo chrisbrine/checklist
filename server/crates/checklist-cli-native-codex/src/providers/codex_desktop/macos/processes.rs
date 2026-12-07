@@ -125,7 +125,7 @@ fn require_read<T>(pid: u32, read: Option<T>, complete: &mut bool) -> Option<T> 
     read
 }
 
-fn inspect_host(pid: u32, started_at: u64, executable: PathBuf) -> Option<HostIdentity> {
+pub(super) fn inspect_host(pid: u32, started_at: u64, executable: PathBuf) -> Option<HostIdentity> {
     let metadata = std::fs::symlink_metadata(&executable)
         .ok()
         .filter(std::fs::Metadata::is_file)?;
@@ -193,7 +193,7 @@ fn pids() -> Option<impl Iterator<Item = u32>> {
     )
 }
 
-fn arguments(pid: u32) -> Option<Vec<String>> {
+pub(super) fn arguments(pid: u32) -> Option<Vec<String>> {
     let mut mib = [
         libc::CTL_KERN,
         libc::KERN_PROCARGS2,
@@ -252,7 +252,7 @@ fn parse_args(buf: &[u8]) -> Option<Vec<String>> {
     Some(args)
 }
 
-fn role(home: &Path, executable: &Path, args: &[String]) -> ProcessRole {
+pub(super) fn role(home: &Path, executable: &Path, args: &[String]) -> ProcessRole {
     let mut args = args.iter().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {

@@ -78,9 +78,11 @@ pub(super) async fn finish(
     mut note: Note<'_>,
     route: routing::Route,
     reply: Option<&Original>,
-    bounded_reply: bool,
+    explicit: Option<&str>,
 ) -> Result<Value, Fault> {
-    if let Some(original) = reply.filter(|_| bounded_reply) {
+    let notice =
+        pickup_notice::prepare(db, work, explicit.and_then(|id| route.targets.get(id))).await?;
+    if let Some(original) = reply {
         sqlx::query("UPDATE checklist.messages SET revision=revision+1,details=details || '{\"reply_used\":true}'
                  WHERE project_id=$1 AND id=$2")
         .bind(work.project).bind(&original.id).execute(&mut *db).await?;
@@ -100,5 +102,13 @@ pub(super) async fn finish(
             note.details["epic_id"] = json!(epic);
         }
     }
-    append(db, work, note, route).await
+    let result = append(db, work, note, route).await?;
+    let message = result["id"].as_str().ok_or(Error::Conflict)?;
+    if result["delivery_status"] == "queued" {
+        pickup_notice::save_sender_fence(db, work, message).await?;
+    }
+    if let Some(notice) = notice {
+        notice.save(db, work, message).await?;
+    }
+    Ok(result)
 }

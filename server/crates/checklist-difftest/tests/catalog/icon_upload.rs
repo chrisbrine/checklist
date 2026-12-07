@@ -14,6 +14,9 @@ use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+#[path = "icon_lease.rs"]
+mod lease;
+
 pub(super) const FINDER: &[u8] = include_bytes!("../../fixtures/W3c/icon-finder.png");
 const PASTE: &[u8] =
     include_bytes!("../../../checklist-store-media-inspection/fixtures/icon-progressive.jpg");

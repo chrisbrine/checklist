@@ -1,4 +1,5 @@
 use super::*;
+use checklist_domain::identity::identifier_valid;
 
 pub(super) struct ToolCall<'a> {
     pub(super) name: &'a str,
@@ -40,10 +41,7 @@ impl Registry {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        if !args.as_object().is_some_and(|args| {
-            args.keys()
-                .all(|key| tool.schema["properties"].get(key).is_some())
-        }) {
+        if !valid_tool_arguments(tool, &args) {
             return tool_failure(Error::InvalidInput.into());
         }
         if name == "attachment_read" && metadata_representation(&args) {
@@ -306,6 +304,16 @@ impl Registry {
     }
 }
 
+fn valid_tool_arguments(tool: &Tool, args: &Value) -> bool {
+    args.as_object().is_some_and(|args| {
+        args.keys()
+            .all(|key| tool.schema["properties"].get(key).is_some())
+            && args
+                .get("project_id")
+                .is_none_or(|value| value.as_str().is_some_and(identifier_valid))
+    })
+}
+
 fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
     if name == "command_status" {
         args["command_id"]
@@ -367,6 +375,37 @@ fn attachment_metadata_uses_no_command_admission() {
         (json!({"representation":null}), false),
     ] {
         assert_eq!(metadata_representation(&args), metadata, "{args}");
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn every_scoped_tool_rejects_present_invalid_projects() {
+    for tool in tools()
+        .iter()
+        .filter(|tool| tool.schema["properties"].get("project_id").is_some())
+    {
+        assert!(valid_tool_arguments(
+            tool,
+            &json!({"project_id":"old-project-id"})
+        ));
+        assert!(valid_tool_arguments(tool, &json!({})));
+        for project in [
+            Value::Null,
+            json!(7),
+            json!(true),
+            json!({}),
+            json!([]),
+            json!(""),
+            json!("a\n"),
+            json!("p".repeat(513)),
+        ] {
+            assert!(
+                !valid_tool_arguments(tool, &json!({"project_id":project})),
+                "{}",
+                tool.name
+            );
+        }
     }
 }
 

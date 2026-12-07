@@ -12,9 +12,9 @@ use uuid::Uuid;
 
 pub const MAX_OBJECT_BYTES: u64 = 500 * 1024 * 1024;
 pub const MAX_RANGE_BYTES: u64 = 8 * 1024 * 1024;
-pub(crate) const GRANT_SECONDS: i64 = 300;
+pub const GRANT_SECONDS: i64 = 300;
 // Leave one second of clock/rounding margin beyond the latest possible admission.
-pub(crate) const HOLD_SECONDS: i64 = GRANT_SECONDS + 15 * 60 + 1;
+pub const HOLD_SECONDS: i64 = GRANT_SECONDS + 15 * 60 + 1;
 
 #[derive(Debug)]
 pub enum Error {
@@ -90,6 +90,7 @@ impl Issuer<'_> {
     /// Evidence reading and lease release never grant storage administration.
     pub fn roles(&self) -> &'static [&'static str] {
         match self.capability {
+            "project_list" => &["worker", "reviewer", "orchestrator"],
             "attachment_read" | "attachment_read_release" => &["worker", "reviewer"],
             "review_evidence_add" => &["reviewer"],
             _ => &["worker"],
@@ -246,7 +247,8 @@ impl Objects {
         Locator::new(self.buckets.managed(), &key).map_err(|_| Error::InvalidInput)
     }
 
-    pub(crate) async fn sign(
+    /// Sign a transfer after its authority, object and reservation are locked.
+    pub async fn sign(
         &self,
         db: &mut PgConnection,
         grant: Grant<'_>,
@@ -333,7 +335,7 @@ fn grant_scope(
     )
 }
 
-pub(crate) struct Grant<'a> {
+pub struct Grant<'a> {
     pub issuer: &'a Issuer<'a>,
     pub authority: &'a Authority,
     pub object: Uuid,

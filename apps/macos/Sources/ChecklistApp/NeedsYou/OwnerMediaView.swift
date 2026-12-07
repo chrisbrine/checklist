@@ -1,10 +1,13 @@
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
 struct OwnerMediaView: View {
+    @Environment(\.ownerInboxReadNamespace) private var readNamespace
     let entry: InboxEntry
     let client: ChecklistClient
     let didSend: () -> Void
+    var preferredDisposition = ""
     @State private var review: MediaReview?
     @State private var inspected = Set<MediaOriginal>()
     @State private var preview: MediaPublication?
@@ -22,12 +25,11 @@ struct OwnerMediaView: View {
     @State private var disposition = ""
     @State private var busy = false
     @State private var issue: String?
-
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: Spacing.group) {
+            if let issue { OwnerIssueBanner(issue) }
             if let review { detail(review) }
             else if issue == nil, decision == nil { ProgressView("Opening review…") }
-            if let issue { Text(issue).foregroundStyle(.secondary) }
             if let contextNotice { Text(contextNotice).foregroundStyle(.secondary) }
             if let contextApproval {
                 OwnerReceiptView(result: contextApproval, title: "Context action") { Task { await refresh() } }
@@ -47,9 +49,7 @@ struct OwnerMediaView: View {
             OwnerReceiptView(result: decision, title: "Decision") { Task { await refresh() } }
             if case .committed(_, let data) = decision {
                 facts(data, fields: ["target_id", "disposition"])
-                if !decisionConsumed {
-                    acknowledgeButton(decision)
-                }
+                if !decisionConsumed { acknowledgeButton(decision) }
             }
         }
     }
@@ -70,12 +70,12 @@ struct OwnerMediaView: View {
     }
 
     private func detail(_ review: MediaReview) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(review.target.text("title") ?? entry.title).font(.title2)
+        VStack(alignment: .leading, spacing: Spacing.control) {
+            Text(review.target.text("title") ?? entry.title).checklistFont(.title).accessibilityAddTraits(.isHeader)
             facts(review.round, fields: ["title", "state", "revision", "context_id", "observed_context_token"])
             facts(review.target, fields: ["id", "revision", "review_basis_signature", "published_from_target_id"])
             if review.item["decision"] != .null {
-                Text("Previous decision").font(.headline)
+                Text("Previous decision").checklistFont(.sectionTitle)
                 facts(review.item["decision"], fields: ["disposition", "note", "created_at", "target_id"])
             }
             if review.evidence.isEmpty {
@@ -205,6 +205,7 @@ struct OwnerMediaView: View {
             Button("Sign decision for \(review.target.text("title") ?? review.targetID)") {
                 Task { await decide(review) }
             }
+            .buttonStyle(.borderedProminent).tint(.checklistAccent)
             .disabled(inspection(review) == nil || disposition.isEmpty)
         }
     }
@@ -214,17 +215,14 @@ struct OwnerMediaView: View {
         return target
     }
 
-    private func ifPending(_ result: OwnerResult?) -> Bool {
-        if case .pending = result { return true }
-        return false
-    }
-
     @MainActor private func run(_ perform: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         issue = nil
         defer { busy = false }
-        do { try await perform() }
+        do {
+            try await OwnerReadNamespace.$current.withValue(readNamespace) { try await perform() }
+        }
         catch is CancellationError { return }
         catch { issue = ownerIssue(error) }
     }
@@ -235,7 +233,7 @@ struct OwnerMediaView: View {
                 decision = result
                 decisionConfirmation = confirmation
                 if case .committed = result { return }
-            } else if ifPending(decision) {
+            } else if decision?.isPending == true {
                 decision = nil
                 decisionConfirmation = nil
             }
@@ -265,13 +263,13 @@ struct OwnerMediaView: View {
                 contextConfirmation = try saved.content.map { try JSONDecoder().decode(MediaContextConfirmation.self, from: $0) }
                 let current = try await MediaReview.read(client, entry: entry, checkListedTarget: false)
                 try await recoverMissingContext(receipt, commandID: saved.id, review: current)
-                if contextApproval == nil || ifPending(contextApproval) { return current }
+                if contextApproval == nil || contextApproval?.isPending == true { return current }
             }
             if case .committed = contextApproval {
                 try await client.retireFeature(contextScope, commandID: saved.id)
                 contextConfirmation = nil
             }
-        } else if ifPending(contextApproval) {
+        } else if contextApproval?.isPending == true {
             contextApproval = nil
             contextConfirmation = nil
         }
@@ -309,7 +307,7 @@ struct OwnerMediaView: View {
             }
             try await resolvePublication(result, confirmation: confirmation, useCurrentTarget: useCurrentTarget)
             return true
-        } else if ifPending(publication) {
+        } else if publication?.isPending == true {
             publication = nil
             publicationConfirmation = nil
         }
@@ -343,7 +341,7 @@ struct OwnerMediaView: View {
         if review?.inspection != current.inspection || review?.fence != current.fence {
             inspected = []
             preview = nil
-            disposition = ""
+            disposition = review == nil ? preferredDisposition : ""
             winner = ""
         }
         review = current

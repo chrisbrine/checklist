@@ -62,7 +62,7 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
         route.map({ $0.first == "v1" }) != false,
         route != nil || pathArgumentNames.isEmpty else { throw ClientError.invalidRequest }
         let canonical = try CanonicalJSON.encode(arguments)
-        guard var object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any],
+        guard let object = try JSONSerialization.jsonObject(with: canonical) as? [String: Any],
               object["command_id"] == nil,
               object["origin"] == nil, object["actor"] == nil, object["human_origin"] == nil,
               object["device_id"] == nil, object["role"] == nil else { throw ClientError.invalidRequest }
@@ -78,11 +78,18 @@ public struct OwnerIntent: Codable, Equatable, Sendable {
             }
         }
         let wire = pathArgumentNames.isEmpty ? canonical : try JSONSerialization.data(withJSONObject: wireObject)
-        guard projectIDInBody == true else { return (canonical, wire) }
-        // The server uses the body selector as the logical command's top-level scope.
-        object.removeValue(forKey: "project_id")
-        let normalized = try JSONSerialization.data(withJSONObject: object)
+        let normalized = try normalizedArguments(object, canonical: canonical)
         return (normalized, wire)
+    }
+
+    private func normalizedArguments(_ fields: [String: Any], canonical: Data) throws -> Data {
+        var fields = fields
+        if projectIDInBody == true { fields.removeValue(forKey: "project_id") }
+        if method == "message_send", let content = fields["content"] as? [String: Any] {
+            let serialized = try JSONSerialization.data(withJSONObject: content)
+            fields["content"] = String(decoding: try CanonicalJSON.encode(serialized), as: UTF8.self)
+        } else if projectIDInBody != true { return canonical }
+        return try JSONSerialization.data(withJSONObject: fields)
     }
 
     private func validateProject(in object: [String: Any]) throws {

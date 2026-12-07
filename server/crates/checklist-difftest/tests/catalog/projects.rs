@@ -1,4 +1,7 @@
 use super::*;
+use std::time::Duration;
+
+const SAVE_CONTEXT: &str = "project_settings_save";
 
 const READS: &[(&str, &str)] = &[
     ("project_list", "project_list"),
@@ -250,10 +253,30 @@ async fn settings_row(server: &Assembly) -> (i64, i64, String) {
 )]
 async fn settings_brief_notices_every_active_ticket_across_pages() {
     let (server, caller) = settings_notice_fixture(1).await;
-    let admission = server.mint(&caller).await;
     let before = context_row(&server).await;
     let args = json!({"project_id":PROJECT,"expected_revision":before.0,"brief":"Updated brief"});
-    let saved = save_context(&server, &caller, &admission, Some(&admission.proof), args).await;
+    let edit = server.mint(&caller).await;
+    let refused = context_command(
+        &server,
+        &caller,
+        &edit,
+        Some(&edit.proof),
+        "project_edit",
+        args.clone(),
+    )
+    .await;
+    assert_eq!(refused["error"]["code"], "CONTEXT_CHANGE_UNAVAILABLE");
+    assert_eq!(context_row(&server).await, before);
+    let admission = server.mint(&caller).await;
+    let saved = context_command(
+        &server,
+        &caller,
+        &admission,
+        Some(&admission.proof),
+        SAVE_CONTEXT,
+        args,
+    )
+    .await;
     assert_eq!(saved["command_outcome"], "succeeded", "{saved}");
     let after = context_row(&server).await;
     assert_eq!(
@@ -264,6 +287,7 @@ async fn settings_brief_notices_every_active_ticket_across_pages() {
     let expected = std::iter::once("context-a-001".to_owned())
         .chain(work_notice_ids())
         .chain(std::iter::once("context-c-untagged".to_owned()));
+    wait_for_context_notice(&server, "complete").await;
     assert_notice_rows(&server, &caller, expected).await;
 }
 
@@ -279,17 +303,18 @@ async fn settings_pins_notify_only_matching_active_tickets_across_pages() {
     let before = context_row(&server).await;
     let args = json!({"project_id":PROJECT, "expected_revision":before.0,
         "pinned_decisions":[{"body":"Only tagged work","task_kinds":["work"],"tag_ids":["context-tag"]}]});
-    let saved = save_context(
+    let saved = context_command(
         &server,
         &caller,
         &admission,
         Some(&admission.proof),
+        SAVE_CONTEXT,
         args.clone(),
     )
     .await;
     assert_eq!(saved["command_outcome"], "succeeded", "{saved}");
     assert_eq!(saved["data"]["pinned_decisions"][0]["origin"], "agent");
-    let replay = save_context(&server, &caller, &admission, None, args).await;
+    let replay = context_command(&server, &caller, &admission, None, SAVE_CONTEXT, args).await;
     for key in ["command_id", "operation_id", "command_outcome", "data"] {
         assert_eq!(replay[key], saved[key], "{key}");
     }
@@ -298,6 +323,7 @@ async fn settings_pins_notify_only_matching_active_tickets_across_pages() {
         (after.0, after.1, after.2),
         (before.0 + 1, before.1 + 1, before.2 + 1)
     );
+    wait_for_context_notice(&server, "complete").await;
     assert_notice_rows(&server, &caller, work_notice_ids()).await;
 }
 
@@ -306,11 +332,11 @@ async fn settings_pins_notify_only_matching_active_tickets_across_pages() {
     not(feature = "assembled-3i"),
     ignore = "needs L2: settings work and notices"
 )]
-async fn settings_late_notice_failure_rolls_back_the_save() {
-    let (server, caller) = settings_notice_fixture(0).await;
+async fn settings_late_notice_failure_retries_the_saved_edit() {
+    let (mut server, caller) = settings_notice_fixture(0).await;
     sqlx::raw_sql(
         "CREATE FUNCTION checklist.fixture_skip_late_notice() RETURNS trigger LANGUAGE plpgsql AS $$
-          BEGIN IF NEW.task_id='context-b-129' THEN RETURN NULL; END IF; RETURN NEW; END; $$;
+          BEGIN IF NEW.task_id='context-b-127' THEN RETURN NULL; END IF; RETURN NEW; END; $$;
          CREATE TRIGGER fixture_skip_late_notice BEFORE INSERT ON checklist.messages
          FOR EACH ROW EXECUTE FUNCTION checklist.fixture_skip_late_notice();",
     )
@@ -319,15 +345,39 @@ async fn settings_late_notice_failure_rolls_back_the_save() {
     .unwrap();
     let before = context_row(&server).await;
     let admission = server.mint(&caller).await;
-    let args = json!({"project_id":PROJECT,"expected_revision":before.0,"brief":"Must roll back"});
-    let refused = save_context(&server, &caller, &admission, Some(&admission.proof), args).await;
+    let args = json!({"project_id":PROJECT,"expected_revision":before.0,"brief":"Durable brief"});
+    let saved = context_command(
+        &server,
+        &caller,
+        &admission,
+        Some(&admission.proof),
+        SAVE_CONTEXT,
+        args,
+    )
+    .await;
+    assert_eq!(saved["command_outcome"], "succeeded", "{saved}");
+    wait_for_context_notice(&server, "ready_to_retry").await;
+    server.stop_http();
+    let after = context_row(&server).await;
     assert_eq!(
-        refused["error"]["code"], "CONTEXT_CHANGE_UNAVAILABLE",
-        "{refused}"
+        (after.0, after.1, after.2),
+        (before.0 + 1, before.1 + 1, before.2 + 1)
     );
-    assert_eq!(refused["error"]["details"]["notice_error"], "NOT_FOUND");
-    assert_eq!(context_row(&server).await, before);
-    assert_notice_rows(&server, &caller, std::iter::empty()).await;
+    assert_eq!(after.3["brief"], "Durable brief");
+    assert_notice_rows(&server, &caller, work_notice_ids().take(96)).await;
+    sqlx::query("DROP TRIGGER fixture_skip_late_notice ON checklist.messages")
+        .execute(&server.db.pool)
+        .await
+        .unwrap();
+    server.restart_http_in_place().await;
+    wait_for_context_notice(&server, "complete").await;
+    assert_notice_rows(
+        &server,
+        &caller,
+        work_notice_ids().chain(std::iter::once("context-c-untagged".to_owned())),
+    )
+    .await;
+    assert_eq!(context_row(&server).await, after);
     let retained: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.project_revisions
          WHERE project_id=$1 AND family='project_context_revision'",
@@ -336,25 +386,26 @@ async fn settings_late_notice_failure_rolls_back_the_save() {
     .fetch_one(&server.db.pool)
     .await
     .unwrap();
-    assert_eq!(retained, 0);
+    assert_eq!(retained, 1);
 }
 
 fn work_notice_ids() -> impl Iterator<Item = String> {
     (1..=129).map(|number| format!("context-b-{number:03}"))
 }
 
-async fn save_context(
+async fn context_command(
     server: &Assembly,
     caller: &Credentials,
     admission: &assembly::Admission,
     proof: Option<&str>,
+    method: &str,
     args: Value,
 ) -> Value {
     let (_, reply) = json_response(
         support::metadata_tool(
             server,
             &caller.access_token,
-            "project_settings_save",
+            method,
             admission.id,
             proof,
             args,
@@ -382,6 +433,33 @@ async fn context_row(server: &Assembly) -> (i64, i64, i64, Value) {
     .unwrap()
 }
 
+async fn wait_for_context_notice(server: &Assembly, state: &str) {
+    tokio::time::timeout(Duration::from_secs(65), async {
+        while !context_notice_reached(server, state).await {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("context notice worker did not reach {state}"));
+}
+
+async fn context_notice_reached(server: &Assembly, state: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT EXISTS (
+           SELECT FROM checklist.worker_jobs WHERE project_id=$1
+             AND kind='project_context_notice'
+             AND CASE WHEN $2='ready_to_retry'
+                 THEN state='ready' AND last_error_code IS NOT NULL
+                 ELSE state=$2 END
+         )",
+    )
+    .bind(PROJECT)
+    .bind(state)
+    .fetch_one(&server.db.pool)
+    .await
+    .unwrap()
+}
+
 async fn assert_notice_rows(
     server: &Assembly,
     caller: &Credentials,
@@ -402,7 +480,7 @@ async fn assert_notice_rows(
 
 async fn settings_notice_fixture(other_active: i32) -> (Assembly, Credentials) {
     let server = Assembly::start().await;
-    let caps = ["project_settings_save"];
+    let caps = ["project_edit", SAVE_CONTEXT];
     let (key, machine) = server.machine(&caps).await;
     let caller = server
         .enroll(&machine, &key, &binding("worker", "context-notices", &caps))
@@ -429,7 +507,7 @@ async fn settings_notice_fixture(other_active: i32) -> (Assembly, Credentials) {
                  ('context-inactive-archived','work','ctx-active',true,false,false),
                  ('context-inactive-trashed','work','ctx-active',false,true,false),
                  ('context-inactive-purged','work','ctx-active',false,false,true)
-         ) AS candidates(id,kind,status,archived,trashed,purged)",
+         ) AS candidates(id,kind,status,archived,trashed,purged) ORDER BY id",
     )
     .bind(PROJECT)
     .bind(other_active)

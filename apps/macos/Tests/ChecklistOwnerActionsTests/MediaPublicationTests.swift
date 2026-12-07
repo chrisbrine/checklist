@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 extension MediaActionTests {
@@ -171,7 +172,7 @@ extension MediaActionTests {
             await fixture.client.close()
 
             let relaunched = try await fixture.reopen()
-            let connection = await ConnectionModel(group: "", client: relaunched)
+            let connection = await ConnectionModel(windowSmoke: true, client: relaunched)
             let receiptPath = "/v1/commands/" + id
             await connection.reconcilePending(relaunched)
             XCTAssertEqual(fixture.requests(receiptPath).map(\.method), ["GET"])
@@ -180,7 +181,7 @@ extension MediaActionTests {
             await relaunched.close()
 
             let resumed = try await fixture.reopen()
-            let resumedConnection = await ConnectionModel(group: "", client: resumed)
+            let resumedConnection = await ConnectionModel(windowSmoke: true, client: resumed)
             await resumedConnection.reconcilePending(resumed)
             XCTAssertEqual(fixture.requests(receiptPath).map(\.method), ["GET"])
             let inbox = await OwnerInboxModel()

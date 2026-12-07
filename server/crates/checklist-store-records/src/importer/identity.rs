@@ -134,29 +134,20 @@ impl Importer {
             LinkIssuer::Owner { .. } => None,
             LinkIssuer::Worker(worker) => Some(worker.project.as_str()),
         };
-        let reserved: (bool, bool) = sqlx::query_as(
-            "SELECT EXISTS (SELECT FROM checklist.commands WHERE principal=$1 AND receipt_kind='command'
-                   AND legacy_digest IS NOT NULL),
-                EXISTS (SELECT FROM checklist.commands WHERE principal=$1 AND receipt_kind='command'
-                   AND ($2::text IS NOT NULL AND project_id::text IS DISTINCT FROM $2))",
-        ).bind(&link.legacy_principal).bind(scope).fetch_one(&mut *db).await?;
+        let reserved: (bool, bool) =
+            sqlx::query_as(include_str!("statements/insert_link_select_commands.sql"))
+                .bind(&link.legacy_principal)
+                .bind(scope)
+                .fetch_one(&mut *db)
+                .await?;
         if !reserved.0 || reserved.1 {
             return Err(Error::Unproved(
                 "legacy command namespace and exact grant scope",
             ));
         }
-        let overlap: bool = sqlx::query_scalar(
-            "SELECT EXISTS (
-                SELECT FROM checklist.legacy_principal_bindings b
-                JOIN checklist.commands prior ON prior.principal=b.legacy_principal
-                JOIN checklist.commands candidate ON candidate.principal=$2
-                   AND prior.command_id=candidate.command_id
-                   AND prior.project_id IS NOT DISTINCT FROM candidate.project_id
-                WHERE b.source_snapshot_id=$1 AND b.verified_principal=$3
-                   AND prior.receipt_kind='command' AND candidate.receipt_kind='command'
-                   AND prior.legacy_digest IS NOT NULL AND candidate.legacy_digest IS NOT NULL
-             )",
-        )
+        let overlap: bool = sqlx::query_scalar(include_str!(
+            "statements/insert_link_select_legacy_principal_bindings.sql"
+        ))
         .bind(&self.bundle.snapshot[..])
         .bind(&link.legacy_principal)
         .bind(&link.verified_principal)
@@ -167,11 +158,9 @@ impl Importer {
                 "overlapping legacy alias receipts require reconciliation",
             ));
         }
-        sqlx::query(
-            "INSERT INTO checklist.legacy_principal_bindings
-                (source_snapshot_id,legacy_principal,verified_principal,binding_kind,proof_ref)
-             VALUES ($1,$2,$3,$4,$5)",
-        )
+        sqlx::query(include_str!(
+            "statements/insert_link_insert_legacy_principal_bindings.sql"
+        ))
         .bind(&self.bundle.snapshot[..])
         .bind(&link.legacy_principal)
         .bind(&link.verified_principal)
@@ -193,41 +182,24 @@ impl Importer {
             &worker.native_installation,
             &worker.conversation,
         ])?));
-        let key: Option<Vec<u8>> = sqlx::query_scalar(
-            "SELECT ik.public_key FROM checklist.sessions s
-             JOIN checklist.issuer_bindings i ON i.id=s.id AND i.kind='agent_session'
-             JOIN checklist.issuer_bindings m ON m.id=s.machine_id AND m.kind='machine'
-             JOIN checklist.issuer_keys ik ON ik.issuer_id=m.id AND ik.generation=m.generation
-             JOIN checklist.identity_machines host ON host.issuer_id=m.id AND host.providers ? s.provider
-             JOIN checklist.project_grants g ON g.issuer_id=s.id
-             JOIN checklist.workspace_grants w ON w.id=g.workspace_id AND w.project_id=g.project_id AND w.machine_id=m.id
-             JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=g.project_id
-             JOIN checklist.native_conversations n ON n.session_id=s.id AND n.provider=s.provider
-                AND n.native_conversation_id=$13 AND n.issuer_lineage_id=m.id
-                AND n.native_subagent_id IS NOT DISTINCT FROM s.native_subagent_id
-             JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
-                AND b.workspace_id=w.id AND b.workspace_revision=w.revision AND b.machine_generation=m.generation
-             JOIN checklist.project_grants mg ON mg.project_id=g.project_id AND mg.issuer_id=m.id
-                AND (mg.workspace_id IS NULL OR mg.workspace_id=w.id)
-                AND mg.generation=b.machine_grant_generation AND mg.revoked_at IS NULL
-                AND b.attestation->>'root_ref'=w.root_ref
-                AND b.attestation->>'root_fingerprint'=encode(w.root_fingerprint,'hex')
-                AND b.attestation->>'binding_scope'=w.binding_scope
-             WHERE s.id=$1 AND s.principal=$2 AND i.principal=s.principal AND s.state='active'
-               AND s.authorization_generation=$3 AND i.generation=$3
-               AND (s.details->>'legacy_authorization_frontier')::bigint=$12
-               AND g.project_id=$4 AND w.id=$5 AND sp.workspace_id=w.id AND sp.status='active'
-               AND g.generation=$14 AND sp.generation=$14
-               AND m.id=$6 AND m.generation=$7 AND s.provider=$8 AND s.native_installation=$9
-               AND s.native_conversation_id=$10 AND s.native_subagent_id IS NOT DISTINCT FROM $11
-               AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND g.revoked_at IS NULL AND w.revoked_at IS NULL
-               AND ik.purpose='machine_attestation' AND ik.revoked_at IS NULL
-             FOR SHARE OF s,i,m,ik,host,g,w,sp,n,b,mg",
-        ).bind(&worker.session).bind(&link.verified_principal).bind(worker.authorization_generation)
-            .bind(&worker.project).bind(&worker.workspace).bind(&worker.machine).bind(worker.machine_generation)
-            .bind(&worker.provider).bind(&worker.native_installation).bind(&worker.conversation)
-            .bind(worker.subagent.as_deref()).bind(worker.prior_authorization_generation)
-            .bind(native_key).bind(worker.project_grant_generation).fetch_optional(db).await?;
+        let key: Option<Vec<u8>> =
+            sqlx::query_scalar(include_str!("statements/worker_key_select_sessions.sql"))
+                .bind(&worker.session)
+                .bind(&link.verified_principal)
+                .bind(worker.authorization_generation)
+                .bind(&worker.project)
+                .bind(&worker.workspace)
+                .bind(&worker.machine)
+                .bind(worker.machine_generation)
+                .bind(&worker.provider)
+                .bind(&worker.native_installation)
+                .bind(&worker.conversation)
+                .bind(worker.subagent.as_deref())
+                .bind(worker.prior_authorization_generation)
+                .bind(native_key)
+                .bind(worker.project_grant_generation)
+                .fetch_optional(db)
+                .await?;
         key.ok_or(Error::Unproved(
             "current host attestation, canonical session and grant",
         ))

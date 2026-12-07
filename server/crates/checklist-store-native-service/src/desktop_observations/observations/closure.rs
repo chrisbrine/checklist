@@ -1,19 +1,17 @@
 use super::*;
 
-pub async fn desktop_closure(
+pub(super) async fn desktop_closure(
     context: DesktopTransaction,
     target: &Target,
     process: ProcessProof,
     registry: RegistryProof,
-) -> Result<Value, Error> {
-    let DesktopTransaction {
-        mut tx,
-        machine,
-        epoch,
-    } = context;
+    policy: &impl NativePolicy,
+) -> Result<Value, AuthError> {
+    let DesktopTransaction { mut tx, epoch } = context;
     let Some((process_state, registry_state, registry_digest)) =
         closure_proof(target.provider, process, registry)
     else {
+        let machine = policy.require_machine_access(&mut tx, epoch).await?;
         require_target(&mut tx, &machine, epoch, target, false).await?;
         tx.commit().await?;
         return Ok(json!({"state":"unknown"}));
@@ -33,6 +31,7 @@ pub async fn desktop_closure(
     let prepared: checklist_store_authority::PreparedClosure = prepare_closure(&mut tx, &proof)
         .await
         .map_err(closure_error)?;
+    let machine = policy.require_machine_access(&mut tx, epoch).await?;
     require_target(&mut tx, &machine, epoch, target, true).await?;
     let result = reconcile_closure(&mut tx, &prepared, &proof)
         .await

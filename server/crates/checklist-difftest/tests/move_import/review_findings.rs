@@ -624,3 +624,53 @@ async fn check_lost_multipart_id(target: &Target, source: &Synthetic, limit: i64
         1
     );
 }
+
+#[tokio::test]
+async fn exact_decimal_and_large_review_survive_real_sqlite_export() {
+    let Some(services) = Services::load() else {
+        return;
+    };
+    let source = Synthetic::projection(&services, "exportable-exact-numbers");
+    let target = services.target().await;
+    target.open(&source).project().await.unwrap();
+
+    let review: bool = target
+        .scalar(
+            "SELECT octet_length(details::text)>262144
+            AND details::jsonb#>'{evidence_measures,0}'='1.2345678901234568'::jsonb
+            AND details::jsonb#>'{evidence_measures,1}'='123'::jsonb
+         FROM checklist.reviews WHERE id='fictional-review'",
+        )
+        .await;
+    let hold: bool = target
+        .scalar(
+            "SELECT state='expired'
+            AND expires_at='2026-12-01T20:00:00.123457Z'::timestamptz
+            AND details::jsonb->'expires_at'='1796155200.1234566'::jsonb
+         FROM checklist.storage_holds WHERE id='fictional-expiring-hold'",
+        )
+        .await;
+    let split: bool = target
+        .scalar(
+            "SELECT convert_from(string_agg(p.data,''::bytea ORDER BY p.ordinal),'UTF8')::jsonb
+             #>'{data,evidence_measures}'='[123,1.2345678901234568]'::jsonb
+         FROM checklist.commands c JOIN checklist.payload_parts p ON p.payload_id=c.payload_id
+         WHERE c.command_id='00000000-0000-4000-8000-00000000009e'",
+        )
+        .await;
+    let event: bool = target
+        .scalar(
+            "SELECT payload::jsonb#>'{evidence_measures,0}'='1.2345678901234568'::jsonb
+         FROM checklist.events WHERE id='fictional-export-event'",
+        )
+        .await;
+    let inline: bool = target
+        .scalar(
+            "SELECT result::jsonb#>'{data,evidence_measures,0}'='1.2345678901234568'::jsonb
+            AND replay_until='2026-12-31T20:00:00.123457Z'::timestamptz
+         FROM checklist.commands WHERE command_id='00000000-0000-4000-8000-00000000009d'",
+        )
+        .await;
+    assert!(review && hold && split && event && inline);
+    source.verify_source_unchanged();
+}

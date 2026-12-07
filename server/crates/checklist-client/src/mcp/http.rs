@@ -66,20 +66,7 @@ pub(super) async fn post(
     budget: Duration,
     deadline: Option<Instant>,
 ) -> Result<Value, Error> {
-    let mut params = params.clone();
-    let meta = &mut params["_meta"];
-    if !meta.is_null() && !meta.is_object() {
-        return Err(Error::Invalid("invalid request metadata"));
-    }
-    // Provider thread IDs are corroboration for the local supervisor only.
-    // They do not select an issuer on the server.
-    if let Some(meta) = meta.as_object_mut() {
-        meta.remove("threadId");
-    }
-    meta["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
-    meta["io.modelcontextprotocol/clientInfo"] =
-        json!({"name":"Checklist","version":env!("CARGO_PKG_VERSION")});
-    meta["io.modelcontextprotocol/clientCapabilities"] = json!({});
+    let body = request_body(id, method, params)?;
     let mut request = session
         .request(Method::POST, &["mcp"])
         .timeout(budget)
@@ -99,12 +86,29 @@ pub(super) async fn post(
             .ok_or(Error::Invalid("missing MCP name or resource URI"))?;
         request = request.header("mcp-name", header_value(value));
     }
-    let body = json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params});
     let request = with_json(request, &body)?;
     if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         return Err(Error::Network);
     }
     read_response(id, send(request).await?).await
+}
+
+pub(super) fn request_body(id: &Value, method: &str, params: &Value) -> Result<Value, Error> {
+    let mut params = params.clone();
+    let meta = &mut params["_meta"];
+    if !meta.is_null() && !meta.is_object() {
+        return Err(Error::Invalid("invalid request metadata"));
+    }
+    // Provider thread IDs are corroboration for the local supervisor only.
+    // They do not select an issuer on the server.
+    if let Some(meta) = meta.as_object_mut() {
+        meta.remove("threadId");
+    }
+    meta["io.modelcontextprotocol/protocolVersion"] = json!(PROTOCOL);
+    meta["io.modelcontextprotocol/clientInfo"] =
+        json!({"name":"Checklist","version":env!("CARGO_PKG_VERSION")});
+    meta["io.modelcontextprotocol/clientCapabilities"] = json!({});
+    Ok(json!({"jsonrpc":"2.0", "id":id, "method":method, "params":params}))
 }
 
 async fn read_response(id: &Value, response: Response) -> Result<Value, Error> {

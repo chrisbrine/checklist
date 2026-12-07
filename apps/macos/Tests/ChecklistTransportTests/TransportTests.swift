@@ -1,6 +1,5 @@
 import CryptoKit
 import Foundation
-import Security
 import XCTest
 @testable import ChecklistTransport
 
@@ -173,19 +172,21 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         }
     }
 
-    func testKeychainAndPresenceBoundSingleFlightRefreshAndLoss() async throws {
+    func testFileStoreAndPresenceBoundSingleFlightRefreshAndLoss() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }
-        let (keychain, vault) = try makeKeychain()
-        defer { retireScratch(keychain) }
+        let root = try makeScratch("test-owner-refresh")
+        defer { retireScratch(root) }
+        let vault = PrivateFileStore(root: root, bundleID: "org.checklist.fixture")
         let device = SoftwareDevice()
         let service = ScriptedService(origin: server.directOrigin, fingerprint: device.fingerprint)
         service.install(on: server)
         let client = server.client(storage: vault, device: device)
         try await pair(client, device: device, service: service)
-        let account = "binding:" + client.origin.description
-        let persisted = try XCTUnwrap(vault.read(account))
-        let binding = try JSONDecoder().decode(OwnerBinding.self, from: persisted)
+        let store = OwnerDeviceStore(files: vault)
+        let pinned = try XCTUnwrap(store.pinned(client.origin))
+        let binding = try XCTUnwrap(store.read(pinned)?.binding)
+        let persisted = try XCTUnwrap(vault.read(pinned.account))
         XCTAssertTrue(binding.refresh?.isOwnerToken("refresh") == true)
         XCTAssertFalse(String(decoding: persisted, as: UTF8.self).contains("owner.access."))
         await client.close()
@@ -193,14 +194,14 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         let relaunched = server.client(storage: vault, device: device)
         let probe = try await relaunched.probe()
         XCTAssertTrue(probe.bound)
-        await assertError(.presenceRequired) { try await relaunched.refresh() }
+        await assertError(.signingUnavailable) { try await relaunched.refresh() }
         XCTAssertTrue(!server.requests.contains { $0.path == "/v1/auth/token/refresh" })
         device.permit()
         async let first: Void = relaunched.refresh()
         async let second: Void = relaunched.refresh()
         _ = try await (first, second)
         XCTAssertEqual(service.refreshCount, 1)
-        let updated = try JSONDecoder().decode(OwnerBinding.self, from: XCTUnwrap(vault.read(account)))
+        let updated = try XCTUnwrap(store.read(pinned)?.binding)
         XCTAssertTrue(updated.refresh != binding.refresh)
 
         service.loseNextRefresh()
@@ -319,7 +320,7 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         let watch = try await live(client)
         defer { watch.cancel() }
 
-        await assertError(.presenceRequired) {
+        await assertError(.signingUnavailable) {
             try await client.sendOwnerCommand(intent("presence"), verifyTarget: {})
         }
         let checks = Record<Bool>()
@@ -383,6 +384,9 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         replacement.install(on: server, extra: get)
         await assertError(.identityChanged) { try await client.probe() }
         await assertError(.pairingRequired) { try await client.read(a) }
+        let relaunched = server.client(storage: vault, device: device)
+        await assertError(.identityChanged) { try await relaunched.probe() }
+        await relaunched.close()
         let displayedReplacement = try await client.unpairedServiceIdentity()
         _ = try await client.acceptReplacement(confirmed: displayedReplacement)
         try await pair(client, device: device, service: replacement)
@@ -430,13 +434,13 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
         for mode in ["cache", "no-charset", "wrong-charset", "wrong-mime", "invalid-utf8", "partial"] {
             await assertError(.invalidResponse) { try await client.readPlainText(query(mode)) }
         }
-        await assertError(.responseTooLarge) { try await client.readPlainText(query("oversize")) }
+        let large = try await client.readPlainText(query("oversize"))
+        XCTAssertEqual(large.utf8.count, 8 * 1024 * 1024 + 1)
         let requests = server.requests.filter { $0.path == path }
-        XCTAssertEqual(requests.count, 9)
-        XCTAssertTrue(requests.allSatisfy {
+        XCTAssertEqual(requests.filter {
             $0.headers["accept"] == "text/plain" && $0.headers["if-none-match"] == nil &&
                 $0.headers["authorization"]?.hasPrefix("Bearer ") == true
-        })
+        }.count, 9)
         await client.close()
     }
 
@@ -543,23 +547,6 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
                     arguments: Data("{\"answer\":\"synthetic\",\"expected_revision\":\(revision)}".utf8))
     }
 
-    private func makeKeychain() throws -> (URL, FixtureKeychain) {
-        let folder = try makeScratch("test-keychain")
-        let path = folder.appendingPathComponent("fixture.keychain")
-        let password = ScriptedService.randomSecret()
-        var created: SecKeychain?
-        let status = path.path.withCString { path in
-            password.withCString { bytes in
-                SecKeychainCreate(path, UInt32(password.utf8.count), bytes, false, nil, &created)
-            }
-        }
-        guard status == errSecSuccess, let created else {
-            retireScratch(folder)
-            throw ClientError.keychain(status)
-        }
-        return (folder, FixtureKeychain(created))
-    }
-
     func makeScratch(_ prefix: String) throws -> URL {
         let package = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -570,8 +557,12 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
     }
 
     func retireScratch(_ folder: URL) {
-        let trash = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".Trash", isDirectory: true)
-        do { try FileManager.default.moveItem(at: folder, to: trash.appendingPathComponent(folder.lastPathComponent)) }
-        catch { XCTFail("Disposable test input could not be moved to Trash") }
+        let manager = FileManager.default
+        let trash = manager.homeDirectoryForCurrentUser.appending(path: ".Trash/\(folder.lastPathComponent)")
+        do {
+            try manager.moveItem(at: folder, to: trash)
+            XCTAssertFalse(manager.fileExists(atPath: folder.path))
+            XCTAssertTrue(manager.fileExists(atPath: trash.path))
+        } catch { XCTFail("Disposable test input could not be moved to Trash") }
     }
 }

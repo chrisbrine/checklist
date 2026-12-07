@@ -1,9 +1,10 @@
 use super::Record;
+use crate::importer::project::target::{ReadScalar as _, Target, WriteQuery as _};
 use crate::importer::{
     Error, Result,
     bundle::{Line, integer},
-    canonical, digest_text,
-    project::read_projected_line,
+    digest_text,
+    project::source_row,
     project::{Page, opt_pg_text, pg_text},
 };
 use serde_json::Value;
@@ -22,37 +23,48 @@ const FAMILIES: [&str; 6] = [
 
 pub(super) async fn project(db: &mut PgConnection) -> Result<()> {
     for family in FAMILIES {
-        let mut page = Page::new(stream(family));
-        while let Some(lines) = page.next(db).await? {
-            for line in lines {
-                let record = Record::new(&line)?;
-                let project = record.project.ok_or(Error::Unproved("media project"))?;
-                let objects = linked_objects(db, family, project, &record).await?;
-                insert_links(db, family, project, record.id, objects).await?;
-            }
-        }
+        Page::new(stream(family))
+            .each(db, async |db, line| {
+                project_row(&mut Target::Live(db), family, &Record::new(&line)?).await
+            })
+            .await?;
     }
     Ok(())
+}
+
+pub(in crate::importer::project::records) async fn check_row(
+    db: &mut Target<'_>,
+    family: &str,
+    record: &Record<'_>,
+) -> Result<()> {
+    if FAMILIES.contains(&family) {
+        project_row(db, family, record).await?;
+    }
+    Ok(())
+}
+
+async fn project_row(db: &mut Target<'_>, family: &str, record: &Record<'_>) -> Result<()> {
+    let project = record.project.ok_or(Error::Unproved("media project"))?;
+    let objects = linked_objects(db, family, project, record).await?;
+    insert_links(db, family, project, record.id, objects).await
 }
 
 fn stream(family: &str) -> String {
     format!("records/records--{family}.ndjson")
 }
 
-async fn source(db: &mut PgConnection, family: &str, project: &str, id: &str) -> Result<Line> {
-    let row: Vec<u8> = sqlx::query_scalar(
-        "SELECT line FROM checklist.move_import_rows WHERE part=$1 AND identity=$2",
-    )
-    .bind(stream(family))
-    .bind(canonical(&("records", [id]))?)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unproved("media source record"))?;
-    let line = read_projected_line(&row)?;
+async fn source(db: &mut Target<'_>, family: &str, project: &str, id: &str) -> Result<Line> {
+    let line = lookup(db, family, id)
+        .await?
+        .ok_or(Error::Unproved("media source record"))?;
     if Record::new(&line)?.project != Some(project) {
         return Err(Error::Conflict("media source record scope"));
     }
     Ok(line)
+}
+
+pub(super) async fn lookup(db: &mut Target<'_>, family: &str, id: &str) -> Result<Option<Line>> {
+    source_row(db, "records", family, id).await
 }
 
 fn list(value: &Value) -> Result<&[Value]> {
@@ -64,7 +76,7 @@ fn list(value: &Value) -> Result<&[Value]> {
 }
 
 async fn linked_objects(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     family: &str,
     project: &str,
     record: &Record<'_>,
@@ -95,7 +107,7 @@ async fn linked_objects(
 }
 
 async fn candidate_objects(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     project: &str,
     candidate: &Value,
 ) -> Result<BTreeSet<Uuid>> {
@@ -106,7 +118,7 @@ async fn candidate_objects(
     Ok(objects)
 }
 
-async fn slot_object(db: &mut PgConnection, project: &str, slot: &Value) -> Result<Option<Uuid>> {
+async fn slot_object(db: &mut Target<'_>, project: &str, slot: &Value) -> Result<Option<Uuid>> {
     let Some(attachment) = opt_pg_text(&slot["attachment_id"])? else {
         return Ok(None);
     };
@@ -114,21 +126,20 @@ async fn slot_object(db: &mut PgConnection, project: &str, slot: &Value) -> Resu
     let size = integer(&slot["size"])?;
     // Legacy history can name a cleaned or unavailable original. Only the
     // exact sealed original, still present in this project, becomes an edge.
-    Ok(sqlx::query_scalar(
-        "SELECT o.id FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-         WHERE r.project_id=$1 AND r.ref_id=$2 AND r.ref_kind='attachment' AND r.representation='original'
-           AND r.active AND o.state='available' AND o.sha256=$3 AND o.size=$4",
-    )
+    let mapped = sqlx::query_scalar(include_str!(
+        "statements/slot_object_select_object_references.sql"
+    ))
     .bind(project)
     .bind(attachment)
     .bind(&digest[..])
     .bind(size)
-    .fetch_optional(db)
-    .await?)
+    .read(db)
+    .await?;
+    Ok(mapped.or_else(|| db.source().map(|_| Uuid::nil())))
 }
 
 async fn target_objects(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     project: &str,
     target: &Value,
 ) -> Result<BTreeSet<Uuid>> {
@@ -145,7 +156,7 @@ async fn target_objects(
 }
 
 async fn objects_at_target(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     project: &str,
     id: &str,
     witness: &Value,
@@ -165,7 +176,7 @@ async fn objects_at_target(
     imported_edges(db, "media_item_target", project, target.id).await
 }
 
-async fn row_objects(db: &mut PgConnection, project: &str, row: &Value) -> Result<BTreeSet<Uuid>> {
+async fn row_objects(db: &mut Target<'_>, project: &str, row: &Value) -> Result<BTreeSet<Uuid>> {
     if row["capture_state"] != "committed" || row["media_kind"] == "text" {
         return Ok(BTreeSet::new());
     }
@@ -195,7 +206,7 @@ async fn row_objects(db: &mut PgConnection, project: &str, row: &Value) -> Resul
 }
 
 async fn intake_objects(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     project: &str,
     intake: &Record<'_>,
 ) -> Result<BTreeSet<Uuid>> {
@@ -216,26 +227,29 @@ async fn intake_objects(
 }
 
 async fn imported_edges(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     family: &str,
     project: &str,
     id: &str,
 ) -> Result<BTreeSet<Uuid>> {
-    Ok(sqlx::query_scalar(
+    let mut mapped: BTreeSet<_> = sqlx::query_scalar(
         "SELECT object_id FROM checklist.object_references
          WHERE project_id=$1 AND ref_kind=$2 AND ref_id=$3 AND representation='original' AND active",
     )
     .bind(project)
     .bind(family)
     .bind(id)
-    .fetch_all(db)
+    .read_all(db)
     .await?
-    .into_iter()
-    .collect())
+    .into_iter().collect();
+    if db.source().is_some() {
+        mapped.insert(Uuid::nil());
+    }
+    Ok(mapped)
 }
 
 async fn insert_links(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     family: &str,
     project: &str,
     id: &str,
@@ -249,18 +263,15 @@ async fn insert_links(
         family,
         "media_candidate" | "media_intake_row" | "media_item_target"
     );
-    sqlx::query(
-        "INSERT INTO checklist.object_references
-           (object_id,ref_kind,ref_id,representation,project_id,ticket_id,active,linked_at)
-         SELECT id,$2,$3,'original',project_id,ticket_id,$4,created_at FROM checklist.objects
-         WHERE id=ANY($1) AND project_id=$5",
-    )
+    sqlx::query(include_str!(
+        "statements/insert_links_insert_object_references.sql"
+    ))
     .bind(objects.into_iter().collect::<Vec<_>>())
     .bind(family)
     .bind(id)
     .bind(active)
     .bind(project)
-    .execute(db)
+    .write(db)
     .await?;
     Ok(())
 }

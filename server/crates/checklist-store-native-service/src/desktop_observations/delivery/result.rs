@@ -1,13 +1,17 @@
 use super::*;
 
-pub(super) async fn record_result(
-    db: &mut PgConnection,
-    target: &Target,
-    delivery: &str,
-    job: &JobFence,
-    input: &DeliveryResult,
-) -> Result<(Value, Vec<EventDraft>), Error> {
-    let (push, outcome, item) = match (&input.result, target.provider) {
+struct ResultFields<'a> {
+    push: &'static str,
+    outcome: &'static str,
+    item: Option<&'a str>,
+    notice: Option<NativeRefusalNotice>,
+}
+
+fn classify_result<'a>(
+    result: &'a RelayResult,
+    provider: DesktopProvider,
+) -> Result<ResultFields<'a>, Error> {
+    let (push, outcome, item) = match (result, provider) {
         (RelayResult::ProviderAccepted { item_id }, DesktopProvider::Codex)
             if item_id.as_deref().is_none_or(valid_item) =>
         {
@@ -20,6 +24,22 @@ pub(super) async fn record_result(
         (RelayResult::Uncertain { .. }, _) => ("uncertain", "unknown", None),
         _ => return Err(Error::InvalidInput),
     };
+    Ok(ResultFields {
+        push,
+        outcome,
+        item,
+        notice: None,
+    })
+}
+
+pub(super) async fn record_result(
+    db: &mut PgConnection,
+    target: &Target,
+    delivery: &str,
+    job: &JobFence,
+    input: &DeliveryResult,
+) -> Result<(Value, Vec<EventDraft>), Error> {
+    let fields = classify_result(&input.result, target.provider)?;
     let (saved, current, failures): (Option<Value>, Value, Option<Value>) = sqlx::query_as(
         "SELECT d.details->'desktop_relay_result',d.details->'recipient_grant',
            d.details->'claude_observation_failures'
@@ -36,7 +56,7 @@ pub(super) async fn record_result(
     .fetch_optional(&mut *db)
     .await?
     .ok_or(Error::LeaseLost)?;
-    let response = json!({"recorded":true, "push_state":push});
+    let response = json!({"recorded":true, "push_state":fields.push});
     let observation_failure = match replay_result(target, input, saved.as_ref(), failures.as_ref())?
     {
         Replay::Recorded => return Ok((response, Vec::new())),
@@ -58,8 +78,27 @@ pub(super) async fn record_result(
         let revision = save_observation_failure(db, target, delivery, observation, receipt).await?;
         return Ok((response, vec![delivery_event(target, delivery, revision)]));
     }
-    let revision = save_result(db, target, delivery, job, input, (push, outcome, item)).await?;
-    Ok((response, vec![delivery_event(target, delivery, revision)]))
+    let events = finalize_result(db, target, delivery, job, input, fields).await?;
+    Ok((response, events))
+}
+
+async fn finalize_result(
+    db: &mut PgConnection,
+    target: &Target,
+    delivery: &str,
+    job: &JobFence,
+    input: &DeliveryResult,
+    mut fields: ResultFields<'_>,
+) -> Result<Vec<EventDraft>, Error> {
+    let mut events = Vec::new();
+    if matches!(input.result, RelayResult::Refused) {
+        let notice = native_refusal_notice(db, &target.project_id, delivery).await?;
+        events = notice.events;
+        fields.notice = Some(notice.outcome);
+    }
+    let revision = save_result(db, target, delivery, job, input, fields).await?;
+    events.push(delivery_event(target, delivery, revision));
+    Ok(events)
 }
 
 pub(in crate::desktop_observations) fn delivery_event(
@@ -152,9 +191,14 @@ async fn save_result(
     delivery: &str,
     job: &JobFence,
     input: &DeliveryResult,
-    fields: (&str, &str, Option<&str>),
+    fields: ResultFields<'_>,
 ) -> Result<i64, Error> {
-    let (push, outcome, item) = fields;
+    let ResultFields {
+        push,
+        outcome,
+        item,
+        notice,
+    } = fields;
     let encoded = json!(input.result);
     // Expiry prohibits a new effect. A late, exact receipt still reconciles the
     // already admitted intent and cannot change the recipient state.
@@ -181,6 +225,7 @@ async fn save_result(
            provider_effect_id=$5,updated_at=clock_timestamp(),
            details=details || jsonb_build_object('desktop_relay_result',$6::jsonb, 'desktop_relay_recorded_at',clock_timestamp())
              || CASE WHEN $7::jsonb='null' THEN '{}'::jsonb ELSE jsonb_build_object('transport_receipt',$7::jsonb) END
+             || CASE WHEN $8::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('native_sender_notice',$8::jsonb) END
          WHERE project_id=$1 AND id=$2 RETURNING revision::bigint",
     )
     .bind(&target.project_id)
@@ -190,6 +235,7 @@ async fn save_result(
     .bind(item)
     .bind(encoded)
     .bind(transport)
+    .bind(notice.map(sqlx::types::Json))
     .fetch_one(&mut *db)
     .await?;
     sqlx::query("UPDATE checklist.worker_jobs SET state='complete' WHERE id=$1")

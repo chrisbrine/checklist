@@ -1,0 +1,77 @@
+# PostgreSQL types for the move destination inventory. Blank groups carry no source limit.
+agents_received_rows message_id=text project_id=text receipt=jsonb recipient=text sort_id=text sort_task=text sort_time=bigint
+agents_roster_computers label=text machine_id=text project_id=text
+agents_roster_sessions item=jsonb machine_id=text project_id=text session_id=text
+agents_scope_revision family=text project_id=text revision=bigint selector=text
+agents_ticket_recipients copies=bigint project_id=text recipient=text task_id=text
+attachments artifact_id=entity_id availability=text details=small_json id=entity_id mode=text name=text project_id=entity_id revision=revision_number size=byte_count task_id=entity_id
+attempts authority_epoch=revision_number authorization_generation=revision_number details=small_json gate=text id=entity_id manifest_id=entity_id parent_attempt_id=entity_id phase=text policy_revision=revision_number principal=entity_id project_id=entity_id return_triage_id=entity_id review_request_id=entity_id revision=revision_number session_id=entity_id state=text task_id=entity_id token_epoch=bigint
+auth_challenges enrollment_purpose=text issuer_id=entity_id purpose=text
+auth_enrollments authority_epoch=revision_number authorized_scope=small_json purpose=text target_key_purpose=text verifier_version=integer
+auth_tokens audience=text issuer_generation=revision_number issuer_id=entity_id kind=text verifier_version=integer
+backup_generations applied_event_head=bigint cleanup_proof_order=bigint details=small_json id=entity_id logical_bytes=byte_count manifest_role=text object_count=bigint receipt_command_id=entity_id receipt_principal=entity_id retirement=small_json revision=revision_number state=text upgrade_protection=text
+batch_members batch_id=entity_id expected_revision=revision_number ordinal=integer project_id=entity_id snapshot=small_json task_id=entity_id
+batches details=small_json id=entity_id phase=text policy_revision=revision_number project_id=entity_id revision=revision_number triage_id=entity_id triage_revision=revision_number
+cleanup_previews applied_job_id=entity_id details=small_json id=entity_id plan_fingerprint=text preview_id=entity_id project_id=entity_id revision=revision_number settings_revision=revision_number task_id=entity_id task_revision=revision_number
+commands command_id=entity_id legacy_digest=text media_redaction_job_id=entity_id method=text outcome_code=text principal=entity_id project_id=entity_id protected_refcount=integer receipt_kind=text result=small_json state=text
+conversation_participants conversation_id=entity_id generation=revision_number project_id=entity_id session_id=entity_id
+conversations details=small_json id=entity_id project_id=entity_id revision=revision_number
+deliveries deduplication_ref=entity_id details=small_json external_outcome=text hook_state=text id=entity_id message_id=entity_id project_id=entity_id provider_effect_id=text push_state=text recipient_attempt_id=entity_id recipient_generation=revision_number recipient_role=text recipient_session_id=entity_id revision=revision_number state=text storage_order=bigint
+direction_dispositions actor=entity_id attempt_id=entity_id details=small_json direction_id=entity_id disposition=text id=entity_id project_id=entity_id revision=revision_number task_id=entity_id
+epic_incoming_refs source_id=entity_id source_kind=text source_project_id=entity_id target=entity_id
+epic_unproven_sources reason=text source_id=entity_id source_kind=text source_project_id=entity_id
+epics details=small_json id=entity_id key=text name=text project_id=entity_id revision=revision_number storage_order=bigint
+event_ids id=entity_id seq=bigint
+events actor=entity_id entity_id=entity_id entity_kind=text entity_revision=revision_number id=entity_id kind=text payload=small_json project_id=entity_id seq=bigint visibility=text visibility_key=entity_id
+findings details=small_json first_review_id=entity_id gate=text id=entity_id latest_resolution_id=entity_id project_id=entity_id revision=revision_number severity=text state=text task_id=entity_id
+handoffs accepted_attempt_id=entity_id details=small_json from_attempt_id=entity_id id=entity_id project_id=entity_id revision=revision_number state=text target_domain=entity_id target_generation=revision_number target_session_id=entity_id task_id=entity_id
+historical_file_scopes attempt_id=entity_id canonical_path=text declared_path=text ordinal=integer permission=text project_id=entity_id
+human_requests details=small_json form=small_json form_revision=revision_number id=entity_id project_id=entity_id requester_generation=revision_number requester_kind=text requester_label=entity_id requester_session_id=entity_id revision=revision_number state=text storage_order=bigint target_attachment_id=entity_id target_manifest_id=entity_id task_id=entity_id
+identity_owner_state principal=entity_id
+identity_token_families authority_epoch=revision_number issuer_id=entity_id
+import_records details=small_json id=entity_id import_receipt_id=entity_id project_id=entity_id receipt_family=text revision=revision_number source_family=text source_id=text source_namespace=text
+installation admission_mode=text authority_epoch=revision_number backup_keep_count=integer event_floor=bigint event_head=bigint event_window_epoch=bigint
+internal_receipts details=small_json family=text id=entity_id project_id=entity_id revision=revision_number state=text subject_id=entity_id
+issuer_bindings display_label=text generation=revision_number id=entity_id kind=text principal=entity_id
+issuer_keys generation=revision_number issuer_id=entity_id purpose=text
+legacy_principal_bindings binding_kind=text legacy_principal=entity_id proof_ref=entity_id verified_principal=entity_id
+manifest_contributors execution_domain=entity_id manifest_id=entity_id ordinal=integer principal=entity_id project_id=entity_id session_id=entity_id snapshot=small_json
+manifests acceptance_revision=revision_number attempt_id=entity_id details=small_json id=entity_id policy_revision=revision_number project_id=entity_id revision=revision_number task_id=entity_id
+media_records details=small_json family=text id=entity_id item_id=entity_id origin=text project_id=entity_id revision=revision_number round_id=entity_id state=text storage_order=bigint task_id=entity_id type_id=entity_id
+media_terminal_links project_id=text ref_count=integer round_id=text task_id=text
+messages audience=text author=entity_id author_kind=text author_session_id=entity_id body=text content_source=text conversation_id=entity_id details=small_json effective_audience=text epic_id=entity_id id=entity_id kind=text origin=text project_id=entity_id reply_to=entity_id revision=revision_number storage_order=bigint task_id=entity_id triage_id=entity_id
+move_import bucket=text reserved_bytes=byte_count staging_budget=byte_count
+move_import_objects bytes=byte_count object_key=text upload_id=text
+move_import_parts bytes=byte_count object_key=text path=text row_count=byte_count
+object_references project_id=entity_id ref_id=entity_id ref_kind=text representation=text ticket_id=entity_id
+objects bucket=text bucket_role=text display_name=text kind=text object_key=text object_version=revision_number project_id=entity_id provider_version=text revision=revision_number size=byte_count state=text ticket_id=entity_id trash_key=text trash_provider_version=text
+operations captured_removal_epoch=bigint command_id=entity_id error_command_id=entity_id error_receipt_kind=text grant_generation=revision_number intent=small_json interruption_code=text legacy_intent_digest=text method=text principal=entity_id project_id=entity_id removal_scope=text revision=revision_number state=text
+orchestrator_head confirmation_seq=revision_number last_revocation_seq=revision_number revision=bigint
+project_cleanup_heads first_receipt_id=entity_id pass_results=small_json planning=small_json project_id=entity_id
+project_grants capabilities=small_json generation=revision_number issuer_id=entity_id project_id=entity_id workspace_id=entity_id
+project_removal_fences epoch=bigint project_id=entity_id
+project_revisions details=small_json family=text id=entity_id project_id=entity_id revision=revision_number version=revision_number
+project_work_fences project_id=entity_id
+projects agent_rule_changes=text closed_days=integer context_revision=revision_number details=small_json id=entity_id key_prefix=text name=text next_epic_number=bigint next_ticket_number=bigint next_triage_number=bigint policy_revision=revision_number revision=revision_number settings_revision=revision_number storage_order=bigint taxonomy_revision=revision_number
+recipient_targets details=small_json generation=revision_number id=entity_id profile_id=entity_id project_id=entity_id revision=revision_number session_id=entity_id source_principal=entity_id source_scope=small_json
+relations details=small_json id=entity_id project_id=entity_id relation=text revision=revision_number source_task_id=entity_id state=text target_task_id=entity_id
+request_responses form_revision=revision_number id=entity_id origin=text payload=small_json project_id=entity_id request_id=entity_id revision=revision_number
+review_requests details=small_json gate=text id=entity_id manifest_id=entity_id prior_request_id=entity_id project_id=entity_id revision=revision_number state=text task_id=entity_id
+reviews actor=entity_id details=small_json gate=text id=entity_id manifest_id=entity_id project_id=entity_id review_request_id=entity_id revision=revision_number supersedes_verdict_id=entity_id task_id=entity_id verdict=text
+session_projects generation=revision_number inbox_ordinal=integer project_id=entity_id session_id=entity_id status=text workspace_id=entity_id
+sessions authorization_generation=revision_number conversation_proof_location=small_json details=small_json id=entity_id machine_id=entity_id native_conversation_id=entity_id native_installation=entity_id native_subagent_id=entity_id parent_session_id=entity_id principal=entity_id provider=text reported_uuid_collision=small_json revision=revision_number state=text
+statuses category=text color=text id=entity_id name=text project_id=entity_id revision=revision_number sort_order=bigint storage_order=bigint
+storage_holds attachment_id=entity_id details=small_json id=entity_id kind=text owner_reference_id=entity_id project_id=entity_id revision=revision_number state=text
+storage_job_descriptor_pages first_item=bigint item_count=integer job_id=entity_id last_backup_proof_order=bigint legacy_backup_seen_rowid=bigint page_generation=entity_id page_id=entity_id project_id=entity_id
+storage_job_items descriptor=small_json job_id=entity_id ordinal=bigint reason=text section=text size=byte_count state=text
+storage_jobs cause=text cleared_bytes=byte_count descriptor_page_generation=entity_id details=small_json id=entity_id item_count=bigint kind=text last_backup_proof_order=bigint last_error_code=text legacy_backup_seen_rowid=bigint media_round_id=entity_id parent_command_id=entity_id parent_principal=entity_id processed_count=bigint project_id=entity_id retained_bytes=byte_count revision=revision_number round_family=text selected_bytes=byte_count state=text storage_order=bigint summary=small_json task_id=entity_id
+tags color=text id=entity_id name=text project_id=entity_id revision=revision_number sort_order=bigint storage_order=bigint
+ticket_search_grams gram=text profile_id=entity_id project_id=entity_id source_id=entity_id source_kind=text
+ticket_tags project_id=entity_id tag_id=entity_id ticket_id=entity_id
+tickets active_attempt_id=entity_id assigned_session_id=entity_id brief=text current_manifest_id=entity_id details=small_json epic_id=entity_id id=entity_id key=text kind=text priority=text project_id=entity_id readiness=text revision=revision_number sort_order=bigint status_id=entity_id storage_order=bigint title=text
+triage_memberships actor=entity_id details=small_json exit_id=entity_id exit_reason=text id=entity_id project_id=entity_id revision=revision_number task_id=entity_id triage_id=entity_id
+triage_orchestrations authorization_generation=revision_number details=small_json id=entity_id prior_id=entity_id project_id=entity_id revision=revision_number session_id=entity_id state=text triage_id=entity_id
+triages details=small_json id=entity_id key=text name=text project_id=entity_id revision=revision_number storage_order=bigint
+worker_jobs attempt_count=integer dedupe_key=entity_id expected_target_generation=revision_number kind=text last_error_code=text lease_epoch=bigint machine_id=entity_id project_id=entity_id state=text target_id=entity_id
+workflow_records actor=entity_id details=small_json family=text id=entity_id parent_id=entity_id project_id=entity_id revision=revision_number state=text task_id=entity_id
+workspace_grants binding_scope=entity_id id=entity_id machine_id=entity_id permission=text project_id=entity_id revision=revision_number root_ref=entity_id

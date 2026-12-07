@@ -15,6 +15,62 @@ import stage
 
 
 class StageTests(unittest.TestCase):
+    def test_production_stages_cli_without_profile_or_entitlements(self):
+        fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
+        self.addCleanup(self.retire, fixture)
+        (fixture / "checklist").write_bytes(b"cli")
+        products = fixture / "release"
+        products.mkdir()
+        (products / "ChecklistApp").write_bytes(b"app")
+
+        def fake_tool(*args):
+            output = str(products).encode() if args[-1] == "--show-bin-path" else b""
+            return SimpleNamespace(stdout=output)
+
+        args = SimpleNamespace(production=True, window_smoke=False, universal=False,
+                               cli=fixture / "checklist", configuration="release")
+        with (patch.object(stage, "LANE", fixture), patch.object(stage, "INSTALLED", fixture / "absent"),
+              patch.object(stage, "signing_identity", return_value="test"),
+              patch.object(stage, "team", return_value="TEST123456"),
+              patch.object(stage, "verify_arch", return_value=["arm64", "x86_64"]),
+              patch.object(stage, "run", side_effect=fake_tool),
+              patch.object(stage, "run_bounded", return_value=0),
+              patch.object(stage, "sign") as sign, contextlib.redirect_stdout(io.StringIO())):
+            stage.stage(args)
+
+        contents, = fixture.glob("stage-*/*.app/Contents")
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], stage.PROD_ID)
+        self.assertEqual({item.name for item in contents.iterdir()}, {"Info.plist", "MacOS", "Resources"})
+        self.assertEqual((contents / "MacOS/checklist").read_bytes(), b"cli")
+        self.assertEqual(sign.call_args.args, (contents.parent, "test", stage.PROD_ID))
+        self.assertEqual(sign.call_args.kwargs, {})
+
+    def test_production_requires_cli_and_window_smoke_refuses_it(self):
+        for production, cli, error in [(True, None, "universal CLI"), (False, Path("cli"), "only the app")]:
+            with (self.subTest(production=production),
+                  patch.object(stage, "INSTALLED", stage.LANE / "stage-test-no-install"),
+                  patch.object(stage, "signing_identity", return_value="test"),
+                  patch.object(stage, "run_bounded") as build):
+                args = SimpleNamespace(production=production, window_smoke=not production, cli=cli)
+                with self.assertRaisesRegex(ValueError, error):
+                    stage.stage(args)
+                build.assert_not_called()
+
+    def test_symbol_check_rejects_keychain_and_accepts_secure_enclave_access_control(self):
+        for symbol in (b"_SecItemCopyMatching", b"_SecKeychainOpen", b"_SecAccessCreate"):
+            with patch.object(stage, "run", return_value=SimpleNamespace(stdout=b"                 U " + symbol)):
+                with self.assertRaisesRegex(ValueError, "imports a Keychain API"):
+                    stage.verify_no_keychain_imports(Path("ChecklistApp"))
+        with patch.object(stage, "run", return_value=SimpleNamespace(stdout=b"U _SecAccessControlCreateWithFlags")):
+            stage.verify_no_keychain_imports(Path("ChecklistApp"))
+
+    def retire(self, fixture):
+        trash = Path.home() / ".Trash" / fixture.name
+        fixture.rename(trash)
+        self.assertFalse(fixture.exists())
+        self.assertTrue(trash.is_dir())
+
     def test_refuses_a_caller_selected_swift_executable_before_staging(self):
         argv = ["stage.py", "--window-smoke", "--binary", ".build/debug/OtherApp"]
         with patch.object(sys, "argv", argv), patch.object(stage, "stage") as assemble:
@@ -27,7 +83,7 @@ class StageTests(unittest.TestCase):
     def test_competing_swift_writer_cannot_replace_product_during_capture(self):
         stage.LANE.mkdir(exist_ok=True)
         fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
-        self.addCleanup(fixture.rename, Path.home() / ".Trash" / fixture.name)
+        self.addCleanup(self.retire, fixture)
         lane = fixture / ".build"
         products = lane / "debug"
         products.mkdir(parents=True)
@@ -71,7 +127,7 @@ class StageTests(unittest.TestCase):
             return copy_file(source, destination)
 
         args = SimpleNamespace(production=False, window_smoke=True, universal=False,
-                               profile=None, cli=None, configuration="debug")
+                               cli=None, configuration="debug")
         with (patch.object(stage, "LANE", lane), patch.object(stage, "INSTALLED", fixture / "absent"),
               patch.object(stage, "signing_identity", return_value="test"),
               patch.object(stage, "team", return_value="TEST123456"),
@@ -103,6 +159,8 @@ sys.exit(subprocess.run(sys.argv[1:], close_fds=False, timeout=4).returncode)
         self.assertEqual([result.returncode for result in compete()], [0] * 4)
         self.assertEqual(product.read_bytes(), b"competing build")
         manifest = plistlib.loads((contents / "Resources/BuildManifest.plist").read_bytes())
+        info = plistlib.loads((contents / "Info.plist").read_bytes())
+        self.assertEqual(info["CFBundleIdentifier"], stage.SMOKE_ID)
         self.assertEqual(manifest["app_input_sha256"], hashlib.sha256(built).hexdigest())
         self.assertEqual(manifest["inputs"], stage.sources())
         self.assertEqual(manifest["source_sha256"],

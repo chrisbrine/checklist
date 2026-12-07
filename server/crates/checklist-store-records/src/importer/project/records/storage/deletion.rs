@@ -3,34 +3,34 @@ use super::{
     jobs::{Job, insert_item, insert_items},
     pages::DescriptorPages,
 };
+use crate::importer::project::sql_json;
+use crate::importer::project::target::{ReadScalar as _, Target, WriteQuery as _};
 use crate::importer::{
-    Error, Importer, Result, canonical,
+    Error, Result,
     project::{
         opt_pg_text, pg_text,
         receipts::{Saved, read_metadata, read_receipt},
         split,
     },
 };
+use checklist_move_json as wire;
 use futures_util::TryStreamExt;
 use serde_json::{Value, json};
-use sqlx::PgConnection;
 
-impl Importer {
-    pub(super) async fn project_deletion(
-        &self,
-        db: &mut PgConnection,
-        record: &Record<'_>,
-    ) -> Result<()> {
-        let deletion = Deletion::read(record)?;
-        let receipt = deletion.verify_receipt(db).await?;
-        let first_reply = receipt.result.as_ref().map(|v| v.get("data").unwrap_or(v));
-        deletion.record_round(db).await?;
-        let (audit, item_count) = deletion.record_job(db, first_reply).await?;
-        if first_reply.is_some_and(|reply| reply["_media_deletion_receipt"] == record.id) {
-            deletion.record_graph_reply(db, audit, item_count).await?;
-        }
-        Ok(())
+pub(super) async fn project_deletion(db: &mut Target<'_>, record: &Record<'_>) -> Result<()> {
+    let deletion = Deletion::read(record)?;
+    let receipt = deletion.verify_receipt(db).await?;
+    let first_reply = receipt.result.as_ref().map(|v| v.get("data").unwrap_or(v));
+    let replay = first_reply.is_some_and(|reply| reply["_media_deletion_receipt"] == record.id);
+    if replay {
+        db.capture_replay();
     }
+    deletion.record_round(db).await?;
+    let (audit, item_count) = deletion.record_job(db, first_reply).await?;
+    if replay {
+        deletion.record_graph_reply(db, audit, item_count).await?;
+    }
+    Ok(())
 }
 
 struct Deletion<'a> {
@@ -73,7 +73,7 @@ impl<'a> Deletion<'a> {
         })
     }
 
-    async fn verify_receipt(&self, db: &mut PgConnection) -> Result<Saved> {
+    async fn verify_receipt(&self, db: &mut Target<'_>) -> Result<Saved> {
         let Self {
             record,
             project,
@@ -107,14 +107,7 @@ impl<'a> Deletion<'a> {
                     && reply["project_id"] == project
                     && reply["files"].is_array() =>
             {
-                let mut expected = body["deletion"].clone();
-                if expected.get("kept_attachments").is_none() {
-                    expected["kept_attachments"] = json!([]);
-                }
-                if !expected
-                    .as_object()
-                    .is_some_and(|audit| audit.iter().all(|(key, value)| reply[key] == *value))
-                {
+                if !inline_audit_matches(reply, &body["deletion"])? {
                     return Err(Error::Conflict("inline media deletion first reply"));
                 }
             }
@@ -126,23 +119,21 @@ impl<'a> Deletion<'a> {
         Ok(receipt)
     }
 
-    async fn verify_retired_receipt(&self, db: &mut PgConnection) -> Result<()> {
+    async fn verify_retired_receipt(&self, db: &mut Target<'_>) -> Result<()> {
         let Self {
             project,
             round,
             principal,
             ..
         } = *self;
-        let corroborated: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM checklist.events WHERE project_id=$1
-                     AND kind='media_round_deleted' AND entity_id=$2 AND actor=$3
-                     AND payload=$4)",
-        )
+        let corroborated: bool = sqlx::query_scalar(include_str!(
+            "statements/verify_retired_receipt_select_events.sql"
+        ))
         .bind(project)
         .bind(round)
         .bind(principal)
-        .bind(&self.record.body["deletion"])
-        .fetch_one(&mut *db)
+        .bind(sql_json(&self.record.body["deletion"]))
+        .read_one(db, true)
         .await?;
         if !corroborated {
             return Err(Error::Unproved("retired media deletion commit event"));
@@ -150,14 +141,18 @@ impl<'a> Deletion<'a> {
         Ok(())
     }
 
-    async fn record_round(&self, db: &mut PgConnection) -> Result<()> {
+    async fn record_round(&self, db: &mut Target<'_>) -> Result<()> {
         let Self { project, round, .. } = *self;
-        let existing: Option<(String, String, Option<String>)> = sqlx::query_as(
-            "SELECT project_id::text, family,state FROM checklist.media_records WHERE id=$1",
-        )
-        .bind(round)
-        .fetch_optional(&mut *db)
-        .await?;
+        let existing = if let Some(live) = db.live() {
+            sqlx::query_as::<_, (String, String, Option<String>)>(
+                "SELECT project_id::text, family,state FROM checklist.media_records WHERE id=$1",
+            )
+            .bind(round)
+            .fetch_optional(live)
+            .await?
+        } else {
+            None
+        };
         if let Some((scope, family, state)) = existing {
             if scope != project || family != "media_round" || state.as_deref() != Some("tombstone")
             {
@@ -172,7 +167,7 @@ impl<'a> Deletion<'a> {
             )
             .bind(round)
             .bind(project)
-            .execute(&mut *db)
+            .write(db)
             .await?;
         }
         Ok(())
@@ -180,7 +175,7 @@ impl<'a> Deletion<'a> {
 
     async fn record_job(
         &self,
-        db: &mut PgConnection,
+        db: &mut Target<'_>,
         first_reply: Option<&Value>,
     ) -> Result<(Value, i64)> {
         let Self {
@@ -228,7 +223,7 @@ impl<'a> Deletion<'a> {
 
     async fn record_graph_reply(
         &self,
-        db: &mut PgConnection,
+        db: &mut Target<'_>,
         audit: Value,
         item_count: i64,
     ) -> Result<()> {
@@ -252,7 +247,7 @@ impl<'a> Deletion<'a> {
             header.remove(key);
         }
         reply["cleanup_state"] = body["media_graph_cleanup_state"].clone();
-        let mut encoded_bytes = canonical(&reply)?.len();
+        let mut encoded_bytes = wire::payload(&reply).map_err(Error::Invalid)?.len();
         let files = reply_items(db, record.id, "initial_files", &mut encoded_bytes).await?;
         if files.len() as i64 != item_count {
             return Err(Error::Conflict("ordered graph deletion first reply"));
@@ -267,42 +262,72 @@ impl<'a> Deletion<'a> {
                 "UPDATE checklist.commands SET method='media_round_delete',project_id=$3,result=$4,payload_id=$5
                  WHERE principal=$1 AND command_id=$2 AND state='succeeded'",
             ).bind(principal).bind(command).bind(project).bind(inline).bind(payload)
-                .execute(&mut *db).await?;
-        if updated.rows_affected() != 1 {
+                .write(db).await?;
+        if updated != 1 {
             return Err(Error::Conflict("media deletion replay receipt"));
         }
         Ok(())
     }
 }
 
+fn inline_audit_matches(reply: &Value, audit: &Value) -> Result<bool> {
+    let kept = reply.get("kept_attachments");
+    let admissible = match audit.get("kept_attachments") {
+        None => kept.is_none_or(|value| value.as_array().is_some_and(Vec::is_empty)),
+        Some(Value::Array(_)) => kept.is_some_and(Value::is_array),
+        _ => false,
+    };
+    Ok(admissible && wire::has_payload_fields(reply, audit)?)
+}
+
 async fn reply_items(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     job: &str,
     section: &str,
     encoded_bytes: &mut usize,
 ) -> Result<Vec<Value>> {
-    let mut source = sqlx::query_scalar::<_, Value>(
-        "SELECT descriptor FROM checklist.storage_job_items
+    if let Target::Dry(_, Some(replay)) = db {
+        let items = if section == "initial_files" {
+            &mut replay.initial_files
+        } else {
+            &mut replay.kept_attachments
+        };
+        let mut checked = Vec::new();
+        for item in std::mem::take(items) {
+            append_item(&mut checked, encoded_bytes, item)?;
+        }
+        return Ok(checked);
+    }
+    let live = db.live().ok_or(Error::Invalid("missing dry-run replay"))?;
+    let mut source = sqlx::query_scalar::<_, String>(
+        "SELECT descriptor::text FROM checklist.storage_job_items
          WHERE job_id=$1 AND section=$2 ORDER BY ordinal",
     )
     .bind(job)
     .bind(section)
-    .fetch(db);
+    .fetch(live);
     let mut items = Vec::new();
     while let Some(item) = source.try_next().await? {
-        *encoded_bytes += canonical(&item)?.len() + usize::from(!items.is_empty());
-        if *encoded_bytes > 16 * 1024 * 1024 {
-            return Err(Error::Unproved(
-                "legacy graph reply needs paged command replay",
-            ));
-        }
-        items.push(item);
+        let item = wire::decode_value(&item).map_err(Error::Invalid)?;
+        append_item(&mut items, encoded_bytes, item)?;
     }
     Ok(items)
 }
 
+fn append_item(items: &mut Vec<Value>, encoded_bytes: &mut usize, item: Value) -> Result<()> {
+    *encoded_bytes +=
+        wire::payload(&item).map_err(Error::Invalid)?.len() + usize::from(!items.is_empty());
+    if *encoded_bytes > wire::limits::get("logical_payload_bytes") {
+        return Err(Error::Unproved(
+            "legacy graph reply needs paged command replay",
+        ));
+    }
+    items.push(item);
+    Ok(())
+}
+
 pub(super) async fn deletion_items(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     job: &str,
     offset: i64,
     objects: &Value,
@@ -351,7 +376,7 @@ pub(super) async fn deletion_items(
     Ok(objects.len() as i64)
 }
 
-async fn kept_pages(db: &mut PgConnection, job: &str, audit: &Value) -> Result<()> {
+async fn kept_pages(db: &mut Target<'_>, job: &str, audit: &Value) -> Result<()> {
     let first_count = if audit["kept_attachments"].is_array() {
         insert_items(db, job, "kept_attachments", 0, &audit["kept_attachments"]).await?
     } else {
@@ -378,4 +403,37 @@ async fn kept_pages(db: &mut PgConnection, job: &str, audit: &Value) -> Result<(
         return Err(Error::Conflict("kept-attachment audit count"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{inline_audit_matches, json};
+
+    #[test]
+    fn historical_inline_kept_attachment_audit() {
+        let omitted = json!({"counts":{"items":2}});
+        let empty = json!({"counts":{"items":2},"kept_attachments":[]});
+        let explicit = json!({"counts":{"items":2},"kept_attachments":[{"attachment_id":"a"}]});
+        let different = json!({"counts":{"items":2},"kept_attachments":[{"attachment_id":"b"}]});
+        let null = json!({"counts":{"items":2},"kept_attachments":null});
+        let changed_counts = json!({"counts":{"items":3}});
+
+        for (audit, reply) in [
+            (&omitted, &omitted),
+            (&omitted, &empty),
+            (&explicit, &explicit),
+        ] {
+            assert!(inline_audit_matches(reply, audit).unwrap());
+        }
+        for (audit, reply) in [
+            (&empty, &omitted),
+            (&omitted, &explicit),
+            (&omitted, &null),
+            (&null, &null),
+            (&explicit, &different),
+            (&omitted, &changed_counts),
+        ] {
+            assert!(!inline_audit_matches(reply, audit).unwrap());
+        }
+    }
 }

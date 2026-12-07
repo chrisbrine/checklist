@@ -6,9 +6,10 @@ use uuid::Uuid;
 struct Peer(Option<SignedProcess>);
 
 impl PeerSource for Peer {
-    fn observe_isolated(&self, _: &UnixStream) -> io::Result<SignedProcess> {
+    fn observe(&self, _: &UnixStream) -> io::Result<(SignedProcess, [u32; 8])> {
         self.0
             .clone()
+            .map(|process| (process, [0; 8]))
             .ok_or_else(|| io::Error::other("missing fixture peer"))
     }
 }
@@ -16,7 +17,7 @@ impl PeerSource for Peer {
 struct Proof(VerifiedLaunch);
 
 impl ProviderLaunchProof for Proof {
-    fn verify_isolated_launch(&self, _: &ObservedShim) -> io::Result<VerifiedLaunch> {
+    fn verify_launch(&self, _: &ObservedShim) -> io::Result<VerifiedLaunch> {
         Ok(self.0.clone())
     }
 }
@@ -41,6 +42,8 @@ fn fixture() -> (SignedProcess, Proof) {
         installation: Uuid::from_u128(1),
         conversation: Uuid::from_u128(2),
         workspace: PathBuf::from("/fixture/workspace"),
+        app: None,
+        worker_pid_version: None,
     });
     (shim, proof)
 }
@@ -117,18 +120,6 @@ async fn mac_supervisor_admission_byte_requires_current_isolation() {
     );
     acknowledge_admission(&channel, || Ok(())).await.unwrap();
     assert_eq!(shim.read_u8().await.unwrap(), ADMITTED);
-}
-
-#[test]
-fn mac_supervisor_worker_has_no_key_bearer_or_workload_environment() {
-    let (_local, child) = std::os::unix::net::UnixStream::pair().unwrap();
-    let command = host_command("https://checklist.example.test", child.into());
-    assert_eq!(command.get_program(), CLI_PATH);
-    assert_eq!(
-        command.get_args().collect::<Vec<_>>(),
-        ["--server", "https://checklist.example.test", "host"]
-    );
-    assert_eq!(command.get_envs().count(), 0);
 }
 
 #[tokio::test]

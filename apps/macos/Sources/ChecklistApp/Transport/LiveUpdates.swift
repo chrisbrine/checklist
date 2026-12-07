@@ -13,6 +13,10 @@ public struct ResourceInvalidation: Hashable, Decodable, Sendable {
     public let revision: Int64?
     public let occurredAt: String?
 
+    // Local revalidation has no server event ID and never participates in cursor tracking.
+    static let workspaceRevalidation = Self(id: "", projectID: nil, entityID: nil, entityKind: nil,
+                                            kind: "reconnect", revision: nil, occurredAt: nil)
+
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.id.opaqueID == rhs.id.opaqueID && lhs.projectID.opaqueID == rhs.projectID.opaqueID &&
             lhs.entityID.opaqueID == rhs.entityID.opaqueID && lhs.entityKind == rhs.entityKind &&
@@ -46,82 +50,11 @@ private struct BootstrapFields: Decodable {
     let event_cursor: String?
 }
 
-private struct Frame {
-    let type: String
-    let cursor: String?
-    let data: Data
-}
-
-private struct FrameParser {
-    private var line = Data()
-    private var type = "message"
-    private var id: String?
-    private var data = Data()
-    private var hasData = false
-    private var hasComment = false
-    private var frameBytes = 0
-    private var skipLF = false
-    private var first = true
-
-    mutating func push(_ byte: UInt8) throws -> Frame? {
-        if skipLF {
-            skipLF = false
-            if byte == 10 { return nil }
-        }
-        frameBytes += 1
-        guard frameBytes <= 256 * 1024 else { throw ClientError.responseTooLarge }
-        if byte != 10 && byte != 13 {
-            line.append(byte)
-            return nil
-        }
-        skipLF = byte == 13
-        guard var text = String(data: line, encoding: .utf8) else { throw ClientError.invalidResponse }
-        line.removeAll(keepingCapacity: true)
-        if first {
-            first = false
-            if text.hasPrefix("\u{feff}") { text.removeFirst() }
-        }
-        if text.isEmpty { return finishFrame() }
-        readField(text)
-        return nil
-    }
-
-    private mutating func finishFrame() -> Frame? {
-        let frame: Frame?
-        if hasData { frame = Frame(type: type, cursor: id, data: data) }
-        else if hasComment { frame = Frame(type: "heartbeat", cursor: nil, data: Data()) }
-        else { frame = nil }
-        type = "message"
-        id = nil
-        data = Data()
-        hasData = false
-        hasComment = false
-        frameBytes = 0
-        return frame
-    }
-
-    private mutating func readField(_ text: String) {
-        let key = text.prefix { $0 != ":" }
-        var value = text.dropFirst(key.count)
-        if value.first == ":" { value = value.dropFirst() }
-        if value.first == " " { value = value.dropFirst() }
-        switch key {
-        case "": hasComment = text.hasPrefix(":") || hasComment
-        case "event": type = String(value)
-        case "id": id = String(value)
-        case "data":
-            if hasData { data.append(10) }
-            data.append(contentsOf: value.utf8)
-            hasData = true
-        default: break
-        }
-    }
-}
-
 private struct Coverage: Sendable {
     var cursor: String
     var fromBootstrap = true
     var applied: [OpaqueID] = []
+    var needsRevalidation = false
 }
 
 struct OutstandingReconciliation {
@@ -135,6 +68,7 @@ private actor EventBatch {
     private(set) var coverage: Coverage
     private(set) var failure: Error?
     private(set) var inputTimedOut = false
+    private(set) var reconciledReady = false
     private var watchdog: Task<Void, Never>?
     private var frontier: String?
     private var events: [ResourceInvalidation] = []
@@ -240,6 +174,12 @@ private actor EventBatch {
         if let failure { throw failure }
     }
 
+    func reconcileReady() async throws {
+        try await reconcileFrontier()
+        if coverage.needsRevalidation { try await reconcile([]) }
+        reconciledReady = true
+    }
+
     func finish(commitPending: Bool) async {
         if commitPending { await drain() }
         stopped = true
@@ -251,6 +191,7 @@ private actor EventBatch {
 extension ChecklistClient {
     public typealias Apply = @Sendable (WorkspaceBootstrap?, [ResourceInvalidation], ReconciliationGeneration) async throws -> Void
 
+    /// A nil bootstrap and empty changes request projection revalidation after replay.
     public func watch(
         apply: @escaping Apply,
         status: @escaping @Sendable (StreamStatus) async -> Void
@@ -284,12 +225,12 @@ extension ChecklistClient {
                     from: previous, stamp: stamp, silenceLimit: silenceLimit,
                     reconciliationLimit: reconciliationLimit, apply: apply, status: status
                 )
-                coverage = result.0
-                if previous.cursor.opaqueID != result.0.cursor.opaqueID {
+                coverage = result.coverage
+                if result.ready {
                     backoff = 1
                     consecutiveResets = 0
                 }
-                throw result.1
+                throw result.error
             } catch ClientError.reset {
                 try checkStamp(stamp)
                 resetProjections()
@@ -302,15 +243,15 @@ extension ChecklistClient {
                 await status(code == 401 ? .authenticationRequired : .revoked)
                 throw code == 401 ? ClientError.pairingRequired : ClientError.revoked
             } catch ClientError.pairingRequired {
-                await status(.authenticationRequired)
+                await status(binding == nil ? .authenticationRequired : .stale)
                 throw ClientError.pairingRequired
             } catch ClientError.identityChanged {
                 throw ClientError.identityChanged
             } catch ClientError.trust {
                 throw ClientError.trust
             } catch {
-                try await waitToReconnect(stamp: stamp, backoff: backoff, status: status)
-                backoff = min(30, backoff * 2)
+                coverage?.needsRevalidation = true
+                backoff = try await waitToReconnect(stamp: stamp, backoff: backoff, status: status)
             }
         }
     }
@@ -327,8 +268,8 @@ extension ChecklistClient {
     private func bootstrapCoverage(
         stamp: UUID, limit: Duration, apply: @escaping Apply, status: @Sendable (StreamStatus) async -> Void
     ) async throws -> Coverage {
-        await status(.resynchronizing)
         let bootstrap = try await bootstrap()
+        await status(.resynchronizing)
         try await runReconciliation(limit: limit) { generation in
             try await apply(bootstrap, [], generation)
         }
@@ -338,7 +279,7 @@ extension ChecklistClient {
 
     private func waitToReconnect(
         stamp: UUID, backoff: Double, status: @Sendable (StreamStatus) async -> Void
-    ) async throws {
+    ) async throws -> Double {
         try checkStamp(stamp)
         live = false
         cancelTransfers()
@@ -346,6 +287,7 @@ extension ChecklistClient {
         let retryAt = ContinuousClock.now + .seconds(min(30, backoff * Double.random(in: 1...1.25)))
         try await waitForReconciliation(stamp: stamp, status: status)
         try await Task.sleep(until: retryAt, clock: .continuous)
+        return min(30, backoff * 2)
     }
 
     private func runReconciliation(
@@ -400,7 +342,7 @@ extension ChecklistClient {
         from coverage: Coverage, stamp: UUID, silenceLimit: Duration, reconciliationLimit: Duration,
         apply: @escaping Apply,
         status: @escaping @Sendable (StreamStatus) async -> Void
-    ) async throws -> (Coverage, Error) {
+    ) async throws -> (coverage: Coverage, error: Error, ready: Bool) {
         try await verifyCurrentAuthority()
         let query = coverage.fromBootstrap ? [URLQueryItem(name: "cursor", value: coverage.cursor)] : []
         var request = try http.request("GET", ["v1", "events"], query: query, token: token())
@@ -440,7 +382,7 @@ extension ChecklistClient {
         let disconnected = (mapped as? ClientError) == .offline
         if disconnected && !Task.isCancelled { await status(.stale) }
         await batch.finish(commitPending: disconnected && !Task.isCancelled)
-        return (await batch.coverage, await batch.failure ?? mapped)
+        return (await batch.coverage, await batch.failure ?? mapped, await batch.reconciledReady)
     }
 
     private nonisolated func readFrames(
@@ -453,11 +395,12 @@ extension ChecklistClient {
             try await batch.startWaitingForInput(limit: silenceLimit)
             for try await byte in bytes {
                 guard let frame = try parser.push(byte) else { continue }
+                try await checkStamp(stamp)
                 try await batch.receive(frame)
                 // The server sends ready after the captured replay window,
                 // even on cursor-bearing requests with no visible changes.
                 if awaitingFrontier && frame.type == "ready" {
-                    try await batch.reconcileFrontier()
+                    try await batch.reconcileReady()
                     try await markCurrent(stamp: stamp, status: status)
                     awaitingFrontier = false
                 }

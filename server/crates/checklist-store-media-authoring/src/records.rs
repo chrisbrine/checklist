@@ -78,10 +78,7 @@ pub(super) fn timestamp() -> String {
 }
 
 // The typed identity and indexed relations win over any duplicates in the retained body.
-const SELECT: &str = "SELECT jsonb_build_object(
-    'id',id,'project_id',project_id,'revision',revision,'type_id',type_id,
-    'round_id',round_id,'item_id',item_id,'task_id',task_id,'state',state
-), details, payload_id FROM checklist.media_records";
+const SELECT: &str = include_str!("records/select.sql");
 
 pub(super) type Row = (Value, Value, Option<Uuid>);
 

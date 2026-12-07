@@ -102,15 +102,21 @@ mod tests {
             launch_id: launch,
             event,
         };
-        let observed = capture(event.clone());
-        assert_eq!(observed.provider(), ("claude", "claude_cli"));
-        let observed = observed.root().unwrap();
-        assert_eq!(observed.conversation, launch);
-        assert_eq!(observed.workspace, Path::new("/fixture/root"));
+        for version in ["2.1.304", "2.1.334"] {
+            let mut current = event.clone();
+            current["claude_code_version"] = json!(version);
+            let observed = capture(current);
+            assert_eq!(observed.provider(), ("claude", "claude_cli"));
+            let observed = observed.root().unwrap();
+            assert_eq!(observed.conversation, launch);
+            assert_eq!(observed.workspace, Path::new("/fixture/root"));
+        }
         for (key, value) in [
             ("session_id", json!(Uuid::new_v4())),
             ("session_id", json!(launch.simple().to_string())),
             ("claude_code_version", json!("2.1.305")),
+            ("claude_code_version", json!("2.1.333")),
+            ("claude_code_version", json!("2.1.335")),
             ("subtype", json!("hook_response")),
         ] {
             let mut changed = event.clone();

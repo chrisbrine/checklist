@@ -6,11 +6,14 @@ WITH input AS (
         readiness,priority,sort_order,storage_order,assigned_session_id,assigned_owner,archived,trashed,purged,
         created_at,updated_at,closed_at,close_activity_at,purged_at,details)
     SELECT project,id,d->>'key',revision,d->>'epic_id',d->>'status_id',d->>'current_manifest_id',
-        d->>'title',d->>'brief',d->>'kind',d->>'readiness',d->>'priority',(d->>'sort_order')::bigint,ord,
+        d->>'title',d->>'brief',d->>'kind',
+        CASE WHEN jsonb_typeof(d->'readiness')='string' THEN d->>'readiness'
+             WHEN NOT d ? 'readiness' AND NOT coalesce(d->'purged','false'::jsonb)::boolean THEN 'draft' END,
+        d->>'priority',(d->>'sort_order')::bigint,ord,
         CASE WHEN d->'planned_assignee'->>'kind'='agent' THEN d->'planned_assignee'->>'session_id' END,
         COALESCE(d->'planned_assignee'->>'kind' IN ('human','owner'),d->>'planned_assignee'='human',false),
-        COALESCE((d->>'archived')::boolean,false),COALESCE((d->>'trashed')::boolean,false),
-        COALESCE((d->>'purged')::boolean,false),(d->>'created_at')::timestamptz,(d->>'updated_at')::timestamptz,
+        coalesce(d->'archived','false'::jsonb)::boolean,coalesce(d->'trashed','false'::jsonb)::boolean,
+        coalesce(d->'purged','false'::jsonb)::boolean,(d->>'created_at')::timestamptz,(d->>'updated_at')::timestamptz,
         (d->>'closed_at')::timestamptz,(d->>'close_activity_at')::timestamptz,(d->>'purged_at')::timestamptz,
         d - 'active_attempt_id'
     FROM input RETURNING project_id,id

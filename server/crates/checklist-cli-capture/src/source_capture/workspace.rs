@@ -57,6 +57,11 @@ impl BoundWorkspace {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn matches_identity(&self, device: u64, inode: u64) -> bool {
+        self.pin == (device, inode)
+    }
+
     pub fn stage_file(
         &self,
         path: &str,

@@ -1,9 +1,8 @@
 use super::*;
-use checklist_store_projects::context::{applicable_decisions, array, pins};
+use checklist_store_projects::context::{array, pins};
 use std::collections::BTreeSet;
 
 const MAX_PINNED_DECISIONS: usize = 25;
-const NOTICE_PAGE: usize = 128;
 
 pub(super) struct ContextChange {
     pub(super) revision: i64,
@@ -92,29 +91,13 @@ impl ContextChange {
         Ok(())
     }
 
-    pub(super) async fn send_notices(
-        &self,
-        db: &mut PgConnection,
-        project: &str,
-        effects: &mut Effects<'_>,
-    ) -> Result<(), Fault> {
-        let brief_changed = self.previous["brief"] != self.patch["brief"];
-        let (old_pins, new_pins) = (pins(&self.previous)?, pins(&self.patch)?);
-        let mut after = String::new();
-        loop {
-            let page = ticket_page(db, project, &after, !brief_changed).await?;
-            let Some(last) = page.last() else {
-                return Ok(());
-            };
-            after.clone_from(&last.id);
-            let targets = notice_targets(page, brief_changed, (old_pins, new_pins))?;
-            if !targets.is_empty() {
-                effects
-                    .hooks
-                    .context_notices(db, project, effects.actor, &targets, effects.events)
-                    .await?;
-            }
-        }
+    pub(super) fn notice(&self) -> Result<crate::projects::ContextNotice, Fault> {
+        let next_pins = (self.previous["brief"] == self.patch["brief"])
+            .then(|| self.patch["pinned_decisions"].clone());
+        Ok(crate::projects::ContextNotice::new(
+            id(&self.previous["id"])?.to_owned(),
+            next_pins,
+        ))
     }
 
     async fn retain(&self, db: &mut PgConnection, project: &str) -> Result<(), Fault> {
@@ -134,20 +117,6 @@ impl ContextChange {
         }
         Ok(())
     }
-}
-
-fn notice_targets(
-    page: Vec<TicketScope>,
-    brief_changed: bool,
-    (old_pins, new_pins): (&[Value], &[Value]),
-) -> Result<Vec<String>, Fault> {
-    let mut targets = Vec::with_capacity(page.len());
-    for ticket in page {
-        if brief_changed || ticket.pins_changed(old_pins, new_pins)? {
-            targets.push(ticket.id);
-        }
-    }
-    Ok(targets)
 }
 
 fn number(record: &Value, key: &str) -> i64 {
@@ -264,44 +233,6 @@ async fn check_tags(db: &mut PgConnection, project: &str, tags: &[Value]) -> Res
     Ok(())
 }
 
-#[derive(sqlx::FromRow)]
-struct TicketScope {
-    id: String,
-    kind: String,
-    tags: Value,
-}
-
-impl TicketScope {
-    fn pins_changed(&self, previous: &[Value], next: &[Value]) -> Result<bool, Fault> {
-        let tags = self.tags.as_array().ok_or(Error::Conflict)?;
-        Ok(applicable_decisions(previous, &self.kind, tags)?
-            != applicable_decisions(next, &self.kind, tags)?)
-    }
-}
-
-async fn ticket_page(
-    db: &mut PgConnection,
-    project: &str,
-    after: &str,
-    need_tags: bool,
-) -> Result<Vec<TicketScope>, Error> {
-    Ok(sqlx::query_as(
-        "SELECT t.id::text,COALESCE(t.kind,'work') AS kind,
-                CASE WHEN $3 THEN to_jsonb(ARRAY(SELECT x.tag_id::text FROM checklist.ticket_tags x
-                     WHERE x.project_id=t.project_id AND x.ticket_id=t.id)) ELSE '[]'::jsonb END AS tags
-         FROM checklist.tickets t JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
-         WHERE t.project_id=$1 AND t.id > ($2::text COLLATE \"C\")
-           AND s.category='active' AND NOT t.archived AND NOT t.trashed AND NOT t.purged
-         ORDER BY t.id LIMIT $4",
-    )
-    .bind(project)
-    .bind(after)
-    .bind(need_tags)
-    .bind(NOTICE_PAGE as i64)
-    .fetch_all(db)
-    .await?)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,17 +284,13 @@ mod tests {
             ("work", json!(["tag-1"]), false),
         ];
         for (kind, tags, affected) in tickets {
-            let ticket = TicketScope {
-                id: "ticket".into(),
-                kind: kind.into(),
-                tags,
-            };
-            assert_eq!(
-                ticket
-                    .pins_changed(&[], std::slice::from_ref(&prior))
-                    .unwrap(),
-                affected
-            );
+            let selected = checklist_store_projects::context::applicable_decisions(
+                std::slice::from_ref(&prior),
+                kind,
+                tags.as_array().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(!selected.is_empty(), affected);
         }
     }
 }

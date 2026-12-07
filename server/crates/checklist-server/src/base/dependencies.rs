@@ -9,9 +9,9 @@ use object_store::{
     },
     list::{PaginatedListOptions, PaginatedListStore},
 };
-use reqwest::{Certificate, Client, redirect::Policy};
+use reqwest::{Certificate, Client, Url, redirect::Policy};
 use sqlx::{
-    PgPool,
+    PgConnection, PgPool,
     migrate::Migrator,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
 };
@@ -19,9 +19,13 @@ use std::{env, io, time::Duration};
 
 const S3_PROBE_BYTES: usize = 16 * 1024;
 static MIGRATIONS: Migrator = sqlx::migrate!("../checklist-store-core/migrations");
+type MigrationRow = (i64, Vec<u8>, bool);
 
 pub(super) async fn database(settings: &Settings) -> Result<PgPool, &'static str> {
-    let url = settings.database_url()?;
+    database_at(settings, settings.database_url()?).await
+}
+
+pub(super) async fn database_at(settings: &Settings, url: Url) -> Result<PgPool, &'static str> {
     // SQLx snapshots these variables when parsing a URL. The service uses only
     // the configured endpoint, trust roots and startup options.
     if [
@@ -96,23 +100,7 @@ pub(super) async fn database_readiness(pool: &PgPool) -> DatabaseReadiness {
 
 async fn check_database(pool: &PgPool) -> Result<DatabaseReadiness, sqlx::Error> {
     let mut connection = pool.acquire().await?;
-    let expected = MIGRATIONS
-        .iter()
-        .filter(|migration| !migration.migration_type.is_down_migration());
-    let found = sqlx::query_as::<_, (i64, Vec<u8>, bool)>(
-        "SELECT version, CASE WHEN octet_length(checksum) <= 128 THEN checksum ELSE ''::bytea END, success
-         FROM _sqlx_migrations ORDER BY version LIMIT $1",
-    )
-    .bind((expected.clone().count() + 1) as i64)
-    .fetch_all(&mut *connection)
-    .await?;
-    if found.len() != expected.clone().count()
-        || !expected
-            .zip(found)
-            .all(|(migration, (version, checksum, success))| {
-                success && version == migration.version && checksum == migration.checksum.as_ref()
-            })
-    {
+    if migration_ledger(&mut connection).await?.is_none() {
         return Ok(DatabaseReadiness::Schema);
     }
     let writable = sqlx::query_scalar::<_, bool>(
@@ -127,6 +115,28 @@ async fn check_database(pool: &PgPool) -> Result<DatabaseReadiness, sqlx::Error>
     } else {
         DatabaseReadiness::ReadOnly
     })
+}
+
+pub(super) async fn migration_ledger(
+    connection: &mut PgConnection,
+) -> Result<Option<Vec<MigrationRow>>, sqlx::Error> {
+    let expected = MIGRATIONS
+        .iter()
+        .filter(|migration| !migration.migration_type.is_down_migration());
+    let found = sqlx::query_as::<_, MigrationRow>(
+        "SELECT version, CASE WHEN octet_length(checksum) <= 128 THEN checksum ELSE ''::bytea END, success
+         FROM public._sqlx_migrations ORDER BY version LIMIT $1",
+    )
+    .bind((expected.clone().count() + 1) as i64)
+    .fetch_all(connection)
+    .await?;
+    let matches = found.len() == expected.clone().count()
+        && expected
+            .zip(&found)
+            .all(|(migration, (version, checksum, success))| {
+                *success && *version == migration.version && checksum == migration.checksum.as_ref()
+            });
+    Ok(matches.then_some(found))
 }
 
 pub(super) async fn objects(settings: &Settings) -> Result<AmazonS3, &'static str> {

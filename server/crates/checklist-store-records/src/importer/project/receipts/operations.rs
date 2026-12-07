@@ -1,194 +1,275 @@
-use super::{Saved, optional_time, read_metadata, read_receipt, reserve};
+use super::{ReceiptFields, Saved, optional_time, read_metadata, read_receipt, reserve};
+use crate::importer::project::target::{ReadScalar as _, Target, WriteQuery as _};
 use crate::importer::{
     Error, Importer, Result,
-    bundle::Line,
+    bundle::{Bundle, Line},
     digest, digest_text, hex,
     project::{Page, opt_pg_text, pg_text},
 };
+use checklist_move_json::same_payload;
 use serde_json::Value;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
+
+#[cfg(test)]
+#[path = "operation_error_tests.rs"]
+mod operation_error_tests;
 
 impl Importer {
     pub(in crate::importer::project) async fn project_operations(
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<()> {
-        let mut page = Page::new("records/metadata--command-operation.ndjson");
-        while let Some(lines) = page.next(tx).await? {
-            for row in lines {
-                self.project_operation(tx, &row).await?;
-            }
-        }
-        Ok(())
+        Page::new(self.bundle.metadata_path("command-operation:"))
+            .each(tx, async |db, row| {
+                project_operation(&mut Target::Live(db), &row, &self.bundle).await
+            })
+            .await
     }
+}
 
-    async fn project_operation(&self, db: &mut PgConnection, row: &Line) -> Result<()> {
-        let source = &row.body["value"];
-        let input = Operation::read(row, self.bundle.captured_at)?;
-        let Operation {
-            id: operation,
-            principal,
-            command,
-            method,
-            project,
-            incarnation,
-            intent_digest,
-            state,
-            terminal,
-            created,
-            started,
-            ..
-        } = input;
-        let mut receipt = read_receipt(db, principal, command).await?;
-        if receipt.is_none() {
-            insert_anchor(db, row, &input).await?;
-            receipt = read_receipt(db, principal, command).await?;
-        }
-        let original = receipt.ok_or(Error::Unproved("operation command parent"))?;
-        input.check_parent(&original)?;
-        let committed = self.operation_committed(db, &input, row, &original).await?;
-        let (state, interruption, uncertain) = saved_operation_state(state, source, committed)?;
-        let private_slot = self.project_error_slot(db, source, &input).await?;
-        if state == "failed" && interruption.is_none() && private_slot.is_none() {
-            return Err(Error::Unproved("operation error receipt"));
-        }
-        let finished = terminal.unwrap_or(self.bundle.captured_at);
-        let deadline = if interruption.is_some() {
-            optional_time(&source["error_expires_at"])?
-                .or(terminal.and_then(|at| at.checked_add(time::Duration::days(30))))
-        } else {
-            None
-        };
-        let expires = optional_time(&source["result_expires_at"])?;
-        input.update_command(db, expires, committed).await?;
-
-        sqlx::query(
-            "INSERT INTO checklist.operations
-                (id,principal,command_id,project_id,revision,method,incarnation,legacy_intent_digest,
-                 state,outcome_unknown,error_command_id,interruption_code,interruption_replay_until,
-                 removal_scope,created_at,started_at,terminal_at)
-             VALUES ($1,$2,$3,$4,1,$5,$6,$7,$8,$9,$10,$11,
-                     CASE WHEN $11::text IS NOT NULL THEN COALESCE($12,'infinity'::timestamptz) END,
-                     $13,$14,$15,$16)",
-        ).bind(operation).bind(principal).bind(command).bind(project).bind(method)
-            .bind(incarnation).bind(intent_digest).bind(state).bind(uncertain).bind(private_slot)
-            .bind(interruption).bind(deadline).bind(input.scope).bind(created).bind(started).bind(finished)
-            .execute(db).await?;
-        Ok(())
+pub(super) async fn project_operation(
+    db: &mut Target<'_>,
+    row: &Line,
+    bundle: &Bundle,
+) -> Result<()> {
+    let source = &row.body["value"];
+    let input = Operation::read(row, bundle.captured_at)?;
+    let original = operation_parent(db, row, &input).await?;
+    let (committed, successful) = operation_outcome(db, &input, row, &original, bundle).await?;
+    let (state, interruption, uncertain) = saved_operation_state(input.state, source, successful)?;
+    let private_slot = project_error_slot(db, source, &input).await?;
+    if state == "failed" && interruption.is_none() && private_slot.is_none() {
+        return Err(Error::Unproved("operation error receipt"));
     }
+    let terminal = input.terminal;
+    let finished = terminal.unwrap_or(bundle.captured_at);
+    let deadline = if interruption.is_some() {
+        optional_time(&source["error_expires_at"])?
+            .or(terminal.and_then(|at| at.checked_add(time::Duration::days(30))))
+    } else {
+        None
+    };
+    let expires = optional_time(&source["result_expires_at"])?;
+    input.update_command(db, expires, committed).await?;
 
-    async fn operation_committed(
-        &self,
-        db: &mut PgConnection,
-        input: &Operation<'_>,
-        row: &Line,
-        parent: &Saved,
-    ) -> Result<bool> {
-        let proof = &row.body["backup_commit_proof"];
-        if input.method == "backup_create" && input.state == "failed" && !proof.is_null() {
-            if input.incarnation != self.bundle.incarnation
-                || parent.incarnation != input.incarnation
-                || parse_uuid(&proof["source_incarnation"])? != self.bundle.incarnation
-                || proof["method"] != "backup_create"
-                || proof["semantic_commit"] != true
-                || proof["principal"] != input.principal
-                || proof["command_id"] != input.command
-                || proof["intent_digest"] != input.intent_digest
-                || proof["project_id"].as_str() != input.project
-            {
-                return Err(Error::Conflict(
-                    "backup commit proof belongs to another intent or incarnation",
-                ));
-            }
-            let backup = pg_text(&proof["backup_id"])?;
-            let manifest = pg_text(&proof["manifest_sha256"])?;
-            digest_text(manifest)?;
-            let event = pg_text(&proof["event_id"])?;
-            let actual: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT FROM checklist.events WHERE id=$1 AND kind='backup_created'
-                 AND actor=$2 AND project_id::text IS NOT DISTINCT FROM $3 AND payload->>'command_id'=$4
-                 AND payload->>'operation_id'=$5 AND payload->>'manifest_sha256'=$6)",
-            ).bind(event).bind(input.principal).bind(input.project).bind(input.command)
-                .bind(backup).bind(manifest).fetch_one(&mut *db).await?;
-            let generation = read_metadata(
-                db,
-                "backup-generation",
-                &format!("backup-generation:{backup}"),
-            )
-            .await?
-            .ok_or(Error::Unproved("backup commit generation"))?;
-            let result_matches = if parent.state == "expired" {
-                proof["command_disposition"] == "tombstoned" && proof["receipt"]["pruned"] == true
-            } else {
-                parent.result.as_ref() == Some(&proof["receipt"]) && parent.state == "succeeded"
-            };
-            if !actual
-                || !result_matches
-                || generation["operation_id"] != backup
-                || generation["manifest_sha256"] != manifest
-                || generation["state"] != "complete"
-                || (!generation["incarnation"].is_null()
-                    && parse_uuid(&generation["incarnation"])? != self.bundle.incarnation)
-            {
-                return Err(Error::Conflict(
-                    "backup receipt, event or generation does not corroborate commit",
-                ));
-            }
-            return Ok(true);
-        }
-        Ok(input.state == "succeeded"
-            && input.incarnation == self.bundle.incarnation
-            && parent.committed
-            && matches!(parent.state.as_str(), "succeeded" | "expired"))
+    sqlx::query(include_str!("statements/project_operation_insert.sql"))
+        .bind(input.id)
+        .bind(input.principal)
+        .bind(input.command)
+        .bind(input.project)
+        .bind(input.method)
+        .bind(input.incarnation)
+        .bind(input.intent_digest)
+        .bind(state)
+        .bind(uncertain)
+        .bind(private_slot)
+        .bind(interruption)
+        .bind(deadline)
+        .bind(input.scope)
+        .bind(input.created)
+        .bind(input.started)
+        .bind(finished)
+        .write(db)
+        .await?;
+    Ok(())
+}
+
+async fn operation_parent(db: &mut Target<'_>, row: &Line, input: &Operation<'_>) -> Result<Saved> {
+    let Some(original) = read_receipt(db, input.principal, input.command).await? else {
+        insert_anchor(db, row, input).await?;
+        return Ok(input.anchor());
+    };
+    input.check_parent(&original)?;
+    Ok(original)
+}
+
+async fn operation_outcome(
+    db: &mut Target<'_>,
+    input: &Operation<'_>,
+    row: &Line,
+    parent: &Saved,
+    bundle: &Bundle,
+) -> Result<(bool, bool)> {
+    let proof = &row.body["backup_commit_proof"];
+    if !proof.is_null() {
+        validate_backup_commit(db, input, parent, proof, bundle.incarnation).await?;
+        return Ok((true, true));
     }
+    let same_success = input.state == "succeeded" && input.incarnation == bundle.incarnation;
+    let committed = same_success
+        && parent.committed
+        && matches!(parent.state.as_str(), "succeeded" | "expired");
+    // The attachment tombstone preserves status without asserting a semantic commit.
+    let retired_read =
+        same_success && input.method == "attachment_read" && parent.state == "expired";
+    Ok((committed, committed || retired_read))
+}
 
-    async fn project_error_slot<'a>(
-        &self,
-        db: &mut PgConnection,
-        source: &'a Value,
-        input: &Operation<'_>,
-    ) -> Result<Option<&'a str>> {
-        let slot = opt_pg_text(&source["error_result_command_id"])?;
-        let Some(slot) = slot else {
-            return Ok(None);
-        };
-        if slot != stable_uuid(input.principal, &format!("error:{}", input.id)).to_string() {
-            return Err(Error::Conflict("operation error slot"));
-        }
-        let slot_digest = hex(&digest(
-            format!("operation-error:{}", input.intent_digest).as_bytes(),
+async fn validate_backup_commit(
+    db: &mut Target<'_>,
+    input: &Operation<'_>,
+    parent: &Saved,
+    proof: &Value,
+    incarnation: Uuid,
+) -> Result<()> {
+    if input.method != "backup_create"
+        || input.state != "failed"
+        || input.incarnation != incarnation
+        || parent.incarnation != input.incarnation
+        || parse_uuid(&proof["source_incarnation"])? != incarnation
+        || proof["method"] != "backup_create"
+        || proof["semantic_commit"] != true
+        || proof["principal"] != input.principal
+        || proof["command_id"] != input.command
+        || proof["intent_digest"] != input.intent_digest
+        || proof["project_id"].as_str() != input.project
+    {
+        return Err(Error::Conflict(
+            "backup commit proof belongs to another intent or incarnation",
         ));
-        let retirement = optional_time(&source["error_expires_at"])?;
-        if let Some(receipt) = read_receipt(db, input.principal, slot).await? {
-            if receipt.digest != slot_digest
-                || !matches!(receipt.state.as_str(), "failed" | "expired")
-                || receipt
-                    .scope
-                    .as_deref()
-                    .is_some_and(|project| Some(project) != input.project)
-            {
-                return Err(Error::Conflict("operation error slot receipt"));
-            }
-            sqlx::query(
-                "UPDATE checklist.commands SET receipt_kind='operation_error',project_id=$3,method=$4,
-                    incarnation=$5,semantic_committed=false,replay_until=COALESCE($6,replay_until)
-                 WHERE principal=$1 AND command_id=$2",
-            ).bind(input.principal).bind(slot).bind(input.project).bind(input.method).bind(input.incarnation)
-                .bind(retirement).execute(&mut *db).await?;
-        } else {
-            // A prior private link can survive retirement of its command body.
-            // Preserve that identity as expired. It never becomes public replay.
-            reserve(db, slot).await?;
-            sqlx::query(
-                "INSERT INTO checklist.commands (principal,command_id,project_id,method,legacy_digest,incarnation,
-                    state,receipt_kind,replay_until)
-                 VALUES ($1,$2,$3,$4,$5,$6,'expired','operation_error',$7)",
-            ).bind(input.principal).bind(slot).bind(input.project).bind(input.method).bind(slot_digest)
-                .bind(input.incarnation).bind(retirement).execute(&mut *db).await?;
-        }
-        Ok(Some(slot))
+    }
+    let backup = pg_text(&proof["backup_id"])?;
+    let manifest = pg_text(&proof["manifest_sha256"])?;
+    digest_text(manifest)?;
+    let event = pg_text(&proof["event_id"])?;
+    let actual: bool = sqlx::query_scalar(include_str!(
+        "statements/operation_committed_select_events.sql"
+    ))
+    .bind(event)
+    .bind(input.principal)
+    .bind(input.project)
+    .bind(input.command)
+    .bind(backup)
+    .bind(manifest)
+    .read_one(db, true)
+    .await?;
+    let generation = read_metadata(
+        db,
+        "backup-generation",
+        &format!("backup-generation:{backup}"),
+    )
+    .await?
+    .ok_or(Error::Unproved("backup commit generation"))?;
+    let result_matches =
+        committed_receipt(parent, &proof["receipt"], &proof["command_disposition"])?;
+    if !actual
+        || !result_matches
+        || generation["operation_id"] != backup
+        || generation["manifest_sha256"] != manifest
+        || generation["state"] != "complete"
+        || (!generation["incarnation"].is_null()
+            && parse_uuid(&generation["incarnation"])? != incarnation)
+    {
+        return Err(Error::Conflict(
+            "backup receipt, event or generation does not corroborate commit",
+        ));
+    }
+    Ok(())
+}
+
+fn committed_receipt(parent: &Saved, receipt: &Value, disposition: &Value) -> Result<bool> {
+    match (parent.state.as_str(), parent.result.as_ref()) {
+        ("expired", _) => Ok(*disposition == "tombstoned" && receipt["pruned"] == true),
+        ("succeeded", Some(result)) => Ok(same_payload(result, receipt)?),
+        _ => Ok(false),
+    }
+}
+
+pub(super) async fn check_error_identity(
+    db: &mut Target<'_>,
+    receipt: &ReceiptFields<'_>,
+    original: &str,
+) -> Result<()> {
+    let operation_id = stable_uuid(receipt.principal, original);
+    let key = format!("command-operation:{operation_id}");
+    read_metadata(db, "command-operation:", &key)
+        .await?
+        .as_ref()
+        .is_some_and(|source| proves_error_identity(receipt, original, operation_id, source))
+        .then_some(())
+        .ok_or(Error::Conflict("saved command identity"))
+}
+
+fn proves_error_identity(
+    receipt: &ReceiptFields<'_>,
+    original: &str,
+    operation_id: Uuid,
+    source: &Value,
+) -> bool {
+    let Some(intent) = source["digest"].as_str() else {
+        return false;
+    };
+    original.len() == 36
+        && Uuid::parse_str(original).is_ok()
+        && digest_text(intent).is_ok()
+        && receipt.state == "failed"
+        && receipt.reported_command == Some(original)
+        && source["operation_id"] == operation_id.to_string()
+        && source["principal"] == receipt.principal
+        && source["command_id"] == original
+        && source["error_result_command_id"] == receipt.command
+        && receipt.command == error_slot_id(receipt.principal, operation_id)
+        && receipt.legacy_digest == error_slot_digest(intent)
+}
+
+fn error_slot_id(principal: &str, operation_id: Uuid) -> String {
+    stable_uuid(principal, &format!("error:{operation_id}")).to_string()
+}
+
+fn error_slot_digest(intent: &str) -> String {
+    hex(&digest(format!("operation-error:{intent}").as_bytes()))
+}
+
+async fn project_error_slot<'a>(
+    db: &mut Target<'_>,
+    source: &'a Value,
+    input: &Operation<'_>,
+) -> Result<Option<&'a str>> {
+    let Some(slot) = opt_pg_text(&source["error_result_command_id"])? else {
+        return Ok(None);
+    };
+    if slot != error_slot_id(input.principal, input.id) {
+        return Err(Error::Conflict("operation error slot"));
+    }
+    let slot_digest = error_slot_digest(input.intent_digest);
+    let retirement = optional_time(&source["error_expires_at"])?;
+    if let Some(receipt) = read_receipt(db, input.principal, slot).await?
+        && (receipt.digest != slot_digest
+            || !valid_error_result(&receipt, input.command)
+            || receipt
+                .scope
+                .as_deref()
+                .is_some_and(|project| Some(project) != input.project))
+    {
+        return Err(Error::Conflict("operation error slot receipt"));
+    }
+    // A link can outlive its command body. A missing private receipt enters as expired.
+    reserve(db, slot).await?;
+    sqlx::query(include_str!(
+        "statements/project_error_slot_insert_commands.sql"
+    ))
+    .bind(input.principal)
+    .bind(slot)
+    .bind(input.project)
+    .bind(input.method)
+    .bind(slot_digest)
+    .bind(input.incarnation)
+    .bind(retirement)
+    .write(db)
+    .await?;
+    Ok(Some(slot))
+}
+
+fn valid_error_result(receipt: &Saved, original: &str) -> bool {
+    match receipt.state.as_str() {
+        "failed" => receipt
+            .result
+            .as_ref()
+            .is_some_and(|result| result["command_id"] == original),
+        "expired" => receipt.committed,
+        _ => false,
     }
 }
 
@@ -215,7 +296,9 @@ impl<'a> Operation<'a> {
         let intent_digest = pg_text(&source["digest"])?;
         digest_text(intent_digest)?;
         let operation = stable_uuid(principal, command);
-        if pg_text(&source["operation_id"])? != operation.to_string()
+        if command.len() != 36
+            || Uuid::parse_str(command).is_err()
+            || pg_text(&source["operation_id"])? != operation.to_string()
             || pg_text(&row.key[0])? != format!("command-operation:{operation}")
         {
             return Err(Error::Conflict("operation identity"));
@@ -252,18 +335,36 @@ impl<'a> Operation<'a> {
 
     async fn update_command(
         &self,
-        db: &mut PgConnection,
+        db: &mut Target<'_>,
         expires: Option<OffsetDateTime>,
         committed: bool,
     ) -> Result<()> {
-        sqlx::query(
-            "UPDATE checklist.commands SET method=$3,project_id=$4,incarnation=$5,
-                      replay_until=COALESCE($6,replay_until),
-                      semantic_committed=CASE WHEN state='expired' THEN $7 ELSE semantic_committed END
-             WHERE principal=$1 AND command_id=$2",
-        ).bind(self.principal).bind(self.command).bind(self.method).bind(self.project).bind(self.incarnation)
-            .bind(expires).bind(committed).execute(&mut *db).await?;
+        sqlx::query(include_str!(
+            "statements/update_command_update_commands.sql"
+        ))
+        .bind(self.principal)
+        .bind(self.command)
+        .bind(self.method)
+        .bind(self.project)
+        .bind(self.incarnation)
+        .bind(expires)
+        .bind(committed)
+        .write(db)
+        .await?;
         Ok(())
+    }
+
+    fn anchor(&self) -> Saved {
+        Saved {
+            digest: self.intent_digest.into(),
+            state: "accepted".into(),
+            committed: false,
+            scope: self.project.map(str::to_owned),
+            method: Some(self.method.into()),
+            incarnation: self.incarnation,
+            result: None,
+            result_json: None,
+        }
     }
 
     fn check_parent(&self, parent: &Saved) -> Result<()> {
@@ -283,7 +384,7 @@ impl<'a> Operation<'a> {
     }
 }
 
-async fn insert_anchor(db: &mut PgConnection, row: &Line, input: &Operation<'_>) -> Result<()> {
+async fn insert_anchor(db: &mut Target<'_>, row: &Line, input: &Operation<'_>) -> Result<()> {
     let proof = &row.body["command_anchor"];
     if proof["principal"] != input.principal
         || proof["command_id"] != input.command
@@ -297,21 +398,17 @@ async fn insert_anchor(db: &mut PgConnection, row: &Line, input: &Operation<'_>)
         return Err(Error::Unproved("exact operation command anchor"));
     }
     reserve(db, input.command).await?;
-    sqlx::query(
-        "INSERT INTO checklist.commands (principal,command_id,project_id,method,legacy_digest,
-             incarnation,admitted_at,terminal_at,state,semantic_committed)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'accepted',false)",
-    )
-    .bind(input.principal)
-    .bind(input.command)
-    .bind(input.project)
-    .bind(input.method)
-    .bind(input.intent_digest)
-    .bind(input.incarnation)
-    .bind(input.created)
-    .bind(input.terminal)
-    .execute(db)
-    .await?;
+    sqlx::query(include_str!("statements/insert_anchor_insert_commands.sql"))
+        .bind(input.principal)
+        .bind(input.command)
+        .bind(input.project)
+        .bind(input.method)
+        .bind(input.intent_digest)
+        .bind(input.incarnation)
+        .bind(input.created)
+        .bind(input.terminal)
+        .write(db)
+        .await?;
     Ok(())
 }
 
@@ -327,9 +424,9 @@ fn stable_uuid(principal: &str, key: &str) -> Uuid {
 fn saved_operation_state<'a>(
     state: &str,
     source: &'a Value,
-    committed: bool,
+    successful: bool,
 ) -> Result<(&'static str, Option<&'a str>, bool)> {
-    if committed {
+    if successful {
         return Ok(("succeeded", None, false));
     }
     Ok(match state {

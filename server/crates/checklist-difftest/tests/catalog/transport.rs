@@ -9,24 +9,11 @@ async fn transport_profiles_and_private_hooks() {
     let worker = server
         .enroll(&machine, &key, &binding("worker", "transport-worker", CAPS))
         .await;
-    let alternate = server
-        .enroll(
-            &machine,
-            &key,
-            &binding("worker", "transport-alternate", CAPS),
-        )
-        .await;
     let access = &worker.access_token;
     assert_transport_authentication(&server, access, &machine.access_token).await;
-    let actual = modern_https_catalog(&server, &worker).await;
+    assert_modern_https_catalog(&server, &worker).await;
     for version in ["2025-11-25", "2025-03-26"] {
-        let session = initialize_legacy_session(&server, access, version).await;
-        let list = rpc(2, "tools/list", json!({}));
-        assert_legacy_issuer_scope(&server, &alternate.access_token, version, &session, &list)
-            .await;
-        let legacy_tools = legacy_catalog(&server, access, version, &session).await;
-        assert_catalogs("legacy versus modern HTTPS", &actual, &legacy_tools);
-        assert_tls_exposes_legacy_post_only(&server, &worker, version, &session, &list).await;
+        assert_legacy_https_refused(&server, access, version).await;
     }
     assert_transport_resources(&server, access).await;
     assert_private_hooks_are_hidden(&server, &worker).await;
@@ -52,7 +39,7 @@ async fn assert_transport_authentication(server: &Assembly, access: &str, machin
     assert_eq!(wrong_audience.status(), StatusCode::UNAUTHORIZED);
 }
 
-async fn modern_https_catalog(server: &Assembly, worker: &Credentials) -> BTreeMap<String, Value> {
+async fn assert_modern_https_catalog(server: &Assembly, worker: &Credentials) {
     let access = &worker.access_token;
     let modern_get = send(
         server
@@ -67,7 +54,6 @@ async fn modern_https_catalog(server: &Assembly, worker: &Credentials) -> BTreeM
     assert!(!modern_reply.headers().contains_key("mcp-session-id"));
     let json_catalog: Value = serde_json::from_slice(&modern_reply.bytes().await.unwrap()).unwrap();
     assert_request_sse_catalog(server, access, &json_catalog).await;
-    direct_catalog(server, access).await
 }
 
 async fn assert_request_sse_catalog(server: &Assembly, access: &str, json_catalog: &Value) {
@@ -90,101 +76,32 @@ async fn assert_request_sse_catalog(server: &Assembly, access: &str, json_catalo
     assert_eq!(&serde_json::from_str::<Value>(data).unwrap(), json_catalog);
 }
 
-async fn initialize_legacy_session(server: &Assembly, access: &str, version: &str) -> String {
+async fn assert_legacy_https_refused(server: &Assembly, access: &str, version: &str) {
     let initialize = rpc(
         1,
         "initialize",
         json!({
-            "protocolVersion":version, "capabilities":{},
-            "clientInfo":{"name":"checklist-3i","version":"1"},
+            "protocolVersion": version, "capabilities": {},
+            "clientInfo": {"name": "checklist-3i", "version": "1"},
         }),
     );
-    let (headers, reply) = json_response(legacy(server, access, &initialize), StatusCode::OK).await;
-    assert_eq!(reply["result"]["protocolVersion"], version);
-    assert_ne!(
-        reply["result"]["capabilities"]["tools"]["listChanged"],
-        true
-    );
-    let session = headers["mcp-session-id"]
-        .to_str()
-        .expect("legacy session header");
-    assert!(!session.is_empty());
-    let notify = json!({"jsonrpc":"2.0","method":"notifications/initialized"});
-    let notification = send(
-        legacy(server, access, &notify)
-            .header("Mcp-Protocol-Version", version)
-            .header("Mcp-Session-Id", session),
-    )
-    .await;
-    assert_eq!(notification.status(), StatusCode::ACCEPTED);
-    session.to_owned()
-}
+    let implicit = send(legacy(server, access, &initialize)).await;
+    assert_eq!(implicit.status(), StatusCode::BAD_REQUEST, "{version}");
+    assert!(!implicit.headers().contains_key("mcp-session-id"));
 
-async fn assert_legacy_issuer_scope(
-    server: &Assembly,
-    alternate_access: &str,
-    version: &str,
-    session: &str,
-    list: &Value,
-) {
-    let cross_issuer = send(
-        legacy(server, alternate_access, list)
+    let session = uuid::Uuid::new_v4().to_string();
+    let listed = rpc(2, "tools/list", json!({}));
+    for request in [
+        legacy(server, access, &initialize).header("Mcp-Protocol-Version", version),
+        legacy(server, access, &listed)
             .header("Mcp-Protocol-Version", version)
-            .header("Mcp-Session-Id", session),
-    )
-    .await;
-    assert!(matches!(
-        cross_issuer.status(),
-        StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
-    ));
-}
-
-async fn legacy_catalog(
-    server: &Assembly,
-    access: &str,
-    version: &str,
-    session: &str,
-) -> BTreeMap<String, Value> {
-    let mut items = BTreeMap::new();
-    let mut cursor = Value::Null;
-    for _ in 0..16 {
-        let params = list_params(&cursor);
-        let (_, reply) = json_response(
-            legacy(server, access, &rpc(2, "tools/list", params))
-                .header("Mcp-Protocol-Version", version)
-                .header("Mcp-Session-Id", session),
-            StatusCode::OK,
-        )
-        .await;
-        cursor = append_tools(&mut items, &reply);
-        if cursor.is_null() {
-            break;
-        }
+            .header("Mcp-Session-Id", &session),
+        modern(server, access, "tools/list", json!({})).header("Mcp-Session-Id", &session),
+    ] {
+        let reply = send(request).await;
+        assert_eq!(reply.status(), StatusCode::BAD_REQUEST, "{version}");
+        assert!(!reply.headers().contains_key("mcp-session-id"));
     }
-    assert!(cursor.is_null(), "legacy catalog exceeds 16 pages");
-    items
-}
-
-async fn assert_tls_exposes_legacy_post_only(
-    server: &Assembly,
-    worker: &Credentials,
-    version: &str,
-    session: &str,
-    list: &Value,
-) {
-    let access = &worker.access_token;
-    let (_, invalid_cursor) = json_response(
-        legacy(
-            server,
-            access,
-            &rpc(3, "tools/list", json!({"cursor":"stale"})),
-        )
-        .header("Mcp-Protocol-Version", version)
-        .header("Mcp-Session-Id", session),
-        StatusCode::BAD_REQUEST,
-    )
-    .await;
-    assert_eq!(invalid_cursor["error"]["code"], -32602);
     for method in [Method::GET, Method::DELETE] {
         let reply = send(
             server
@@ -192,18 +109,11 @@ async fn assert_tls_exposes_legacy_post_only(
                 .bearer_auth(access)
                 .header(header::ACCEPT, "text/event-stream")
                 .header("Mcp-Protocol-Version", version)
-                .header("Mcp-Session-Id", session),
+                .header("Mcp-Session-Id", &session),
         )
         .await;
         assert_eq!(reply.status(), StatusCode::NOT_FOUND);
     }
-    let listed = send(
-        legacy(server, access, list)
-            .header("Mcp-Protocol-Version", version)
-            .header("Mcp-Session-Id", session),
-    )
-    .await;
-    assert_eq!(listed.status(), StatusCode::OK);
 }
 
 async fn assert_transport_resources(server: &Assembly, access: &str) {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::commands::mcp::decode_mcp_request;
 
 #[test]
 fn local_asset_only_accepts_owned_path_selectors_and_replays_original_intent() {
@@ -13,6 +14,9 @@ fn local_asset_only_accepts_owned_path_selectors_and_replays_original_intent() {
         json!({"mode":"external_reference"}),
         json!({"staged_upload":"unavailable"}),
         json!({"expected_revision":-1}),
+        json!({"source":{"path":"release.txt"}}),
+        json!({"source":{"kind":null,"path":"release.txt"}}),
+        json!({"source":{"kind":"other","path":"release.txt"}}),
         json!({"source":{"path":"release.txt","authority":"other"}}),
     ] {
         let mut bad = input.as_object().unwrap().clone();
@@ -60,6 +64,32 @@ fn both_brokers_route_each_local_selector_through_the_same_asset_parser() {
     for name in ["attachment_add", "project_icon_import"] {
         let staged = json!({"method":"tools/call","params":{"name":name,"arguments":{"staged_upload":Uuid::new_v4()}}});
         assert!(Asset::local_call(&staged).is_none());
+    }
+}
+
+#[test]
+fn local_asset_reserves_envelope_growth_before_upload() {
+    for (asset, arguments) in [
+        (
+            Asset::Attachment,
+            json!({"project_id":"project","task_id":"task","path":"file.txt"}),
+        ),
+        (
+            Asset::Icon,
+            json!({"project_id":"project","path":"file.png"}),
+        ),
+    ] {
+        let mut request = json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":asset.name(),"arguments":arguments,"_meta":{"fixture":""}
+        }});
+        let input = LocalInput::new(asset, arguments.as_object().unwrap().clone())
+            .ok()
+            .unwrap();
+        assert!(input.check_forwarded_size(asset, &request).is_ok());
+        let available = 256 * 1024 - serde_json::to_vec(&request).unwrap().len();
+        request["params"]["_meta"]["fixture"] = json!("x".repeat(available));
+        assert!(decode_mcp_request(&serde_json::to_vec(&request).unwrap()).is_ok());
+        assert!(input.check_forwarded_size(asset, &request).is_err());
     }
 }
 

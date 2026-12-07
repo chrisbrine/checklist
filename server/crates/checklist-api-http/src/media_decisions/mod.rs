@@ -1,16 +1,18 @@
 //! Component HTTP and tool fragments for 3I to mount.
 
 mod catalog;
+#[cfg(test)]
+mod query_filter_tests;
 pub use catalog::worker_tools;
 
 use crate::{
-    base::limits::decoded_json_charge,
+    base::{QueryJson, limits::decoded_json_charge},
     identity::{ProjectResponse, StrictJson, owner_headers},
 };
 use axum::{
     Router,
     body::to_bytes,
-    extract::{Query, Request, State},
+    extract::{Request, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -20,6 +22,7 @@ use checklist_store_admission::{
 };
 use checklist_store_core::{AuthError, Error};
 use checklist_store_media_decisions::{Fault, METHODS, Method};
+use checklist_store_projects::ReadError;
 use checklist_store_runtime::{identity::Mutation, media_decisions::MediaDecisions};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -52,6 +55,7 @@ async fn route(routes: Routes, method: Method, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let mut command_id = None;
     let result = async {
+        let mut decoder = QueryJson::new(&parts.extensions);
         let access = bearer(&parts.headers)?;
         let header_id = field(&parts.headers, "checklist-command-id")?;
         command_id = header_id.map(str::parse::<CommandId>).transpose()?;
@@ -59,7 +63,10 @@ async fn route(routes: Routes, method: Method, request: Request) -> Response {
             if command_id.is_some() {
                 return Err(Error::InvalidInput.into());
             }
-            read_query(&parts)?
+            read_query(&parts.uri, method, &mut decoder).map_err(|error| match error {
+                ReadError::Auth(error) => Fault::Auth(error),
+                ReadError::Rule(code, details) => Fault::Rule(code, details),
+            })?
         } else {
             command_body(&parts, body).await?
         };
@@ -161,26 +168,57 @@ fn project_result(
     response
 }
 
-fn read_query(parts: &axum::http::request::Parts) -> Result<Map<String, Value>, Fault> {
-    let Query(pairs) = Query::<Vec<(String, String)>>::try_from_uri(&parts.uri)
-        .map_err(|_| Error::InvalidInput)?;
+fn read_query(
+    uri: &axum::http::Uri,
+    method: Method,
+    decoder: &mut QueryJson<'_>,
+) -> Result<Map<String, Value>, ReadError> {
+    let pairs = QueryJson::pairs(uri, false)?;
     let mut map = Map::new();
+    let mut compound = None;
     for (key, value) in pairs {
         let value = match key.as_str() {
+            "filter" if compound.is_none() => {
+                compound = Some(decoder.compound(&value)?);
+                continue;
+            }
+            "filter" => return Err(Error::InvalidInput.into()),
             "limit" => json!(value.parse::<u32>().map_err(|_| Error::InvalidInput)?),
             "expanded" => json!(value.parse::<bool>().map_err(|_| Error::InvalidInput)?),
-            "examples" | "items" if value.len() <= 16384 => {
-                let StrictJson(value) =
-                    serde_json::from_str(&value).map_err(|_| Error::InvalidInput)?;
-                value
-            }
+            "examples" | "items" if value.len() <= 16384 => decoder.decode(value.as_bytes())?,
             _ => json!(value),
         };
         if map.insert(key, value).is_some() {
             return Err(Error::InvalidInput.into());
         }
     }
+    if let Some(compound) = compound {
+        let field = match method {
+            Method::ApprovedExamples => "examples",
+            Method::ReworkPreview => "items",
+            _ => return Err(Error::InvalidInput.into()),
+        };
+        let value = compound_value(compound, field)?;
+        if map.insert(field.into(), value).is_some() {
+            return Err(Error::InvalidInput.into());
+        }
+    }
     Ok(map)
+}
+
+fn compound_value(mut fields: Map<String, Value>, field: &str) -> Result<Value, Error> {
+    let value = fields.remove(field).ok_or(Error::InvalidInput)?;
+    let valid = if field == "examples" {
+        value.is_object()
+    } else {
+        value
+            .as_array()
+            .is_some_and(|items| items.iter().all(Value::is_object))
+    };
+    if !valid || !fields.is_empty() {
+        return Err(Error::InvalidInput);
+    }
+    Ok(value)
 }
 
 async fn command_body(
@@ -345,6 +383,7 @@ fn field<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<Option<&'a st
 
 fn status(code: &str) -> StatusCode {
     match code {
+        "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
         "INVALID_INPUT" => StatusCode::BAD_REQUEST,
         "UNAUTHENTICATED" => StatusCode::UNAUTHORIZED,
         "FORBIDDEN" | "HUMAN_CHANNEL_REQUIRED" | "OWNER_PROOF_REFUSED" => StatusCode::FORBIDDEN,

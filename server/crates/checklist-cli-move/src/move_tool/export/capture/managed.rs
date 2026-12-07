@@ -5,8 +5,8 @@ use super::super::{
     sqlite::{Database, Row, Rows},
 };
 use super::{
-    Capture, MAX_MANIFEST, ManagedReference,
-    authority::{capture_absent_path, reference, validate_link_text},
+    Capture, ManagedReference,
+    authority::{Authorities, validate_link_text},
     coverage::{Coverage, verify_managed_coverage},
     is_digest,
 };
@@ -25,7 +25,7 @@ impl Capture {
     ) -> Result<()> {
         let mut input = &self.manifest_file.file;
         let manifest_len = input.metadata()?.len();
-        if manifest_len > MAX_MANIFEST {
+        if manifest_len > checklist_move_json::limits::get("capture_manifest_bytes") as u64 {
             return Err(refusal("capture manifest exceeds its bound"));
         }
         self.manifest_file.check()?;
@@ -40,22 +40,23 @@ impl Capture {
         verify_managed_coverage(db, &coverage)?;
         let managed = out.subdir(c"managed")?;
         index.execute(c"BEGIN")?;
-        let mut inventory = index.query("INSERT INTO inventory(body) VALUES (?1)")?;
+        let mut inventory = index.query("INSERT INTO inventory VALUES (?1,?2)")?;
         let mut objects = index.query("SELECT item.descriptor,item.digest,item.size,
             item.path=(SELECT first.path FROM objects first WHERE first.digest=item.digest ORDER BY first.path LIMIT 1)
             FROM objects item ORDER BY item.path")?;
-        record_missing_paths(db, index)?;
+        let mut authorities = Authorities::new(db);
+        record_missing_paths(&mut authorities, index)?;
         while let Some(row) = objects.next()? {
-            self.write_object(db, index, &managed, &mut inventory, &row)?;
+            self.write_object(&mut authorities, index, &managed, &mut inventory, &row)?;
         }
-        write_unavailable(db, index, &mut inventory)?;
+        write_unavailable(&mut authorities, index, &mut inventory)?;
         index.execute(c"COMMIT")?;
         managed.sync()
     }
 
     fn write_object(
         &self,
-        db: &Database<'_>,
+        authorities: &mut Authorities<'_, '_>,
         index: &Database<'_>,
         managed: &Directory,
         inventory: &mut Rows<'_>,
@@ -65,9 +66,9 @@ impl Capture {
         validate_object(&object, index)?;
         let descriptor = &object.descriptor;
         let path = &descriptor.relative_path;
-        let mut authorities =
+        let mut owners =
             index.query("SELECT authority FROM authorities WHERE path=?1 ORDER BY ordinal")?;
-        authorities.bind(1, path)?;
+        owners.bind(1, path)?;
         let source = format!("managed/{path}");
         let destination = (row.integer(3)? == 1)
             .then(|| managed.create(&c_name(&object.sha256)?))
@@ -82,12 +83,12 @@ impl Capture {
             digest
         };
         if digest != object.sha256 {
-            let authority = authorities
+            let authority = owners
                 .next()?
                 .ok_or_else(|| refusal("missing managed descriptor authority"))?;
             return Err(refusal(format!(
                 "managed content digest differs for reference {}",
-                serde_json::to_string(&reference(db, authority.text(0)?)?.source_ref)?
+                serde_json::to_string(&authorities.reference(authority.text(0)?)?.source_ref)?
             )));
         }
         if let Some(destination) = destination {
@@ -95,11 +96,14 @@ impl Capture {
         }
         let locator = format!("managed/{}", object.sha256);
         let bytes = object.size.to_string();
-        while let Some(authority) = authorities.next()? {
+        while let Some(authority) = owners.next()? {
+            let source = authorities.reference(authority.text(0)?)?;
             write_inventory(
                 inventory,
+                &source,
+                Some(path),
                 &Captured {
-                    source: reference(db, authority.text(0)?)?,
+                    source: &source,
                     state: "captured",
                     source_locator: path,
                     kind: &descriptor.kind,
@@ -114,12 +118,12 @@ impl Capture {
     }
 }
 
-fn record_missing_paths(db: &Database<'_>, index: &Database<'_>) -> Result<()> {
+fn record_missing_paths(authorities: &mut Authorities<'_, '_>, index: &Database<'_>) -> Result<()> {
     let mut absences = index.query("SELECT authority,reason FROM absences ORDER BY id")?;
     let mut missing = index.query("INSERT OR IGNORE INTO missing_paths VALUES (?1,?2)")?;
     while let Some(row) = absences.next()? {
         if matches!(row.text(1)?, "managed_file_loss" | "evidence_cleaned")
-            && let Some((path, target)) = capture_absent_path(db, row.text(0)?)?
+            && let Some((path, target)) = authorities.absent_path(row.text(0)?)?
         {
             missing.bind(1, &path)?;
             missing.bind(2, &target)?;
@@ -133,17 +137,20 @@ fn record_missing_paths(db: &Database<'_>, index: &Database<'_>) -> Result<()> {
 }
 
 fn write_unavailable(
-    db: &Database<'_>,
+    authorities: &mut Authorities<'_, '_>,
     index: &Database<'_>,
     inventory: &mut Rows<'_>,
 ) -> Result<()> {
     let mut absences = index.query("SELECT authority,reason FROM absences ORDER BY id")?;
     while let Some(row) = absences.next()? {
         let reason = row.text(1)?;
+        let source = authorities.reference(row.text(0)?)?;
         write_inventory(
             inventory,
+            &source,
+            None,
             &Unavailable {
-                source: reference(db, row.text(0)?)?,
+                source: &source,
                 state: absence_state(reason)?,
                 reason: Some(reason),
                 locator: (),
@@ -154,10 +161,13 @@ fn write_unavailable(
     }
     let mut external = index.query("SELECT authority FROM external ORDER BY id")?;
     while let Some(row) = external.next()? {
+        let source = authorities.reference(row.text(0)?)?;
         write_inventory(
             inventory,
+            &source,
+            None,
             &Unavailable {
-                source: reference(db, row.text(0)?)?,
+                source: &source,
                 state: "external_reference",
                 reason: None,
                 locator: (),
@@ -171,7 +181,7 @@ fn write_unavailable(
 
 #[derive(Serialize)]
 struct Captured<'a> {
-    source: ManagedReference,
+    source: &'a ManagedReference,
     state: &'static str,
     source_locator: &'a str,
     kind: &'a str,
@@ -183,7 +193,7 @@ struct Captured<'a> {
 
 #[derive(Serialize)]
 struct Unavailable<'a> {
-    source: ManagedReference,
+    source: &'a ManagedReference,
     state: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     reason: Option<&'a str>,
@@ -192,8 +202,15 @@ struct Unavailable<'a> {
     sha256: (),
 }
 
-fn write_inventory(insert: &mut Rows<'_>, value: &impl Serialize) -> Result<()> {
-    insert.bind(1, &serde_jcs::to_string(value)?)?;
+fn write_inventory(
+    insert: &mut Rows<'_>,
+    source: &ManagedReference,
+    locator: Option<&str>,
+    value: &impl Serialize,
+) -> Result<()> {
+    let identity = checklist_move_json::inventory::managed_key(source, locator)?;
+    insert.bind(1, &identity)?;
+    insert.bind(2, &serde_jcs::to_string(value)?)?;
     insert.run()
 }
 

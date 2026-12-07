@@ -1,4 +1,4 @@
-use super::{VERSION, root, verify_launch_arguments};
+use super::{root, verify_launch_arguments};
 use serde_json::{Value, json};
 use std::{io::ErrorKind, path::Path};
 use uuid::Uuid;
@@ -11,7 +11,7 @@ fn launch() -> Uuid {
 
 fn init() -> Value {
     json!({
-        "type": "system", "subtype": "init", "claude_code_version": VERSION,
+        "type": "system", "subtype": "init", "claude_code_version": "2.1.304",
         "session_id": SESSION, "cwd": "/fixture/approved-workspace",
         "tools": ["mcp__checklist__proof_reply"]
     })
@@ -49,6 +49,30 @@ fn protected_init_returns_only_assigned_conversation_and_reported_workspace() {
 }
 
 #[test]
+fn fleet_init_returns_only_assigned_conversation_and_reported_workspace() {
+    // Identity fields from the observed Fleet 2.1.334 frame, with fixture UUID and cwd.
+    let event = json!({
+        "type": "system", "subtype": "init", "claude_code_version": "2.1.334",
+        "session_id": SESSION, "cwd": "/fixture/approved-workspace"
+    });
+    let observed = root(event.clone(), launch()).unwrap();
+    assert_eq!(observed.conversation, launch());
+    assert_eq!(observed.workspace, Path::new("/fixture/approved-workspace"));
+    assert!(root(event, Uuid::new_v4()).is_err());
+}
+
+#[test]
+fn init_refuses_positional_fields() {
+    refused(json!([
+        "system",
+        "init",
+        "2.1.304",
+        SESSION,
+        "/fixture/approved-workspace"
+    ]));
+}
+
+#[test]
 fn init_requires_every_identity_field_and_its_native_type() {
     for field in [
         "type",
@@ -79,8 +103,13 @@ fn init_refuses_other_frames_unqualified_versions_and_ambiguous_ids() {
         ("type", "result"),
         ("subtype", "hook_response"),
         ("subtype", "status"),
+        ("claude_code_version", "2.1.303"),
+        ("claude_code_version", "2.1.305"),
         ("claude_code_version", "2.1.333"),
-        ("claude_code_version", "2.1.334"),
+        ("claude_code_version", "2.1.335"),
+        ("claude_code_version", "2.1.334-beta"),
+        ("claude_code_version", "2.1.334 "),
+        ("claude_code_version", "9.0.0"),
         ("session_id", "00000000-0000-0000-0000-000000000000"),
         ("session_id", "5cf409fb2c264af8b8e2d7f6be01996c"),
         ("session_id", "5CF409FB-2C26-4AF8-B8E2-D7F6BE01996C"),

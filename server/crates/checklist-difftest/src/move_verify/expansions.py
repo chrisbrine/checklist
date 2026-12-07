@@ -1,8 +1,11 @@
 """Expand ordered application relationships from sealed source rows."""
 
-from evidence import canonical, require, sha
+from rendered_limits import JsonBody
+from evidence import canonical, require
 from generations import GENERATION_FIELDS, ORCHESTRATION_EVENTS
-from record_contract import MEDIA, REVISIONS, WORKFLOW, flag, origin, pick, policy_without, time, without, wire_integer
+from move_limits import LIMITS
+from record_contract import (MEDIA, REVISIONS, WORKFLOW, bounded_default, flag, origin, pick,
+                             policy_without, time, without, wire_integer)
 
 
 def expand(ledger, family, data, row):
@@ -21,7 +24,7 @@ def expand(ledger, family, data, row):
         row.update(family=family, origin=origin(data.get("origin")))
     elif family in REVISIONS:
         version = "project_revision" if family == "project_context_revision" else family
-        row.update(family=family, version=data[version], _body=sha(canonical(policy_without(data, "assistant_relay_grants"))))
+        row.update(family=family, version=data[version], _body=JsonBody(policy_without(data, "assistant_relay_grants")))
     elif family in SIMPLE:
         SIMPLE[family](ledger, data, row)
 
@@ -36,7 +39,7 @@ def expand_identity(ledger, family, data, row):
     if family == "session":
         frontier = generations.frontier(ident)
         row.update(authorization_generation=frontier, state="fenced",
-                   _body=sha(canonical(data | {"legacy_authorization_frontier": frontier})))
+                   _body=JsonBody(data | {"legacy_authorization_frontier": frontier}))
         projects = data.get("project_ids")
         if not isinstance(projects, list):
             projects = [data["project_id"]] if data.get("project_id") else []
@@ -72,28 +75,32 @@ def expand_request(ledger, data, row):
     target_digest = data.get("target_sha256")
     if target_digest is not None:
         row["target_digest"] = target_digest
+    state = data.get("state", "pending")
+    require(type(state) is str and 0 < len(state.encode()) <= LIMITS["entity_id_bytes"] and "\x00" not in state,
+            "invalid source request state")
     row.update(requester_kind=kind, requester_session_id=session, requester_generation=generation,
-               form_revision=data.get("form_revision") or 1, blocking=flag(data, "blocking"),
-               state=data.get("state") or "", owner_snoozed=flag(data, "owner_snoozed"),
+               form_revision=bounded_default(data, "form_revision"), blocking=flag(data, "blocking"),
+               state=state, owner_snoozed=flag(data, "owner_snoozed"),
                form=data.get("form", {"questions": data.get("questions"), "file_requests": data.get("file_requests")}))
     for response in data.get("responses") or []:
         if response.get("origin") in {"legacy_human", "owner_verified", "human_ui"}:
             ledger.request_answers[(row["project_id"], row["id"], response["id"])] = {
-                "task_id": row["task_id"], "form_revision": response.get("form_revision") or 1,
+                "task_id": row["task_id"], "form_revision": bounded_default(response, "form_revision"),
                 "created_at": time(response.get("created_at")),
             }
         ledger.row("request_responses", "request",
                    {"project_id": row["project_id"], "request_id": row["id"], "id": response["id"],
-                    "revision": response.get("revision") or 1, "form_revision": response.get("form_revision") or 1,
+                    "revision": bounded_default(response, "revision"),
+                    "form_revision": bounded_default(response, "form_revision"),
                     "origin": "legacy_human" if response.get("origin") in {"legacy_human", "owner_verified", "human_ui"}
                     else "legacy_other", "created_at": time(response.get("created_at")), "proof_id": None,
-                    "_body": sha(canonical(response))})
+                    "_body": JsonBody(response)})
 
 
 def group(ledger, data, row):
     row["archived"] = flag(data, "archived")
     if data["kind"] == "triage":
-        row["_body"] = sha(canonical(without(data, "orchestrator")))
+        row["_body"] = JsonBody(without(data, "orchestrator"))
         scope = row["project_id"], row["id"]
         ledger.triages.add(scope)
         for snapshot in data.get("orchestration_history") or []:
@@ -130,7 +137,7 @@ def finish_orchestrations(ledger):
                     "session_id": session, "state": record["state"] if ended else "fenced",
                     "authorization_generation": ledger.generations.lookup(session, record.get("session_authorization_generation")),
                     "started_at": time(record.get("started_at")), "ended_at": time(ended or ledger.bundle.manifest["captured_at"]),
-                    "prior_id": record.get("previous_orchestration_id"), "_body": sha(canonical(record))})
+                    "prior_id": record.get("previous_orchestration_id"), "_body": JsonBody(record)})
 
 
 def ticket(ledger, data, row):
@@ -140,13 +147,18 @@ def ticket(ledger, data, row):
     owner = kind in {"human", "owner"} if isinstance(planned, dict) else planned == "human"
     row.update(assigned_session_id=session, assigned_owner=owner, active_attempt_id=None,
                archived=flag(data, "archived"), trashed=flag(data, "trashed"), purged=flag(data, "purged"),
-               _body=sha(canonical(without(data, "active_attempt_id"))))
+               _body=JsonBody(without(data, "active_attempt_id")))
+    if row["purged"]:
+        row["readiness"] = data["readiness"] if type(data.get("readiness")) is str else None
+    else:
+        row["readiness"] = data.get("readiness", "draft")
+        require(type(row["readiness"]) is str, "invalid source ticket readiness")
     for tag in data.get("tag_ids") or []:
         ledger.row("ticket_tags", "task", {"project_id": row["project_id"], "ticket_id": row["id"], "tag_id": tag})
 
 
 def attachment(ledger, _data, row):
-    missing = ledger.attachment_lost.get((row["project_id"], row["id"]))
+    missing = ledger.attachment_loss(row["project_id"], row["id"])
     if missing and row["mode"] == "managed" and row["availability"] == "available":
         row["availability"] = "cleaned" if missing == "cleaned" else "unavailable"
 
@@ -155,7 +167,7 @@ def membership(ledger, data, row):
     exit_ = ledger.exits.pop(row["id"], None)
     row.update(exited_at=time(exit_.get("exited_at")) if exit_ else None,
                exit_id=exit_.get("id") if exit_ else None, exit_reason=exit_.get("reason") if exit_ else None,
-               _body=sha(canonical({"interval": data, "exit": exit_})))
+               _body=JsonBody({"interval": data, "exit": exit_}))
 
 
 def batch(ledger, data, row):
@@ -163,17 +175,21 @@ def batch(ledger, data, row):
         ledger.row("batch_members", "batch",
                    {"project_id": row["project_id"], "batch_id": row["id"], "ordinal": index,
                     "task_id": member["task_id"], "expected_revision": member["task_revision"],
-                    "_body": sha(canonical(member))})
+                    "_body": JsonBody(member)})
 
 
 def manifest(ledger, data, row):
     for index, item in enumerate(data.get("contributors") or []):
         ledger.row("manifest_contributors", "manifest",
                    {"project_id": row["project_id"], "manifest_id": row["id"], "ordinal": index,
-                    "_body": sha(canonical(item))} | pick(item, "principal session_id execution_domain"))
+                    "_body": JsonBody(item)} | pick(item, "principal session_id execution_domain"))
 
 
 def hold(ledger, data, row):
+    if data.get("kind") == "reader" and row["attachment_id"] is not None:
+        key = canonical([row["project_id"], row["attachment_id"]]).decode()
+        if ledger.db.execute("SELECT 1 FROM expected WHERE kind='attachments' AND key=?", (key,)).fetchone() is None:
+            row["attachment_id"] = None
     link = ledger.original_objects.get((row["project_id"], data.get("attachment_id")))
     object_id = None
     if (link and data.get("task_id") in (None, link[2]) and data.get("sha256") in (None, link[8])
@@ -181,7 +197,6 @@ def hold(ledger, data, row):
         object_id = link[0]
     owner = data.get("owner_id")
     row.update(owner_reference_id=owner if owner is not None else data.get("owner_reference_id"),
-               expires_at=time(data.get("expires_at")),
                state="expired" if data.get("kind") == "reader" else data.get("state") or "active",
                object_id=object_id)
     if object_id is not None and row["state"] == "active":
@@ -197,7 +212,7 @@ def review(_ledger, data, row):
 
 
 def recipient(_ledger, data, row):
-    row.update(generation=1, _body=sha(canonical(data | {"quarantined": True})))
+    row.update(generation=1, _body=JsonBody(data | {"quarantined": True}))
 
 
 SIMPLE = {

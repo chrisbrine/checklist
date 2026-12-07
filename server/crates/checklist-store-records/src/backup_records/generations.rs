@@ -25,11 +25,20 @@ struct Generation {
     created_at: OffsetDateTime,
     digest: Option<Vec<u8>>,
     pinned: bool,
-    protection: Option<String>,
+    protection: Option<UpgradeProtection>,
     in_use: bool,
     direct_capture: bool,
     verified: bool,
     locator: Option<Value>,
+}
+
+#[derive(Serialize, sqlx::Type)]
+#[serde(rename_all = "snake_case")]
+#[sqlx(type_name = "text", rename_all = "snake_case")]
+enum UpgradeProtection {
+    Current,
+    Prepared,
+    Historical,
 }
 
 #[derive(Serialize)]
@@ -38,6 +47,7 @@ struct Decision {
     revision: i64,
     state: String,
     manifest_sha256: Option<String>,
+    upgrade_protection: Option<UpgradeProtection>,
     keep_reasons: Vec<&'static str>,
     prune: bool,
 }
@@ -163,6 +173,7 @@ impl Plan {
                 .digest
                 .map(|bytes| Digest::from_slice(&bytes).map(|d| d.to_string()))
                 .transpose()?,
+            upgrade_protection: row.protection,
             keep_reasons: reasons,
             prune,
         };
@@ -425,15 +436,11 @@ pub async fn finish_retirement(db: &mut PgConnection, proof: &Retirement) -> Res
 }
 
 pub async fn receipt(db: &mut PgConnection, backup_id: &str) -> Result<Value, Error> {
-    sqlx::query_scalar(
-        "SELECT jsonb_build_object('backup_id',g.id,'status',g.state,'format','checklist-store-snapshot',
-                    'manifest_sha256',encode(g.manifest_sha256,'hex'),'captured_at',g.created_at,
-                    'verified_at',g.verified_at,'object_count',g.object_count,'logical_bytes',g.logical_bytes)
-         FROM checklist.backup_generations g
-         JOIN checklist.objects m ON m.id=g.manifest_object AND m.sha256=g.manifest_sha256
-         WHERE g.id=$1 AND g.state='complete' AND g.verified_at IS NOT NULL
-            AND m.bucket_role='operator_recovery' AND m.state='available'",
-    ).bind(backup_id).fetch_optional(db).await?.ok_or(Error::NotFound)
+    sqlx::query_scalar(include_str!("receipt.sql"))
+        .bind(backup_id)
+        .fetch_optional(db)
+        .await?
+        .ok_or(Error::NotFound)
 }
 
 pub async fn pin(
@@ -443,13 +450,15 @@ pub async fn pin(
     retire_upgrade: bool,
 ) -> Result<Value, Error> {
     lock(db).await?;
-    let state: Option<Option<String>> = sqlx::query_scalar(
-        "UPDATE checklist.backup_generations SET pinned=$2,
-            upgrade_protection=CASE WHEN $3 AND upgrade_protection='historical' THEN NULL ELSE upgrade_protection END,
-            revision=revision+1
-         WHERE id=$1 AND state NOT IN ('retiring','retired')
-         RETURNING upgrade_protection",
-    ).bind(backup_id).bind(pinned).bind(retire_upgrade).fetch_optional(db).await?;
+    let state: Option<Option<UpgradeProtection>> = sqlx::query_scalar(include_str!("pin.sql"))
+        .bind(backup_id)
+        .bind(pinned)
+        .bind(retire_upgrade)
+        .fetch_optional(db)
+        .await?;
+    if state.is_none() && retire_upgrade {
+        return Err(Error::Conflict);
+    }
     if state.is_none() && pinned {
         return Err(Error::NotFound);
     }

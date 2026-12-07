@@ -1,18 +1,18 @@
 //! HTTP registration fragment for projects, taxonomy, Epics, and their ticket routes.
 
 mod commands;
+mod conditional;
 mod receipt;
 
-use crate::base::limits::{ORDINARY_FRAME_BYTES, decoded_json_charge};
-use crate::identity::{ProjectResponse, StrictJson, bearer, field};
+use crate::base::QueryJson;
+use crate::identity::{ProjectResponse, bearer, field};
 use axum::{
     Router,
-    extract::{Path, Query, Request, State},
-    http::{Extensions, HeaderValue, StatusCode, header},
+    extract::{Path, Request, State},
+    http::{Extensions, HeaderValue, StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use checklist_domain::media_authoring::{canonical_query_filter, decode_query_filter};
 use checklist_store_admission::CommandId;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::{Read, ReadError, ResourceView};
@@ -124,34 +124,12 @@ pub(crate) fn command_route(routes: Router<Routes>, method: &'static str) -> Rou
 pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let token = bearer(&parts.headers)?;
-        let args = query(&parts, matches!(read, Read::Tickets(_)))?;
-        let ResourceView { data, etag } = routes
+        let (token, args) = (bearer(&parts.headers)?, read_arguments(&parts, read)?);
+        let view = routes
             .service
             .read_project_resource(token, read, &args)
             .await?;
-        let no_store = cursor_bearing(&data) || data.get("tickets_page").is_some();
-        let unchanged = !no_store
-            && field(&parts.headers, "if-none-match")?.is_some_and(|tags| {
-                tags.split(',')
-                    .map(str::trim)
-                    .any(|tag| tag.strip_prefix("W/").unwrap_or(tag) == etag)
-            });
-        let mut response = if unchanged {
-            StatusCode::NOT_MODIFIED.into_response()
-        } else {
-            (routes.project)(&parts.extensions, &json!({"data":data}))
-        };
-        if no_store {
-            cache(&mut response, "no-store");
-        } else if response.status().is_success() || unchanged {
-            response.headers_mut().insert(
-                header::ETAG,
-                HeaderValue::from_str(&etag).map_err(|_| Error::Conflict)?,
-            );
-            cache(&mut response, "private, no-cache");
-        }
-        Ok(response)
+        conditional::respond(routes.project, &parts, read, view)
     }
     .await;
     result.unwrap_or_else(|error| match error {
@@ -168,40 +146,40 @@ pub(crate) async fn read(routes: Routes, read: Read<'_>, request: Request) -> Re
 }
 
 pub fn cursor_bearing(data: &Value) -> bool {
-    data.as_object().is_some_and(|fields| {
-        fields
-            .iter()
-            .any(|(key, value)| (key == "cursor" || key.ends_with("_cursor")) && value.is_string())
-    })
+    data.as_object()
+        .into_iter()
+        .flatten()
+        .any(|(key, value)| (key == "cursor" || key.ends_with("_cursor")) && value.is_string())
 }
 
-fn query(parts: &axum::http::request::Parts, tickets: bool) -> Result<Value, Error> {
+fn read_arguments(parts: &Parts, read: Read<'_>) -> Result<Value, ReadError> {
+    let mut decoder = QueryJson::new(&parts.extensions);
+    let tickets = matches!(read, Read::Tickets(_));
     // Foundation sends a literal plus in URL query items. Form decoding would
     // otherwise treat it as a space. Keep form decoding for the legacy view.
-    let Query(mut raw): Query<Vec<(String, String)>> =
-        Query::try_from_uri(&parts.uri).map_err(|_| Error::InvalidInput)?;
+    let mut raw = QueryJson::pairs(&parts.uri, false)?;
     let legacy_view =
         raw.iter().any(|(key, _)| key == "view") && !raw.iter().any(|(key, _)| key == "filter");
-    if let Some(query) = parts
-        .uri
-        .query()
-        .filter(|query| tickets && !legacy_view && query.contains('+'))
-    {
-        let escaped = format!("/?{}", query.replace('+', "%2B"))
-            .parse()
-            .map_err(|_| Error::InvalidInput)?;
-        raw = Query::try_from_uri(&escaped)
-            .map_err(|_| Error::InvalidInput)?
-            .0;
+    if tickets && !legacy_view && parts.uri.query().is_some_and(|q| q.contains('+')) {
+        raw = QueryJson::pairs(&parts.uri, true)?;
     }
     let mut result = BTreeMap::new();
     for (key, value) in raw {
         if value.len() > 64 * 1024 || value.contains('\0') {
-            return Err(Error::InvalidInput);
+            return Err(Error::InvalidInput.into());
         }
-        let (key, projected) = query_field(key, value, tickets)?;
+        let (key, projected) = query_field(key, value, tickets, &mut decoder)?;
         if result.insert(key, projected).is_some() {
-            return Err(Error::InvalidInput);
+            return Err(Error::InvalidInput.into());
+        }
+    }
+    if tickets {
+        let previous = field(&parts.headers, "if-none-match")?.unwrap_or_default();
+        if result
+            .insert("http_summary".into(), json!(previous))
+            .is_some()
+        {
+            return Err(Error::InvalidInput.into());
         }
     }
     if let Some(locale) =
@@ -217,18 +195,23 @@ fn query(parts: &axum::http::request::Parts, tickets: bool) -> Result<Value, Err
     Ok(json!(result))
 }
 
-fn query_field(key: String, value: String, tickets: bool) -> Result<(String, Value), Error> {
+fn query_field(
+    key: String,
+    value: String,
+    tickets: bool,
+    decoder: &mut QueryJson<'_>,
+) -> Result<(String, Value), ReadError> {
     if tickets && key == "filter" {
-        return filter_view(&value).map(|view| ("view".to_owned(), view));
+        let mut fields = decoder.compound(&value)?;
+        let view = fields
+            .remove("view")
+            .filter(Value::is_object)
+            .filter(|_| fields.is_empty())
+            .ok_or(Error::InvalidInput)?;
+        return Ok(("view".to_owned(), view));
     }
     let projected = match key.as_str() {
-        "view" | "fields" | "keys" | "status_ids" => {
-            decoded_json_charge(value.as_bytes(), ORDINARY_FRAME_BYTES)
-                .map_err(|_| Error::InvalidInput)?;
-            serde_json::from_str::<StrictJson>(&value)
-                .map_err(|_| Error::InvalidInput)?
-                .0
-        }
+        "view" | "fields" | "keys" | "status_ids" => decoder.decode(value.as_bytes())?,
         "archived" | "include_archived" => {
             json!(value.parse::<bool>().map_err(|_| Error::InvalidInput)?)
         }
@@ -236,22 +219,6 @@ fn query_field(key: String, value: String, tickets: bool) -> Result<(String, Val
         _ => json!(value),
     };
     Ok((key, projected))
-}
-
-fn filter_view(value: &str) -> Result<Value, Error> {
-    let bytes = decode_query_filter(value).ok_or(Error::InvalidInput)?;
-    decoded_json_charge(&bytes, ORDINARY_FRAME_BYTES).map_err(|_| Error::InvalidInput)?;
-    let StrictJson(filter) = serde_json::from_slice(&bytes).map_err(|_| Error::InvalidInput)?;
-    if canonical_query_filter(&filter).as_deref() != Some(bytes.as_slice()) {
-        return Err(Error::InvalidInput);
-    }
-    filter
-        .as_object()
-        .filter(|fields| fields.len() == 1)
-        .and_then(|fields| fields.get("view"))
-        .filter(|view| view.is_object())
-        .cloned()
-        .ok_or(Error::InvalidInput)
 }
 
 fn reject_auth(
@@ -263,22 +230,23 @@ fn reject_auth(
     if let AuthError::Store(Error::ReceiptUnavailable { command_id, .. }) = &error {
         return crate::base::receipt_unavailable_response(command_id);
     }
-    let (status, details) = match &error {
-        AuthError::Unauthenticated => (StatusCode::UNAUTHORIZED, json!({})),
-        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => {
-            (StatusCode::FORBIDDEN, json!({}))
-        }
-        AuthError::Store(Error::NotFound) => (StatusCode::NOT_FOUND, json!({})),
-        AuthError::Store(Error::InvalidInput) => (StatusCode::BAD_REQUEST, json!({})),
-        AuthError::Store(Error::ResultExpired) => (StatusCode::GONE, json!({})),
-        AuthError::Store(Error::CursorReset) => (
-            StatusCode::CONFLICT,
-            json!({"reason":"projection_invalidated"}),
-        ),
+    let status = match &error {
+        AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
+        AuthError::Store(Error::Unauthorized | Error::OwnerProofRefused) => StatusCode::FORBIDDEN,
+        AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
+        AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
+        AuthError::Store(Error::ResultExpired) => StatusCode::GONE,
         AuthError::Store(
-            Error::Conflict | Error::IdempotencyConflict | Error::AdmissionRequired,
-        ) => (StatusCode::CONFLICT, json!({})),
-        _ => (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+            Error::CursorReset
+            | Error::Conflict
+            | Error::IdempotencyConflict
+            | Error::AdmissionRequired,
+        ) => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    };
+    let details = match error {
+        AuthError::Store(Error::CursorReset) => json!({"reason":"projection_invalidated"}),
+        _ => json!({}),
     };
     let id = id.filter(|_| matches!(error, AuthError::Store(Error::AdmissionRequired)));
     refuse(routes, ext, status, (error.code(), details), id, "unknown")
@@ -292,8 +260,7 @@ fn refuse(
     id: Option<CommandId>,
     outcome: &str,
 ) -> Response {
-    let wire = error_wire(code, details, id, outcome);
-    error_response(routes, ext, status, &wire)
+    error_response(routes, ext, status, &error_wire(code, details, id, outcome))
 }
 
 fn error_wire(code: &str, details: Value, id: Option<CommandId>, outcome: &str) -> Value {
@@ -325,32 +292,79 @@ fn cache(response: &mut Response, value: &'static str) {
 mod query_bounds_tests {
     use super::*;
 
+    #[test]
+    fn ticket_http_reads_use_summary_for_both_list_routes_only() {
+        for (uri, read, text) in [
+            (
+                "/v1/tickets?text=hidden+brief",
+                Read::Tickets(None),
+                Some("hidden+brief"),
+            ),
+            (
+                "/v1/projects/demo/tickets?text=hidden+brief",
+                Read::Tickets(Some("demo")),
+                Some("hidden+brief"),
+            ),
+            (
+                "/v1/projects/demo/tickets/T-1",
+                Read::Ticket("demo", "T-1"),
+                None,
+            ),
+        ] {
+            let request = Request::builder()
+                .uri(uri)
+                .body(axum::body::Body::empty())
+                .unwrap();
+            let (parts, _) = request.into_parts();
+            let args = read_arguments(&parts, read).unwrap();
+            assert_eq!(
+                args.get("http_summary"),
+                matches!(read, Read::Tickets(_)).then_some(&json!(""))
+            );
+            assert_eq!(args["text"].as_str(), text);
+        }
+    }
+
+    #[test]
+    fn ticket_http_summary_is_not_a_query_parameter() {
+        let request = Request::builder()
+            .uri("/v1/tickets?http_summary=false")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let (parts, _) = request.into_parts();
+        assert!(read_arguments(&parts, Read::Tickets(None)).is_err());
+    }
+
     fn nested(depth: usize) -> String {
         format!("{}0{}", "[".repeat(depth), "]".repeat(depth))
     }
 
     #[test]
     fn each_query_json_field_checks_depth_and_decoded_charge() {
+        let ext = Extensions::new();
+        let mut decoder = QueryJson::new(&ext);
         for key in ["view", "fields", "keys", "status_ids"] {
-            assert!(query_field(key.into(), nested(64), false).is_ok());
-            assert!(query_field(key.into(), nested(65), false).is_err());
+            assert!(query_field(key.into(), nested(64), false, &mut decoder).is_ok());
+            assert!(query_field(key.into(), nested(65), false, &mut decoder).is_err());
             let many_nodes = format!("[{}0]", "0,".repeat(5000));
-            assert!(query_field(key.into(), many_nodes, false).is_err());
+            assert!(query_field(key.into(), many_nodes, false, &mut decoder).is_err());
         }
     }
 
     #[test]
     fn encoded_filter_checks_the_decoded_json_before_projection() {
+        let ext = Extensions::new();
+        let mut decoder = QueryJson::new(&ext);
         for depth in [64, 65] {
             let json = format!("{{\"view\":{{\"nested\":{}}}}}", nested(depth - 2));
             let wire = checklist_domain::identity::encode_secret(json.as_bytes());
             assert_eq!(
-                query_field("filter".into(), wire, true).is_ok(),
+                query_field("filter".into(), wire, true, &mut decoder).is_ok(),
                 depth == 64
             );
         }
         let many_nodes = format!("{{\"view\":{{\"nested\":[{}0]}}}}", "0,".repeat(5000));
         let wire = checklist_domain::identity::encode_secret(many_nodes.as_bytes());
-        assert!(query_field("filter".into(), wire, true).is_err());
+        assert!(query_field("filter".into(), wire, true, &mut decoder).is_err());
     }
 }

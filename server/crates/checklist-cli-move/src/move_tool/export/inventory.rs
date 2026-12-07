@@ -12,6 +12,9 @@ use std::{fmt, io::Read, marker::PhantomData};
 
 const MAX_ENTRIES: usize = 500_000;
 const MAX_EXPANDED_BYTES: usize = 512 * 1024 * 1024;
+// Swift's 1 GiB working budget charges at least 96 bytes per absence,
+// independently of its limit on the number of materialized objects.
+const MAX_ABSENCES: usize = 1024 * 1024 * 1024 / 96;
 
 #[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -59,7 +62,7 @@ pub(super) fn stage(db: &Database<'_>, source: impl Read, format: u32) -> Result
         CREATE INDEX absence_authority ON absences(authority, id);
         CREATE TABLE external (id INTEGER PRIMARY KEY, authority TEXT NOT NULL UNIQUE);
         CREATE TABLE missing_paths (path TEXT PRIMARY KEY, target TEXT NOT NULL) WITHOUT ROWID;
-        CREATE TABLE inventory (id INTEGER PRIMARY KEY, body TEXT NOT NULL);
+        CREATE TABLE inventory (identity TEXT PRIMARY KEY, body TEXT NOT NULL) WITHOUT ROWID;
         BEGIN;
     ")?;
     let mut deserializer = serde_json::Deserializer::from_reader(source);
@@ -168,7 +171,7 @@ impl Section<'_> {
                 kind: Kind::Absences,
             }),
             (Kind::Manifest(_), 2) => map
-                .next_value_seed(items(MAX_ENTRIES, |_, item: Absence| {
+                .next_value_seed(items(MAX_ABSENCES, |_, item: Absence| {
                     insert_absence(db, &item.authority, &item.reason)
                 })),
             (Kind::Manifest(_), 4) => text_table(
@@ -234,7 +237,7 @@ fn read_compact_absences<'de, A: MapAccess<'de>>(
     let mut previous = String::new();
     let mut bytes = 0;
     map.next_value_seed(items(
-        MAX_ENTRIES,
+        MAX_ABSENCES,
         |id, (reason, prefix, suffix): (i64, usize, String)| {
             previous = expand(&previous, prefix, &suffix, &mut bytes)?;
             insert.bind_integer(1, id)?;

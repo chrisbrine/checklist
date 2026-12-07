@@ -6,7 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 
-from evidence import MAX_LINE, canonical, decode, require
+from evidence import canonical, decode, require
+from move_limits import LIMITS
 from fixture_garage import data_plane
 from garage import Garage
 from postgres import Postgres
@@ -28,11 +29,13 @@ class Snapshot(Postgres):
     def rows(self, sql):
         self.process.stdin.write(canonical(sql) + b"\n")
         self.process.stdin.flush()
-        while raw := self.process.stdout.readline(2 * MAX_LINE + 8192):
+        limit = LIMITS["verifier_row_bytes"]
+        while raw := self.process.stdout.readline(limit + len(b"MOVE_ROW ") + 1):
             if raw == b"MOVE_END\n":
                 return
             if raw.startswith(b"MOVE_ROW "):
-                require(raw.endswith(b"\n"), "PostgreSQL fixture response exceeds its bound")
+                require(len(raw) - len(b"MOVE_ROW ") <= limit and raw.endswith(b"\n"),
+                        "PostgreSQL fixture response exceeds its bound")
                 yield decode(raw.removeprefix(b"MOVE_ROW "))
         require(False, "disposable PostgreSQL fixture request failed")
 

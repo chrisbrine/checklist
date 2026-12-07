@@ -56,8 +56,9 @@ Keep credentials in private files. Hook stdout contains a bounded JSON object.
 | `source_offline` | Check the service manager and SQLite state. Return `stopped: true`, `launch_agent_disabled: true` and `checkpointed: true`. Rehearsals also require `newest_protected_backup_copy: true`. Optionally return the same-host monotonic stop time in `offline_since.monotonic_ns` and its UTC wall time in `offline_since.wall_utc`. The driver checks the filesystem independently. |
 | `capture` | Produce the protected filesystem-inclusive capture and an out-of-store fence marker in the supplied paths. Normalize the copy's SQLite header. Return `protected_capture_verified: true`. |
 | `export` | Run the private exporter with the exact capture and fence. Create the supplied bundle path as a new directory. |
+| `preflight_import` | Run the pinned `checklist-server move-import preflight --bundle … --manifest-sha256 …` with the supplied bundle path and digest. Return its JSON receipt. This hook runs before provisioning and needs no destination services or credentials. |
 | `provision` | Initialize fresh PostgreSQL storage and create an empty Garage bucket. Return the exact `attempt`, `service_stopped: true` from checking the runtime, the Garage creation response ID as `created_bucket_id`, the writer's `mover_access_key_id` and the native GetBucketInfo result as `garage_bucket`. Write the supplied `MOVE_VERIFY_GARAGE_PROBE` as bytes at `system/move-preflight/<nonce>` using the mover key. Include the native InspectObject result as `garage_probe`. Return a `destination` with `server`, `incarnation`, `build`, `endpoint`, `bucket` and `region`. The driver verifies and deletes the probe before import. Keep the service stopped and workers and ingress disabled. |
-| `garage_durability` | Use `move_verify/garage_durability.py --container <garage>` on the Garage host. Forward `MOVE_VERIFY_GARAGE_BUCKET_ID`, `MOVE_VERIFY_ATTEMPT` and the command's standard streams. The helper emits a preflight receipt, holds both backing filesystem descriptors, and waits for a `before_promotion` line before verifying paths and flushing them again. The driver requires both receipts and a clean exit. Both volumes must use writable ext4 with barriers. |
+| `garage_durability` | Use `move_verify/garage_durability.py --container checklist-garage-1` on the Garage host. Forward `MOVE_VERIFY_GARAGE_BUCKET_ID`, `MOVE_VERIFY_ATTEMPT` and the command's standard streams. With Checklist stopped the helper checks the configured binds, recreates only Garage, and records the new container and process. It holds both filesystem descriptors and the pidfd. It returns a receipt at preflight and for `after_probe`, `before_readback`, `after_readback` and `before_promotion`. The final receipt follows validation and a flush of both ext4 backing paths. The driver requires all receipts and a clean exit. |
 | `db_import` | Run the private operator's `project` path. Forward its exact invocation receipt. Measurements are optional observations. |
 | `begin_verification` | Run `checklist-server move-import ... begin-verification`. Forward the supplied `--verifier-build` and the operator's registration JSON. |
 | `promote` | Cutover only. Invoke the private operator with the approved fence, `signed-verification.json` and `owner-approval.json`. Enrollment uses the pinned owner keys and commits in the same transaction as promotion. Keep traffic and workers disconnected through the independent delta check. |
@@ -73,7 +74,9 @@ S5 requires `CHECKLIST_3I_SCRATCH` on a disposable ext4 mount below
 `/srv/appdata/checklist/move` and the JSON command array in
 `CHECKLIST_7AC_GARAGE_DURABILITY_HOOK`. In the isolated Garage environment,
 provide the rendered bind paths and enable both Garage fsync flags. Give the
-scenario its own deployment and bucket.
+scenario its own deployment and bucket. The service gate runs S5 in a separate
+lease when the selection includes other scenarios and reuses the same built
+test executable.
 Set `owner_confirmation_url` to the independent HTTPS signer and optionally
 set `owner_confirmation_ca` to its trust file. The driver POSTs only the signed
 proof and accepts a signed JSON owner decision. The signer has its own identity

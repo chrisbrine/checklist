@@ -1,5 +1,15 @@
 use super::*;
 use checklist_store_cursors::{open_page, seal_page};
+
+pub(super) fn validator(input: &Input, page: &SearchPage) -> String {
+    if input.http_summary.is_some() && (input.owner_view() || page.more || page.previous.is_some())
+    {
+        // Refresh cached tokens well before their 24-hour lifetime expires.
+        return format!("{}:{}", page.binding, page.now.div_euclid(3600));
+    }
+    page.binding.clone()
+}
+
 pub(super) async fn input(db: &mut PgConnection, input: &Input) -> Result<Value, Fault> {
     let view = input.view.as_ref();
     let query = input.query();
@@ -131,7 +141,11 @@ async fn capture(
         locale,
         &matcher,
         view,
-        "ticket-page-v1",
+        if input.http_summary.is_some() {
+            "ticket-page-http-summary-v1"
+        } else {
+            "ticket-page-v1"
+        },
     ))?
     .to_string();
     let binding = Digest::canonical(&(&query_key, fence, retention_epoch))?.to_string();
@@ -173,4 +187,38 @@ async fn read_window(
         .fetch_one(&mut *db)
         .await?;
     Ok(window)
+}
+
+#[cfg(test)]
+mod validator_tests {
+    use super::*;
+
+    #[test]
+    fn http_cursor_page_validator_rotates_without_changing_cursor_binding() {
+        let input = Input {
+            http_summary: Some(String::new()),
+            ..Input::default()
+        };
+        let mut page = SearchPage {
+            scoped: 2,
+            matched: 2,
+            units: vec![],
+            more: true,
+            next: Some("next".into()),
+            previous: None,
+            binding: "scope-query-fence".into(),
+            query_key: "scope-query".into(),
+            now: 3600,
+            pattern: String::new(),
+        };
+        let original = validator(&input, &page);
+        page.now = 7199;
+        assert_eq!(validator(&input, &page), original);
+        page.now = 7200;
+        assert_ne!(validator(&input, &page), original);
+        assert_eq!(validator(&Input::default(), &page), page.binding);
+        page.more = false;
+        page.next = None;
+        assert_eq!(validator(&input, &page), page.binding);
+    }
 }

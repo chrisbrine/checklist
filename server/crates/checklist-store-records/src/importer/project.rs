@@ -1,12 +1,17 @@
 use super::measurements::observe;
 use super::{Digest, Error, Importer, Result, bundle::Line, canonical, digest};
-use sqlx::{PgConnection, Postgres, Transaction};
+use checklist_move_json::{self as wire, frame::literal_reference};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
 mod metadata;
+pub(super) mod preflight;
 mod receipts;
 mod records;
+mod target;
+
+use target::{Target, WriteQuery as _};
 
 impl Importer {
     /// Build application projections after all streams and object bytes are
@@ -129,7 +134,7 @@ impl Importer {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(digest(&canonical(&(
-            "checklist-move-projection-v6",
+            "checklist-move-projection-v9",
             self.destination,
             self.bundle.manifest,
             self.bundle.snapshot,
@@ -160,41 +165,45 @@ impl Importer {
     }
 
     async fn project_events(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-        let mut page = Page::new("records/events--events.ndjson");
         let mut months = BTreeMap::new();
         let roles = partition_roles(tx).await?;
-        while let Some(lines) = page.next(tx).await? {
-            for row in lines {
-                project_event(tx, &row, &mut months, roles.as_ref()).await?;
-            }
-        }
-        Ok(())
+        Page::new("records/events--events.ndjson")
+            .each(tx, async |db, row| {
+                project_event(db, &row, &mut months, roles.as_ref()).await
+            })
+            .await
     }
 }
 
 async fn partition_roles(db: &mut PgConnection) -> Result<Option<(String, String)>> {
-    Ok(sqlx::query_as(
-        "SELECT pg_get_userbyid(relowner)::text,current_setting('role')
-         FROM pg_class WHERE oid='checklist.events'::regclass
-           AND pg_get_userbyid(relowner)<>current_user",
-    )
+    Ok(sqlx::query_as(include_str!(
+        "statements/partition_roles_select_pg_class.sql"
+    ))
     .fetch_optional(db)
     .await?)
 }
 
 async fn project_event(
-    tx: &mut Transaction<'_, Postgres>,
+    tx: &mut PgConnection,
     row: &Line,
     months: &mut BTreeMap<(i32, time::Month), ()>,
     roles: Option<&(String, String)>,
 ) -> Result<()> {
-    use super::bundle::{integer, text_key, timestamp};
-    let at = timestamp(text_key(&row.body["occurred_at"])?)?;
+    let at = event_time(row)?;
     let month = (at.year(), at.month());
     if let std::collections::btree_map::Entry::Vacant(entry) = months.entry(month) {
         create_month(tx, month, roles).await?;
         entry.insert(());
     }
+    project_event_row(&mut Target::Live(tx), row, at).await
+}
+
+async fn project_event_row(
+    target: &mut Target<'_>,
+    row: &Line,
+    at: time::OffsetDateTime,
+) -> Result<()> {
+    use super::bundle::integer;
     let seq = integer(&row.key[0])?;
     let id = pg_text(&row.key[1])?;
     let project = opt_pg_text(&row.body["project_id"])?;
@@ -207,33 +216,33 @@ async fn project_event(
         .ok_or(Error::Invalid("event payload object"))?;
     // Swift can scope an event to a project without an entity, as
     // with backup history. Conversations need a participant check.
-    let known = row.known_event()?;
+    let known = super::bundle::event::known_event(row)?;
     if data.get("origin").and_then(|v| v.as_str()) == Some("owner_verified") {
         data.insert("origin".into(), "legacy_human".into());
     }
-    sqlx::query(
-                    "WITH reserve AS (
-                         INSERT INTO checklist.event_ids (id,seq,occurred_at) VALUES ($1,$2,$3) RETURNING id
-                     ), scope AS (
-                        SELECT CASE
-                          WHEN NOT $8 OR $4::text IS NULL THEN 'owner'
-                          WHEN $5::text IS NULL THEN 'project'
-                          WHEN EXISTS (SELECT FROM checklist.conversations WHERE project_id=$4 AND id=$5)
-                            THEN 'conversation'
-                          WHEN $5=$4
-                            OR EXISTS (SELECT FROM checklist.tickets WHERE project_id=$4 AND id=$5)
-                            OR EXISTS (SELECT FROM checklist.triages WHERE project_id=$4 AND id=$5)
-                            OR EXISTS (SELECT FROM checklist.epics WHERE project_id=$4 AND id=$5)
-                            THEN 'project'
-                          ELSE 'owner' END AS visibility
-                     ) INSERT INTO checklist.events
-                           (id,seq,occurred_at,project_id,entity_id,actor,kind,visibility,visibility_key,payload)
-                     SELECT reserve.id,$2,$3,$4,$5,$6,$7,scope.visibility,
-                            CASE WHEN scope.visibility='conversation' THEN $5 END,$9 FROM reserve,scope",
-                ).bind(id).bind(seq).bind(at).bind(project).bind(entity).bind(actor).bind(kind)
-                    .bind(known).bind(&payload).execute(&mut **tx).await?;
-    epic_proof(tx, "event", id, project, row, &payload).await?;
+    sqlx::query(include_str!("project/sql/event.sql"))
+        .bind(id)
+        .bind(seq)
+        .bind(at)
+        .bind(project)
+        .bind(entity)
+        .bind(actor)
+        .bind(kind)
+        .bind(known)
+        .bind(sql_json(&payload))
+        .write(target)
+        .await?;
+    epic_proof(target, "event", id, project, row, &payload).await?;
     Ok(())
+}
+
+fn event_time(row: &Line) -> Result<time::OffsetDateTime> {
+    use super::bundle::{text_key, timestamp};
+    let at = timestamp(text_key(&row.body["occurred_at"])?)?;
+    if !(1..=9998).contains(&at.year()) {
+        return Err(Error::Invalid("event partition year"));
+    }
+    Ok(at)
 }
 
 async fn create_month(
@@ -242,9 +251,6 @@ async fn create_month(
     roles: Option<&(String, String)>,
 ) -> Result<()> {
     use time::{Date, Month};
-    if !(1..=9998).contains(&year) {
-        return Err(Error::Invalid("event partition year"));
-    }
     let first = Date::from_calendar_date(year, month, 1)
         .map_err(|_| Error::Invalid("event partition date"))?;
     let next =
@@ -293,7 +299,20 @@ impl Page {
         }
     }
 
-    pub(super) async fn next(&mut self, db: &mut PgConnection) -> Result<Option<Vec<Line>>> {
+    async fn each(
+        mut self,
+        db: &mut PgConnection,
+        mut project: impl for<'a> AsyncFnMut(&'a mut PgConnection, Line) -> Result<()>,
+    ) -> Result<()> {
+        while let Some(lines) = self.next(db).await? {
+            for row in lines {
+                project(db, row).await?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn next(&mut self, db: &mut PgConnection) -> Result<Option<Vec<Line>>> {
         let rows: Vec<(i64, Vec<u8>)> = sqlx::query_as(
             "SELECT ordinal,line FROM checklist.move_import_rows
              WHERE part=$1 AND ordinal>$2 ORDER BY ordinal LIMIT 8",
@@ -313,6 +332,37 @@ impl Page {
     }
 }
 
+async fn source_row(
+    db: &mut Target<'_>,
+    table: &str,
+    family: &str,
+    id: &str,
+) -> Result<Option<Line>> {
+    use target::ReadScalar as _;
+    let namespaced = id
+        .strip_prefix(family)
+        .is_some_and(|suffix| suffix.starts_with(':'));
+    let label = if table == "metadata" && namespaced {
+        &id[..=family.len()]
+    } else {
+        family
+    };
+    if let Some(source) = db.source() {
+        return source.find(label, id);
+    }
+    let raw: Option<Vec<u8>> = sqlx::query_scalar(
+        "SELECT line FROM checklist.move_import_rows WHERE part IN ($1,$2) AND identity=$3",
+    )
+    .bind(checklist_move_json::inventory::stream_path(table, label))
+    .bind(checklist_move_json::inventory::historical_stream_path(
+        table, label,
+    ))
+    .bind(canonical(&(table, [id]))?)
+    .read(db)
+    .await?;
+    raw.as_deref().map(read_projected_line).transpose()
+}
+
 fn read_projected_line(line: &[u8]) -> Result<Line> {
     observe(|stats| {
         stats.projection_rows += 1;
@@ -322,42 +372,36 @@ fn read_projected_line(line: &[u8]) -> Result<Line> {
 }
 
 pub(super) fn pg_text(value: &serde_json::Value) -> Result<&str> {
-    let value = super::bundle::text_key(value)?;
-    if value.len() > 512 || value.contains('\0') {
-        return Err(Error::Unproved(
-            "source identity cannot be represented in PostgreSQL",
-        ));
-    }
-    Ok(value)
+    wire::frame::postgres_text(value).map_err(Error::from)
 }
 
 pub(super) fn opt_pg_text(value: &serde_json::Value) -> Result<Option<&str>> {
-    if value.is_null() {
-        Ok(None)
-    } else {
-        pg_text(value).map(Some)
-    }
+    (!value.is_null()).then(|| pg_text(value)).transpose()
 }
 
-pub(super) async fn split<'a>(
-    db: &mut PgConnection,
+fn sql_json(value: &serde_json::Value) -> Json<wire::WireValue<'_>> {
+    Json(wire::exact(value))
+}
+
+async fn split<'a>(
+    db: &mut Target<'_>,
     value: &'a serde_json::Value,
-) -> Result<(Option<&'a serde_json::Value>, Option<uuid::Uuid>)> {
-    let bytes = canonical(value)?;
-    if bytes.len() <= 120 * 1024 {
-        return Ok((Some(value), None));
+) -> Result<(Option<Json<wire::WireValue<'a>>>, Option<uuid::Uuid>)> {
+    let bytes = wire::payload(value).map_err(Error::Invalid)?;
+    if bytes.len() <= wire::limits::get("inline_payload_bytes") {
+        return Ok((Some(sql_json(value)), None));
     }
-    if bytes.len() > 16 * 1024 * 1024 {
+    if bytes.len() > wire::limits::get("logical_payload_bytes") {
         return Err(Error::Invalid("logical payload exceeds the target limit"));
     }
     let id = uuid::Uuid::new_v4();
-    let parts = bytes.chunks(262_144);
+    let parts = bytes.chunks(wire::limits::get("payload_part_bytes"));
     sqlx::query("INSERT INTO checklist.payloads (id,bytes,sha256,part_count) VALUES ($1,$2,$3,$4)")
         .bind(id)
         .bind(bytes.len() as i64)
         .bind(&digest(&bytes)[..])
         .bind(parts.len() as i32)
-        .execute(&mut *db)
+        .write(db)
         .await?;
     for (ordinal, data) in parts.enumerate() {
         sqlx::query(
@@ -366,7 +410,7 @@ pub(super) async fn split<'a>(
         .bind(id)
         .bind(ordinal as i32)
         .bind(data)
-        .execute(&mut *db)
+        .write(db)
         .await?;
         observe(|stats| {
             stats.payload_bytes += data.len() as u64;
@@ -377,7 +421,7 @@ pub(super) async fn split<'a>(
 }
 
 async fn epic_proof(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     kind: &str,
     id: &str,
     project: Option<&str>,
@@ -410,22 +454,26 @@ async fn epic_proof(
             .filter(|state| *state != "valid")
     };
     if let Some(reason) = reason {
-        sqlx::query(
-            "INSERT INTO checklist.epic_unproven_sources (source_kind,source_id,source_project_id,reason)
-             VALUES ($1,$2,$3,$4)
-             ON CONFLICT (source_project_id,source_kind,source_id) DO UPDATE SET reason=EXCLUDED.reason",
-        ).bind(kind).bind(id).bind(project).bind(reason).execute(&mut *db).await?;
+        sqlx::query(include_str!(
+            "statements/epic_proof_insert_epic_unproven_sources.sql"
+        ))
+        .bind(kind)
+        .bind(id)
+        .bind(project)
+        .bind(reason)
+        .write(db)
+        .await?;
     }
     if !candidates.is_empty() {
-        sqlx::query(
-            "INSERT INTO checklist.epic_incoming_refs (source_kind,source_id,source_project_id,target)
-             SELECT DISTINCT $1,$2,$3,e.id FROM checklist.epics e WHERE e.id::text=ANY($4::text[])
-             ON CONFLICT DO NOTHING",
-        ).bind(kind).bind(id).bind(project).bind(&candidates).execute(db).await?;
+        sqlx::query(include_str!(
+            "statements/epic_proof_insert_epic_incoming_refs.sql"
+        ))
+        .bind(kind)
+        .bind(id)
+        .bind(project)
+        .bind(&candidates)
+        .write(db)
+        .await?;
     }
     Ok(())
-}
-
-fn literal_reference(value: &str) -> bool {
-    !value.is_empty() && value.len() <= 512 && !value.contains('\0')
 }

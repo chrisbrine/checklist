@@ -33,7 +33,10 @@ pub(in crate::projects) async fn save_settings(
     .await?;
     effects.hooks.apply_settings(db, pid, args).await?;
     if let Some(change) = context {
-        change.send_notices(db, pid, effects).await?;
+        effects
+            .hooks
+            .queue_context_notice(db, pid, effects.actor, &change.notice()?)
+            .await?;
     }
     effects.events.push(effects.actor.event(
         pid,

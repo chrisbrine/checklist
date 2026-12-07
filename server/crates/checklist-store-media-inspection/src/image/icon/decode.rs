@@ -1,11 +1,43 @@
-use super::super::{jpeg as jpeg_dimensions, jpeg_options, png::png_chunk};
-use super::{IconError, Orientation, Raster, Samples, Size};
+use super::super::{jpeg_frame, jpeg_options, png::png_chunk};
+use super::{IconError, MAX_BYTES, Orientation, PNG, Raster, Samples, Size, webp};
 use crate::{be32, read};
 use std::io::Cursor;
 use zune_core::{bytestream::ZCursor, colorspace::ColorSpace};
 use zune_jpeg::JpegDecoder;
 
+mod jpeg;
+
 const METADATA_MEMORY: usize = 16 * 1024 * 1024;
+const MIB: usize = 1024 * 1024;
+const DECODE_BUDGET: usize = 48 * MIB;
+// The thumbnail encoder runs after the source raster has been dropped.
+const THUMBNAIL_MEMORY: usize = MIB;
+
+pub(super) fn working_bytes(bytes: &[u8]) -> Result<usize, IconError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(IconError::TooLarge);
+    }
+    let decode = if let Some(chunks) = bytes.strip_prefix(PNG) {
+        // png 0.18.1: normalized output, Decoder::set_limits, and unfiltering rows.
+        4 * png_size(chunks)?.pixels() + (4 * bytes.len()).min(METADATA_MEMORY + 4 * MIB) + MIB
+    } else if bytes.starts_with(b"\xff\xd8") {
+        jpeg::working_bytes(bytes)?
+    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
+        webp_working_bytes(webp_header(bytes)?, bytes.len())?
+    } else {
+        return Err(IconError::Unsupported);
+    };
+    Ok(decode.max(THUMBNAIL_MEMORY))
+}
+
+fn padded_area(Size(width, height): Size, block: u32) -> usize {
+    (width.next_multiple_of(block) * height.next_multiple_of(block)) as usize
+}
+
+fn jpeg_size(bytes: &[u8]) -> Result<Size, IconError> {
+    let (width, height) = jpeg_frame(bytes).ok_or(IconError::Malformed)?.size;
+    Size(width, height).checked()
+}
 
 pub(super) fn png(bytes: &[u8], chunks: &[u8]) -> Result<Raster, IconError> {
     let size = png_size(chunks)?;
@@ -64,31 +96,34 @@ fn png_size(mut chunks: &[u8]) -> Result<Size, IconError> {
 }
 
 pub(super) fn jpeg(bytes: &[u8]) -> Result<Raster, IconError> {
-    let (width, height) = jpeg_dimensions(bytes).ok_or(IconError::Malformed)?;
-    let size = Size(width, height).checked()?;
-    let options = jpeg_options(width, height).jpeg_set_out_colorspace(ColorSpace::RGBA);
+    let size = jpeg_size(bytes)?;
+    let Size(width, height) = size;
+    // JPEG has no alpha channel, so the resampler can supply opaque alpha.
+    let options = jpeg_options(width, height).jpeg_set_out_colorspace(ColorSpace::RGB);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     decoder.decode_headers().map_err(|_| IconError::Malformed)?;
-    let info = decoder.info().ok_or(IconError::Malformed)?;
-    if (u32::from(info.width), u32::from(info.height)) != (width, height)
-        || decoder.output_buffer_size() != Some(size.pixels() * 4)
+    let decoded_size = decoder
+        .info()
+        .map(|info| (u32::from(info.width), u32::from(info.height)));
+    if decoded_size != Some((width, height))
+        || decoder.output_buffer_size() != Some(size.pixels() * 3)
     {
         return Err(IconError::Malformed);
     }
-    let mut pixels = vec![0; size.pixels() * 4];
+    let mut pixels = vec![0; size.pixels() * 3];
     decoder
         .decode_into(&mut pixels)
         .map_err(|_| IconError::Malformed)?;
     Ok(Raster {
         size,
-        samples: Samples::Rgba,
+        samples: Samples::Rgb,
         pixels,
         orientation: Orientation::read(decoder.exif().map(Vec::as_slice)),
     })
 }
 
 pub(super) fn webp(bytes: &[u8]) -> Result<Raster, IconError> {
-    let size = webp_size(bytes)?;
+    let size = webp_header(bytes)?.size;
     let mut decoder =
         image_webp::WebPDecoder::new(Cursor::new(bytes)).map_err(|_| IconError::Malformed)?;
     decoder.set_memory_limit(METADATA_MEMORY);
@@ -116,27 +151,83 @@ pub(super) fn webp(bytes: &[u8]) -> Result<Raster, IconError> {
     })
 }
 
-fn webp_size(bytes: &[u8]) -> Result<Size, IconError> {
+struct WebpHeader<'a> {
+    size: Size,
+    lossless: Option<&'a [u8]>,
+    has_alpha: bool,
+    compressed_alpha: Option<&'a [u8]>,
+}
+
+fn webp_working_bytes(header: WebpHeader<'_>, encoded: usize) -> Result<usize, IconError> {
+    let pixels = header.size.pixels();
+    let output = pixels * (3 + usize::from(header.has_alpha));
+    let buffers = if let Some(payload) = header.lossless {
+        // image-webp 0.2.5 decoder.rs:681–692. Opaque VP8L keeps the RGB destination
+        // and an RGBA temporary live while decoding.
+        let conversion = 4 * pixels * usize::from(!header.has_alpha);
+        let live = output + conversion;
+        live + lossless_scratch(payload, header.size, live)?.peak
+    } else {
+        vp8_working_bytes(header, encoded, output)?
+    };
+    // The decoder's chunk map stays live during the EXIF copy as well as during decode.
+    Ok(buffers.max(output + encoded) + MIB)
+}
+
+fn vp8_working_bytes(
+    header: WebpHeader<'_>,
+    encoded: usize,
+    output: usize,
+) -> Result<usize, IconError> {
+    let pixels = header.size.pixels();
+    let live = output + padded_area(header.size, 16) * 3 / 2;
+    let alpha = if let Some(payload) = header.compressed_alpha {
+        // extended.rs:284–294. YUV and the output remain live. The green plane is
+        // allocated after the tables drop, with the RGBA temporary and transforms still live.
+        let scratch = lossless_scratch(payload, header.size, live + 4 * pixels)?;
+        4 * pixels + scratch.peak.max(pixels + scratch.transforms)
+    } else {
+        pixels * usize::from(header.has_alpha)
+    };
+    // A VP8 partition can allocate from a 24-bit size before the read fails.
+    // The final partition can retain both growing input and its aligned copy.
+    let partitions = (encoded + 16 * MIB).max(3 * encoded);
+    let buffers = live + alpha.max(partitions);
+    if buffers + MIB > DECODE_BUDGET {
+        return Err(IconError::TooLarge);
+    }
+    Ok(buffers)
+}
+
+fn lossless_scratch(payload: &[u8], size: Size, live: usize) -> Result<webp::Scratch, IconError> {
+    let remaining = DECODE_BUDGET
+        .checked_sub(live + MIB)
+        .ok_or(IconError::TooLarge)?;
+    webp::scratch(payload, size, remaining)
+}
+
+fn webp_header(bytes: &[u8]) -> Result<WebpHeader<'_>, IconError> {
     let declared = u32::from_le_bytes(read(bytes, 4).ok_or(IconError::Malformed)?) as usize;
     if bytes.len().checked_sub(8) != Some(declared) {
         return Err(IconError::Malformed);
     }
     let mut chunks = bytes.get(12..).ok_or(IconError::Malformed)?;
     let (mut raster, mut canvas) = (None, None);
+    let (mut lossless, mut alpha) = (None, None);
     while !chunks.is_empty() {
         let (kind, data) = webp_chunk(&mut chunks)?;
         match &kind {
             b"ANIM" | b"ANMF" => return Err(IconError::Animated),
             b"VP8X" if data.len() == 10 && canvas.is_none() => {
-                if data[0] & 2 != 0 {
-                    return Err(IconError::Animated);
-                }
-                let edge = |i| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], 0]) + 1;
-                canvas = Some(Size(edge(4), edge(7)).checked()?);
+                canvas = Some(webp_canvas_size(data)?);
             }
             b"VP8 " | b"VP8L" if raster.is_none() => {
                 raster = Some(webp_bitstream_size(kind, data)?);
+                if &kind == b"VP8L" {
+                    lossless = Some(data.get(5..).ok_or(IconError::Malformed)?);
+                }
             }
+            b"ALPH" if alpha.is_none() => alpha = Some(data),
             b"VP8X" | b"VP8 " | b"VP8L" => return Err(IconError::Malformed),
             _ => (),
         }
@@ -144,7 +235,36 @@ fn webp_size(bytes: &[u8]) -> Result<Size, IconError> {
     if canvas.is_some() && canvas != raster {
         return Err(IconError::Malformed);
     }
-    raster.ok_or(IconError::Malformed)
+    let has_alpha = webp_has_alpha(bytes);
+    let compressed_alpha = alpha.and_then(|data| {
+        let (flag, payload) = data.split_first()?;
+        (has_alpha && flag & 3 == 1).then_some(payload)
+    });
+    Ok(WebpHeader {
+        size: raster.ok_or(IconError::Malformed)?,
+        lossless,
+        has_alpha,
+        compressed_alpha,
+    })
+}
+
+fn webp_has_alpha(bytes: &[u8]) -> bool {
+    // The pinned decoder uses the first chunk to choose the alpha flag. The
+    // VP8L bitstream flag is the high nibble of its fifth payload byte.
+    let flag = match bytes.get(12..16) {
+        Some(b"VP8X") => bytes.get(20),
+        Some(b"VP8L") => bytes.get(24),
+        _ => None,
+    };
+    flag.is_some_and(|flag| flag & 0x10 != 0)
+}
+
+fn webp_canvas_size(data: &[u8]) -> Result<Size, IconError> {
+    if data[0] & 2 != 0 {
+        return Err(IconError::Animated);
+    }
+    let edge = |i| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], 0]) + 1;
+    Size(edge(4), edge(7)).checked()
 }
 
 fn webp_chunk<'a>(chunks: &mut &'a [u8]) -> Result<([u8; 4], &'a [u8]), IconError> {
@@ -165,6 +285,9 @@ fn webp_chunk<'a>(chunks: &mut &'a [u8]) -> Result<([u8; 4], &'a [u8]), IconErro
 fn webp_bitstream_size(kind: [u8; 4], data: &[u8]) -> Result<Size, IconError> {
     if &kind == b"VP8L" {
         let header = u32::from_le_bytes(read(data, 1).ok_or(IconError::Malformed)?);
+        if data[0] != 0x2f || header >> 29 != 0 {
+            return Err(IconError::Malformed);
+        }
         return Size((header & 0x3fff) + 1, ((header >> 14) & 0x3fff) + 1).checked();
     }
     let width = u16::from_le_bytes(read(data, 6).ok_or(IconError::Malformed)?) & 0x3fff;

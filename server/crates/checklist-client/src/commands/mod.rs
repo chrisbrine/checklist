@@ -40,6 +40,7 @@ use crate::transport::Trust;
 
 pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
 pub const FRAME_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) const MAX_COMMAND_ADMISSION_BYTES: usize = 512;
 pub(crate) const REQUEST_TIME: Duration = Duration::from_secs(55);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -232,7 +233,7 @@ impl Session {
         .await?;
         if admission.command_id.get_version_num() != 4
             || admission.command_admission.is_empty()
-            || admission.command_admission.len() > 512
+            || admission.command_admission.len() > MAX_COMMAND_ADMISSION_BYTES
             || !admission
                 .command_admission
                 .bytes()

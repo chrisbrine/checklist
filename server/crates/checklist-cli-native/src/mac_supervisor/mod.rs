@@ -1,25 +1,19 @@
+mod codex_exec;
 mod launch;
-mod lifecycle;
 mod provider;
 mod provision;
 
 use checklist_cli_host::shim::supervised::{
-    CLI_PATH, SOCKET_PATH, private_descriptors, signed_process,
+    CLI_PATH, bind_supervisor, private_descriptors, signed_process,
 };
-use std::{
-    fs, io,
-    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
-use tokio::{net::UnixListener, task::JoinSet, time::timeout};
+use std::{io, path::Path, sync::Arc, time::Duration};
+use tokio::{task::JoinSet, time::timeout};
 
-#[derive(Clone, Copy)]
 pub enum Mode {
     Listen,
     Initialize,
     Pair,
+    CodexExec,
 }
 
 pub async fn run(origin: &str, mode: Mode) -> io::Result<()> {
@@ -43,6 +37,7 @@ pub async fn run(origin: &str, mode: Mode) -> io::Result<()> {
             Ok(())
         }
         Mode::Pair => timeout(Duration::from_secs(30), store.pair()).await?,
+        Mode::CodexExec => codex_exec::run(store).await,
     }
 }
 
@@ -60,9 +55,7 @@ fn require_root(uid: u32, gid: u32) -> io::Result<()> {
 }
 
 async fn listen(store: provision::Store) -> io::Result<()> {
-    let _path = SocketPath::prepare(Path::new(SOCKET_PATH))?;
-    let listener = UnixListener::bind(SOCKET_PATH)?;
-    fs::set_permissions(SOCKET_PATH, fs::Permissions::from_mode(0o666))?;
+    let (_socket, listener) = bind_supervisor()?;
     let store = Arc::new(store);
     let mut workers = JoinSet::new();
     loop {
@@ -71,33 +64,10 @@ async fn listen(store: provision::Store) -> io::Result<()> {
         }
         let (stream, _) = listener.accept().await?;
         let store = Arc::clone(&store);
-        // The production supervisor always uses the refusing provider.
         workers.spawn(async move {
-            let _ = launch::serve(stream, &store, &launch::Kernel, &provider::Refuse).await;
+            let _ =
+                launch::serve(stream, &store, &launch::Kernel, &provider::Desktop(&store)).await;
         });
-    }
-}
-
-struct SocketPath<'a>(&'a Path);
-
-impl<'a> SocketPath<'a> {
-    fn prepare(path: &'a Path) -> io::Result<Self> {
-        // The protected provisioning lease excludes earlier supervisors.
-        match fs::symlink_metadata(path) {
-            Ok(metadata) if metadata.file_type().is_socket() && metadata.uid() == 0 => {
-                fs::remove_file(path)?;
-            }
-            Ok(_) => return Err(io::Error::other("unexpected Mac supervisor socket path")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        Ok(Self(path))
-    }
-}
-
-impl Drop for SocketPath<'_> {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(self.0);
     }
 }
 

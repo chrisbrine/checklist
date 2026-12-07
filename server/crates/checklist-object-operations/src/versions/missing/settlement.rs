@@ -1,13 +1,14 @@
-use super::{
-    Error, Family, Objects, Requirement, Status, census::inventory, checked_now,
-    original_loss_valid,
-};
+use super::{Error, Family, Objects, Requirement, Status, checked_now, original_loss_valid};
 use crate::versions::{Authority, Issuer, attachment_changes, removing};
-use ring::digest::{SHA256, digest};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::time::Duration;
+
+const SELECTION_SQL: &str = concat!(
+    include_str!("capture-authority.sql"),
+    include_str!("selection.sql"),
+);
 
 #[derive(Clone)]
 pub struct Selection {
@@ -59,7 +60,8 @@ impl Selection {
         }
         let fields: StorageInput =
             serde_json::from_value(value).map_err(|_| Error::InvalidInput)?;
-        if !attachment_changes::valid_id(&fields.record_id)
+        if fields.family == Family::HistoricalBackupCatalog
+            || !attachment_changes::valid_id(&fields.record_id)
             || !valid_path(&fields.relative_path)
             || fields.authority_record_id.as_deref().is_some_and(|id| {
                 fields.family != Family::SourceCapture || !attachment_changes::valid_id(id)
@@ -214,29 +216,20 @@ async fn select(
     project: &str,
     selector: &Selection,
 ) -> Result<Option<Requirement>, Error> {
-    let rows = inventory(
-        project,
-        (
-            Some(selector.family.name()),
-            Some(&selector.record_id),
-            selector.relative_path.as_deref(),
-            selector.authority_record_id.as_deref(),
-        ),
-    )
-    .fetch_all(db)
-    .await?;
-    let [raw] = rows.as_slice() else {
-        return if rows.is_empty() {
-            Ok(None)
-        } else {
-            Err(selector.failed_inspection())
-        };
+    let rows: Vec<Value> = sqlx::query_scalar(SELECTION_SQL)
+        .bind(project)
+        .bind(selector.family.name())
+        .bind(&selector.record_id)
+        .bind(selector.relative_path.as_deref())
+        .bind(selector.authority_record_id.as_deref())
+        .fetch_all(db)
+        .await?;
+    let [raw]: [Value; 1] = match rows.try_into() {
+        Ok(row) => row,
+        Err(rows) if rows.is_empty() => return Ok(None),
+        Err(_) => return Err(selector.failed_inspection()),
     };
-    let target = Requirement::decode(raw.clone())?;
-    if selector.authority_record_id != target.authority_record_id {
-        return Err(selector.refused());
-    }
-    Ok(Some(target))
+    Requirement::decode(raw).map(Some)
 }
 
 async fn lock_available_object(db: &mut PgConnection, object: uuid::Uuid) -> Result<i64, Error> {
@@ -373,23 +366,11 @@ async fn save_loss(
     principal: &str,
     loss: &Value,
 ) -> Result<(), Error> {
-    let basis = serde_json::to_vec(&(
-        project,
-        target.family,
-        &target.record_id,
-        target.object_id,
-        &target.authority_record_id,
-    ))
-    .expect("serializable loss identity");
-    let id = format!(
-        "managed-loss:{}",
-        super::super::hash_text(digest(&SHA256, &basis).as_ref())
-    );
     sqlx::query(
         "INSERT INTO checklist.internal_receipts
            (id,project_id,family,revision,subject_id,state,created_at,details)
          VALUES($1,$2,'managed_file_loss',1,$3,'settled',clock_timestamp(),$4)",
-    ).bind(id).bind(project).bind(&target.record_id).bind(json!({
+    ).bind(target.loss_id(project)).bind(project).bind(&target.record_id).bind(json!({
         "object_id":target.object_id,"family":target.family,"authority_record_id":target.authority_record_id,
         "actor":principal,"loss":loss,
     })).execute(db).await?;

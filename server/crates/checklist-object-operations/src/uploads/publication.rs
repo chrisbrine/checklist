@@ -214,8 +214,16 @@ impl Objects {
 
     /// No PostgreSQL writer is held while Garage sends, copies or verifies bytes.
     pub async fn copy<'a>(&self, commit: &'a Commit) -> Result<CopyResult<'a>, Error> {
+        self.copy_with_reservation(commit, |_| None).await
+    }
+
+    pub async fn copy_with_reservation<'a>(
+        &self,
+        commit: &'a Commit,
+        reserve: impl FnOnce(usize) -> Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<CopyResult<'a>, Error> {
         if commit.icon && matches!(commit.mode, CommitMode::Dispatch) {
-            return icon::copy(&self.maintenance, commit).await;
+            return icon::copy(&self.maintenance, commit, reserve).await;
         }
         let state = match commit.mode {
             CommitMode::Dispatch => Some(self.dispatch(commit).await?),

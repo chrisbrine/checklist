@@ -1,28 +1,105 @@
 use super::validation::*;
-use serde_json::json;
+use axum::http::Extensions;
+use checklist_api::base::QueryJson;
+use checklist_domain::{identity::encode_secret, media_authoring::canonical_query_filter};
+use checklist_store_projects::ReadError;
+use serde_json::{Value, json};
+
+fn arguments(uri: &str, method: &str) -> Result<Value, ReadError> {
+    query_arguments(
+        &uri.parse().unwrap(),
+        method,
+        &mut QueryJson::new(&Extensions::new()),
+    )
+}
 
 #[test]
 fn named_queries_preserve_literal_plus() {
-    let uri = "/?project_id=p&name=one+two".parse().unwrap();
-    assert_eq!(
-        query_arguments(&uri, "agent_resolve").unwrap()["name"],
-        "one+two"
-    );
+    let uri = "/?project_id=p&name=one+two";
+    assert_eq!(arguments(uri, "agent_resolve").unwrap()["name"], "one+two");
 }
 
 #[test]
 fn named_queries_accept_repeated_scalar_arrays() {
-    let uri = "/?project_id=p&fields=id&fields=title".parse().unwrap();
+    let uri = "/?project_id=p&fields=id&fields=title";
     assert_eq!(
-        query_arguments(&uri, "triage_list").unwrap()["fields"],
+        arguments(uri, "triage_list").unwrap()["fields"],
         json!(["id", "title"])
     );
 }
 
 #[test]
 fn named_queries_refuse_repeated_scalars() {
-    let uri = "/?project_id=p&project_id=q".parse().unwrap();
-    assert!(query_arguments(&uri, "triage_list").is_err());
+    assert!(arguments("/?project_id=p&project_id=q", "triage_list").is_err());
+}
+
+#[test]
+fn canonical_compound_reads_match_their_schemas() {
+    for (method, wire, field, expected, invalid) in [
+        (
+            "media_item_page",
+            json!({"has_note":true,"list":{"sort":[]}}),
+            "filter",
+            json!({"has_note":true}),
+            json!({"list":true}),
+        ),
+        (
+            "media_item_counts",
+            json!({"dispositions":["pending"]}),
+            "filter",
+            json!({"dispositions":["pending"]}),
+            json!({"list":[]}),
+        ),
+        (
+            "media_approved_examples",
+            json!({"examples":{"enabled":true}}),
+            "examples",
+            json!({"enabled":true}),
+            json!({"examples":[]}),
+        ),
+        (
+            "media_rework_preview",
+            json!({"items":[{"item_id":"item"}]}),
+            "items",
+            json!([{"item_id":"item"}]),
+            json!({"items":["item"]}),
+        ),
+        (
+            "review_context",
+            json!({"evidence_refs":[{"attachment_id":"attachment"}]}),
+            "evidence_refs",
+            json!([{"attachment_id":"attachment"}]),
+            json!({"evidence_refs":true}),
+        ),
+    ] {
+        let encode = |value| encode_secret(&canonical_query_filter(value).unwrap());
+        let get = |value| arguments(&format!("/?project_id=p&filter={}", encode(value)), method);
+        let args = get(&wire).unwrap_or_else(|error| panic!("{method}: {error:?}"));
+        assert_eq!(args[field], expected, "{method}");
+        if let Some(list) = wire.get("list") {
+            assert_eq!(&args["list"], list);
+        }
+        assert!(get(&invalid).is_err(), "{method}");
+    }
+}
+
+#[test]
+fn compound_reads_reject_noncanonical_duplicate_and_misplaced_fields() {
+    for raw in [
+        r#"{ "examples":{} }"#,
+        r#"{"examples":{},"examples":{}}"#,
+        r#"{"examples":{},"project_id":"p"}"#,
+        r#"{"unknown":{}}"#,
+        "[]",
+    ] {
+        let wire = encode_secret(raw.as_bytes());
+        let uri = format!("/?project_id=p&filter={wire}");
+        assert!(arguments(&uri, "media_approved_examples").is_err(), "{raw}");
+    }
+    let wire = encode_secret(br#"{"examples":{}}"#);
+    let uri = format!("/?project_id=p&filter={wire}&filter={wire}");
+    assert!(arguments(&uri, "media_approved_examples").is_err());
+    assert!(arguments(&format!("/?project_id=p&filter={wire}"), "agent_resolve").is_err());
 }
 
 #[test]

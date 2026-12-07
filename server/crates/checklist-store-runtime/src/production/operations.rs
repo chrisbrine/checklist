@@ -28,7 +28,7 @@ impl IdentityService {
         owner: Uuid,
         services: &OperationServices,
     ) -> Result<(), Error> {
-        service::production_operation_turn(
+        let ordinary = service::production_operation_turn(
             &self.store.admission,
             owner,
             services.stages.is_some(),
@@ -37,7 +37,9 @@ impl IdentityService {
                 services,
             },
         )
-        .await
+        .await;
+        let notices = crate::projects::context_notes::turn(&self.store, owner).await;
+        ordinary.and(notices)
     }
 }
 struct Runner<'a> {

@@ -47,8 +47,9 @@ pub(crate) struct ChannelProof {
 }
 
 impl ChannelProof {
-    pub(crate) fn verify_holder(&self) -> io::Result<()> {
-        self.owner.verify(&self.peer)
+    pub(crate) fn verify_exclusive(&self) -> io::Result<()> {
+        self.owner.verify(&self.peer)?;
+        self.verify()
     }
 
     pub(crate) fn verify(&self) -> io::Result<()> {
@@ -92,8 +93,7 @@ impl VerifiedChannel {
             isolation,
             owner: ChannelOwner::pin(&socket)?,
         });
-        proof.verify_holder()?;
-        proof.verify()?;
+        proof.verify_exclusive()?;
         Peer::arm(&socket)?;
         Ok(Self { socket, proof })
     }

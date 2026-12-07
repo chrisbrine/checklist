@@ -8,6 +8,7 @@ import signal
 import sys
 
 from evidence import Directory, Refusal, canonical, path_is_within, require
+from move_progress import Interrupted, PreserveVerification, preserve_signal
 from rehearsal import operate
 from verify import verify
 
@@ -33,11 +34,12 @@ def main():
     args = parser.parse_args()
 
     def interrupt(_signal, _frame):
-        raise Refusal("move interrupted")
+        raise Interrupted("move interrupted")
 
     try:
         profile, digest = configuration(args.profile)
         signal.signal(signal.SIGTERM, interrupt)
+        signal.signal(signal.SIGUSR1, preserve_signal)
         if args.action == "verify-source":
             result = verify(profile, source_only=True)
         else:
@@ -54,8 +56,11 @@ def main():
         else:
             sys.stdout.buffer.write(canonical(result) + b"\n")
         return 0
+    except PreserveVerification as error:
+        print(f"7Ac {args.action}: {error}", file=sys.stderr)
+        return 75
     except (Exception, KeyboardInterrupt) as error:
-        detail = str(error) if isinstance(error, Refusal) else type(error).__name__
+        detail = str(error) if isinstance(error, (Refusal, Interrupted)) else type(error).__name__
         print(f"7Ac {args.action}: {detail}", file=sys.stderr)
         return 1
 

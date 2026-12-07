@@ -107,8 +107,10 @@ impl Maintenance {
 
     /// Metadata-only observation of an immutable managed key. An unsupported
     /// provider version or a transport/authority error never establishes absence.
-    pub(crate) async fn present(&self, locator: &Locator) -> Result<bool, Error> {
-        if locator.bucket() != self.buckets.managed() || !locator.is_final_managed() {
+    pub(crate) async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
+        let allowed =
+            (catalog && locator.is_import_blob()) || (!catalog && locator.is_final_managed());
+        if locator.bucket() != self.buckets.managed() || !allowed {
             return Err(Error::InvalidKey);
         }
         let observed = self

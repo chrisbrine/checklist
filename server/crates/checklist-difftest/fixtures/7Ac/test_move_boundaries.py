@@ -12,7 +12,9 @@ from unittest.mock import Mock, call, patch
 import evidence
 import garage
 from evidence import Refusal, canonical, require_disjoint_trees, require_move_filesystems, sha
-from garage_durability import (HOST_CONFIG, HOST_STORAGE, check_receipt, docker, inspect, load_config,
+from fixture_garage import remove_bucket
+from garage_durability import (COMPOSE, CONTAINER, HOST_CONFIG, HOST_STORAGE, check_receipt, docker, inspect,
+                               load_config, recreate, serve_receipts,
                                require_bucket, require_local_storage_files, require_open_sqlite, serve,
                                storage_mount, storage_settings)
 from postgres import postgres
@@ -35,6 +37,7 @@ FORMAT_CASES = {
 HEX = "a" * 64
 CONFIG = {"data_fsync": True, "metadata_fsync": True, "replication_factor": 1, "consistency_mode": "consistent",
           "db_engine": "sqlite", "metadata_dir": "/var/lib/garage/meta", "data_dir": "/var/lib/garage/data"}
+REQUESTS = b"after_probe\nbefore_readback\nafter_readback\nbefore_promotion\n"
 
 
 class PostgreSQLSession(unittest.TestCase):
@@ -48,6 +51,7 @@ class PostgreSQLSession(unittest.TestCase):
                 startup = child.call_args.args[0][-1]
                 first, readiness = [call.args[0].decode() for call in process.stdin.write.call_args_list]
                 self.assertEqual(child.call_args.kwargs["env"]["PGCLIENTENCODING"], "UTF8")
+                self.assertIn("current_setting('server_encoding')='UTF8'", readiness)
                 shown = {"datestyle": "ISO, MDY", "search_path": "pg_catalog, pg_temp"}
                 for name, (other, expected) in FORMAT_CASES.items():
                     with self.subTest(setting=name):
@@ -75,8 +79,10 @@ class PostgreSQLSession(unittest.TestCase):
                 for setting in DEADLINES:
                     self.assertIn(f"current_setting('{setting}')='0'", readiness)
                 self.assertIn("connect_timeout=10", startup.split())
-                for setting in ("keepalives_idle", "keepalives_interval", "keepalives_count", "tcp_user_timeout"):
+                for setting in ("keepalives", "tcp_user_timeout"):
                     self.assertIn(f"{setting}=0", child.call_args.args[0][-1].split())
+                for setting in ("keepalives_idle", "keepalives_interval", "keepalives_count"):
+                    self.assertNotIn(f" {setting}=", startup)
 
     def test_refuses_nonzero_session_deadline_or_refused_override(self):
         for output in (b"false\nmove_verify_end_1\n", b""):
@@ -86,7 +92,41 @@ class PostgreSQLSession(unittest.TestCase):
                     self.fail("deadline clearance was unproved")
 
 
+class GarageFixtureLifecycle(unittest.TestCase):
+    def test_removes_objects_and_aborts_uploads_before_admin_delete(self):
+        service = Mock()
+        service.client.get_paginator.side_effect = {
+            "list_objects_v2": Mock(**{"paginate.return_value": [{}, {"Contents": [{"Key": "completed"}]}]}),
+            "list_multipart_uploads": Mock(**{"paginate.return_value": [
+                {"Uploads": [{"Key": "pending", "UploadId": "upload-id"}]}, {},
+            ]}),
+        }.__getitem__
+        with (patch("fixture_garage.data_plane"), patch("fixture_garage.Garage", return_value=service),
+              patch("fixture_garage.admin", service.admin)):
+            service.bucket = "move-fixture"
+            remove_bucket("bucket-id", {"bucket": service.bucket})
+        self.assertEqual(service.mock_calls, [
+            call.client.get_paginator("list_objects_v2"),
+            call.client.delete_object(Bucket="move-fixture", Key="completed"),
+            call.client.get_paginator("list_multipart_uploads"),
+            call.client.abort_multipart_upload(Bucket="move-fixture", Key="pending", UploadId="upload-id"),
+            call.admin("DeleteBucket", method="POST", id="bucket-id"),
+        ])
+
+
 class GarageStorage(unittest.TestCase):
+    def test_move_hook_reports_failure_before_decoding_its_receipt(self):
+        from rehearsal import hook
+
+        with TemporaryDirectory() as temp, evidence.Directory(Path(temp).resolve()) as directory:
+            for output, status, message in (("", 1, "command failed"),
+                                            ("broken", 0, "command returned invalid JSON"),
+                                            ("{}", 1, "command failed")):
+                with self.subTest(status=status, output=output):
+                    script = f"print({output!r}); raise SystemExit({status})"
+                    with self.assertRaisesRegex(Refusal, f"move db_import {message}"):
+                        hook([sys.executable, "-B", "-c", script], {}, "db_import", directory.fd)
+
     def test_docker_endpoint_cannot_name_another_hosts_pid_namespace(self):
         with (patch.dict(os.environ, {"DOCKER_HOST": "ssh://other", "DOCKER_CONTEXT": "elsewhere"}),
               patch("garage_durability.subprocess.run") as run):
@@ -113,7 +153,8 @@ class GarageStorage(unittest.TestCase):
         binds = [["/etc/garage.toml", str(HOST_CONFIG), "bind", False],
                  ["/var/lib/garage", str(HOST_STORAGE), "bind", True], None]
         inspected = {"pid": 1, "image": "dxflrs/garage:v2.6.0", "path": "/garage", "args": ["server"],
-                     "overrides": "", "storageMounts": binds}
+                     "overrides": "", "storageMounts": binds, "project": "checklist", "service": "garage",
+                     "configFiles": str(COMPOSE), "name": "/" + CONTAINER}
         with patch("garage_durability.docker", return_value=canonical(inspected)) as docker:
             self.assertEqual(inspect("fixture"), inspected)
             template = docker.call_args.args[-2]
@@ -129,6 +170,67 @@ class GarageStorage(unittest.TestCase):
                 with self.subTest(binds=changed), self.assertRaisesRegex(Refusal, "binds differ"):
                     docker.return_value = canonical(inspected | {"storageMounts": changed})
                     inspect("fixture")
+
+    def test_prechecked_file_cannot_admit_an_old_process(self):
+        before = {"id": HEX, "pid": 19, "imageId": "image"}
+        after = before | {"id": "b" * 64, "pid": 20}
+        storage = {"config_sha256": HEX, "settings": CONFIG}
+        history = []
+
+        @contextmanager
+        def mounted(current, *, require_handles):
+            self.assertEqual(current, before)
+            self.assertFalse(require_handles)
+            history.append("mounted rendered file checked")
+            yield storage, []
+
+        def compose(*args, **_kwargs):
+            self.assertIn("--force-recreate", args)
+            self.assertIn("--no-deps", args)
+            self.assertEqual(args[-1], "garage")
+            history.append("recreate")
+
+        with (patch("garage_durability.open_storage", side_effect=mounted),
+              patch("garage_durability.inspect") as inspect,
+              patch("garage_durability.docker", side_effect=compose),
+              patch("garage_durability.process_generation") as generation):
+            for observed, process in ((before, [19, 51]), (after, [19, 51]),
+                                      (after | {"imageId": "other"}, [20, 52])):
+                with self.subTest(observed=observed, process=process):
+                    inspect.side_effect = [before, observed]
+                    generation.side_effect = [[19, 51], process]
+                    with self.assertRaisesRegex(Refusal, "did not replace"):
+                        recreate(CONTAINER)
+            inspect.side_effect = [before, after]
+            generation.side_effect = [[19, 51], [20, 52]]
+            self.assertEqual(recreate(CONTAINER), (after, [20, 52], storage))
+        self.assertEqual(history, ["mounted rendered file checked", "recreate"] * 4)
+
+    def test_a_later_receipt_requires_the_same_process_generation(self):
+        current = {"id": HEX, "pid": 20}
+        storage = {"settings": CONFIG, "config_sha256": HEX, "directories": [[1, 1], [2, 2]]}
+        paths = [(4, "1", "10"), (5, "2", "11")]
+        reader, writer = os.pipe()
+        self.addCleanup(os.close, writer)
+
+        @contextmanager
+        def opened(_current):
+            yield storage, paths
+
+        with (patch("garage_durability.recreate", return_value=(current, [20, 51], storage)),
+              patch("garage_durability.os.pidfd_open", return_value=reader, create=True),
+              patch("garage_durability.inspect", return_value=current),
+              patch("garage_durability.process_generation", side_effect=[[20, 51]] * 3 + [[20, 52]]),
+              patch("garage_durability.open_storage", side_effect=opened),
+              patch("garage_durability.require_bucket", return_value=HEX),
+              patch("garage_durability.require_local_storage_files") as walk,
+              patch("garage_durability.flush"), patch("garage_durability.sys.stdin") as stdin,
+              patch("builtins.print") as output):
+            stdin.buffer = BytesIO(REQUESTS)
+            with self.assertRaisesRegex(Refusal, "process changed"):
+                serve(CONTAINER, "attempt", HEX)
+            self.assertEqual(walk.call_args_list, [call(4), call(5)])
+            output.assert_called_once()
 
     def test_mounted_config_identity_and_bytes_without_wall_clock_ordering(self):
         with TemporaryDirectory() as directory:
@@ -200,7 +302,7 @@ class GarageStorage(unittest.TestCase):
 
     def test_receipt_is_bound_to_phase_bucket_attempt_and_successful_sync(self):
         storage = {"settings": CONFIG, "config_sha256": HEX, "directories": [[1, 1], [1, 2]], "node": HEX,
-                   "container": HEX, "started": "2026-12-03T00:00:00Z"}
+                   "container": HEX, "process": [11, 19]}
         proof = {"storage": storage, "phase": "before_promotion", "bucket_id": HEX,
                  "attempt": "attempt", "synced": True}
         self.assertEqual(check_receipt(proof, "attempt", HEX, "before_promotion"), storage)
@@ -243,43 +345,41 @@ class GarageStorage(unittest.TestCase):
                         require_local_storage_files(directory.fd)
 
     def test_both_syncs_use_original_error_tracking_descriptors(self):
-        current = {"id": HEX, "started": "1970-01-01T00:00:00Z"}
+        current = {"id": HEX}
         storage = {"settings": CONFIG, "config_sha256": HEX, "directories": [[1, 1], [2, 2]]}
+        deployment = storage | {"node": HEX, "container": HEX, "process": [11, 19]}
         original, reopened = [(4, "1", "10"), (5, "2", "11")], [(6, "1", "10"), (7, "2", "11")]
-        checked = iter(((storage, original), (storage, reopened)))
+        checked = storage, reopened
 
         @contextmanager
         def opened(_current):
-            yield next(checked)
+            yield checked
 
-        with (patch("garage_durability.inspect", return_value=current),
-              patch("garage_durability.require_bucket", return_value=HEX),
+        with (patch("garage_durability.require_bucket", return_value=HEX),
               patch("garage_durability.open_storage", side_effect=opened),
-              patch("garage_durability.require_local_storage_files") as walk,
               patch("garage_durability.flush") as flush, patch("garage_durability.sys.stdin") as stdin,
               patch("builtins.print") as output):
-            stdin.buffer = BytesIO(b"before_promotion\n")
-            serve("fixture", "attempt", HEX)
+            run = lambda: serve_receipts(Mock(), "attempt", HEX, deployment, original, current=current)
+            stdin.buffer = BytesIO(REQUESTS)
+            run()
             self.assertEqual(flush.call_args_list, [call(4), call(5), call(4), call(5)])
-            self.assertEqual(walk.call_args_list, [call(4), call(5)])
-            self.assertEqual(output.call_count, 2)
+            self.assertEqual(output.call_count, 5)
             flush.reset_mock(side_effect=True)
             flush.side_effect = [None, None, Refusal("Garage filesystem sync failed")]
-            checked = iter(((storage, original), (storage, reopened)))
-            stdin.buffer = BytesIO(b"before_promotion\n")
+            stdin.buffer = BytesIO(REQUESTS)
             output.reset_mock()
             with self.assertRaisesRegex(Refusal, "filesystem sync failed"):
-                serve("fixture", "attempt", HEX)
-            output.assert_called_once()
+                run()
+            self.assertEqual(output.call_count, 4)
             for observed, paths in ((storage | {"config_sha256": "b" * 64}, reopened),
                                     (storage | {"directories": [[1, 2], [2, 2]]}, reopened),
                                     (storage, [(6, "1", "20"), reopened[1]])):
                 with self.subTest(observed=observed, paths=paths):
-                    checked = iter(((storage, original), (observed, paths)))
-                    stdin.buffer = BytesIO(b"before_promotion\n")
+                    checked = observed, paths
+                    stdin.buffer = BytesIO(REQUESTS)
                     flush.reset_mock(side_effect=True)
                     with self.assertRaisesRegex(Refusal, "changed after preflight"):
-                        serve("fixture", "attempt", HEX)
+                        run()
                     self.assertEqual(flush.call_args_list, [call(4), call(5)])
 
 

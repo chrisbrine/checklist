@@ -9,8 +9,8 @@ use super::{
     refusal, sha256,
     sqlite::Database,
 };
+use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -21,7 +21,6 @@ use std::{
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
-const MAX_MANIFEST: u64 = 512 * 1024 * 1024;
 const SCHEMA: i64 = 6;
 
 #[derive(Deserialize)]
@@ -78,14 +77,7 @@ struct Identity {
     state: String,
 }
 
-#[derive(Serialize)]
-struct ManagedReference {
-    family: String,
-    source_ref: String,
-    representation: String,
-    project_id: Option<String>,
-    ticket_id: Option<String>,
-}
+use checklist_move_json::inventory::SourceRef as ManagedReference;
 
 pub(super) struct Capture {
     pub(super) root: Directory,
@@ -233,7 +225,7 @@ fn open_manifest(
 ) -> Result<(Pinned, RawManifest, String)> {
     let manifest_file = root.regular("manifest.json")?;
     let manifest_len = manifest_file.file.metadata()?.len();
-    if manifest_len > MAX_MANIFEST {
+    if manifest_len > checklist_move_json::limits::get("capture_manifest_bytes") as u64 {
         return Err(refusal("capture manifest exceeds its bound"));
     }
     let mut input = &manifest_file.file;

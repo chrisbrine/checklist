@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import ChecklistApp
+@testable import ChecklistOwner
 @testable import ChecklistTransport
 
 final class MediaActionTests: XCTestCase, @unchecked Sendable {

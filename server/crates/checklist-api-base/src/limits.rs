@@ -25,6 +25,69 @@ pub enum LimitError {
     DecodedBytes,
 }
 
+/// Count the authenticated review route against the existing ordinary frame.
+pub fn command_body_limit(method: &str) -> usize {
+    match method {
+        "message_send" => 512 * KIB,
+        "review_record" | "review_draft_save" | "batch_review_record" => ORDINARY_FRAME_BYTES,
+        _ => 256 * KIB,
+    }
+}
+
+pub fn command_decode_budget(limit: usize) -> usize {
+    if limit == ORDINARY_FRAME_BYTES {
+        8 * MIB
+    } else {
+        2 * MIB
+    }
+}
+
+pub fn check_review_input(bytes: &[u8], limit: usize) -> Result<(), LimitError> {
+    if limit == ORDINARY_FRAME_BYTES {
+        decoded_json_charge(bytes, command_decode_budget(limit))?;
+    }
+    Ok(())
+}
+
+pub fn mcp_tool_body_limit(name: &str) -> usize {
+    if name == "message_send" {
+        516 * KIB
+    } else {
+        command_body_limit(name)
+    }
+}
+
+fn mcp_request_body_limit(request: &serde_json::Value) -> usize {
+    if request["method"] == "tools/call" {
+        return mcp_tool_body_limit(request["params"]["name"].as_str().unwrap_or_default());
+    }
+    command_body_limit("")
+}
+
+pub enum McpInputError {
+    TooLarge,
+    InvalidJson,
+}
+
+pub async fn read_mcp_body(
+    body: axum::body::Body,
+    limit: usize,
+    parse: impl FnOnce(&[u8]) -> Option<serde_json::Value>,
+) -> Result<axum::body::Bytes, McpInputError> {
+    use McpInputError::{InvalidJson, TooLarge};
+
+    let bytes = axum::body::to_bytes(body, limit)
+        .await
+        .map_err(|_| TooLarge)?;
+    let charge = decoded_json_charge(&bytes, command_decode_budget(limit)).map_err(|_| TooLarge)?;
+    let request = parse(&bytes).ok_or(InvalidJson)?;
+    let limit = mcp_request_body_limit(&request);
+    if bytes.len() > limit || charge > command_decode_budget(limit) {
+        return Err(TooLarge);
+    }
+    Ok(bytes)
+}
+
 /// Estimate the storage needed to decode a JSON frame before building a tree.
 ///
 /// The parser still validates grammar and UTF-8. Counting tokens here bounds

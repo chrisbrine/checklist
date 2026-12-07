@@ -1,99 +1,29 @@
-import AppKit
 import ChecklistTransport
 import Observation
 import SwiftUI
 
-struct OwnerWorkspace: View {
-    let watcher: WatchModel
-    let inbox: OwnerInboxModel
-    let connectionLabel: String
-    @State private var showInbox = false
-    @State private var note: NoteSubject?
-
-    var body: some View {
-        WatchView(model: watcher, connectionLabel: connectionLabel)
-            .toolbar {
-                ToolbarItem {
-                    Button(inbox.count.map { "Needs You (\($0))" } ?? "Needs You", systemImage: "tray") {
-                        showInbox = true
-                    }
-                    .disabled(watcher.status != .current)
-                }
-                ToolbarItem {
-                    if let subject = activeNote {
-                        Button(subject.field == "task_id" ? "Add note" : "Add Triage note",
-                               systemImage: "square.and.pencil") { note = subject }
-                            .disabled(watcher.status != .current)
-                    }
-                }
-            }
-            .sheet(isPresented: $showInbox) {
-                if let client = watcher.client, watcher.status == .current {
-                    OwnerInboxView(model: inbox, client: client, visibleProjects: visibleProjects, openTicket: {
-                        showInbox = false
-                        watcher.open(.ticket($0))
-                    }, openProject: {
-                        showInbox = false
-                        watcher.open(.project(WatchID($0, $0)))
-                    })
-                }
-            }
-            .sheet(item: $note) { subject in
-                if let client = watcher.client, watcher.status == .current {
-                    OwnerNoteView(subject: subject, client: client, didSend: watcher.refresh)
-                }
-            }
-            .onChange(of: showInbox) { _, open in inbox.setOpen(open) }
-            .task(id: watcher.status) {
-                if watcher.status == .current {
-                    if inbox.count == nil { inbox.invalidate() }
-                } else {
-                    inbox.clear()
-                    showInbox = false
-                    note = nil
-                }
-            }
-            .task(id: inbox.refreshID) {
-                guard watcher.status == .current, let client = watcher.client else { return }
-                try? await inbox.read(using: client)
-            }
-            .onChange(of: inbox.count, initial: true) { _, count in
-                NSApp?.dockTile.badgeLabel = count.flatMap { $0 > 0 ? String($0) : nil }
-            }
-            .onChange(of: visibleProjects) { _, projects in
-                if let note, projects?.contains(note.id.project.opaqueID) == false { self.note = nil }
-            }
-            .onDisappear { NSApp?.dockTile.badgeLabel = nil }
-    }
-
-    private var visibleProjects: Set<OpaqueID>? { watcher.projects.value.map { Set($0.map(\.id.project.opaqueID)) } }
-
-    private var activeNote: NoteSubject? {
-        switch watcher.navigation.current?.destination {
-        case .ticket(let ticket): .ticket(ticket)
-        case .triage(let triage): .triage(triage)
-        default: nil
-        }
-    }
-}
-
 extension NoteSubject: Identifiable {}
 
 @MainActor @Observable
-final class OwnerInboxModel {
+public final class OwnerInboxModel {
     private(set) var status = InboxStatus.open
     private(set) var entries: [InboxEntry] = []
     private(set) var mediaHistory: [InboxEntry] = []
-    private(set) var count: Int?
+    public private(set) var count: Int?
     private(set) var next: String?
     private(set) var issue: String?
     private(set) var loading = true
-    private(set) var refreshID = UUID()
+    public private(set) var refreshID = UUID()
     private(set) var revokedProjects: Set<OpaqueID> = []
     private var isOpen = false
     @ObservationIgnored private var readID = UUID()
 
-    func setOpen(_ open: Bool) {
+    let namespace: String?
+
+    public init(windowID: UUID? = nil) { namespace = windowID?.uuidString }
+
+
+    public func setOpen(_ open: Bool) {
         guard isOpen != open else { return }
         isOpen = open
         if open { invalidate() }
@@ -108,7 +38,7 @@ final class OwnerInboxModel {
         entry.id.project.opaqueID.map { !revokedProjects.contains($0) } ?? true
     }
 
-    func beginReconciliation(bootstrap: Bool, changes: [ResourceInvalidation],
+    public func beginReconciliation(bootstrap: Bool, changes: [ResourceInvalidation],
                              generation: ReconciliationGeneration) throws -> Bool {
         guard bootstrap || !changes.isEmpty else { return false }
         try generation.publish {
@@ -138,13 +68,13 @@ final class OwnerInboxModel {
         invalidate()
     }
 
-    func invalidate() {
+    public func invalidate() {
         readID = UUID()
         refreshID = UUID()
         loading = true
     }
 
-    func clear(resetScope: Bool = false) {
+    public func clear(resetScope: Bool = false) {
         readID = UUID()
         isOpen = false
         entries = []
@@ -155,7 +85,7 @@ final class OwnerInboxModel {
         if resetScope { revokedProjects = [] }
     }
 
-    func read(using client: ChecklistClient, more: Bool = false, generation: ReconciliationGeneration? = nil) async throws {
+    public func read(using client: ChecklistClient, more: Bool = false, generation: ReconciliationGeneration? = nil) async throws {
         let status = self.status
         let cursor = more ? next : nil
         guard !more || (isOpen && cursor != nil && !loading) else { return }
@@ -192,9 +122,9 @@ final class OwnerInboxModel {
     private func readPage(
         using client: ChecklistClient, status: InboxStatus, cursor: String?
     ) async throws -> (OwnerInboxPage, reset: Bool) {
-        do { return (try await .read(client, status: status, cursor: cursor), false) }
+        do { return (try await .read(client, status: status, cursor: cursor, namespace: namespace), false) }
         catch ClientError.refused(_, "CURSOR_RESET") where cursor != nil {
-            return (try await .read(client, status: status), true)
+            return (try await .read(client, status: status, namespace: namespace), true)
         }
     }
 
@@ -245,141 +175,9 @@ final class OwnerInboxModel {
     }
 }
 
-struct OwnerInboxView: View {
-    let model: OwnerInboxModel
-    let client: ChecklistClient
-    let visibleProjects: Set<OpaqueID>?
-    let openTicket: (WatchID) -> Void
-    let openProject: (String) -> Void
-    @State private var selected: InboxEntry?
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                if selected != nil { Button("Back", systemImage: "chevron.left") { selected = nil } }
-                Text(model.count.map { "Needs You (\($0))" } ?? "Needs You").font(.title2)
-                Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise") { model.invalidate() }.labelStyle(.iconOnly)
-                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            if let selected, allows(selected) {
-                detail(for: selected)
-            } else {
-                inboxList
-            }
-        }
-        .padding()
-        .frame(minWidth: 570, idealWidth: 700, minHeight: 400, idealHeight: 570)
-        .onChange(of: model.revokedProjects) {
-            if let selected, !allows(selected) { self.selected = nil }
-        }
-        .onChange(of: visibleProjects) {
-            if let selected, !allows(selected) { self.selected = nil }
-        }
-    }
-
-    private func detail(for selected: InboxEntry) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                entryLinks(selected)
-                if let requester = selected.requester { Text("Requested by \(requester)") }
-                if selected.blocking { Label("Blocking", systemImage: "exclamationmark.circle") }
-                switch selected.id.kind {
-                case .request, .review:
-                    OwnerRequestView(entry: selected, client: client, didSend: model.invalidate)
-                case .approval:
-                    OwnerApprovalView(entry: selected, client: client, didSend: model.invalidate)
-                case .media:
-                    OwnerMediaView(entry: selected, client: client, didSend: model.invalidate)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(1)
-        }
-        .id(selected.id)
-    }
-
-    private func entryLinks(_ selected: InboxEntry) -> some View {
-        HStack {
-            if let project = selected.id.project {
-                Button(selected.projectName) { openProject(project) }
-                if let task = selected.taskID {
-                    Button(selected.ticketKey ?? "Open ticket") { openTicket(WatchID(project, task)) }
-                }
-            } else {
-                Text(selected.projectName)
-            }
-        }
-    }
-
-    @ViewBuilder private var inboxList: some View {
-        Picker("Inbox status", selection: Binding(get: { model.status }, set: model.select)) {
-            ForEach(InboxStatus.allCases, id: \.self) { Text(label($0.rawValue)).tag($0) }
-        }
-        .pickerStyle(.segmented)
-        if let issue = model.issue { Text(issue).foregroundStyle(.secondary) }
-        let history = model.mediaHistory.filter(allows)
-        let empty = model.entries.isEmpty && history.isEmpty
-        if model.loading && empty {
-            Spacer()
-            ProgressView().frame(maxWidth: .infinity)
-            Spacer()
-        } else if empty {
-            ContentUnavailableView("No \(model.status.rawValue) items", systemImage: "tray")
-        } else {
-            List {
-                group("Requests", rows: model.entries.filter { $0.id.kind == .request })
-                group("Approvals", rows: model.entries.filter { $0.id.kind == .approval })
-                group("Reviews", rows: model.entries.filter { [.review, .media].contains($0.id.kind) })
-                group("Media decision receipts", rows: history)
-            }
-            if model.next != nil {
-                Button("Load more") { Task { try? await model.read(using: client, more: true) } }
-                    .disabled(model.loading)
-            }
-        }
-    }
-
-    private func allows(_ entry: InboxEntry) -> Bool {
-        guard model.allows(entry) else { return false }
-        if entry.id.kind == .media, entry.status == .answered {
-            return entry.id.project.opaqueID.map { visibleProjects?.contains($0) == true } == true
-        }
-        return true
-    }
-
-    private func group(_ title: String, rows: [InboxEntry]) -> some View {
-        let rows = rows.filter(model.allows)
-        return Group {
-            if !rows.isEmpty {
-                Section(title) {
-                    ForEach(rows) { entry in
-                        entryButton(entry)
-                    }
-                }
-            }
-        }
-    }
-
-    private func entryButton(_ entry: InboxEntry) -> some View {
-        Button {
-            selected = entry
-        } label: {
-            VStack(alignment: .leading) {
-                Text(entry.title)
-                Text([entry.projectName, entry.ticketKey].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
-func ownerIssue(_ error: any Error) -> String {
+public func ownerIssue(_ error: any Error) -> String {
     switch error {
-    case ClientError.presenceRequired: "Owner authentication was not completed."
+    case ClientError.signingUnavailable: "Checklist could not sign with this Mac’s Secure Enclave key."
     case ClientError.ownerProofRefused(let reason): reason ?? "Owner proof refused"
     case ClientError.outcomeUnknown(let id): "Result pending · \(id)"
     case ClientError.invalidRequest: "Complete the selected action and check its requirements."

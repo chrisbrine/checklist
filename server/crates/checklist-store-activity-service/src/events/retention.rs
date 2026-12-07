@@ -1,5 +1,5 @@
 use checklist_store_core::{Error, Identity, Lane, Primary};
-use sqlx::{AssertSqlSafe, PgConnection};
+use sqlx::PgConnection;
 use time::{Date, Month};
 use uuid::Uuid;
 
@@ -21,25 +21,11 @@ impl EventMonth {
                 .map_err(|_| Error::InvalidInput)?,
         })
     }
-
-    fn table(self) -> String {
-        format!(
-            "checklist.events_{:04}_{:02}",
-            self.start.year(),
-            u8::from(self.start.month())
-        )
-    }
-
-    fn postgres_bound(self) -> String {
-        format!(
-            "FOR VALUES FROM ('{} 00:00:00+00') TO ('{} 00:00:00+00')",
-            self.start, self.end
-        )
-    }
 }
 
 /// Produced by the trusted retention/restore verifier after proving the exact
-/// month is eligible under history policy and recoverable from this backup.
+/// month is eligible under history policy and recoverable from this backup,
+/// and recording the approval under migration authority.
 pub struct RetirementApproval {
     pub identity: Identity,
     pub month: EventMonth,
@@ -97,174 +83,37 @@ pub async fn retire_event_month(
     primary: &Primary,
     proof: &RetirementApproval,
 ) -> Result<(), Error> {
-    if proof.identity != primary.identity() {
-        return Err(Error::RetentionUnproved);
-    }
     let (mut tx, _) = primary.begin_maintenance(Some(Lane::Write)).await?;
-    let start = proof.month.start.midnight().assume_utc();
-    let end = proof.month.end.midnight().assume_utc();
-    let backup_head = verified_backup_head(&mut tx, proof, end).await?;
-    if !verify_month(&mut tx, proof.month).await? {
-        // An absent partition can be an idempotent retirement retry.
-        tx.commit().await?;
-        return Ok(());
-    }
-    let current = super::window(&mut tx).await?;
-    let retired_head = sqlx::query_scalar!(
-        r#"SELECT MAX(seq) AS "max?"
-               FROM checklist.events WHERE occurred_at >= $1 AND occurred_at < $2"#,
-        start,
-        end
-    )
-    .fetch_one(&mut *tx)
-    .await?;
-    let Some(retired_head) = retired_head else {
-        // Empty or already retired. Claims of backup coverage were
-        // verified, and there is no window change to publish.
-        drop_month(&mut tx, proof.month).await?;
-        tx.commit().await?;
-        return Ok(());
-    };
-    finish_retirement(
-        &mut tx,
-        proof,
-        RetirementWindow {
-            start,
-            end,
-            retired_head,
-            backup_head,
-            current,
-        },
-    )
-    .await?;
+    sqlx::query("SELECT checklist.maintain_event_partition($1, false, $2, $3, $4, $5)")
+        .bind(proof.month.start)
+        .bind(proof.identity.server_id)
+        .bind(proof.identity.incarnation)
+        .bind(proof.verified_backup)
+        .bind(proof.covered_head)
+        .execute(&mut *tx)
+        .await
+        .map_err(maintenance_error)?;
     tx.commit().await?;
     Ok(())
 }
 
 async fn create_month(db: &mut PgConnection, month: EventMonth) -> Result<(), Error> {
-    // The DDL interpolation uses only validated UTC calendar dates and a
-    // table name derived from their numeric year/month components.
-    let start = month.start.midnight().assume_utc();
-    let end = month.end.midnight().assume_utc();
-    let table = month.table();
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "CREATE TABLE IF NOT EXISTS {table} PARTITION OF checklist.events
-         FOR VALUES FROM ('{start}') TO ('{end}')"
-    )))
-    .execute(&mut *db)
-    .await?;
-    if !verify_month(db, month).await? {
-        return Err(Error::Fenced);
-    }
+    sqlx::query("SELECT checklist.maintain_event_partition($1, true)")
+        .bind(month.start)
+        .execute(db)
+        .await
+        .map_err(maintenance_error)?;
     Ok(())
 }
 
-async fn verify_month(db: &mut PgConnection, month: EventMonth) -> Result<bool, Error> {
-    let catalog = sqlx::query!(
-        r#"SELECT pg_get_expr(c.relpartbound, c.oid) AS "bounds?",
-                  EXISTS (
-                      SELECT FROM pg_catalog.pg_inherits i
-                      WHERE i.inhrelid = c.oid AND i.inhparent = 'checklist.events'::regclass
-                  ) AS "attached!"
-           FROM pg_catalog.pg_class c WHERE c.oid = to_regclass($1)"#,
-        month.table()
-    )
-    .fetch_optional(db)
-    .await?;
-    match catalog {
-        None => Ok(false),
-        Some(row) if row.attached && row.bounds.as_deref() == Some(&month.postgres_bound()) => {
-            Ok(true)
-        }
-        Some(_) => Err(Error::Fenced),
-    }
-}
-
-async fn drop_month(db: &mut PgConnection, month: EventMonth) -> Result<(), Error> {
-    sqlx::raw_sql(AssertSqlSafe(format!(
-        "DROP TABLE IF EXISTS {}",
-        month.table()
-    )))
-    .execute(db)
-    .await?;
-    Ok(())
-}
-
-async fn verified_backup_head(
-    db: &mut PgConnection,
-    proof: &RetirementApproval,
-    end: time::OffsetDateTime,
-) -> Result<i64, Error> {
-    let age_ok = sqlx::query_scalar!(
-        r#"SELECT ($1::timestamptz <= clock_timestamp() - interval '48 hours') AS "old!""#,
-        end
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    if !age_ok {
-        return Err(Error::RetentionUnproved);
-    }
-    let backup_head = sqlx::query_scalar!(
-        "SELECT applied_event_head FROM checklist.backup_generations
-             WHERE id = $1 AND state = 'complete' AND verified_at IS NOT NULL FOR SHARE",
-        proof.verified_backup.to_string()
-    )
-    .fetch_optional(&mut *db)
-    .await?
-    .flatten()
-    .ok_or(Error::RetentionUnproved)?;
-    Ok(backup_head)
-}
-
-struct RetirementWindow {
-    start: time::OffsetDateTime,
-    end: time::OffsetDateTime,
-    retired_head: i64,
-    backup_head: i64,
-    current: super::Window,
-}
-async fn finish_retirement(
-    db: &mut PgConnection,
-    proof: &RetirementApproval,
-    window: RetirementWindow,
-) -> Result<(), Error> {
-    let RetirementWindow {
-        start,
-        end,
-        retired_head,
-        backup_head,
-        current,
-    } = window;
-    if retired_head > proof.covered_head
-        || retired_head > backup_head
-        || retired_head > current.head
+fn maintenance_error(error: sqlx::Error) -> Error {
+    match error
+        .as_database_error()
+        .and_then(|error| error.code())
+        .as_deref()
     {
-        return Err(Error::RetentionUnproved);
+        Some("CL001") => Error::RetentionUnproved,
+        Some("55000") => Error::Fenced,
+        _ => Error::from(error),
     }
-    let surviving = sqlx::query_scalar!(
-        r#"SELECT MIN(seq) AS "min?" FROM checklist.events
-               WHERE seq > $1 AND seq <= $2 AND (occurred_at < $3 OR occurred_at >= $4)"#,
-        current.floor,
-        retired_head,
-        start,
-        end
-    )
-    .fetch_one(&mut *db)
-    .await?;
-    let next_floor = surviving
-        .map_or(retired_head, |first| first - 1)
-        .max(current.floor);
-    drop_month(db, proof.month).await?;
-    sqlx::query!(
-        "UPDATE checklist.installation SET event_floor = $1,
-                 event_window_epoch = event_window_epoch + CASE WHEN $2 THEN 1 ELSE 0 END",
-        next_floor,
-        surviving.is_some()
-    )
-    .execute(&mut *db)
-    .await?;
-    sqlx::query!("SELECT pg_notify('checklist_changes', '')")
-        .execute(&mut *db)
-        .await?;
-    Ok(())
 }

@@ -4,3 +4,4 @@ use checklist_api_base as base;
 
 pub mod host_attestation;
 pub mod identity;
+pub mod owner_workspace;

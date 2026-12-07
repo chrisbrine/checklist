@@ -25,6 +25,7 @@ use tokio::{
 use uuid::Uuid;
 
 mod disk;
+mod write;
 
 use disk::{
     READ_FILE, directory_at, disk, file_at, last_parent, new_file_at, open_private_directory,
@@ -157,58 +158,6 @@ impl BackupRoot {
         disk(move || sync_parents(&root, &parents)).await
     }
 
-    pub(super) async fn write(
-        &self,
-        locator: &Locator,
-        reader: impl AsyncRead + Unpin,
-        expected: FileProof,
-    ) -> Result<(), Error> {
-        let key = BackupKey::new(locator)?;
-        let root = self.clone();
-        let (pending, file) = disk(move || {
-            let parents = root.parents(&key, true)?.ok_or(Error::Unproved)?;
-            let parent = last_parent(&parents);
-            if file_at(parent, &key.name)?.is_some() {
-                return Err(Error::Changed);
-            }
-            // The exact-locator effect fence guarantees one writer. A retry
-            // replaces the interrupted encrypted staging file.
-            remove_file(parent, &key.pending)?;
-            let file = new_file_at(parent, &key.pending)?;
-            Ok((
-                PendingFile {
-                    key,
-                    parents,
-                    armed: true,
-                },
-                file,
-            ))
-        })
-        .await?;
-
-        let mut file = File::from_std(file);
-        encrypt(&self.identity, reader, &mut file, expected).await?;
-        file.sync_all().await.map_err(|_| Error::Unproved)?;
-
-        let (mut pending, staged) = disk(move || {
-            let staged = file_at(pending.parent(), &pending.key.pending)?.ok_or(Error::Unproved)?;
-            Ok((pending, staged))
-        })
-        .await?;
-        copy_verified(self.decrypt(staged).await?, tokio::io::sink(), expected).await?;
-        let root = self.directory.clone();
-        disk(move || {
-            let parent = pending.parent();
-            if file_at(parent, &pending.key.name)?.is_some() {
-                return Err(Error::Changed);
-            }
-            rename_file(parent, &pending.key.pending, &pending.key.name)?;
-            pending.armed = false;
-            sync_parents(&root, &pending.parents)
-        })
-        .await
-    }
-
     pub(super) async fn remove(&self, locator: &Locator) -> Result<(), Error> {
         let key = BackupKey::new(locator)?;
         let root = self.clone();
@@ -258,28 +207,6 @@ fn retire_directory(backups: &StdFile, name: &CStr) -> Result<(), Error> {
     }
     sync(&parent)?;
     unlink_at(backups, name, libc::AT_REMOVEDIR)
-}
-
-struct PendingFile {
-    key: BackupKey,
-    parents: Vec<StdFile>,
-    armed: bool,
-}
-
-impl PendingFile {
-    fn parent(&self) -> &StdFile {
-        last_parent(&self.parents)
-    }
-}
-
-impl Drop for PendingFile {
-    fn drop(&mut self) {
-        // The file holds ciphertext even if the task or its reader stops.
-        // A process stop leaves its exact path for retry or retirement.
-        if self.armed && remove_file(self.parent(), &self.key.pending).is_ok() {
-            let _ = sync(self.parent());
-        }
-    }
 }
 
 /// Publish Fleet's marker only after the worker has initialized and verified its locks.
@@ -449,40 +376,31 @@ struct BackupKey {
 
 impl BackupKey {
     fn new(locator: &Locator) -> Result<Self, Error> {
-        let mut parts = locator.key().split('/');
-        match (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) {
-            (
-                Some("system"),
-                Some("backups"),
-                Some(generation),
-                Some(kind @ ("database" | "managed" | "manifest")),
-                Some(name),
-                None,
-            ) if uuid_segment(generation) && uuid_segment(name) => {
-                let component = |name: &str| CString::new(name).map_err(|_| Error::Forbidden);
-                Ok(Self {
-                    parents: [
-                        c"system".into(),
-                        c"backups".into(),
-                        component(generation)?,
-                        component(kind)?,
-                    ],
-                    name: component(name)?,
-                    pending: component(&format!("{name}.pending"))?,
-                })
-            }
-            _ => Err(Error::Forbidden),
+        let path = locator
+            .key()
+            .strip_prefix("system/backups/")
+            .ok_or(Error::Forbidden)?;
+        let (generation, path) = path.split_once('/').ok_or(Error::Forbidden)?;
+        let (kind, name) = path.split_once('/').ok_or(Error::Forbidden)?;
+        if !uuid_segment(generation)
+            || !uuid_segment(name)
+            || !matches!(kind, "database" | "managed" | "manifest")
+        {
+            return Err(Error::Forbidden);
         }
+        let component = |name: &str| CString::new(name).map_err(|_| Error::Forbidden);
+        Ok(Self {
+            parents: [
+                c"system".into(),
+                c"backups".into(),
+                component(generation)?,
+                component(kind)?,
+            ],
+            name: component(name)?,
+            pending: component(&format!("{name}.pending"))?,
+        })
     }
 }
-
 fn uuid_segment(part: &str) -> bool {
     Uuid::parse_str(part).is_ok_and(|id| id.to_string() == part)
 }

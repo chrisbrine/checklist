@@ -7,15 +7,106 @@ let package = Package(
     products: [.executable(name: "ChecklistApp", targets: ["ChecklistApp"])],
     targets: [
         .target(name: "ChecklistTransport", path: "Sources/ChecklistApp/Transport"),
+        .target(name: "ChecklistStyle", path: "Sources/ChecklistApp/Style"),
+        .target(
+            name: "ChecklistOwner",
+            dependencies: ["ChecklistTransport", "ChecklistStyle"],
+            path: "Sources/ChecklistApp",
+            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
+                      "Capture", "Overview", "Activity", "Media", "ProjectSettings", "Settings", "Storage"],
+            sources: ["NeedsYou", "OwnerActions", "Evidence"]
+        ),
+        .target(
+            name: "ChecklistWatchCore",
+            dependencies: ["ChecklistTransport", "ChecklistOwner"],
+            path: "Sources/ChecklistApp/Tickets/Model"
+        ),
+        .target(
+            name: "ChecklistCapture",
+            dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner"],
+            path: "Sources/ChecklistApp/Capture"
+        ),
+        .target(
+            name: "ChecklistQuickCapture",
+            dependencies: ["ChecklistCapture", "ChecklistStyle"],
+            path: "Sources/ChecklistApp/App/QuickCapture"
+        ),
+        .target(
+            name: "ChecklistNativeHandoff",
+            dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/NativeHandoff"
+        ),
+        .target(
+            name: "ChecklistGroups",
+            dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/Tickets/Groups"
+        ),
+        .target(
+            name: "ChecklistTicketActions",
+            dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/Tickets/Actions"
+        ),
+        .target(
+            name: "ChecklistListOptions",
+            dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/Tickets/ListOptions"
+        ),
+        .target(
+            name: "ChecklistWorkReview",
+            dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/Tickets/WorkReview"
+        ),
+        .target(
+            name: "ChecklistDetailFeatures",
+            dependencies: ["ChecklistWatchCore", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport", "ChecklistCapture"],
+            path: "Sources/ChecklistApp/Tickets/DetailFeatures"
+        ),
+        .target(
+            name: "ChecklistOverview",
+            dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner", "ChecklistWatchCore"],
+            path: "Sources/ChecklistApp",
+            exclude: ["App", "Connection", "Agents", "Tickets", "Epics", "ProjectInfo", "NativeHandoff", "Style", "Transport",
+                      "NeedsYou", "OwnerActions", "Evidence", "Capture", "Media", "ProjectSettings", "Settings", "Storage"],
+            sources: ["Overview", "Activity"]
+        ),
+        .target(
+            name: "ChecklistProjectSettings",
+            dependencies: ["ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/ProjectSettings"
+        ),
+        .target(
+            name: "ChecklistPreferences",
+            dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner"],
+            path: "Sources/ChecklistApp",
+            exclude: ["Activity", "Agents", "App", "Capture", "Connection", "Epics", "Evidence", "Media",
+                      "NativeHandoff", "NeedsYou", "Overview", "OwnerActions", "ProjectInfo", "ProjectSettings",
+                      "Style", "Tickets", "Transport"],
+            sources: ["Settings", "Storage"]
+        ),
+        .target(
+            name: "ChecklistMedia",
+            dependencies: ["ChecklistOwner", "ChecklistStyle", "ChecklistTransport"],
+            path: "Sources/ChecklistApp/Media"
+        ),
         .executableTarget(
             name: "ChecklistApp",
-            dependencies: ["ChecklistTransport"],
+            dependencies: ["ChecklistTransport", "ChecklistStyle", "ChecklistOwner",
+                           "ChecklistWatchCore", "ChecklistCapture", "ChecklistOverview", "ChecklistQuickCapture",
+                           "ChecklistNativeHandoff", "ChecklistGroups", "ChecklistTicketActions", "ChecklistListOptions",
+                           "ChecklistWorkReview", "ChecklistDetailFeatures", "ChecklistProjectSettings",
+                           "ChecklistPreferences", "ChecklistMedia"],
             path: "Sources/ChecklistApp",
-            exclude: ["Transport"]
+            exclude: ["Transport", "Style", "NeedsYou", "OwnerActions", "Evidence", "Tickets/Model", "Capture", "Overview",
+                      "Activity", "App/QuickCapture", "NativeHandoff", "Tickets/Groups", "Tickets/Actions",
+                      "Tickets/ListOptions", "Tickets/WorkReview", "Tickets/DetailFeatures",
+                      "ProjectSettings", "Settings", "Storage", "Media"]
         ),
         .testTarget(
             name: "ChecklistWatchTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport"]
+            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner",
+                           "ChecklistWatchCore", "ChecklistCapture", "ChecklistOverview", "ChecklistQuickCapture",
+                           "ChecklistGroups", "ChecklistTicketActions", "ChecklistListOptions", "ChecklistWorkReview",
+                           "ChecklistDetailFeatures"]
         ),
         .testTarget(
             name: "ChecklistTransportTests",
@@ -23,16 +114,25 @@ let package = Package(
         ),
         .testTarget(
             name: "ChecklistOwnerActionsTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport"],
+            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner", "ChecklistStyle", "ChecklistMedia"],
             resources: [.copy("Fixtures/mixed-draft-publication.json")]
         ),
         .testTarget(
             name: "ChecklistAgentsTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport"]
+            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner"]
         ),
         .testTarget(
             name: "ChecklistNativeHandoffTests",
-            dependencies: ["ChecklistApp", "ChecklistTransport"]
+            dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner",
+                           "ChecklistWatchCore", "ChecklistNativeHandoff"]
+        ),
+        .testTarget(
+            name: "ChecklistProjectSettingsTests",
+            dependencies: ["ChecklistProjectSettings", "ChecklistOwner", "ChecklistStyle", "ChecklistTransport"]
+        ),
+        .testTarget(
+            name: "ChecklistStorageSettingsTests",
+            dependencies: ["ChecklistPreferences", "ChecklistOwner", "ChecklistTransport"]
         ),
     ]
 )

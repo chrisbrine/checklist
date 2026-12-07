@@ -3,14 +3,14 @@ mod delivery;
 mod observations;
 use checklist_domain::identity::Digest;
 use checklist_store_admission::{Caller, IssuerKind, Scope, check_caller};
-use checklist_store_core::Error;
+use checklist_store_core::{AuthError, Error};
 pub use checklist_store_native::desktop::{
     ClaudeStatus, DeliveryResult, DesktopProvider, FailedObservationWrite, Followup, LeaseAction,
     Observation, ObservationFailureReceipt, OpenOutcome, ProcessProof, RegistryProof, RelayResult,
     Target,
 };
 pub use delivery::{desktop_lease, desktop_result};
-pub use observations::{desktop_closure, desktop_observation};
+pub use observations::desktop_observation;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 /// Captured inside the authenticated façade boundary; data is never an auth credential.
@@ -36,10 +36,16 @@ impl CallerSnapshot {
 }
 pub struct DesktopTransaction {
     pub tx: Transaction<'static, Postgres>,
-    pub machine: CallerSnapshot,
     pub epoch: i64,
 }
 pub trait NativePolicy: Send + Sync {
+    /// Verify the presented bearer after taking the route's project fences.
+    fn require_machine_access(
+        &self,
+        db: &mut PgConnection,
+        epoch: i64,
+    ) -> impl Future<Output = Result<CallerSnapshot, AuthError>> + Send;
+
     fn require_worker_action(
         &self,
         db: &mut PgConnection,

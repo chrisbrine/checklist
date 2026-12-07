@@ -1,11 +1,13 @@
 import ChecklistTransport
 import SwiftUI
 
-struct OwnerNoteView: View {
+public struct OwnerNoteView: View {
     let subject: NoteSubject
     let client: ChecklistClient
     let didSend: () -> Void
+    let attachments: [OwnerNoteAttachment]
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.ownerNoteDeliveryChanged) private var deliveryChanged
     @State private var destination: OwnerNoteDestination?
     @State private var prior: [WatchValue] = []
     @State private var bodyText = ""
@@ -21,7 +23,19 @@ struct OwnerNoteView: View {
     @State private var mentionChoices: [Int64: Int] = [:]
     @State private var pendingMentionID: String?
 
-    var body: some View {
+    public init(subject: NoteSubject, client: ChecklistClient, didSend: @escaping () -> Void) {
+        self.init(subject: subject, client: client, attachments: [], didSend: didSend)
+    }
+
+    package init(subject: NoteSubject, client: ChecklistClient, attachments: [OwnerNoteAttachment],
+                 didSend: @escaping () -> Void) {
+        self.subject = subject
+        self.attachments = attachments
+        self.client = client
+        self.didSend = didSend
+    }
+
+    public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(subject.field == "task_id" ? "Add note" : "Add Triage note").font(.title2)
             if let destination {
@@ -50,7 +64,7 @@ struct OwnerNoteView: View {
         .padding()
         .frame(minWidth: 440, idealWidth: 530)
         .task { await refresh() }
-        .onChange(of: Data(bodyText.utf8).ownerDigest) { _, _ in clearMentions() }
+        .onChange(of: Data(noteBody.utf8).ownerDigest) { _, _ in clearMentions() }
         .onChange(of: shouldPrepareMentions) { _, _ in clearMentions() }
         .confirmationDialog("Send this note?", isPresented: $confirming) {
             Button("Sign and send") { Task { await submit() } }
@@ -110,8 +124,16 @@ struct OwnerNoteView: View {
         }
     }
 
+    private var companion: OwnerNoteCompanion? {
+        guard correction.isEmpty, !attachments.isEmpty, !bodyText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else { return nil }
+        return OwnerNoteCompanion(text: bodyText, attachments: attachments)
+    }
+
+    private var noteBody: String { companion?.body ?? bodyText }
+
     private var shouldPrepareMentions: Bool {
-        subject.field == "task_id" && correction.isEmpty && !direction && route == "all" && bodyText.contains("@")
+        subject.field == "task_id" && correction.isEmpty && !direction && route == "all" && noteBody.contains("@")
     }
 
     @ViewBuilder private var mentionControls: some View {
@@ -195,10 +217,10 @@ struct OwnerNoteView: View {
                 direction: newNote && direction, correction: newNote ? nil : correction,
                 retraction: !newNote && retraction
             )
-            let action = try destination.action(body: bodyText, routing: routing,
-                                                mentions: shouldPrepareMentions ? mentions : nil, client: client)
+            let action = try destination.action(body: noteBody, routing: routing,
+                                                mentions: shouldPrepareMentions ? mentions : nil, client: client, companion: companion)
             result = try await action.send(using: client, scope: client.currentScope())
-            if case .committed = result { didSend() }
+            publishResult()
         } catch { issue = ownerIssue(error) }
     }
 
@@ -214,7 +236,7 @@ struct OwnerNoteView: View {
                 result = try await OwnerResult.recover(pending, project: subject.id.project, using: client, scope: scope)
             } else {
                 let selections = mentions?.matches.compactMap { $0.selection(mentionChoices[$0.id]) } ?? []
-                let action = try destination.prepareMentions(body: bodyText, selections: selections, client: client)
+                let action = try destination.prepareMentions(body: noteBody, selections: selections, client: client)
                 result = try await action.send(using: client, scope: scope)
             }
             switch result {
@@ -223,7 +245,7 @@ struct OwnerNoteView: View {
             case .committed(_, let data):
                 pendingMentionID = nil
                 mentionChoices = [:]
-                mentions = try OwnerNoteMentions(data, subject: subject, body: bodyText)
+                mentions = try OwnerNoteMentions(data, subject: subject, body: noteBody)
             }
         } catch { issue = ownerIssue(error) }
     }
@@ -235,7 +257,24 @@ struct OwnerNoteView: View {
         do {
             issue = nil
             result = try await OwnerResult.recover(id, project: subject.id.project, using: client, scope: client.currentScope())
-            if case .committed = result { didSend() }
+            publishResult()
         } catch { issue = ownerIssue(error) }
     }
+
+    private func publishResult() {
+        guard case let .committed(_, data) = result else { return }
+        didSend()
+        if let id = data["message_id"].string { deliveryChanged.send(subject, id) }
+    }
+
+}
+
+
+package struct OwnerNoteDeliveryChanged {
+    let send: (NoteSubject, String) -> Void
+    package init(send: @escaping (NoteSubject, String) -> Void) { self.send = send }
+}
+
+package extension EnvironmentValues {
+    @Entry var ownerNoteDeliveryChanged = OwnerNoteDeliveryChanged { _, _ in }
 }

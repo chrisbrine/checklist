@@ -31,18 +31,18 @@ and the production bundle switch in phase 10.
 - Use the existing capture, team signing, strictly verified staging and
   rollback-bundle route from `script/build_and_run.sh` and its signer guard.
   Give the new package its own stage entry point using the same signing identity
-  selection and manifest checks. Sign nested CLI code before the app. Add and
-  verify the signed app's device-only Keychain access and production access group.
+  selection and manifest checks. Sign nested CLI code before the app. Verify
+  the signed app's private file store and device-only Secure Enclave key.
   A team-signed production install requires a matching team-signed replacement.
-- In phases 5–8, use a distinct development bundle ID, Keychain access group,
+- In phases 5–8, use a distinct development bundle ID, app data root,
   preferences, endpoint and machine-host registration with disposable servers
   and synthetic projects.
 - In phase 9, run the exact production-signed bundle with its production ID
   and entitlements on an isolated supported Mac or test account. That environment
   must have no access to the working installation, its service or store, its
-  Keychain items or its host registrations. Use clean credentials, a disposable
+  credential files or its host registrations. Use clean credentials, a disposable
   server and synthetic projects. Exercise owner pairing, a presence-bound signed
-  write, Keychain access across relaunch and wrong-origin refusal on that bundle.
+  write, private credential access across relaunch and wrong-origin refusal on that bundle.
   Record the signed bundle digest reviewed by 9A and the staged digest qualified
   by 9B. Use the same digest method over the full signed bundle, including
   nested code and signed metadata, at each step.
@@ -122,17 +122,25 @@ pane. Show revision and provenance where the response supplies them.
 
 ```text
 Project info                      [Back] [Close]
-Identity · workspace label · archive state
+Identity · workspace label · archive state              [Project Settings…]
 Effective rules · statuses · tags · routing · retention
 [Agents may change this project's rules and settings]   [Apply]
 ```
 
+Project Settings lets the owner edit the name, future ticket key prefix, symbol
+and accent through signed `project_edit`, and choose or clear an image through
+signed `project_icon_import` and `project_icon_clear`. Each command uses the
+current project revision. Agents can also use those commands within their
+project grants and effective policy. An image requires an authorized read of the
+stored icon. Use the selected symbol and accent when the image is unavailable.
+
 Use `GET /v1/projects/{project_id}/settings`, `/policy` and `/taxonomy` under
-the same project path. Only the `agent_rule_changes` control is editable. Submit
-that field through signed `project_settings_save` with the existing revision
-preconditions and field-level auth. The server copies the complete current policy
-and records the new switch value in its next revision. A revision exposes the
-same policy while current and after a later save.
+the same project path. Effective settings are read-only apart from the
+`agent_rule_changes` switch. Submit that field through signed
+`project_settings_save` with the existing revision preconditions and field-level
+auth. The server copies the complete current policy and records the new switch
+value in its next revision. A revision exposes the same policy while current and
+after a later save.
 
 ### Ticket detail and file inspection
 
@@ -401,7 +409,8 @@ or operator routes do not gain agent authority. See the
 | Review requirements editing, enqueue/retry review, start reviewer or finish accepted ticket | **Agents** via `project_settings_save` or `task_edit` for requirements; `review_request`, `work_claim`, `review_record`, `task_complete` for execution. |
 | Review targets and outcomes, findings and explicit waivers, reports, measured/test/playtest evidence | **Merge** evidence, prior targets, findings and verdicts into ticket evidence and assigned owner review. Agent waiver uses `finding_waive` only where permitted. Keep a signed owner waiver with exact finding and reason only when explicitly needed for owner decision. |
 | Needs You Requests/Your tickets, dock count, answer/check/file forms, snooze, cancel, historical replies | **Keep** the request and decision flow, including snoozed work and prior responses. **Merge** owner review, approvals and assigned verification into the same inbox. **Drop** the general owner implementation list and its count. |
-| Project Settings Identity/Work/Storage, icon picker, rules/pinned decisions, routing/work health, templates/defaults, archive settings, status/tag admin | **Merge** effective values into read-only Project info. **Agents** via `project_edit`, `project_icon_import`, `project_icon_clear`, `project_settings_save`, `policy_propose`/`policy_apply`, `status_create`/`status_edit`/`status_retire`, `tag_create`/`tag_edit`/`tag_retire`, and `archive_storage_settings`. **Keep** the signed `agent_rule_changes` switch. Workspace rebinds still require verified enrollment. |
+| Project Settings identity and icon picker | **Keep** owner editing in the app. Owners and agents use `project_edit`, `project_icon_import` and `project_icon_clear` with their respective project authorization. Workspace rebinds still require verified enrollment. |
+| Project Settings Work/Storage, rules/pinned decisions, routing/work health, templates/defaults, archive settings, status/tag admin | **Merge** effective values into read-only Project info. **Agents** via `project_settings_save`, `policy_propose`/`policy_apply`, `status_create`/`status_edit`/`status_retire`, `tag_create`/`tag_edit`/`tag_retire`, and `archive_storage_settings`. **Keep** the signed `agent_rule_changes` switch. |
 | Project Activity, external file evidence and cleanup receipts | **Merge** scoped history, evidence and relevant receipts into ticket/Triage detail. Remove the independent Activity destination. |
 | General Settings, local store Finder, desktop alert preferences, diagnostics export | **Merge** Connection, text size/sidebar and the actionable dock badge. **Drop** local store controls, desktop alert routing and diagnostics export from the app. Needs You works without desktop notifications. Authorized agents can use `diagnostics_summary`. |
 | Installation-wide orchestrator settings | **Merge** the designation read into Connection. Use `orchestrator_designation_apply_answer` through MCP for eligible application of the exact verified owner response. Keep designation/revocation as explicit signed owner security decisions, separate from project Triages. |
@@ -475,7 +484,7 @@ origin override. Use system TLS verification with the installed Fleet CA.
 Accept only an origin. Pairing and authenticated requests must stay on it.
 The URL selects an endpoint. Pairing and proof follow [auth](auth.md#owner-devices)
 and [command recovery](api.md#command-identity-and-recovery). Keep the
-refresh credential in Keychain. Require user presence for owner signing and
+refresh credential in the private owner device record. Require user presence for owner signing and
 owner refresh in the first release.
 
 ### Mac CLI, Claude Desktop, Codex and machine host

@@ -9,13 +9,16 @@ use axum::{
 use checklist_domain::identity::identifier_valid;
 use checklist_object_operations::versions::{
     Authority, Issuer, Objects,
-    missing::{self, Lists, Observation, Selection},
+    missing::{self, Census, Observation, Selection},
 };
 use checklist_store_core::{AuthError, Error, Identity, Lane, check_identity};
 use checklist_store_runtime::identity::IdentityService;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
+mod inventory;
+mod report;
+use report::{Lists, report};
 
 pub const ATTACHMENT_MISSING_LIST_PATH: &str = "/v1/queries/attachment_missing_list";
 pub const ATTACHMENT_MISSING_SETTLE_PATH: &str = "/v1/commands/attachment_missing_settle";
@@ -63,7 +66,7 @@ struct CensusQuery {
 async fn census(routes: Routes, request: Request, original: bool) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let caller = Caller::authenticate(&routes.commands.identity, &parts.headers).await?;
+        let access = Caller::bearer(&parts.headers)?;
         let Query(query) =
             Query::<CensusQuery>::try_from_uri(&parts.uri).map_err(|_| Failure::invalid())?;
         let mut args = serde_json::to_value(&query).map_err(|_| Failure::invalid())?;
@@ -73,7 +76,7 @@ async fn census(routes: Routes, request: Request, original: bool) -> Response {
         let key = (!original).then_some(&routes.cursor_key);
         let data = routes
             .commands
-            .missing_census(caller.access, &query.project_id, args, key)
+            .missing_census(access, &query.project_id, args, key)
             .await?;
         Ok(json!({"data":data}))
     }
@@ -108,6 +111,17 @@ impl ObjectCommands {
         args: Value,
         key: Option<&[u8; 32]>,
     ) -> Result<Value, Failure> {
+        let list = Lists::parse(args, key.is_none())?;
+        missing::run_census(self.inspect_census(access, project, list, key)).await
+    }
+
+    async fn inspect_census(
+        &self,
+        access: &str,
+        project: &str,
+        list: Lists,
+        key: Option<&[u8; 32]>,
+    ) -> Result<Value, Failure> {
         let method = if key.is_some() {
             "storage_missing_list"
         } else {
@@ -120,24 +134,27 @@ impl ObjectCommands {
             capability: method,
             write: false,
         };
-        let list = Lists::parse(args, key.is_none())?;
-        let mut db = self.census_snapshot(&scope).await?;
-        let page = missing::census(
-            &self.objects,
-            &mut db,
-            project,
-            (&scope.authority, &issuer),
-            list,
-            key,
-        )
-        .await;
-        let committed = db.commit().await.map_err(Error::from);
+        let census = Census::new(project, (&scope.authority, &issuer), list.criteria(), key)?;
+        let inventory = missing::census_within(2, async {
+            let mut db = self.census_snapshot(&scope).await?;
+            let inventory = inventory::read(
+                &mut db,
+                project,
+                key.is_none(),
+                list.include_global,
+                census.start(),
+            )
+            .await?;
+            db.commit().await.map_err(Error::from)?;
+            Ok::<_, Failure>(inventory)
+        })
+        .await?;
+        let page = census.inspect(inventory, &self.objects).await;
         let current = self.census_scope(access, project, method).await?;
         if scope != current {
             return Err(Error::Unauthorized.into());
         }
-        committed?;
-        Ok(page?)
+        Ok(report(project, key.is_none(), list.include_global, page?))
     }
 
     async fn census_scope(
@@ -182,7 +199,7 @@ impl ObjectCommands {
         // Keep inventory on the verified store view without locking the
         // bearer, issuer, workspace or project grants during object HEADs.
         let mut db = self.transaction().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        sqlx::raw_sql("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY; SET LOCAL statement_timeout='1500ms'")
             .execute(&mut *db)
             .await
             .map_err(Error::from)?;

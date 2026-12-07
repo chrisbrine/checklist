@@ -88,7 +88,7 @@ fn pending_closed() -> io::Error {
     )
 }
 
-fn proof_catalog(id: Value) -> Value {
+pub fn proof_catalog(id: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{
         "name":CONVERSATION_PROOF_TOOL,
         "description":"Return the sealed challenge from Checklist on this conversation.",
@@ -122,11 +122,7 @@ pub async fn serve_proven_channel(
     mut verify_binding: impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     options: ChannelOptions<'_>,
 ) -> io::Result<()> {
-    let mut io = BrokerIo {
-        reader,
-        writer,
-        buffer: Vec::new(),
-    };
+    let mut io = BrokerIo::new(reader, writer);
     serve_admitted(
         machine,
         enrolled,

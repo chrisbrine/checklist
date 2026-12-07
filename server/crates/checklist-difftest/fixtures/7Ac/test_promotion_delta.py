@@ -1,9 +1,11 @@
 """Verify authority and replay changes independently of the promotion command."""
 
 from copy import deepcopy
+from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
 from evidence import Refusal, canonical, sha
+from postgres import projection_digest
 from promotion_delta import compare_replay, validate_owner, verify_approval, verify_promotion
 from test_verify import Fixture, HEX
 from verify import require_current_graph
@@ -16,6 +18,24 @@ DEADLINE = "2026-12-31T20:00:01Z"
 
 
 class PromotionDelta(Fixture):
+    def test_projection_digest_uses_v8_and_decimal_part_sizes(self):
+        destination = {"server": "fixture-server", "incarnation": "fixture-target", "build": "ab" * 32}
+        bundle = SimpleNamespace(
+            manifest_sha="cd" * 32,
+            manifest={"source_snapshot_id": "ef" * 32, "sqlite_event_high_water": "9007199254740993"},
+            files={
+                "records/fixture.ndjson": {"sha256": "34" * 32, "record_count": 3, "bytes": 200},
+                "managed/fixture": {"sha256": "12" * 32, "record_count": 0, "bytes": "9007199254740993"},
+            },
+        )
+        basis = [
+            "checklist-move-projection-v9", destination | {"build": [0xab] * 32},
+            [0xcd] * 32, [0xef] * 32, "9007199254740993",
+            [["managed/fixture", [0x12] * 32, "0", "9007199254740993"],
+             ["records/fixture.ndjson", [0x34] * 32, "3", "200"]],
+        ]
+        self.assertEqual(projection_digest(bundle, destination), sha(canonical(basis)))
+
     def owner(self):
         key = "04" + "01" * 64
         recovery = "04" + "02" * 64

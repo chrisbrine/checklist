@@ -1,107 +1,35 @@
 mod pending;
+mod shared;
+pub(crate) use shared::SharedPeer;
 
 use super::{Protected, check_origin, verify, workspace};
+pub(crate) use checklist_cli_host::shim::supervised::{PeerPin as Peer, pin_digest, socket_pin};
 use checklist_cli_host::{
     Control,
-    shim::supervised::{
-        CLI_PATH, SOCKET_PATH, SignedProcess, isolated_workload_peer, signed_socket_peer,
-    },
+    shim::supervised::{CLI_PATH, signed_socket_peer},
 };
 use checklist_client::commands::{
-    BrokerBinding, ConversationProofTarget, Digest, Machine,
+    BrokerBinding, ConversationProofTarget, Machine,
     mcp::channel::{ChannelOptions, serve_proven_channel, serve_with_workspace_and_source},
 };
-use serde::Deserialize;
 use serde_json::Value;
 use std::{
     future::{Future, poll_fn},
     io,
-    os::fd::AsRawFd,
     path::Path,
     pin::pin,
     sync::Arc,
     task::Poll,
     time::Duration,
 };
+#[cfg(test)]
+use tokio::net::UnixStream;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf, UCred},
-    },
+    net::unix::{OwnedReadHalf, OwnedWriteHalf, UCred},
     sync::{Notify, mpsc, oneshot},
     time::timeout,
 };
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Peer {
-    channel_pin: (i32, u64),
-    gid: u32,
-    start: (u64, u64),
-    code_hash: [u8; 20],
-}
-
-impl Peer {
-    pub(super) fn verify(
-        &self,
-        socket: &UnixStream,
-        pid: i32,
-        uid: u32,
-        pending: Option<&ConversationProofTarget>,
-    ) -> io::Result<()> {
-        if self.channel_pin != socket_pin(socket)?
-            || socket.local_addr()?.as_pathname() != Some(Path::new(SOCKET_PATH))
-            || socket.peer_cred()?.gid() != self.gid
-            || self.gid == 0
-        {
-            return Err(refused());
-        }
-        let process = isolated_workload_peer(socket)?;
-        if (
-            process.pid,
-            process.uid,
-            process.gid,
-            process.started,
-            process.code_hash,
-        ) != (pid, uid, self.gid, self.start, self.code_hash)
-        {
-            return Err(refused());
-        }
-        if let Some(pending) = pending
-            && pending.channel_pin != pin_digest(self.channel_pin, &process)?
-        {
-            return Err(refused());
-        }
-        Ok(())
-    }
-}
-
-pub(crate) fn pin_digest(pin: (i32, u64), process: &SignedProcess) -> io::Result<Digest> {
-    Digest::canonical(&(
-        pin,
-        process.pid,
-        process.uid,
-        process.gid,
-        process.started,
-        process.code_hash,
-    ))
-    .map_err(io::Error::other)
-}
-
-pub(crate) fn socket_pin(socket: &UnixStream) -> io::Result<(i32, u64)> {
-    let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: the open socket and the output buffer remain valid.
-    if unsafe { libc::fstat(socket.as_raw_fd(), stat.as_mut_ptr()) } != 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: fstat returned success.
-    let stat = unsafe { stat.assume_init() };
-    if stat.st_ino == 0 {
-        return Err(refused());
-    }
-    Ok((stat.st_dev, stat.st_ino))
-}
 
 pub(super) fn supervisor(control: &Control) -> io::Result<()> {
     if control.owner != 0 {
@@ -235,29 +163,6 @@ pub(super) async fn verify_control(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn mac_supervisor_substituted_descriptor_has_a_different_socket_pin() {
-        let (original, _peer) = UnixStream::pair().unwrap();
-        let (replacement, _other_peer) = UnixStream::pair().unwrap();
-        assert_ne!(
-            socket_pin(&original).unwrap(),
-            socket_pin(&replacement).unwrap()
-        );
-    }
-
-    #[tokio::test]
-    async fn mac_supervisor_socketpair_is_not_an_accepted_workload_connection() {
-        let (original, _peer) = UnixStream::pair().unwrap();
-        let peer = Peer {
-            channel_pin: socket_pin(&original).unwrap(),
-            gid: original.peer_cred().unwrap().gid(),
-            start: (1, 2),
-            code_hash: [1; 20],
-        };
-        assert!(peer.verify(&original, 1000, 501, None).is_err());
-        assert_eq!(original.local_addr().unwrap().as_pathname(), None);
-    }
 
     #[tokio::test]
     async fn mac_supervisor_private_control_rejects_nonroot_before_signature() {

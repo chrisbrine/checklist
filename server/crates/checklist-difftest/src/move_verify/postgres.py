@@ -4,7 +4,9 @@ from contextlib import contextmanager
 import os
 import subprocess
 
-from evidence import MAX_LINE, canonical, decode, exact, require, sha
+from evidence import canonical, decode, exact, require, sha
+from move_limits import LIMITS
+from move_progress import pulse
 
 
 SESSION_DEADLINES = ("transaction_timeout", "statement_timeout", "lock_timeout",
@@ -12,7 +14,8 @@ SESSION_DEADLINES = ("transaction_timeout", "statement_timeout", "lock_timeout",
 TRANSPORT_TIMERS = ("tcp_keepalives_idle", "tcp_keepalives_interval", "tcp_keepalives_count",
                     "tcp_user_timeout", "client_connection_check_interval")
 MOVE_TIMEOUTS = SESSION_DEADLINES + TRANSPORT_TIMERS
-CLIENT_DEFAULTS = "connect_timeout=10 keepalives=1 keepalives_idle=0 keepalives_interval=0 keepalives_count=0 tcp_user_timeout=0"
+# Explicit zero keepalive intervals can fail in libpq's Linux socket setup.
+CLIENT_DEFAULTS = "connect_timeout=10 keepalives=0 tcp_user_timeout=0"
 MOVE_FORMAT = {
     "array_nulls": "on", "backslash_quote": "safe_encoding", "bytea_output": "hex", "client_encoding": "UTF8",
     "datestyle": "ISO,MDY", "extra_float_digits": "1", "intervalstyle": "postgres", "lc_monetary": "C",
@@ -49,11 +52,13 @@ class Postgres:
         self.serial += 1
         end = f"move_verify_end_{self.serial}".encode()
         self.send(sql + ";\n\\echo " + end.decode())
-        while data := self.process.stdout.readline(2 * MAX_LINE + 8192):
+        limit = LIMITS["verifier_row_bytes"]
+        while data := self.process.stdout.readline(limit + 1):
             if data.rstrip(b"\n") == end:
                 return
-            require(data.endswith(b"\n"), "PostgreSQL evidence frame exceeds its bound")
+            require(len(data) <= limit and data.endswith(b"\n"), "PostgreSQL evidence frame exceeds its bound")
             yield decode(data)
+            pulse("postgres-readback", "rows", every=4096)
         require(False, "PostgreSQL verification query failed")
 
     def one(self, sql):
@@ -84,6 +89,7 @@ def postgres():
                 for name, value in settings.items()))
             expected = dict.fromkeys(SESSION_DEADLINES, "0") | MOVE_FORMAT | {
                 "datestyle": "ISO, MDY", "search_path": "pg_catalog, pg_temp",
+                "server_encoding": "UTF8",
             }
             checks = " AND ".join(f"current_setting('{name}')={literal(value)}" for name, value in expected.items())
             require(read.one(f"SELECT to_jsonb({checks})") is True, "destination cannot pin move session settings")
@@ -183,10 +189,10 @@ def verify_journal(db, bundle, destination):
 
 def projection_digest(bundle, destination):
     target = destination_statement(destination)
-    parts = [[key, list(bytes.fromhex(part["sha256"])), str(part["record_count"]), part["bytes"]]
+    parts = [[key, list(bytes.fromhex(part["sha256"])), str(part["record_count"]), str(part["bytes"])]
              for key, part in sorted(bundle.files.items())]
     return sha(canonical([
-        "checklist-move-projection-v6", target, list(bytes.fromhex(bundle.manifest_sha)),
+        "checklist-move-projection-v9", target, list(bytes.fromhex(bundle.manifest_sha)),
         list(bytes.fromhex(bundle.manifest["source_snapshot_id"])), bundle.manifest["sqlite_event_high_water"], parts,
     ]))
 

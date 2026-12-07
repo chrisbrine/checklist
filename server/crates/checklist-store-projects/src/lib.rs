@@ -6,17 +6,16 @@ use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-macro_rules! sql_project {
+macro_rules! project_fields {
     () => {
-        "SELECT details || jsonb_strip_nulls(jsonb_build_object(
+        "details || jsonb_strip_nulls(jsonb_build_object(
     'id',id,'project_id',id,'name',name,'key_prefix',key_prefix,'revision',revision,
     'archived',archived,'policy_revision',policy_revision,'settings_revision',settings_revision,
     'context_revision',context_revision,'taxonomy_revision',taxonomy_revision,
     'next_number',next_ticket_number,'next_epic_number',next_epic_number,
     'next_triage_number',next_triage_number,'created_at',created_at,'updated_at',updated_at,
     'policy',COALESCE(details->'policy','{}'::jsonb) ||
-        jsonb_build_object('agent_rule_changes',agent_rule_changes)))
-    FROM checklist.projects"
+        jsonb_build_object('agent_rule_changes',agent_rule_changes)))"
     };
 }
 
@@ -140,23 +139,33 @@ pub fn new_id() -> String {
 }
 
 pub async fn project(db: &mut PgConnection, pid: &str) -> Result<Value, Error> {
-    sqlx::query_scalar(concat!(sql_project!(), " WHERE id=$1"))
-        .bind(pid)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::NotFound)
+    sqlx::query_scalar(concat!(
+        "SELECT ",
+        project_fields!(),
+        " FROM checklist.projects WHERE id=$1"
+    ))
+    .bind(pid)
+    .fetch_optional(db)
+    .await?
+    .ok_or(Error::NotFound)
 }
 
 pub async fn project_list(
     db: &mut PgConnection,
     grants: &[(String, i64)],
 ) -> Result<Vec<Value>, Error> {
-    let ids = grants.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>();
+    let (ids, generations): (Vec<_>, Vec<_>) = grants
+        .iter()
+        .map(|(id, generation)| (id.as_str(), *generation))
+        .unzip();
     Ok(sqlx::query_scalar(concat!(
-        sql_project!(),
-        " WHERE id=ANY($1::text[]) ORDER BY storage_order LIMIT 10001"
+        "SELECT (",
+        project_fields!(),
+        ") || ",
+        include_str!("project_catalog.sql")
     ))
     .bind(&ids)
+    .bind(&generations)
     .fetch_all(db)
     .await?)
 }

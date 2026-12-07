@@ -18,10 +18,57 @@ fn icon_png_normalizes_size_and_strips_metadata() {
 }
 
 #[test]
-fn icon_png_accepts_four_thousand_ninety_six_pixels_on_both_edges() {
+fn icon_png_accepts_the_exact_decoded_byte_limit() {
     let input = fixture_png(Size(MAX_EDGE, MAX_EDGE), false);
     let output = normalize_project_icon(&input).unwrap();
+    assert!(project_icon_decoded_bytes(&input).unwrap() >= 16 * 1024 * 1024);
     assert_thumbnail(&output, Size(256, 256));
+}
+
+#[test]
+fn icon_refuses_decoded_byte_limit_before_allocating_a_raster() {
+    let mut png = fixture_png(Size(1, 1), false);
+    png[16..20].copy_from_slice(&MAX_EDGE.to_be_bytes());
+    png[20..24].copy_from_slice(&(MAX_EDGE + 1).to_be_bytes());
+    let crc = crc32fast::hash(&png[12..29]);
+    png[29..33].copy_from_slice(&crc.to_be_bytes());
+
+    let sof = PROGRESSIVE_JPEG
+        .windows(2)
+        .position(|bytes| bytes == [0xff, 0xc2])
+        .unwrap();
+    let mut jpeg = PROGRESSIVE_JPEG.to_vec();
+    jpeg[sof + 5..sof + 7].copy_from_slice(&2049_u16.to_be_bytes());
+    jpeg[sof + 7..sof + 9].copy_from_slice(&2048_u16.to_be_bytes());
+
+    let mut lossless = LOSSLESS_WEBP.to_vec();
+    let header = u32::from_le_bytes(lossless[21..25].try_into().unwrap());
+    let header = (header & 0xf000_0000) | (2048 << 14) | 2047;
+    lossless[21..25].copy_from_slice(&header.to_le_bytes());
+
+    let mut canvas = LOSSY_WEBP.to_vec();
+    canvas[24..27].copy_from_slice(&[255, 7, 0]);
+    canvas[27..30].copy_from_slice(&[0, 8, 0]);
+    let start = LOSSY_WEBP
+        .windows(4)
+        .position(|bytes| bytes == b"VP8 ")
+        .unwrap()
+        + 8;
+    let mut lossy = LOSSY_WEBP.to_vec();
+    lossy[start + 6..start + 8].copy_from_slice(&2048_u16.to_le_bytes());
+    lossy[start + 8..start + 10].copy_from_slice(&2049_u16.to_le_bytes());
+
+    for (source, format) in [png, jpeg, lossless, canvas, lossy]
+        .into_iter()
+        .zip(["PNG", "JPEG", "VP8L", "VP8X", "VP8"])
+    {
+        assert_eq!(
+            project_icon_decoded_bytes(&source),
+            Err(IconError::Dimensions),
+            "{format} header"
+        );
+        assert_eq!(normalize_project_icon(&source), Err(IconError::Dimensions));
+    }
 }
 
 #[test]
@@ -59,8 +106,17 @@ fn icon_jpeg_normalizes_progressive_and_grayscale_and_applies_orientation() {
 
 #[test]
 fn icon_webp_normalizes_lossless_and_extended_lossy_alpha() {
-    let lossless = normalize_project_icon(LOSSLESS_WEBP).unwrap();
-    let pixels = assert_thumbnail(&lossless, Size(256, 1));
+    let mut input = Vec::new();
+    image_webp::WebPEncoder::new(&mut input)
+        .encode(
+            &[48, 224, 128, 255].repeat(2048 * 16),
+            2048,
+            16,
+            image_webp::ColorType::Rgba8,
+        )
+        .unwrap();
+    let lossless = normalize_project_icon(&input).unwrap();
+    let pixels = assert_thumbnail(&lossless, Size(256, 2));
     assert_eq!(&pixels[..4], [48, 224, 128, 255]);
     let lossy = normalize_project_icon(LOSSY_WEBP).unwrap();
     let pixels = assert_thumbnail(&lossy, Size(256, 85));
@@ -90,23 +146,27 @@ fn icon_refuses_over_limit_dimensions_in_each_raster_header() {
         .position(|bytes| bytes == [0xff, 0xc2])
         .unwrap();
     let mut jpeg = PROGRESSIVE_JPEG.to_vec();
-    jpeg[sof + 7..sof + 9].copy_from_slice(&4097_u16.to_be_bytes());
+    jpeg[sof + 7..sof + 9].copy_from_slice(&2049_u16.to_be_bytes());
 
     let mut lossless = LOSSLESS_WEBP.to_vec();
     let header = u32::from_le_bytes(lossless[21..25].try_into().unwrap());
-    let header = (header & !0x3fff) | 4096;
+    let header = (header & !0x3fff) | 2048;
     lossless[21..25].copy_from_slice(&header.to_le_bytes());
     let mut canvas = LOSSY_WEBP.to_vec();
-    canvas[24..27].copy_from_slice(&[0, 16, 0]);
+    canvas[24..27].copy_from_slice(&[0, 8, 0]);
     let mut lossy = LOSSY_WEBP.to_vec();
     let start = LOSSY_WEBP
         .windows(4)
         .position(|bytes| bytes == b"VP8 ")
         .unwrap()
         + 8;
-    lossy[start + 6..start + 8].copy_from_slice(&4097_u16.to_le_bytes());
+    lossy[start + 6..start + 8].copy_from_slice(&2049_u16.to_le_bytes());
 
     for source in [png, jpeg, lossless, canvas, lossy] {
+        assert_eq!(
+            project_icon_decoded_bytes(&source),
+            Err(IconError::Dimensions)
+        );
         assert_eq!(normalize_project_icon(&source), Err(IconError::Dimensions));
     }
 }

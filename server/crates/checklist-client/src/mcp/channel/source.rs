@@ -30,6 +30,10 @@ pub trait SourceCapture: Send + Sync + 'static {
     fn verify_launch(&self) -> io::Result<()> {
         Ok(())
     }
+    /// Verify any host-authored metadata needed by this native channel.
+    fn verify_native_request(&self, _method: &str, _frame: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
     fn sign(
         &self,
         _project: &str,

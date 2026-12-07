@@ -5,12 +5,12 @@ use crate::{
     },
     steps::{rows, text},
 };
-use checklist_client::commands::mcp::{Mcp, PROTOCOL};
+use checklist_client::commands::mcp::Mcp;
 use checklist_store_core::{Identity, InitialMode};
 use checklist_store_identity::Credentials;
 use checklist_store_records::importer::{digest, hex};
 use checklist_store_runtime::Store;
-use reqwest::{Method, StatusCode, Url};
+use reqwest::{Method, StatusCode, Url, header};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
@@ -182,9 +182,15 @@ async fn remove_fixture_owner(pool: &PgPool) {
 
 async fn check_public_calls(server: &Assembly, agent: &Credentials, roles: &[&str], name: &str) {
     let mut mcp = Mcp::new(server.session(agent));
-    let initialize = mcp.exchange(json!({"jsonrpc":"2.0","id":1,"method":"initialize",
-        "params":{"protocolVersion":PROTOCOL,"capabilities":{},"clientInfo":{"name":"W2","version":"1"}}})).await;
-    assert_eq!(initialize["result"]["protocolVersion"], PROTOCOL);
+    // The stdio shim negotiates initialize. The public HTTPS MCP route is stateless.
+    let ping = mcp
+        .exchange(json!({"jsonrpc":"2.0","id":1,"method":"ping"}))
+        .await;
+    assert_eq!(
+        ping,
+        json!({"jsonrpc":"2.0","id":1,"result":{}}),
+        "MCP ping reply for {name}"
+    );
     assert_role_tools(&mut mcp, roles).await;
 
     let ticket = call(&mut mcp, "task_get", json!({"key":"FIC-1"})).await;
@@ -241,8 +247,14 @@ async fn check_imported_attachment(server: &Assembly, mcp: &mut Mcp) {
     .await;
     assert_eq!(lease["object_version"], 1);
     let get = send(server.transfer(Method::GET, &lease["transfer"])).await;
-    assert_eq!(get.status(), StatusCode::OK);
-    assert_eq!(response_bytes(get).await, b"7Ab fictional file bytes\n");
+    assert_eq!(get.status(), StatusCode::PARTIAL_CONTENT);
+    let expected = b"7Ab fictional file bytes\n";
+    let size = expected.len();
+    assert_eq!(
+        get.headers()[header::CONTENT_RANGE],
+        format!("bytes 0-{}/{size}", size - 1)
+    );
+    assert_eq!(response_bytes(get).await, expected);
     write(
         mcp,
         "attachment_read_release",

@@ -164,6 +164,7 @@ struct AgentMessageGroup: Identifiable {
 
 struct AgentReads: Sendable {
     let client: ChecklistClient
+    var windowID: UUID? = nil
 
     func computers(project: String?, cursor: String?, generation: String?) async throws -> AgentPage<AgentComputer> {
         let page = try await read(["v1", "agents"], project: project, cursor: cursor, generation: generation)
@@ -191,10 +192,10 @@ struct AgentReads: Sendable {
     }
 
     func messageText(session: String, message: AgentMessage.ID, generation: String?) async throws -> String {
-        try await client.readPlainText(.init(Self.receivedPath(session), arguments: [
+        try await client.readPlainText(ProjectionQuery(Self.receivedPath(session), arguments: [
             .init(name: "project_id", value: message.project),
             .init(name: "message_id", value: message.message),
-        ], projectID: message.project, scopeGeneration: generation, reusable: false))
+        ], projectID: message.project, scopeGeneration: generation, reusable: false).forWorkspaceReader(windowID))
     }
 
     func recipientGeneration(session: String, project: String) async throws -> String {
@@ -221,9 +222,8 @@ struct AgentReads: Sendable {
         var args = arguments + [URLQueryItem(name: "limit", value: String(options.limit))]
         if let project { args.append(.init(name: "project_id", value: project)) }
         if let cursor { args.append(.init(name: "cursor", value: cursor)) }
-        let response = try await client.read(.init(path, arguments: args, projectID: project,
-                                                   scopeGeneration: generation, reusable: options.reusable))
-        guard response.body.count <= 256 * 1024 else { throw ClientError.responseTooLarge }
+        let response = try await client.read(ProjectionQuery(path, arguments: args, projectID: project,
+                                                   scopeGeneration: generation, reusable: options.reusable).forWorkspaceReader(windowID))
         return try response.decode(WatchValue.self)
     }
 }

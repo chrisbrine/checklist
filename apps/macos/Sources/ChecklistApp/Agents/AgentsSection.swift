@@ -1,50 +1,13 @@
 import ChecklistTransport
 import SwiftUI
 
-struct AgentsSection: ViewModifier {
-    let watcher: WatchModel
-    let agents: AgentsModel
-
-    @State private var showAgents = false
-    @Environment(\.scenePhase) private var phase
-
-    func body(content: Content) -> some View {
-        Group {
-            if showAgents {
-                AgentsView(model: agents, watcher: watcher, openTicket: { ticket in
-                    showAgents = false
-                    watcher.open(.ticket(ticket))
-                }, openCurrentWork: { session, project in
-                    watcher.selectProject(project, actualAssignee: session)
-                    showAgents = false
-                })
-            } else {
-                content
-            }
-        }
-        .toolbar {
-            ToolbarItem {
-                Button(showAgents ? "Tickets" : "Agents", systemImage: showAgents ? "tray.full" : "person.2") {
-                    showAgents.toggle()
-                }
-            }
-        }
-        .onChange(of: watcher.status) { _, status in
-            if status == .revoked || status == .authenticationRequired { showAgents = false }
-        }
-        .onChange(of: phase) { _, phase in
-            if showAgents && phase == .active && watcher.status == .current { agents.refresh() }
-        }
-        .onDisappear { agents.hide() }
-    }
-}
-
-private struct AgentsView: View {
+struct AgentsView: View {
     let model: AgentsModel
     let watcher: WatchModel
     let openTicket: (WatchID) -> Void
     let openCurrentWork: (String, WatchID?) -> Void
 
+    @Environment(\.scenePhase) private var phase
     @State private var project: String?
     @State private var preview: Preview?
     @State private var compose: Compose?
@@ -88,19 +51,7 @@ private struct AgentsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("Agents").font(.title2.bold()).accessibilityAddTraits(.isHeader)
-                Spacer()
-                Picker("Project", selection: Binding(get: { project.opaqueID }, set: { project = $0?.rawValue })) {
-                    Text("All Projects").tag(nil as OpaqueID?)
-                    ForEach(projects) { row in Text(row.title).tag(Optional(row.id.project.opaqueID)) }
-                }
-                .fixedSize()
-                Button("Refresh", systemImage: "arrow.clockwise") { model.refresh() }
-                    .keyboardShortcut("r", modifiers: .command)
-                    .disabled(!visible || model.loading)
-            }
-            .padding(14)
+            header
             Divider()
             agentContent
         }
@@ -127,6 +78,9 @@ private struct AgentsView: View {
             if compose?.session.identity != session { compose = nil }
             preview = nil
         }
+        .onChange(of: phase) { _, phase in
+            if phase == .active && visible { model.refresh() }
+        }
         .onDisappear { conceal() }
         .sheet(item: $compose) { form in
             if visible, let client = watcher.client, model.session?.identity == form.session.identity {
@@ -137,6 +91,22 @@ private struct AgentsView: View {
         .sheet(item: $preview) { selection in
             previewSheet(selection)
         }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Agents").checklistFont(.pageTitle).accessibilityAddTraits(.isHeader)
+            Spacer()
+            Picker("Project", selection: Binding(get: { project.opaqueID }, set: { project = $0?.rawValue })) {
+                Text("All Projects").tag(nil as OpaqueID?)
+                ForEach(projects) { row in Text(row.title).tag(Optional(row.id.project.opaqueID)) }
+            }
+            .fixedSize()
+            Button("Refresh", systemImage: "arrow.clockwise") { model.refresh() }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(!visible || model.loading)
+        }
+        .padding(Spacing.section)
     }
 
     @ViewBuilder
@@ -239,7 +209,10 @@ private struct AgentsView: View {
         preview = nil
     }
 
-    private var roster: some View {
+}
+
+private extension AgentsView {
+    var roster: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("Computers").font(.headline)
@@ -261,7 +234,7 @@ private struct AgentsView: View {
         }
     }
 
-    private var received: some View {
+    var received: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let session = model.session {
@@ -278,7 +251,7 @@ private struct AgentsView: View {
         }
     }
 
-    private func receivedHeader(_ session: AgentSession) -> some View {
+    func receivedHeader(_ session: AgentSession) -> some View {
         HStack {
             Text("Received · \(session.label)").font(.headline)
             Spacer()
@@ -292,7 +265,7 @@ private struct AgentsView: View {
         }
     }
 
-    private func contents(_ group: AgentMessageGroup, session: AgentSession) -> some View {
+    func contents(_ group: AgentMessageGroup, session: AgentSession) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 if let ticket = group.id.ticket { Button("Open ticket") { openTicket(ticket) } }
@@ -318,7 +291,7 @@ private struct AgentsView: View {
         }
     }
 
-    private func paging<Row>(_ pages: AgentPaging<Row>, move: @escaping (AgentPageMove) -> Void) -> some View {
+    func paging<Row>(_ pages: AgentPaging<Row>, move: @escaping (AgentPageMove) -> Void) -> some View {
         HStack {
             if !pages.back.isEmpty { Button("Previous") { move(.previous) } }
             if pages.page?.next != nil { Button("Next") { move(.next) } }

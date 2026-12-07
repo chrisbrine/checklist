@@ -144,25 +144,53 @@ pub(crate) async fn hole() -> Value {
 }
 
 async fn retire_calendar_partition(case: &Case) {
-    let backup = Uuid::new_v4();
-    sqlx::query("INSERT INTO checklist.backup_generations(id,revision,state,created_at,verified_at,applied_event_head)
-        VALUES($1,1,'complete',now(),now(),3)").bind(backup.to_string()).execute(&case.db.pool).await.unwrap();
-    case.db
-        .store
-        .retire_event_month(&RetirementApproval {
-            identity: case.db.store.identity(),
-            month: EventMonth::new(2024, Month::January).unwrap(),
-            verified_backup: backup,
-            covered_head: 3,
-        })
-        .await
-        .unwrap();
+    let approval = RetirementApproval {
+        identity: case.db.store.identity(),
+        month: EventMonth::new(2024, Month::January).unwrap(),
+        verified_backup: Uuid::new_v4(),
+        covered_head: 3,
+    };
+    assert!(matches!(
+        case.db.store.retire_event_month(&approval).await,
+        Err(Error::RetentionUnproved)
+    ));
+    seed_retirement_proof(&case.db.pool, &approval).await;
+    case.db.store.retire_event_month(&approval).await.unwrap();
     let (floor, epoch): (i64, i64) =
         sqlx::query_as("SELECT event_floor,event_window_epoch FROM checklist.installation")
             .fetch_one(&case.db.pool)
             .await
             .unwrap();
     assert_eq!((floor, epoch), (0, 1));
+}
+
+async fn seed_retirement_proof(pool: &PgPool, approval: &RetirementApproval) {
+    sqlx::query(
+        "WITH manifest AS (
+             INSERT INTO checklist.objects
+                 (id,object_series_id,kind,revision,object_version,bucket,bucket_role,object_key,
+                  display_name,size,sha256,state,created_at,updated_at)
+             VALUES ($1,$1,'backup_manifest',1,1,'checklist-recovery','operator_recovery',$2,
+                     'Synthetic manifest',64,decode(repeat('00',32),'hex'),'available',now(),now())
+             RETURNING id,sha256
+         ), backup AS (
+             INSERT INTO checklist.backup_generations
+                 (id,revision,state,created_at,completed_at,verified_at,applied_event_head,manifest_object,manifest_sha256)
+             SELECT $1::text,1,'complete',now(),now(),now(),$3,id,sha256 FROM manifest
+             RETURNING id
+         )
+         INSERT INTO checklist.event_partition_retirement_approvals
+             (month_start,server_id,incarnation,backup_id,covered_head)
+         SELECT DATE '2024-01-01',$4,$5,id,$3 FROM backup",
+    )
+    .bind(approval.verified_backup)
+    .bind(format!("system/backups/{0}/manifest/{0}", approval.verified_backup))
+    .bind(approval.covered_head)
+    .bind(approval.identity.server_id)
+    .bind(approval.identity.incarnation)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 
 pub(crate) async fn designation() -> Value {

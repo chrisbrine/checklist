@@ -1,3 +1,5 @@
+#[path = "conversation_proof/codex.rs"]
+mod codex;
 #[path = "conversation_proof/collision.rs"]
 mod collision;
 #[path = "identity/fixtures.rs"]
@@ -24,6 +26,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 const TEST_KEY: [u8; 32] = [91; 32];
+const APP_WORKSPACE: (u64, u64) = (u64::MAX, 2);
 
 fn test_envelope() -> Envelope {
     Envelope {
@@ -169,6 +172,7 @@ fn target(worker_generation: Uuid) -> ConversationProofTarget {
         native_target: Digest::hash(b"native target"),
         delivery_attempt: Uuid::new_v4(),
         reported_uuid: None,
+        signed_location: None,
     }
 }
 
@@ -236,12 +240,26 @@ fn conversation_proof_local_ciphertext_binds_the_server_epoch_and_envelope() {
 }
 
 async fn desktop_machine(f: &Fixture) -> (Key, Credentials, BrokerBinding) {
+    desktop_machine_with_binding(f, claude_binding()).await
+}
+
+async fn desktop_machine_with_binding(
+    f: &Fixture,
+    mut binding: BrokerBinding,
+) -> (Key, Credentials, BrokerBinding) {
     let key = Key::new();
-    let mut binding = claude_binding();
     binding
         .capabilities
         .extend(["session_inbox".into(), "history_list".into()]);
     let mut grant = machine_approval(Permission::Read);
+    binding.root_fingerprint = Digest::canonical(&(
+        "checklist-cli-workspace-v1",
+        &binding.root_ref,
+        APP_WORKSPACE.0.to_string(),
+        APP_WORKSPACE.1.to_string(),
+    ))
+    .unwrap();
+    grant.workspaces[0].root_fingerprint = binding.root_fingerprint;
     grant.providers = [binding.provider.clone()].into();
     grant.workspaces[0]
         .binding_scope
@@ -251,6 +269,12 @@ async fn desktop_machine(f: &Fixture) -> (Key, Credentials, BrokerBinding) {
         .extend(["session_inbox".into(), "history_list".into()]);
     let machine = f.enroll_approved_machine(MACHINE_ID, &key, grant).await;
     (key, machine, binding)
+}
+
+fn app_target() -> ConversationProofTarget {
+    let mut target = target(worker_generation(1)).with_signed_location([31; 20], APP_WORKSPACE);
+    target.reported_uuid = Some(Uuid::new_v4());
+    target
 }
 
 async fn issue(
@@ -292,7 +316,7 @@ fn signed_enrollment(key: &Key, binding: &BrokerBinding, envelope: &Envelope) ->
 async fn conversation_proof_l2_exact_recipient_and_expiry_replay_race() {
     let f = Fixture::new().await;
     let (key, machine, binding) = desktop_machine(&f).await;
-    let target = target(worker_generation(1));
+    let target = app_target();
     let envelope = issue(&f, &machine, &binding, &target).await;
     let finish = || {
         f.service.enroll_agent_with_proof(
@@ -332,7 +356,7 @@ async fn conversation_proof_l2_exact_recipient_and_expiry_replay_race() {
 async fn conversation_proof_l2_proof_backed_session_requires_fresh_native_proof() {
     let f = Fixture::new().await;
     let (key, machine, binding) = desktop_machine(&f).await;
-    let target = target(worker_generation(1));
+    let target = app_target();
     let envelope = issue(&f, &machine, &binding, &target).await;
     let initial = f
         .service
@@ -361,6 +385,21 @@ async fn conversation_proof_l2_proof_backed_session_requires_fresh_native_proof(
         "FORBIDDEN",
     );
 
+    let mut legacy = target.clone();
+    legacy.signed_location = None;
+    legacy.delivery_attempt = Uuid::new_v4();
+    let legacy_envelope = issue(&f, &machine, &binding, &legacy).await;
+    error_code(
+        f.service
+            .enroll_agent_with_proof(
+                &machine.access_token,
+                signed_enrollment(&key, &binding, &legacy_envelope),
+                Some(&legacy),
+            )
+            .await,
+        "FORBIDDEN",
+    );
+
     let mut next_target = target;
     next_target.delivery_attempt = Uuid::new_v4();
     let fresh = issue(&f, &machine, &binding, &next_target).await;
@@ -374,26 +413,86 @@ async fn conversation_proof_l2_proof_backed_session_requires_fresh_native_proof(
         .await
         .unwrap();
     assert_eq!(next.issuer_id, initial.issuer_id);
+    assert_app_location(&f, &next.issuer_id, &binding, &next_target, &fresh.origin).await;
+}
+
+async fn assert_app_location(
+    f: &Fixture,
+    session: &str,
+    binding: &BrokerBinding,
+    target: &ConversationProofTarget,
+    origin: &str,
+) {
+    let item = collision::roster_item(f, session).await;
+    assert_eq!(item["proof_level"], "app_level");
+    assert!(
+        item["label"]
+            .as_str()
+            .unwrap()
+            .ends_with(" · App-level proof")
+    );
+    assert_eq!(
+        item["reported_location"],
+        json!({"conversation_uuid":target.reported_uuid})
+    );
+    assert_eq!(
+        item["proven_location"],
+        json!({
+            "proof_level":"app_level",
+            "binding":"exclusive_stdio",
+            "method":"native_delivery",
+            "server_origin":origin,
+            "machine_id":MACHINE_ID,
+            "provider":"claude",
+            "workspace_id":binding.workspace_id,
+            "root_ref":binding.root_ref,
+            "native_installation":binding.native_installation,
+            "worker_generation":binding.conversation,
+            "app_cdhash":"1f".repeat(20),
+            "workspace_device":APP_WORKSPACE.0.to_string(),
+            "workspace_inode":APP_WORKSPACE.1.to_string(),
+        })
+    );
+    let sessions = f
+        .service
+        .session_list(&f.owner.access_token, fixtures::PROJECT, &json!({}))
+        .await
+        .unwrap();
+    assert!(
+        sessions["sessions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["id"] == session && item["proof_level"] == "app_level" })
+    );
 }
 
 #[tokio::test]
 async fn conversation_proof_l2_wrong_peer_thread_route_and_changed_grant() {
     let f = Fixture::new().await;
     let (key, machine, binding) = desktop_machine(&f).await;
-    let target = target(worker_generation(1));
+    let target = app_target();
     let envelope = issue(&f, &machine, &binding, &target).await;
     let sign = || signed_enrollment(&key, &binding, &envelope);
+    let changed_build = target.clone().with_signed_location([32; 20], APP_WORKSPACE);
     let mut variants = [
         target.clone(),
         target.clone(),
         target.clone(),
         target.clone(),
+        changed_build,
     ];
     variants[0].channel_pin = Digest::hash(b"sibling channel");
     variants[1].native_target = Digest::hash(b"sibling native target");
     variants[2].delivery_attempt = Uuid::new_v4();
     variants[3].worker_generation = worker_generation(2);
-    let errors = ["FORBIDDEN", "FORBIDDEN", "FORBIDDEN", "INVALID_INPUT"];
+    let errors = [
+        "FORBIDDEN",
+        "FORBIDDEN",
+        "FORBIDDEN",
+        "INVALID_INPUT",
+        "FORBIDDEN",
+    ];
     for (wrong, expected) in variants.into_iter().zip(errors) {
         error_code(
             f.service
@@ -438,7 +537,7 @@ async fn conversation_proof_l2_http_wire_returns_only_sealed_nonce() {
         .timeout(Duration::from_secs(10))
         .build()
         .unwrap();
-    let target = target(worker_generation(1));
+    let target = app_target();
     let challenge = client.post(format!("{origin}/v1/auth/agents/challenge"))
         .bearer_auth(&machine.access_token)
         .header("content-type", "application/json")

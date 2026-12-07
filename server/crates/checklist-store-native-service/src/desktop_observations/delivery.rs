@@ -1,9 +1,12 @@
 mod result;
 use super::{
-    DeliveryResult, DesktopProvider, LeaseAction, Recipient, RelayResult, Target,
+    AuthError, DeliveryResult, DesktopProvider, LeaseAction, Recipient, RelayResult, Target,
     lock_codex_thread, require_target, valid_item,
 };
 use super::{DesktopTransaction, NativePolicy};
+use checklist_store_communication_service::communication::{
+    NativeRefusalNotice, native_refusal_notice,
+};
 use checklist_store_core::{Error, mark_external};
 use checklist_store_events::{EventDraft, finish_transaction};
 use checklist_store_queues::{Job, enqueue_job};
@@ -33,12 +36,9 @@ pub async fn desktop_lease(
     target: &Target,
     action: LeaseAction,
     policy: &impl NativePolicy,
-) -> Result<Value, Error> {
-    let DesktopTransaction {
-        mut tx,
-        machine,
-        epoch,
-    } = context;
+) -> Result<Value, AuthError> {
+    let DesktopTransaction { mut tx, epoch } = context;
+    let machine = policy.require_machine_access(&mut tx, epoch).await?;
     let recipient = require_target(&mut tx, &machine, epoch, target, false).await?;
     let machine = machine.issuer_id();
     let result = match action {
@@ -66,7 +66,7 @@ pub async fn desktop_lease(
                 .execute(&mut *tx)
                 .await?;
             if changed.rows_affected() != 1 {
-                return Err(Error::EffectRequiresReconciliation);
+                return Err(Error::EffectRequiresReconciliation.into());
             }
             json!({"released":true})
         }
@@ -80,12 +80,10 @@ pub async fn desktop_result(
     target: &Target,
     id: Uuid,
     result: &DeliveryResult,
-) -> Result<Value, Error> {
-    let DesktopTransaction {
-        mut tx,
-        machine,
-        epoch,
-    } = context;
+    policy: &impl NativePolicy,
+) -> Result<Value, AuthError> {
+    let DesktopTransaction { mut tx, epoch } = context;
+    let machine = policy.require_machine_access(&mut tx, epoch).await?;
     require_target(&mut tx, &machine, epoch, target, false).await?;
     let delivery = id.to_string();
     let job = job(
@@ -192,7 +190,9 @@ async fn candidate(
                  WHERE t.project_id=m.project_id AND t.id=m.task_id AND NOT t.trashed AND NOT t.purged))
             AND NOT p.archived AND m.kind='note' AND m.reply_to IS NULL AND
               (m.origin='owner_verified' OR (m.origin='agent' AND m.task_id IS NOT NULL)
-                OR ($5='claude' AND m.origin='system' AND m.details->>'protected_notice'='work_health'))
+                OR (m.origin='system' AND m.author_kind='system' AND (
+                   ($5='claude' AND m.details->>'protected_notice'='work_health')
+                   OR m.details#>>'{delivery_notice,reason}'='route_refused')))
             AND ($5 <> 'codex' OR (m.created_at>=i.codex_desktop_activated_at
                  AND m.created_at>=clock_timestamp()-interval '1 hour'
                  AND m.created_at<=clock_timestamp()+interval '60 seconds'))

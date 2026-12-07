@@ -2,11 +2,11 @@
 
 from bisect import bisect_left
 from decimal import Decimal
-from datetime import datetime, timedelta, timezone
+from datetime import timedelta
 import math
 
 from evidence import decode, require
-from record_contract import time, wire_integer
+from record_contract import swift_epoch_seconds, time, wire_integer
 
 
 def command_marks(db):
@@ -23,9 +23,7 @@ def command_marks(db):
         require(type(seconds) in (int, Decimal, float) and math.isfinite(seconds)
                 and type(ordinal) is int and previous[0] <= ordinal < 2**63
                 and previous[1] <= seconds, "invalid source command retention order")
-        fraction, whole = math.modf(float(seconds) * 1_000_000)
-        rounded = int(whole) + (int(math.copysign(1, fraction)) if abs(fraction) >= 0.5 else 0)
-        deadline = datetime(1970, 1, 1, tzinfo=timezone.utc) + timedelta(microseconds=rounded, days=30)
+        deadline = swift_epoch_seconds(seconds) + timedelta(days=30)
         if ordinal > 0:
             result.append((ordinal, time(deadline.isoformat())))
         previous = (ordinal, seconds)

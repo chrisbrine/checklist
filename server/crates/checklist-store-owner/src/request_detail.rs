@@ -43,7 +43,7 @@ pub async fn request_detail_from_row(
             .bind(task)
             .bind(attachment)
             .bind(sha256)
-            .fetch_optional(db)
+            .fetch_optional(&mut *db)
             .await
             .map_err(Error::from)?
         }
@@ -71,7 +71,43 @@ pub async fn request_detail_from_row(
         _ => json!([]),
     };
     request["inspection_targets"] = json!(target.into_iter().collect::<Vec<_>>());
+    project_response_continuations(db, &mut request).await?;
     Ok(request)
+}
+
+async fn project_response_continuations(
+    db: &mut PgConnection,
+    request: &mut Value,
+) -> Result<(), ReadError> {
+    let mut links = std::collections::BTreeMap::new();
+    if let Some(task) = request["task_id"].as_str() {
+        let pairs: Vec<(String, String)> =
+            sqlx::query_as(include_str!("response_continuations.sql"))
+                .bind(request["project_id"].as_str().ok_or(Error::Conflict)?)
+                .bind(task)
+                .bind(request["id"].as_str().ok_or(Error::Conflict)?)
+                .fetch_all(db)
+                .await?;
+        links.extend(pairs);
+    }
+    let latest = request["responses"]
+        .as_array_mut()
+        .and_then(|responses| {
+            for response in responses.iter_mut() {
+                let linked = response["id"].as_str().and_then(|id| links.get(id));
+                response["continuation_message_id"] = json!(linked);
+            }
+            responses
+                .last()
+                .map(|response| response["continuation_message_id"].clone())
+        })
+        .unwrap_or_default();
+    if latest != request["continuation_message_id"] {
+        request["continuation_deliveries"] = json!([]);
+        request["continuation_delivery"] = Value::Null;
+    }
+    request["continuation_message_id"] = latest;
+    Ok(())
 }
 
 async fn form_fields(db: &mut PgConnection, project: &str, request: &str) -> Result<Value, Error> {

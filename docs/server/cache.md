@@ -14,7 +14,7 @@ runtime pages, with PostgreSQL, S3, reverse proxy and clients measured separatel
 | HTTP/API | Up to 64 concurrent ordinary requests, four 8 MiB admission slots for document commands, 1 MiB ordinary request ceiling, up to 256 KiB ordinary projection buffer per request. Large bounded projections stream from pages. SSE uses 64 streams and at most one 256 KiB page and one pending wake per stream. |
 | Worker and S3 buffers | At most 4 concurrent internal object streams with 256 KiB chunks, 2 independent backup streams, and 4 long logical operations concurrently. The shared transient decode/encode arena budget is 48 MiB. Large history, descriptors and backups stream through it in bounded pages. |
 | Client transfers | At most 32 in flight across the deployment and 2 per issuer. Charge 64 KiB per transfer across proxy and edge, for at most 2 MiB pending output. The transfer guard uses a separate, bounded admission and recheck lane with 2 DB connections. Leave the interactive and revocation path capacity available. |
-| Proxy/client | No shared HTTP cache for app responses or file grants. App cache is in memory with an 8 MiB projection budget; Keychain and bounded local draft journals stay separate. Rust CLI keeps only bounded replay/delivery context. |
+| Proxy/client | No shared HTTP cache for app responses or file grants. App cache is in memory with an 8 MiB projection budget; Private owner credential files and bounded local draft journals stay separate from the cache. Rust CLI keeps only bounded replay/delivery context. |
 
 Per-route lower limits remain in force. Cap decoded JSON depth at 64 for generic
 payloads; route validators may use a lower limit. Require identity Content-Encoding for API/MCP. Reject compressed bodies before decoding.

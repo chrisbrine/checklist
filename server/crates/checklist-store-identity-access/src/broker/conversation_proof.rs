@@ -24,39 +24,43 @@ pub(super) async fn admit_report(
     (machine, project, binding): (&str, &str, &BrokerBinding),
     discovered: Option<&str>,
 ) -> Result<Option<EventDraft>, Error> {
+    let prior = match (binding.binding_scope.as_str(), discovered) {
+        ("claude_desktop" | "codex_desktop", Some(session)) => {
+            checked_prior_report(db, session, proof).await?
+        }
+        _ => None,
+    };
     if let Some(proof) = proof {
         let collision = check_collision(db, proof, (machine, project), discovered).await?;
         if collision.is_some() {
             return Ok(collision);
         }
     }
-    if binding.binding_scope == "claude_desktop" {
-        require_same_report(db, discovered, proof).await?;
+    if prior.is_some() && prior != proof.and_then(|proof| proof.reported_uuid) {
+        return Err(Error::Unauthorized);
     }
     Ok(None)
 }
 
-async fn require_same_report(
+async fn checked_prior_report(
     db: &mut PgConnection,
-    discovered: Option<&str>,
+    session: &str,
     proof: Option<&ConversationProofTarget>,
-) -> Result<(), Error> {
-    let Some(id) = discovered else {
-        return Ok(());
-    };
-    let (prior, proven): (Option<Uuid>, bool) = sqlx::query_as(
-        "SELECT reported_conversation_uuid, conversation_proof_location IS NOT NULL
+) -> Result<Option<Uuid>, Error> {
+    let (prior, proven, app_level): (Option<Uuid>, bool, bool) = sqlx::query_as(
+        "SELECT reported_conversation_uuid, conversation_proof_location IS NOT NULL,
+                COALESCE(conversation_proof_location->>'proof_level'='app_level', false)
          FROM checklist.sessions WHERE id=$1",
     )
-    .bind(id)
+    .bind(session)
     .fetch_one(db)
     .await?;
     if proven && proof.is_none()
-        || prior.is_some() && prior != proof.and_then(|proof| proof.reported_uuid)
+        || app_level && proof.is_none_or(|proof| proof.signed_location.is_none())
     {
         return Err(Error::Unauthorized);
     }
-    Ok(())
+    Ok(prior)
 }
 
 async fn check_collision(
@@ -165,7 +169,7 @@ pub(super) async fn record_location(
     binding: &BrokerBinding,
     (server, machine): (&str, &str),
 ) -> Result<(), Error> {
-    let location = json!({
+    let mut location = json!({
         "method":"native_delivery",
         "server_origin":server,
         "machine_id":machine,
@@ -175,6 +179,13 @@ pub(super) async fn record_location(
         "native_installation":binding.native_installation,
         "worker_generation":proof.worker_generation
     });
+    if let Some(signed) = &proof.signed_location {
+        location["proof_level"] = json!("app_level");
+        location["binding"] = json!(binding.conversation_proof_binding());
+        location["app_cdhash"] = json!(signed.app_cdhash);
+        location["workspace_device"] = json!(signed.workspace_device);
+        location["workspace_inode"] = json!(signed.workspace_inode);
+    }
     sqlx::query(
         "UPDATE checklist.sessions SET reported_conversation_uuid=$2,conversation_proof_location=$3
          WHERE id=$1",

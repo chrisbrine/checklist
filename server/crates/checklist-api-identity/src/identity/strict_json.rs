@@ -1,3 +1,4 @@
+use checklist_domain::json_input::{JsonKey, ObjectKey, finite_number};
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeSeed, Error, MapAccess, SeqAccess, Visitor},
@@ -84,10 +85,23 @@ impl<'de> Visitor<'de> for UniqueValue {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<Self::Value, A::Error> {
+        let first = match fields.next_key::<JsonKey<'_>>()? {
+            Some(JsonKey::Number) => {
+                let text = fields.next_value::<String>()?;
+                finite_number::<A::Error>(&text)?;
+                let number = text.parse::<Number>().map_err(A::Error::custom)?;
+                return Ok(StrictJson(Value::Number(number)));
+            }
+            Some(JsonKey::Object(key)) => Some(key),
+            None => None,
+        };
         let nested = self.nested::<A::Error>()?;
         let mut result = Map::new();
-        while let Some(key) = fields.next_key::<String>()? {
-            insert_unique(&mut result, key, &mut fields, nested.depth)?;
+        if let Some(key) = first {
+            insert_unique(&mut result, key.into_owned(), &mut fields, nested.depth)?;
+        }
+        while let Some(ObjectKey(key)) = fields.next_key()? {
+            insert_unique(&mut result, key.into_owned(), &mut fields, nested.depth)?;
         }
         Ok(StrictJson(Value::Object(result)))
     }
@@ -110,6 +124,8 @@ fn insert_unique<'de, A: MapAccess<'de>>(
 #[cfg(test)]
 mod tests {
     use super::StrictJson;
+    use checklist_domain::identity::Digest;
+    use serde_json::{Value, json};
 
     #[test]
     fn all_json_container_classes_obey_the_depth_boundary() {
@@ -139,5 +155,57 @@ mod tests {
         assert!(serde_json::from_str::<StrictJson>(r#"{"a":1,"\u0061":2}"#).is_err());
         let input = serde_json::to_string(&"[{\\\"".repeat(100)).expect("string fixture");
         assert!(serde_json::from_str::<StrictJson>(&input).is_ok());
+    }
+
+    #[test]
+    fn wire_numbers_keep_the_signed_logical_digest() {
+        let args = json!({"metadata":{"rate":0.1},"values":[-0.25,1e-7,-0.0,256]});
+        let wire = serde_json::to_vec(&args).unwrap();
+        let StrictJson(mut parsed) = serde_json::from_slice(&wire).unwrap();
+        assert!(parsed["metadata"]["rate"].is_number());
+        assert_eq!(parsed, args);
+        let signed = Digest::canonical(&args).unwrap();
+        assert_eq!(Digest::canonical(&parsed).unwrap(), signed);
+        parsed["metadata"]["rate"] = json!(0.2);
+        assert_ne!(Digest::canonical(&parsed).unwrap(), signed);
+        assert!(serde_json::from_str::<StrictJson>("1e308").is_ok());
+        assert!(serde_json::from_str::<StrictJson>("1e309").is_err());
+    }
+
+    #[test]
+    fn json_number_signed_digest_matches_plain_cli_decode() {
+        type NumberCase<'a> = (String, bool, Option<&'a str>, bool, Option<&'a str>);
+        let fixture = include_str!("../../../checklist-api-base/tests/fixtures/json-numbers.json");
+        let cases: Vec<NumberCase<'_>> = serde_json::from_str(fixture).unwrap();
+        for (token, finite, canonical, _, spelling) in cases {
+            assert_digest(&token, finite, canonical, spelling.unwrap_or(&token));
+        }
+    }
+
+    fn assert_digest(token: &str, finite: bool, canonical: Option<&str>, retained: &str) {
+        let input = format!(r#"{{"values":[{token}]}}"#);
+        let parsed = serde_json::from_str::<StrictJson>(&input);
+        assert_eq!(parsed.is_ok(), finite, "{token}");
+        let Ok(StrictJson(server)) = parsed else {
+            return;
+        };
+        let cli: Value = serde_json::from_str(&input).unwrap();
+        assert_eq!(server, cli, "{token}");
+        assert_eq!(
+            server.to_string(),
+            format!(r#"{{"values":[{retained}]}}"#),
+            "{token}"
+        );
+        let expected =
+            canonical.map(|text| Digest::hash(format!(r#"{{"values":[{text}]}}"#).as_bytes()));
+        assert_eq!(Digest::canonical(&server).ok(), expected, "{token}");
+        assert_eq!(Digest::canonical(&cli).ok(), expected, "{token}");
+    }
+
+    #[test]
+    fn quoted_reserved_names_remain_strings() {
+        let input = r#"{"metadata":"$serde_json::private::Number"}"#;
+        let StrictJson(parsed) = serde_json::from_str(input).unwrap();
+        assert_eq!(parsed["metadata"], "$serde_json::private::Number");
     }
 }

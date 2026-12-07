@@ -1,82 +1,53 @@
 use super::Record;
+use super::media_links::lookup;
 use crate::importer::{
     Error, Importer, Result,
     bundle::{Managed, decimal, integer},
     canonical, digest, digest_text,
     measurements::observe,
-    project::{pg_text, read_projected_line, receipts::read_metadata},
+    project::{
+        pg_text,
+        receipts::read_metadata,
+        target::{ReadScalar as _, Target, WriteQuery as _},
+    },
 };
 use sqlx::PgConnection;
 use std::time::Instant;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 impl Importer {
     pub(in crate::importer::project) async fn prepare_managed_references(&self) -> Result<()> {
         let started = Instant::now();
-        for entry in &self.bundle.managed {
-            if entry.state != "captured" || entry.staging_only() {
-                continue;
-            }
-            let maps = match source_state_field(entry) {
-                Some(field) => {
-                    maps_source_state(&mut *self.pool.acquire().await?, entry, field).await?
-                }
-                None => true,
-            };
-            if !maps {
-                continue;
-            }
-            let (_, key, _, _) = self.reference_destination(entry)?;
-            let blob = entry
-                .locator
-                .as_ref()
-                .and_then(|key| self.bundle.files.get(key))
-                .ok_or(Error::Invalid("managed object locator"))?;
-            self.ensure_object(blob, &key, crate::importer::objects::ObjectPhase::Final)
-                .await?;
+        for entry in self.bundle.managed()? {
+            self.prepare_reference(&entry?).await?;
         }
         observe(|stats| stats.final_objects += started.elapsed());
         Ok(())
     }
 
-    fn reference_destination<'a>(
-        &self,
-        entry: &'a Managed,
-    ) -> Result<(Uuid, String, &'static str, &'a str)> {
-        let reference = &entry.source;
-        let project = reference
-            .project_id
-            .as_deref()
-            .ok_or(Error::Unproved("object project"))?;
-        let ticket = reference.ticket_id.as_deref();
-        let representation = reference.representation.as_str();
-        let (kind, name) = match reference.family.as_str() {
-            "attachment" if matches!(representation, "original" | "preview") => {
-                ("attachment", representation)
-            }
-            "project" => ("project_icon", "icon"),
-            "source_execution" => ("source_execution", "output"),
-            "source_capture" => ("source_capture", "file"),
-            "manifest" => ("source_capture", "manifest-file"),
-            "storage_job" if representation == "final:original" => ("attachment", "original"),
-            _ => {
-                return Err(Error::Unproved(
-                    "captured managed family needs a destination object mapping",
-                ));
-            }
-        };
-        let digest = digest(&canonical(&(
-            "checklist-move-attachment-v1",
-            self.destination.incarnation,
-            reference,
-        ))?);
-        let object = Uuid::from_bytes(digest[..16].try_into().expect("UUID length"));
-        let key = if let Some(ticket) = ticket {
-            format!("projects/{project}/tickets/{ticket}/{kind}/{object}/v1/{name}")
-        } else {
-            format!("projects/{project}/shared/{kind}/{object}/v1/{name}")
-        };
-        Ok((object, key, kind, name))
+    async fn prepare_reference(&self, entry: &Managed) -> Result<()> {
+        if entry.state != "captured" || entry.staging_only() {
+            return Ok(());
+        }
+        if let Some(field) = source_state_field(entry)
+            && !maps_source_state(
+                &mut Target::Live(&mut *self.pool.acquire().await?),
+                entry,
+                field,
+            )
+            .await?
+        {
+            return Ok(());
+        }
+        let (_, key, _, _) = reference_destination(entry, self.destination.incarnation)?;
+        let blob = entry
+            .locator
+            .as_ref()
+            .and_then(|key| self.bundle.files.get(key))
+            .ok_or(Error::Invalid("managed object locator"))?;
+        self.ensure_object(blob, &key, crate::importer::objects::ObjectPhase::Final)
+            .await
     }
 
     pub(super) async fn project_reference(
@@ -84,66 +55,148 @@ impl Importer {
         db: &mut PgConnection,
         entry: &Managed,
     ) -> Result<()> {
-        let reference = &entry.source;
-        if entry.state != "captured" {
-            return project_unavailable_reference(db, entry).await;
-        }
-        if reference.family == "metadata" {
-            return verify_historical_catalog(db, entry).await;
-        }
-        if !maps_object(db, entry).await? {
-            return Ok(());
-        }
-        let sha256 = digest_text(
-            entry
-                .sha256
-                .as_deref()
-                .ok_or(Error::Invalid("managed object digest"))?,
-        )?;
-        let size = decimal(
-            entry
-                .bytes
-                .as_deref()
-                .ok_or(Error::Invalid("managed object size"))?,
-        )?;
-        let id = &reference.source_ref;
-        let project = reference
-            .project_id
-            .as_deref()
-            .ok_or(Error::Unproved("object project"))?;
-        let ticket = reference.ticket_id.as_deref();
-        let representation = reference.representation.as_str();
-        let revision = verify_reference(db, entry, size).await?;
-        let (object, key, kind, name) = self.reference_destination(entry)?;
-        let verified: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM checklist.move_import_objects
-             WHERE object_key=$1 AND digest=$2 AND bytes=$3 AND verified)",
+        project_reference(
+            &mut Target::Live(db),
+            entry,
+            self.destination.incarnation,
+            self.objects.exact.bucket(),
+            self.bundle.captured_at,
         )
-        .bind(&key)
-        .bind(&sha256[..])
-        .bind(size)
-        .fetch_one(&mut *db)
-        .await?;
-        if !verified {
-            return Err(Error::Unproved("verified final object journal entry"));
-        }
-        sqlx::query(
-            "WITH imported AS (
-               INSERT INTO checklist.objects (id,object_series_id,project_id,ticket_id,kind,revision,
-                 object_version,bucket,object_key,display_name,size,sha256,state,created_at,updated_at)
-               VALUES ($1,$1,$2,$3,$12,$4,1,$5,$6,$13,$8,$9,'available',$10,$10)
-               RETURNING id
-             ) INSERT INTO checklist.object_references
-                 (object_id,ref_kind,ref_id,representation,project_id,ticket_id,active,linked_at)
-               SELECT imported.id,$14,$11,$7,$2,$3,true,$10 FROM imported",
-        ).bind(object).bind(project).bind(ticket).bind(revision).bind(self.objects.exact.bucket())
-            .bind(&key).bind(representation).bind(size).bind(&sha256[..]).bind(self.bundle.captured_at)
-            .bind(id).bind(kind).bind(name).bind(&reference.family).execute(db).await?;
-        Ok(())
+        .await
     }
 }
 
-async fn verify_historical_catalog(db: &mut PgConnection, entry: &Managed) -> Result<()> {
+fn reference_destination(
+    entry: &Managed,
+    incarnation: Uuid,
+) -> Result<(Uuid, String, &'static str, &str)> {
+    let reference = &entry.source;
+    let project = reference
+        .project_id
+        .as_deref()
+        .ok_or(Error::Unproved("object project"))?;
+    let ticket = reference.ticket_id.as_deref();
+    let representation = reference.representation.as_str();
+    let (kind, name) = match reference.family.as_str() {
+        "attachment" if matches!(representation, "original" | "preview") => {
+            ("attachment", representation)
+        }
+        "project" => ("project_icon", "icon"),
+        "source_execution" => ("source_execution", "output"),
+        "source_capture" => ("source_capture", "file"),
+        "manifest" => ("source_capture", "manifest-file"),
+        "storage_job" if representation == "final:original" => ("attachment", "original"),
+        _ => {
+            return Err(Error::Unproved(
+                "captured managed family needs a destination object mapping",
+            ));
+        }
+    };
+    let digest = digest(&canonical(&(
+        "checklist-move-attachment-v1",
+        incarnation,
+        reference,
+    ))?);
+    let object = Uuid::from_bytes(digest[..16].try_into().expect("UUID length"));
+    let key = if let Some(ticket) = ticket {
+        format!("projects/{project}/tickets/{ticket}/{kind}/{object}/v1/{name}")
+    } else {
+        format!("projects/{project}/shared/{kind}/{object}/v1/{name}")
+    };
+    if key.len() > checklist_move_json::limits::get("object_key_bytes") {
+        return Err(Error::Invalid("mapped object key exceeds the target limit"));
+    }
+    Ok((object, key, kind, name))
+}
+
+pub(super) async fn project_reference(
+    db: &mut Target<'_>,
+    entry: &Managed,
+    incarnation: Uuid,
+    bucket: &str,
+    captured: OffsetDateTime,
+) -> Result<()> {
+    let reference = &entry.source;
+    if entry.state != "captured" {
+        return project_unavailable_reference(db, entry).await;
+    }
+    if reference.family == "metadata" {
+        return verify_historical_catalog(db, entry).await;
+    }
+    if !maps_object(db, entry).await? {
+        return Ok(());
+    }
+    let (sha256, size) = reference_bytes(entry)?;
+    let id = &reference.source_ref;
+    let project = reference
+        .project_id
+        .as_deref()
+        .ok_or(Error::Unproved("object project"))?;
+    let ticket = reference.ticket_id.as_deref();
+    let representation = reference.representation.as_str();
+    let revision = verify_reference(db, entry, size).await?;
+    let (object, key, kind, name) = reference_destination(entry, incarnation)?;
+    require_verified_object(db, &key, &sha256, size).await?;
+    sqlx::query(include_str!(
+        "statements/project_reference_with_objects.sql"
+    ))
+    .bind(object)
+    .bind(project)
+    .bind(ticket)
+    .bind(revision)
+    .bind(bucket)
+    .bind(&key)
+    .bind(representation)
+    .bind(size)
+    .bind(&sha256[..])
+    .bind(captured)
+    .bind(id)
+    .bind(kind)
+    .bind(name)
+    .bind(&reference.family)
+    .write(db)
+    .await?;
+    Ok(())
+}
+
+fn reference_bytes(entry: &Managed) -> Result<(crate::importer::Digest, i64)> {
+    let sha256 = digest_text(
+        entry
+            .sha256
+            .as_deref()
+            .ok_or(Error::Invalid("managed object digest"))?,
+    )?;
+    let size = decimal(
+        entry
+            .bytes
+            .as_deref()
+            .ok_or(Error::Invalid("managed object size"))?,
+    )?;
+    Ok((sha256, size))
+}
+
+async fn require_verified_object(
+    db: &mut Target<'_>,
+    key: &str,
+    sha256: &crate::importer::Digest,
+    size: i64,
+) -> Result<()> {
+    let verified: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM checklist.move_import_objects
+         WHERE object_key=$1 AND digest=$2 AND bytes=$3 AND verified)",
+    )
+    .bind(key)
+    .bind(&sha256[..])
+    .bind(size)
+    .read_one(db, true)
+    .await?;
+    if !verified {
+        return Err(Error::Unproved("verified final object journal entry"));
+    }
+    Ok(())
+}
+
+async fn verify_historical_catalog(db: &mut Target<'_>, entry: &Managed) -> Result<()> {
     let source = &entry.source;
     let historical = read_metadata(db, "backup-historical-catalog", &source.source_ref)
         .await?
@@ -160,7 +213,7 @@ async fn verify_historical_catalog(db: &mut PgConnection, entry: &Managed) -> Re
     Ok(())
 }
 
-async fn project_unavailable_reference(db: &mut PgConnection, entry: &Managed) -> Result<()> {
+async fn project_unavailable_reference(db: &mut Target<'_>, entry: &Managed) -> Result<()> {
     let reference = &entry.source;
     if reference.family == "attachment"
         && matches!(
@@ -180,13 +233,13 @@ async fn project_unavailable_reference(db: &mut PgConnection, entry: &Managed) -
         } else {
             "unavailable"
         })
-        .execute(db)
+        .write(db)
         .await?;
     }
     Ok(())
 }
 
-async fn maps_object(db: &mut PgConnection, entry: &Managed) -> Result<bool> {
+async fn maps_object(db: &mut Target<'_>, entry: &Managed) -> Result<bool> {
     if entry.staging_only() {
         return Ok(false);
     }
@@ -207,7 +260,7 @@ fn source_state_field(entry: &Managed) -> Option<&'static str> {
     }
 }
 
-async fn maps_source_state(db: &mut PgConnection, entry: &Managed, field: &str) -> Result<bool> {
+async fn maps_source_state(db: &mut Target<'_>, entry: &Managed, field: &str) -> Result<bool> {
     let line = managed_source_line(db, entry).await?;
     let record = Record::new(&line)?;
     match (field, record.body[field].as_str()) {
@@ -219,22 +272,16 @@ async fn maps_source_state(db: &mut PgConnection, entry: &Managed, field: &str) 
 }
 
 async fn managed_source_line(
-    db: &mut PgConnection,
+    db: &mut Target<'_>,
     entry: &Managed,
 ) -> Result<crate::importer::bundle::Line> {
     let source = &entry.source;
-    let line: Vec<u8> = sqlx::query_scalar(
-        "SELECT line FROM checklist.move_import_rows WHERE part=$1 AND identity=$2",
-    )
-    .bind(format!("records/records--{}.ndjson", source.family))
-    .bind(canonical(&("records", [&source.source_ref]))?)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Unproved("managed representation source"))?;
-    read_projected_line(&line)
+    lookup(db, &source.family, &source.source_ref)
+        .await?
+        .ok_or(Error::Unproved("managed representation source"))
 }
 
-async fn verify_reference(db: &mut PgConnection, entry: &Managed, size: i64) -> Result<i64> {
+async fn verify_reference(db: &mut Target<'_>, entry: &Managed, size: i64) -> Result<i64> {
     let source = &entry.source;
     let sha = entry.sha256.as_deref();
     let line = managed_source_line(db, entry).await?;

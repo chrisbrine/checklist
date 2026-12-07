@@ -6,7 +6,7 @@ SET LOCAL search_path TO checklist, pg_catalog;
 CREATE DOMAIN entity_id AS text COLLATE "C" CHECK (octet_length(VALUE) BETWEEN 1 AND 512);
 CREATE DOMAIN revision_number AS bigint CHECK (VALUE > 0);
 CREATE DOMAIN sha256_digest AS bytea CHECK (octet_length(VALUE) = 32);
-CREATE DOMAIN small_json AS jsonb CHECK (octet_length(VALUE::text) <= 262144);
+CREATE DOMAIN small_json AS jsonb;
 CREATE DOMAIN byte_count AS bigint CHECK (VALUE >= 0);
 
 -- Source records.rowid is copied explicitly. Live inserts allocate under the record-order fence.

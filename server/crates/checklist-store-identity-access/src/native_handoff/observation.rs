@@ -10,7 +10,7 @@ impl IdentityService {
         observation: Observation,
     ) -> Result<Value, AuthError> {
         service::validate_observation(target, &observation)?;
-        let context = self.desktop_context(access, target, false).await?;
-        Ok(service::native_handoff_observe(context, target, observation).await?)
+        let (context, policy) = self.desktop_context(access, target, false).await?;
+        service::native_handoff_observe(context, target, observation, &policy).await
     }
 }

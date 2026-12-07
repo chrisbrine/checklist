@@ -1,11 +1,11 @@
 import ChecklistTransport
 import Foundation
 
-enum NoteSubject: Hashable, Sendable {
+public enum NoteSubject: Hashable, Sendable {
     case ticket(WatchID)
     case triage(WatchID)
 
-    var id: WatchID {
+    public var id: WatchID {
         switch self { case .ticket(let id), .triage(let id): id }
     }
 
@@ -79,15 +79,34 @@ struct OwnerNoteDestination: Sendable {
     }
 
     func action(
-        body: String, routing: Routing = .init(), mentions: OwnerNoteMentions? = nil, client: ChecklistClient
+        body: String, routing: Routing = .init(), mentions: OwnerNoteMentions? = nil, client: ChecklistClient,
+        companion: OwnerNoteCompanion? = nil
     ) throws -> OwnerAction {
         let id = subject.id
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, body.utf8.count <= 16_000 else {
             throw ClientError.invalidRequest
         }
         try routing.validate()
+        try validateCompanion(companion, body: body, routing: routing)
+        var fields = try routedFields(body: body, routing: routing)
+        fields["content"] = companion?.content
+        fields["mention_target"] = try mentionToken(mentions, body: body, routing: routing).map(WatchValue.string)
+        return try OwnerAction("message_send", project: id.project, subject: subject.field + ":" + id.id, fields: fields) {
+            let current = try await Self.read(client, subject: subject)
+            guard current.token.opaqueID == token.opaqueID, current.recipients == recipients else { throw WatchIssue.changed }
+            if let companion { try await companion.verify(subject: subject, using: client) }
+        }
+    }
+
+    private func validateCompanion(_ companion: OwnerNoteCompanion?, body: String, routing: Routing) throws {
+        if let companion {
+            guard companion.body == body, routing.correction == nil, !routing.retraction else { throw ClientError.invalidRequest }
+        }
+    }
+
+    private func routedFields(body: String, routing: Routing) throws -> [String: WatchValue] {
         var fields: [String: WatchValue] = [
-            subject.field: .string(id.id), "body": .string(body), "kind": .string(routing.kind),
+            subject.field: .string(subject.id.id), "body": .string(body), "kind": .string(routing.kind),
         ]
         if let exact = routing.exact {
             guard recipients.contains(exact), subject.field == "task_id" else { throw WatchIssue.changed }
@@ -99,17 +118,15 @@ struct OwnerNoteDestination: Sendable {
         if let audience = routing.audience { fields["audience"] = .string(audience) }
         if routing.direction { fields["requires_action"] = .boolean(true) }
         if let correction = routing.correction { fields["correction_of"] = .string(correction) }
-        if let mentions {
-            guard subject.field == "task_id", routing.exact == nil, routing.audience == nil,
-                  !routing.direction, routing.correction == nil,
-                  mentions.subject == subject, mentions.bodyDigest == Data(body.utf8).ownerDigest,
-                  mentions.resolved else { throw WatchIssue.changed }
-            if let token = mentions.token { fields["mention_target"] = .string(token) }
-        }
-        return try OwnerAction("message_send", project: id.project, subject: subject.field + ":" + id.id, fields: fields) {
-            let current = try await Self.read(client, subject: subject)
-            guard current.token.opaqueID == token.opaqueID, current.recipients == recipients else { throw WatchIssue.changed }
-        }
+        return fields
+    }
+
+    private func mentionToken(_ mentions: OwnerNoteMentions?, body: String, routing: Routing) throws -> String? {
+        guard let mentions else { return nil }
+        guard subject.field == "task_id", routing.exact == nil, routing.audience == nil,
+              !routing.direction, routing.correction == nil, mentions.subject == subject,
+              mentions.bodyDigest == Data(body.utf8).ownerDigest, mentions.resolved else { throw WatchIssue.changed }
+        return mentions.token
     }
 
     func prepareMentions(body: String, selections: [WatchValue], client: ChecklistClient) throws -> OwnerAction {

@@ -1,6 +1,7 @@
 """Private evidence I/O shared by the verifier and rehearsal driver."""
 
 from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import Decimal
 import fcntl
 import hashlib
@@ -13,9 +14,10 @@ import sys
 import stat
 import tempfile
 
+from move_progress import pulse
+
 
 BLOCK = 1024 * 1024
-MAX_LINE = 16 * BLOCK
 
 
 class Refusal(Exception):
@@ -40,6 +42,7 @@ def digest_file(stream, limit, copy=None):
         digest.update(chunk)
         if copy is not None:
             copy.write(chunk)
+        pulse("hashed-content", "chunks", every=1024)
     return count, digest.hexdigest()
 
 
@@ -52,7 +55,41 @@ def unique(pairs):
 
 
 def decode(data):
-    return json.loads(data, object_pairs_hook=unique, parse_float=Decimal, parse_constant=reject_constant)
+    return json.loads(data, object_pairs_hook=unique, parse_float=Decimal, parse_int=json_integer,
+                      parse_constant=reject_constant)
+
+
+def json_integer(token):
+    return int(token) if len(token) <= 20 else Decimal(token)
+
+
+@dataclass(frozen=True)
+class NumberToken:
+    """The original spelling of a number in the sealed record stream."""
+
+    token: str
+
+
+def wire_tokens(data):
+    return json.loads(data, object_pairs_hook=unique, parse_float=NumberToken, parse_int=NumberToken,
+                      parse_constant=reject_constant)
+
+
+def record_line(data):
+    wire = wire_tokens(data)
+    require(encode(wire).encode("utf-8", "backslashreplace") + b"\n" == data,
+            "noncanonical export line")
+    return numeric_values(wire)
+
+
+def numeric_values(value):
+    if isinstance(value, NumberToken):
+        return Decimal(value.token) if any(char in value.token for char in ".eE") else json_integer(value.token)
+    if isinstance(value, dict):
+        return {key: numeric_values(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [numeric_values(item) for item in value]
+    return value
 
 
 def reject_constant(_value):
@@ -86,10 +123,12 @@ def number(value):
 def encode(value):
     """Encode canonical JSON. Object keys use UTF-16 code-unit order."""
     if isinstance(value, dict):
-        keys = sorted(value, key=lambda key: key.encode("utf-16-be"))
+        keys = sorted(value, key=lambda key: key.encode("utf-16-be", "surrogatepass"))
         return "{" + ",".join(encode(key) + ":" + encode(value[key]) for key in keys) + "}"
     if isinstance(value, (list, tuple)):
         return "[" + ",".join(map(encode, value)) + "]"
+    if isinstance(value, NumberToken):
+        return value.token
     if isinstance(value, (Decimal, float)):
         return number(value)
     if type(value) is int and abs(value) >= 10**21:
@@ -100,7 +139,7 @@ def encode(value):
 
 
 def canonical(value):
-    return encode(value).encode("utf-8")
+    return encode(value).encode("utf-8", "backslashreplace")
 
 
 def exact(actual, expected):

@@ -92,6 +92,10 @@ run_gate_binary() {
     if [[ $gate == harness ]]; then
         local -x CHECKLIST_TEST_DATABASE_URL="$CHECKLIST_GATE_DIFFERENTIAL_URL"
     fi
+    if [[ $gate == scenarios && -n ${CHECKLIST_GATE_S5_SCRATCH:-} ]]; then
+        local -x CHECKLIST_3I_SCRATCH="$CHECKLIST_GATE_S5_SCRATCH"
+        local -x PATH="/pg19/bin:$PATH"
+    fi
     if [[ $gate == native_cli ]]; then
         local status=0
         # Only the opt-in pinned cases need root. The shared-host fixture
@@ -247,6 +251,7 @@ slot=0
 started=$SECONDS
 creating=
 pg_tools=
+s5_helper=
 memory_services=()
 cargo_started=false
 builder_started=false
@@ -283,6 +288,71 @@ remove_containers() {
     # containers and let Docker remove their anonymous volumes.
     timeout -k 1 3 docker container rm --volumes "$@" >/dev/null 2>&1 || true
 }
+check_host_input() {
+    local path=$lane relative=$1
+    while [[ $relative == */* ]]; do
+        path+=/${relative%%/*}
+        relative=${relative#*/}
+        [[ ! -L $path && -d $path ]] || return 1
+    done
+    [[ ! -L $path/$relative && -f $path/$relative ]]
+}
+
+prepare_s5_scratch() {
+    local private=$work-s5 target=$work-s5/scratch image=$work-s5/scratch.ext4
+    mkdir -m 0700 "$private"
+    mkdir -m 0700 "$target"
+    truncate -s 2G "$image"
+    timeout -k 2 30 mkfs.ext4 -q -F -L checklist-gate "$image"
+    timeout -k 2 30 sudo -n mount -t ext4 -o loop,nodev,nosuid,noexec "$image" "$target"
+    [[ $(findmnt -rn -o FSTYPE --mountpoint "$target") == ext4 ]]
+    timeout -k 2 10 sudo -n mkdir -m 0700 "$target/workspace" "$target/garage"
+    local in_container=/srv/appdata/checklist/move/gate
+    cargo_mounts+=(--mount "type=bind,src=$target/workspace,dst=$in_container")
+    cargo_env+=(-e "CHECKLIST_GATE_S5_SCRATCH=$in_container")
+}
+start_s5_durability() {
+    local relative=server/crates/checklist-difftest/fixtures/7Ac/s5_durability.py
+    local hook
+    check_host_input "$relative" || { echo "Unsafe service-gate host input: $relative" >&2; return 1; }
+    hook=$(python3 -B -c 'import json,sys; print(json.dumps(sys.argv[1:]))' \
+        python3 -B "/scratch/$relative" relay "/scratch/runs/$run/s5-garage.sock")
+    cargo_env+=(-e "CHECKLIST_7AC_GARAGE_DURABILITY_HOOK=$hook")
+    timeout -k 5 1020 sudo -n python3 -IB "$lane/$relative" host "$run" "$slot" "$pg_id" "$garage_image_id" </dev/null &
+    s5_helper=$!
+    until_ready 10 test -S "$work/s5-garage.sock" || { echo 'S5 Garage helper did not open its private socket.' >&2; return 1; }
+}
+remove_s5_scratch() (
+    [[ -n ${work:-} && -d $work-s5 ]] || return 0
+    cd "$work-s5" || return
+    if [[ -d scratch ]]; then
+        if mountpoint -q scratch; then
+            timeout -k 2 20 sudo -n umount scratch || return
+        fi
+        rmdir scratch || return
+    fi
+    if [[ -f scratch.ext4 ]]; then
+        local devices
+        devices=$(timeout -k 2 10 sudo -n losetup -j scratch.ext4) || return
+        [[ -z $devices ]] || return 1
+        ls -ld scratch.ext4 && du -sh scratch.ext4 && rm -- scratch.ext4 && [[ ! -e scratch.ext4 ]] || return
+    fi
+    cd .. && rmdir "$work-s5" && [[ ! -e $work-s5 ]]
+)
+remove_move_files() (
+    [[ -n ${work:-} && -d $work ]] || return 0
+    cd "$work" || return
+    if [[ -S s5-garage.sock ]]; then
+        ls -ld s5-garage.sock && du -sh s5-garage.sock && rm -- s5-garage.sock && [[ ! -e s5-garage.sock ]] || return
+    fi
+    if [[ -f s5-garage.stop ]]; then
+        ls -ld s5-garage.stop && du -sh s5-garage.stop && rm -- s5-garage.stop && [[ ! -e s5-garage.stop ]] || return
+    fi
+    if [[ -f garage-admin-token ]]; then
+        ls -ld garage-admin-token && du -sh garage-admin-token && rm -- garage-admin-token &&
+            [[ ! -e garage-admin-token ]] || return
+    fi
+)
 containers_removed() {
     local remaining
     local -a containers
@@ -371,7 +441,20 @@ cleanup() {
     fi
     report_memory || true
     if [[ -n ${pgdata:-} ]]; then report_postgres_memory || true; fi
+    if [[ -n $s5_helper ]]; then
+        # Let any in-flight Docker create finish before scanning its run label.
+        if kill -0 "$s5_helper" 2>/dev/null; then : > "$work/s5-garage.stop" || status=1; fi
+        wait "$s5_helper" || true
+    fi
     if until_ready 10 containers_removed && $launch_verified; then
+        if ! remove_move_files; then
+            echo 'Could not retire disposable move admin files.' >&2
+            status=1
+        fi
+        if ! remove_s5_scratch; then
+            echo 'Could not retire disposable S5 scratch.' >&2
+            status=1
+        fi
         if [[ -n $pg_tools && -d $pg_tools ]] &&
             ! mv "$pg_tools" "$root/.Trash/$run/pg19"; then
             echo 'Could not retire the disposable PostgreSQL tool directory.' >&2
@@ -580,6 +663,11 @@ reserve_slot() {
 }
 
 # Keep slot 1 on the original workspace and lease, including during rollout.
+slot_path_is_linked() {
+    local path=$1
+    [[ -L $root || ( $path != "$root" && -L $root/slots ) || -L $path || -L $path/lease ]]
+}
+
 acquire_slot() {
     local deadline=$((SECONDS + lease_wait)) status busy waiting=false
     local -a unusable=()
@@ -590,8 +678,13 @@ acquire_slot() {
             lane=$root
             if (( slot > 1 )); then
                 lane=$root/slots/$slot
-                mkdir -p "$lane" || return
             fi
+            if slot_path_is_linked "$lane"; then
+                echo "Linked service-gate workspace or lease: $lane" >&2
+                unusable[slot]=1
+                continue
+            fi
+            if (( slot > 1 )); then mkdir -p "$lane" || return; fi
             exec 9<>"$lane/lease" || return
             if flock -n -E 75 9; then
                 if reserve_slot; then return 0; fi
@@ -645,9 +738,9 @@ retire_slot_containers() {
 }
 
 retire_stopped_containers() {
-    local inventory id container run_label slot_label state extra
+    local inventory id container run_label slot_label state extra idle_lane
     local candidate_slot lease parent_name=checklist-gates-${shared##*/}
-    local run_pattern='^checklist-gates-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-[1-4](-retry)?)?$'
+    local run_pattern='^checklist-gates-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(-(s5|[1-4])(-retry)?)?$'
     local row='{{.ID}}|{{.Names}}|{{.Label "checklist.service-gates.run"}}'
     local -a by_slot=() ids=()
     row+='|{{.Label "checklist.service-gates.slot"}}|{{.State}}'
@@ -666,8 +759,10 @@ retire_stopped_containers() {
         by_slot[slot_label]="${by_slot[slot_label]:-} $id"
     done <<< "$inventory"
     for candidate_slot in "${!by_slot[@]}"; do
-        lease=$root/lease
-        if (( candidate_slot > 1 )); then lease=$root/slots/$candidate_slot/lease; fi
+        idle_lane=$root
+        if (( candidate_slot > 1 )); then idle_lane=$root/slots/$candidate_slot; fi
+        if slot_path_is_linked "$idle_lane"; then continue; fi
+        lease=$idle_lane/lease
         [[ -f $lease ]] || continue
         read -r -a ids <<< "${by_slot[candidate_slot]}"
         # Hold this slot's lease for removal. Non-force removal refuses
@@ -687,16 +782,19 @@ acquire_slot || {
 echo "Service gate slot $slot acquired after $((SECONDS - lease_started))s (run $run)."
 started=$SECONDS
 
-mkdir -p "$lane/server" "$lane/server/target" "$lane/cargo" "$root/.Trash/$run"
 # Preserve unchanged source mtimes and move obsolete files out of the snapshot
 # without deleting them. Cargo always sees this checkout at /scratch/server.
-python3 - "$lane" "$shared/source.tar" "$work" "$root/.Trash/$run" <<'PY'
+mount_tops=$(python3 - "$lane" "$shared/source.tar" "$work" "$root/.Trash/$run" <<'PY'
+from contextlib import contextmanager
 from pathlib import Path, PurePosixPath
 from hashlib import sha256
+import errno
 import json
 import os
+import stat
 import sys
 import tarfile
+from uuid import uuid4
 
 root, archive, work, trash = map(Path, sys.argv[1:])
 manifest = root / "source-files"
@@ -709,7 +807,97 @@ reserved = {"cargo", "runs", "slots", "lease", ".Trash", "source-files", "refere
 quality = archive.with_name("quality.tar")
 marker = ".gate-build-inputs.json"
 
-with tarfile.open(quality) as snapshot:
+@contextmanager
+def directory(path, create=False):
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    parent = os.open(path.anchor, flags)
+    try:
+        for name in path.parts[1:]:
+            try:
+                child = os.open(name, flags, dir_fd=parent)
+            except FileNotFoundError:
+                if not create:
+                    raise
+                try:
+                    os.mkdir(name, dir_fd=parent)
+                except FileExistsError:
+                    pass
+                child = os.open(name, flags, dir_fd=parent)
+            os.close(parent)
+            parent = child
+        yield parent
+    finally:
+        os.close(parent)
+
+@contextmanager
+def regular(parent, name, mode="rb"):
+    def opener(name, flags):
+        return os.open(name, flags | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+
+    with open(name, mode, opener=opener) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"Not a regular service-gate file: {name}")
+        yield stream
+
+@contextmanager
+def snapshot_file(path):
+    with directory(path.parent) as parent, regular(parent, path.name) as stream:
+        with tarfile.open(fileobj=stream) as snapshot:
+            yield snapshot
+
+def replace_entry(parent, temporary, name):
+    try:
+        os.replace(temporary, name, src_dir_fd=parent, dst_dir_fd=parent)
+    except BaseException:
+        os.unlink(temporary, dir_fd=parent)
+        raise
+
+def sync_file(path, payload, mode):
+    with directory(path.parent, create=True) as parent:
+        try:
+            with regular(parent, path.name) as stream:
+                current = os.fstat(stream.fileno())
+                if current.st_nlink == 1 and stat.S_IMODE(current.st_mode) == mode and stream.read() == payload:
+                    return
+        except OSError as error:
+            if error.errno not in (errno.ENOENT, errno.ELOOP):
+                raise
+        temporary = f".gate-sync-{uuid4().hex}"
+        with regular(parent, temporary, "xb") as stream:
+            try:
+                stream.write(payload)
+                stream.flush()
+                os.fchmod(stream.fileno(), mode)
+            except BaseException:
+                os.unlink(temporary, dir_fd=parent)
+                raise
+        replace_entry(parent, temporary, path.name)
+
+def sync_link(path, target):
+    with directory(path.parent, create=True) as parent:
+        try:
+            if os.readlink(path.name, dir_fd=parent) == target:
+                return
+        except FileNotFoundError:
+            pass
+        except OSError as error:
+            if error.errno != errno.EINVAL:
+                raise
+        temporary = f".gate-sync-{uuid4().hex}"
+        os.symlink(target, temporary, dir_fd=parent)
+        replace_entry(parent, temporary, path.name)
+
+def move(source_path, destination):
+    with directory(source_path.parent) as src, directory(destination.parent, create=True) as dst:
+        os.rename(source_path.name, destination.name, src_dir_fd=src, dst_dir_fd=dst)
+
+def allowed_path(name):
+    path = PurePosixPath(name)
+    return (path.parts and not path.is_absolute() and path.as_posix() == name
+            and ".." not in path.parts and path.parts[0] not in reserved and name != "server"
+            and path.parts[:2] != ("server", "target") and "\n" not in name)
+
+with snapshot_file(quality) as snapshot:
     markers = [member for member in snapshot if member.name == marker and member.isfile()]
     if len(markers) != 1:
         sys.exit("Missing or duplicate service-gate build-input manifest")
@@ -718,8 +906,7 @@ with tarfile.open(quality) as snapshot:
         sys.exit("Invalid service-gate build-input manifest")
     for name, expected in external.items():
         path = PurePosixPath(name)
-        if (not path.parts or path.is_absolute() or path.as_posix() != name or ".." in path.parts
-                or path.parts[0] in reserved or path.parts[0] == "server"):
+        if not allowed_path(name) or path.parts[0] == "server":
             sys.exit(f"Invalid external Rust build input {name}")
         try:
             member = snapshot.getmember(name)
@@ -730,71 +917,196 @@ with tarfile.open(quality) as snapshot:
 
 def archive_members():
     for bundle in (archive, quality):
-        with tarfile.open(bundle) as snapshot:
+        with snapshot_file(bundle) as snapshot:
             for member in snapshot:
                 if bundle == quality and member.name == marker:
                     continue
                 yield snapshot, member
 
+def empty_children(path):
+    # A symlink is a leaf, including links whose target is a directory.
+    with directory(path) as parent, os.scandir(parent) as entries:
+        return [(path / entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+
 def retire_empty_folders(scope):
-    if scope.is_symlink():
-        return
     directories = []
-    for folder, children, files in os.walk(scope):
-        path = Path(folder)
-        directories.append((path, children.copy(), files))
-        if path == root / "server" and "target" in children:
-            children.remove("target")
+    pending = [scope]
+    while pending:
+        path = pending.pop()
+        try:
+            children = empty_children(path)
+        except FileNotFoundError:
+            continue
+        directories.append((path, children))
+        pending.extend(child for child, is_dir in children if is_dir and child != root / "server/target")
     empty = set()
-    for folder, children, files in reversed(directories):
-        if not files and all(folder / child in empty for child in children):
+    for folder, children in reversed(directories):
+        if all(child in empty for child, _ in children):
             empty.add(folder)
     for folder in empty:
         if folder.parent not in empty:
-            destination = trash / "empty-source-folders" / folder.relative_to(root)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            folder.rename(destination)
+            move(folder, trash / "empty-source-folders" / folder.relative_to(root))
+
+for folder in (root / "server/target", root / "cargo", trash):
+    with directory(folder, create=True):
+        pass
 
 for snapshot, member in archive_members():
     if member.name in references and member.isfile():
         destination = work / member.name
-        destination.parent.mkdir(exist_ok=True)
-        with destination.open("xb") as output:
+        with directory(destination.parent, create=True) as parent, regular(parent, destination.name, "xb") as output:
             output.write(snapshot.extractfile(member).read())
         continue
-    path = PurePosixPath(member.name)
-    name = path.as_posix()
-    if (not member.isfile() or path.is_absolute() or ".." in path.parts
-            or member.name != name or not (name.startswith(source) or name in audit_files or name in external)
-            or name.startswith("server/target/") or name in incoming):
+    name = member.name
+    if (not (member.isfile() or member.issym()) or not allowed_path(name)
+            or not (name.startswith(source) or name in audit_files or name in external) or name in incoming):
         raise ValueError("unexpected service-gate source entry")
     incoming.add(name)
-    destination = root / path
-    payload = snapshot.extractfile(member).read()
-    if not destination.exists() or destination.read_bytes() != payload:
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(payload)
-    mode = member.mode & 0o777
-    if destination.stat().st_mode & 0o777 != mode:
-        os.chmod(destination, mode)
+    if member.issym():
+        sync_link(root / name, member.linkname)
+    else:
+        sync_file(root / name, snapshot.extractfile(member).read(), member.mode & 0o777)
 
-if manifest.exists():
-    for old in set(manifest.read_text().splitlines()) - incoming:
-        destination = trash / old
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        (root / old).rename(destination)
+with directory(root) as parent:
+    try:
+        with regular(parent, manifest.name) as stream:
+            obsolete = set(os.fsdecode(stream.read()).split("\n")) - incoming - {""}
+    except FileNotFoundError:
+        obsolete = set()
+for old in obsolete:
+    if not allowed_path(old):
+        raise ValueError("unexpected retired service-gate source entry")
+    try:
+        move(root / old, trash / old)
+    except FileNotFoundError:
+        pass
 for scope in source:
     retire_empty_folders(root / scope)
-manifest.write_text("".join(f"{name}\n" for name in sorted(incoming)))
+sync_file(manifest, os.fsencode("".join(f"{name}\n" for name in sorted(incoming))), 0o600)
 if work == archive.parent:
     for bundle in (archive, quality):
-        bundle.rename(trash / bundle.name)
+        move(bundle, trash / bundle.name)
+
+with directory(root) as parent:
+    for top in sorted({name.split("/", 1)[0] for name in incoming} - {"server"}):
+        if stat.S_ISLNK(os.stat(top, dir_fd=parent, follow_symlinks=False).st_mode):
+            raise ValueError(f"Linked service-gate mount source: {top}")
+        print(top)
 PY
+)
 external_mounts=()
 while IFS= read -r top; do
+    [[ -n $top ]] || continue
     external_mounts+=(-v "$lane/$top:/scratch/$top:ro")
-done < <(cut -d / -f 1 "$lane/source-files" | sort -u | awk '$0 != "server"')
+done <<< "$mount_tops"
 echo "Service gate slot $slot synchronized source (run $run)."
+
+# Cargo never removes output from an earlier configuration (other features,
+# flags, toolchain or lockfile), so a lane's target folder grows with every run.
+# Under the lane lease, at most every 6 hours, when the folder is over its cap,
+# move each whole unit that no build read for the keep window to the run trash.
+# Whole units only: a partly moved unit could keep a fresh fingerprint with a
+# missing input. The window counts back from the lane's newest read, so an idle
+# lane keeps the working set of its last build. Linux relatime refreshes a read
+# file's access time at most once a day, so keep the window above 24 hours.
+python3 - "$lane/server/target" "$root/.Trash/$run/stale-cargo-output" \
+    "${CHECKLIST_SERVICE_GATE_TARGET_CAP_GB:-40}" "${CHECKLIST_SERVICE_GATE_TARGET_KEEP_HOURS:-36}" 6 <<'PY' ||
+import os
+import re
+import sys
+import time
+from pathlib import Path
+
+target, trash = Path(sys.argv[1]), Path(sys.argv[2])
+cap_bytes = float(sys.argv[3]) * 1e9
+# relatime refreshes a read file's access time at most once a day: a window under
+# 30 hours could move a unit that the last build used.
+keep_seconds = max(float(sys.argv[4]), 30.0) * 3600
+every_seconds = float(sys.argv[5]) * 3600
+now = time.time()
+stamp = target / ".gate-trim-stamp"
+if not target.is_dir() or target.is_symlink():
+    sys.exit(0)
+try:
+    if now - stamp.stat().st_mtime < every_seconds:
+        sys.exit(0)
+except FileNotFoundError:
+    pass
+HASHED = re.compile(r"^.+-([0-9a-f]{16})(\..+)?$")
+
+def scan(path):
+    """Return (bytes, newest use) of a file or folder, links not followed.
+
+    A file counts its last read or write. A folder counts only its last change:
+    listing a folder (this scan, du, find) refreshes its access time. A time in
+    the future (an unpacked archive, a clock step) counts as now, so one such
+    file cannot make every unit look old.
+    """
+    info = path.lstat()
+    if not path.is_dir() or path.is_symlink():
+        return info.st_size, min(max(info.st_atime, info.st_mtime), now)
+    size, newest = 0, 0.0
+    for folder, _, files in os.walk(path):
+        newest = max(newest, os.lstat(folder).st_mtime)
+        for name in files:
+            info = os.lstat(os.path.join(folder, name))
+            size += info.st_size
+            newest = max(newest, info.st_atime, info.st_mtime)
+    return size, min(newest, now)
+
+profiles = []
+for folder, subfolders, _ in os.walk(target):
+    if ".fingerprint" in subfolders:
+        profiles.append(Path(folder))
+    depth = len(Path(folder).relative_to(target).parts)
+    subfolders[:] = [] if depth >= 3 else [s for s in subfolders if not s.startswith(".")]
+if not profiles:
+    print(f"warning: no Cargo profile folder (.fingerprint) below {target}; nothing trimmed.")
+units, total, newest = {}, 0, 0.0
+for profile in profiles:
+    # .fingerprint comes first, so each unit lists its fingerprint first and it moves
+    # first. If a move then stops, the unit has no fingerprint and Cargo rebuilds it;
+    # a fingerprint left beside a missing output or OUT_DIR could fail a build.
+    for kind in (".fingerprint", "build", "deps", "examples", "incremental"):
+        if not (profile / kind).is_dir():
+            continue
+        for entry in (profile / kind).iterdir():
+            match = HASHED.match(entry.name)
+            if kind == "incremental":
+                key = (profile, kind, entry.name)
+            elif match:
+                key = (profile, "unit", match.group(1))
+            else:
+                continue
+            size, seen = scan(entry)
+            unit = units.setdefault(key, {"paths": [], "size": 0, "seen": 0.0})
+            unit["paths"].append(entry)
+            unit["size"] += size
+            unit["seen"] = max(unit["seen"], seen)
+            total += size
+            newest = max(newest, seen)
+moved = moved_bytes = failed = 0
+if total > cap_bytes:
+    for unit in units.values():
+        if unit["seen"] >= newest - keep_seconds:
+            continue
+        try:
+            for path in unit["paths"]:
+                destination = trash / path.relative_to(target)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                path.rename(destination)
+        except OSError as error:
+            failed += 1
+            print(f"warning: could not move {path}: {error}", file=sys.stderr)
+            continue
+        moved += 1
+        moved_bytes += unit["size"]
+stamp.touch()
+print(f"Build folder {total / 1e9:.1f} GB (cap {cap_bytes / 1e9:.0f} GB); "
+      f"moved {moved} stale units, {moved_bytes / 1e9:.1f} GB, to the run trash"
+      + (f"; {failed} units not moved." if failed else "."))
+PY
+    echo "Service gate slot $slot could not trim its build folder; continuing." >&2
 
 configure_gates() {
 has_s3=false
@@ -806,6 +1118,9 @@ has_edge=false
 has_pg_tools=false
 has_recovery_probe=false
 has_move_import=false
+has_move_admin=false
+has_s5=false
+s5_case=s5::s5_move_and_catalog
 has_server_base=false
 has_native_cli=false
 has_native_desktop=false
@@ -817,7 +1132,13 @@ for gate; do
     case $gate in
         catalog|catalog_scoped) has_assembly=true; has_s3=true; has_db=true; has_client=true ;;
         harness) has_db=true ;;
-        scenarios) has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true; has_move_import=true; has_native_capture=true ;;
+        scenarios)
+            has_assembly=true; has_s3=true; has_db=true; has_client=true; has_pg_tools=true
+            has_move_import=true; has_native_capture=true
+            if [[ ${CHECKLIST_GATE_SKIP_S5:-0} != 1
+                && ,${CHECKLIST_3I_CASES:-$s5_case}, == *,"$s5_case",* ]]; then
+                has_s5=true; has_move_admin=true
+            fi ;;
         parity_projects) has_assembly=true; has_s3=true; has_db=true ;;
         parity_communication|parity_media|parity_storage|parity_storage_access|parity_streams|parity_workflow) has_assembly=true; has_s3=true; has_db=true; has_recovery_probe=true ;;
         s3_backend) has_s3=true; has_db=true; has_edge=true ;;
@@ -832,7 +1153,9 @@ for gate; do
         client_protocol) has_client=true; has_stdio_fixture=true ;;
         move_export) has_client=true ;;
         server_base) has_server_base=true ;;
-        move_import|move_verify) has_s3=true; has_db=true; has_client=true; has_move_import=true ;;
+        move_import|move_verify)
+            has_s3=true; has_db=true; has_client=true; has_move_import=true
+            if [[ $gate == move_verify ]]; then has_move_admin=true; fi ;;
         *) echo "Unknown service gate: $gate" >&2; exit 2 ;;
     esac
     case $gate in
@@ -875,6 +1198,7 @@ fixture_network=$network
 pg_port=$((20000 + 3 * (slot - 1)))
 s3_port=$((pg_port + 1))
 rpc_port=$((pg_port + 2))
+admin_port=$((20100 + slot - 1))
 echo "Service gate slot $slot loopback ports: PostgreSQL $pg_port, S3 $s3_port, Garage RPC $rpc_port."
 
 cargo_env=(
@@ -886,6 +1210,9 @@ if [[ -n ${CHECKLIST_3I_PARITY_SCOPE:-} ]]; then
 fi
 if [[ -n ${CHECKLIST_3I_CASES:-} ]]; then
     cargo_env+=(-e "CHECKLIST_3I_CASES=$CHECKLIST_3I_CASES")
+fi
+if [[ ${CHECKLIST_GATE_SKIP_S5:-0} == 1 ]]; then
+    cargo_env+=(-e CHECKLIST_GATE_SKIP_S5=1)
 fi
 if [[ -f $work/reference/manifest.json ]]; then
     cargo_env+=(
@@ -926,6 +1253,11 @@ if $has_db; then
     timeout -k 2 30 docker start "$pg" >/dev/null
     memory_services+=("$pg")
     fixture_network=container:$pg
+    if $has_s5; then
+        pg_id=$(timeout 10 docker inspect --type container --format '{{.Id}}' "$pg")
+        [[ $pg_id =~ ^[0-9a-f]{64}$ ]]
+        fixture_network=container:$pg_id
+    fi
 
     # Check the final PostgreSQL listener from inside its own container, after the
     # entrypoint's socket-only initialization server has stopped.
@@ -948,18 +1280,22 @@ if $has_pg_tools; then
     # Alpine binaries their own loader and libraries inside the Debian runner.
     pg_tools="$work/pg19"
     mkdir -p "$pg_tools/bin"
+    utilities=(pg_dump pg_restore)
+    if $has_s5; then utilities+=(psql); fi
     timeout -k 2 15 docker exec "$pg" sh -ec '
-        dump=$(command -v pg_dump)
-        restore=$(command -v pg_restore)
-        { printf "%s\n" "$dump" "$restore"; ldd "$dump"; ldd "$restore"; } |
+        for utility; do
+            tool=$(command -v "$utility")
+            printf "%s\n" "$tool"
+            ldd "$tool"
+        done |
             awk '"'"'$1 ~ /^\// { print substr($1,2) }
                 $2 == "=>" && $3 ~ /^\// { print substr($3,2) }'"'"' |
             sort -u | tar -C / -chf - -T -
-    ' | tar -xf - -C "$pg_tools"
+    ' -- "${utilities[@]}" | tar -xf - -C "$pg_tools"
     loaders=("$pg_tools"/lib/ld-musl-*.so.1)
     [[ ${#loaders[@]} == 1 && -f ${loaders[0]} ]]
     loader=${loaders[0]##*/}
-    for utility in pg_dump pg_restore; do
+    for utility in "${utilities[@]}"; do
         tool=$(timeout 5 docker exec "$pg" sh -c 'command -v "$1"' -- "$utility")
         [[ $tool == /* && -f $pg_tools$tool ]]
         cat > "$pg_tools/bin/$utility" <<SCRIPT
@@ -980,9 +1316,9 @@ if $has_stdio_fixture; then
 fi
 
 gate_user=$(id -u):$(id -g)
-if [[ -n ${root_gates[*]-} ]]; then
+if [[ -n ${root_gates[*]-} ]] || $has_move_admin; then
     [[ $role != single ]] || { echo 'Private root fixtures require prebuilt tests.' >&2; exit 2; }
-    cargo_env+=(-e "CHECKLIST_GATE_USER=$gate_user" -e "CHECKLIST_GATE_ASSEMBLIES=${root_gates[*]}")
+    cargo_env+=(-e "CHECKLIST_GATE_USER=$gate_user" -e "CHECKLIST_GATE_ASSEMBLIES=${root_gates[*]-}")
     gate_user=0:0
 fi
 if $has_native_cli || $has_native_desktop; then
@@ -1007,6 +1343,24 @@ if $has_assembly; then
         -e "CHECKLIST_3I_GARAGE_CONFIG=/scratch/runs/$run/garage.toml"
     )
 fi
+if $has_s5; then prepare_s5_scratch; fi
+
+prepare_move_admin() {
+    local token=/run/checklist-gate-garage-admin
+    # This bearer value is public fixture data. The listener is reachable only
+    # from the private network namespace shared with the disposable database.
+    printf '%s\n' checklist-service-gates-fixture > "$work/garage-admin-token"
+    cat >> "$work/garage.toml" <<CONFIG
+[admin]
+api_bind_addr = "127.0.0.1:$admin_port"
+admin_token_file = "$token"
+CONFIG
+    local bind="type=bind,src=$work/garage-admin-token,dst=$token,readonly"
+    garage_mounts+=(--mount "$bind")
+    cargo_mounts+=(--mount "$bind")
+    cargo_env+=(-e "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN=http://127.0.0.1:$admin_port"
+        -e "CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE=$token")
+}
 
 if $has_s3; then
     cat > "$work/garage.toml" <<CONFIG
@@ -1016,16 +1370,24 @@ db_engine = "sqlite"
 replication_factor = 1
 rpc_bind_addr = "127.0.0.1:$rpc_port"
 rpc_public_addr = "127.0.0.1:$rpc_port"
+CONFIG
+    garage_mounts=(--tmpfs /var/lib/garage)
+    if $has_s5; then
+        printf '%s\n' 'metadata_fsync = true' 'data_fsync = true' >> "$work/garage.toml"
+        garage_mounts=(--mount "type=bind,src=$work-s5/scratch/garage,dst=/var/lib/garage")
+    fi
+    cat >> "$work/garage.toml" <<CONFIG
 [s3_api]
 s3_region = "us-east-1"
 api_bind_addr = "127.0.0.1:$s3_port"
 CONFIG
+    if $has_move_admin; then prepare_move_admin; fi
     # Use a public synthetic RPC value and the existing suite's public S3
     # fixture values. Keep all three out of command output.
     GARAGE_RPC_SECRET=$(printf '%064x' 1) create_container \
-        512m --name "$garage" --network "$fixture_network" --tmpfs /var/lib/garage \
+        512m --name "$garage" --network "$fixture_network" \
         -e GARAGE_RPC_SECRET -e RUST_LOG=off \
-        -v "$work/garage.toml:/etc/garage.toml:ro" "$garage_image_id" /garage server
+        "${garage_mounts[@]}" -v "$work/garage.toml:/etc/garage.toml:ro" "$garage_image_id" /garage server
     timeout -k 2 30 docker start "$garage" >/dev/null
     memory_services+=("$garage")
     garage_cli() { timeout 10 docker exec "$garage" /garage "$@"; }
@@ -1036,6 +1398,7 @@ CONFIG
     garage_cli layout apply --version 1 >/dev/null 2>&1
 
     suite="$lane/server/crates/checklist-transfer-edge/src/transfer_edge/qualification/mod.rs"
+    check_host_input "${suite#"$lane/"}" || { echo "Unsafe service-gate host input: $suite" >&2; exit 1; }
     fixture_constant() {
         sed -n "s/^const $1: &str = \"\\([^\"]*\\)\";$/\\1/p" "$suite"
     }
@@ -1046,7 +1409,11 @@ CONFIG
         exit 1
     fi
     garage_cli key import --yes -n gate "$key" "$secret" >/dev/null 2>&1
-    for bucket in "$(fixture_constant MANAGED)" "$(fixture_constant EXPORTS)"; do
+    buckets=("$(fixture_constant EXPORTS)")
+    if [[ ${CHECKLIST_3I_CASES:-} != "$s5_case" ]]; then
+        buckets+=("$(fixture_constant MANAGED)")
+    fi
+    for bucket in "${buckets[@]}"; do
         garage_cli bucket create "$bucket" >/dev/null 2>&1
         garage_cli bucket allow "$bucket" --key gate --read --write --owner >/dev/null 2>&1
     done
@@ -1062,6 +1429,7 @@ CONFIG
             -e "CHECKLIST_7AB_S3_BUCKET=$(fixture_constant MANAGED)"
         )
     fi
+    if $has_s5; then start_s5_durability; fi
 fi
 if $has_native_cli; then
     cargo_env+=(-e CHECKLIST_6A_SCRATCH=/gate-run)
@@ -1099,6 +1467,10 @@ create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns priv
             fi
         }
         trap record_cargo_peak EXIT
+        if [[ -n ${CHECKLIST_MOVE_FIXTURE_GARAGE_ADMIN_TOKEN_FILE:-} ]] && ! python3 -B -c "import boto3" 2>/dev/null; then
+            timeout -k 5 90 apt-get -qq update
+            DEBIAN_FRONTEND=noninteractive timeout -k 5 90 apt-get -qq install -y --no-install-recommends python3-boto3
+        fi
         if [[ -v CHECKLIST_4B_PG_TOOLS ]]; then
             "${CHECKLIST_4B_PG_TOOLS}/pg_dump" --version
             "${CHECKLIST_4B_PG_TOOLS}/pg_restore" --version
@@ -1143,6 +1515,9 @@ create_container 6g --name "$cargo" --network "$fixture_network" --cgroupns priv
             IFS=, read -ra exact <<< "$CHECKLIST_3I_CASES"
             case_filters+=(--exact "${exact[@]}")
         fi
+        if [[ ${CHECKLIST_GATE_SKIP_S5:-0} == 1 ]]; then
+            case_filters+=(--skip s5::s5_move_and_catalog)
+        fi
         if [[ -v CHECKLIST_3I_SERVER ]]; then
             if [[ ! -v CHECKLIST_GATE_PREBUILT ]]; then
                 time cargo build --locked -p checklist-server --bin checklist-server
@@ -1174,7 +1549,9 @@ if [[ $role != single ]]; then
 fi
 cargo_started=true
 if $has_s3; then
-    bash "$lane/server/crates/checklist-difftest/tests/s3_backend/run-with-garage-log-check.sh" \
+    host_runner=server/crates/checklist-difftest/tests/s3_backend/run-with-garage-log-check.sh
+    check_host_input "$host_runner" || { echo "Unsafe service-gate host input: $host_runner" >&2; exit 1; }
+    bash "$lane/$host_runner" \
         "$garage" "${runner[@]}" </dev/null &
 else
     "${runner[@]}" </dev/null &

@@ -1,6 +1,7 @@
 import Foundation
 import XCTest
 @testable import ChecklistApp
+import ChecklistOwner
 @testable import ChecklistTransport
 
 final class WatchFixture: @unchecked Sendable {
@@ -8,6 +9,7 @@ final class WatchFixture: @unchecked Sendable {
     let service: ScriptedService
     let device: SoftwareDevice
     let client: ChecklistClient
+    let vault = MemoryVault()
     let streams = Record<LoopbackHTTPS.Reply>()
 
     init(extra: @escaping @Sendable (LoopbackHTTPS.Request, LoopbackHTTPS.Reply, ScriptedService) -> Bool = {
@@ -20,7 +22,7 @@ final class WatchFixture: @unchecked Sendable {
         self.server = server
         self.service = service
         self.device = device
-        client = server.client(storage: MemoryVault(), device: device)
+        client = server.client(storage: vault, device: device)
         service.install(on: server) { request, reply in
             if request.path == "/v1/events" {
                 reply.stream()

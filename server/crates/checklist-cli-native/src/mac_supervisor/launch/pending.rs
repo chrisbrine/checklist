@@ -1,12 +1,17 @@
-use super::{Admission, ProviderLaunchProof, acknowledge_admission};
+use super::{Admission, acknowledge_admission};
 use crate::{desktop_providers::claude::macos::ProofRelay, machine_host::mac_channel};
 use checklist_client::commands::{
-    ConversationProofTarget,
+    BrokerBinding, ConversationProofTarget,
     mcp::channel::{read_frame, write_frame},
 };
 use serde::Deserialize;
 use serde_json::json;
-use std::{io, time::Duration};
+use std::{
+    fs, io,
+    os::unix::{fs::PermissionsExt, net::UnixListener},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tokio::{
     io::BufReader,
     net::UnixStream,
@@ -35,33 +40,41 @@ pub(super) struct Delivery {
 
 impl Delivery {
     pub(super) fn pin(
-        provider: &dyn ProviderLaunchProof,
         admission: &Admission,
-    ) -> io::Result<Option<Self>> {
-        let Some((endpoint, reply_address)) = provider.conversation_delivery(&admission.launch)?
-        else {
-            return Ok(None);
-        };
-        let relay = ProofRelay::bind(endpoint, reply_address).ok_or_else(refused)?;
+        binding: &BrokerBinding,
+        callback: &Callback,
+    ) -> io::Result<Self> {
+        let app = admission.launch.app.as_ref().ok_or_else(refused)?;
+        let relay = ProofRelay::bind(
+            app.endpoint.clone(),
+            format!("uds:{}", callback.path.display()),
+        )
+        .ok_or_else(refused)?;
         let worker = &admission.launch.process;
         if !relay.matches_worker(worker.pid, worker.uid, worker.started)
             || admission.launch.provider != super::super::provider::Provider::Claude
         {
             return Err(refused());
         }
-        Ok(Some(Self {
-            target: ConversationProofTarget {
-                worker_generation: admission.launch.canonical_conversation()?,
-                channel_pin: mac_channel::pin_digest(
-                    admission.shim.channel_pin,
-                    &admission.shim.process,
-                )?,
-                native_target: relay.target(),
-                delivery_attempt: Uuid::new_v4(),
-                reported_uuid: Some(relay.reported_uuid()),
-            },
-            relay,
-        }))
+        let target = ConversationProofTarget {
+            worker_generation: admission.launch.canonical_conversation()?,
+            channel_pin: mac_channel::pin_digest(
+                admission.shim.channel_pin,
+                &admission.shim.process,
+            )?,
+            native_target: relay.target(),
+            delivery_attempt: callback.attempt,
+            reported_uuid: Some(relay.reported_uuid()),
+            signed_location: None,
+        }
+        .with_signed_location(
+            app.desktop_cdhash(),
+            (app.workspace.device, app.workspace.inode),
+        );
+        binding
+            .validate_conversation_proof(&target)
+            .map_err(io::Error::other)?;
+        Ok(Self { target, relay })
     }
 
     pub(super) async fn exchange(
@@ -83,12 +96,12 @@ impl Delivery {
     ) -> io::Result<()> {
         let mut control = BufReader::new(control);
         mac_channel::first_ready(
-            confirm(&mut control, &check),
+            confirm(&mut control, async || self.relay.verify_peer(&check).await),
             check_while_waiting_for_greeting(&check),
         )
         .await?;
         self.deliver(&mut control, &check).await?;
-        confirm(&mut control, &check).await?;
+        confirm(&mut control, async || check()).await?;
         let admit = read(&mut control).await?;
         if !matches!(admit, Control::Admit) || !control.buffer().is_empty() {
             return Err(refused());
@@ -124,14 +137,43 @@ impl Delivery {
     }
 }
 
+// Keep the callback listener open through the proof. The native MCP tool call
+// is the only receipt that can finish enrollment.
+pub(super) struct Callback {
+    attempt: Uuid,
+    path: PathBuf,
+    _socket: UnixListener,
+}
+
+impl Callback {
+    pub(super) fn bind() -> io::Result<Self> {
+        let attempt = Uuid::new_v4();
+        let path = Path::new(super::super::provision::DIRECTORY).join(format!("p-{attempt}.sock"));
+        let socket = UnixListener::bind(&path)?;
+        let callback = Self {
+            attempt,
+            path,
+            _socket: socket,
+        };
+        fs::set_permissions(&callback.path, fs::Permissions::from_mode(0o622))?;
+        Ok(callback)
+    }
+}
+
+impl Drop for Callback {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
 async fn confirm(
     control: &mut BufReader<&mut UnixStream>,
-    check: impl Fn() -> io::Result<()>,
+    check: impl AsyncFnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     if !matches!(read(control).await?, Control::Confirm) || !control.buffer().is_empty() {
         return Err(refused());
     }
-    check()?;
+    check().await?;
     write_frame(control.get_mut(), &json!({"proof_current":true})).await
 }
 
@@ -157,7 +199,7 @@ fn require_deadline(deadline: Instant) -> io::Result<()> {
     Ok(())
 }
 
-fn valid_sealed(value: &str) -> bool {
+pub(super) fn valid_sealed(value: &str) -> bool {
     value.len() == 80
         && value
             .bytes()

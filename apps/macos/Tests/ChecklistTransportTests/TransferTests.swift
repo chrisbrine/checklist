@@ -5,6 +5,43 @@ import XCTest
 @testable import ChecklistTransport
 
 extension TransportTests {
+    func testProductionTransferUsesDedicatedPortAndRefusesOtherOrigins() async throws {
+        let server = try LoopbackHTTPS()
+        defer { server.close() }
+        let origin = try ServerOrigin(ServerOrigin.prefilled)
+        let device = SoftwareDevice()
+        let service = ScriptedService(origin: origin, fingerprint: device.fingerprint)
+        let path = "/checklist-managed/projects/p/document"
+        let bytes = Data("synthetic document".utf8)
+        service.install(on: server) { request, reply in
+            guard request.path == path else { return false }
+            reply.send(200, bytes: bytes, headers: ["Cache-Control": "no-store"])
+            return true
+        }
+        let client = server.client(origin: origin, useLocalProxy: true, storage: MemoryVault(), device: device)
+        try await pair(client, device: device, service: service)
+        let watch = try await live(client)
+        defer { watch.cancel() }
+        let scope = try await client.currentScope()
+
+        func grant(_ base: String) throws -> TransferGrant {
+            let url = try XCTUnwrap(URL(string: base + path + "?grant=fixture"))
+            return TransferGrant(url: url, scope: scope, projectID: "p",
+                                 payload: .init(bytes: Int64(bytes.count), sha256: bytes.sha256),
+                                 expiresAt: Date().addingTimeInterval(60),
+                                 headers: ["x-checklist-grant": UUID().uuidString.lowercased()])
+        }
+
+        let received = try await client.downloadPreview(grant("https://checklist-objects.nalgrove.home.arpa:9443"))
+        XCTAssertEqual(received, bytes)
+        for unexpected in ["https://checklist-objects.nalgrove.home.arpa", origin.description] {
+            let wrong = try grant(unexpected)
+            await assertError(.invalidOrigin) { try await client.downloadPreview(wrong) }
+        }
+        XCTAssertEqual(server.requests.filter { $0.path == path }.count, 1)
+        await client.close()
+    }
+
     func testTransferRevocationDiscardsPartialBytesAndRefusesRedirects() async throws {
         let server = try LoopbackHTTPS()
         defer { server.close() }

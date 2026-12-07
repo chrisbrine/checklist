@@ -1,29 +1,12 @@
-import AppKit
+import ChecklistOwner
+import ChecklistStyle
 import ChecklistTransport
 import SwiftUI
 
-struct CodexHandoffView: View {
-    let id: WatchID
-    let model: WatchModel
-
-    var body: some View {
-        if let client = model.client, let handoff = selectedCodexHandoff(id, in: model) {
-            CodexHandoffPanel(handoff: handoff, model: model, client: client)
-                .id(handoff.target).id(ObjectIdentifier(client))
-        }
-    }
-}
-
-@MainActor private func selectedCodexHandoff(_ id: WatchID, in model: WatchModel) -> CodexHandoff? {
-    guard model.status == .current, model.navigation.current?.destination == .ticket(id),
-          let record = model.detail.value?.primary else { return nil }
-    return CodexHandoff(id: id, record: record)
-}
-
-private struct CodexHandoffPanel: View {
+struct CodexHandoffPanel: View {
     let handoff: CodexHandoff
-    let model: WatchModel
     let client: ChecklistClient
+    let selected: @MainActor () -> WatchValue?
 
     @State private var visible = false
     @State private var busy = false
@@ -31,25 +14,24 @@ private struct CodexHandoffPanel: View {
     @State private var draft: CodexComposerDraft?
     @State private var opened: UUID?
     @State private var issue: String?
+    @State private var copied = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(handoff.target.failure.label).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            Text("Codex continuation").checklistFont(.captionStrong)
+            Text(handoff.target.failure.label).checklistFont(.callout).foregroundStyle(.secondary)
             if let receipt = handoff.sendReceipt {
-                LabeledContent("Codex owner Send receipt", value: receipt.id.uuidString.lowercased())
-                    .textSelection(.enabled)
+                sentReceipt(receipt)
             } else if let pending {
                 Button("Recover Codex preparation") { Task { await recover(pending) } }.disabled(busy)
             } else if let draft {
-                Text(draft.prompt).textSelection(.enabled)
-                Button("Open Codex draft") { Task { await open(draft) } }.disabled(busy)
-                Text(opened == draft.preparation ? "Draft opened. Press Send in Codex." : "Press Send in Codex when the draft opens.")
-                    .foregroundStyle(.secondary)
+                prepared(draft)
             } else {
                 Button("Prepare Codex draft") { Task { await prepare() } }.disabled(busy)
             }
-            if let issue { Text(issue).foregroundStyle(.secondary) }
+            if let issue { Text(issue).checklistFont(.caption).foregroundStyle(.secondary) }
         }
+        .checklistCard(padding: Spacing.control)
         .onAppear { visible = true }
         .onDisappear { visible = false }
         .task { await restore() }
@@ -58,8 +40,8 @@ private struct CodexHandoffPanel: View {
     private var target: CodexHandoff.Target { handoff.target }
     private var journalScope: DraftScope { target.journalScope }
     private var current: CodexHandoff? {
-        guard visible, model.client === client else { return nil }
-        return selectedCodexHandoff(target.ticket, in: model)
+        guard visible, let record = selected() else { return nil }
+        return CodexHandoff(id: target.ticket, record: record)
     }
 
     private func action() throws -> OwnerAction {
@@ -73,7 +55,7 @@ private struct CodexHandoffPanel: View {
         busy = true
         defer { busy = false }
         do { pending = try await client.featureCommand(for: journalScope)?.id }
-        catch { issue = agentActionIssue(error) }
+        catch { issue = ownerIssue(error) }
     }
 
     private func prepare() async {
@@ -86,7 +68,7 @@ private struct CodexHandoffPanel: View {
             guard pending == nil else { return }
             let result = try await action().send(using: client, scope: client.currentScope(), feature: .init(scope: journalScope))
             try await show(result)
-        } catch { issue = agentActionIssue(error) }
+        } catch { issue = ownerIssue(error) }
     }
 
     private func recover(_ command: String) async {
@@ -99,7 +81,7 @@ private struct CodexHandoffPanel: View {
             let result = try await action().retry(command, using: client, scope: client.currentScope(), feature: journalScope)
             try await show(result)
         } catch {
-            issue = agentActionIssue(error)
+            issue = ownerIssue(error)
             pending = try? await client.featureCommand(for: journalScope)?.id
         }
     }
@@ -117,25 +99,74 @@ private struct CodexHandoffPanel: View {
         opened = nil
     }
 
-    private func open(_ draft: CodexComposerDraft) async {
+    private func prepared(_ draft: CodexComposerDraft) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            ScrollView {
+                Text(draft.prompt).textSelection(.enabled).checklistFont(.codeCallout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: 155)
+            draftButtons(draft)
+            Text(opened == draft.preparation ? "Draft opened. Press Send in Codex." : "Press Send in Codex when the draft opens.")
+                .checklistFont(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func draftButtons(_ draft: CodexComposerDraft) -> some View {
+        HStack {
+            Button(copied ? "Copied" : "Copy instruction") { Task { await use(draft, copy: true) } }
+            Button("Open Codex draft") { Task { await use(draft, copy: false) } }
+        }.disabled(busy)
+    }
+
+    private func sentReceipt(_ receipt: CodexHandoff.SendReceipt) -> some View {
+        VStack(alignment: .leading, spacing: Spacing.row) {
+            LabeledContent("Codex owner Send receipt", value: receipt.id.uuidString.lowercased())
+                .checklistFont(.caption).textSelection(.enabled)
+            Button("Open verified Codex conversation") { Task { await openConversation(receipt) } }.disabled(busy)
+        }
+    }
+
+    private func use(_ draft: CodexComposerDraft, copy: Bool) async {
+        await perform {
+            try draft.target.requireCurrent(current)
+            let fresh = try await readHandoff()
+            try draft.target.requireCurrent(fresh)
+            if copy {
+                try NativeApplication.copy(draft.instruction(for: current))
+                copied = true
+            } else {
+                try await NativeApplication.open(.codex, link: draft.url(for: current))
+                opened = draft.preparation
+            }
+        }
+    }
+
+    private func openConversation(_ receipt: CodexHandoff.SendReceipt) async {
+        await perform {
+            guard current?.sendReceipt == receipt else { throw WatchIssue.changed }
+            let fresh = try await readHandoff()
+            guard fresh.target == target, current?.target == target, current?.sendReceipt == receipt else {
+                throw WatchIssue.changed
+            }
+            try await NativeApplication.open(.codex, link: fresh.sentThreadURL(for: receipt))
+        }
+    }
+
+    private func readHandoff() async throws -> CodexHandoff {
+        let id = target.ticket
+        let record = try await NativeTicketTarget.read(id, using: client)
+        guard let handoff = CodexHandoff(id: id, record: record) else { throw WatchIssue.changed }
+        return handoff
+    }
+
+    private func perform(_ action: () async throws -> Void) async {
         guard !busy else { return }
         busy = true
         issue = nil
+        copied = false
         defer { busy = false }
-        do {
-            try draft.target.requireCurrent(current)
-            let id = draft.target.ticket
-            let record = try await AgentTicket.read(id, using: client)
-            try draft.target.requireCurrent(CodexHandoff(id: id, record: record))
-            let url = try draft.url(for: current)
-            guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else {
-                issue = "Codex is unavailable on this Mac. You can copy the draft."
-                return
-            }
-            do {
-                _ = try await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: .init())
-                opened = draft.preparation
-            } catch { issue = "Codex could not open the draft. You can retry or copy it." }
-        } catch { issue = agentActionIssue(error) }
+        do { try await action() }
+        catch let error as NativeApplication.Issue { issue = error.localizedDescription }
+        catch { issue = ownerIssue(error) }
     }
 }

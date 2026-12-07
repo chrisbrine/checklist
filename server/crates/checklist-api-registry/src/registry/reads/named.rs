@@ -153,17 +153,22 @@ impl Registry {
         method: &str,
         args: &Value,
     ) -> Result<Option<Value>, ReadError> {
-        let project = args["project_id"].as_str();
-        let scoped = || project.ok_or(Error::InvalidInput);
+        let scoped = || {
+            let project = args["project_id"].as_str().ok_or(Error::InvalidInput)?;
+            let mut fields = args.as_object().ok_or(Error::InvalidInput)?.clone();
+            fields.remove("project_id");
+            Ok::<_, Error>((project, Value::Object(fields)))
+        };
         if let Some(method) = checklist_store_media_authoring::METHODS
             .iter()
             .find(|m| m.read() && m.name() == method)
         {
+            let (project, fields) = scoped()?;
             return Ok(Some(
                 self.0
                     .config
                     .identity
-                    .read_media(access, *method, scoped()?, args)
+                    .read_media(access, *method, project, &fields)
                     .await
                     .map_err(super::super::commands::media_error)?
                     .data,
@@ -173,10 +178,11 @@ impl Registry {
             .iter()
             .find(|m| m.name() == method && m.name() == "media_intake_get")
         {
+            let (project, fields) = scoped()?;
             return Ok(Some(
                 self.0
                     .intake
-                    .read(access, *method, scoped()?, args)
+                    .read(access, *method, project, &fields)
                     .await
                     .map_err(super::super::commands::media_error)?
                     .data,
@@ -186,10 +192,11 @@ impl Registry {
             .iter()
             .find(|m| m.read() && m.name() == method)
         {
+            let (project, fields) = scoped()?;
             return self
                 .0
                 .decisions
-                .read(access, *method, scoped()?, args)
+                .read(access, *method, project, &fields)
                 .await
                 .map(Some)
                 .map_err(super::super::commands::media_error);

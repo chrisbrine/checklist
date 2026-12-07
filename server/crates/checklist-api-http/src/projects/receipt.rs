@@ -152,6 +152,7 @@ fn terminal_response(
 
 pub(super) fn rule_status(code: &str) -> StatusCode {
     match code {
+        "PROJECTION_BUSY" => StatusCode::TOO_MANY_REQUESTS,
         "REVISION_REQUIRED" => StatusCode::PRECONDITION_REQUIRED,
         "REVISION_CONFLICT" => StatusCode::PRECONDITION_FAILED,
         "NOT_FOUND" => StatusCode::NOT_FOUND,

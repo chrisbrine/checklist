@@ -45,6 +45,7 @@ pub async fn record_membership(db: &mut PgConnection, p: &str, epic: &str) -> Re
         .bind(p).bind(epic).fetch_optional(db).await?.ok_or(Error::NotFound)
 }
 
+mod catalog;
 mod delete;
 mod membership;
 mod page;

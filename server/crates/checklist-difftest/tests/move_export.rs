@@ -9,13 +9,48 @@ use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs};
 
 #[test]
+fn singleton_and_namespace_metadata_get_distinct_sealed_streams() {
+    let fixture = Fixture::new("distinct-stream-names");
+    let manifest = fixture.succeeds("output");
+    for (label, suffix, key, value) in [
+        (
+            "command-operation-purge-epoch",
+            "",
+            "command-operation-purge-epoch",
+            "singleton",
+        ),
+        (
+            "command-operation-purge-epoch:",
+            "~3a",
+            "command-operation-purge-epoch:fixture",
+            "scoped",
+        ),
+    ] {
+        let name = format!("metadata--command-operation-purge-epoch{suffix}");
+        let family = manifest["families"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|family| family["table"] == "metadata" && family["label"] == label)
+            .unwrap();
+        assert_eq!(family["path"], format!("records/{name}.ndjson"));
+        let rows = fixture.rows("output", &name);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["key"], json!([key]));
+        assert_eq!(rows[0]["body"]["value"], value);
+    }
+    fixture.verify_seal("output", &manifest);
+    fixture.verify_source_unchanged();
+}
+
+#[test]
 fn every_swift_family_has_an_ordered_verified_stream_and_the_deleted_event_tail_survives() {
     let fixture = Fixture::new("valid");
     let first = fixture.succeeds("first");
     let second = fixture.succeeds("second");
     assert_eq!(first, second);
     assert_eq!(first["format"], "checklist-move");
-    assert_eq!(first["version"], 1);
+    assert_eq!(first["version"], 2);
     assert_eq!(first["schema_version"], 6);
     assert_eq!(first["event_head"], "10");
     assert_eq!(first["sqlite_event_high_water"], "9007199254740993");
@@ -29,15 +64,15 @@ fn every_swift_family_has_an_ordered_verified_stream_and_the_deleted_event_tail_
         .iter()
         .map(|r| r["key"][0].as_str().unwrap())
         .collect();
-    assert_eq!(
-        ids,
-        ["fixture-message", "m-a", "m-a\0z", "m-é", "m-é", "m-🧾"]
-    );
-    assert_eq!(messages[2]["source_ordinal"], "903");
+    assert_eq!(ids, ["fixture-message", "m-a", "m-é", "m-é", "m-🧾"]);
+    assert_eq!(messages[1]["source_ordinal"], "904");
     let tag = fixture.rows("first", "records--tag");
     assert_eq!(tag[1]["source_epic_payload"], "payload_too_large");
     assert_eq!(tag[2]["revision"], "9007199254740993");
-    assert_eq!(tag[2]["body"]["data"]["revision"], "9007199254740993");
+    assert_eq!(
+        tag[2]["body"]["data"]["revision"],
+        9_007_199_254_740_993_u64
+    );
     check_event_tail(&fixture);
     assert_eq!(
         families.iter().find(|f| f["table"] == "cursors").unwrap()["counts"]["excluded"],
@@ -117,7 +152,7 @@ fn check_event_tail(fixture: &Fixture) {
     assert_eq!(event_rows[1]["key"][0], 10);
     assert_eq!(
         event_rows[1]["body"]["data"]["revision"],
-        "9007199254740993"
+        9_007_199_254_740_993_u64
     );
     let first_event =
         fs::read_to_string(fixture.root.join("first/records/events--events.ndjson")).unwrap();
@@ -131,7 +166,7 @@ fn descriptors_and_source_lineage_survive_all_swift_manifest_formats() {
     for case in ["valid", "compact-2", "compact-3"] {
         let fixture = Fixture::new(case);
         let report = fixture.succeeds("output");
-        let inventory = report["managed_inventory"].as_array().unwrap();
+        let inventory = fixture.inventory("output", &report["managed_inventory"]);
         assert_eq!(inventory.len(), 4);
         let attachment = inventory
             .iter()
@@ -164,9 +199,8 @@ fn descriptors_and_source_lineage_survive_all_swift_manifest_formats() {
         assert_eq!(inventory[3]["reason"], "output_not_recorded");
         assert_eq!(inventory[3]["locator"], Value::Null);
         assert_eq!(
-            report["files"]
-                .as_array()
-                .unwrap()
+            fixture
+                .inventory("output", &report["files"])
                 .iter()
                 .filter(|f| f["path"].as_str().unwrap().starts_with("managed/"))
                 .count(),
@@ -201,7 +235,7 @@ fn redacts_nested_authority_and_keeps_exact_backup_proof_and_graph_audit() {
                 .any(|row| row["body"]["result"]["_media_deletion_receipt"] == "fixture-receipt")
         );
         assert_eq!(read["body"]["result"]["data"].as_object().unwrap().len(), 1);
-        let kept = fixture.rows("output", "metadata--media-round-deletion-kept");
+        let kept = fixture.rows("output", "metadata--media-round-deletion-kept~3a");
         assert_eq!(
             kept[0]["body"]["value"][0]["attachment_id"],
             "fixture-attachment"
@@ -212,7 +246,7 @@ fn redacts_nested_authority_and_keeps_exact_backup_proof_and_graph_audit() {
 }
 
 fn check_backup_proof(fixture: &Fixture, case: &str, report: &Value) {
-    let backup = fixture.rows("output", "metadata--command-operation");
+    let backup = fixture.rows("output", "metadata--command-operation~3a");
     let body = &backup[0]["body"];
     assert_eq!(body["value"]["state"], "failed");
     assert_eq!(body["value"]["error"]["code"], "OPERATION_INTERRUPTED");
@@ -242,9 +276,9 @@ fn check_graph_audit(fixture: &Fixture) {
         .find(|row| row["body"]["data"]["cause"] == "media_round_delete")
         .unwrap();
     assert_eq!(receipt["source_ordinal"], "952");
-    let watermark = fixture.rows("output", "metadata--ticket-cleanup-backup-seen");
+    let watermark = fixture.rows("output", "metadata--ticket-cleanup-backup-seen~3a");
     assert_eq!(watermark[0]["body"]["value"], "9223372036854775807");
-    let consumed = fixture.rows("output", "metadata--ticket-cleanup-copy-retry-seen");
+    let consumed = fixture.rows("output", "metadata--ticket-cleanup-copy-retry-seen~3a");
     assert_eq!(consumed[0]["body"]["value"], true);
 }
 
@@ -265,7 +299,7 @@ fn refuses_unfinished_or_unexplained_graph_state_and_malformed_rows() {
         ("unknown-key", "unrecognized namespace"),
         ("unknown-record", "unknown record family"),
         ("bad-high-water", "expected SQLite INTEGER"),
-        ("bad-json", "invalid JSON"),
+        ("bad-json", "duplicate JSON object key"),
     ] {
         Fixture::new(case).refuses("output", clue);
     }
@@ -311,7 +345,7 @@ fn proves_pruned_backup_success_and_exports_inert_anchors_for_unexecuted_command
     ] {
         let fixture = Fixture::new(case);
         fixture.succeeds("output");
-        let operations = fixture.rows("output", "metadata--command-operation");
+        let operations = fixture.rows("output", "metadata--command-operation~3a");
         let body = &operations[0]["body"];
         if case == "backup-pruned" {
             let proof = &body["backup_commit_proof"];
@@ -356,7 +390,7 @@ fn proves_pruned_backup_success_and_exports_inert_anchors_for_unexecuted_command
 fn keeps_audit_pages_when_the_settled_round_has_no_file_descriptors() {
     let fixture = Fixture::new("kept-only");
     fixture.succeeds("output");
-    let kept = fixture.rows("output", "metadata--media-round-deletion-kept");
+    let kept = fixture.rows("output", "metadata--media-round-deletion-kept~3a");
     assert_eq!(kept[0]["body"]["value"][0]["task_id"], "fixture-task");
     let receipt = fixture
         .rows("output", "records--storage_job")

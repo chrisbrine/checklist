@@ -1,5 +1,5 @@
 use super::{
-    Result, canonical,
+    Result,
     capture::{Capture, is_digest},
     hex,
     journals::{self, MediaGate, Metadata},
@@ -8,8 +8,8 @@ use super::{
     public_error, refusal, scoped,
     sqlite::Database,
 };
+use checklist_move_json::{self as wire, frame::Line};
 use ring::digest::{Context, SHA256};
-use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
@@ -21,40 +21,17 @@ use uuid::Uuid;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_tests;
 
-const RECORDS: &str = "
-    attachment attempt batch batch_claim batch_disposition checkpoint cleanup_job cleanup_preview
-    conversation delegation delivery direction_disposition finding finding_resolution group handoff
-    import_receipt import_record manifest media_bulk_chunk media_bulk_operation media_candidate
-    media_context_attention media_context_reconciliation media_intake media_intake_chunk media_intake_plan
-    media_intake_row media_item media_item_target media_owner_decision media_review_context media_review_type
-    media_review_type_revision media_rework_link media_round media_round_manifest media_suggestion message
-    native_closure ordinary_mention_plan policy_proposal policy_revision profile project
-    project_context_revision recipient_target relation request review review_request session source_capture
-    source_execution status storage_hold storage_job tag task task_alias task_session taxonomy_revision
-    triage_membership_exit triage_membership_interval
-";
-
-#[derive(Serialize)]
-struct Line {
-    key: Vec<Value>,
-    revision: Value,
-    disposition: &'static str,
-    source_ordinal: Option<String>,
-    source_epic_payload: Option<&'static str>,
-    body: Value,
-}
-
-impl Line {
-    fn new(key: Vec<Value>, disposition: &'static str, body: Value) -> Self {
-        Self {
-            key,
-            revision: Value::Null,
-            disposition,
-            source_ordinal: None,
-            source_epic_payload: None,
-            body,
-        }
+fn line(key: Vec<Value>, disposition: &str, body: Value) -> Line {
+    Line {
+        key,
+        body,
+        disposition: disposition.into(),
+        revision: Value::Null,
+        source_ordinal: Value::Null,
+        source_epic_payload: Value::Null,
     }
 }
 
@@ -64,7 +41,7 @@ struct Stream {
     file: Option<(String, BufWriter<File>)>,
     bytes: u64,
     logical: Context,
-    counts: BTreeMap<&'static str, u64>,
+    counts: BTreeMap<String, u64>,
     count: u64,
 }
 
@@ -83,27 +60,26 @@ impl Stream {
 
     fn write(&mut self, directory: &Directory, line: &Line) -> Result<()> {
         if self.file.is_none() {
-            let label = self.label.trim_end_matches(':');
-            let file = format!("{}--{}.ndjson", self.table, label);
+            let file = wire::inventory::stream_file(self.table, &self.label);
             self.file = Some((
                 format!("records/{file}"),
                 BufWriter::new(directory.create(&c_name(file)?)?),
             ));
         }
         let (_, file) = self.file.as_mut().expect("the first row opens the stream");
-        let mut bytes = canonical(line)?;
+        let mut bytes = wire::frame(line)?;
         bytes.push(b'\n');
         file.write_all(&bytes)?;
         self.logical.update(&bytes);
         self.bytes += bytes.len() as u64;
         self.count += 1;
-        *self.counts.entry(line.disposition).or_default() += 1;
+        *self.counts.entry(line.disposition.clone()).or_default() += 1;
         Ok(())
     }
 
     fn excluded_count(&mut self, count: u64) {
         if count != 0 {
-            self.counts.insert("excluded", count);
+            self.counts.insert("excluded".into(), count);
         }
     }
 
@@ -240,7 +216,8 @@ fn metadata_streams(
         } else {
             "retained"
         };
-        let mut body = json!({"value":value});
+        let mut body = json!({});
+        body["value"] = value;
         if let Some(evidence) = proof.backup_commit_proof {
             body["backup_commit_proof"] = evidence;
         }
@@ -250,13 +227,13 @@ fn metadata_streams(
         streams
             .entry(label.to_owned())
             .or_insert_with(|| Stream::new("metadata", label))
-            .write(output, &Line::new(vec![key.into()], disposition, body))?;
+            .write(output, &line(vec![key.into()], disposition, body))?;
     }
     Ok(streams)
 }
 
 fn record_streams<'a>(db: &Database<'_>, output: &Directory) -> Result<BTreeMap<&'a str, Stream>> {
-    let mut streams: BTreeMap<_, _> = RECORDS
+    let mut streams: BTreeMap<_, _> = wire::inventory::RECORD_FAMILIES
         .split_ascii_whitespace()
         .map(|family| (family, Stream::new("records", family)))
         .collect();
@@ -307,14 +284,12 @@ fn record_streams<'a>(db: &Database<'_>, output: &Directory) -> Result<BTreeMap<
         }
         let changed = check_scope(projection::record(&mut data, family), family, id)?;
         let disposition = if changed { "redacted" } else { "retained" };
-        let mut line = Line::new(
-            vec![id.into()],
-            disposition,
-            json!({"project_id":project, "data":data}),
-        );
+        let mut body = json!({"project_id":project});
+        body["data"] = data;
+        let mut line = line(vec![id.into()], disposition, body);
         line.revision = integer(revision);
-        line.source_ordinal = ordinal;
-        line.source_epic_payload = Some(projection::epic_status(raw));
+        line.source_ordinal = ordinal.into();
+        line.source_epic_payload = projection::epic_status(raw).into();
         stream.write(output, &line)?;
     }
     Ok(streams)
@@ -359,12 +334,10 @@ fn command_streams<'a>(db: &Database<'_>, output: &Directory) -> Result<BTreeMap
         } else {
             class
         };
-        let mut line = Line::new(
-            vec![principal.into(), id.into()],
-            disposition,
-            json!({"legacy_digest":digest, "result":value}),
-        );
-        line.source_ordinal = Some(row.integer(4)?.to_string());
+        let mut body = json!({"legacy_digest":digest});
+        body["result"] = value;
+        let mut line = line(vec![principal.into(), id.into()], disposition, body);
+        line.source_ordinal = row.integer(4)?.to_string().into();
         streams
             .entry(disposition)
             .or_insert_with(|| Stream::new("commands", disposition))
@@ -400,13 +373,15 @@ fn events(db: &Database<'_>, output: &Directory) -> Result<(Stream, i64)> {
             ));
         }
         let changed = check_scope(projection::event(kind, &mut data), "events", id)?;
-        let mut line = Line::new(
+        let mut body = json!({"project_id":row.maybe_text(2)?, "entity_id":row.maybe_text(3)?,
+                              "actor":actor, "kind":kind, "occurred_at":occurred_at});
+        body["data"] = data;
+        let mut line = line(
             vec![integer(seq), id.into()],
             if changed { "redacted" } else { "retained" },
-            json!({"project_id":row.maybe_text(2)?, "entity_id":row.maybe_text(3)?, "actor":actor,
-                "kind":kind, "occurred_at":occurred_at, "data":data}),
+            body,
         );
-        line.source_epic_payload = Some(projection::epic_status(raw));
+        line.source_epic_payload = projection::epic_status(raw).into();
         events.write(output, &line)?;
     }
     Ok((events, last))
@@ -426,7 +401,7 @@ fn sequence(db: &Database<'_>, output: &Directory) -> Result<(Stream, i64)> {
         }
         stream.write(
             output,
-            &Line::new(
+            &line(
                 vec!["events".into()],
                 "retained",
                 json!({"seq":high_water.to_string()}),

@@ -92,11 +92,14 @@ struct Input {
     fields: Vec<String>,
     epic_id: Option<String>,
     triage_id: Option<String>,
+    http_summary: Option<String>,
 }
 
+mod etag;
 mod projection;
 mod query;
 mod scope;
+mod summary;
 
 struct QueryContext<'a> {
     input: &'a Input,
@@ -168,13 +171,13 @@ pub async fn page(
         query_input,
     };
     let page = query::read(db, state, &context).await?;
-    let projected = projection::hydrate(db, &page.units, &fields).await?;
-    if !input.owner_view() {
-        return Ok((
-            json!({"tasks":projected.tasks,"total":page.matched,"has_more":page.more,"next_cursor":page.next,"previous_cursor":page.previous}),
-            page.binding,
-        ));
-    }
-    let data = projection::owner(db, &context, state, &page, projected, &projects).await?;
-    Ok((data, page.binding))
+    let validator = query::validator(&input, &page);
+    let projected = projection::hydrate(db, &page.units, &context, state.owner).await?;
+    let mut data = if input.owner_view() {
+        projection::owner(db, &context, state, &page, projected, &projects).await?
+    } else {
+        json!({"tasks":projected.tasks,"total":page.matched,"has_more":page.more,"next_cursor":page.next,"previous_cursor":page.previous})
+    };
+    etag::tag_response(&mut data, &input, state, project, &validator)?;
+    Ok((data, validator))
 }

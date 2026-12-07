@@ -16,6 +16,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use checklist_api::base::limits::{check_review_input, command_body_limit};
 pub(super) use checklist_api::base::unavailable_receipt;
 use checklist_store_core::{AuthError, Error};
 use checklist_store_projects::ReadError;
@@ -49,13 +50,11 @@ async fn command(
         {
             return Err(Error::InvalidInput.into());
         }
-        let limit = if method == "message_send" {
-            512 * 1024
-        } else {
-            256 * 1024
-        };
+        let limit = command_body_limit(&method);
         let bytes = to_bytes(body, limit)
             .await
+            .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
+        check_review_input(&bytes, limit)
             .map_err(|_| ReadError::Rule("PAYLOAD_TOO_LARGE", json!({})))?;
         let input = Input::decode(&method, &bytes, &parts.headers)?;
         command_id = Some(input.id.clone());
@@ -247,3 +246,28 @@ async fn observe(
 
 #[cfg(test)]
 mod query_rejection_tests;
+
+#[cfg(test)]
+mod review_size_tests {
+    use super::{Input, command_body_limit};
+    use axum::http::HeaderMap;
+    use checklist_api::base::limits::ORDINARY_FRAME_BYTES;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_sized_review_documents_fit_the_admitted_frame() {
+        let checks = vec![json!({"reason": "x".repeat(3_000), "result": "pass"}); 100];
+        let body = serde_json::to_vec(&json!({
+            "command_id": "00000000-0000-4000-8000-000000000001",
+            "checks": checks,
+        }))
+        .unwrap();
+        assert!(body.len() > 256 * 1024);
+        for method in ["review_record", "review_draft_save", "batch_review_record"] {
+            assert_eq!(command_body_limit(method), ORDINARY_FRAME_BYTES);
+            assert!(body.len() < command_body_limit(method));
+            assert!(Input::decode(method, &body, &HeaderMap::new()).is_ok());
+        }
+        assert_eq!(command_body_limit("work_submit"), 256 * 1024);
+    }
+}

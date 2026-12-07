@@ -10,7 +10,7 @@ pub use persist::{
     ProtectedMessage, ProtectedNote, append_protected, append_verdict, protected_note, rich_receipt,
 };
 pub(crate) use reply::ordinary_reply_scope;
-pub use send::{send, ticket};
+pub use send::{NativeRefusalNotice, native_refusal_notice, send, ticket};
 
 use crate::{
     input::*,

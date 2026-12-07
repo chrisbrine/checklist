@@ -1,46 +1,63 @@
-import AppKit
+import ChecklistStyle
 import ChecklistTransport
-import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 protocol OwnerInspectionTarget: Hashable, Sendable {
     var name: String { get }
     var objectVersion: Int64? { get }
     var sha256: String? { get }
     var inlineText: String? { get }
+    var comparisonOnly: Bool { get }
     func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile
 }
 
 extension OwnerInspectionTarget {
     var inlineText: String? { nil }
+    var comparisonOnly: Bool { false }
 }
 
 extension EvidenceTarget: OwnerInspectionTarget {
+    var comparisonOnly: Bool { retained != nil }
     func readOriginal(using client: ChecklistClient) async throws -> EvidenceFile {
-        try await EvidenceReader(client: client).read(self, as: .original)
+        let reader = EvidenceReader(client: client)
+        if let retained { return try await reader.readRetained(retained) }
+        return try await reader.read(self, as: .original)
     }
 }
+
+public struct EvidencePlayback {
+    let image: (@MainActor (URL) -> AnyView)?
+    let comparison: (@MainActor ([URL]) -> AnyView?)?
+    public init(image: (@MainActor (URL) -> AnyView)? = nil, comparison: (@MainActor ([URL]) -> AnyView?)? = nil) {
+        self.image = image
+        self.comparison = comparison
+    }
+}
+public extension EnvironmentValues { @Entry var evidencePlayback = EvidencePlayback() }
 
 struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
     let targets: [Target]
     let client: ChecklistClient
     @Binding var inspected: Set<Target>
+    @Environment(\.evidencePlayback) private var playback
     @State private var selected: Target?
     @State private var shownInline: Target?
     @State private var files: [Target: EvidenceFile] = [:]
     @State private var comparing: [Target] = []
     @State private var issue: String?
     @State private var quickLookURL: URL?
-
+    @State private var showComparison = false
+    @State private var showFrames = false
     var body: some View {
         if !targets.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Exact evidence").font(.headline)
+            VStack(alignment: .leading, spacing: Spacing.small) {
+                Text("Exact evidence").checklistFont(.sectionTitle).accessibilityAddTraits(.isHeader)
                 ForEach(targets, id: \.self) { target in
                     evidenceRow(target)
                 }
                 if selected != nil { ProgressView("Verifying original…") }
-                if let issue { Text(issue).foregroundStyle(.secondary) }
+                if let issue { OwnerIssueBanner(issue) }
                 if let text = shownInline?.inlineText {
                     ScrollView {
                         Text(verbatim: text)
@@ -50,11 +67,12 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
                     }
                     .frame(maxHeight: 260)
                 }
-                if let quickLookURL {
-                    EvidenceQuickLook(url: quickLookURL).frame(height: 320).id(quickLookURL)
+                originalPreview
+                if comparing.count == 2 {
+                    Button("Open comparison") { showComparison = true }.keyboardShortcut(.space, modifiers: [])
                 }
-                comparison
             }
+            .sheet(isPresented: $showComparison) { comparison }
             .task(id: selected) {
                 await loadOriginal()
             }
@@ -67,19 +85,26 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             }
         }
     }
-
+    @ViewBuilder private var originalPreview: some View {
+        if let quickLookURL {
+            if let imagePlayback = playback.image, UTType(filenameExtension: quickLookURL.pathExtension)?.conforms(to: .image) == true {
+                Toggle("Frames and sprite sheet", isOn: $showFrames)
+                if showFrames { imagePlayback(quickLookURL).id(quickLookURL) }
+            }
+            if !showFrames { EvidenceQuickLook(url: quickLookURL).frame(height: 320).id(quickLookURL) }
+        }
+    }
     private func evidenceRow(_ target: Target) -> some View {
         VStack(alignment: .leading) {
-            Text(target.name)
+            Text(comparisonName(target))
             Text([(files[target]?.version ?? target.objectVersion).map { "Version \($0)" }, target.sha256].compactMap { $0 }
                 .joined(separator: " · "))
-                .font(.caption.monospaced()).textSelection(.enabled)
+                .checklistFont(.codeCaption).textSelection(.enabled)
             HStack {
                 inspectionActions(target)
             }
         }
     }
-
     @ViewBuilder private func inspectionActions(_ target: Target) -> some View {
         if target.inlineText != nil {
             Button("Inspect text") {
@@ -91,21 +116,23 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
         } else {
             Button("Inspect original") {
                 shownInline = nil
+                showFrames = false
                 if let file = files[target] { quickLookURL = file.url }
                 else { selected = target }
             }
         }
         if files[target] != nil || shownInline == target {
-            Button(inspected.contains(target) ? "Inspected" : "Mark inspected") {
-                inspected.insert(target)
+            if !target.comparisonOnly {
+                Button(inspected.contains(target) ? "Inspected" : "Mark inspected") {
+                    inspected.insert(target)
+                }
+                .disabled(inspected.contains(target))
             }
-            .disabled(inspected.contains(target))
             if files[target] != nil, targets.count > 1 {
                 comparisonToggle(target)
             }
         }
     }
-
     private func comparisonToggle(_ target: Target) -> some View {
         Toggle("Compare", isOn: Binding(
             get: { comparing.contains(target) },
@@ -116,31 +143,36 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
         ))
         .toggleStyle(.checkbox)
     }
+    private var comparison: some View {
+        VStack(alignment: .leading, spacing: Spacing.group) {
+            HStack {
+                heading("Compare originals")
+                Spacer()
+                Button("Done") { showComparison = false }.keyboardShortcut(.cancelAction)
+            }
+            if let player = playback.comparison?(comparing.compactMap { files[$0]?.url }) {
+                Text(comparing.map(comparisonName).joined(separator: "  ·  ")).checklistFont(.captionStrong)
+                player
+            } else { comparisonPreviews }
+        }
+        .padding(Spacing.page)
+        .frame(minWidth: 720)
+    }
+    private func comparisonName(_ target: Target) -> String {
+        target.comparisonOnly ? "\(target.name) · Previous" : target.name
+    }
+    private var comparisonPreviews: some View {
+        HStack(alignment: .top) { ForEach(comparing, id: \.self, content: comparisonTile) }
+    }
 
-    @ViewBuilder private var comparison: some View {
-        if comparing.count == 2 {
-            HStack(alignment: .top) {
-                ForEach(comparing, id: \.self) { target in
-                    comparisonTile(target)
-                }
+    @ViewBuilder private func comparisonTile(_ target: Target) -> some View {
+        if let url = files[target]?.url {
+            VStack {
+                EvidenceQuickLook(url: url).frame(height: 320)
+                Text(comparisonName(target))
             }
         }
     }
-
-    private func comparisonTile(_ target: Target) -> some View {
-        VStack(alignment: .leading) {
-            if let url = files[target]?.url, let image = thumbnail(url) {
-                Image(nsImage: image).resizable().scaledToFit()
-                    .accessibilityLabel(target.name)
-                    .frame(maxHeight: 230)
-            } else if let url = files[target]?.url {
-                Button("Quick Look \(target.name)") { quickLookURL = url }
-            }
-            Text(target.name).font(.caption)
-        }
-        .frame(maxWidth: .infinity)
-    }
-
     private func loadOriginal() async {
         guard let target = selected else { return }
         issue = nil
@@ -153,6 +185,7 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             }
             files[target] = file
             shownInline = nil
+            showFrames = false
             quickLookURL = file.url
         } catch is CancellationError { return }
         catch {
@@ -160,15 +193,5 @@ struct OwnerInspectionView<Target: OwnerInspectionTarget>: View {
             issue = ownerIssue(error)
         }
         selected = nil
-    }
-
-    private func thumbnail(_ url: URL) -> NSImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [
-                kCGImageSourceCreateThumbnailFromImageAlways: true,
-                kCGImageSourceThumbnailMaxPixelSize: 540,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-              ] as CFDictionary) else { return nil }
-        return NSImage(cgImage: image, size: .zero)
     }
 }

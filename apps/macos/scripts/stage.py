@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Capture, sign and verify a remote-client bundle in the fixed Swift workspace."""
 import argparse
-from fnmatch import fnmatchcase
 import hashlib
 import os
 from pathlib import Path
@@ -77,10 +76,10 @@ def signed_digest(bundle):
     return hashlib.sha256(plistlib.dumps(files, fmt=plistlib.FMT_BINARY)).hexdigest()
 
 
-def sign(path, identity, identifier, entitlements=None):
+def sign(path, identity, identifier, *, hardened_runtime=False):
     args = ["/usr/bin/codesign", "--force", "--sign", identity, "--timestamp=none", "--identifier", identifier]
-    if entitlements:
-        args += ["--entitlements", str(entitlements)]
+    if hardened_runtime:
+        args += ["--options", "runtime"]
     run(*args, str(path))
 
 
@@ -93,25 +92,29 @@ def verify_arch(binary, universal):
     return sorted(values)
 
 
+def verify_no_keychain_imports(binary):
+    imports = run("/usr/bin/nm", "-u", str(binary)).stdout
+    if re.search(rb"\b_(?:SecItem|SecKeychain|SecACL|SecTrustedApplication|SecAccess(?!Control))\w*", imports):
+        raise ValueError("The app executable imports a Keychain API")
+
+
 def stage(args):
     identity = signing_identity()
     installed_team = team(INSTALLED) if INSTALLED.is_dir() else None
     bundle_id = PROD_ID if args.production else DEV_ID
     name = "Checklist" if args.production else "Checklist Remote (Development)"
     if args.window_smoke:
-        if args.profile or args.cli:
+        if args.cli:
             raise ValueError("Window smoke takes only the app")
         bundle_id = SMOKE_ID
         name = "Checklist Remote (Window Smoke)"
-    elif not args.profile:
-        raise ValueError("Credential-capable staging needs a matching Keychain provisioning profile")
     elif args.production and not args.cli:
         raise ValueError("Production staging needs the qualified universal CLI")
 
     arches = ["--arch", "arm64", "--arch", "x86_64"] if args.universal or args.production else []
     invocation = ["/usr/bin/nice", "-n", "15", "/usr/bin/swift", "build",
                   "--scratch-path", str(LANE), "--configuration", args.configuration, *arches,
-                  "--product", "ChecklistApp"]
+                  "-Xswiftc", "-warnings-as-errors", "--product", "ChecklistApp"]
     assembly = None
     try:
         with swift_lane(LANE):
@@ -146,6 +149,7 @@ def stage(args):
                 "app_input_sha256": app_sha,
             }
         app_arches = verify_arch(app, args.universal or args.production)
+        verify_no_keychain_imports(app)
 
         # A provisional signature resolves a certificate selection to its team without
         # displaying certificate names or fingerprints.
@@ -153,7 +157,6 @@ def stage(args):
         selected_team = team(app)
         if installed_team is not None and selected_team != installed_team:
             raise ValueError("Remote stage signer differs from the working installation")
-        group = "" if args.window_smoke else f"{selected_team}.{bundle_id}"
         cli_sha = None
         if args.cli:
             cli = args.cli.resolve()
@@ -164,28 +167,14 @@ def stage(args):
             cli_sha = sha(cli)
             if sha(nested) != cli_sha:
                 raise ValueError("Staged CLI differs from the supplied product")
-            sign(nested, identity, bundle_id + ".cli")
+            sign(nested, identity, bundle_id + ".cli", hardened_runtime=True)
             if team(nested) != selected_team:
                 raise ValueError("App and CLI signing teams differ")
-
-        entitlements = None if args.window_smoke else {
-            "com.apple.application-identifier": group,
-            "com.apple.developer.team-identifier": selected_team,
-            "keychain-access-groups": [group],
-        }
-        if args.profile:
-            profile_bytes = run("/usr/bin/security", "cms", "-D", "-i", str(args.profile.resolve())).stdout
-            profile = plistlib.loads(profile_bytes)["Entitlements"]
-            if not fnmatchcase(group, profile.get("com.apple.application-identifier", "")) or not any(
-                fnmatchcase(group, pattern) for pattern in profile.get("keychain-access-groups", [])
-            ):
-                raise ValueError("Profile does not authorize this bundle and its Keychain access group")
-            shutil.copy2(args.profile, contents / "embedded.provisionprofile")
 
         info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
         info.update({
             "CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
-            "CFBundleVersion": "1", "ChecklistKeychainAccessGroup": group,
+            "CFBundleVersion": "1",
             "ChecklistSourceFingerprint": capture["source_sha256"],
         })
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
@@ -197,17 +186,13 @@ def stage(args):
         }))
         if before != sources():
             raise ValueError("The stage inputs changed before signing; repeat staging")
-        entitlement_path = None
-        if entitlements:
-            entitlement_path = assembly / "AppEntitlements.plist"
-            entitlement_path.write_bytes(plistlib.dumps(entitlements))
-        sign(bundle, identity, bundle_id, entitlement_path)
+        sign(bundle, identity, bundle_id)
         run("/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle))
         if team(bundle) != selected_team:
             raise ValueError("The final app signing team differs")
         actual = run("/usr/bin/codesign", "-d", "--entitlements", "-", "--xml", str(bundle)).stdout
-        if (plistlib.loads(actual) if actual else None) != entitlements:
-            raise ValueError("The signed Keychain entitlement differs from the stage selection")
+        if actual and plistlib.loads(actual):
+            raise ValueError("The signed app has unexpected entitlements")
         digest = signed_digest(bundle)
         (assembly / "signed-bundle.sha256").write_text(digest + "\n")
         print(f"Stage: {bundle}")
@@ -228,7 +213,6 @@ def main():
     mode.add_argument("--production", action="store_true")
     mode.add_argument("--window-smoke", action="store_true", help="Isolated signed window check with credentials disabled")
     parser.add_argument("--cli", type=Path, help="Qualified checklist CLI to bundle")
-    parser.add_argument("--profile", type=Path, help="Provisioning profile for the selected stage")
     try:
         stage(parser.parse_args())
     except subprocess.CalledProcessError as error:

@@ -1,9 +1,10 @@
 use super::*;
+use crate::transfer_edge::listener::control_length;
 use std::{
     fs::{self, DirBuilder, File},
     io::{self, Seek, Write},
     os::{
-        fd::{AsRawFd, FromRawFd},
+        fd::{AsRawFd, FromRawFd, RawFd},
         unix::fs::{DirBuilderExt, FileTypeExt},
     },
     path::{Path, PathBuf},
@@ -205,36 +206,48 @@ async fn handoff(socket: TcpStream, path: &Path) -> io::Result<()> {
     let control = UnixStream::connect(path).await?;
     loop {
         control.writable().await?;
-        match control.try_io(Interest::WRITABLE, || send_descriptor(&control, &socket)) {
+        match control.try_io(Interest::WRITABLE, || {
+            send_descriptors(&control, 1, &[socket.as_raw_fd()])
+        }) {
             Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
             result => return result,
         }
     }
 }
 
-fn send_descriptor(control: &UnixStream, socket: &TcpStream) -> io::Result<()> {
-    let mut marker = [1u8];
+fn send_descriptors(control: &UnixStream, mark: u8, descriptors: &[RawFd]) -> io::Result<()> {
+    let mut marker = [mark];
     let mut payload = libc::iovec {
         iov_base: marker.as_mut_ptr().cast(),
         iov_len: 1,
     };
-    let mut ancillary = [0usize; 8];
-    // SAFETY: the two buffers are live and aligned through sendmsg. The one
-    // descriptor fits in ancillary and is borrowed while the kernel takes a reference.
+    let mut ancillary = [0usize; 32];
+    let descriptor_bytes = std::mem::size_of_val(descriptors);
+    let capacity = std::mem::size_of_val(&ancillary);
+    if descriptor_bytes == 0 || descriptor_bytes > capacity {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    let width: libc::c_uint = control_length(descriptor_bytes)?;
+    // SAFETY: the buffers remain live and aligned through sendmsg. The
+    // descriptors are borrowed while the kernel takes references.
     let n = unsafe {
         let mut message: libc::msghdr = std::mem::zeroed();
         message.msg_iov = &mut payload;
         message.msg_iovlen = 1;
         message.msg_control = ancillary.as_mut_ptr().cast();
-        let width = std::mem::size_of::<libc::c_int>() as u32;
-        message.msg_controllen = libc::CMSG_SPACE(width) as usize;
+        let space = libc::CMSG_SPACE(width);
+        let bytes: usize = control_length(space)?;
+        if bytes > capacity {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        message.msg_controllen = control_length(space)?;
         let header = libc::CMSG_FIRSTHDR(&message);
         (*header).cmsg_level = libc::SOL_SOCKET;
         (*header).cmsg_type = libc::SCM_RIGHTS;
-        (*header).cmsg_len = libc::CMSG_LEN(width) as usize;
+        (*header).cmsg_len = control_length(libc::CMSG_LEN(width))?;
         libc::CMSG_DATA(header)
-            .cast::<libc::c_int>()
-            .write(socket.as_raw_fd());
+            .cast::<RawFd>()
+            .copy_from_nonoverlapping(descriptors.as_ptr(), descriptors.len());
         libc::sendmsg(
             control.as_raw_fd(),
             &message,
@@ -246,4 +259,107 @@ fn send_descriptor(control: &UnixStream, socket: &TcpStream) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
+}
+
+#[tokio::test]
+async fn native_control_accepts_one_tcp_descriptor() {
+    assert_received_tcp("127.0.0.1:0").await;
+    assert_received_tcp("[::1]:0").await;
+}
+
+async fn assert_received_tcp(address: &str) {
+    let (socket, mut peer) = descriptor_fixture(address, 1, 1).await;
+    let mut socket = socket.unwrap();
+    peer.write_all(b"ok").await.unwrap();
+    let mut data = [0; 2];
+    tokio::time::timeout(Duration::from_secs(2), socket.read_exact(&mut data))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&data, b"ok");
+}
+
+#[tokio::test]
+async fn native_control_refuses_invalid_handoffs_and_closes_received_descriptors() {
+    for (mark, count) in [(0, 1), (1, 0), (1, 2), (1, 32)] {
+        let (socket, mut peer) = descriptor_fixture("127.0.0.1:0", mark, count).await;
+        assert!(
+            matches!(socket, Err(super::super::Error::BadRequest)),
+            "{mark}, {count}"
+        );
+        let mut byte = [0; 1];
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), peer.read(&mut byte))
+                .await
+                .expect("refused handoff left a descriptor open")
+                .unwrap(),
+            0,
+        );
+    }
+}
+
+#[tokio::test]
+async fn native_control_refuses_other_socket_types_and_closes_received_descriptors() {
+    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let udp_peer = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    udp.connect(udp_peer.local_addr().unwrap()).unwrap();
+    assert_refused_descriptor(udp).await;
+
+    let (unix, _unix_peer) = UnixStream::pair().unwrap();
+    assert_refused_descriptor(unix).await;
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    assert_refused_descriptor(listener).await;
+
+    let (reader, writer) = io::pipe().unwrap();
+    drop(writer);
+    assert_refused_descriptor(reader).await;
+}
+
+async fn assert_refused_descriptor(socket: impl AsRawFd) {
+    let inode = fs::read_link(format!("/proc/self/fd/{}", socket.as_raw_fd())).unwrap();
+    let (sender, receiver) = UnixStream::pair().unwrap();
+    send_descriptors(&sender, 1, &[socket.as_raw_fd()]).unwrap();
+    drop(socket);
+    assert!(matches!(
+        adopt_descriptor(receiver).await,
+        Err(super::super::Error::BadRequest)
+    ));
+    assert!(
+        !fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .flatten()
+            .any(|entry| fs::read_link(entry.path()).is_ok_and(|target| target == inode)),
+        "refused handoff left a descriptor open",
+    );
+}
+
+async fn descriptor_fixture(
+    address: &str,
+    mark: u8,
+    count: usize,
+) -> (Result<TcpStream, super::super::Error>, TcpStream) {
+    let listener = TcpListener::bind(address).await.unwrap();
+    let peer = TcpStream::connect(listener.local_addr().unwrap())
+        .await
+        .unwrap();
+    let (socket, _) = listener.accept().await.unwrap();
+    let (mut sender, receiver) = UnixStream::pair().unwrap();
+    if count == 0 {
+        sender.write_all(&[mark]).await.unwrap();
+    } else {
+        send_descriptors(&sender, mark, &vec![socket.as_raw_fd(); count]).unwrap();
+    }
+    drop(socket);
+    (adopt_descriptor(receiver).await, peer)
+}
+
+async fn adopt_descriptor(receiver: UnixStream) -> Result<TcpStream, super::super::Error> {
+    let uid = receiver.peer_cred().unwrap().uid();
+    tokio::time::timeout(
+        Duration::from_secs(2),
+        crate::transfer_edge::accept_caddy_socket(receiver, uid),
+    )
+    .await
+    .unwrap()
 }

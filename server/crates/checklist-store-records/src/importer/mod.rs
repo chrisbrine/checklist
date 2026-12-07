@@ -45,6 +45,8 @@ pub enum Error {
     ObjectStep {
         step: &'static str,
         reason: &'static str,
+        status: Option<u16>,
+        retries: u8,
     },
     StagingBudget,
 }
@@ -68,8 +70,16 @@ impl fmt::Display for Error {
                 sqlstate.as_deref().unwrap_or("driver")
             ),
             Self::Objects => out.write_str("unable to verify destination object bytes"),
-            Self::ObjectStep { step, reason } => {
-                write!(out, "destination object {step} failed ({reason})")
+            Self::ObjectStep {
+                step,
+                reason,
+                status,
+                retries,
+            } => {
+                write!(
+                    out,
+                    "destination object {step} failed ({reason}, HTTP {status:?}, retries {retries})"
+                )
             }
             Self::StagingBudget => out.write_str("staging byte budget would be exhausted"),
         }
@@ -83,6 +93,16 @@ impl Error {
         match self {
             Self::Database(sqlstate) => Self::ProjectionDatabase { step, sqlstate },
             other => other,
+        }
+    }
+}
+
+impl From<&'static str> for Error {
+    fn from(reason: &'static str) -> Self {
+        match reason {
+            checklist_move_json::frame::POSTGRES_TEXT_BOUND => Self::Unproved(reason),
+            checklist_move_json::budget::OVERFLOW => Self::StagingBudget,
+            _ => Self::Invalid(reason),
         }
     }
 }
@@ -142,20 +162,7 @@ fn finish(hash: Context) -> Digest {
 }
 
 pub fn digest_text(input: &str) -> Result<Digest> {
-    let mut bytes = [0; 32];
-    let mut pairs = input.as_bytes().chunks_exact(2);
-    if pairs.len() != bytes.len() || !pairs.remainder().is_empty() {
-        return Err(Error::Invalid("SHA-256"));
-    }
-    for (value, pair) in bytes.iter_mut().zip(&mut pairs) {
-        let digit = |b| match b {
-            b'0'..=b'9' => Ok(b - b'0'),
-            b'a'..=b'f' => Ok(b - b'a' + 10),
-            _ => Err(Error::Invalid("SHA-256")),
-        };
-        *value = digit(pair[0])? * 16 + digit(pair[1])?;
-    }
-    Ok(bytes)
+    checklist_move_json::inventory::digest_text(input).map_err(Error::Invalid)
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -314,17 +321,17 @@ impl Importer {
         sqlx::raw_sql("SET LOCAL statement_timeout = 0; SET LOCAL synchronous_commit = on; SET LOCAL DateStyle = 'ISO, MDY'")
             .execute(&mut *tx)
             .await?;
-        let (mode, true): (String, bool) = sqlx::query_as(
-            "SELECT admission_mode, current_setting('fsync')='on' AND current_setting('full_page_writes')='on'
-             FROM checklist.installation WHERE server_id=$1 AND incarnation=$2
-             AND NOT pg_is_in_recovery() FOR UPDATE",
-        )
-        .bind(self.destination.server)
-        .bind(self.destination.incarnation)
-        .fetch_optional(&mut *tx)
-        .await?
-        .ok_or(Error::Fenced)? else {
-            return Err(Error::Unproved("destination does not support durable commits"));
+        let (mode, true): (String, bool) =
+            sqlx::query_as(include_str!("statements/begin_select_installation.sql"))
+                .bind(self.destination.server)
+                .bind(self.destination.incarnation)
+                .fetch_optional(&mut *tx)
+                .await?
+                .ok_or(Error::Fenced)?
+        else {
+            return Err(Error::Unproved(
+                "destination does not support durable commits",
+            ));
         };
         sqlx::query(
             "SELECT pg_catalog.set_config(name, '0', true) FROM unnest($1::text[]) AS name",
@@ -345,13 +352,9 @@ impl Importer {
     }
 
     async fn require_capture(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
-        let matched: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM checklist.move_import
-             WHERE target_incarnation=$1 AND source_incarnation=$2 AND source_snapshot=$3
-               AND source_fence=$4 AND manifest_digest=$5 AND target_build=$6 AND bucket=$7
-               AND source_fence_digest=$8 AND source_capture_manifest=$9 AND object_namespace=$10
-               AND staging_budget=$11)",
-        )
+        let matched: bool = sqlx::query_scalar(include_str!(
+            "statements/require_capture_select_move_import.sql"
+        ))
         .bind(self.destination.incarnation)
         .bind(self.bundle.incarnation)
         .bind(&self.bundle.snapshot[..])

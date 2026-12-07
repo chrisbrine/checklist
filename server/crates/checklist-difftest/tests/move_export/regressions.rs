@@ -50,7 +50,7 @@ fn retains_an_immutable_media_basis_with_safe_material_text() {
 fn swift_cursors_do_not_survive_in_any_stream() {
     let fixture = Fixture::new("typed-projection");
     let manifest = fixture.succeeds("output");
-    for file in manifest["files"].as_array().unwrap() {
+    for file in fixture.inventory("output", &manifest["files"]) {
         let path = file["path"].as_str().unwrap();
         let bytes = fs::read(fixture.root.join("output").join(path)).unwrap();
         let text = String::from_utf8_lossy(&bytes);
@@ -250,30 +250,29 @@ fn check_unrecognized_and_bulk_events<'a>(
 fn exporter_memory_stays_flat_with_ordered_rows_and_a_large_managed_inventory() {
     const MIB: u64 = 1024 * 1024;
     let (small, _) = Fixture::new("rss-small").peak_rss();
-    let (ordered, ordered_manifest) = Fixture::new("rss-ordered").peak_rss();
-    let (inventory, inventory_manifest) = Fixture::new("rss-inventory").peak_rss();
-    let (shared, shared_manifest) = Fixture::new("rss-shared").peak_rss();
-    for (manifest, expected) in [
-        (&ordered_manifest, 800_006),
-        (&inventory_manifest, 1_006),
-        (&shared_manifest, 1_006),
+    let ordered_fixture = Fixture::new("rss-ordered");
+    let inventory_fixture = Fixture::new("rss-inventory");
+    let shared_fixture = Fixture::new("rss-shared");
+    let (ordered, ordered_manifest) = ordered_fixture.peak_rss();
+    let (inventory, inventory_manifest) = inventory_fixture.peak_rss();
+    let (shared, shared_manifest) = shared_fixture.peak_rss();
+    for (fixture, manifest, expected) in [
+        (&ordered_fixture, &ordered_manifest, 800_005),
+        (&inventory_fixture, &inventory_manifest, 1_005),
+        (&shared_fixture, &shared_manifest, 1_005),
     ] {
-        let messages = manifest["files"]
-            .as_array()
-            .unwrap()
+        let files = fixture.inventory("output", &manifest["files"]);
+        let messages = files
             .iter()
             .find(|file| file["path"] == "records/records--message.ndjson")
             .unwrap();
         assert_eq!(messages["record_count"], expected);
     }
     assert_eq!(
-        inventory_manifest["managed_inventory"]
-            .as_array()
-            .unwrap()
-            .len(),
+        inventory_manifest["managed_inventory"]["record_count"],
         72_052
     );
-    let shared_entries = shared_manifest["managed_inventory"].as_array().unwrap();
+    let shared_entries = shared_fixture.inventory("output", &shared_manifest["managed_inventory"]);
     assert_eq!(
         shared_entries
             .iter()

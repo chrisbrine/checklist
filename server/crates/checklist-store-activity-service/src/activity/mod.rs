@@ -52,6 +52,10 @@ pub struct Coverage {
 }
 
 impl Coverage {
+    pub fn subject(&self) -> &ActivitySubject {
+        &self.subject
+    }
+
     pub fn project_ids(&self) -> Vec<&str> {
         self.projects.iter().map(|(id, _)| id.as_str()).collect()
     }

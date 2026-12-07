@@ -2,11 +2,13 @@
 
 mod command;
 mod missing;
+mod project_icon;
 pub use command::{Admitted, AttachmentCommand, admit_commit};
 pub use missing::{
     ATTACHMENT_MISSING_LIST_PATH, ATTACHMENT_MISSING_SETTLE_PATH, STORAGE_MISSING_LIST_PATH,
     STORAGE_MISSING_SETTLE_PATH,
 };
+pub use project_icon::PROJECT_ICON_LEASE_PATH;
 
 use crate::identity::ProjectResponse;
 use axum::{
@@ -16,6 +18,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use checklist_api_base::ReserveOutput;
 use checklist_domain::identity::{Audience, identifier_valid};
 use checklist_object_operations::{
     backend::SignedTransfer,
@@ -49,6 +52,7 @@ struct Routes {
     commands: ObjectCommands,
     project_response: ProjectResponse,
     cursor_key: [u8; 32],
+    reserve: ReserveOutput,
 }
 
 impl ObjectCommands {
@@ -67,6 +71,7 @@ pub fn router(
     objects: Arc<Objects>,
     project_response: ProjectResponse,
     cursor_key: &[u8; 32],
+    reserve: ReserveOutput,
 ) -> Router {
     Router::new()
         .route(
@@ -112,11 +117,13 @@ pub fn router(
             }),
         )
         .route(ATTACHMENT_METADATA_PATH, get(metadata))
+        .route(PROJECT_ICON_LEASE_PATH, get(project_icon::lease))
         .merge(missing::router())
         .with_state(Routes {
             commands: ObjectCommands::new(identity, pool, objects),
             project_response,
             cursor_key: *cursor_key,
+            reserve,
         })
 }
 
@@ -192,12 +199,15 @@ impl<'a> Caller<'a> {
         identity: &IdentityService,
         headers: &'a HeaderMap,
     ) -> Result<Self, Failure> {
-        let access = scalar_header(headers, "authorization")?
+        Self::from_access(identity, Self::bearer(headers)?).await
+    }
+
+    fn bearer(headers: &HeaderMap) -> Result<&str, Failure> {
+        scalar_header(headers, "authorization")?
             .and_then(|value| value.split_once(' '))
             .filter(|(scheme, token)| scheme.eq_ignore_ascii_case("Bearer") && token.len() <= 128)
             .map(|(_, token)| token)
-            .ok_or(AuthError::Unauthenticated)?;
-        Self::from_access(identity, access).await
+            .ok_or_else(|| AuthError::Unauthenticated.into())
     }
 
     async fn from_access(identity: &IdentityService, access: &'a str) -> Result<Self, Failure> {
@@ -409,6 +419,7 @@ impl From<Error> for Failure {
             Error::Unavailable | Error::OriginalUnavailable(_) => StatusCode::GONE,
             Error::TooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
             Error::Conflict => StatusCode::PRECONDITION_FAILED,
+            Error::Rule("OBJECT_WORK_BUSY") => StatusCode::SERVICE_UNAVAILABLE,
             Error::Rule("HUMAN_CHANNEL_REQUIRED") => StatusCode::FORBIDDEN,
             Error::Rule(_) => StatusCode::CONFLICT,
             Error::InFlight | Error::SourceChanged | Error::AdmissionRequired => {

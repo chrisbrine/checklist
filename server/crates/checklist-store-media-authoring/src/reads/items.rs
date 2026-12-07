@@ -160,16 +160,12 @@ pub(super) async fn current_rework(
     {
         return Ok(None);
     }
-    Ok(sqlx::query_scalar(
-        "SELECT jsonb_strip_nulls(jsonb_build_object('link_id',r.id,
-            'kind',CASE WHEN t.id IS NULL THEN 'worker_reason' ELSE 'ticket' END,
-            'task_id',t.id,'task_key',t.key,'reason',CASE WHEN t.id IS NULL THEN r.details->>'follow_up_reason' END))
-         FROM checklist.media_records r LEFT JOIN checklist.tickets t
-           ON (t.project_id,t.id)=(r.project_id,r.task_id) AND NOT t.trashed AND NOT t.purged
-         WHERE r.project_id=$1 AND r.item_id=$2 AND r.family='media_rework_link' AND r.details->>'decision_id'=$3
-           AND (t.id IS NOT NULL OR (r.task_id IS NULL AND r.state='worker_reason'))
-         ORDER BY (t.id IS NOT NULL) DESC,r.storage_order LIMIT 1",
-    ).bind(item.project()).bind(item.id()).bind(decision.id()).fetch_optional(db).await?)
+    Ok(sqlx::query_scalar(include_str!("current_rework.sql"))
+        .bind(item.project())
+        .bind(item.id())
+        .bind(decision.id())
+        .fetch_optional(db)
+        .await?)
 }
 
 async fn originals(
@@ -180,25 +176,12 @@ async fn originals(
     let mut result = Vec::new();
     for value in array(&target.body["attachment_reference_ids"]) {
         let reference = id(value)?;
-        let original: Option<Value> = sqlx::query_scalar(
-            "SELECT jsonb_build_object('reference_id',$2::text,'attachment_id',h.attachment_id,
-                'name',o.display_name,'size',o.size,'sha256',encode(o.sha256,'hex'),
-                'object_version',o.object_version,
-                'availability',CASE WHEN o.state='available' AND o.provider_version IS NULL
-                    AND NOT EXISTS (SELECT FROM checklist.object_removal_intents d
-                                    WHERE d.object_id=o.id AND d.state='admitted')
-                    THEN 'available' ELSE 'unavailable' END)
-             FROM checklist.storage_holds h
-             JOIN checklist.objects o ON o.id=h.object_id AND o.project_id=h.project_id
-             WHERE h.project_id=$1 AND h.id=$2 AND h.owner_reference_id=$3
-               AND h.state='active' AND (h.expires_at IS NULL OR h.expires_at>clock_timestamp())
-               AND o.bucket_role='managed' AND h.attachment_id IS NOT NULL",
-        )
-        .bind(target.project())
-        .bind(reference)
-        .bind(target.body["attachment_owner_id"].as_str())
-        .fetch_optional(&mut *db)
-        .await?;
+        let original: Option<Value> = sqlx::query_scalar(include_str!("held_original.sql"))
+            .bind(target.project())
+            .bind(reference)
+            .bind(target.body["attachment_owner_id"].as_str())
+            .fetch_optional(&mut *db)
+            .await?;
         result.push(original.unwrap_or_else(|| {
             json!({"reference_id":reference,
             "availability":"unavailable","unavailable_reason":"missing"})
@@ -264,23 +247,16 @@ pub async fn managed_original(
     let object: Uuid = required(slot, "object_id")?
         .parse()
         .map_err(|_| Fault::rule("CANONICAL_RECORD_INVALID"))?;
-    Ok(sqlx::query_as(
-        "SELECT o.id,o.bucket,o.object_key AS key,o.object_version::bigint AS version,
-                o.display_name AS name,o.size::bigint,encode(o.sha256,'hex') AS sha256
-         FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-         WHERE r.project_id=$1 AND r.ref_kind='media_item_target' AND r.ref_id=$2
-           AND r.representation='original' AND r.active AND r.object_id=$3
-           AND o.project_id=r.project_id AND o.ticket_id IS NOT DISTINCT FROM r.ticket_id
-           AND o.ticket_id IS NOT DISTINCT FROM $4::text
-           AND o.object_version=$5 AND o.size=$6 AND encode(o.sha256,'hex')=$7
-           AND o.bucket_role='managed' AND o.kind='media' AND o.state='available' AND o.provider_version IS NULL
-           AND NOT EXISTS (SELECT 1 FROM checklist.object_removal_intents d
-                           WHERE d.object_id=o.id AND d.state='admitted')
-         FOR SHARE OF o,r",
-    )
-    .bind(target.project()).bind(target.id()).bind(object).bind(slot["object_ticket_id"].as_str())
-    .bind(slot["object_version"].as_i64()).bind(slot["size"].as_i64()).bind(slot["sha256"].as_str())
-    .fetch_optional(db).await?)
+    Ok(sqlx::query_as(include_str!("managed_original.sql"))
+        .bind(target.project())
+        .bind(target.id())
+        .bind(object)
+        .bind(slot["object_ticket_id"].as_str())
+        .bind(slot["object_version"].as_i64())
+        .bind(slot["size"].as_i64())
+        .bind(slot["sha256"].as_str())
+        .fetch_optional(db)
+        .await?)
 }
 
 pub(crate) async fn suggestions(

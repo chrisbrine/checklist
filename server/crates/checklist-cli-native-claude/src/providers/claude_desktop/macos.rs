@@ -2,7 +2,7 @@
 
 #[path = "macos/lineage.rs"]
 mod lineage;
-#[path = "macos/proof.rs"]
+#[path = "macos/proof/mod.rs"]
 mod proof;
 #[path = "macos/transport.rs"]
 mod transport;
@@ -10,7 +10,10 @@ mod transport;
 use super::{Endpoint, PeerWrite, peer::Peer};
 use checklist_cli_native_proof::macos::processes::process_start;
 pub use lineage::launch_refusal;
-pub use proof::ProofRelay;
+pub use proof::{
+    ClaudeLaunch, MacProcess, MacWorkspace, ProofRelay, account_home, audited_peer, hardened_shim,
+    live_cdhash, matches_peer, workspace,
+};
 use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use tokio::net::UnixStream;
 use transport::{verified_peer, write};
@@ -26,7 +29,7 @@ use checklist_cli_native_proof::{
         signature,
     },
 };
-use checklist_client::commands::{BrokerBinding, Machine};
+use checklist_client::commands::Machine;
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
@@ -89,7 +92,7 @@ impl RegisteredHost {
             started_at: start_micros,
         };
         let reported_uuid = native_conversation(&target, reported_uuid, || {
-            observed_generation(&target, peer)
+            proof::legacy_generation(&target.installation, peer)
         })?;
         let endpoint =
             observe_endpoint(&target, reported_uuid, &executable, &root, &workspace, peer)?;
@@ -196,22 +199,6 @@ fn native_conversation(
     reported_uuid
         .is_none_or(|id| id == canonical)
         .then_some(canonical)
-}
-
-fn observed_generation(target: &Target, peer: Peer) -> Option<Uuid> {
-    let process = processes::process_record(peer.pid)?;
-    let started = (process.pbi_start_tvsec, process.pbi_start_tvusec);
-    let micros = started.0.checked_mul(1_000_000)?.checked_add(started.1)?;
-    if (process.pbi_uid, micros) != (peer.uid, peer.started_at) {
-        return None;
-    }
-    BrokerBinding::claude_desktop_worker_generation(
-        &target.installation,
-        peer.pid,
-        (peer.uid, process.pbi_gid),
-        started,
-    )
-    .ok()
 }
 
 fn observe_endpoint(
@@ -417,20 +404,22 @@ fn evidence_digest(label: &[u8], peer: Peer, target: &Target, reported_uuid: Uui
 #[cfg(test)]
 mod tests {
     use super::*;
+    use checklist_client::commands::BrokerBinding;
     use serde_json::json;
 
     #[test]
     fn mac_supervisor_claude_closure_keeps_native_report_separate_from_generation() {
-        let generation = |micros| {
+        let generation = |micros, version| {
             BrokerBinding::claude_desktop_worker_generation(
                 "fixture-installation",
                 42,
                 (501, 20),
                 (14, micros),
+                version,
             )
             .unwrap()
         };
-        let canonical = generation(5);
+        let canonical = generation(5, None);
         let target = Target {
             project_id: "fixture-project".into(),
             session_id: "fixture-session".into(),
@@ -442,8 +431,15 @@ mod tests {
         let reported = Uuid::new_v4();
         let original = native_conversation(&target, Some(reported), || Some(canonical)).unwrap();
         assert_ne!(original, target.conversation);
-        assert!(native_conversation(&target, Some(reported), || Some(generation(6))).is_none());
+        assert!(
+            native_conversation(&target, Some(reported), || Some(generation(6, None))).is_none()
+        );
         assert!(native_conversation(&target, None, || Some(canonical)).is_none());
+        let app_level = Target {
+            conversation: generation(5, Some(3)),
+            ..target
+        };
+        assert!(native_conversation(&app_level, Some(reported), || Some(canonical)).is_none());
         let registry = || {
             Ok(Some(NativeRecord {
                 pid: 42,

@@ -1,9 +1,8 @@
-use crate::base::settings::{Settings, read_file};
+use crate::base::settings::{Settings, read_protected_file};
 use checklist_domain::identity::{Digest, Origin};
 use checklist_store_core::Identity;
 use reqwest::Url;
 use serde::Deserialize;
-use std::{fs, os::unix::fs::MetadataExt, path::Path};
 use uuid::Uuid;
 
 const RECEIPT_BYTES: usize = 4096;
@@ -47,28 +46,8 @@ pub(super) fn qualified_origin(
     endpoint: &Url,
 ) -> Option<Origin> {
     let path = settings.transfer_qualification_file.as_deref()?;
-    let receipt = read_receipt(path)?;
+    let receipt = read_protected_file(path, RECEIPT_BYTES)?;
     matched_origin(settings, identity, endpoint, &receipt)
-}
-
-fn read_receipt(path: &Path) -> Option<Vec<u8>> {
-    if !path.is_absolute() {
-        return None;
-    }
-    let path = fs::canonicalize(path).ok()?;
-    // Neither the receipt nor its directory entries may be replaced by the service user.
-    if !path.ancestors().all(protected) {
-        return None;
-    }
-    read_file(&path, RECEIPT_BYTES, false).ok()
-}
-
-fn protected(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|metadata| {
-        (metadata.is_file() || metadata.is_dir())
-            && metadata.uid() == 0
-            && metadata.mode() & 0o022 == 0
-    })
 }
 
 fn matched_origin(
@@ -95,7 +74,7 @@ fn matched_origin(
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use std::os::unix::fs::PermissionsExt;
+    use std::{fs, os::unix::fs::PermissionsExt};
 
     const OBJECTS: &str = "https://objects.test:9443";
     const GARAGE: &str = "http://127.0.0.1:3900";

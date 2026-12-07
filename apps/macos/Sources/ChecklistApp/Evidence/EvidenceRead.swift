@@ -1,22 +1,27 @@
 import ChecklistTransport
 import Foundation
 
-enum EvidenceRepresentation: String, CaseIterable, Sendable { case preview, original }
+public enum EvidenceRepresentation: String, CaseIterable, Sendable { case preview, original }
 
-struct EvidenceTarget: Hashable, Sendable {
-    let ticket: WatchID
+public struct EvidenceTarget: Hashable, Sendable {
+    public let ticket: WatchID
     private let attachmentID: OpaqueID
     var attachment: String { attachmentID.rawValue }
     let revision: Int64?
     let objectVersion: Int64?
     let sha256: String?
     let previewSHA256: String?
-    let name: String
+    public let name: String
     let source: String?
     let availability: String?
     let mode: String?
+    let retained: RetainedAttachment?
+    package var isRetained: Bool { retained != nil }
 
-    init?(_ value: WatchValue, ticket: WatchID, reference: Bool = false) {
+    public init?(_ value: WatchValue, ticket: WatchID, reference: Bool = false) {
+        self.init(value, ticket: ticket, reference: reference, previous: false)
+    }
+    package init?(_ value: WatchValue, ticket: WatchID, reference: Bool, previous: Bool) {
         guard let attachment = value.text("attachment_id", "artifact_id") ?? (reference ? nil : value["id"].string),
               value["project_id"].string.map({ $0.opaqueID == ticket.project.opaqueID }) != false,
               value["task_id"].string.map({ $0.opaqueID == ticket.id.opaqueID }) != false else { return nil }
@@ -33,9 +38,15 @@ struct EvidenceTarget: Hashable, Sendable {
         source = value.text("source_machine", "source", "author", "origin")
         availability = value["availability"].string
         mode = value["mode"].string
+        if previous {
+            guard let digest, Self.isDigest(digest), let objectVersion, objectVersion > 0,
+                  let size = value["size"].integer, size >= 0 else { return nil }
+            retained = .init(project: ticket.project.opaqueID, attachment: attachment.opaqueID,
+                             task: ticket.id.opaqueID, name: name, version: objectVersion, bytes: size, sha256: digest)
+        } else { retained = nil }
     }
 
-    var metadata: WatchValue {
+    public var metadata: WatchValue {
         .object([
             "name": .string(name), "source": source.map(WatchValue.string) ?? .null,
             "revision": revision.map(WatchValue.integer) ?? .null,
@@ -51,14 +62,14 @@ struct EvidenceTarget: Hashable, Sendable {
     }
 }
 
-struct EvidenceFile: Sendable {
-    let url: URL
-    let representation: EvidenceRepresentation
+public struct EvidenceFile: Sendable {
+    public let url: URL
+    package let representation: EvidenceRepresentation
     let version: Int64
-    let sha256: String
+    package let sha256: String
     let released: Bool
 
-    func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+    public func discard() { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
 struct RetainedAttachment: Hashable, Sendable {
@@ -71,10 +82,10 @@ struct RetainedAttachment: Hashable, Sendable {
     let sha256: String
 }
 
-struct EvidenceReader: Sendable {
-    private static let originalLimit: Int64 = 64 * 1024 * 1024
-    private static let previewLimit: Int64 = 8 * 1024 * 1024
+public struct EvidenceReader: Sendable {
     let client: ChecklistClient
+
+    public init(client: ChecklistClient) { self.client = client }
 
     private struct LeaseRequest {
         let project: String
@@ -85,7 +96,13 @@ struct EvidenceReader: Sendable {
         let fields: [String: WatchValue]
     }
 
-    func read(_ target: EvidenceTarget, as representation: EvidenceRepresentation) async throws -> EvidenceFile {
+    package func read(_ target: EvidenceTarget, as representation: EvidenceRepresentation,
+                      maximumBytes: Int64? = nil) async throws -> EvidenceFile {
+        if let retained = target.retained {
+            guard representation == .original else { throw WatchIssue.unsupported }
+            if let maximumBytes, retained.bytes > maximumBytes { throw ClientError.responseTooLarge }
+            return try await readRetained(retained)
+        }
         let scope = try await client.currentScope()
         let initial = try await metadata(target, representation: representation)
         return try await readLease(.init(project: target.ticket.project, name: target.name, representation: representation,
@@ -96,7 +113,9 @@ struct EvidenceReader: Sendable {
                   try await metadata(target, representation: representation) == initial,
                   try await client.currentScope() == scope else { throw WatchIssue.changed }
         }) { lease in
-            try grant(lease, target: target, observed: initial, representation: representation, scope: scope)
+            let verified = try grant(lease, target: target, observed: initial, representation: representation, scope: scope)
+            if let maximumBytes, verified.bytes > maximumBytes { throw ClientError.responseTooLarge }
+            return verified
         }
     }
 
@@ -123,7 +142,7 @@ struct EvidenceReader: Sendable {
                   lease["next_offset"].integer == target.bytes, lease["eof"].bool == true,
                   lease["chunk_sha256"].string == target.sha256 else { throw WatchIssue.changed }
             let grant = try Self.transferGrant(lease["transfer"], project: project, scope: scope, bytes: target.bytes,
-                                               digest: target.sha256, representation: .original)
+                                               digest: target.sha256)
             guard let expiry = lease["read_hold_expires_at"].string.flatMap(Self.date),
                   grant.expiresAt <= expiry else { throw WatchIssue.changed }
             return grant
@@ -167,7 +186,7 @@ struct EvidenceReader: Sendable {
         return verified
     }
 
-    func metadata(_ target: EvidenceTarget, representation: EvidenceRepresentation) async throws -> WatchValue {
+    public func metadata(_ target: EvidenceTarget, representation: EvidenceRepresentation) async throws -> WatchValue {
         let metadata = try await client.read(.init(["v1", "queries", "attachment_read"], arguments: [
             .init(name: "project_id", value: target.ticket.project),
             .init(name: "attachment_id", value: target.attachment),
@@ -211,14 +230,12 @@ struct EvidenceReader: Sendable {
                     (preview == digest && digest != observed["sha256"].string) else { throw WatchIssue.unsupported }
         }
         return try Self.transferGrant(lease["transfer"], project: target.ticket.project, scope: scope, bytes: bytes,
-                                      digest: digest, representation: representation)
+                                      digest: digest)
     }
 
-    static func transferGrant(_ transfer: WatchValue, project: String, scope: InstallationScope, bytes: Int64,
-                              digest: String, representation: EvidenceRepresentation) throws -> TransferGrant {
-        guard bytes >= 0, bytes <= (representation == .preview ? Self.previewLimit : Self.originalLimit) else {
-            throw WatchIssue.unsupported
-        }
+    public static func transferGrant(_ transfer: WatchValue, project: String, scope: InstallationScope, bytes: Int64,
+                              digest: String) throws -> TransferGrant {
+        guard bytes >= 0 else { throw ClientError.invalidResponse }
         guard let url = transfer["url"].string.flatMap(URL.init(string:)),
               let expiry = transfer["expires_at"].string.flatMap(Self.date) else { throw ClientError.invalidResponse }
         guard expiry > Date() else { throw WatchIssue.expired }
@@ -275,7 +292,7 @@ struct EvidenceReader: Sendable {
     }
 }
 
-func sendWatchCommand(_ client: ChecklistClient, method: String, project: String, form: String,
+public func sendWatchCommand(_ client: ChecklistClient, method: String, project: String, form: String,
                       fields: [String: WatchValue], verify: @Sendable () async throws -> Void) async throws -> WatchValue {
     let receipt = try await client.sendOwnerCommand(.init(
         method: method, target: .init(projectID: project, form: method + ":" + form),

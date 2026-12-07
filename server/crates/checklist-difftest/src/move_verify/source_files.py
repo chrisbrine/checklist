@@ -1,11 +1,13 @@
 """Check managed file authorities from the captured SQLite rows."""
 
+from inventory_streams import inventory_index, managed_rows
 from dataclasses import dataclass, field
 import os
 
 from bundle import inventory_key
 from capture import descriptors
-from evidence import Directory, decode, exact, parts, require, sha
+from evidence import Directory, canonical, decode, exact, parts, require, sha
+from move_progress import pulse
 from record_contract import time, wire_integer
 
 
@@ -19,7 +21,7 @@ class SourceAudit:
 
 
 class SourceFiles:
-    def __init__(self, db, bundle, preserved):
+    def __init__(self, db, bundle, preserved, entries):
         self.db = db
         self.preserved = preserved
         self.root = (preserved.get("source_root", preserved["root"]) if preserved is not None
@@ -29,11 +31,12 @@ class SourceFiles:
         protocol = bundle.capture.manifest.get("managedLossProtocol")
         require(protocol is None or exact(protocol, 1), "unknown managed loss protocol")
         self.permit_legacy_absence = protocol is None
-        self.entries = {}
-        for item in bundle.manifest["managed_inventory"]:
-            key = inventory_key(item)
-            require(key not in self.entries, "duplicate managed source authority")
-            self.entries[key] = item
+        self.entries = entries
+        entries.execute("CREATE TABLE entries (key BLOB PRIMARY KEY, body BLOB) WITHOUT ROWID")
+        for item in managed_rows(bundle):
+            result = entries.execute("INSERT OR IGNORE INTO entries VALUES (?,?)",
+                                     (canonical(inventory_key(item)), canonical(item)))
+            require(result.rowcount == 1, "duplicate managed source authority")
         self.descriptors = {row["descriptor"]["relativePath"]: row["descriptor"]
                             for row in descriptors(bundle.capture.manifest)}
         raw = db.execute("SELECT value FROM metadata WHERE key='managed-capture-paths-v3'").fetchone()
@@ -61,10 +64,12 @@ class SourceFiles:
         return stored
 
     def check(self, key, scope, *, location=None, facts=None, absent=(), external=False):
-        item = self.entries.pop(key, None)
-        require(item is not None, f"managed SQLite authority missing: {key[0]}:{key[2]}")
+        found = self.entries.execute("DELETE FROM entries WHERE key=? RETURNING body", (canonical(key),)).fetchone()
+        require(found is not None, f"managed SQLite authority missing: {key[0]}:{key[2]}")
+        item = decode(found[0])
         ref = item["source"]
-        require(exact((ref["project_id"], ref["ticket_id"]), scope), "managed SQLite owner differs")
+        project, task = scope
+        require(exact((ref["project_id"], ref["ticket_id"]), (project, task)), "managed SQLite owner differs")
         if item["state"] == "captured":
             require(facts is not None and location is not None and exact(item["source_locator"], location),
                     f"managed SQLite path differs: {key[0]}:{key[2]}")
@@ -337,7 +342,11 @@ class SourceFiles:
 
 
 def source_references(bundle, db, preserved=None):
-    inventory = SourceFiles(db, bundle, preserved)
+    with inventory_index(bundle.root) as entries:
+        return check_source_references(SourceFiles(db, bundle, preserved, entries), db)
+
+
+def check_source_references(inventory, db):
     sql = """SELECT type,id,project_id,data FROM records
              WHERE type IN ('attachment','project','source_execution','source_capture','manifest','storage_job')"""
     for family, ident, project, data in db.execute(sql):
@@ -362,9 +371,11 @@ def source_references(bundle, db, preserved=None):
             inventory.import_job(key, scope, row)
         elif family == "storage_job" and row.get("kind") == "ticket_object_delete" and row.get("cause") != "descriptor_page":
             inventory.deletion(key, scope, row)
+        pulse("managed-source-references", "rows")
     for ident, data in db.execute("SELECT key,value FROM metadata WHERE key >= 'backup-historical-catalog:' AND key < 'backup-historical-catalog;'"):
         row = decode(data)
         inventory.regular(("metadata", ident, "historical_catalog"), (None, None), row["path"], "objects/backup-catalogs",
                           {"sha256": row["sha256"], "size": row["size"]}, LOSSES)
-    require(not inventory.entries, "managed inventory contains an unmatched SQLite association")
+    require(inventory.entries.execute("SELECT NOT EXISTS(SELECT 1 FROM entries)").fetchone()[0],
+            "managed inventory contains an unmatched SQLite association")
     return inventory.audit

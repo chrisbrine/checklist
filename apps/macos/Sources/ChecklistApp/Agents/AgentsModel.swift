@@ -47,6 +47,9 @@ enum AgentPageMove { case first, next, previous }
 
 @MainActor @Observable
 final class AgentsModel {
+    private let windowID: UUID?
+
+    init(windowID: UUID? = nil) { self.windowID = windowID }
     private(set) var coverage = AgentCoverage(project: nil, generation: nil)
     private(set) var machine: String?
     private(set) var session: AgentSession?
@@ -115,7 +118,7 @@ final class AgentsModel {
         }
         guard let client, stillSelected() else { throw CancellationError() }
         let grant = coverage.visibleGrants[message.projectID]
-        let text = try await AgentReads(client: client).messageText(session: session, message: message, generation: grant)
+        let text = try await AgentReads(client: client, windowID: windowID).messageText(session: session, message: message, generation: grant)
         try Task.checkCancellation()
         guard self.client === client, stillSelected() else { throw CancellationError() }
         return text
@@ -180,7 +183,7 @@ final class AgentsModel {
                       client: ChecklistClient, stamp id: UUID) async throws {
         guard id == stamp, self.client === client, coverage.project.opaqueID.map({ !revoked.contains($0) }) != false else { return }
         let scope = coverage
-        let reads = AgentReads(client: client)
+        let reads = AgentReads(client: client, windowID: windowID)
         let selectedMachine = machine
         let priorSession = session
         let ended = includeEnded

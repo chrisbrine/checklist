@@ -4,6 +4,7 @@ use crate::{
     identity::{AuthError, IdentityService, Mutation, OwnerCommand},
 };
 use checklist_domain::owner_settings_slice::{Policy, SAVE};
+use checklist_store_communication_service::communication::{Author, apply};
 use checklist_store_owner_service::owner_settings_slice as service;
 pub(crate) use service::apply_settings_patch;
 pub(super) use service::view;
@@ -21,29 +22,18 @@ pub struct Save<'a> {
     pub expected_revision: i64,
     /// The normalized scope-bound validator signed as the logical `if_match` argument.
     pub if_match: Option<&'a str>,
-    pub policy: Policy,
+    pub policy: Option<Policy>,
     pub reason: Option<&'a str>,
     pub explicit_mode: bool,
 }
 
-pub async fn save(
-    identity: &IdentityService,
-    access: &str,
-    save: Save<'_>,
-) -> Result<Receipt, AuthError> {
-    save_with_settings(identity, access, save, SettingsPatch::default()).await
-}
 pub async fn save_with_settings(
     identity: &IdentityService,
     access: &str,
     save: Save<'_>,
     patch: SettingsPatch,
 ) -> Result<Receipt, AuthError> {
-    let service::Prepared {
-        args,
-        prepare_work: _,
-        change,
-    } = service::prepare(
+    let service::Prepared { args, change } = service::prepare(
         service::SettingsInput {
             project: save.project,
             device: save
@@ -71,7 +61,20 @@ pub async fn save_with_settings(
     };
     identity
         .submit_owner_with_work_fence(access, command, true, move |db, owner| {
-            Box::pin(service::apply(db, change.clone(), owner))
+            Box::pin(service::apply(
+                db,
+                change.clone(),
+                owner,
+                |db, project, args, owner| {
+                    Box::pin(apply(
+                        db,
+                        "message_send",
+                        project,
+                        args,
+                        Author::Owner(owner),
+                    ))
+                },
+            ))
         })
         .await
 }

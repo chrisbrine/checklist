@@ -121,6 +121,9 @@ meta("cursor_seal_key", SENTINEL)
 meta("ticket-cleanup-backup-seen:fixture-receipt", "9223372036854775807")
 meta("ticket-cleanup-copy-retry-seen:fixture-receipt", "1")
 meta("ticket-cleanup-cursor:" + PROJECT, "old-scan-cursor")
+if CASE == "distinct-stream-names":
+    meta("command-operation-purge-epoch", "singleton")
+    meta("command-operation-purge-epoch:fixture", "scoped")
 
 for index, kind in enumerate(FAMILIES, start=1):
     ident = f"fixture-{kind}"
@@ -155,7 +158,8 @@ for index, kind in enumerate(FAMILIES, start=1):
 row("message", 900, "m-🧾", task_id=TASK, body="non-BMP")
 row("message", 901, "m-é", task_id=TASK, body="first Unicode spelling")
 row("message", 902, "m-é", task_id=TASK, body="second Unicode spelling")
-row("message", 903, "m-a\0z", task_id=TASK, body="embedded NUL identity")
+if CASE == "embedded-nul-id":
+    row("message", 903, "m-a\0z", task_id=TASK, body="embedded NUL identity")
 row("message", 904, "m-a", task_id=TASK, body="prefix identity")
 row("tag", 905, "oversized", name="x" * 2_000_000)
 row("tag", 906, "wide-revision", revision=9_007_199_254_740_993, name="wide")
@@ -298,7 +302,9 @@ kept_attachment = {"attachment_id": "fixture-attachment", "task_id": TASK}
 audit = dict(project_id=PROJECT, round_id=round_id, deleted=True, counts={"records": 2},
              kept_attachments=[], kept_attachment_count=1)
 fresh_inline = CASE == "media-inline-fresh-state-mismatch"
-unpaged = fresh_inline or CASE in ("kept-only", "media-graph-missing-objects", "media-graph-inline-objects")
+historical_inline = CASE in ("media-inline-legacy-kept-missing", "media-inline-legacy-kept-extra",
+                             "media-inline-legacy-kept-null")
+unpaged = fresh_inline or historical_inline or CASE in ("kept-only", "media-graph-missing-objects", "media-graph-inline-objects")
 inline_paged = CASE == "inline-paged" or CASE.startswith("media-inline-")
 retired_graph = CASE in ("media-retired", "media-retired-missing-initial-files")
 missing_second_initial = CASE == "media-retired-missing-initial-files"
@@ -307,8 +313,11 @@ if inline_paged:
     audit.update(actor="fixture-owner", actor_kind="owner", reason="synthetic deletion",
                  preparation_seconds=0.125, preparation_timings={"graph_seconds": 0.0625},
                  kept_attachments=[kept_attachment, {**kept_attachment, "attachment_id": "second-fixture-attachment"}])
-    if CASE in ("media-inline-legacy-kept", "media-inline-legacy-kept-missing"):
+    if historical_inline or CASE == "media-inline-legacy-kept":
         audit.pop("kept_attachments")
+    if historical_inline:
+        for key in ("actor_kind", "preparation_seconds", "preparation_timings"):
+            audit.pop(key)
     if CASE == "media-inline-null-kept-audit":
         audit["kept_attachments"] = None
 headers = {} if unpaged else dict(descriptor_page_generation=page_generation,
@@ -316,7 +325,7 @@ headers = {} if unpaged else dict(descriptor_page_generation=page_generation,
 if CASE != "media-graph-missing-objects":
     headers["objects"] = ([{"relative_path": "objects/inline.bin", "representation": "original", "state": "retained"}]
                           if CASE in ("media-paged-inline-objects", "media-graph-inline-objects") else [])
-    if fresh_inline:
+    if fresh_inline or historical_inline:
         headers["objects"] = [{"relative_path": "objects/old.bin", "representation": "original", "state": "pending"}]
 if CASE != "media-graph-missing-cleanup-state" and not inline_paged:
     headers["media_graph_cleanup_state"] = "completed" if unpaged else "pending"
@@ -373,8 +382,12 @@ if inline_paged:
         reply["reason"] = "different synthetic deletion reason"
     if CASE == "media-inline-timing-changed":
         reply["preparation_timings"] = {"graph_seconds": 0.03125}
-    if CASE == "media-inline-legacy-kept-missing":
+    if CASE in ("media-inline-legacy-kept-missing", "media-inline-explicit-kept-missing"):
         reply.pop("kept_attachments")
+    if CASE == "media-inline-legacy-kept-extra":
+        reply["kept_attachments"] = [kept_attachment]
+    if CASE == "media-inline-legacy-kept-null":
+        reply["kept_attachments"] = None
     if CASE == "media-inline-null-kept-audit":
         reply["kept_attachments"] = []
     if CASE in ("media-inline-fresh-state-mismatch", "media-inline-advanced-state-mismatch"):

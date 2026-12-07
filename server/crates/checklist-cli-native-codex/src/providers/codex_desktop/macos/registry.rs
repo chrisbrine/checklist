@@ -15,6 +15,8 @@ const STATE_QUERY: &CStr = c"SELECT source,archived,rollout_path,
     id IN (SELECT id FROM threads WHERE source='vscode' COLLATE BINARY AND archived=0 AND updated_at>=?2
            ORDER BY updated_at DESC LIMIT 64)
     FROM threads WHERE id=?1 COLLATE BINARY LIMIT 2";
+const WORKSPACE_QUERY: &CStr = c"SELECT cwd FROM threads
+    WHERE id=?1 COLLATE BINARY AND source='vscode' COLLATE BINARY AND archived=0 LIMIT 2";
 const QUEUE_QUERY: &CStr = c"SELECT 1 FROM queued_items WHERE thread_id=?1 COLLATE BINARY LIMIT 1";
 const ITEM_QUERY: &CStr = c"SELECT 1 FROM queued_items WHERE thread_id=?1 COLLATE BINARY AND id=?2 COLLATE BINARY LIMIT 2";
 
@@ -65,6 +67,10 @@ impl Registry {
             })
         })
         .ok()
+    }
+
+    pub(super) fn workspace(&self, thread: Uuid) -> Option<PathBuf> {
+        self.read("state", 5, |db| read_workspace(db, thread)).ok()
     }
 
     pub(super) fn queue(&self, thread: Uuid) -> Queue {
@@ -189,6 +195,20 @@ impl Registry {
         }
         Ok(current)
     }
+}
+
+fn read_workspace(db: &Database, thread: Uuid) -> Result<PathBuf, Failure> {
+    db.require_table("threads")?;
+    let statement = db.query(WORKSPACE_QUERY)?;
+    statement.text(1, &thread.to_string())?;
+    if !statement.next()? {
+        return Err(Failure::Missing);
+    }
+    let path = PathBuf::from(statement.read_text(0)?);
+    if !path.is_absolute() || statement.next()? {
+        return Err(Failure::Unsafe);
+    }
+    path.canonicalize().map_err(|_| Failure::Unsafe)
 }
 
 fn safe_file(file: &std::fs::Metadata, uid: u32) -> bool {

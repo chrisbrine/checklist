@@ -1,5 +1,5 @@
 //! Project compatibility with verified facade composition.
-mod context_notes;
+pub(crate) mod context_notes;
 
 use crate::{
     Error,
@@ -48,15 +48,14 @@ impl service::ProjectHooks for Hooks {
             events,
         ))
     }
-    fn context_notices<'a>(
+    fn queue_context_notice<'a>(
         &'a self,
         db: &'a mut PgConnection,
         project: &'a str,
         actor: &'a Actor,
-        tickets: &'a [String],
-        events: &'a mut Vec<EventDraft>,
+        notice: &'a service::ContextNotice,
     ) -> service::HookFuture<'a, Result<(), Fault>> {
-        Box::pin(context_notes::send(db, project, actor, tickets, events))
+        Box::pin(context_notes::enqueue(db, project, actor, notice))
     }
     fn project_ticket<'a>(
         &'a self,

@@ -1,4 +1,33 @@
 use super::Projection;
+use serde::Deserialize;
+use std::sync::LazyLock;
+
+#[derive(Deserialize)]
+struct Rules {
+    whitespace: String,
+    controls: Vec<(char, char)>,
+    locators: Vec<String>,
+    absolute_private: Vec<String>,
+    live_prefixes: Vec<String>,
+    query_separators: Vec<char>,
+    query_prefixes: Vec<String>,
+    component_bytes: usize,
+}
+
+static RULES: LazyLock<Rules> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../redaction.json")).expect("valid move redaction rules")
+});
+
+pub(super) fn whitespace(ch: char) -> bool {
+    RULES.whitespace.contains(ch)
+}
+
+pub(super) fn control(ch: char) -> bool {
+    RULES
+        .controls
+        .iter()
+        .any(|&(first, last)| (first..=last).contains(&ch))
+}
 
 pub(super) fn normalize_key(key: &str) -> String {
     key.chars()
@@ -124,56 +153,37 @@ pub(super) fn contains_swift_capability(text: &str) -> bool {
     false
 }
 
-fn live_locator(s: &str) -> bool {
-    let text = s.trim_start();
-    let lower = text.to_ascii_lowercase();
-    lower.starts_with("file://")
-        || lower.starts_with("data:")
-        || lower.starts_with("bearer ")
-        || lower.contains("?x-amz-")
-        || lower.contains("&x-amz-")
-        || lower.contains("?x-goog-")
-        || lower.contains("&x-goog-")
-        || lower.contains("?signature=")
-        || lower.contains("&signature=")
-        || lower.contains("?access_token=")
-        || lower.contains("&access_token=")
+pub(super) fn unsafe_locator(name: &str, schema: Projection, value: &str) -> bool {
+    let text = value.trim_start_matches(whitespace).to_ascii_lowercase();
+    if name == "stored_path" {
+        return live_locator(&text) || value.split('/').any(unsafe_component);
+    }
+    RULES.locators.iter().any(|field| field == name)
+        && (live_locator(&text)
+            || (text.starts_with('/')
+                && (matches!(schema, Projection::Command | Projection::Backup)
+                    || RULES.absolute_private.iter().any(|field| field == name))))
 }
 
-pub(super) fn unsafe_locator(name: &str, schema: Projection, text: &str) -> bool {
-    if name == "stored_path" {
-        // This Swift deletion field is historical provenance. A safe relative
-        // spelling can stay; absolute or traversal spellings confer no authority.
-        return text.is_empty() || super::super::paths::parts(text).is_err() || live_locator(text);
-    }
-    let locator = matches!(
-        name,
-        "path"
-            | "relative_path"
-            | "relativePath"
-            | "source_locator"
-            | "locator"
-            | "file_path"
-            | "local_path"
-            | "root_path"
-            | "output_path"
-            | "source_root"
-            | "snapshot_path"
-            | "icon_path"
-            | "preview_path"
-            | "url"
-            | "href"
-    );
-    locator
-        && (live_locator(text)
-            || (text.trim_start().starts_with('/')
-                && (matches!(schema, Projection::Command | Projection::Backup)
-                    || matches!(
-                        name,
-                        "relative_path"
-                            | "relativePath"
-                            | "local_path"
-                            | "root_path"
-                            | "source_root"
-                    ))))
+fn unsafe_component(part: &str) -> bool {
+    matches!(part, "" | "." | "..") || part.len() > RULES.component_bytes || part.contains('\0')
 }
+
+fn live_locator(text: &str) -> bool {
+    RULES
+        .live_prefixes
+        .iter()
+        .any(|prefix| text.starts_with(prefix))
+        || text
+            .match_indices(|ch| RULES.query_separators.contains(&ch))
+            .any(|(start, sep)| {
+                RULES
+                    .query_prefixes
+                    .iter()
+                    .any(|prefix| text[start + sep.len()..].starts_with(prefix))
+            })
+}
+
+#[cfg(test)]
+#[path = "redaction_tests.rs"]
+mod tests;

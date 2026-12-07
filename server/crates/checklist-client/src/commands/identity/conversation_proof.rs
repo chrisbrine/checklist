@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::mcp::channel::CONVERSATION_PROOF_TOOL;
+use crate::commands::mcp::{CallMetadata, channel::CONVERSATION_PROOF_TOOL};
 use checklist_domain::identity::ConversationProofTarget;
 use ring::rand::SecureRandom;
 use std::io;
@@ -40,6 +40,8 @@ struct Reply {
 struct Params {
     name: String,
     arguments: Arguments,
+    #[serde(rename = "_meta")]
+    meta: Option<CallMetadata>,
 }
 
 #[derive(Deserialize)]
@@ -78,9 +80,17 @@ impl PendingConversationProof {
         self.deadline
     }
 
-    fn reply_id(&self, bytes: &[u8]) -> Result<Value, Error> {
+    pub fn reply_id(&self, bytes: &[u8]) -> Result<Value, Error> {
         let reply = parse_reply(bytes)?;
-        if reply.params.arguments.sealed_challenge != self.sealed_challenge() {
+        let meta = reply.params.meta;
+        let matches_channel =
+            if self.binding.conversation_proof_binding() == Some("host_thread_meta") {
+                meta.and_then(|meta| meta.thread)
+                    .is_some_and(|thread| self.binding.conversation == thread.to_string())
+            } else {
+                meta.is_none()
+            };
+        if !matches_channel || reply.params.arguments.sealed_challenge != self.sealed_challenge() {
             return Err(Error::Protocol("invalid conversation proof reply"));
         }
         Ok(reply.id)

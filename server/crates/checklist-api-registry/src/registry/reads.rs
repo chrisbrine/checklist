@@ -16,6 +16,7 @@ use axum::{
     response::Response,
     routing::{get, post},
 };
+use checklist_api::base::QueryJson;
 use checklist_store_activity_service::activity::HistoryQuery;
 use checklist_store_core::Error;
 use checklist_store_projects::{Read, ReadError};
@@ -92,7 +93,8 @@ async fn workflow(
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let mut fields = validation::query_arguments(&parts.uri, method)?;
+        let mut decoder = QueryJson::new(&parts.extensions);
+        let mut fields = validation::query_arguments(&parts.uri, method, &mut decoder)?;
         if fields
             .get("project_id")
             .is_some_and(|value| value != &project)
@@ -126,7 +128,8 @@ async fn session_list(
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let mut fields = validation::query_arguments(&parts.uri, "session_list")?;
+        let mut decoder = QueryJson::new(&parts.extensions);
+        let mut fields = validation::query_arguments(&parts.uri, "session_list", &mut decoder)?;
         if fields.get("project_id").is_some() {
             return Err(Error::InvalidInput.into());
         }
@@ -430,7 +433,8 @@ async fn query(
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        let args = validation::query_arguments(&parts.uri, &method)?;
+        let mut decoder = QueryJson::new(&parts.extensions);
+        let args = validation::query_arguments(&parts.uri, &method, &mut decoder)?;
         if matches!(method.as_str(), "policy_preview" | "session_list") {
             return Err(Error::NotFound.into());
         }

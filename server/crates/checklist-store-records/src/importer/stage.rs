@@ -1,10 +1,10 @@
 use super::{
     Error, Importer, Result,
-    budget::stream_charge,
     bundle::{self, Blob, Family, Line},
     measurements::observe,
     objects::ObjectPhase,
 };
+use checklist_move_json as wire;
 use ring::digest::{Context, SHA256};
 use sqlx::{Postgres, Transaction, postgres::PgCopyIn};
 use std::{collections::BTreeMap, fs::File, io::BufReader, time::Instant};
@@ -27,37 +27,31 @@ impl Importer {
         if mode != "importing" {
             return Err(Error::Fenced);
         }
-        let pristine: bool = sqlx::query_scalar(
-            "SELECT NOT (EXISTS (SELECT FROM checklist.promotion_boundary)
-              OR EXISTS (SELECT FROM checklist.projects)
-              OR EXISTS (SELECT FROM checklist.event_ids)
-              OR EXISTS (SELECT FROM checklist.sessions)
-              OR EXISTS (SELECT FROM checklist.commands)
-              OR EXISTS (SELECT FROM checklist.issuer_bindings)
-              OR EXISTS (SELECT FROM checklist.objects)
-              OR EXISTS (SELECT FROM checklist.worker_jobs))
-              AND (SELECT event_head=0 AND event_floor=0 FROM checklist.installation)",
-        )
-        .fetch_one(&mut *tx)
-        .await?;
+        let pristine: bool = sqlx::query_scalar(include_str!("sql/pristine_destination.sql"))
+            .fetch_one(&mut *tx)
+            .await?;
         if !pristine {
             return Err(Error::Unproved("empty isolated destination"));
         }
         if self.first_pass_budget()? >= self.staging_budget {
             return Err(Error::StagingBudget);
         }
-        sqlx::query(
-            "INSERT INTO checklist.move_import (target_incarnation,source_incarnation,source_snapshot,
-                source_fence,manifest_digest,target_build,bucket,source_fence_digest,source_capture_manifest,
-                object_namespace,staging_budget,reserved_bytes,namespace_token)
-             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)",
-        )
-            .bind(self.destination.incarnation).bind(self.bundle.incarnation).bind(&self.bundle.snapshot[..])
-            .bind(self.bundle.fence).bind(&self.bundle.manifest[..]).bind(&self.destination.build[..])
-            .bind(self.objects.exact.bucket()).bind(&self.fence.exact[..]).bind(&self.capture_manifest[..])
-            .bind(&self.objects.namespace[..]).bind(self.staging_budget).bind(self.bundle.manifest_bytes)
+        sqlx::query(include_str!("sql/pin_move.sql"))
+            .bind(self.destination.incarnation)
+            .bind(self.bundle.incarnation)
+            .bind(&self.bundle.snapshot[..])
+            .bind(self.bundle.fence)
+            .bind(&self.bundle.manifest[..])
+            .bind(&self.destination.build[..])
+            .bind(self.objects.exact.bucket())
+            .bind(&self.fence.exact[..])
+            .bind(&self.capture_manifest[..])
+            .bind(&self.objects.namespace[..])
+            .bind(self.staging_budget)
+            .bind(self.bundle.manifest_bytes)
             .bind(uuid::Uuid::new_v4())
-            .execute(&mut *tx).await?;
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(())
     }
@@ -80,18 +74,9 @@ impl Importer {
         if mode != "importing" {
             return Err(Error::Fenced);
         }
-        self.reserve(&mut tx, stream_charge(blob)?).await?;
+        self.reserve(&mut tx, wire::budget::stream_charge(blob)?)
+            .await?;
         tx.commit().await?;
-        self.copy_stream(family, blob, source, started).await
-    }
-
-    async fn copy_stream(
-        &self,
-        family: &Family,
-        blob: &Blob,
-        source: File,
-        started: Instant,
-    ) -> Result<()> {
         let mut tx = self.begin_importing().await?;
         save_part(&mut tx, blob, None).await?;
         let mut copy = tx.copy_in_raw(
@@ -220,7 +205,7 @@ async fn send_stream(
     capture: &bundle::Bundle,
 ) -> Result<()> {
     const FRAME: usize = 256 * 1024;
-    let mut output = b"PGCOPY\n\xff\r\n\0\0\0\0\0\0\0\0\0".to_vec();
+    let mut output = wire::frame::COPY_HEADER.to_vec();
     let mut input = BufReader::with_capacity(FRAME, source);
     let mut bytes = 0i64;
     let mut ordinal = 0i64;
@@ -237,7 +222,7 @@ async fn send_stream(
             return Err(Error::Conflict("family size or record count"));
         }
         hash.update(&raw);
-        let row = Line::read(family, &raw)?;
+        let row = bundle::read_line(family, &raw)?;
         let order = stream_order(&row, family, previous.as_ref())?;
         if let bundle::Order::Event(number) = order {
             last_event = number;
@@ -249,17 +234,8 @@ async fn send_stream(
         {
             return Err(Error::Conflict("event allocation high-water"));
         }
-        let source_order = row.storage_order(family)?;
-        let identity = row.identity(family)?;
+        write_sealed_row(&mut output, blob, ordinal, &row, family, &raw)?;
         *counts.entry(row.disposition).or_default() += 1;
-        write_row(
-            &mut output,
-            &blob.path,
-            ordinal,
-            &identity,
-            source_order,
-            &raw,
-        );
         if output.len() >= FRAME {
             send_frame(copy, &output).await?;
             output.clear();
@@ -278,6 +254,38 @@ async fn send_stream(
     Ok(())
 }
 
+fn write_sealed_row(
+    output: &mut Vec<u8>,
+    blob: &Blob,
+    ordinal: i64,
+    row: &Line,
+    family: &Family,
+    raw: &[u8],
+) -> Result<()> {
+    let (identity, order) = check_sealed_row(row, family, raw)?;
+    wire::frame::write_copy_row(
+        output,
+        &blob.path,
+        ordinal,
+        &identity,
+        order,
+        &raw[..raw.len() - 1],
+    );
+    Ok(())
+}
+
+pub(super) fn check_sealed_row(
+    row: &Line,
+    family: &Family,
+    raw: &[u8],
+) -> Result<(Vec<u8>, Option<i64>)> {
+    wire::validate_sealed_strings(raw, &row.key, &row.body).map_err(Error::Invalid)?;
+    Ok((
+        bundle::identity(row, family)?,
+        row.storage_order(&family.table).map_err(Error::Invalid)?,
+    ))
+}
+
 async fn send_frame(copy: &mut PgCopyIn<&mut sqlx::PgConnection>, frame: &[u8]) -> Result<()> {
     copy.send(frame).await?;
     observe(|stats| {
@@ -292,34 +300,75 @@ fn stream_order(
     family: &Family,
     previous: Option<&bundle::Order>,
 ) -> Result<bundle::Order> {
-    let order = row.order(family)?;
+    let order = row.order(&family.table).map_err(Error::Invalid)?;
     if previous.is_some_and(|last: &bundle::Order| !last.precedes(&order)) {
         return Err(Error::Invalid("family key order"));
     }
     Ok(order)
 }
 
-fn write_row(
-    output: &mut Vec<u8>,
-    path: &str,
-    ordinal: i64,
-    identity: &[u8],
-    source_order: Option<i64>,
-    raw: &[u8],
-) {
-    output.extend_from_slice(&5i16.to_be_bytes());
-    field(output, path.as_bytes());
-    field(output, &ordinal.to_be_bytes());
-    field(output, identity);
-    if let Some(value) = source_order {
-        field(output, &value.to_be_bytes());
-    } else {
-        output.extend_from_slice(&(-1i32).to_be_bytes());
-    }
-    field(output, raw);
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
 
-fn field(output: &mut Vec<u8>, data: &[u8]) {
-    output.extend_from_slice(&(data.len() as i32).to_be_bytes());
-    output.extend_from_slice(data);
+    #[test]
+    fn sealed_stage_refuses_nul_without_rewriting_the_frame() {
+        let (blob, family) = metadata_family();
+        for (key, value, refused) in [
+            ("k", json!("A\0B"), true),
+            ("k", json!({"k\0": "body"}), true),
+            ("k\0", json!("body"), true),
+            ("k", json!({"k\\u0000": "A\\u0000B"}), false),
+        ] {
+            let (mut frame, row, sealed) = staged_fixture(key, value);
+            let result = write_sealed_row(&mut frame, &blob, 1, &row, &family, &sealed);
+            assert_eq!(result.is_err(), refused);
+            assert_eq!(frame.is_empty(), refused);
+            assert!(refused || frame.ends_with(&sealed[..sealed.len() - 1]));
+        }
+    }
+
+    #[test]
+    fn sealed_numeric_frame_reopens_with_identical_bytes() {
+        let (blob, family) = metadata_family();
+        let line = concat!(
+            r#"{"body":{"value":[1796155200.1234566,1.2345678901234568,1.200E2,-0]},"disposition":"retained","#,
+            r#""key":["fixture:decimals"],"revision":null,"source_epic_payload":null,"source_ordinal":null}"#,
+            "\n"
+        );
+        let raw = line.as_bytes();
+        let row = bundle::read_line(&family, raw).unwrap();
+        let mut staged = Vec::new();
+        write_sealed_row(&mut staged, &blob, 1, &row, &family, raw).unwrap();
+        assert!(staged.ends_with(&raw[..raw.len() - 1]));
+        assert!(bundle::read_line(&family, line.replace("E2,", "E2, ").as_bytes()).is_err());
+    }
+
+    fn metadata_family() -> (Blob, Family) {
+        let digest = "0".repeat(64);
+        let blob: Blob = serde_json::from_value(json!({
+            "path":"records/metadata--fixture.ndjson","bytes":"512","record_count":1,"sha256":digest
+        }))
+        .unwrap();
+        let family: Family = serde_json::from_value(json!({
+            "table":"metadata","label":"fixture:","path":blob.path,"counts":{"retained":1},"sha256":digest
+        }))
+        .unwrap();
+        (blob, family)
+    }
+
+    fn staged_fixture(key: &str, value: Value) -> (Vec<u8>, Line, Vec<u8>) {
+        let row = Line {
+            key: vec![format!("fixture:{key}").into()],
+            revision: Value::Null,
+            disposition: "retained".into(),
+            source_ordinal: Value::Null,
+            source_epic_payload: Value::Null,
+            body: json!({"value":value}),
+        };
+        let mut sealed = wire::frame(&row).unwrap();
+        sealed.push(b'\n');
+        (Vec::new(), row, sealed)
+    }
 }

@@ -7,13 +7,13 @@ use checklist_store_review_mutations::review as service;
 use serde_json::Value;
 use sqlx::PgConnection;
 
-pub(crate) use service::{Archives, owner_context_with_archives};
+pub(crate) use service::Archives;
 pub use service::{
     Prepared, Report, bind_human_gate, prepare, report_input, request_view, source_selections,
     source_workflow,
 };
 
-fn direction_proof(store: &Store) -> service::DirectionProof<'_> {
+pub(crate) fn direction_proof(store: &Store) -> service::DirectionProof<'_> {
     service::DirectionProof {
         identity: store.identity,
         admission_key: &store.admission_key,

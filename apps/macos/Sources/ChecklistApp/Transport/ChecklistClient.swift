@@ -11,6 +11,7 @@ public actor ChecklistClient {
     let http: HTTPS
     let storage: any PrivateStorage
     let device: any DeviceSigning
+    private let owner: OwnerDeviceStore
 
     var service: ServiceIdentity?
     var binding: OwnerBinding?
@@ -28,9 +29,10 @@ public actor ChecklistClient {
     private var authenticating = false
     private var refreshTask: Task<Void, Error>?
 
-    public init(origin: ServerOrigin, keychainAccessGroup: String) {
-        let storage = KeychainStorage(service: "Checklist.remote.owner", accessGroup: keychainAccessGroup)
-        self.init(http: HTTPS(origin: origin), storage: storage, device: EnclaveDevice(storage: storage))
+    public init(origin: ServerOrigin) {
+        let bundleID = Bundle.main.bundleIdentifier ?? "org.checklist.app.remote-dev"
+        let storage = PrivateFileStore.application(bundleID: bundleID)
+        self.init(http: HTTPS(origin: origin), storage: storage, device: EnclaveDevice(storage: .init(files: storage)))
     }
 
     init(http: HTTPS, storage: any PrivateStorage, device: any DeviceSigning) {
@@ -38,12 +40,10 @@ public actor ChecklistClient {
         self.http = http
         self.storage = storage
         self.device = device
+        owner = OwnerDeviceStore(files: storage)
     }
 
-    private var bindingAccount: String { "binding:" + origin.description }
-    private func keyAccount(_ service: ServiceIdentity) -> String {
-        "device:\(origin.description):\(service.serverID):\(service.incarnation):\(service.authorityEpoch)"
-    }
+    private func installation(_ service: ServiceIdentity) -> OwnerInstallation { .init(origin: origin, service: service) }
 
     public func close() {
         closed = true
@@ -63,27 +63,27 @@ public actor ChecklistClient {
 
     public func probe() async throws -> ConnectionProbe {
         let identity = try await unpairedServiceIdentity()
-        if let previous = service, !sameInstallation(previous, identity) {
+        do {
+            let saved = try owner.binding(for: installation(identity), current: service.map(installation))
+            if binding != nil, saved?.scope != binding?.scope { fence() }
+            service = identity
+            binding = saved
+            return ConnectionProbe(service: identity, bound: binding != nil, refreshAvailable: binding?.refresh != nil)
+        } catch {
             fence()
-            throw ClientError.identityChanged
+            throw error
         }
-        let saved = try storage.read(bindingAccount).flatMap { try JSONDecoder().decode(OwnerBinding?.self, from: $0) }
-        if let saved, saved.scope.origin != origin || !saved.scope.matches(identity) {
-            fence()
-            throw ClientError.identityChanged
-        }
-        service = identity
-        if binding == nil { binding = saved }
-        return ConnectionProbe(service: identity, bound: binding != nil, refreshAvailable: binding?.refresh != nil)
     }
 
     /// The Connection view calls this only after the owner explicitly accepts the displayed replacement.
     /// Old journals stay sealed under their original scope.
     public func acceptReplacement(confirmed: ServiceIdentity) async throws -> ConnectionProbe {
         let identity = try await unpairedServiceIdentity()
-        guard sameInstallation(identity, confirmed) else { throw ClientError.identityChanged }
+        guard installation(identity) == installation(confirmed) else { throw ClientError.identityChanged }
         fence()
-        try storage.write(JSONEncoder().encode(Optional<OwnerBinding>.none), to: bindingAccount)
+        let selected = installation(identity)
+        try owner.update(selected) { $0.binding = nil }
+        try owner.pin(selected, confirmingReplacement: true)
         binding = nil
         service = identity
         return ConnectionProbe(service: identity, bound: false, refreshAvailable: false)
@@ -92,7 +92,7 @@ public actor ChecklistClient {
     public func pairingFingerprint() throws -> String {
         guard let service, binding == nil else { throw ClientError.pairingRequired }
         try ensureOpen()
-        let publicKey = try device.publicKey(in: keyAccount(service))
+        let publicKey = try device.publicKey(in: installation(service))
         guard publicKey.count == 65, publicKey.first == 4 else { throw ClientError.invalidProof }
         return publicKey.sha256
     }
@@ -102,8 +102,8 @@ public actor ChecklistClient {
               approvalID.isWireUUID, Data(base64URL: code, count: 32) != nil else { throw ClientError.invalidProof }
         authenticating = true
         defer { authenticating = false }
-        let account = keyAccount(service)
-        let publicKey = try device.publicKey(in: account)
+        let selected = installation(service)
+        let publicKey = try device.publicKey(in: selected)
         guard publicKey.count == 65, publicKey.first == 4 else { throw ClientError.invalidProof }
         var fields = ["approval_id": approvalID, "code": code, "public_key": publicKey.base64URL]
         let route = ["v1", "auth", "owner", "pair"]
@@ -112,7 +112,7 @@ public actor ChecklistClient {
             at: origin, service: service, purpose: "owner_pair", method: "POST /v1/auth/owner/pair/finish",
             binding: .init(approval: approvalID)
         )
-        let signature = try await sign(proof.data, account: account, reason: "Pair this Mac with Checklist.")
+        let signature = try await sign(proof.data, installation: selected)
         fields["command_id"] = proof.command
         fields["challenge_id"] = challenge.challenge_id
         fields["signature"] = signature
@@ -120,10 +120,9 @@ public actor ChecklistClient {
         try install(result, issuer: challenge.issuer_id, generation: challenge.issuer_generation, service: service)
     }
 
-    /// Only explicit foreground actions call this method. Stream reconnects never prompt.
     public func refresh() async throws {
         if let refreshTask { return try await refreshTask.value }
-        guard !authenticating else { throw ClientError.presenceRequired }
+        guard !authenticating else { throw ClientError.signingUnavailable }
         let task = Task { try await renew(useRefresh: true) }
         refreshTask = task
         defer { refreshTask = nil }
@@ -131,7 +130,7 @@ public actor ChecklistClient {
     }
 
     public func reauthenticate() async throws {
-        guard refreshTask == nil else { throw ClientError.presenceRequired }
+        guard refreshTask == nil else { throw ClientError.signingUnavailable }
         try await renew(useRefresh: false)
     }
 
@@ -152,7 +151,7 @@ public actor ChecklistClient {
             challenge = try await post(path + ["challenge"], fields: fields.isEmpty ? nil : fields, token: token)
                 .privateData(SigningChallenge.self)
         } catch ClientError.refused(401, _) {
-            try forgetRefresh(binding)
+            if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
             throw ClientError.pairingRequired
         } catch ClientError.refused(403, _) {
             fence()
@@ -165,11 +164,11 @@ public actor ChecklistClient {
         )
         fields["command_id"] = proof.command
         fields["challenge_id"] = challenge.challenge_id
-        fields["signature"] = try await sign(proof.data, account: keyAccount(service), reason: "Unlock your Checklist connection.")
+        fields["signature"] = try await sign(proof.data, installation: installation(service))
         if useRefresh {
             // Once the rotation request may leave this process, the old token might be spent.
             // Persist that fact first so a relaunch cannot replay it and fence the new family.
-            try forgetRefresh(binding)
+            self.binding = try owner.forgetRefresh(binding, installation: installation(service))
             fence()
         }
         let result: OwnerCredentials
@@ -184,32 +183,27 @@ public actor ChecklistClient {
         try install(result, issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration, service: service)
     }
 
-    private func forgetRefresh(_ binding: OwnerBinding) throws {
-        var updated = binding
-        updated.refresh = nil
-        try storage.write(JSONEncoder().encode(updated), to: bindingAccount)
-        self.binding = updated
-    }
-
     private func install(_ credentials: OwnerCredentials, issuer: String, generation: String, service: ServiceIdentity) throws {
         try ensureOpen()
-        guard let current = self.service, sameInstallation(current, service) else { throw ClientError.identityChanged }
+        let selected = installation(service)
+        guard self.service.map(installation) == selected else { throw ClientError.identityChanged }
         try credentials.validate(issuer: issuer, generation: generation)
         let scope = InstallationScope(
             origin: origin, serverID: service.serverID, incarnation: service.incarnation,
             authorityEpoch: service.authorityEpoch, issuer: issuer, issuerGeneration: generation
         )
         let updated = OwnerBinding(scope: scope, refresh: credentials.refresh)
-        try storage.write(JSONEncoder().encode(updated), to: bindingAccount)
+        try owner.pin(selected)
+        try owner.update(selected) { try $0.authenticate(updated) }
         binding = updated
         resetProjections()
         access = credentials.access
         accessExpiry = .now + .seconds(credentials.seconds)
     }
 
-    private func sign(_ data: Data, account: String, reason: String) async throws -> String {
+    private func sign(_ data: Data, installation: OwnerInstallation) async throws -> String {
         let stamp = authorityStamp
-        let signer = try await device.authorizeSigning(in: account, reason: reason)
+        let signer = try await device.authorizeSigning(in: installation, ownerAction: false)
         try checkStamp(stamp)
         return try encodedSignature(for: data, using: signer)
     }
@@ -220,9 +214,9 @@ public actor ChecklistClient {
         return signature.base64URL
     }
 
-    func authorizeOwnerSigning(reason: String) async throws -> DeviceSigner {
+    func authorizeOwnerSigning() async throws -> DeviceSigner {
         guard let service else { throw ClientError.pairingRequired }
-        return try await device.authorizeSigning(in: keyAccount(service), reason: reason)
+        return try await device.authorizeSigning(in: installation(service), ownerAction: true)
     }
 
     func post(_ path: [String], fields: [String: String]? = nil, token: String? = nil) async throws -> HTTPReply {
@@ -243,6 +237,11 @@ public actor ChecklistClient {
         _ = try token()
         guard let scope = binding?.scope else { throw ClientError.pairingRequired }
         return scope
+    }
+
+    package func currentProjectScope(_ project: String) throws -> InstallationScope {
+        guard !deniedProjects.contains(project.opaqueID) else { throw ClientError.revoked }
+        return try currentScope()
     }
 
     func token() throws -> String {
@@ -301,11 +300,6 @@ public actor ChecklistClient {
         authorityStamp = UUID()
         reconciliation?.waiter?.finish()
         cancelTransfers()
-    }
-
-    private func sameInstallation(_ lhs: ServiceIdentity, _ rhs: ServiceIdentity) -> Bool {
-        lhs.serverID.opaqueID == rhs.serverID.opaqueID && lhs.incarnation.opaqueID == rhs.incarnation.opaqueID &&
-            lhs.authorityEpoch == rhs.authorityEpoch
     }
 
     // These records exist only for active transfers and are removed as each call exits.

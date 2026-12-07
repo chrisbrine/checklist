@@ -39,8 +39,7 @@ fn verify_field(key: &str, value: &Value, media_shape: Fields) -> Result<()> {
 }
 
 fn verify_encoded_basis(value: &Value, prefix: &str) -> Result<()> {
-    let bytes = value
-        .as_str()
+    let bytes = Value::as_str(value)
         .and_then(decode_base64)
         .ok_or_else(|| refusal("invalid encoded Swift media basis"))?;
     let text = std::str::from_utf8(&bytes)?;

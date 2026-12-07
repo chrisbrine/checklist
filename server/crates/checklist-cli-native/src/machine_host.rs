@@ -14,6 +14,8 @@ enum Action {
     Pair,
     Refresh,
     Serve(Box<ServeRequest>),
+    #[cfg(target_os = "macos")]
+    ServeShared(Box<mac_channel::SharedPeer>),
     #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
     Desktop {
         registration: Box<crate::desktop::Registration>,
@@ -79,6 +81,12 @@ pub async fn run(origin: &str) -> Result<(), Box<dyn std::error::Error>> {
             machine.machine_enrollment()?
         }
         Action::Serve(request) => return request.serve(origin, &mut machine, &mut control).await,
+        #[cfg(target_os = "macos")]
+        Action::ServeShared(request) => {
+            request.serve(origin, &mut machine, &mut control).await?;
+            return Ok(());
+        }
+
         #[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
         Action::Desktop { registration } => {
             crate::desktop::run(

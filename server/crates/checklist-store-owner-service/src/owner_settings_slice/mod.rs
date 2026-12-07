@@ -1,16 +1,19 @@
 //! Scoped read and transactional save for the owner rule-change switch.
 
+mod context;
+pub use context::{ContextPatch, Decision};
+
 use checklist_domain::{
     identity::Digest,
     owner_settings_slice::{
         AgentRuleChanges, FUTURE_ATTEMPTS, GET, Policy, REVISION_CONFLICT, Settings,
     },
-    retention_records::ClosedPolicy,
+    retention_records::{ArchivePolicy, ClosedPolicy},
 };
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;
 use checklist_store_events::EventDraft;
-use checklist_store_identity::owner::VerifiedOwner;
+use checklist_store_identity::owner::{CommandFuture, VerifiedOwner};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -36,6 +39,8 @@ impl View {
 pub struct SettingsPatch {
     pub ticket_cleanup: Option<ClosedPolicy>,
     pub work_health_settings: Option<Value>,
+    #[serde(skip)]
+    pub context: ContextPatch,
 }
 
 impl SettingsPatch {
@@ -86,15 +91,21 @@ pub async fn view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<
         },
     };
     let cleanup = checklist_store_retention::retention_records::closed_policy(db, project).await?;
-    let health: Option<Value> = sqlx::query_scalar(
-        "SELECT details->'work_health_settings' FROM checklist.projects WHERE id=$1",
-    )
-    .bind(project)
-    .fetch_one(db)
-    .await?;
-    let extended = json!({"ticket_cleanup":cleanup,"work_health_settings":health.unwrap_or_else(|| json!({
-        "enabled":true,"inactivity_minutes":20,"response_grace_minutes":20,
-    }))});
+    let (details, context_revision) = context::details(db, project).await?;
+    let archive = archive_policy(details.get("archive_storage").cloned())?;
+    let health = details
+        .get("work_health_settings")
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "enabled":true,"inactivity_minutes":20,"response_grace_minutes":20,
+            })
+        });
+    let mut extended = context::projection(&details, context_revision);
+    extended["archive_storage"] = json!(archive);
+    extended["ticket_cleanup"] = json!(cleanup);
+    extended["work_health_settings"] = health;
+    // Archive policy writes increment both revisions in the signed ETag basis.
     let digest = Digest::canonical(&(GET, row.binding, &data))?;
     Ok(View {
         etag: format!("\"{}-{digest}\"", data.revision),
@@ -103,21 +114,37 @@ pub async fn view(db: &mut PgConnection, project: &str, issuer: &str) -> Result<
     })
 }
 
+fn archive_policy(stored: Option<Value>) -> Result<ArchivePolicy, Error> {
+    let policy: ArchivePolicy = stored
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|_| Error::Conflict)?
+        .unwrap_or_default();
+    if !policy.is_valid() {
+        return Err(Error::Conflict);
+    }
+    Ok(policy)
+}
+
 #[derive(Clone)]
 pub struct Change {
     project: String,
     device: Option<String>,
     expected_revision: i64,
     if_match: Option<String>,
-    policy: Policy,
+    policy: Option<Policy>,
     reason: Option<String>,
     patch: SettingsPatch,
 }
+
+type NoticeWriter =
+    for<'a> fn(&'a mut PgConnection, &'a str, &'a Value, &'a VerifiedOwner) -> CommandFuture<'a>;
 
 pub async fn apply(
     db: &mut PgConnection,
     change: Change,
     owner: VerifiedOwner,
+    send: NoticeWriter,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     let project = &change.project;
     let device = change.device.as_deref().ok_or(Error::Unauthorized)?;
@@ -146,13 +173,62 @@ pub async fn apply(
         )));
     }
 
-    update_policy(db, &change, &mut current).await?;
-    let data = if change.patch.changes_work() {
-        view(db, project, device).await?.projection()
-    } else {
-        serde_json::to_value(&current).map_err(|_| Error::Conflict)?
-    };
-    Ok(complete_work(&change, &owner, &current, data))
+    let (mut work, tickets) = persist(db, &change, &owner, &mut current).await?;
+    for task in tickets {
+        let args = json!({"task_id":task,
+            "body":"The owner changed the project brief or pinned decisions. Read the current project context before continuing."});
+        let note = send(db, project, &args, &owner).await?;
+        if !matches!(note.outcome, CommandOutcome::Complete(Terminal::Success(_))) {
+            return Err(Error::Conflict);
+        }
+        work.events.extend(note.events);
+    }
+    Ok(work)
+}
+
+async fn persist(
+    db: &mut PgConnection,
+    change: &Change,
+    owner: &VerifiedOwner,
+    current: &mut Settings,
+) -> Result<(TransactionWork<CommandOutcome>, Vec<String>), Error> {
+    let context = context::apply(
+        db,
+        &change.project,
+        current.revision,
+        &change.patch.context,
+        owner,
+    )
+    .await?;
+    if let Some(policy) = change.policy {
+        update_policy(db, change, current, policy).await?;
+    } else if context.changed {
+        current.revision += 1;
+        current.settings_revision += 1;
+        sqlx::query("UPDATE checklist.projects SET revision=$2,settings_revision=$3 WHERE id=$1")
+            .bind(&change.project)
+            .bind(current.revision)
+            .bind(current.settings_revision)
+            .execute(&mut *db)
+            .await?;
+    }
+    let mut data = serde_json::to_value(&*current).map_err(|_| Error::Conflict)?;
+    if change.patch.changes_work() {
+        data = view(
+            db,
+            &change.project,
+            change.device.as_deref().ok_or(Error::Unauthorized)?,
+        )
+        .await?
+        .projection();
+    }
+    if !change.patch.context.is_empty() {
+        context::extend_view(db, &change.project, &mut data).await?;
+    }
+    Ok((
+        complete_work(change, owner, current, data, context.changed),
+        context.tickets,
+    ))
 }
 
 pub async fn apply_settings_patch(
@@ -215,17 +291,28 @@ pub struct SettingsInput<'a> {
     pub device: Option<&'a str>,
     pub expected_revision: i64,
     pub if_match: Option<&'a str>,
-    pub policy: Policy,
+    pub policy: Option<Policy>,
     pub reason: Option<&'a str>,
     pub explicit_mode: bool,
 }
 pub struct Prepared {
     pub args: Value,
-    pub prepare_work: bool,
     pub change: Change,
 }
 pub fn prepare(save: SettingsInput<'_>, patch: SettingsPatch) -> Result<Prepared, Error> {
-    let mut args = json!({"expected_revision": save.expected_revision, "policy": save.policy});
+    if save.policy.is_none()
+        && (patch.context.is_empty()
+            || patch.changes_work()
+            || save.explicit_mode
+            || save.reason.is_some())
+    {
+        return Err(Error::InvalidInput);
+    }
+    let mut args = json!({"expected_revision": save.expected_revision});
+    if let Some(policy) = save.policy {
+        args["policy"] = json!(policy);
+    }
+    patch.context.bind_arguments(&mut args)?;
     if let Some(policy) = patch.ticket_cleanup {
         if !policy.is_valid() {
             return Err(Error::InvalidInput);
@@ -245,7 +332,6 @@ pub fn prepare(save: SettingsInput<'_>, patch: SettingsPatch) -> Result<Prepared
     if let Some(reason) = save.reason {
         args["reason"] = json!(reason);
     }
-    let prepare_work = patch.changes_work();
     let change = Change {
         project: save.project.to_owned(),
         device: save.device.map(str::to_owned),
@@ -255,17 +341,14 @@ pub fn prepare(save: SettingsInput<'_>, patch: SettingsPatch) -> Result<Prepared
         reason: save.reason.map(str::to_owned),
         patch,
     };
-    Ok(Prepared {
-        args,
-        prepare_work,
-        change,
-    })
+    Ok(Prepared { args, change })
 }
 
 async fn update_policy(
     db: &mut PgConnection,
     change: &Change,
     current: &mut Settings,
+    next_policy: Policy,
 ) -> Result<(), Error> {
     let project = &change.project;
     let old_policy: Value = sqlx::query_scalar(
@@ -279,7 +362,7 @@ async fn update_policy(
     .await?;
     retain_policy(db, project, current.policy_revision, &old_policy).await?;
     let mut policy = old_policy;
-    policy["agent_rule_changes"] = json!(change.policy.agent_rule_changes);
+    policy["agent_rule_changes"] = json!(next_policy.agent_rule_changes);
 
     let (revision, settings_revision, policy_revision): (i64, i64, i64) = sqlx::query_as(
         "UPDATE checklist.projects
@@ -291,7 +374,7 @@ async fn update_policy(
            RETURNING revision::bigint, settings_revision::bigint, policy_revision::bigint",
     )
     .bind(project)
-    .bind(change.policy.agent_rule_changes.as_str())
+    .bind(next_policy.agent_rule_changes.as_str())
     .bind(&policy)
     .fetch_one(&mut *db)
     .await?;
@@ -301,7 +384,7 @@ async fn update_policy(
     current.revision = revision;
     current.settings_revision = settings_revision;
     current.policy_revision = policy_revision;
-    current.policy = change.policy;
+    current.policy = next_policy;
     apply_settings_patch(db, project, &change.patch).await?;
 
     Ok(())
@@ -311,6 +394,7 @@ fn complete_work(
     owner: &VerifiedOwner,
     current: &Settings,
     data: Value,
+    context_changed: bool,
 ) -> TransactionWork<CommandOutcome> {
     let project = &change.project;
     let mut work = TransactionWork::new(CommandOutcome::Complete(Terminal::Success(
@@ -329,16 +413,20 @@ fn complete_work(
         owner_proof_id: Some(owner.proof_id()),
         payload,
     };
-    work.events.push(event(
-        "policy_updated",
-        json!({
-            "mode": FUTURE_ATTEMPTS, "policy_revision": current.policy_revision,
-            "external_processes_stopped": false, "origin": "human_ui", "reason": change.reason,
-        }),
-    ));
-    work.events.push(event(
-        "project_settings_saved",
-        json!({"atomic":true,"origin":"human_ui"}),
-    ));
+    if change.policy.is_some() {
+        work.events.push(event(
+            "policy_updated",
+            json!({
+                "mode": FUTURE_ATTEMPTS, "policy_revision": current.policy_revision,
+                "external_processes_stopped": false, "origin": "human_ui", "reason": change.reason,
+            }),
+        ));
+    }
+    if change.policy.is_some() || context_changed {
+        work.events.push(event(
+            "project_settings_saved",
+            json!({"atomic":true,"origin":"human_ui"}),
+        ));
+    }
     work
 }

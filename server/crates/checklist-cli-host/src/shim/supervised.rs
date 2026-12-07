@@ -1,8 +1,12 @@
+mod lifecycle;
+mod native_host;
+mod peer;
 mod permissions;
 mod signature;
 mod socket;
 
 use std::{
+    ffi::OsStr,
     fs, io,
     os::{
         fd::{IntoRawFd, RawFd},
@@ -13,12 +17,25 @@ use std::{
 };
 use tokio::{io::AsyncReadExt, net::UnixStream, time::timeout};
 
+pub use lifecycle::control as supervise_control;
+pub use native_host::{
+    bind_supervisor, provisioning_request, spawn, verify_host_thread, write_mode,
+};
+pub use peer::{PeerPin, pin_digest, socket_pin};
 pub use permissions::{protected_path, reject_extended_acl};
 
 pub const CLI_PATH: &str = "/Applications/Checklist.app/Contents/MacOS/checklist";
 pub const SOCKET_PATH: &str = "/Library/ChecklistMachine/supervisor.sock";
 pub const ADMITTED: u8 = 1;
 pub const PENDING_PROOF: u8 = 2;
+pub const SHARED_PROOF: u8 = 3;
+pub const CLI_ADMITTED: u8 = 4;
+
+pub(super) enum Mode {
+    Pending,
+    Shared,
+    Direct,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SignedProcess {
@@ -142,18 +159,62 @@ pub(super) fn verify_supervisor(socket: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
-pub(super) async fn connect_and_exec(origin: &str, tool_timeout: u32) -> io::Result<UnixStream> {
-    let mut socket = UnixStream::connect(SOCKET_PATH).await?;
+pub(super) async fn connect_and_exec(
+    origin: &str,
+    tool_timeout: u32,
+) -> io::Result<(UnixStream, Mode)> {
+    let socket = UnixStream::connect(SOCKET_PATH).await?;
+    let (socket, mode) = trusted_mode(socket).await?;
+    mode_stream(socket, mode, origin, tool_timeout, std::env::vars_os())
+}
+
+async fn trusted_mode(mut socket: UnixStream) -> io::Result<(UnixStream, u8)> {
     verify_supervisor(&socket)?;
     let mode = timeout(std::time::Duration::from_secs(5), socket.read_u8()).await??;
     verify_supervisor(&socket)?;
+    Ok((socket, mode))
+}
+
+fn mode_stream(
+    socket: UnixStream,
+    mode: u8,
+    origin: &str,
+    tool_timeout: u32,
+    environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> io::Result<(UnixStream, Mode)> {
     match mode {
-        PENDING_PROOF => Ok(socket),
-        ADMITTED => reexec(socket, origin, tool_timeout),
+        PENDING_PROOF => Ok((socket, Mode::Pending)),
+        SHARED_PROOF => Ok((socket, Mode::Shared)),
+        // The protected launcher already supplied a clean environment.
+        // Preserve the audit generation checked by the supervisor.
+        CLI_ADMITTED => {
+            verify_direct_environment(environment)?;
+            private_descriptors()?;
+            Ok((socket, Mode::Direct))
+        }
+        ADMITTED => reexec(socket, origin, tool_timeout).map(|socket| (socket, Mode::Direct)),
         _ => Err(io::Error::other(
             "Mac supervisor declined this conversation",
         )),
     }
+}
+
+fn verify_direct_environment(
+    environment: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> io::Result<()> {
+    for (key, value) in environment {
+        let valid = match key.to_str() {
+            Some("HOME") => Path::new(&value).is_absolute(),
+            Some("PATH") => value == OsStr::new("/usr/bin:/bin"),
+            _ => false,
+        };
+        if !valid {
+            return Err(io::Error::other(
+                "unexpected environment for direct Mac Codex shim",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn reexec(socket: UnixStream, origin: &str, tool_timeout: u32) -> io::Result<UnixStream> {
@@ -241,6 +302,91 @@ mod tests {
     async fn mac_supervisor_shim_rejects_an_unnamed_inherited_endpoint() {
         let (inherited, _peer) = UnixStream::pair().unwrap();
         assert!(verify_supervisor(&inherited).is_err());
+    }
+
+    #[tokio::test]
+    async fn mac_codex_exec_forged_admission_is_refused_before_the_mode_byte() {
+        use tokio::io::AsyncWriteExt;
+        let (shim, mut unauthenticated) = UnixStream::pair().unwrap();
+        unauthenticated.write_u8(CLI_ADMITTED).await.unwrap();
+        assert!(trusted_mode(shim).await.is_err());
+        assert!(
+            verify_direct_environment([("DYLD_INSERT_LIBRARIES".into(), "/fixture".into())])
+                .is_err()
+        );
+        assert!(verify_direct_environment([("PATH".into(), "/fixture".into())]).is_err());
+    }
+
+    fn audit_token(stream: &UnixStream) -> [u32; 8] {
+        let mut value = [0_u32; 8];
+        let mut len = size_of_val(&value) as libc::socklen_t;
+        // SAFETY: The socket is live and the output buffers are writable.
+        let result = unsafe {
+            libc::getsockopt(
+                stream.as_raw_fd(),
+                libc::SOL_LOCAL,
+                libc::LOCAL_PEERTOKEN,
+                value.as_mut_ptr().cast(),
+                &mut len,
+            )
+        };
+        assert_eq!(result, 0);
+        assert_eq!(len as usize, size_of_val(&value));
+        value
+    }
+
+    #[tokio::test]
+    async fn mac_codex_exec_direct_admission_preserves_the_kernel_audit_generation() {
+        use super::super::{Channel, PROTOCOL, initialize};
+        use serde_json::json;
+        let (shim, supervisor) = UnixStream::pair().unwrap();
+        let initial = audit_token(&supervisor);
+        assert_eq!(initial[5], std::process::id());
+        let original = socket_pin(&shim).unwrap();
+        let (shim, mode) = mode_stream(
+            shim,
+            CLI_ADMITTED,
+            "https://checklist.example.test",
+            60,
+            [
+                ("HOME".into(), "/fixture/home".into()),
+                ("PATH".into(), "/usr/bin:/bin".into()),
+            ],
+        )
+        .unwrap();
+        assert!(matches!(mode, Mode::Direct));
+        assert_eq!(socket_pin(&shim).unwrap(), original);
+        assert_eq!(audit_token(&supervisor), initial);
+        let mut channel =
+            Channel::from_supervised_stream(shim, "https://checklist.example.test", mode);
+        let start = json!({"params":{"protocolVersion":PROTOCOL}});
+        let capabilities = initialize(&start, json!(1), &mut false, Some(&channel)).unwrap();
+        assert!(
+            capabilities["result"]["capabilities"]
+                .get("resources")
+                .is_none()
+        );
+        let request = json!({"jsonrpc":"2.0","id":2,"method":"tools/list"});
+        let reply = json!({"jsonrpc":"2.0","id":2,"result":{"tools":[]}});
+        let broker = fixture_ready_broker(supervisor, &reply);
+        let (result, ()) = tokio::join!(channel.exchange(&request), broker);
+        assert_eq!(result.unwrap(), reply);
+    }
+
+    async fn fixture_ready_broker(supervisor: UnixStream, reply: &serde_json::Value) {
+        use checklist_client::commands::mcp::channel::{read_value, write_frame};
+        use serde_json::json;
+        use tokio::io::BufReader;
+        let (reader, mut writer) = supervisor.into_split();
+        let mut reader = BufReader::new(reader);
+        let hello = read_value(&mut reader).await.unwrap();
+        assert_eq!(hello, json!({"origin":"https://checklist.example.test"}));
+        write_frame(&mut writer, &json!({"ready":true}))
+            .await
+            .unwrap();
+        let request = read_value(&mut reader).await.unwrap();
+        assert_eq!(request["method"], "tools/list");
+        write_frame(&mut writer, reply).await.unwrap();
     }
 
     #[test]

@@ -13,17 +13,17 @@ pub use checklist_store_native_service::desktop_observations::{
     Target,
 };
 use serde_json::Value;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::PgConnection;
 use uuid::Uuid;
 impl IdentityService {
-    pub(super) async fn desktop_transaction(
-        &self,
-        bearer: &str,
+    pub(super) async fn desktop_context<'a>(
+        &'a self,
+        bearer: &'a str,
         target: &Target,
         lock_project: bool,
-    ) -> Result<(Transaction<'static, Postgres>, Subject, i64), AuthError> {
+    ) -> Result<(DesktopTransaction, DesktopPolicy<'a>), AuthError> {
         // Check authentication before discovering or locking project work.
-        let machine = self.authenticate(bearer, Audience::Machine).await?;
+        self.authenticate(bearer, Audience::Machine).await?;
         target.check()?;
         let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
         if lock_project {
@@ -34,29 +34,16 @@ impl IdentityService {
                     error => error,
                 })?;
         }
-        Ok((tx, machine, installation.authority_epoch))
-    }
-}
-impl IdentityService {
-    pub(super) async fn desktop_context(
-        &self,
-        bearer: &str,
-        target: &Target,
-        lock_project: bool,
-    ) -> Result<DesktopTransaction, AuthError> {
-        let (tx, machine, epoch) = self
-            .desktop_transaction(bearer, target, lock_project)
-            .await?;
-        Ok(DesktopTransaction {
-            tx,
-            machine: CallerSnapshot {
-                id: machine.issuer_id().into(),
-                principal: machine.principal().into(),
-                generation: machine.generation(),
-                epoch: machine.authority_epoch(),
+        Ok((
+            DesktopTransaction {
+                tx,
+                epoch: installation.authority_epoch,
             },
-            epoch,
-        })
+            DesktopPolicy {
+                service: self,
+                bearer,
+            },
+        ))
     }
     pub async fn desktop_lease(
         &self,
@@ -64,8 +51,8 @@ impl IdentityService {
         target: &Target,
         action: LeaseAction,
     ) -> Result<Value, AuthError> {
-        let context = self.desktop_context(bearer, target, true).await?;
-        Ok(service::desktop_lease(context, target, action, &Policy).await?)
+        let (context, policy) = self.desktop_context(bearer, target, true).await?;
+        service::desktop_lease(context, target, action, &policy).await
     }
     pub async fn desktop_result(
         &self,
@@ -74,8 +61,8 @@ impl IdentityService {
         id: Uuid,
         result: &DeliveryResult,
     ) -> Result<Value, AuthError> {
-        let context = self.desktop_context(bearer, target, true).await?;
-        Ok(service::desktop_result(context, target, id, result).await?)
+        let (context, policy) = self.desktop_context(bearer, target, true).await?;
+        service::desktop_result(context, target, id, result, &policy).await
     }
     pub async fn desktop_observation(
         &self,
@@ -84,12 +71,33 @@ impl IdentityService {
         observation: Observation,
     ) -> Result<Value, AuthError> {
         let lock_project = !matches!(observation, Observation::Closure { .. });
-        let context = self.desktop_context(bearer, target, lock_project).await?;
-        Ok(service::desktop_observation(context, target, observation, &Policy).await?)
+        let (context, policy) = self.desktop_context(bearer, target, lock_project).await?;
+        service::desktop_observation(context, target, observation, &policy).await
     }
 }
-struct Policy;
-impl NativePolicy for Policy {
+pub(super) struct DesktopPolicy<'a> {
+    service: &'a IdentityService,
+    bearer: &'a str,
+}
+
+impl NativePolicy for DesktopPolicy<'_> {
+    async fn require_machine_access(
+        &self,
+        db: &mut PgConnection,
+        epoch: i64,
+    ) -> Result<CallerSnapshot, AuthError> {
+        let machine = self
+            .service
+            .check_access(db, self.bearer, Audience::Machine, epoch)
+            .await?;
+        Ok(CallerSnapshot {
+            id: machine.issuer_id().into(),
+            principal: machine.principal().into(),
+            generation: machine.generation(),
+            epoch: machine.authority_epoch(),
+        })
+    }
+
     async fn require_worker_action(
         &self,
         db: &mut PgConnection,

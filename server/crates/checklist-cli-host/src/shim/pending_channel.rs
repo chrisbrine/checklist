@@ -1,6 +1,7 @@
 use super::*;
 use checklist_client::commands::{
-    mcp::channel::CONVERSATION_PROOF_TOOL, validate_conversation_proof_reply,
+    mcp::{channel::CONVERSATION_PROOF_TOOL, decode_mcp_request},
+    validate_conversation_proof_reply,
 };
 use std::{
     future::{pending, poll_fn},
@@ -45,8 +46,21 @@ impl Channel {
         Ok(reply)
     }
 
+    pub(super) fn observe_shared_proof(
+        &mut self,
+        request: &Value,
+        reply: &io::Result<Option<Value>>,
+    ) {
+        if self.shared_proof
+            && is_proof(request)
+            && matches!(reply, Ok(Some(reply)) if accepted(reply))
+        {
+            self.refresh_catalog = true;
+        }
+    }
+
     fn admit(&mut self, reply: &Value) -> io::Result<()> {
-        if reply["result"]["structuredContent"]["proof_accepted"] != true {
+        if !accepted(reply) {
             return Err(proof_refused());
         }
         self.pending_proof = false;
@@ -79,12 +93,19 @@ fn proof_refused() -> io::Error {
     )
 }
 
-fn is_proof(request: &Value) -> bool {
+pub(super) fn is_proof(request: &Value) -> bool {
     request["method"] == "tools/call" && request["params"]["name"] == CONVERSATION_PROOF_TOOL
 }
 
-pub(super) fn decode_stdio_request(frame: &[u8]) -> Result<Value, serde_json::Error> {
-    let request: Value = serde_json::from_slice(frame)?;
+pub(super) fn accepted(reply: &Value) -> bool {
+    reply["result"]["structuredContent"]["proof_accepted"] == true
+}
+
+pub(super) fn decode_stdio_request(frame: &[u8], shared: bool) -> Result<Value, serde_json::Error> {
+    let request = decode_mcp_request(frame)?;
+    if shared {
+        let _ = checklist_client::commands::mcp::host_thread(frame)?;
+    }
     if is_proof(&request) {
         validate_conversation_proof_reply(frame).map_err(serde::de::Error::custom)?;
     }
@@ -139,6 +160,61 @@ async fn ended_input(pending_proof: bool) -> io::Result<()> {
     pending().await
 }
 
+impl StdioInput {
+    pub(super) async fn read(&mut self) -> io::Result<Option<Request>> {
+        Ok(
+            read_frame_into(&mut self.reader, MAX_MCP_REQUEST_BYTES, &mut self.buffer)
+                .await?
+                .map(|frame| Request {
+                    deadline: Instant::now() + self.budget,
+                    value: decode_stdio_request(&frame, self.shared_proof),
+                    bytes: frame.len(),
+                }),
+        )
+    }
+}
+
+impl StdioInput {
+    pub(super) fn cancel_notification(&mut self, notification: &Value, id: Option<&Value>) -> bool {
+        let Some(target) = cancellation(notification) else {
+            return false;
+        };
+        if Some(target) == id {
+            return true;
+        }
+        self.queued
+            .retain(|queued| keep_request(queued, target, &mut self.queued_bytes));
+        false
+    }
+}
+
+fn keep_request(queued: &Request, target: &Value, bytes: &mut usize) -> bool {
+    let cancelled = queued
+        .value
+        .as_ref()
+        .is_ok_and(|value| value["method"] != "initialize" && value.get("id") == Some(target));
+    *bytes -= usize::from(cancelled) * queued.bytes;
+    !cancelled
+}
+
+fn notification(request: &Request) -> Option<&Value> {
+    request.value.as_ref().ok().filter(|value| {
+        value["jsonrpc"] == "2.0"
+            && value.get("id").is_none()
+            && value["method"]
+                .as_str()
+                .is_some_and(|method| !method.is_empty())
+    })
+}
+
+fn cancellation(notification: &Value) -> Option<&Value> {
+    if notification["method"] == "notifications/cancelled" {
+        notification["params"].get("requestId")
+    } else {
+        None
+    }
+}
+
 fn process_input(stdio: &mut StdioInput, request: Request, id: Option<&Value>) -> io::Result<bool> {
     if let Some(notification) = notification(&request) {
         return Ok(stdio.cancel_notification(notification, id));
@@ -156,6 +232,68 @@ mod tests {
     use super::*;
     use checklist_client::commands::mcp::channel::{proof_acceptance, read_value};
     use tokio::{io::AsyncWriteExt, net::UnixStream};
+
+    fn attachment_frame(metadata: Value) -> Value {
+        json!({"jsonrpc":"2.0","id":7,"method":"tools/call","params":{
+            "name":"attachment_add","arguments":{"path":"fixture.txt"},"_meta":metadata
+        }})
+    }
+
+    #[test]
+    fn stdio_mcp_rejects_over_depth_attachment_metadata() {
+        let mut nested = json!("literal brackets: [} and escaped quote: \" ");
+        for _ in 0..61 {
+            nested = json!([nested]);
+        }
+        let valid = attachment_frame(json!({"fixture":nested}));
+        assert!(decode_stdio_request(&serde_json::to_vec(&valid).unwrap(), false).is_ok());
+        let invalid = attachment_frame(json!({"fixture":[nested]}));
+        assert!(decode_stdio_request(&serde_json::to_vec(&invalid).unwrap(), false).is_err());
+    }
+
+    #[test]
+    fn stdio_mcp_rejects_over_size_attachment_metadata() {
+        let mut frame = serde_json::to_vec(&attachment_frame(json!({"fixture":""}))).unwrap();
+        frame.resize(256 * 1024, b' ');
+        assert!(decode_stdio_request(&frame, false).is_ok());
+        frame.push(b' ');
+        assert!(decode_stdio_request(&frame, false).is_err());
+    }
+
+    #[test]
+    fn stdio_mcp_respects_each_frame_budget() {
+        for (method, name, limit) in [
+            ("tools/call", "project_icon_import", 256 * 1024),
+            ("tools/call", "review_record", 1024 * 1024),
+            ("tools/call", "review_draft_save", 1024 * 1024),
+            ("tools/call", "batch_review_record", 1024 * 1024),
+            ("tools/list", "", 256 * 1024),
+        ] {
+            let mut request = serde_json::to_vec(&json!({
+                "jsonrpc":"2.0","id":1,"method":method,"params":{"name":name}
+            }))
+            .unwrap();
+            request.resize(limit, b' ');
+            assert!(decode_stdio_request(&request, false).is_ok(), "{name}");
+            request.push(b' ');
+            assert!(decode_stdio_request(&request, false).is_err(), "{name}");
+        }
+        let mut message =
+            br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"message_send"}}"#
+                .to_vec();
+        message.resize(511 * 1024, b' ');
+        assert!(decode_stdio_request(&message, false).is_ok());
+        message.resize(516 * 1024, b' ');
+        assert!(decode_stdio_request(&message, false).is_err());
+    }
+
+    #[test]
+    fn stdio_mcp_refuses_decoded_metadata_over_the_ordinary_budget() {
+        let frame =
+            serde_json::to_vec(&attachment_frame(json!({"fixture":vec![0; 8192]}))).unwrap();
+        assert!(frame.len() < 256 * 1024);
+        assert!(decode_stdio_request(&frame, false).is_err());
+    }
 
     #[tokio::test]
     async fn mac_supervisor_pending_shim_requires_admission_byte_and_acceptance() {
@@ -200,7 +338,7 @@ mod tests {
         let mut channel = Some(Channel::from_verified_stream(shim, "https://proof.test"));
         channel.as_mut().unwrap().pending_proof = true;
         let malformed = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"checklist_conversation_proof","arguments":{"sealed_challenge":"one","sealed_challenge":"two"}}}"#;
-        assert!(decode_stdio_request(malformed).is_err());
+        assert!(decode_stdio_request(malformed, false).is_err());
         assert_eq!(invalid_request(&mut channel)["error"]["code"], -32700);
         assert!(channel.is_none());
         assert_eq!(broker.read(&mut [0]).await.unwrap(), 0);

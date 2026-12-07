@@ -1,16 +1,15 @@
 """Check the exact move namespace, scoped object rows, and bytes in Garage."""
 
 import hashlib
+from inventory_streams import managed_rows
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from destination_limits import PRIVATE_STORAGE, managed_destination, object_key
 from evidence import canonical, exact, digest_file, require, sha
+from move_progress import pulse
 from postgres import JOURNAL_SQL, import_prefix, postgres
 from record_contract import time, wire_integer
-
-
-PRIVATE_STORAGE = {"pending_deletion", "stage:original", "stage:preview", "final:preview",
-                   "uncommitted_recovery:original", "uncommitted_recovery:preview"}
 
 
 def probe_key(nonce):
@@ -22,29 +21,24 @@ def expected_objects(bundle, incarnation, private_refs=()):
     blobs = {prefix + item["sha256"]: (item["bytes"], item["sha256"])
              for path, item in bundle.files.items() if path.startswith("managed/")}
     links = {}
-    for entry in bundle.manifest["managed_inventory"]:
+    for entry in managed_rows(bundle):
         source = entry["source"]
         family = source["family"]
         if entry["state"] != "captured" or family == "metadata":
             continue
-        project, ticket = source["project_id"], source["ticket_id"]
         representation = source["representation"]
         if (family, source["source_ref"], representation) in private_refs or (
                 family == "storage_job" and representation in PRIVATE_STORAGE):
             continue
-        destination = {
-            "attachment": ("attachment", representation), "project": ("project_icon", "icon"),
-            "source_execution": ("source_execution", "output"), "source_capture": ("source_capture", "file"),
-            "manifest": ("source_capture", "manifest-file"), "storage_job": ("attachment", "original"),
-        }.get(family)
+        project, ticket = source["project_id"], source["ticket_id"]
+        destination = managed_destination(family, representation)
         require(destination is not None and (family != "storage_job" or representation == "final:original")
                 and (family != "attachment" or representation in {"original", "preview"}),
                 "unmapped managed object representation")
         kind, name = destination
         require(type(project) is str and project, "captured object has no scoped project")
         identifier = str(UUID(hex=sha(canonical(["checklist-move-attachment-v1", incarnation, source]))[:32]))
-        scope = f"projects/{project}/tickets/{ticket}" if ticket else f"projects/{project}/shared"
-        key = f"{scope}/{kind}/{identifier}/v1/{name}"
+        key = object_key(project, ticket, kind, identifier, name)
         require(key not in blobs, "duplicate destination object")
         blobs[key] = entry["bytes"], entry["sha256"]
         links[key] = [identifier, project, ticket, kind, family, source["source_ref"], representation,
@@ -171,6 +165,7 @@ class Garage:
                 key = item["Key"]
                 require(key in remaining, "unexpected or duplicate Garage object")
                 remaining.remove(key)
+            pulse("garage-inventory", "pages", every=1)
         require(not remaining, "journaled Garage object is missing")
         uploads = self.client.list_multipart_uploads(Bucket=self.bucket, MaxUploads=1)
         require(not uploads.get("Uploads") and uploads.get("IsTruncated") is False,
@@ -215,6 +210,7 @@ def verify_contents(garage, blobs, namespace, namespace_digest):
     for key, proof in sorted(blobs.items()):
         garage.verify(key, proof)
         measured.update(canonical([key, proof]) + b"\n")
+        pulse("garage-body-readback", "objects", every=128)
     return measured.hexdigest()
 
 

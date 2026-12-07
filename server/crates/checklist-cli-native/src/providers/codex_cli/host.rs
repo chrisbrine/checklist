@@ -1,4 +1,5 @@
 use super::{
+    holder::stage_verified_file,
     installation,
     launch::ObservedCommand,
     linux_broker::{ChannelProof, Launch, Supervisor, VerifiedChannel},
@@ -76,7 +77,7 @@ impl VerifiedLaunch {
             &self.native_installation,
         )
         .inspect_err(|_| eprintln!("Checklist provider installation could not be verified."))?;
-        self.proof.verify()
+        self.proof.verify_exclusive()
     }
 
     fn stage_workload_file(
@@ -146,10 +147,14 @@ impl SourceCapture for BrokerSource {
             .staging
             .try_lock()
             .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
-        self.verify_staging()?;
         let staged = std::thread::scope(|scope| {
             scope
-                .spawn(|| self.launch.stage_workload_file(path, limit, deadline))
+                .spawn(|| {
+                    stage_verified_file(
+                        || self.verify_staging(),
+                        || self.launch.stage_workload_file(path, limit, deadline),
+                    )
+                })
                 .join()
                 .map_err(|_| io::Error::other("FILE_ACCESS_REQUIRED"))?
         })?;
@@ -366,7 +371,6 @@ async fn serve_conversation(
         &mut writer,
         async |_| {
             launch.verify()?;
-            launch.proof.verify_holder()?;
             // A lost refresh needs fresh authenticated provisioning. The
             // supervisor can reopen the channel with its current machine credential.
             Ok(None)

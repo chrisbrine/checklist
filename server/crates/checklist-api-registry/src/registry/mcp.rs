@@ -1,7 +1,7 @@
 use super::{ReceiptWaitDeadline, Registry, bearer, commands, no_store, single};
 use axum::{
     Router,
-    body::{Body, Bytes, to_bytes},
+    body::{Body, Bytes},
     extract::{Request, State},
     http::{Extensions, HeaderMap, HeaderValue, StatusCode, header},
     middleware::{self, Next},
