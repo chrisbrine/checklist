@@ -7,9 +7,10 @@ use tokio::net::UnixStream;
 pub fn app_signer_peer(stream: &UnixStream, account: (u32, u32)) -> io::Result<[u32; 8]> {
     let initial = peer_token(stream, account)?;
     socket::check_exclusive_holder(stream, initial[5] as i32)?;
-    signature::app_signer(&initial).ok_or_else(refused)?;
+    signature::app_signer(&initial)
+        .ok_or_else(|| refused("its signature does not meet the Checklist app requirement"))?;
     if peer_token(stream, account)? != initial {
-        return Err(refused());
+        return Err(refused("its audit token changed during the check"));
     }
     socket::check_holder(stream, initial[5] as i32)?;
     Ok(initial)
@@ -29,13 +30,16 @@ fn peer_token(stream: &UnixStream, account: (u32, u32)) -> io::Result<[u32; 8]> 
             &mut size,
         )
     };
-    let pid = credentials.pid().ok_or_else(refused)?;
-    if result != 0
-        || size as usize != size_of_val(&token)
-        || (credentials.uid(), credentials.gid()) != account
-        || !matches(&token, pid, account)
-    {
-        return Err(refused());
+    let pid = credentials
+        .pid()
+        .ok_or_else(|| refused("its process ID is unavailable"))?;
+    if result != 0 || size as usize != size_of_val(&token) {
+        return Err(refused("its audit token is unavailable"));
+    }
+    if (credentials.uid(), credentials.gid()) != account || !matches(&token, pid, account) {
+        return Err(refused(
+            "its user, group or process differs from the pairing account",
+        ));
     }
     Ok(token)
 }
@@ -48,8 +52,10 @@ fn matches(token: &[u32; 8], pid: i32, account: (u32, u32)) -> bool {
         && token[7] != 0
 }
 
-fn refused() -> io::Error {
-    io::Error::other("Mac pairing peer is not the installing user's signed Checklist app")
+fn refused(reason: &str) -> io::Error {
+    io::Error::other(format!(
+        "Mac pairing peer is not the installing user's signed Checklist app: {reason}"
+    ))
 }
 
 #[cfg(test)]

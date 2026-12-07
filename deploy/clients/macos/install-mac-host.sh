@@ -21,6 +21,7 @@ CLI = "/Library/ChecklistMachine/checklist"
 BUNDLE = "/Applications/Checklist.app"
 TEAM = "M97PTQ2G59"
 LABEL = "com.checklist.mac-supervisor"
+LOG = "/Library/ChecklistMachine/supervisor.log"
 CONFIG_LIMIT = 64 * 1024
 
 
@@ -144,15 +145,54 @@ def provisioning(path, user):
     return json.dumps(config, sort_keys=True, separators=(",", ":")).encode() + b"\n", selected
 
 
-def check_destination(path, data, owner, mode, limit):
+def check_destination(path, data, owner, mode, limit, replace=False):
+    """Return whether to publish. A protected product file may be replaced in place."""
     try:
         path.lstat()
     except FileNotFoundError:
         return True
     check_acl(path)
     existing = read_file(path, limit, owner, mode)
-    require(existing == data, f"destination differs at {path}")
+    require(replace or existing == data, f"destination differs at {path}")
+    return existing != data
+
+
+def check_log(path, owner):
+    """Return whether to create the daemon log: root-owned, readable by the owner account's group."""
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return True
+    require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and (info.st_uid, info.st_gid) == owner
+            and stat.S_IMODE(info.st_mode) == 0o640, f"supervisor log differs at {path}")
+    check_acl(path)
     return False
+
+
+def create_log(path, owner):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_APPEND, 0o640)
+    try:
+        os.fchown(fd, *owner)
+        os.fchmod(fd, 0o640)
+    finally:
+        os.close(fd)
+
+
+def service_loaded():
+    loaded = subprocess.run(["/bin/launchctl", "print", "system/" + LABEL],
+                            stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
+    require(loaded.returncode in (0, 113), "launchd service state is unknown")
+    return loaded.returncode == 0
+
+
+def stop_service():
+    """Unload the running supervisor so the upgrade can replace it and take its lease."""
+    command(["/bin/launchctl", "bootout", "system/" + LABEL])
+    for _ in range(100):
+        if not service_loaded():
+            return
+        subprocess.run(["/bin/sleep", "0.25"], check=True, timeout=5)
+    raise Refused("the previous supervisor did not stop")
 
 
 def protected_state(path, owner):
@@ -407,18 +447,25 @@ def main(args):
     launchd = plistlib.loads(read_file(templates / (LABEL + ".plist"), 8192))
     require(launchd == {"Label": LABEL, "ProgramArguments": [CLI, "--server", ORIGIN, "mac-supervisor"],
                         "Disabled": False, "RunAtLoad": True, "KeepAlive": False,
-                        "UserName": "root", "GroupName": "wheel"}, "unexpected supervisor launchd template")
-    entries = [(machine / "checklist", binary, 0o755, lambda p: signed(p, "org.checklist.app.cli", True)),
-               (machine / "config.json", config, 0o600, None)]
+                        "UserName": "root", "GroupName": "wheel", "StandardErrorPath": LOG,
+                        "StandardOutPath": LOG}, "unexpected supervisor launchd template")
+    log = prefix / LOG.lstrip("/")
+    log_owner = owner[0], user[1]
+    # (path, data, mode, verify, read limit for an existing copy, replaceable in place)
+    entries = [(machine / "checklist", binary, 0o755, lambda p: signed(p, "org.checklist.app.cli", True),
+                128 * 1024 * 1024, True),
+               (machine / "config.json", config, 0o600, None, len(config), False)]
     if cli is not None:
         codex = canonical(args.codex_binary)
         data = read_file(codex, 256 * 1024 * 1024)
         require(hashlib.sha256(data).hexdigest() ==
                 "c1b28ffe0db1902e6b4e0c8c7df8c028cd0f4509e248ed13e0008bd3923df6f2", "Codex exec binary digest differs")
-        entries.append((machine / "codex", data, 0o755, None))
-    entries.append((daemon, plistlib.dumps(launchd), 0o644, None))
-    pending = [(p, d, m, v) for p, d, m, v in entries if check_destination(p, d, owner, m, len(d))]
+        entries.append((machine / "codex", data, 0o755, None, len(data), False))
+    entries.append((daemon, plistlib.dumps(launchd), 0o644, None, 8192, True))
+    pending = [(p, d, m, v) for p, d, m, v, limit, replace in entries
+               if check_destination(p, d, owner, m, limit, replace)]
     planned = [(p, m) for p, _, m, _ in pending]
+    new_log = create_machine or check_log(log, log_owner)
     if not fixture and not computer_id.exists():
         planned.append((computer_id, 0o600))
     for path, _ in planned:
@@ -435,15 +482,16 @@ def main(args):
     if not fixture:
         for name in ("lease", ".pending-<uuid>", "attestor.pkcs8", "pairing.sock"):
             print("0600", machine / name, flush=True)
+    if new_log:
+        print("0640", log, flush=True)
     for path in client_paths:
         print("0600", path, flush=True)
     if dry:
         return
     new_computer_id = None
     if not fixture:
-        loaded = subprocess.run(["/bin/launchctl", "print", "system/" + LABEL],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=10)
-        require(loaded.returncode == 113, "launchd service already loaded or its state is unknown")
+        if service_loaded():
+            stop_service()
         identity = record_computer_id(bundle, home, user)
         if check_destination(computer_id, identity, owner, 0o600, len(identity)):
             new_computer_id = identity
@@ -462,6 +510,8 @@ def main(args):
         print("Machine attestor SHA-256", fingerprint.decode().strip(), flush=True)
         print("Installed provisioning SHA-256", hashlib.sha256(config).hexdigest(), flush=True)
     client(home, user, args.client_python, "write", client_templates, json.dumps(client_pins))
+    if new_log:
+        create_log(log, log_owner)
     for path, data, mode, verify in pending:
         if path == daemon:
             publish(path, data, mode, verify)

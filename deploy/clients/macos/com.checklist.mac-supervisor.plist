@@ -21,5 +21,9 @@
 	<string>root</string>
 	<key>GroupName</key>
 	<string>wheel</string>
+	<key>StandardErrorPath</key>
+	<string>/Library/ChecklistMachine/supervisor.log</string>
+	<key>StandardOutPath</key>
+	<string>/Library/ChecklistMachine/supervisor.log</string>
 </dict>
 </plist>

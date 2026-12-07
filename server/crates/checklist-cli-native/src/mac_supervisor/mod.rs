@@ -5,7 +5,7 @@ mod provision;
 mod wake;
 
 use checklist_cli_host::shim::supervised::{
-    CLI_PATH, bind_supervisor, private_descriptors, signed_process,
+    CLI_PATH, bind_supervisor, log_event, private_descriptors, signed_process,
 };
 use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::{task::JoinSet, time::timeout};
@@ -56,8 +56,10 @@ fn require_root(uid: u32, gid: u32) -> io::Result<()> {
 }
 
 async fn listen(store: provision::Store) -> io::Result<()> {
+    log_event("supervisor", &"started");
     store.await_pairing().await?;
     let (_socket, listener) = bind_supervisor()?;
+    log_event("supervisor", &"serving workloads");
     let store = Arc::new(store);
     let _hints = wake::start(Arc::clone(&store));
     let mut workers = JoinSet::new();
@@ -65,10 +67,20 @@ async fn listen(store: provision::Store) -> io::Result<()> {
         if workers.len() == 16 {
             let _ = workers.join_next().await;
         }
-        let (stream, _) = listener.accept().await?;
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                // A failed accept is transient: keep the socket and wait again.
+                log_event("workload accept failed", &error);
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
         let store = Arc::clone(&store);
         workers.spawn(async move {
-            let _ = launch::serve(stream, store).await;
+            if let Err(error) = launch::serve(stream, store).await {
+                log_event("workload refused or ended", &error);
+            }
         });
     }
 }

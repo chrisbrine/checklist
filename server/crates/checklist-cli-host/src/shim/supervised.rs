@@ -1,4 +1,5 @@
 mod app_signer;
+mod event_log;
 mod lifecycle;
 mod native_host;
 mod peer;
@@ -19,6 +20,7 @@ use std::{
 use tokio::{io::AsyncReadExt, net::UnixStream, time::timeout};
 
 pub use app_signer::app_signer_peer;
+pub use event_log::log_event;
 pub use lifecycle::control as supervise_control;
 pub use native_host::{
     bind_supervisor, provisioning_request, spawn, verify_host_thread, write_mode,

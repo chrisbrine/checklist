@@ -15,6 +15,7 @@ import unittest
 HERE = pathlib.Path(__file__).resolve().parent
 BUNDLE = pathlib.Path("/Applications/Checklist.app")
 LIVE_CLI = "/Library/ChecklistMachine/checklist"
+LIVE_LOG = "/Library/ChecklistMachine/supervisor.log"
 LEGACY_CLI = str(BUNDLE / "Contents/MacOS/checklist")
 ORIGIN = "https://checklist.nalgrove.home.arpa:8443"
 SERVER = "00000000-0000-4000-8000-000000000001"
@@ -44,7 +45,8 @@ class Fixture(unittest.TestCase):
         dry = self.run_command(install + ["--dry-run"])
         self.assertEqual(dry.returncode, 0, dry.stderr)
         for path, mode in ((target, "0755"), (target / "checklist", "0755"), (target / "config.json", "0600"),
-                           (launchd, "0644"), (claude, "0600"), (codex, "0600")):
+                           (launchd, "0644"), (target / "supervisor.log", "0640"), (claude, "0600"),
+                           (codex, "0600")):
             self.assertIn(f"{mode} {path}\n", dry.stdout)
         self.assertFalse(target.exists())
         self.assertEqual(claude.read_text(), CLAUDE)
@@ -62,7 +64,7 @@ class Fixture(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertEqual(hashlib.sha256((target / "checklist").read_bytes()).hexdigest(), digest)
         for path, mode in ((target, 0o755), (target / "checklist", 0o755), (target / "config.json", 0o600),
-                           (launchd, 0o644), (claude, 0o600), (codex, 0o600)):
+                           (launchd, 0o644), (target / "supervisor.log", 0o640), (claude, 0o600), (codex, 0o600)):
             self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
         self.assertFalse((target / "attestor.pkcs8").exists())
         self.assertEqual(json.loads((target / "config.json").read_text()), config)
@@ -70,6 +72,7 @@ class Fixture(unittest.TestCase):
         self.assertFalse(daemon["Disabled"])
         self.assertTrue(daemon["RunAtLoad"])
         self.assertFalse(daemon["KeepAlive"])
+        self.assertEqual((daemon["StandardErrorPath"], daemon["StandardOutPath"]), (LIVE_LOG, LIVE_LOG))
         claude_entries = json.loads(claude.read_text())["mcpServers"]
         codex_config = tomllib.loads(codex.read_text())
         self.assertEqual(claude_entries["other"], {"command": "/example"})
@@ -84,6 +87,7 @@ class Fixture(unittest.TestCase):
             self.assertEqual(json.loads(backup.read_text()), previous)
         rerun = self.run_command(install)
         self.assertEqual((rerun.returncode, rerun.stdout), (0, ""), rerun.stderr)
+        self.check_upgrade(install, target, launchd, digest, daemon)
 
         protected_cli = target / "checklist"
         subprocess.run(["/bin/chmod", "+a", "everyone allow write", str(protected_cli)], check=True, timeout=5)
@@ -98,6 +102,34 @@ class Fixture(unittest.TestCase):
         self.assertNotEqual(symlink.returncode, 0)
         self.assertIn("unprotected client config path", symlink.stderr)
         self.check_pairing(provision, config, hashlib.sha256((target / "config.json").read_bytes()).hexdigest())
+
+    def check_upgrade(self, install, target, launchd, digest, daemon):
+        # An earlier protected CLI and plist (without the log keys) are replaced in place.
+        cli = target / "checklist"
+        cli.write_bytes(cli.read_bytes() + b"\0")
+        launchd.write_bytes(plistlib.dumps({k: v for k, v in daemon.items() if not k.startswith("Standard")}))
+        upgraded = self.run_command(install)
+        self.assertEqual(upgraded.returncode, 0, upgraded.stderr)
+        for path, mode in ((cli, "0755"), (launchd, "0644")):
+            self.assertIn(f"{mode} {path}\n", upgraded.stdout)
+        self.assertNotIn("supervisor.log", upgraded.stdout)
+        self.assertEqual(hashlib.sha256(cli.read_bytes()).hexdigest(), digest)
+        self.assertEqual(stat.S_IMODE(cli.stat().st_mode), 0o755)
+        self.assertEqual(plistlib.loads(launchd.read_bytes()), daemon)
+        # The provisioning is not replaceable, and an unprotected log is refused.
+        config = target / "config.json"
+        original = config.read_bytes()
+        config.write_bytes(b"{}\n")
+        changed = self.run_command(install + ["--dry-run"])
+        self.assertNotEqual(changed.returncode, 0)
+        self.assertIn("destination differs", changed.stderr)
+        config.write_bytes(original)
+        log = target / "supervisor.log"
+        log.chmod(0o644)
+        loose = self.run_command(install + ["--dry-run"])
+        self.assertNotEqual(loose.returncode, 0)
+        self.assertIn("supervisor log differs", loose.stderr)
+        log.chmod(0o640)
 
     def fixture(self, prefix):
         app = prefix / BUNDLE.relative_to("/")

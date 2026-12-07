@@ -1,5 +1,5 @@
 use super::{DIRECTORY, MacStore, Saved, persist, read_json, write_private};
-use crate::shim::supervised::app_signer_peer;
+use crate::shim::supervised::{app_signer_peer, log_event};
 use checklist_client::commands::{
     Error as ClientError, Machine,
     mcp::channel::{read_frame, write_frame},
@@ -22,6 +22,7 @@ use uuid::Uuid;
 const PENDING: &str = "pairing-pending.json";
 const INPUT_LIMIT: Duration = Duration::from_secs(5);
 const PAIR_LIMIT: Duration = Duration::from_secs(25);
+const ACCEPT_PAUSE: Duration = Duration::from_millis(100);
 
 impl MacStore {
     pub async fn await_pairing(&self) -> io::Result<()> {
@@ -30,6 +31,7 @@ impl MacStore {
         }
         let account = self.current_config()?.pairing_account()?;
         let (_path, listener) = PairSocket::bind(Path::new(DIRECTORY), account)?;
+        log_event("pairing", &"waiting for the signed app");
         while !self.accept_pairing(&listener, account).await? {}
         Ok(())
     }
@@ -39,11 +41,28 @@ impl MacStore {
         listener: &UnixListener,
         account: (u32, u32),
     ) -> io::Result<bool> {
-        let (stream, _) = listener.accept().await?;
-        match receive(stream, account).await {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(error) => {
+                // A failed accept is transient: keep the socket and wait again.
+                log_event("pairing accept failed", &error);
+                tokio::time::sleep(ACCEPT_PAUSE).await;
+                return Ok(false);
+            }
+        };
+        let paired = match receive(stream, account).await {
             Ok(approval) => self.finish_pairing(approval).await,
-            Err(_) => Ok(false),
+            Err(error) => {
+                log_event("pairing refused", &error);
+                return Ok(false);
+            }
+        };
+        match &paired {
+            Ok(true) => log_event("pairing", &"paired"),
+            Ok(false) => log_event("pairing refused", &"the server did not accept the approval"),
+            Err(error) => log_event("pairing stopped", error),
         }
+        paired
     }
 
     pub async fn pair(&self) -> io::Result<()> {

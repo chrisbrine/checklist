@@ -16,6 +16,14 @@ provisioning digest. Once staging and initialization succeed, it publishes
 the daemon plist and bootstraps launchd. The daemon keeps the provisioning
 lease while it receives the first approval and starts its workload listener.
 
+The same command upgrades an installed Mac in place. When the supervisor is
+loaded, the installer unloads it, replaces the protected CLI and daemon plist
+when they differ, keeps the provisioning, attestor and pairing state, and
+bootstraps the daemon again. A different provisioning file is still refused.
+The daemon writes one reason line for each pairing or workload refusal to
+`/Library/ChecklistMachine/supervisor.log` (root-owned, mode 0640, the
+installing account's group). The log restarts empty above 1 MiB.
+
 ```sh
 ./deploy/clients/macos/install-mac-host.sh --dry-run \
   --provision "$approved_mac_provision" --cli-sha256 "$reviewed_cli_sha256"
