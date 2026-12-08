@@ -557,7 +557,15 @@ full `/proc` scan.
 
 Each container provider has its own machine issuer, approved by the owner's signed
 machine enrollment with `*_container` workspace scopes. Revoking that issuer ends
-new enrollments for that container provider. The host reads the Claude session ID
+new enrollments for that container provider. The signed Mac app approves that
+enrollment with `--approve-container-machine <intent-sha256> <owner-issuer> <epoch>`
+(Fleet `approve.py --container`). It uses the same `ChecklistMachineApprovalPermits`
+permit and stdin socket as `--approve-machine`. The app accepts exactly one provider
+(`claude` or `codex`), 1 to 32 workspaces with distinct `id` and `root_ref`, and
+binding scope `<provider>_container` on every workspace. The workspace fields,
+permission and capability checks are those of `--approve-machine`. The app refuses
+mixed providers, mixed scopes and `_cli` or `_desktop` scopes. `--approve-machine`
+and `--approve-mac-machine` refuse a container scope. The host reads the Claude session ID
 from the transcript that holds the exact `_meta["claudecode/toolUseId"]` of the
 current call, and the Codex thread ID from the one rollout that the provider holds
 open. A call without one exact match is refused. All container paths open beneath

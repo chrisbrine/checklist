@@ -12,6 +12,22 @@ final class MachineRevocationAppTests: XCTestCase {
         XCTAssertFalse(MachineApprovalCommand.handles("--record-local-computer-id-override"))
     }
 
+    func testApprovalCommandsSelectTheirPolicy() throws {
+        let expected: [(String, MachineApprovalIntent.Policy)] = [
+            ("--approve-machine", .cli), ("--approve-mac-machine", .mac), ("--approve-container-machine", .container),
+        ]
+        for (command, policy) in expected {
+            XCTAssertTrue(MachineApprovalCommand.handles(command))
+            let invocation = try MachineApprovalCommand.Invocation([command, "digest", "owner", "1"])
+            guard case .approval(let selected) = invocation.destination else { return XCTFail("Expected an approval") }
+            XCTAssertEqual(selected, policy)
+            XCTAssertEqual(invocation.use, .approval)
+            XCTAssertEqual(invocation.pairsMac, policy == .mac)
+            XCTAssertThrowsError(try MachineApprovalCommand.Invocation([command, "extra", "digest", "owner", "1"]))
+        }
+        XCTAssertFalse(MachineApprovalCommand.handles("--approve-container-machine-other"))
+    }
+
     func testDispatchAndPrivatePeerFence() throws {
         XCTAssertTrue(MachineApprovalCommand.handles("--approve-machine"))
         XCTAssertTrue(MachineApprovalCommand.handles("--revoke-computer"))

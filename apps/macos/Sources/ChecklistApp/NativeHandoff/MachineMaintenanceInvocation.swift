@@ -16,8 +16,8 @@ extension MachineApprovalCommand {
     }
 
     struct Invocation {
-        static let commands: Set<String> = ["--approve-machine", "--approve-mac-machine", "--revoke-computer",
-                                            "--associate-host", "--rename-computer", "--replace-grants"]
+        static let commands: Set<String> = ["--approve-machine", "--approve-mac-machine", "--approve-container-machine",
+                                            "--revoke-computer", "--associate-host", "--rename-computer", "--replace-grants"]
         let digest: String
         let owner: String
         let epoch: String
@@ -40,6 +40,7 @@ extension MachineApprovalCommand {
             switch (command, args.count) {
             case ("--approve-machine", 0): return .approval(.cli)
             case ("--approve-mac-machine", 0): return .approval(.mac)
+            case ("--approve-container-machine", 0): return .approval(.container)
             case ("--revoke-computer", 1): return try .revocation(.init(issuer: args[0]))
             case ("--associate-host", 4):
                 let host = try MachineHost(computer: args[1], name: args[2], platform: args[3])

@@ -1,7 +1,7 @@
 import Foundation
 
 package struct MachineApprovalIntent: Sendable {
-    package enum Policy: Equatable, Sendable { case cli, mac }
+    package enum Policy: Equatable, Sendable { case cli, mac, container }
     package let approval: OwnerIntent
     package let installation: OwnerInstallation
     package let digest: String
@@ -47,12 +47,17 @@ package struct MachineApprovalIntent: Sendable {
               let workspaces = machine["workspaces"] as? [[String: Any]], !workspaces.isEmpty else { throw ClientError.invalidRequest }
         let scopes = try workspaces.map { try validateWorkspace($0, policy: policy) }
         if policy == .mac { try validateMacGrants(workspaces, providers: providers, scopes: scopes) }
-        else { try validateCLIGrant(providers: providers, scopes: scopes) }
+        else { try validateAgentGrant(workspaces, providers: providers, scopes: scopes, policy: policy) }
     }
 
-    private static func validateCLIGrant(providers: [String], scopes: [String]) throws {
-        guard providers.count == 1, let provider = providers.first, ["claude", "codex"].contains(provider),
-              scopes == ["\(provider)_cli"] else { throw ClientError.invalidRequest }
+    private static func validateAgentGrant(_ workspaces: [[String: Any]], providers: [String], scopes: [String], policy: Policy) throws {
+        let (suffix, limit) = policy == .container ? ("container", 32) : ("cli", 1)
+        guard providers.count == 1, let provider = providers.first, ["claude", "codex"].contains(provider), scopes.count <= limit,
+              distinct(workspaces), scopes.allSatisfy({ $0 == "\(provider)_\(suffix)" }) else { throw ClientError.invalidRequest }
+    }
+
+    private static func distinct(_ workspaces: [[String: Any]]) -> Bool {
+        ["id", "root_ref"].allSatisfy { key in Set(workspaces.compactMap { $0[key] as? String }).count == workspaces.count }
     }
 
     private static func validateHost(_ value: Any, policy: Policy) throws {
@@ -76,12 +81,9 @@ package struct MachineApprovalIntent: Sendable {
     private static func validateMacGrants(_ workspaces: [[String: Any]], providers: [String], scopes: [String]) throws {
         let allowed = ["claude_desktop": "claude", "codex_desktop": "codex", "codex_cli": "codex"]
         let matched = scopes.compactMap { allowed[$0] }
-        let distinct = ["id", "root_ref"].allSatisfy { field in
-            Set(workspaces.compactMap { $0[field] as? String }).count == workspaces.count
-        }
         let projects = Set(workspaces.compactMap { $0["project_id"] as? String })
         guard workspaces.count <= 32, matched.count == scopes.count, scopes.contains(where: { $0.hasSuffix("_desktop") }),
-              projects.count == 1, projects.first.map(MachineHost.validComputer) == true, distinct,
+              projects.count == 1, projects.first.map(MachineHost.validComputer) == true, distinct(workspaces),
               Set(matched).sorted() == providers else { throw ClientError.invalidRequest }
     }
 
