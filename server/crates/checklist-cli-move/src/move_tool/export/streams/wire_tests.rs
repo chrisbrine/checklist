@@ -125,7 +125,7 @@ fn accepted_move_fixtures_export_and_complete_the_independent_ledger() {
 }
 
 fn verify_synthetic_export(case: &str) {
-    use crate::move_tool::{export, sha256};
+    use crate::move_tool::{capture::Capture, export, sha256};
     use std::{fs, path::Path, process::Command};
 
     let difftest = Path::new(env!("CARGO_MANIFEST_DIR")).join("../checklist-difftest");
@@ -151,14 +151,8 @@ fn verify_synthetic_export(case: &str) {
     let fence = work.0.join("fence.json");
     let bundle = work.0.join("exported");
     let digest = sha256(&fs::read(&fence).unwrap());
-    export(
-        capture.clone(),
-        fence.clone(),
-        &digest,
-        bundle.clone(),
-        "local-wire-test",
-    )
-    .unwrap();
+    let source = Capture::open(&capture, &fence, &digest).unwrap();
+    export(source, bundle.clone(), "local-wire-test").unwrap();
     let verifier = r#"
 import sys
 from hashlib import sha256

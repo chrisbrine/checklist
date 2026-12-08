@@ -1,11 +1,19 @@
 use super::super::{Result, paths::parts, refusal, sha256, sqlite::Database};
 use super::{ManagedReference, metadata};
 use serde_json::Value;
-use std::{cell::OnceCell, collections::BTreeMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, VecDeque},
+};
+
+// One managed path has up to three owner records, and adjacent paths share
+// them. Keep a few parsed records so alternating owners do not re-parse.
+const CACHED_RECORDS: usize = 8;
 
 pub(super) struct Authorities<'a, 'db> {
     db: &'a Database<'db>,
-    recent: Option<Record>,
+    // Most recently used first.
+    recent: VecDeque<Record>,
 }
 
 struct Record {
@@ -18,7 +26,10 @@ struct Record {
 
 impl<'a, 'db> Authorities<'a, 'db> {
     pub(super) fn new(db: &'a Database<'db>) -> Self {
-        Self { db, recent: None }
+        Self {
+            db,
+            recent: VecDeque::new(),
+        }
     }
 
     pub(super) fn reference(&mut self, authority: &str) -> Result<ManagedReference> {
@@ -48,11 +59,13 @@ impl<'a, 'db> Authorities<'a, 'db> {
     }
 
     fn load_record(&mut self, family: &str, id: &str) -> Result<bool> {
-        if self
+        if let Some(index) = self
             .recent
-            .as_ref()
-            .is_some_and(|record| record.family == family && record.id == id)
+            .iter()
+            .position(|record| record.family == family && record.id == id)
         {
+            let record = self.recent.remove(index).expect("cached record index");
+            self.recent.push_front(record);
             return Ok(true);
         }
         let mut query = self
@@ -63,19 +76,20 @@ impl<'a, 'db> Authorities<'a, 'db> {
         let Some(row) = query.next()? else {
             return Ok(false);
         };
-        self.recent = Some(Record {
+        self.recent.push_front(Record {
             family: family.into(),
             id: id.into(),
             project: row.maybe_text(0)?.map(str::to_owned),
             data: super::super::projection::parse(row.text(1)?)?,
             files: OnceCell::new(),
         });
+        self.recent.truncate(CACHED_RECORDS);
         Ok(true)
     }
 }
 
 // Always try the longest exact scoped ID first. The immutable snapshot
-// lets adjacent authorities reuse one parsed record even with colon IDs.
+// lets adjacent authorities reuse cached parsed records even with colon IDs.
 fn resolve_record<'a>(
     authorities: &'a mut Authorities<'_, '_>,
     family: &str,
@@ -85,7 +99,7 @@ fn resolve_record<'a>(
     ends.push(tail.len());
     for end in ends.into_iter().rev() {
         if authorities.load_record(family, &tail[..end])? {
-            let record = authorities.recent.as_ref().expect("loaded scoped record");
+            let record = authorities.recent.front().expect("loaded scoped record");
             let representation = tail.get(end + 1..).unwrap_or("");
             return Ok(Some((record.reference(representation), Some(record))));
         }
