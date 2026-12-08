@@ -97,10 +97,11 @@ pub(super) struct Synthetic {
 }
 
 impl Synthetic {
-    pub(super) fn exported(services: &Services) -> Self {
+    /// A synthetic Swift capture; returns its root and the fence digest.
+    fn captured(services: &Services, label: &str) -> (PathBuf, String) {
         let root = services
             .scratch
-            .join(format!("7Ab-export-{}", Uuid::new_v4()));
+            .join(format!("7Ab-{label}-{}", Uuid::new_v4()));
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/7Aa/make_capture.py");
         let result = Command::new("python3")
             .arg(fixture)
@@ -112,6 +113,69 @@ impl Synthetic {
             result.status.success(),
             "synthetic Swift fixture creation failed"
         );
+        let fence = String::from_utf8(result.stdout).unwrap().trim().to_owned();
+        (root, fence)
+    }
+
+    /// The same capture sealed by `checklist move archive` from an owner archive
+    /// selection that names the fixture fence's source values.
+    pub(super) fn archived(services: &Services) -> Self {
+        Self::archive_root(Self::captured(services, "archive").0)
+    }
+
+    /// A projection fixture case sealed by `checklist move archive`.
+    pub(super) fn archived_projection(services: &Services, case: &str) -> Self {
+        let root = services
+            .scratch
+            .join(format!("7Ab-archive-projection-{}", Uuid::new_v4()));
+        generate_projection(&root, case);
+        Self::archive_root(root)
+    }
+
+    fn archive_root(root: PathBuf) -> Self {
+        let fence: serde_json::Value =
+            serde_json::from_slice(&fs::read(root.join("fence.json")).unwrap()).unwrap();
+        let selection = serde_json::json!({
+            "format": "checklist-archive-selection",
+            "version": 1,
+            "selection_id": fence["fence_id"],
+            "source_incarnation": fence["source_incarnation"],
+            "source_manifest_sha256": fence["source_manifest_sha256"],
+            "captured_at": fence["captured_at"],
+        });
+        let path = root.join("selection.json");
+        fs::write(&path, serde_json::to_vec(&selection).unwrap()).unwrap();
+        let bundle = root.join("output");
+        let result = Command::new(exporter_binary())
+            .args(["move", "archive", "--capture"])
+            .arg(root.join("capture"))
+            .arg("--selection")
+            .arg(&path)
+            .arg("--output")
+            .arg(&bundle)
+            .args(["--exporter-build", "7Ab-archive-fixture"])
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "fixture archive failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        let fence = root.join("fence.json");
+        Self::new(
+            root,
+            bundle,
+            fence,
+            &["capture/manifest.json", "selection.json"],
+        )
+    }
+
+    pub(super) fn selection(&self) -> serde_json::Value {
+        serde_json::from_slice(&fs::read(self.root.join("selection.json")).unwrap()).unwrap()
+    }
+
+    pub(super) fn exported(services: &Services) -> Self {
+        let (root, fence_digest) = Self::captured(services, "export");
         let fence = root.join("fence.json");
         let bundle = root.join("output");
         let result = Command::new(exporter_binary())
@@ -120,7 +184,7 @@ impl Synthetic {
             .arg("--fence")
             .arg(&fence)
             .arg("--fence-sha256")
-            .arg(String::from_utf8(result.stdout).unwrap().trim())
+            .arg(fence_digest)
             .arg("--output")
             .arg(&bundle)
             .args(["--exporter-build", "7Ab-7Aa-fixture"])
@@ -273,6 +337,21 @@ impl Target {
             },
             budget,
         )
+    }
+
+    /// Open an archive bundle with `selection` written to a new file, which the
+    /// importer pins as it pins an operator fence.
+    pub(super) fn open_archive(
+        &self,
+        fixture: &Synthetic,
+        selection: &serde_json::Value,
+    ) -> checklist_store_records::importer::Result<Importer> {
+        let path = fixture
+            .root
+            .join(format!("selection-{}.json", Uuid::new_v4()));
+        fs::write(&path, serde_json::to_vec(selection).unwrap()).unwrap();
+        let digest = fixture.manifest;
+        self.open_with_inputs(fixture, digest, &path, 1 << 30, self.objects.clone())
     }
 
     pub(super) async fn scalar<T>(&self, sql: &str) -> T

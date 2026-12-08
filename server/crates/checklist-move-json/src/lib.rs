@@ -14,6 +14,7 @@ pub mod manifest;
 pub mod measurement;
 mod reader;
 pub mod replay;
+pub mod source;
 
 type Result<T> = std::result::Result<T, &'static str>;
 

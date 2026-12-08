@@ -1,7 +1,7 @@
 use super::{
     Destination, Digest, Error, Importer, Result, canonical, digest, digest_text, files::Root,
-    parse,
 };
+use checklist_move_json::source::{FENCE_FORMAT, SELECTION_FORMAT, Statement, fingerprint_scope};
 use ring::digest::{Context, SHA256};
 use ring::signature::{ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use serde::{Deserialize, Serialize};
@@ -90,6 +90,11 @@ impl Importer {
         verification: &Signed<IndependentVerification>,
         approval: &Signed<CutoverApproval>,
     ) -> Result<()> {
+        if self.fence.statement.is_archive() {
+            return Err(Error::Unproved(
+                "an owner archive import has no promotion authority",
+            ));
+        }
         verification.verify("independent-verification", independent_verifier_key)?;
         let seal = &verification.statement;
         let owner = &approval.statement;
@@ -217,16 +222,9 @@ pub(super) async fn require_fresh(db: &mut PgConnection, expiry: &str) -> Result
     Ok(())
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Marker {
-    format: String,
-    version: u32,
-    fence_id: Uuid,
-    source_incarnation: Uuid,
-    source_manifest_sha256: String,
-    captured_at: String,
-}
+/// An operator source fence or, for a bundle that `checklist move archive` sealed,
+/// the owner archive selection (row 195). A selection has no promotion authority.
+type Marker = Statement<Uuid>;
 
 pub struct CaptureProof<'a> {
     pub manifest: &'a Path,
@@ -255,13 +253,14 @@ impl SourceFence {
         let (scope, manifest) = capture_scope(proof.manifest)?;
         if manifest != digest_text(&statement.source_manifest_sha256)?
             || bundle.fingerprint
-                != digest(&canonical(&serde_json::json!({
-                    "store_id": scope.store_id,
-                    "capture_operation_id": scope.operation_id,
-                    "capture_manifest_sha256": super::hex(&manifest),
-                    "sqlite_sha256": scope.sqlite_digest,
-                    "sqlite_bytes": scope.sqlite_bytes.to_string(),
-                }))?)
+                != digest(&canonical(&fingerprint_scope(
+                    &scope.store_id,
+                    &scope.operation_id,
+                    &super::hex(&manifest),
+                    &scope.sqlite_digest,
+                    scope.sqlite_bytes,
+                    statement.is_archive(),
+                ))?)
         {
             return Err(Error::Unproved(
                 "marker must name the exporter-bound source capture",
@@ -287,11 +286,9 @@ impl SourceFence {
             return Err(Error::Unproved("source fence lock"));
         }
         let bytes = marker_bytes(&mut file, expected)?;
-        let statement: Marker = parse(&bytes)?;
-        if statement.format != "checklist-source-fence" || statement.version != 1 {
-            return Err(Error::Invalid("source fence format"));
-        }
-        digest_text(&statement.source_manifest_sha256)?;
+        let statement = Marker::parse(&bytes, FENCE_FORMAT, Uuid::is_nil)
+            .or_else(|_| Marker::parse(&bytes, SELECTION_FORMAT, Uuid::is_nil))
+            .map_err(|_| Error::Invalid("source fence format"))?;
         Ok(Self {
             _file: file,
             root,

@@ -9,9 +9,11 @@ use super::{
     refusal, sha256,
     sqlite::Database,
 };
+pub(super) use checklist_move_json::source::is_digest;
+use checklist_move_json::source::{FENCE_FORMAT, SELECTION_FORMAT, Statement, fingerprint_scope};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::{
     collections::BTreeMap,
     io::{self, BufReader, Read, Seek},
@@ -23,16 +25,7 @@ use uuid::Uuid;
 
 const SCHEMA: i64 = 6;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Fence {
-    format: String,
-    version: u32,
-    fence_id: Uuid,
-    source_incarnation: Uuid,
-    source_manifest_sha256: String,
-    captured_at: String,
-}
+type Fence = Statement<Uuid>;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -173,9 +166,11 @@ impl Capture {
             || identity.logical_store_id.is_nil()
             || Uuid::parse_str(&self.manifest.store_id).ok() != Some(identity.logical_store_id)
         {
-            return Err(refusal(
+            return Err(refusal(text(
+                &self.fence,
                 "captured store identity, manifest and source fence disagree",
-            ));
+                "captured store identity, manifest and owner archive selection disagree",
+            )));
         }
         Ok(())
     }
@@ -189,13 +184,14 @@ impl Capture {
     }
 
     pub(super) fn scope(&self) -> Value {
-        json!({
-            "store_id": self.manifest.store_id,
-            "capture_operation_id": self.manifest.operation_id,
-            "capture_manifest_sha256": self.manifest_sha256,
-            "sqlite_sha256": self.manifest.database_sha256,
-            "sqlite_bytes": self.manifest.database_size.to_string(),
-        })
+        fingerprint_scope(
+            &self.manifest.store_id,
+            &self.manifest.operation_id,
+            &self.manifest_sha256,
+            &self.manifest.database_sha256,
+            self.manifest.database_size,
+            self.fence.is_archive(),
+        )
     }
 
     pub(super) fn incarnation(&self) -> Uuid {
@@ -212,6 +208,15 @@ impl Capture {
     }
 }
 
+/// Refusal text that names the source the caller supplied.
+fn text(fence: &Fence, operator: &'static str, selection: &'static str) -> &'static str {
+    if fence.is_archive() {
+        selection
+    } else {
+        operator
+    }
+}
+
 fn open_fence(root: &Directory, fence: &Path, fence_digest: &str) -> Result<(Pinned, Fence)> {
     let fence_file = Directory::distinct_file(fence, root)?;
     fence_file.lock()?;
@@ -219,48 +224,15 @@ fn open_fence(root: &Directory, fence: &Path, fence_digest: &str) -> Result<(Pin
     if !is_digest(fence_digest) || sha256(&fence_bytes) != fence_digest {
         return Err(refusal("source fence does not match the approved digest"));
     }
-    let fence: Fence = serde_json::from_slice(&fence_bytes)?;
-    if fence.format != "checklist-source-fence"
-        || fence.version != 1
-        || fence.fence_id.is_nil()
-        || fence.source_incarnation.is_nil()
-        || !is_digest(&fence.source_manifest_sha256)
-    {
-        return Err(refusal("unsupported source fence"));
-    }
+    let fence = Fence::parse(&fence_bytes, FENCE_FORMAT, Uuid::is_nil)
+        .map_err(|_| refusal("unsupported source fence"))?;
     Ok((fence_file, fence))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Selection {
-    format: String,
-    version: u32,
-    selection_id: Uuid,
-    source_incarnation: Uuid,
-    source_manifest_sha256: String,
-    captured_at: String,
 }
 
 fn open_selection(root: &Directory, selection: &Path) -> Result<(Pinned, Fence)> {
     let file = Directory::distinct_file(selection, root)?;
-    let selection: Selection = serde_json::from_slice(&file.bounded(4096)?)?;
-    if selection.format != "checklist-archive-selection"
-        || selection.version != 1
-        || selection.selection_id.is_nil()
-        || selection.source_incarnation.is_nil()
-        || !is_digest(&selection.source_manifest_sha256)
-    {
-        return Err(refusal("unsupported owner archive selection"));
-    }
-    let fence = Fence {
-        format: selection.format,
-        version: selection.version,
-        fence_id: selection.selection_id,
-        source_incarnation: selection.source_incarnation,
-        source_manifest_sha256: selection.source_manifest_sha256,
-        captured_at: selection.captured_at,
-    };
+    let fence = Fence::parse(&file.bounded(4096)?, SELECTION_FORMAT, Uuid::is_nil)
+        .map_err(|_| refusal("unsupported owner archive selection"))?;
     Ok((file, fence))
 }
 
@@ -277,9 +249,11 @@ fn open_manifest(
     let mut input = &manifest_file.file;
     let manifest_sha256 = hash_stream(input, io::sink(), manifest_len)?;
     if manifest_sha256 != fence.source_manifest_sha256 {
-        return Err(refusal(
+        return Err(refusal(text(
+            fence,
             "capture manifest does not match the approved fence",
-        ));
+            "capture manifest does not match the owner archive selection",
+        )));
     }
     input.rewind()?;
     let manifest: RawManifest = serde_json::from_reader(BufReader::new(input.take(manifest_len)))?;
@@ -296,7 +270,11 @@ fn open_manifest(
     if let Some(time) = &manifest.captured_at
         && parse_time(time)? != capture_time
     {
-        return Err(refusal("fence time differs from capture time"));
+        return Err(refusal(text(
+            fence,
+            "fence time differs from capture time",
+            "selection time differs from capture time",
+        )));
     }
     Ok((manifest_file, manifest, manifest_sha256))
 }
@@ -369,13 +347,6 @@ fn require_no_journals(root: &Directory) -> Result<()> {
 
 fn parse_time(value: &str) -> Result<time::OffsetDateTime> {
     Ok(time::OffsetDateTime::parse(value, &Rfc3339)?)
-}
-
-pub(super) fn is_digest(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
 pub(super) fn metadata(db: &Database<'_>, key: &str) -> Result<Option<String>> {

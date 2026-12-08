@@ -1,5 +1,7 @@
 //! 7Ab on disposable PostgreSQL and Garage, with a real 7Aa SQLite export.
 
+#[path = "move_import/archive.rs"]
+mod archive;
 #[path = "move_import/fixture.rs"]
 mod fixture;
 #[path = "identity/fixtures.rs"]

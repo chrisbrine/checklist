@@ -143,6 +143,11 @@ impl Fixture {
     pub(crate) fn archive(&self, output: &str, selection: &Value) -> Output {
         let path = self.root.join(format!("{output}-selection.json"));
         fs::write(&path, serde_json::to_vec(selection).unwrap()).unwrap();
+        self.archive_at(output, &path)
+    }
+
+    /// Run `checklist move archive` with the selection document at `path`.
+    pub(crate) fn archive_at(&self, output: &str, path: &Path) -> Output {
         Command::new(binary())
             .args(["move", "archive", "--capture"])
             .arg(self.root.join("capture"))
