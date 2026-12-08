@@ -211,7 +211,8 @@ async fn candidate(
             AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM checklist.tickets t
                  WHERE t.project_id=m.project_id AND t.id=m.task_id AND NOT t.trashed AND NOT t.purged))
             AND NOT p.archived AND m.kind='note' AND m.reply_to IS NULL AND
-              (m.origin='owner_verified' OR (m.origin='agent' AND m.task_id IS NOT NULL)
+              (m.origin='owner_verified'
+                OR (m.origin='agent' AND (m.task_id IS NOT NULL OR d.recipient_role='recipient'))
                 OR (m.origin='system' AND m.author_kind='system' AND (
                    ($5='claude' AND m.details->>'protected_notice'='work_health')
                    OR m.details#>>'{delivery_notice,reason}'='route_refused')))

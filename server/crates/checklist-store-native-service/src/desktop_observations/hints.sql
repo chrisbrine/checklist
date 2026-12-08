@@ -20,7 +20,8 @@ WHERE e.seq>$3 AND e.seq<=$4 AND e.kind='message_delivery_queued' AND e.entity_k
   AND note.kind='note' AND note.reply_to IS NULL
   AND (note.task_id IS NULL OR EXISTS (SELECT 1 FROM checklist.tickets t
       WHERE t.project_id=d.project_id AND t.id=note.task_id AND NOT t.trashed AND NOT t.purged))
-  AND (note.origin='owner_verified' OR (note.origin='agent' AND note.task_id IS NOT NULL))
+  AND (note.origin='owner_verified' OR (note.origin='agent'
+      AND (note.task_id IS NOT NULL OR d.recipient_role='recipient')))
   AND note.created_at BETWEEN statement_timestamp()-interval '1 hour' AND statement_timestamp()+interval '60 seconds'
   AND s.machine_id=$1 AND b.machine_generation=$2 AND b.machine_grant_generation=machine.generation
   AND s.state IN ('active','connected') AND s.ended_at IS NULL

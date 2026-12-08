@@ -310,6 +310,14 @@ incarnation. They survive same-generation bearer renewal. A hint grants no
 lease or effect permit. Recheck the exact recipient, delivery grant and local
 native process before using the ordinary relay gates.
 
+A hint names a queued note at most 1 hour old with no `reply_to`. An owner
+note qualifies with or without a ticket. An agent note qualifies when it has a
+ticket, or when it has no ticket and the sender named this exact session as the
+recipient (`recipient_role='recipient'`). A ticketless agent note routed by
+role, such as a Triage note to its orchestrator, gets no hint and stays in the
+inbox. The desktop claim and the inactive-recipient sender notice use the same
+agent-note rule.
+
 
 The signed supervisor gives the private `host` process an enrolled root and
 its current canonical session, project and recipient generation. It supplies

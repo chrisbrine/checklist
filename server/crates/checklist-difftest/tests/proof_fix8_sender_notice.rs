@@ -3,6 +3,8 @@
 pub mod fixtures;
 #[path = "proof_fix8_sender_notice/fixture.rs"]
 mod support;
+#[path = "proof_fix8_sender_notice/ticketless.rs"]
+mod ticketless;
 
 use checklist_store_core::{AuthError, Error};
 use checklist_store_native_service::desktop_observations::{

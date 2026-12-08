@@ -94,12 +94,14 @@ async fn inactive_delivery(
     let candidate: Option<(String, serde_json::Value)> = sqlx::query_as(
         "SELECT d.id::text,d.details->'recipient_grant' FROM checklist.deliveries d
          JOIN checklist.messages m ON m.project_id=d.project_id AND m.id=d.message_id
-         JOIN checklist.tickets t ON t.project_id=d.project_id AND t.id=m.task_id AND NOT t.trashed AND NOT t.purged
          JOIN checklist.projects p ON p.id=d.project_id AND NOT p.archived
          WHERE d.project_id=$1 AND d.recipient_session_id=$2 AND d.recipient_generation=$3
            AND d.message_id=$4 AND d.details->'recipient_grant'->>'project_grant_generation'=$5::text
            AND d.state='queued' AND d.external_outcome='never_dispatched' AND d.acknowledged_at IS NULL
            AND d.hook_state IS NULL AND m.kind='note' AND m.origin='agent' AND m.reply_to IS NULL
+           AND (m.task_id IS NOT NULL OR d.recipient_role='recipient')
+           AND (m.task_id IS NULL OR EXISTS (SELECT 1 FROM checklist.tickets t
+                WHERE t.project_id=d.project_id AND t.id=m.task_id AND NOT t.trashed AND NOT t.purged))
            AND m.created_at BETWEEN statement_timestamp()-interval '1 hour' AND statement_timestamp()+interval '60 seconds'
            AND NOT EXISTS (SELECT 1 FROM checklist.worker_jobs j
                 WHERE j.kind='desktop_delivery' AND j.dedupe_key=d.id AND j.state='leased')

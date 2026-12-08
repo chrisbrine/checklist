@@ -14,7 +14,7 @@ use uuid::Uuid;
 const TICKET: &str = "notice-ticket";
 
 pub(super) struct Endpoint {
-    machine: Credentials,
+    pub(super) machine: Credentials,
     agent: Credentials,
     pub(super) target: Target,
 }
@@ -88,10 +88,14 @@ impl Case {
         if let Some(recipient) = recipient {
             body["recipient"] = json!({"kind":"session","session_id":recipient.target.session_id});
         }
-        let args =
-            decode_command_args("message_send", &serde_json::to_vec(&body).unwrap()).unwrap();
+        self.send_as(&self.sender, &body).await
+    }
+
+    /// Send one `message_send` body as the agent session of `from`.
+    pub(super) async fn send_as(&self, from: &Endpoint, body: &Value) -> Value {
+        let args = decode_command_args("message_send", &serde_json::to_vec(body).unwrap()).unwrap();
         let service = &self.fixture.service;
-        let access = &self.sender.agent.access_token;
+        let access = &from.agent.access_token;
         let admission = service.mint(access, Audience::Agent).await.unwrap();
         let receipt = worker_write_composed(
             service,
@@ -262,18 +266,29 @@ impl Case {
         ).bind(PROJECT).bind(TICKET).bind(&self.recipient.target.session_id).execute(&mut *db).await.unwrap();
         sqlx::query("UPDATE checklist.tickets SET active_attempt_id='notice-attempt' WHERE project_id=$1 AND id=$2")
             .bind(PROJECT).bind(TICKET).execute(&mut *db).await.unwrap();
-        sqlx::query("INSERT INTO checklist.triages (project_id,id,key,revision,name) VALUES ($1,'notice-triage','ID-T1',1,'Notice')")
-            .bind(PROJECT).execute(&mut *db).await.unwrap();
+        orchestrate(&mut db, orchestrator).await;
         sqlx::query(
             "INSERT INTO checklist.triage_memberships (project_id,id,revision,triage_id,task_id,joined_at)
              VALUES ($1,'notice-membership',1,'notice-triage',$2,clock_timestamp())",
         ).bind(PROJECT).bind(TICKET).execute(&mut *db).await.unwrap();
-        sqlx::query(
-            "INSERT INTO checklist.triage_orchestrations (project_id,id,revision,triage_id,session_id,authorization_generation,state,started_at)
-             VALUES ($1,'notice-orchestration',1,'notice-triage',$2,1,'active',clock_timestamp())",
-        ).bind(PROJECT).bind(&orchestrator.target.session_id).execute(&mut *db).await.unwrap();
         db.commit().await.unwrap();
     }
+
+    /// Make `orchestrator` the active orchestrator of Triage `notice-triage`.
+    pub(super) async fn orchestrate_triage(&self, orchestrator: &Endpoint) {
+        let mut db = self.fixture.pool.begin().await.unwrap();
+        orchestrate(&mut db, orchestrator).await;
+        db.commit().await.unwrap();
+    }
+}
+
+async fn orchestrate(db: &mut sqlx::PgConnection, orchestrator: &Endpoint) {
+    sqlx::query("INSERT INTO checklist.triages (project_id,id,key,revision,name) VALUES ($1,'notice-triage','ID-T1',1,'Notice')")
+        .bind(PROJECT).execute(&mut *db).await.unwrap();
+    sqlx::query(
+        "INSERT INTO checklist.triage_orchestrations (project_id,id,revision,triage_id,session_id,authorization_generation,state,started_at)
+         VALUES ($1,'notice-orchestration',1,'notice-triage',$2,1,'active',clock_timestamp())",
+    ).bind(PROJECT).bind(&orchestrator.target.session_id).execute(&mut *db).await.unwrap();
 }
 
 async fn seed_ticket(fixture: &Fixture) {
