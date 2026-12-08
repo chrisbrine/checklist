@@ -228,6 +228,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE :"migration" IN SCHEMA checklist
     GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"api";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"migration" IN SCHEMA checklist
     GRANT SELECT ON TABLES TO :"recovery", :"dump";
+-- pg_dump reads every sequence. A new identity column must not stop backups.
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration" IN SCHEMA checklist
+    GRANT USAGE ON SEQUENCES TO :"api", :"recovery";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"migration" IN SCHEMA checklist
+    GRANT SELECT ON SEQUENCES TO :"dump";
 REVOKE EXECUTE ON FUNCTION checklist.maintain_event_partition(date, boolean, uuid, uuid, uuid, bigint)
     FROM PUBLIC, :"api_login", :"recovery", :"dump";
 GRANT EXECUTE ON FUNCTION checklist.maintain_event_partition(date, boolean, uuid, uuid, uuid, bigint)
@@ -365,6 +370,18 @@ SELECT NOT EXISTS (SELECT FROM mismatch) AND EXISTS (
 \else
 DO $$ BEGIN RAISE EXCEPTION 'Checklist database login inventory differs from grant matrix'; END $$;
 \endif
+```
+
+Then, as `postgres`, check that the dump login can read every Checklist
+table and sequence. `pg_dump` stops at the first one that it cannot read, and
+the backup fails with `OBJECT_EFFECT_UNPROVED`. The check must return no row.
+
+```sql
+SELECT c.oid::regclass AS unreadable
+FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+WHERE n.nspname = 'checklist' AND c.relkind IN ('r', 'p', 'S')
+    AND NOT has_table_privilege(:'dump', c.oid, 'SELECT')
+ORDER BY 1;
 ```
 
 Connect as each login and use these queries. Confirm the API login starts with
