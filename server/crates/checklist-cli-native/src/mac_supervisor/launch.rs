@@ -8,8 +8,8 @@ use super::{
 use crate::{desktop_providers::claude::macos::audited_peer, machine_host::mac_channel};
 use checklist_cli_capture::BoundWorkspace;
 use checklist_cli_host::shim::supervised::{
-    ADMITTED, CLI_ADMITTED, CLI_PATH, PENDING_PROOF, SignedProcess, isolated_workload_peer,
-    provisioning_request, spawn, supervise_control, write_mode,
+    ADMITTED, CLI_ADMITTED, CLI_PATH, PENDING_PROOF, SignedProcess, at_step,
+    isolated_workload_peer, provisioning_request, spawn, supervise_control, write_mode,
 };
 use checklist_cli_native_codex::mac_exec::Launch;
 use checklist_client::commands::mcp::channel::write_frame;
@@ -125,13 +125,15 @@ impl ObservedShim {
 
 pub(super) async fn serve(channel: UnixStream, store: Arc<Store>) -> io::Result<()> {
     let source = Kernel;
-    let shim = ObservedShim::observe(&channel, &source)?;
+    let shim = ObservedShim::observe(&channel, &source).map_err(at_step("workload peer check"))?;
     if let Some(app) = shared::identify(&shim) {
         return shared::serve(channel, &store, &source, shim, app).await;
     }
     let proof = Desktop(&store);
-    let admission = Admission::from_shim(shim, &proof)?;
-    serve_exclusive(channel, &store, &source, &proof, admission).await
+    let admission = Admission::from_shim(shim, &proof).map_err(at_step("provider launch proof"))?;
+    serve_exclusive(channel, &store, &source, &proof, admission)
+        .await
+        .map_err(at_step("workload session"))
 }
 
 async fn serve_exclusive(

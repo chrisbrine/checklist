@@ -191,7 +191,9 @@ async fn transport_kind(authority: Option<String>) -> &'static str {
 
 fn authority(origin: &str) -> Option<String> {
     let host = origin.strip_prefix("https://")?;
-    let port = host.rsplit_once(':').filter(|(_, port)| port.parse::<u16>().is_ok());
+    let port = host
+        .rsplit_once(':')
+        .filter(|(_, port)| port.parse::<u16>().is_ok());
     Some(port.map_or_else(|| format!("{host}:443"), |_| host.to_owned()))
 }
 

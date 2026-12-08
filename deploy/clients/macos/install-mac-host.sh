@@ -276,6 +276,11 @@ args = ["--server", origin, "mcp", "--supervised", "--tool-timeout-secs", "60"]
 legacy = bundle + "/Contents/MacOS/checklist"
 claude_entry = {"command": cli, "args": args}
 codex_entry = dict(claude_entry, tool_timeout_sec=60)
+# Claude Code reads its user-level servers from ~/.claude.json, a large file that it rewrites itself.
+claude_code_entry = {"type": "stdio", "command": cli, "args": args, "env": {}}
+user_config = home / ".claude.json"
+LIMIT = 2 * 1024 * 1024
+USER_LIMIT = 16 * 1024 * 1024
 
 def validate(ok, label):
     if not ok:
@@ -286,7 +291,7 @@ def unique(pairs):
     validate(len(data) == len(pairs), "duplicate JSON key")
     return data
 
-def before(path):
+def before(path, limit=LIMIT):
     for folder in path.parent.parents:
         if folder == home.parent:
             break
@@ -296,8 +301,8 @@ def before(path):
         return None
     owned(path, False)
     with path.open("rb") as source:
-        data = source.read(2 * 1024 * 1024 + 1)
-    validate(len(data) <= 2 * 1024 * 1024, "config exceeds its limit")
+        data = source.read(limit + 1)
+    validate(len(data) <= limit, "config exceeds its limit")
     return data
 
 def owned(path, directory):
@@ -312,23 +317,37 @@ def allowed(entry, codex):
     entry = dict(entry)
     if codex and "tool_timeout_sec" in entry and entry.pop("tool_timeout_sec") != 60:
         return False
+    if not codex and entry.get("type", "stdio") == "stdio" and entry.get("env", {}) == {}:
+        entry.pop("type", None)
+        entry.pop("env", None)
     return (entry == {"command": cli, "args": args} or
             entry == {"command": legacy, "args": args} or
             entry in ({"command": legacy}, {"command": legacy, "args": ["mcp"]},
                       {"command": legacy, "args": ["--server", origin, "mcp"]}))
 
-def claude(path):
-    old = before(path)
+def json_config(path, entry, limit):
+    old = before(path, limit)
     config = json.loads(old or b"{}", object_pairs_hook=unique)
     validate(isinstance(config, dict), "Claude config must be an object")
     entries = config.setdefault("mcpServers", {})
     validate(isinstance(entries, dict), "Claude mcpServers must be an object")
     previous = entries.get("checklist")
     validate("checklist" not in entries or allowed(previous, False), "unexpected Claude Checklist entry")
-    if previous == claude_entry:
+    if previous == entry:
         return old, old, previous
-    entries["checklist"] = claude_entry
-    return old, (json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode(), previous
+    entries["checklist"] = entry
+    ending = "" if old and not old.endswith(b"\n") else "\n"
+    return old, (json.dumps(config, indent=2, ensure_ascii=False, allow_nan=False) + ending).encode(), previous
+
+def claude(path):
+    return json_config(path, claude_entry, LIMIT)
+
+def claude_code(path):
+    return json_config(path, claude_code_entry, USER_LIMIT)
+
+def mode_of(path, old):
+    # ~/.claude.json keeps its mode (before() refused group or other write); the other files are 0600.
+    return stat.S_IMODE(path.lstat().st_mode) if path == user_config and old is not None else 0o600
 
 HEADER = re.compile(r"(?m)^\[mcp_servers\.checklist\][ \t]*(?:#[^\n]*)?$")
 TABLE = re.compile(r"(?m)^[ \t]*\[")
@@ -374,9 +393,12 @@ def rollback(path, previous):
     return backup, data, existing
 
 def update(path, old, data):
-    validate(before(path) == old, "client config changed during installation")
+    validate(before(path, USER_LIMIT if path == user_config else LIMIT) == old,
+             "client config changed during installation")
+    mode = mode_of(path, old)
     stage = stage_path(path)
     fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.fchmod(fd, mode)
     with os.fdopen(fd, "wb") as target:
         target.write(data)
         target.flush()
@@ -388,7 +410,10 @@ def plan(changes):
     fingerprints = []
     immutable = stat.UF_IMMUTABLE | stat.SF_IMMUTABLE | stat.UF_APPEND | stat.SF_APPEND
     for path, old, new, previous in changes:
-        fingerprints.append(hashlib.sha256(old).hexdigest() if old is not None else None)
+        # Claude Code rewrites ~/.claude.json often, so its preflight bytes are not pinned: a rewrite while the
+        # supervisor is stopped must not leave it down. update() still re-checks it against the fresh read.
+        pinned = old is not None and path != user_config
+        fingerprints.append(hashlib.sha256(old).hexdigest() if pinned else None)
         if old == new:
             continue
         validate(os.access(path.parent, os.W_OK | os.X_OK) and path.parent.stat().st_flags & immutable == 0,
@@ -398,7 +423,8 @@ def plan(changes):
         for output in ([backup, path] if existing is None else [path]):
             stage = stage_path(output)
             validate(not stage.exists() and not stage.is_symlink(), "previous client staging path exists")
-            paths += [str(stage), str(output)]
+            mode = "%04o" % mode_of(output, old if output == path else None)
+            paths += [[mode, str(stage)], [mode, str(output)]]
     return paths, fingerprints
 
 try:
@@ -407,7 +433,8 @@ try:
     validate(tomllib.loads(codex_template) == {"mcp_servers": {"checklist": codex_entry}},
              "unexpected Codex MCP template")
     candidates = [(home / "Library/Application Support/Claude/claude_desktop_config.json", claude),
-                  (home / ".codex/config.toml", codex)]
+                  (home / ".codex/config.toml", codex),
+                  (user_config, claude_code)]
     changes = [(path, *make(path)) for path, make in candidates]
     paths, fingerprints = plan(changes)
     if action == "write":
@@ -517,8 +544,8 @@ def main(args):
             print("0600", machine / name, flush=True)
     if new_log:
         print("0640", log, flush=True)
-    for path in client_paths:
-        print("0600", path, flush=True)
+    for mode, path in client_paths:
+        print(mode, path, flush=True)
     if dry:
         return
     new_computer_id = None

@@ -22,11 +22,12 @@ pub(crate) async fn run(
             println!("ok");
         }
         Command::Mcp { tool_timeout_secs } => {
-            run_mcp(Channel::discover(server), tool_timeout_secs).await?;
+            run_mcp(Channel::discover(server), None, tool_timeout_secs).await?;
         }
         Command::SupervisedMcp { tool_timeout_secs } => {
             run_mcp(
                 Channel::supervised(server, tool_timeout_secs).await,
+                Some(server),
                 tool_timeout_secs,
             )
             .await?;
@@ -56,7 +57,12 @@ pub(crate) async fn run(
 }
 
 #[cfg(not(test))]
-async fn run_mcp(channel: io::Result<Option<Channel>>, tool_timeout_secs: u32) -> io::Result<()> {
+/// `supervised_origin` is set for `mcp --supervised`, which may connect again later.
+async fn run_mcp(
+    channel: io::Result<Option<Channel>>,
+    supervised_origin: Option<&str>,
+    tool_timeout_secs: u32,
+) -> io::Result<()> {
     let channel = match channel {
         Ok(channel) => channel,
         Err(error) => {
@@ -64,7 +70,10 @@ async fn run_mcp(channel: io::Result<Option<Channel>>, tool_timeout_secs: u32) -
             None
         }
     };
-    shim::run(channel, tool_timeout_secs).await
+    match supervised_origin {
+        Some(origin) => shim::run_supervised(channel, origin, tool_timeout_secs).await,
+        None => shim::run(channel, tool_timeout_secs).await,
+    }
 }
 
 #[cfg(not(test))]

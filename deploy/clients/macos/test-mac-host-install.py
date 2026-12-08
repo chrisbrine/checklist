@@ -35,6 +35,11 @@ T4Z3awIgBZRAAOoTCeLSV1UMdwGOwJGlc5URdcAHRV6EXFWiy78=
 -----END CERTIFICATE-----
 """
 CLAUDE = '{"mcpServers":{"checklist":{"command":"%s","args":["mcp"]},"other":{"command":"/example"}}}\n' % LEGACY_CLI
+# Claude Code's user file: other top-level keys, no final newline, mode 0640 (kept by the installer).
+CLAUDE_CODE = json.dumps({"numStartups": 3, "mcpServers": {"checklist": {"type": "stdio", "command": LEGACY_CLI,
+                          "args": ["mcp"], "env": {}}, "other": {"command": "/example"}},
+                          "projects": {"/x": {"mcpServers": {}}}, "name": "caf\u00e9"}, indent=2, ensure_ascii=False)
+SUPERVISED = ["--server", ORIGIN, "mcp", "--supervised", "--tool-timeout-secs", "60"]
 CODEX = ('[mcp_servers.other]\ncommand = "/example"\n\n[mcp_servers.checklist]\n'
          f'command = "{LEGACY_CLI}"\nargs = ["--server", "{ORIGIN}", "mcp"]\n\n[features]\nexample = true\n')
 
@@ -54,12 +59,13 @@ class Fixture(unittest.TestCase):
         launchd = prefix / "Library/LaunchDaemons/com.checklist.mac-supervisor.plist"
         claude = prefix / "client-home/Library/Application Support/Claude/claude_desktop_config.json"
         codex = prefix / "client-home/.codex/config.toml"
+        claude_code = prefix / "client-home/.claude.json"
 
         dry = self.run_command(install + ["--dry-run"])
         self.assertEqual(dry.returncode, 0, dry.stderr)
         for path, mode in ((target, "0755"), (target / "checklist", "0755"), (target / "config.json", "0600"),
                            (launchd, "0644"), (target / "supervisor.log", "0640"), (claude, "0600"),
-                           (codex, "0600")):
+                           (codex, "0600"), (claude_code, "0640")):
             self.assertIn(f"{mode} {path}\n", dry.stdout)
         self.assertFalse(target.exists())
         self.assertEqual(claude.read_text(), CLAUDE)
@@ -72,6 +78,7 @@ class Fixture(unittest.TestCase):
         self.assertFalse(target.exists())
         self.assertEqual(claude.read_text(), CLAUDE)
         codex.write_text(CODEX)
+        self.check_claude_code_refusals(install, claude_code, target)
 
         applied = self.run_command(install)
         self.assertEqual(applied.returncode, 0, applied.stderr)
@@ -98,6 +105,12 @@ class Fixture(unittest.TestCase):
             backup = path.with_name("." + path.name + ".checklist-previous.json")
             self.assertEqual(stat.S_IMODE(backup.stat().st_mode), 0o600)
             self.assertEqual(json.loads(backup.read_text()), previous)
+        self.assertEqual(claude_code.read_text(), json.dumps(dict(json.loads(CLAUDE_CODE), mcpServers={
+            "checklist": {"type": "stdio", "command": LIVE_CLI, "args": SUPERVISED, "env": {}},
+            "other": {"command": "/example"}}), indent=2, ensure_ascii=False))
+        self.assertEqual(stat.S_IMODE(claude_code.stat().st_mode), 0o640)
+        backup = claude_code.with_name("..claude.json.checklist-previous.json")
+        self.assertEqual(json.loads(backup.read_text()), json.loads(CLAUDE_CODE)["mcpServers"]["checklist"])
         rerun = self.run_command(install)
         self.assertEqual((rerun.returncode, rerun.stdout), (0, ""), rerun.stderr)
         self.check_upgrade(install, target, launchd, digest, daemon)
@@ -116,6 +129,26 @@ class Fixture(unittest.TestCase):
         self.assertNotEqual(symlink.returncode, 0)
         self.assertIn("unprotected client config path", symlink.stderr)
         self.check_pairing(provision, config, hashlib.sha256((target / "config.json").read_bytes()).hexdigest())
+
+    def check_claude_code_refusals(self, install, claude_code, target):
+        """Malformed JSON, a foreign entry or a symlink in ~/.claude.json stops the install with no change."""
+        real = claude_code.with_name("claude-code.real")
+        for label, prepare in (("JSONDecodeError", lambda: claude_code.write_text(CLAUDE_CODE + "}")),
+                               ("unexpected Claude Checklist entry",
+                                lambda: claude_code.write_text(CLAUDE_CODE.replace(LEGACY_CLI, "/unexpected"))),
+                               ("unprotected client config path",
+                                lambda: (claude_code.rename(real), claude_code.symlink_to(real)))):
+            prepare()
+            prepared = claude_code.read_bytes()
+            refused = self.run_command(install)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn(label, refused.stderr)
+            self.assertFalse(target.exists())
+            self.assertEqual(claude_code.read_bytes(), prepared)
+            if claude_code.is_symlink():
+                real.replace(claude_code)
+            claude_code.write_text(CLAUDE_CODE)
+            claude_code.chmod(0o640)
 
     def check_upgrade(self, install, target, launchd, digest, daemon):
         # An earlier protected CLI and plist (without the log keys) are replaced in place.
@@ -185,6 +218,8 @@ class Fixture(unittest.TestCase):
         codex.mkdir()
         (claude / "claude_desktop_config.json").write_text(CLAUDE)
         (codex / "config.toml").write_text(CODEX)
+        (home / ".claude.json").write_text(CLAUDE_CODE)
+        (home / ".claude.json").chmod(0o640)
         workspace = prefix / "workspace"
         workspace.mkdir()
         info = workspace.stat()

@@ -1,4 +1,5 @@
 mod pending_channel;
+mod reconnect;
 #[cfg(target_os = "macos")]
 pub mod supervised;
 
@@ -14,6 +15,7 @@ use checklist_client::commands::{
     },
 };
 use pending_channel::listen;
+use reconnect::Reconnect;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::{
@@ -48,7 +50,7 @@ impl Channel {
     pub async fn supervised(origin: &str, tool_timeout: u32) -> io::Result<Option<Self>> {
         #[cfg(target_os = "macos")]
         if std::env::var_os("CHECKLIST_BROKER_FD").is_none() {
-            let (socket, mode) = supervised::connect_and_exec(origin, tool_timeout).await?;
+            let (socket, mode) = supervised::connect_and_exec(origin, tool_timeout, true).await?;
             return Ok(Some(Self::from_supervised_stream(socket, origin, mode)));
         }
         #[cfg(not(target_os = "macos"))]
@@ -271,7 +273,26 @@ struct Request {
     bytes: usize,
 }
 
-pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Result<()> {
+pub async fn run(channel: Option<Channel>, tool_timeout_secs: u32) -> io::Result<()> {
+    serve(channel, tool_timeout_secs, Reconnect::disabled()).await
+}
+
+/// Serve a `--supervised` shim. Without a channel from the machine host, the
+/// shim connects again before a later request, at most once in 30 s.
+pub async fn run_supervised(
+    channel: Option<Channel>,
+    origin: &str,
+    tool_timeout_secs: u32,
+) -> io::Result<()> {
+    let reconnect = Reconnect::supervised(origin, tool_timeout_secs);
+    serve(channel, tool_timeout_secs, reconnect).await
+}
+
+async fn serve(
+    mut channel: Option<Channel>,
+    tool_timeout_secs: u32,
+    mut reconnect: Reconnect,
+) -> io::Result<()> {
     let mut input = StdioInput {
         reader: BufReader::new(tokio::io::stdin()),
         buffer: Vec::new(),
@@ -300,6 +321,7 @@ pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Re
                     &request,
                     deadline,
                     &mut input,
+                    &mut reconnect,
                 )
                 .await
             }
@@ -314,6 +336,7 @@ pub async fn run(mut channel: Option<Channel>, tool_timeout_secs: u32) -> io::Re
             let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
             timeout_at(deadline, write_frame(&mut output, &notice)).await??;
         }
+        input.shared_proof = channel.as_ref().is_some_and(|channel| channel.shared_proof);
     }
 }
 
@@ -323,6 +346,7 @@ async fn handle(
     request: &Value,
     deadline: Instant,
     input: &mut StdioInput,
+    reconnect: &mut Reconnect,
 ) -> Option<Value> {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let method = request["method"].as_str().unwrap_or("");
@@ -334,7 +358,13 @@ async fn handle(
     }
     request.get("id")?;
     if method == "initialize" {
-        return initialize(request, id, initialized, channel.as_ref());
+        return initialize(
+            request,
+            id,
+            initialized,
+            channel.as_ref(),
+            reconnect.enabled(),
+        );
     }
     if !*initialized
         && request["params"]["_meta"]["io.modelcontextprotocol/protocolVersion"] != PROTOCOL
@@ -350,24 +380,7 @@ async fn handle(
     ) {
         return Some(rpc_error(id, -32601, "Method not found"));
     }
-    if let Some(broker) = channel {
-        match broker.exchange_until(request, deadline, Some(input)).await {
-            Ok((reply, disconnected)) => {
-                if disconnected {
-                    *channel = None;
-                }
-                return reply;
-            }
-            Err(error) => {
-                *channel = None;
-                return Some(unavailable(request, &error));
-            }
-        }
-    }
-    if let Some(command) = requested_write_id(request) {
-        return Some(unknown_outcome(id, command));
-    }
-    Some(disconnected(&id, method, &request["params"]))
+    reconnect::route(channel, reconnect, request, deadline, Some(input)).await
 }
 
 fn initialize(
@@ -375,6 +388,7 @@ fn initialize(
     id: Value,
     initialized: &mut bool,
     channel: Option<&Channel>,
+    reconnects: bool,
 ) -> Option<Value> {
     let Some(requested) = request["params"]["protocolVersion"].as_str() else {
         return Some(rpc_error(id, -32602, "Missing protocolVersion"));
@@ -389,7 +403,10 @@ fn initialize(
     } else {
         format!("{INSTRUCTIONS} {DISCONNECTED}")
     };
-    let tools = if channel.is_some_and(|channel| channel.pending_proof || channel.shared_proof) {
+    // A shim that may connect later tells the client to list its tools again then.
+    let tools = if channel.map_or(reconnects, |channel| {
+        channel.pending_proof || channel.shared_proof
+    }) {
         json!({"listChanged":true})
     } else {
         json!({})

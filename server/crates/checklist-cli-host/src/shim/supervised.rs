@@ -1,5 +1,6 @@
 mod app_signer;
 mod event_log;
+mod kernel_process;
 mod lifecycle;
 mod native_host;
 mod peer;
@@ -12,7 +13,7 @@ use std::{
     fs, io,
     os::{
         fd::{IntoRawFd, RawFd},
-        unix::{ffi::OsStringExt, process::CommandExt},
+        unix::process::CommandExt,
     },
     path::{Path, PathBuf},
     process::Command,
@@ -21,6 +22,7 @@ use tokio::{io::AsyncReadExt, net::UnixStream, time::timeout};
 
 pub use app_signer::app_signer_peer;
 pub use event_log::log_event;
+use kernel_process::process;
 pub use lifecycle::control as supervise_control;
 pub use native_host::{
     bind_supervisor, provisioning_request, spawn, verify_host_thread, write_mode,
@@ -74,7 +76,9 @@ pub fn signed_process(pid: i32, path: &Path) -> io::Result<SignedProcess> {
 /// Verify the observed process owns the kernel connection and the expected signed image.
 /// Call from the privileged endpoint, which can inspect the peer's descriptor table.
 pub fn signed_socket_peer(socket: &UnixStream, path: &Path) -> io::Result<SignedProcess> {
-    let credentials = socket.peer_cred()?;
+    let credentials = socket
+        .peer_cred()
+        .map_err(at_step("socket peer credentials"))?;
     let pid = credentials.pid().unwrap_or_default();
     socket::check_holder(socket, pid)?;
     let process = signed_process(pid, path)?;
@@ -82,10 +86,20 @@ pub fn signed_socket_peer(socket: &UnixStream, path: &Path) -> io::Result<Signed
         return Err(io::Error::other("Mac socket credentials changed"));
     }
     socket::check_holder(socket, pid)?;
-    if socket.peer_cred()? != credentials || process.started != self::process(pid)?.started {
+    if socket
+        .peer_cred()
+        .map_err(at_step("socket peer credentials"))?
+        != credentials
+        || process.started != self::process(pid)?.started
+    {
         return Err(io::Error::other("Mac socket peer changed"));
     }
     Ok(process)
+}
+
+/// Name the failing step in an error. Keep its kind and OS text; never add secrets.
+pub fn at_step(step: &'static str) -> impl FnOnce(io::Error) -> io::Error {
+    move |error| io::Error::new(error.kind(), format!("{step}: {error}"))
 }
 
 /// Check the admitted workload side of the connection from a privileged peer.
@@ -99,51 +113,6 @@ pub fn isolated_workload_peer(socket: &UnixStream) -> io::Result<SignedProcess> 
         ));
     }
     Ok(peer)
-}
-
-fn process(pid: i32) -> io::Result<SignedProcess> {
-    let refused = || io::Error::other("Checklist process identity unavailable");
-    if pid <= 1 {
-        return Err(refused());
-    }
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
-    let size = size_of::<libc::proc_bsdinfo>() as i32;
-    let mut executable = [0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-    // SAFETY: Both calls have writable buffers of the supplied size.
-    let (read, path_bytes) = unsafe {
-        (
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                info.as_mut_ptr().cast(),
-                size,
-            ),
-            libc::proc_pidpath(pid, executable.as_mut_ptr().cast(), executable.len() as u32),
-        )
-    };
-    if read != size || path_bytes <= 0 {
-        return Err(refused());
-    }
-    // SAFETY: proc_pidinfo initialized the complete proc_bsdinfo.
-    let info = unsafe { info.assume_init() };
-    let path_end = executable
-        .iter()
-        .position(|byte| *byte == 0)
-        .ok_or_else(refused)?;
-    if info.pbi_pid != pid as u32 || info.pbi_start_tvsec == 0 || path_end == 0 {
-        return Err(refused());
-    }
-    Ok(SignedProcess {
-        pid,
-        started: (info.pbi_start_tvsec, info.pbi_start_tvusec),
-        uid: info.pbi_uid,
-        gid: info.pbi_gid,
-        executable: PathBuf::from(std::ffi::OsString::from_vec(
-            executable[..path_end].to_vec(),
-        )),
-        code_hash: [0; 20],
-    })
 }
 
 pub(super) fn verify_supervisor(socket: &UnixStream) -> io::Result<()> {
@@ -163,12 +132,23 @@ pub(super) fn verify_supervisor(socket: &UnixStream) -> io::Result<()> {
     Ok(())
 }
 
+/// `may_exec` is false for a shim that already answers its client: an exec would lose that session.
 pub(super) async fn connect_and_exec(
     origin: &str,
     tool_timeout: u32,
+    may_exec: bool,
 ) -> io::Result<(UnixStream, Mode)> {
-    let socket = UnixStream::connect(SOCKET_PATH).await?;
-    let (socket, mode) = trusted_mode(socket).await?;
+    let socket = UnixStream::connect(SOCKET_PATH)
+        .await
+        .map_err(at_step("supervisor connect"))?;
+    let (socket, mode) = trusted_mode(socket)
+        .await
+        .map_err(at_step("supervisor check"))?;
+    if mode == ADMITTED && !may_exec {
+        return Err(io::Error::other(
+            "Mac supervisor asked a running shim to exec again",
+        ));
+    }
     mode_stream(socket, mode, origin, tool_timeout, std::env::vars_os())
 }
 
@@ -364,7 +344,7 @@ mod tests {
         let mut channel =
             Channel::from_supervised_stream(shim, "https://checklist.example.test", mode);
         let start = json!({"params":{"protocolVersion":PROTOCOL}});
-        let capabilities = initialize(&start, json!(1), &mut false, Some(&channel)).unwrap();
+        let capabilities = initialize(&start, json!(1), &mut false, Some(&channel), false).unwrap();
         assert!(
             capabilities["result"]["capabilities"]
                 .get("resources")
