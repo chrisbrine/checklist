@@ -67,6 +67,62 @@ fn mac_holders_refuse_two_holders_in_either_order() {
     }
 }
 
+fn extra_holder() -> io::Error {
+    io::Error::other(ExtraHolder {
+        pid: 6,
+        index: 0,
+        holder: 4,
+    })
+}
+
+#[test]
+fn mac_holders_pass_once_a_transient_extra_holder_leaves() {
+    let mut round = 0;
+    let scan = || {
+        round += 1;
+        let table: &[(i32, Endpoint)] = if round < 3 {
+            &[(4, A), (6, A)]
+        } else {
+            &[(4, A)]
+        };
+        settle(only(&[4, 6]), &[(A, 4)], reports(table))
+    };
+    let mut waits = Vec::new();
+    assert!(without_transient_holders(scan, |delay| waits.push(delay)).is_ok());
+    assert_eq!(waits, TRANSIENT_WAITS[..2]);
+}
+
+#[test]
+fn mac_holders_refuse_a_persistent_extra_holder_in_bounded_time() {
+    let mut scans = 0;
+    let scan = || {
+        scans += 1;
+        settle(only(&[4, 6]), &[(A, 4)], reports(&[(4, A), (6, A)]))
+    };
+    let mut waits = Vec::new();
+    let error = without_transient_holders(scan, |delay| waits.push(delay)).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("process 6 also holds endpoint 0 of process 4")
+    );
+    assert_eq!(scans, TRANSIENT_WAITS.len() + 1);
+    assert_eq!(waits.iter().sum::<Duration>(), Duration::from_millis(2500));
+}
+
+#[test]
+fn mac_holders_refuse_other_failures_without_a_wait() {
+    let mut waits = Vec::new();
+    let scan = || settle(only(&[4, 6]), &[(A, 4)], reports(&[]));
+    let error = without_transient_holders(scan, |delay| waits.push(delay)).unwrap_err();
+    assert!(error.to_string().contains("process 4 does not hold"));
+    assert!(waits.is_empty());
+    assert!(is_extra_holder(&extra_holder()));
+    assert!(!is_extra_holder(&refused(
+        "process 6 also holds endpoint 0 of process 4"
+    )));
+}
+
 #[test]
 fn mac_holders_refuse_a_failed_read_and_invalid_sizes() {
     let failed = |pid| {

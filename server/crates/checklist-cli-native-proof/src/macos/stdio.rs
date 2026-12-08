@@ -1,5 +1,6 @@
 use super::holders::{
-    Endpoint, PIPE_READ, PIPE_WRITE, pipe_info, require_settled_holders, socket_handles,
+    Endpoint, PIPE_READ, PIPE_WRITE, pipe_info, require_holders_after_settle_window,
+    require_settled_holders, socket_handles,
 };
 use std::{io, os::fd::RawFd};
 
@@ -29,7 +30,9 @@ impl Stdio {
             (input.reverse(), worker),
             (output.reverse(), worker),
         ];
-        require_settled_holders(transport, &holders)
+        // A sibling child of the provider can hold a provider end for a moment
+        // while many servers start; a later exclusive scan still decides.
+        require_holders_after_settle_window(transport, &holders)
             .map_err(|error| refused(&format!("the holder scan failed: {error}")))?;
         if stdio_endpoints(shim, transport)? != ends {
             return Err(refused("the shim stdio changed during the holder scan"));

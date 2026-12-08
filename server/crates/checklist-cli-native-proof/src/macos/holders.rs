@@ -1,7 +1,7 @@
 //! Settled whole-system scan of the processes that hold a Darwin socket or
 //! pipe endpoint. The Mac machine host and the native launch proofs share it.
 
-use std::{collections::HashSet, io, mem::MaybeUninit, os::fd::RawFd};
+use std::{collections::HashSet, fmt, io, mem::MaybeUninit, os::fd::RawFd, time::Duration};
 
 // Darwin sys/proc_info.h socket_fdinfo and pipe_fdinfo layouts, identical on
 // both supported architectures. Pipe open flags use kernel FREAD and FWRITE.
@@ -23,6 +23,17 @@ const FIRST_INVENTORY: usize = 4096;
 const INVENTORY_BOUND: usize = 1 << 18;
 // Each later round reads only the processes that started during the round before.
 const SETTLE_ROUNDS: usize = 8;
+// A provider that starts many children at once can leave a pipe or socket end
+// in a sibling child for a moment: Darwin has no atomic close-on-exec flag for
+// pipe() or socketpair(), and a fork holds every end until its exec. The waits
+// before each later scan total 2.5 s.
+const TRANSIENT_WAITS: [Duration; 5] = [
+    Duration::from_millis(100),
+    Duration::from_millis(200),
+    Duration::from_millis(400),
+    Duration::from_millis(800),
+    Duration::from_millis(1000),
+];
 
 /// The kernel handle of one end and the handle of its peer end.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -52,6 +63,59 @@ pub fn require_settled_holders(kind: Kind, holders: &[(Endpoint, i32)]) -> io::R
     let mut table = FdTable::new(INVENTORY_BOUND);
     settle(process_ids, holders, |pid| endpoints(&mut table, kind, pid))
 }
+
+/// The settled scan, repeated after each wait while only an extra holder
+/// refuses it: the endpoints pass only when a later complete scan finds each
+/// one held by its paired process alone. An extra holder that stays refuses.
+pub fn require_holders_after_settle_window(
+    kind: Kind,
+    holders: &[(Endpoint, i32)],
+) -> io::Result<()> {
+    let mut table = FdTable::new(INVENTORY_BOUND);
+    let scan = || settle(process_ids, holders, |pid| endpoints(&mut table, kind, pid));
+    without_transient_holders(scan, std::thread::sleep)
+}
+
+/// Scan again after each wait while the scan refuses for an extra holder; the
+/// last scan decides. Any other refusal returns at once.
+fn without_transient_holders(
+    mut scan: impl FnMut() -> io::Result<()>,
+    mut wait: impl FnMut(Duration),
+) -> io::Result<()> {
+    for delay in TRANSIENT_WAITS {
+        match scan() {
+            Err(error) if is_extra_holder(&error) => wait(delay),
+            outcome => return outcome,
+        }
+    }
+    scan()
+}
+
+fn is_extra_holder(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<ExtraHolder>())
+}
+
+/// A process other than the paired holder that holds an endpoint.
+#[derive(Debug)]
+struct ExtraHolder {
+    pid: i32,
+    index: usize,
+    holder: i32,
+}
+
+impl fmt::Display for ExtraHolder {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { pid, index, holder } = self;
+        write!(
+            formatter,
+            "Mac endpoint ownership refused: process {pid} also holds endpoint {index} of process {holder}"
+        )
+    }
+}
+
+impl std::error::Error for ExtraHolder {}
 
 /// Whether this one process holds the endpoint now.
 pub fn holds(kind: Kind, pid: i32, endpoint: Endpoint) -> io::Result<bool> {
@@ -103,9 +167,8 @@ fn record(
             continue;
         }
         if *holder != pid {
-            return Err(refused(&format!(
-                "process {pid} also holds endpoint {index} of process {holder}"
-            )));
+            let holder = *holder;
+            return Err(io::Error::other(ExtraHolder { pid, index, holder }));
         }
         observed[index] = true;
     }
