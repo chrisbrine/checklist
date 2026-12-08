@@ -1,7 +1,7 @@
 use super::super::{rpc_error, tool_error, unknown_outcome};
 use super::liveness::while_shim_idle;
 use super::{
-    FRAME_WRITE_BUDGET, LiveBinding, broker_deadline, cancel_request, decode_frame,
+    FRAME_WRITE_BUDGET, LiveBinding, broker_deadline, cancel_request, cancelled, decode_frame,
     dispatch_acknowledgment, read_frame, request_timeout, requested_write_id, setup_result,
     write_frame,
 };
@@ -163,10 +163,7 @@ async fn create_project(
         _ => return Ok(None),
     };
     if control == cancel_request(&id) {
-        return Ok(Some((
-            rpc_error(id, -32800, "Checklist request cancelled."),
-            None,
-        )));
+        return Ok(Some((cancelled(id), None)));
     }
     if control != dispatch_acknowledgment(&id, Some(command)) {
         return Err(io::Error::other("invalid Checklist setup acknowledgment"));

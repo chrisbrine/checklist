@@ -207,10 +207,7 @@ impl<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'_, R, W> {
             {
                 RefreshRead::Refreshed => (),
                 RefreshRead::Frame(frame) => return Ok(frame),
-                RefreshRead::Cancelled(id) => {
-                    self.reply(&rpc_error(id, -32800, "Checklist request cancelled."))
-                        .await?
-                }
+                RefreshRead::Cancelled(id) => self.reply(&cancelled(id)).await?,
                 RefreshRead::Refused(error, frame) => break (error, frame),
             }
         };
@@ -340,10 +337,7 @@ impl DispatchExchange {
             ));
         }
         if control == cancel_request(id) {
-            return Ok(Some((
-                rpc_error(id.clone(), -32800, "Checklist request cancelled."),
-                Disposition::Continue,
-            )));
+            return Ok(Some((cancelled(id.clone()), Disposition::Continue)));
         }
         let Some(command) = self.announced else {
             return Err(io::Error::other(
@@ -421,6 +415,10 @@ async fn reenroll(
         .recover_session(enrolled, binding, credentials, check)
         .await
         .map_err(io::Error::other)
+}
+
+fn cancelled(id: Value) -> Value {
+    rpc_error(id, -32800, "Checklist request cancelled.")
 }
 
 fn refresh_failure(request: &Value) -> Value {

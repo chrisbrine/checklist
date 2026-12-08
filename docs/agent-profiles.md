@@ -33,6 +33,12 @@ In the cancelled UI proposal, **Agents** would have shown recognized connected p
 
 To start worker handling from a ticket, **Use in Codex** or **Use in Claude** can open the installed provider and copy a brief with the scoped ticket reference. Creating or selecting the native conversation stays in that provider unless a real supported host API is qualified. The conversation connects automatically when it uses Checklist's bundled CLI/MCP. Opening a provider or copying text is a handoff, not proof a new native thread exists, is connected or claimed the ticket.
 
+### Container sessions on Nalgrove (plan A, 8 Dec 2026)
+
+Ordinary Claude Code and Codex sessions in the Nalgrove Fleet containers `t3code`, `agent-claude-1` and `agent-codex-1` connect with `checklist mcp --container`. The shim passes its standard input and output to the root host service `checklist container-host` and holds no credential. The host admits the channel from kernel facts and enrolls the conversation with the issuer of that container and provider (`binding_scope` `claude_container` or `codex_container`). The roster shows the proof level `container_host` as ` · Container proof`.
+
+One container is one trust domain (owner decision, 8 Dec 2026). The proof names the container, the provider process and its conversation ID. It cannot tell two sessions in the same container apart against a hostile process in that container. It does not isolate workspaces, because all three containers write the same `/workspaces` tree. See [MCP contract](mcp-contract.md#container-host-proof-level) and [server auth](server/auth.md).
+
 ## Contact by name
 
 After establishing Checklist context, “contact Rowan” resolves the permitted existing assistant through `agent_resolve` and sends through `agent_message_send`. Repeated app/MCP wording is unnecessary. Duplicate names require an unambiguous host/connection/project choice; unknown or unavailable identities return an honest limitation. Do not guess sockets, scan unrelated conversations or substitute another channel/runtime.

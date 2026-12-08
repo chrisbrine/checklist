@@ -514,6 +514,78 @@ start, load or resume a second root, the supervisor must close the control
 connection and wait for the broker to exit. It must close the connection if it
 loses exclusive control of the provider input or cannot account for the roots.
 Shared process hosts and unverified native children operate in diagnostics mode.
+The container host (next section) is the one exception: it has its own scopes and
+proof level, and it states a wider trust domain.
+
+### Container host
+
+Owner decision, 8 December 2026: ordinary Claude Code and Codex sessions in a
+named Fleet container get a verified channel from a root host service on the
+container host. The scopes are `claude_container` and `codex_container`. The proof
+level is `container_host`, and the roster label ends with ` · Container proof`.
+
+Trust domain: all processes with the container's UID in one container are one
+domain. The level proves the container (kernel PID namespace and cgroup read by
+host root), the direct provider parent of the shim, the stdio pipes or Unix stream
+sockets between them,
+the provider's own conversation ID and an owner-approved workspace. It does not
+separate two sessions in the same container against a hostile process in that
+container, does not isolate workspaces that several containers share, and does not
+pin the provider executable. The stdio holder check reads the descriptor tables at
+admission and before each dispatch. It does not see a short-lived copy between two
+checks: a process with the container's UID can use `ptrace` or `pidfd_getfd` on
+the provider or the shim. That process is inside the accepted trust domain.
+
+The holder check reads only the processes of the calling container and the host
+service itself. The host lists the container's PIDs from the `cgroup.procs` files
+of its Docker scope (`/sys/fs/cgroup/system.slice/docker-<id>.scope`) and of the
+scope's child cgroups. It keeps a listed PID only while the process is still in the
+container's PID namespace or in that cgroup tree, so a reused PID is not read. One
+pass checks every stdio object of the channel, and it reads each descriptor table
+once (threads that share a table count once). Limit: the check does not read
+processes outside the container. Such a process can hold a descriptor of the
+container in these ways. A process inside the container passes it out, which is
+inside the accepted trust domain. A host root process takes it, and the host is
+trusted. A host process with the container's UID (1000) takes it with `ptrace` or
+`pidfd_getfd`, when the Yama `ptrace_scope` setting allows that. The
+`checklist-launcher` container (`pid: host` and `SYS_PTRACE`) can do the same.
+These two are not a new hole: each can already `ptrace` the provider and send
+requests as the provider. Another container has its own PID namespace: it cannot
+`ptrace` or `pidfd_getfd` a process of this container. A process that the
+container starts after the PID list is read is seen at the next check, as with a
+full `/proc` scan.
+
+Each container provider has its own machine issuer, approved by the owner's signed
+machine enrollment with `*_container` workspace scopes. Revoking that issuer ends
+new enrollments for that container provider. The host reads the Claude session ID
+from the transcript that holds the exact `_meta["claudecode/toolUseId"]` of the
+current call, and the Codex thread ID from the one rollout that the provider holds
+open. A call without one exact match is refused. All container paths open beneath
+the provider's root directory with no symlink resolution.
+
+The host keeps the machine state of each issuer in
+`/var/lib/checklist-container-host/<issuer>/machine.json`. It skips an issuer
+folder that has no `machine.json`: that issuer stays in diagnostics mode, and the
+other issuers keep their channels. A `machine.json` that exists but is not private
+or does not parse does not stop the service: the host logs the error, the other
+issuers serve, and connections for that issuer refuse with `HOST_UNAVAILABLE`
+until the file is right. The host opens the store of an issuer when a
+connection for that issuer arrives, so a first pairing takes effect at the next
+connection with no service restart. A new pairing of an issuer that the host has
+already opened needs the service stopped before the new pairing and started
+after it. A running host refuses to write a rotated credential over a new file:
+it writes only when every field other than `machine_credentials` still equals the
+file it opened. Admission permits are shared out by container: at most 4 of the
+16 permits go to one container (by the Docker ID in the peer's cgroup). Host
+peers, peers whose process ended before the host read its cgroup, and peers in a
+cgroup that is not a Docker scope share one more key of 4 permits. So one
+container can take at most 8 of the 16 permits (its own 4 and the 4 of the shared
+key), and a connect loop in one container cannot keep the other containers out. A
+refused connection keeps its permit until the host's answer ends. After the reply
+line the host reads what the shim sent for at most 1 second in total (200 ms per
+read), so a slow peer cannot hold a host thread or descriptor longer. The workspace paths in the host configuration
+and in the issuer's `machine.json` must be the same; a path in only one of them
+gets no binding.
 
 The Claude adapter requires the exact Claude Code 2.1.304 or 2.1.334
 `system/init` frame from the actual stream-json launch. Its session ID must

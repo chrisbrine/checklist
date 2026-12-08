@@ -1,3 +1,6 @@
+pub mod container;
+#[cfg(test)]
+mod container_tests;
 mod pending_channel;
 mod reconnect;
 #[cfg(target_os = "macos")]
@@ -19,7 +22,7 @@ use reconnect::Reconnect;
 use serde_json::{Value, json};
 use std::{collections::VecDeque, io, time::Duration};
 use tokio::{
-    io::{BufReader, Stdin},
+    io::{AsyncRead, AsyncWrite, BufReader},
     net::unix::{OwnedReadHalf, OwnedWriteHalf},
     time::{Instant, timeout_at},
 };
@@ -44,6 +47,7 @@ pub struct Channel {
     shared_proof: bool,
     resources: bool,
     refresh_catalog: bool,
+    refresh_on_call: bool,
 }
 
 impl Channel {
@@ -100,6 +104,7 @@ impl Channel {
             shared_proof: false,
             resources: true,
             refresh_catalog: false,
+            refresh_on_call: false,
         }
     }
 
@@ -259,7 +264,7 @@ fn exchange_outcome(
 }
 
 struct StdioInput {
-    reader: BufReader<Stdin>,
+    reader: BufReader<Box<dyn AsyncRead + Unpin + Send>>,
     buffer: Vec<u8>,
     budget: Duration,
     queued: VecDeque<Request>,
@@ -289,19 +294,31 @@ pub async fn run_supervised(
 }
 
 async fn serve(
+    channel: Option<Channel>,
+    tool_timeout_secs: u32,
+    reconnect: Reconnect,
+) -> io::Result<()> {
+    let stdio = (tokio::io::stdin(), tokio::io::stdout());
+    serve_on(channel, tool_timeout_secs, reconnect, stdio).await
+}
+
+async fn serve_on(
     mut channel: Option<Channel>,
     tool_timeout_secs: u32,
     mut reconnect: Reconnect,
+    (reader, mut output): (
+        impl AsyncRead + Unpin + Send + 'static,
+        impl AsyncWrite + Unpin,
+    ),
 ) -> io::Result<()> {
     let mut input = StdioInput {
-        reader: BufReader::new(tokio::io::stdin()),
+        reader: BufReader::new(Box::new(reader)),
         buffer: Vec::new(),
         budget: Duration::from_secs(tool_timeout_secs.into()),
         queued: VecDeque::new(),
         queued_bytes: 0,
         shared_proof: channel.as_ref().is_some_and(|channel| channel.shared_proof),
     };
-    let mut output = tokio::io::stdout();
     let mut initialized = false;
     loop {
         let request = if let Some(request) = input.queued.pop_front() {
@@ -313,6 +330,7 @@ async fn serve(
             return Ok(());
         };
         let deadline = request.deadline;
+        let call = container::is_call(&request.value);
         let reply = match request.value {
             Ok(request) => {
                 handle(
@@ -331,7 +349,7 @@ async fn serve(
             timeout_at(deadline, write_frame(&mut output, &reply)).await??;
         }
         if let Some(channel) = &mut channel
-            && std::mem::take(&mut channel.refresh_catalog)
+            && channel.notice_due(call)
         {
             let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
             timeout_at(deadline, write_frame(&mut output, &notice)).await??;
@@ -405,7 +423,7 @@ fn initialize(
     };
     // A shim that may connect later tells the client to list its tools again then.
     let tools = if channel.map_or(reconnects, |channel| {
-        channel.pending_proof || channel.shared_proof
+        channel.pending_proof || channel.shared_proof || channel.refresh_on_call
     }) {
         json!({"listChanged":true})
     } else {

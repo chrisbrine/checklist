@@ -9,6 +9,7 @@ name = "checklist"
 path = "src/main.rs"
 
 [dependencies]
+checklist-cli-container-host = { path = "../checklist-cli-container-host" }
 checklist-cli-host = { path = "../checklist-cli-host" }
 checklist-cli-move = { path = "../checklist-cli-move" }
 checklist-cli-native = { path = "../checklist-cli-native" }

@@ -1,0 +1,194 @@
+//! The container broker: one channel can carry calls from several conversations.
+//!
+//! Each `tools/call` names its conversation (the Claude session or the Codex thread
+//! that the host finds for the call). The broker enrolls each conversation once, at
+//! its first call, and keeps its session for later calls. Before the first enrollment
+//! the catalog offers only `service_info`. The host rechecks the channel before each
+//! dispatch; a failed check closes the channel.
+
+use crate::Refusal;
+use checklist_client::commands::mcp::{
+    channel::{
+        BrokerIo, BrokerReply, CONVERSATION_PROOF_TOOL, Disposition, broker_deadline,
+        cancel_request, read_value,
+    },
+    rpc_error, tool_error,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, io};
+use tokio::{
+    io::{AsyncBufRead, AsyncWrite},
+    time::Instant,
+};
+use uuid::Uuid;
+
+/// The most conversations that one channel enrolls.
+const CONVERSATION_LIMIT: usize = 16;
+
+/// The host side of one admitted channel.
+pub(crate) trait Host {
+    /// One enrolled conversation.
+    type Session;
+
+    /// The conversation that this `tools/call` belongs to.
+    fn conversation(&self, request: &Value) -> Result<Uuid, Refusal>;
+
+    /// The shim, the provider and the pipe holders are unchanged.
+    fn recheck(&self) -> Result<(), Refusal>;
+
+    /// Enroll the conversation and read its tool catalog. `None` refuses it.
+    async fn enroll(
+        &mut self,
+        conversation: Uuid,
+    ) -> io::Result<Option<(Self::Session, Vec<Value>)>>;
+
+    /// Send one call on an enrolled session. `None` ends the channel.
+    async fn exchange(
+        &mut self,
+        session: &mut Self::Session,
+        io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+        request: Value,
+        deadline: Instant,
+    ) -> io::Result<Option<BrokerReply>>;
+}
+
+struct Enrolled<S> {
+    session: S,
+    schemas: Vec<Value>,
+}
+
+/// Serve the broker end of a channel until the front end closes it.
+pub(crate) async fn serve<H: Host>(
+    host: &mut H,
+    origin: &str,
+    reader: &mut (impl AsyncBufRead + Unpin),
+    writer: &mut (impl AsyncWrite + Unpin),
+) -> io::Result<()> {
+    if read_value(reader).await? != json!({"origin":origin}) {
+        return Err(io::Error::other(
+            "Checklist container channel origin mismatch",
+        ));
+    }
+    let mut io = BrokerIo::new(reader, writer);
+    io.reply(&json!({"ready":true})).await?;
+    let mut enrolled = BTreeMap::new();
+    while let Some(request) = io.next_request().await? {
+        if request == cancel_request(&request["cancel_request_id"]) {
+            continue;
+        }
+        let Some((reply, disposition)) = call(host, &mut io, &mut enrolled, request).await? else {
+            return Ok(());
+        };
+        io.reply(&reply).await?;
+        if disposition == Disposition::Closing {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+async fn call<H: Host>(
+    host: &mut H,
+    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+    enrolled: &mut BTreeMap<Uuid, Enrolled<H::Session>>,
+    request: Value,
+) -> io::Result<Option<BrokerReply>> {
+    let id = request["id"].clone();
+    let respond = |reply| Ok(Some((reply, Disposition::Continue)));
+    if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
+        return respond(rpc_error(id, -32600, "Invalid Request"));
+    }
+    let Some(deadline) = broker_deadline(&request) else {
+        return respond(reject(
+            id,
+            "CHECKLIST_UNAVAILABLE",
+            "Checklist request expired.",
+        ));
+    };
+    match request["method"].as_str() {
+        Some("tools/list") => return respond(catalog(id, enrolled.values())),
+        Some("tools/call") => {}
+        _ => return respond(rpc_error(id, -32601, "Method not found")),
+    }
+    if let Err(refusal) = host.recheck() {
+        let reply = reject(
+            id,
+            refusal.code(),
+            "Checklist closed this container channel.",
+        );
+        return Ok(Some((reply, Disposition::Closing)));
+    }
+    let conversation = match host.conversation(&request) {
+        Ok(conversation) => conversation,
+        Err(refusal) => return respond(unidentified(id, refusal)),
+    };
+    if !enrolled.contains_key(&conversation)
+        && let Some(entry) = enroll(host, enrolled.len(), conversation).await?
+    {
+        enrolled.insert(conversation, entry);
+    }
+    let Some(entry) = enrolled.get_mut(&conversation) else {
+        return respond(reject(
+            id,
+            "CHECKLIST_UNAVAILABLE",
+            "Checklist could not enroll this conversation.",
+        ));
+    };
+    let reply = host
+        .exchange(&mut entry.session, io, request, deadline)
+        .await?;
+    if reply
+        .as_ref()
+        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked)
+    {
+        enrolled.remove(&conversation);
+    }
+    Ok(reply)
+}
+
+async fn enroll<H: Host>(
+    host: &mut H,
+    count: usize,
+    conversation: Uuid,
+) -> io::Result<Option<Enrolled<H::Session>>> {
+    if count >= CONVERSATION_LIMIT {
+        return Ok(None);
+    }
+    let enrolled = host.enroll(conversation).await?;
+    Ok(enrolled.map(|(session, schemas)| Enrolled { session, schemas }))
+}
+
+/// `service_info` and the tools of each enrolled conversation, each name once.
+fn catalog<'a, S: 'a>(id: Value, enrolled: impl Iterator<Item = &'a Enrolled<S>>) -> Value {
+    let mut tools = BTreeMap::new();
+    for tool in enrolled.flat_map(|entry| &entry.schemas) {
+        if let Some(name) = tool["name"].as_str()
+            && !matches!(name, "service_info" | CONVERSATION_PROOF_TOOL)
+        {
+            tools.entry(name).or_insert(tool);
+        }
+    }
+    let mut list = vec![json!({
+        "name":"service_info",
+        "description":"Read Checklist status for this container conversation.",
+        "inputSchema":{"type":"object","properties":{},"additionalProperties":false},
+        "annotations":{"readOnlyHint":true,"openWorldHint":false}
+    })];
+    list.extend(tools.into_values().cloned());
+    json!({"jsonrpc":"2.0","id":id,"result":{"tools":list}})
+}
+
+fn unidentified(id: Value, refusal: Refusal) -> Value {
+    reject(
+        id,
+        refusal.code(),
+        "Checklist could not identify the conversation of this call.",
+    )
+}
+
+fn reject(id: Value, code: &str, message: &str) -> Value {
+    tool_error(id, code, message, None)
+}
+
+#[cfg(test)]
+mod tests;

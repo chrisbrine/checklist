@@ -1,0 +1,105 @@
+use super::*;
+use std::{os::unix::fs::symlink, path::PathBuf};
+
+const A: &str = "11111111-2222-4333-8444-555555555555";
+const B: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+
+fn line(id: &str, name: &str) -> String {
+    format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"content\":[{{\"type\":\"tool_use\",\"id\":\"{id}\",\"name\":\"{name}\"}}]}}}}\n"
+    )
+}
+
+fn project() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("cl-transcripts-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(format!("{A}.jsonl")),
+        line("toolu_01", "mcp__checklist__ticket_get"),
+    )
+    .unwrap();
+    fs::write(dir.join(format!("{B}.jsonl")), line("toolu_02", "Bash")).unwrap();
+    dir
+}
+
+#[test]
+fn claude_finds_the_one_transcript_with_the_checklist_call() {
+    let dir = project();
+    let now = SystemTime::now();
+    let found = claude_session(&dir, "toolu_01", now);
+    let other_tool = claude_session(&dir, "toolu_02", now);
+    let missing = claude_session(&dir, "toolu_03", now);
+    let malformed = claude_session(&dir, "../x", now);
+    let stale = claude_session(&dir, "toolu_01", now + Duration::from_secs(3600));
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(found, Ok(Uuid::parse_str(A).unwrap()));
+    assert_eq!(other_tool, Err(Refusal::NoSessionId));
+    assert_eq!(missing, Err(Refusal::NoSessionId));
+    assert_eq!(malformed, Err(Refusal::NoSessionId));
+    assert_eq!(stale, Err(Refusal::NoSessionId));
+}
+
+#[test]
+fn claude_refuses_two_transcripts_and_ignores_symlinks() {
+    let dir = project();
+    let outside = dir.join("outside.txt");
+    fs::write(&outside, line("toolu_01", "mcp__checklist__ticket_get")).unwrap();
+    symlink(&outside, dir.join(format!("{}.jsonl", Uuid::new_v4()))).unwrap();
+    let with_link = claude_session(&dir, "toolu_01", SystemTime::now());
+    fs::write(
+        dir.join(format!("{B}.jsonl")),
+        line("toolu_01", "mcp__checklist__ticket_get"),
+    )
+    .unwrap();
+    let two = claude_session(&dir, "toolu_01", SystemTime::now());
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(with_link, Ok(Uuid::parse_str(A).unwrap()));
+    assert_eq!(two, Err(Refusal::AmbiguousSession));
+}
+
+#[test]
+fn codex_needs_one_open_rollout_or_a_matching_thread() {
+    let home = "/home/agent/.codex";
+    let rollout =
+        |id: &str| format!("{home}/sessions/2026/12/08/rollout-2026-12-08T09-00-00-{id}.jsonl");
+    let a = Uuid::parse_str(A).unwrap();
+    let b = Uuid::parse_str(B).unwrap();
+    let one = vec![rollout(A), "pipe:[9]".into(), "/tmp/x.jsonl".into()];
+    let two = vec![rollout(A), rollout(B)];
+    assert_eq!(codex_rollout(&one, home, None), Ok(a));
+    assert_eq!(
+        codex_rollout(&one, home, Some(b)),
+        Err(Refusal::NoSessionId)
+    );
+    assert_eq!(
+        codex_rollout(&two, home, None),
+        Err(Refusal::AmbiguousSession)
+    );
+    assert_eq!(codex_rollout(&two, home, Some(b)), Ok(b));
+    assert_eq!(codex_rollout(&[], home, None), Err(Refusal::NoSessionId));
+    let deleted = vec![format!("{} (deleted)", rollout(A))];
+    assert_eq!(
+        codex_rollout(&deleted, home, None),
+        Err(Refusal::NoSessionId)
+    );
+}
+
+#[test]
+fn claude_slug_replaces_every_non_alphanumeric_character() {
+    assert_eq!(
+        claude_slug("/workspaces/Checklist.app"),
+        "-workspaces-Checklist-app"
+    );
+}
+
+#[test]
+fn claude_skips_a_fifo_without_waiting_for_a_writer() {
+    let dir = project();
+    let fifo = dir.join("77777777-8888-4999-8aaa-bbbbbbbbbbbb.jsonl");
+    let path = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: mkfifo reads one NUL-terminated path.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    let found = claude_session(&dir, "toolu_01", SystemTime::now());
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(found, Ok(Uuid::parse_str(A).unwrap()));
+}

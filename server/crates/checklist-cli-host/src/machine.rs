@@ -132,7 +132,15 @@ impl<A: DeserializeOwned> ProvisionedHost<A> {
         let key = Attestor::from_pkcs8(&config.attestor_pkcs8)?;
         let mut machine = match config.enrollment {
             Enrollment::Pair { approval_id, code } => {
-                Machine::pair(server, config.installation, key, &approval_id, &code).await?
+                Machine::pair_fenced(
+                    server,
+                    config.installation,
+                    key,
+                    &approval_id,
+                    &code,
+                    |_| Ok(()),
+                )
+                .await?
             }
             Enrollment::Resume { credentials } => Machine::resume(
                 server,

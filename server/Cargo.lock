@@ -927,6 +927,7 @@ dependencies = [
 name = "checklist-cli"
 version = "0.1.0"
 dependencies = [
+ "checklist-cli-container-host",
  "checklist-cli-host",
  "checklist-cli-move",
  "checklist-cli-native",
@@ -947,6 +948,21 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "time",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-cli-container-host"
+version = "0.1.0"
+dependencies = [
+ "checklist-cli-host",
+ "checklist-cli-native-proof",
+ "checklist-client",
+ "libc",
+ "ring",
+ "serde",
+ "serde_json",
+ "tokio",
  "uuid",
 ]
 

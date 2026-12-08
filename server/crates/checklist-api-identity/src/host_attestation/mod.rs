@@ -72,8 +72,8 @@ pub(crate) async fn refresh_reporting(
 
 fn check_scope(binding: &BrokerBinding) -> Result<(), Error> {
     let provider = match binding.binding_scope.as_str() {
-        "claude_cli" => "claude",
-        "codex_cli" => "codex",
+        "claude_cli" | "claude_container" => "claude",
+        "codex_cli" | "codex_container" => "codex",
         _ => return Ok(()),
     };
     if binding.provider != provider

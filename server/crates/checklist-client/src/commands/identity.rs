@@ -87,17 +87,8 @@ impl Enrollment {
 
 impl Machine {
     /// Pair with a code supplied on the trusted supervisor's private channel.
-    pub async fn pair(
-        server: Server,
-        installation: Installation,
-        key: Attestor,
-        approval_id: &str,
-        code: &str,
-    ) -> Result<Self, Error> {
-        Self::pair_fenced(server, installation, key, approval_id, code, |_| Ok(())).await
-    }
-
-    /// Record the exact finish command before a request could consume the one-use code.
+    /// `before_finish` records the exact finish command before a request could consume
+    /// the one-use code.
     /// Failures before this fence cannot have activated the machine.
     pub async fn pair_fenced(
         server: Server,

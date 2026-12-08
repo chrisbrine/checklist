@@ -32,6 +32,15 @@ pub(crate) async fn run(
             )
             .await?;
         }
+        Command::ContainerMcp => return container_mcp(),
+        #[cfg(target_os = "linux")]
+        Command::ContainerHost { config } => {
+            use checklist_cli_container_host::{config::Config, service, service::serving};
+            let config = Config::load(&config)?;
+            let issuers = config.issuers.iter().map(|issuer| issuer.name.as_str());
+            let stores = serving::Stores::open(std::path::Path::new(serving::STATE_ROOT), issuers);
+            service::run(config, move |channel| stores.serve(channel))?;
+        }
         #[cfg(target_os = "macos")]
         Command::MacSupervisor(mode) => {
             checklist_cli_native::mac_supervisor::run(server, mode).await?
@@ -54,6 +63,18 @@ pub(crate) async fn run(
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(test))]
+fn container_mcp() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    use checklist_cli_container_host::shim::{self as container, Reply};
+    match container::run(std::path::Path::new(container::SOCKET))? {
+        Reply::Admitted => Ok(ExitCode::SUCCESS),
+        Reply::Refused(code) => {
+            eprintln!("Checklist container host refused this channel: {code}");
+            Ok(ExitCode::FAILURE)
+        }
+    }
 }
 
 #[cfg(not(test))]

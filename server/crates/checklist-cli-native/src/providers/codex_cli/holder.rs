@@ -5,12 +5,8 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::ChannelOwner;
 
-use std::{
-    fs::{self, ReadDir},
-    io,
-    path::Path,
-    time::{Duration, Instant},
-};
+use checklist_cli_native_proof::descriptor_holders::{HolderRule, verify_holders};
+use std::{io, path::Path, time::Duration};
 
 const INVENTORY_BUDGET: Duration = Duration::from_millis(750);
 
@@ -37,73 +33,19 @@ fn unavailable() -> io::Error {
 }
 
 fn verify_inventory(proc: &Path, expected: i32, inode: u32) -> io::Result<()> {
-    let deadline = Instant::now() + INVENTORY_BUDGET;
     let link = format!("socket:[{inode}]");
-    let mut found = false;
-    for process in fs::read_dir(proc)? {
-        let process = process?;
-        let Some(pid) = process
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<i32>().ok())
-        else {
-            continue;
-        };
-        if !process_holds(&process.path(), &link, deadline)? {
-            continue;
-        }
-        if pid != expected {
-            return Err(unavailable());
-        }
-        found = true;
-    }
-    found.then_some(()).ok_or_else(unavailable)
-}
-
-fn process_holds(process: &Path, link: &str, deadline: Instant) -> io::Result<bool> {
-    let Some(threads) = inventory(&process.join("task"))? else {
-        return Ok(false);
+    let rule = HolderRule {
+        link: &link,
+        allowed: &[expected],
+        required: expected,
     };
-    let mut found = false;
-    for thread in threads {
-        let thread = thread?;
-        let Some(descriptors) = inventory(&thread.path().join("fd"))? else {
-            continue;
-        };
-        found |= thread_holds(descriptors, link, deadline)?;
-    }
-    Ok(found)
-}
-
-fn thread_holds(descriptors: ReadDir, link: &str, deadline: Instant) -> io::Result<bool> {
-    for entry in descriptors {
-        if Instant::now() >= deadline {
-            return Err(unavailable());
-        }
-        let target = match fs::read_link(entry?.path()) {
-            Ok(target) => target,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
-            Err(error) => return Err(error),
-        };
-        if target == Path::new(link) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
-fn inventory(path: &Path) -> io::Result<Option<ReadDir>> {
-    match fs::read_dir(path) {
-        Ok(entries) => Ok(Some(entries)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(error),
-    }
+    verify_holders(proc, &rule, INVENTORY_BUDGET).map_err(|_| unavailable())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::symlink;
+    use std::{fs, os::unix::fs::symlink};
     use tokio::sync::oneshot;
 
     fn descriptor_inventory() -> std::path::PathBuf {

@@ -1,0 +1,259 @@
+//! Stored machine state of one issuer: `<dir>/machine.json` (mode 0600 in a 0700 directory).
+//!
+//! The issuer provisioning writes the record: origin, installation, optional CA, the
+//! machine attestor key, the machine credential and one binding template for each
+//! approved workspace. The host is the only user of the credential. It rotates the
+//! machine access itself and writes each rotation back before it uses the result.
+
+use checklist_client::{
+    commands::{Attestor, BrokerBinding, Installation, Machine, MachineHost, Server},
+    transport::Trust,
+};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions, Permissions},
+    io::{self, Write},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+use uuid::Uuid;
+
+const FILE: &str = "machine.json";
+const ROTATE_AFTER: Duration = Duration::from_secs(240);
+const MAX_WORKSPACES: usize = 32;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    origin: String,
+    installation: Installation,
+    ca_pem: Option<String>,
+    attestor_pkcs8: Vec<u8>,
+    host: Option<MachineHost>,
+    machine_credentials: Value,
+    workspaces: Vec<Workspace>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Workspace {
+    path: String,
+    binding: BrokerBinding,
+}
+
+struct Rotation {
+    credentials: Value,
+    at: Option<Instant>,
+    /// The file holds `credentials`.
+    saved: bool,
+}
+
+/// The machine state of each issuer under one root, opened at its first use, so a
+/// pairing after the host started needs no restart.
+pub(crate) struct Issuers {
+    root: PathBuf,
+    open: Mutex<BTreeMap<String, Arc<MachineStore>>>,
+}
+
+impl Issuers {
+    pub(crate) fn new(root: &Path) -> Self {
+        Self {
+            root: root.to_owned(),
+            open: Mutex::default(),
+        }
+    }
+
+    /// The state of `issuer`, or `None` while `<root>/<issuer>/machine.json` does not
+    /// exist: the issuer is not paired yet. A file that exists must be private and exact.
+    pub(crate) fn get(&self, issuer: &str) -> io::Result<Option<Arc<MachineStore>>> {
+        let mut open = self
+            .open
+            .lock()
+            .map_err(|_| io::Error::other("machine state lock"))?;
+        if let Some(store) = open.get(issuer) {
+            return Ok(Some(Arc::clone(store)));
+        }
+        let store = match MachineStore::open(&self.root.join(issuer)) {
+            Ok(store) => Arc::new(store),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        open.insert(issuer.to_owned(), Arc::clone(&store));
+        Ok(Some(store))
+    }
+}
+
+/// The machine state of one issuer, shared by all channels of that issuer.
+pub(crate) struct MachineStore {
+    dir: PathBuf,
+    record: Record,
+    /// The file as opened, without `machine_credentials`: a save refuses when it changed.
+    pairing: Value,
+    rotation: tokio::sync::Mutex<Rotation>,
+}
+
+impl MachineStore {
+    /// Read the record. The directory and the file must be private to the host user.
+    pub(crate) fn open(dir: &Path) -> io::Result<Self> {
+        let path = dir.join(FILE);
+        private(dir, 0o700)?;
+        private(&path, 0o600)?;
+        let bytes = fs::read(&path)?;
+        let record: Record = serde_json::from_slice(&bytes).map_err(invalid)?;
+        let pairing = pairing(serde_json::from_slice(&bytes).map_err(invalid)?);
+        if !(1..=MAX_WORKSPACES).contains(&record.workspaces.len()) {
+            return Err(invalid("workspace count"));
+        }
+        let rotation = Rotation {
+            credentials: record.machine_credentials.clone(),
+            at: None,
+            saved: true,
+        };
+        Ok(Self {
+            dir: dir.to_owned(),
+            record,
+            pairing,
+            rotation: tokio::sync::Mutex::new(rotation),
+        })
+    }
+
+    pub(crate) fn origin(&self) -> &str {
+        &self.record.origin
+    }
+
+    /// A machine with the current credential. Rotate first when the last rotation is old.
+    pub(crate) async fn machine(&self) -> io::Result<Machine> {
+        let mut rotation = self.rotation.lock().await;
+        if rotation.at.is_some_and(|at| at.elapsed() < ROTATE_AFTER) {
+            self.write_back(&mut rotation);
+            return self.resume(rotation.credentials.clone());
+        }
+        let mut machine = self.resume(rotation.credentials.clone())?;
+        machine.refresh().await.map_err(io::Error::other)?;
+        // The server spent the old credential: keep the new one in memory first.
+        *rotation = Rotation {
+            credentials: machine.machine_enrollment().map_err(io::Error::other)?,
+            at: Some(Instant::now()),
+            saved: false,
+        };
+        self.write_back(&mut rotation);
+        Ok(machine)
+    }
+
+    /// Write a rotated credential that the file does not hold yet. A failed write keeps
+    /// it in memory and tries again at the next call.
+    fn write_back(&self, rotation: &mut Rotation) {
+        if rotation.saved {
+            return;
+        }
+        match self.save(&rotation.credentials) {
+            Ok(()) => rotation.saved = true,
+            Err(error) => eprintln!("checklist-container-host: machine state not saved: {error}"),
+        }
+    }
+
+    /// The approved binding of `workspace` for this conversation, or `None`.
+    pub(crate) fn binding(
+        &self,
+        workspace: &str,
+        scope: &str,
+        conversation: Uuid,
+    ) -> Option<BrokerBinding> {
+        let template = self
+            .record
+            .workspaces
+            .iter()
+            .find(|entry| entry.path == workspace)?;
+        let mut binding = template.binding.clone();
+        if binding.binding_scope != scope
+            || binding.subagent.is_some()
+            || binding.parent_session.is_some()
+        {
+            return None;
+        }
+        binding.conversation = conversation.hyphenated().to_string();
+        binding.validate().is_ok().then_some(binding)
+    }
+
+    fn resume(&self, credentials: Value) -> io::Result<Machine> {
+        let record = &self.record;
+        let trust = record
+            .ca_pem
+            .as_deref()
+            .map_or(Trust::Platform, |pem| Trust::PemRoots(pem.as_bytes()));
+        let server = Server::new(&record.origin, trust).map_err(io::Error::other)?;
+        let key = Attestor::from_pkcs8(&record.attestor_pkcs8).map_err(io::Error::other)?;
+        let mut machine = Machine::resume(
+            server,
+            &record.origin,
+            record.installation,
+            key,
+            credentials,
+        )
+        .map_err(io::Error::other)?;
+        machine
+            .set_host(record.host.as_ref())
+            .map_err(io::Error::other)?;
+        Ok(machine)
+    }
+
+    /// Replace only the credential in the file, atomically.
+    fn save(&self, credentials: &Value) -> io::Result<()> {
+        let path = self.dir.join(FILE);
+        let mut raw: Value = serde_json::from_slice(&fs::read(&path)?).map_err(invalid)?;
+        if pairing(raw.clone()) != self.pairing {
+            // A new pairing replaced the file: never write the old pairing's credential.
+            return Err(io::Error::other(
+                "machine.json was paired again; restart the host to read it",
+            ));
+        }
+        raw["machine_credentials"] = credentials.clone();
+        let next = self.dir.join(format!("{FILE}.next"));
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&next)?;
+        // A stale file keeps its own mode on open; the result must stay private.
+        file.set_permissions(Permissions::from_mode(0o600))?;
+        file.write_all(&serde_json::to_vec(&raw).map_err(invalid)?)?;
+        file.sync_all()?;
+        fs::rename(&next, &path)?;
+        File::open(&self.dir)?.sync_all()
+    }
+}
+
+fn pairing(mut raw: Value) -> Value {
+    if let Some(fields) = raw.as_object_mut() {
+        fields.remove("machine_credentials");
+    }
+    raw
+}
+
+fn private(path: &Path, mode: u32) -> io::Result<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    // SAFETY: geteuid takes no arguments and has no error case.
+    let owner = unsafe { libc::geteuid() };
+    if metadata.file_type().is_symlink()
+        || metadata.uid() != owner
+        || metadata.mode() & 0o7777 != mode
+    {
+        return Err(invalid("machine state is not private"));
+    }
+    Ok(())
+}
+
+fn invalid(error: impl std::fmt::Display) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!("invalid machine state: {error}"),
+    )
+}

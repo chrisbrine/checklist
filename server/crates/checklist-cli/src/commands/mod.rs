@@ -35,6 +35,11 @@ pub(crate) enum Command {
     SupervisedMcp {
         tool_timeout_secs: u32,
     },
+    ContainerMcp,
+    #[cfg(target_os = "linux")]
+    ContainerHost {
+        config: std::path::PathBuf,
+    },
     #[cfg(target_os = "macos")]
     MacSupervisor(checklist_cli_native::mac_supervisor::Mode),
     #[cfg(target_os = "macos")]
@@ -96,6 +101,8 @@ impl Command {
                 Parser::new("host")
                     .about("Run a provisioned machine host under its trusted supervisor"),
             );
+        #[cfg(target_os = "linux")]
+        let cli = cli.subcommand(container_host());
         #[cfg(target_os = "macos")]
         let cli = cli
             .subcommand(mac_supervisor())
@@ -138,7 +145,9 @@ impl Command {
                 let tool_timeout_secs = args
                     .remove_one("tool_timeout_secs")
                     .expect("default MCP tool timeout");
-                if args.get_flag("supervised") {
+                if args.get_flag("container") {
+                    Self::ContainerMcp
+                } else if args.get_flag("supervised") {
                     Self::SupervisedMcp { tool_timeout_secs }
                 } else {
                     Self::Mcp { tool_timeout_secs }
@@ -149,6 +158,12 @@ impl Command {
             #[cfg(target_os = "macos")]
             "mac-workspace-stage" => Self::MacWorkspaceStage,
             "host" => Self::Host,
+            #[cfg(target_os = "linux")]
+            "container-host" => Self::ContainerHost {
+                config: args
+                    .remove_one("config")
+                    .expect("required host configuration"),
+            },
             _ => unreachable!("Clap validates the subcommand"),
         }
     }
@@ -202,12 +217,32 @@ fn mcp() -> Parser {
                 .action(clap::ArgAction::SetTrue),
         )
         .arg(
+            Arg::new("container")
+                .long("container")
+                .action(clap::ArgAction::SetTrue)
+                .conflicts_with("supervised")
+                .help("Pass standard input and output to the Nalgrove container host"),
+        )
+        .arg(
             Arg::new("tool_timeout_secs")
                 .long("tool-timeout-secs")
                 .value_name("TOOL_TIMEOUT_SECS")
                 .default_value(DEFAULT_TOOL_TIMEOUT.as_str())
                 .value_parser(value_parser!(u32).range(2..))
                 .help("Match the MCP caller's per-tool timeout, in seconds"),
+        )
+}
+
+#[cfg(target_os = "linux")]
+fn container_host() -> Parser {
+    Parser::new("container-host")
+        .about("Run the root Nalgrove container host service")
+        .arg(
+            Arg::new("config")
+                .long("config")
+                .value_name("PATH")
+                .required(true)
+                .value_parser(value_parser!(std::path::PathBuf)),
         )
 }
 
@@ -271,6 +306,32 @@ mod tests {
                 tool_timeout_secs: 60
             }
         ));
+        assert!(matches!(
+            parse(vec!["checklist", "mcp", "--container"]),
+            Command::ContainerMcp
+        ));
+        assert!(
+            Command::configure(Parser::new("checklist"))
+                .try_get_matches_from(["checklist", "mcp", "--container", "--supervised"])
+                .is_err()
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn container_host_takes_its_configuration_path() {
+        let Command::ContainerHost { config } = parse(vec![
+            "checklist",
+            "container-host",
+            "--config",
+            "/etc/checklist-container-host/config.json",
+        ]) else {
+            panic!("container-host command");
+        };
+        assert_eq!(
+            config,
+            std::path::Path::new("/etc/checklist-container-host/config.json")
+        );
     }
 
     #[cfg(target_os = "macos")]

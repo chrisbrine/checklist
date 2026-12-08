@@ -1,0 +1,153 @@
+use super::*;
+use checklist_client::commands::mcp::channel::{stamp_deadline, write_frame};
+use std::time::Duration;
+use tokio::io::{BufReader, DuplexStream, duplex};
+
+const ORIGIN: &str = "https://checklist.example.test";
+const A: &str = "11111111-2222-4333-8444-555555555555";
+const B: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
+
+#[derive(Default)]
+struct Fake {
+    refuse: bool,
+    enrolls: Vec<Uuid>,
+    exchanges: usize,
+}
+
+impl Host for Fake {
+    type Session = Uuid;
+
+    fn conversation(&self, request: &Value) -> Result<Uuid, Refusal> {
+        request["params"]["_meta"]["conversation"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            .ok_or(Refusal::NoSessionId)
+    }
+
+    fn recheck(&self) -> Result<(), Refusal> {
+        if self.refuse {
+            Err(Refusal::ExtraHolder)
+        } else {
+            Ok(())
+        }
+    }
+
+    async fn enroll(&mut self, conversation: Uuid) -> io::Result<Option<(Uuid, Vec<Value>)>> {
+        self.enrolls.push(conversation);
+        Ok(Some((conversation, vec![json!({"name":"ticket_get"})])))
+    }
+
+    async fn exchange(
+        &mut self,
+        session: &mut Uuid,
+        _io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+        request: Value,
+        _deadline: Instant,
+    ) -> io::Result<Option<BrokerReply>> {
+        self.exchanges += 1;
+        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session}});
+        Ok(Some((reply, Disposition::Continue)))
+    }
+}
+
+fn request(id: u64, method: &str, conversation: Option<&str>) -> Value {
+    let mut request = json!({"jsonrpc":"2.0","id":id,"method":method,"params":{
+        "name":"service_info","arguments":{},"_meta":{"conversation":conversation}
+    }});
+    stamp_deadline(&mut request, Instant::now() + Duration::from_secs(10)).unwrap();
+    request
+}
+
+/// The front end: send each request in turn and collect each reply; the stream
+/// closes when this returns, so the broker sees the end of input.
+async fn front_end(front: DuplexStream, requests: Vec<Value>) -> Vec<Value> {
+    let (front_reader, mut front_writer) = tokio::io::split(front);
+    let mut front_reader = BufReader::new(front_reader);
+    write_frame(&mut front_writer, &json!({"origin":ORIGIN}))
+        .await
+        .unwrap();
+    assert_eq!(
+        read_value(&mut front_reader).await.unwrap(),
+        json!({"ready":true})
+    );
+    let mut replies = Vec::new();
+    for request in requests {
+        // A closed broker refuses the write or the read.
+        if write_frame(&mut front_writer, &request).await.is_err() {
+            break;
+        }
+        let Ok(reply) = read_value(&mut front_reader).await else {
+            break;
+        };
+        replies.push(reply);
+    }
+    replies
+}
+
+/// Send each request in turn and collect each reply; then close the front end.
+async fn drive(host: &mut Fake, requests: Vec<Value>) -> Vec<Value> {
+    let (front, back) = duplex(64 * 1024);
+    let client = front_end(front, requests);
+    // The broker end closes when `serve` returns, as in the host.
+    let broker = async move {
+        let (back_reader, mut back_writer) = tokio::io::split(back);
+        let mut back_reader = BufReader::new(back_reader);
+        serve(host, ORIGIN, &mut back_reader, &mut back_writer).await
+    };
+    let (replies, served) = tokio::join!(client, broker);
+    served.unwrap();
+    replies
+}
+
+fn names(reply: &Value) -> Vec<&str> {
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    tools
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect()
+}
+
+#[tokio::test]
+async fn each_conversation_enrolls_once_and_the_catalog_grows_after_the_first_call() {
+    let mut host = Fake::default();
+    let replies = drive(
+        &mut host,
+        vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+            request(3, "tools/call", Some(A)),
+            request(4, "tools/call", Some(B)),
+            request(5, "tools/list", None),
+            request(6, "tools/call", None),
+        ],
+    )
+    .await;
+    assert_eq!(names(&replies[0]), ["service_info"]);
+    assert_eq!(replies[1]["result"]["conversation"], A);
+    assert_eq!(replies[3]["result"]["conversation"], B);
+    assert_eq!(names(&replies[4]), ["service_info", "ticket_get"]);
+    assert!(replies[5].to_string().contains("NO_SESSION_ID"));
+    let expected = [A, B].map(|id| Uuid::parse_str(id).unwrap());
+    assert_eq!(host.enrolls, expected);
+    assert_eq!(host.exchanges, 3);
+}
+
+#[tokio::test]
+async fn a_failed_recheck_closes_the_channel_before_any_dispatch() {
+    let mut host = Fake {
+        refuse: true,
+        ..Fake::default()
+    };
+    let replies = drive(
+        &mut host,
+        vec![
+            request(1, "tools/call", Some(A)),
+            request(2, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+    assert_eq!(replies.len(), 1);
+    assert!(replies[0].to_string().contains("EXTRA_HOLDER"));
+    assert!(host.enrolls.is_empty());
+    assert_eq!(host.exchanges, 0);
+}

@@ -21,6 +21,17 @@ impl SharedEnrollment {
         }
     }
 
+    /// Enroll `binding` for a host that serves several conversations on one channel.
+    pub async fn enroll(
+        machine: &Machine,
+        binding: &BrokerBinding,
+        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    ) -> Result<Self, Error> {
+        let mut check = LiveBinding::new(None, verify);
+        let enrolled = machine.enroll(binding, &mut check).await?;
+        Ok(Self::new(enrolled, None))
+    }
+
     pub fn expired(&self) -> bool {
         Instant::from_std(self.enrolled.expires_at) <= Instant::now()
     }
@@ -66,11 +77,7 @@ impl SharedEnrollment {
             }
             BeforeDispatch::Finished(Ok(())) => {}
             BeforeDispatch::Cancelled => {
-                let reply = rpc_error(
-                    request["id"].clone(),
-                    -32800,
-                    "Checklist request cancelled.",
-                );
+                let reply = cancelled(request["id"].clone());
                 return Ok(Some((reply, Disposition::Revoked)));
             }
             _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
