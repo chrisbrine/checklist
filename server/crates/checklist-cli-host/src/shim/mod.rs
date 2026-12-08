@@ -299,7 +299,7 @@ async fn serve(
     reconnect: Reconnect,
 ) -> io::Result<()> {
     let stdio = (tokio::io::stdin(), tokio::io::stdout());
-    serve_on(channel, tool_timeout_secs, reconnect, stdio).await
+    serve_on(channel, tool_timeout_secs, reconnect, stdio, false).await
 }
 
 async fn serve_on(
@@ -310,6 +310,7 @@ async fn serve_on(
         impl AsyncRead + Unpin + Send + 'static,
         impl AsyncWrite + Unpin,
     ),
+    mut initialized: bool,
 ) -> io::Result<()> {
     let mut input = StdioInput {
         reader: BufReader::new(Box::new(reader)),
@@ -319,7 +320,6 @@ async fn serve_on(
         queued_bytes: 0,
         shared_proof: channel.as_ref().is_some_and(|channel| channel.shared_proof),
     };
-    let mut initialized = false;
     loop {
         let request = if let Some(request) = input.queued.pop_front() {
             input.queued_bytes -= request.bytes;

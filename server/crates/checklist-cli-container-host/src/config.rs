@@ -24,7 +24,10 @@ pub struct Config {
     /// The root-owned shim executable on the host.
     pub shim_path: PathBuf,
     /// The pinned SHA-256 of the shim executable, lowercase hex.
-    pub shim_sha256: String,
+    pub(crate) shim_sha256: String,
+    /// The shim file of the release before, which shims that still run keep using.
+    #[serde(default)]
+    pub(crate) previous_shim: Option<PreviousShim>,
     /// The container user ID.
     pub uid: u32,
     /// The container group ID.
@@ -33,6 +36,16 @@ pub struct Config {
     pub providers: Vec<ProviderPath>,
     /// One machine issuer for each container and provider.
     pub issuers: Vec<Issuer>,
+}
+
+/// The shim file that `install.sh` renamed at the last release (at most one).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct PreviousShim {
+    /// The root-owned file in the same folder as `shim_path`.
+    pub(crate) path: PathBuf,
+    /// Its pinned SHA-256, lowercase hex.
+    pub(crate) sha256: String,
 }
 
 /// One provider executable path inside the containers.
@@ -76,11 +89,12 @@ impl Config {
         let names: BTreeSet<_> = self.issuers.iter().map(|issuer| &issuer.name).collect();
         let valid = self.socket.is_absolute()
             && self.shim_path.is_absolute()
-            && self.shim_sha256.len() == 64
-            && self
-                .shim_sha256
-                .bytes()
-                .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            && is_sha256(&self.shim_sha256)
+            && self.previous_shim.as_ref().is_none_or(|previous| {
+                previous.path.is_absolute()
+                    && previous.path != self.shim_path
+                    && is_sha256(&previous.sha256)
+            })
             && self.uid != 0
             && self.gid != 0
             && !self.providers.is_empty()
@@ -95,6 +109,13 @@ impl Config {
         valid
             .then_some(())
             .ok_or_else(|| invalid("container host configuration is not valid"))
+    }
+
+    /// Each pinned shim file and its SHA-256: the current one, then the previous one.
+    pub fn shims(&self) -> impl Iterator<Item = (&Path, &str)> {
+        let previous = self.previous_shim.iter();
+        let previous = previous.map(|shim| (shim.path.as_path(), shim.sha256.as_str()));
+        std::iter::once((self.shim_path.as_path(), self.shim_sha256.as_str())).chain(previous)
     }
 
     /// The configured container names, each once.
@@ -147,6 +168,10 @@ fn workspace_path(path: &str) -> bool {
                 .split('/')
                 .all(|part| !part.is_empty() && part != "." && part != "..")
     })
+}
+
+fn is_sha256(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {

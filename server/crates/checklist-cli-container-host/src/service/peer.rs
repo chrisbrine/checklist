@@ -3,6 +3,7 @@
 use crate::{
     Refusal,
     admission::{Admission, Link},
+    config::Config,
     container::LiveContainer,
     procfs::fdinfo_pid,
     stdio::{Kind, Stdio},
@@ -163,6 +164,25 @@ pub(super) fn identity(fd: RawFd) -> io::Result<(u64, u64)> {
     Ok((stat.st_dev, stat.st_ino))
 }
 
+/// Pin the current shim file and the previous one from `config`. The previous entry
+/// keeps the shims of the last release through a restart. A missing previous file is
+/// not an error (nothing runs it); any other fault of either file stops the start.
+pub(super) fn pinned_shims(config: &Config) -> io::Result<Vec<(u64, u64)>> {
+    let mut shims = Vec::new();
+    for (index, (path, sha256)) in config.shims().enumerate() {
+        match pinned_shim(path, sha256) {
+            Ok(identity) => shims.push(identity),
+            Err(error) if index > 0 && error.kind() == io::ErrorKind::NotFound => {
+                eprintln!(
+                    "checklist-container-host: no previous shim file; only the current shim admits"
+                );
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(shims)
+}
+
 /// The shim must be a root-owned regular file that no group or other user can write,
 /// with the pinned SHA-256. Returns its device and inode.
 pub(super) fn pinned_shim(path: &Path, sha256: &str) -> io::Result<(u64, u64)> {
@@ -220,6 +240,48 @@ mod tests {
             .stdin(OwnedFd::from(stdin))
             .spawn()
             .unwrap()
+    }
+
+    /// A config whose current shim is the root-owned `/usr/bin/env` and whose previous
+    /// shim is `previous`.
+    fn shims(previous: &Path, sha256: &str) -> io::Result<Vec<(u64, u64)>> {
+        let current = std::fs::read("/usr/bin/env").unwrap();
+        let hex = |bytes: &[u8]| {
+            let digest = ring::digest::digest(&ring::digest::SHA256, bytes);
+            digest
+                .as_ref()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "socket": "/run/test.sock", "shim_path": "/usr/bin/env", "shim_sha256": hex(&current),
+            "previous_shim": {"path": previous, "sha256": sha256},
+            "uid": 1000, "gid": 1000, "providers": [], "issuers": []
+        }))
+        .unwrap();
+        pinned_shims(&config)
+    }
+
+    #[test]
+    fn the_previous_shim_is_pinned_with_the_same_checks() {
+        let missing = Path::new("/nonexistent/checklist.previous");
+        assert_eq!(shims(missing, &"a".repeat(64)).unwrap().len(), 1);
+        let true_bytes = std::fs::read("/usr/bin/true").unwrap();
+        let digest = ring::digest::digest(&ring::digest::SHA256, &true_bytes);
+        let hex: String = digest.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        let both = shims(Path::new("/usr/bin/true"), &hex).unwrap();
+        assert_eq!(both.len(), 2);
+        assert_ne!(both[0], both[1]);
+        assert!(shims(Path::new("/usr/bin/true"), &"a".repeat(64)).is_err());
+        let own = std::env::temp_dir().join(format!("cl-previous-{}", std::process::id()));
+        std::fs::write(&own, &true_bytes).unwrap();
+        let refused = shims(&own, &hex);
+        std::fs::remove_file(&own).unwrap();
+        assert!(
+            refused.is_err(),
+            "a file that the test user owns was pinned"
+        );
     }
 
     /// The test process is the shim and the host; a child process is the provider.

@@ -4,6 +4,11 @@
 //! container shim. The broker enrolls a conversation at its first call, so the
 //! channel offers `service_info` until then and asks the provider to list the tools
 //! again after that call.
+//!
+//! A container channel needs no `initialize`. The shim connects again with the same
+//! stdio after a host restart, and the provider finished its `initialize` with the
+//! earlier host. The kernel admission of each connection is the proof, not the MCP
+//! handshake, so a new and a reconnected shim get the same service.
 
 use super::{Channel, Reconnect, serve_on};
 use serde_json::Value;
@@ -29,6 +34,7 @@ impl Channel {
 }
 
 /// Serve MCP on `input` and `output` in place of the process's own stdin and stdout.
+/// The client may skip `initialize` (see the module notes).
 pub async fn run_on(
     channel: Channel,
     tool_timeout_secs: u32,
@@ -36,7 +42,8 @@ pub async fn run_on(
     output: impl AsyncWrite + Unpin,
 ) -> io::Result<()> {
     let reconnect = Reconnect::disabled();
-    serve_on(Some(channel), tool_timeout_secs, reconnect, (input, output)).await
+    let stdio = (input, output);
+    serve_on(Some(channel), tool_timeout_secs, reconnect, stdio, true).await
 }
 
 pub(super) fn is_call(request: &Result<Value, serde_json::Error>) -> bool {

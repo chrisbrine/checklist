@@ -25,8 +25,9 @@ pub enum ProviderKind {
 pub struct Policy<'a> {
     /// The container user ID (1000 on Nalgrove).
     pub uid: u32,
-    /// Device and inode of the root-owned shim executable.
-    pub shim: (u64, u64),
+    /// Device and inode of each pinned root-owned shim file: the current release and
+    /// at most one previous release.
+    pub shims: &'a [(u64, u64)],
     /// Provider executable paths inside the containers and their kinds.
     pub providers: &'a [(&'a str, ProviderKind)],
 }
@@ -56,7 +57,7 @@ pub fn admit<'a>(
     if shim.uid()? != policy.uid {
         return Err(Refusal::WrongUser);
     }
-    if shim.exe_identity()? != policy.shim {
+    if !policy.shims.contains(&shim.exe_identity()?) {
         return Err(Refusal::UnknownShim);
     }
     let shim_stat = shim.stat()?;

@@ -92,7 +92,7 @@ impl Channel {
 struct Host {
     config: Config,
     proc: PathBuf,
-    shim: (u64, u64),
+    shims: Vec<(u64, u64)>,
     live: Mutex<BTreeMap<String, usize>>,
 }
 
@@ -102,12 +102,12 @@ pub fn run(
     config: Config,
     serve: impl Fn(&Channel) -> Result<(), Refusal> + Send + Sync + 'static,
 ) -> io::Result<()> {
-    let shim = peer::pinned_shim(&config.shim_path, &config.shim_sha256)?;
+    let shims = peer::pinned_shims(&config)?;
     let listener = bind(&config.socket)?;
     let host = Arc::new(Host {
         config,
         proc: PathBuf::from("/proc"),
-        shim,
+        shims,
         live: Mutex::new(BTreeMap::new()),
     });
     match host.live_containers() {
@@ -214,7 +214,7 @@ impl Host {
         let providers = self.config.provider_paths();
         let policy = Policy {
             uid: self.config.uid,
-            shim: self.shim,
+            shims: &self.shims,
             providers: &providers,
         };
         let admission = admit(&self.proc, &policy, &live, cred.pid)?;

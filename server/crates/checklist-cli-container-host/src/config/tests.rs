@@ -90,3 +90,32 @@ fn issuer_names_are_unique_single_folder_names() {
     value["issuers"][1]["name"] = "agent-claude-1-codex".into();
     assert!(parse(value).is_ok());
 }
+
+#[test]
+fn a_previous_shim_entry_is_optional_and_checked() {
+    assert_eq!(parse(sample()).unwrap().shims().count(), 1);
+    let previous = "/opt/fleet/stacks/ai-agents/shared/bin/checklist.previous";
+    let mut value = sample();
+    value["previous_shim"] = serde_json::json!({"path": previous, "sha256": "b".repeat(64)});
+    let config = parse(value.clone()).unwrap();
+    let shims: Vec<_> = config.shims().map(|(path, _)| path.to_owned()).collect();
+    assert_eq!(shims, [config.shim_path.clone(), previous.into()]);
+    for (pointer, bad) in [
+        ("/previous_shim/sha256", serde_json::json!("B".repeat(64))),
+        (
+            "/previous_shim/path",
+            serde_json::json!("checklist.previous"),
+        ),
+        ("/previous_shim/path", value["shim_path"].clone()),
+        ("/previous_shim/extra", serde_json::json!(true)),
+        (
+            "/previous_shim",
+            serde_json::json!([value["previous_shim"].clone()]),
+        ),
+    ] {
+        let mut changed = value.clone();
+        let (parent, key) = pointer.rsplit_once('/').unwrap();
+        changed.pointer_mut(parent).unwrap()[key] = bad;
+        assert!(parse(changed).is_err(), "{pointer} was accepted");
+    }
+}

@@ -24,7 +24,7 @@ fn socket(
 
 struct FakeProc {
     root: PathBuf,
-    shim: (u64, u64),
+    shims: Vec<(u64, u64)>,
     live: Vec<LiveContainer>,
 }
 
@@ -44,7 +44,7 @@ impl FakeProc {
         }];
         let fake = Self {
             root,
-            shim: (metadata.dev(), metadata.ino()),
+            shims: vec![(metadata.dev(), metadata.ino())],
             live,
         };
         fake.process(40, 1, CLAUDE, 1000);
@@ -77,7 +77,7 @@ impl FakeProc {
     fn admit(&self, pid: i32) -> Result<Admission<'_>, Refusal> {
         let policy = Policy {
             uid: 1000,
-            shim: self.shim,
+            shims: &self.shims,
             providers: PROVIDERS,
         };
         admit(&self.root, &policy, &self.live, pid)
@@ -126,6 +126,27 @@ fn refuses_a_wrong_user_and_a_copied_shim() {
     fs::write(&copy, b"shim").unwrap();
     fake.process(61, 40, copy.to_str().unwrap(), 1000);
     assert_eq!(fake.admit(61), Err(Refusal::UnknownShim));
+}
+
+/// A release renames the shim file to the previous name and installs a new file. A shim
+/// that still runs the old file admits only through the previous entry.
+#[test]
+fn a_previous_shim_admits_only_through_its_entry() {
+    let mut fake = FakeProc::new();
+    let (previous, other) = (
+        fake.root.join("checklist.previous"),
+        fake.root.join("other"),
+    );
+    fs::write(&previous, b"old shim").unwrap();
+    fs::write(&other, b"third shim").unwrap();
+    fake.process(61, 40, previous.to_str().unwrap(), 1000);
+    fake.process(62, 40, other.to_str().unwrap(), 1000);
+    assert_eq!(fake.admit(61), Err(Refusal::UnknownShim));
+    let metadata = fs::metadata(&previous).unwrap();
+    fake.shims.push((metadata.dev(), metadata.ino()));
+    assert!(fake.admit(61).is_ok());
+    assert!(fake.admit(41).is_ok());
+    assert_eq!(fake.admit(62), Err(Refusal::UnknownShim));
 }
 
 #[test]

@@ -1,9 +1,14 @@
 //! `checklist mcp --container`: hand stdin and stdout to the host and wait.
 //!
 //! The host answers with one JSON line and closes the socket when the channel ends.
+//! A socket that closes with no reply means that the host went away: the shim connects
+//! again with the same stdin and stdout (see `reconnect`).
 //! The shim never serves MCP itself and never holds a credential.
 
+mod reconnect;
+
 use crate::{Refusal, passing::send_stdio};
+use reconnect::{BACKOFF, Stdio};
 use serde_json::{Value, json};
 use std::{
     io::{self, Read, Write},
@@ -32,25 +37,42 @@ pub enum Reply {
 }
 
 /// Connect to `socket`, pass this process's stdin and stdout and wait for the host.
+/// After a host loss, connect again while the parent process (the provider) is the same.
 pub fn run(socket: &Path) -> io::Result<Reply> {
-    let stream = UnixStream::connect(socket).map_err(|error| {
+    let parent = std::os::unix::process::parent_id();
+    let provider = move || std::os::unix::process::parent_id() == parent;
+    let (stdin, stdout) = (io::stdin(), io::stdout());
+    let stdio = (stdin.as_fd(), stdout.as_fd());
+    reconnect::run(socket, stdio, &BACKOFF, &provider)
+}
+
+fn connect(socket: &Path) -> io::Result<UnixStream> {
+    UnixStream::connect(socket).map_err(|error| {
         let host = socket.display();
         io::Error::new(
             error.kind(),
             format!("Checklist container host is not available at {host}: {error}"),
         )
-    })?;
-    let sent = send_stdio(&stream, io::stdin().as_fd(), io::stdout().as_fd());
-    after_send(&stream, sent)
+    })
+}
+
+/// Pass `stdio` on one connection and wait for its reply.
+fn exchange(stream: &UnixStream, (stdin, stdout): Stdio<'_>) -> io::Result<Reply> {
+    let sent = send_stdio(stream, stdin, stdout);
+    after_send(stream, sent)
 }
 
 /// A host that refuses at once (`HOST_BUSY`) can close before the stdio message
-/// arrives. Its reply line is then still in the socket: read it.
+/// arrives. Its reply line is then still in the socket: read it. After any failed send
+/// the host decides: its reply line, or a close with no reply (a host loss). macOS can
+/// fail a send to a closing peer with `EPROTOTYPE`, not only `EPIPE`.
 fn after_send(stream: &UnixStream, sent: io::Result<()>) -> io::Result<Reply> {
     match sent {
         Ok(()) => wait(stream),
-        Err(error) if is_closed(&error) => wait(stream).map_err(|_| error),
-        Err(error) => Err(error),
+        Err(error) => wait(stream).map_err(|closed| {
+            let message = format!("{closed} (stdio send failed: {error})");
+            io::Error::new(closed.kind(), message)
+        }),
     }
 }
 
@@ -71,6 +93,10 @@ pub fn wait(stream: &UnixStream) -> io::Result<Reply> {
         && !(is_closed(&error) && text.contains(&b'\n'))
     {
         return Err(error);
+    }
+    if text.is_empty() {
+        let message = "Checklist container host closed without a reply";
+        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, message));
     }
     let line = text.split(|byte| *byte == b'\n').next().unwrap_or_default();
     let value: Value = serde_json::from_slice(line)
