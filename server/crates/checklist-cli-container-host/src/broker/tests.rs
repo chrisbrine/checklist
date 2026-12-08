@@ -10,6 +10,7 @@ const B: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 #[derive(Default)]
 struct Fake {
     refuse: bool,
+    stored: Vec<Value>,
     enrolls: Vec<Uuid>,
     exchanges: usize,
 }
@@ -30,6 +31,10 @@ impl Host for Fake {
         } else {
             Ok(())
         }
+    }
+
+    fn stored_catalog(&self) -> Vec<Value> {
+        self.stored.clone()
     }
 
     async fn enroll(&mut self, conversation: Uuid) -> io::Result<Option<(Uuid, Vec<Value>)>> {
@@ -150,4 +155,27 @@ async fn a_failed_recheck_closes_the_channel_before_any_dispatch() {
     assert!(replies[0].to_string().contains("EXTRA_HOLDER"));
     assert!(host.enrolls.is_empty());
     assert_eq!(host.exchanges, 0);
+}
+
+#[tokio::test]
+async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
+    let mut host = Fake {
+        stored: vec![
+            json!({"name":"ticket_list"}),
+            json!({"name":"service_info"}),
+        ],
+        ..Fake::default()
+    };
+    let replies = drive(
+        &mut host,
+        vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+            request(3, "tools/list", None),
+        ],
+    )
+    .await;
+    assert_eq!(names(&replies[0]), ["service_info", "ticket_list"]);
+    assert_eq!(names(&replies[2]), ["service_info", "ticket_get"]);
+    assert!(host.enrolls.len() == 1 && host.exchanges == 1);
 }

@@ -3,8 +3,9 @@
 //! Each `tools/call` names its conversation (the Claude session or the Codex thread
 //! that the host finds for the call). The broker enrolls each conversation once, at
 //! its first call, and keeps its session for later calls. Before the first enrollment
-//! the catalog offers only `service_info`. The host rechecks the channel before each
-//! dispatch; a failed check closes the channel.
+//! the catalog offers `service_info` and the host's stored catalog of the workspace,
+//! because Codex lists the tools only once, when its session starts. The host rechecks
+//! the channel before each dispatch; a failed check closes the channel.
 
 use crate::Refusal;
 use checklist_client::commands::mcp::{
@@ -35,6 +36,9 @@ pub(crate) trait Host {
 
     /// The shim, the provider and the pipe holders are unchanged.
     fn recheck(&self) -> Result<(), Refusal>;
+
+    /// The tools that the last enrollment in this workspace read; empty before any.
+    fn stored_catalog(&self) -> Vec<Value>;
 
     /// Enroll the conversation and read its tool catalog. `None` refuses it.
     async fn enroll(
@@ -106,7 +110,7 @@ async fn call<H: Host>(
         ));
     };
     match request["method"].as_str() {
-        Some("tools/list") => return respond(catalog(id, enrolled.values())),
+        Some("tools/list") => return respond(list(host, id, enrolled)),
         Some("tools/call") => {}
         _ => return respond(rpc_error(id, -32601, "Method not found")),
     }
@@ -158,10 +162,21 @@ async fn enroll<H: Host>(
     Ok(enrolled.map(|(session, schemas)| Enrolled { session, schemas }))
 }
 
-/// `service_info` and the tools of each enrolled conversation, each name once.
-fn catalog<'a, S: 'a>(id: Value, enrolled: impl Iterator<Item = &'a Enrolled<S>>) -> Value {
+/// The enrolled conversations' tools, or the host's stored catalog before the first enrollment.
+fn list<H: Host>(host: &H, id: Value, enrolled: &BTreeMap<Uuid, Enrolled<H::Session>>) -> Value {
+    let stored = if enrolled.is_empty() {
+        host.stored_catalog()
+    } else {
+        Vec::new()
+    };
+    let schemas = enrolled.values().map(|entry| &entry.schemas);
+    catalog(id, schemas.chain([&stored]))
+}
+
+/// `service_info` and each tool of `schemas`, each name once.
+fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>) -> Value {
     let mut tools = BTreeMap::new();
-    for tool in enrolled.flat_map(|entry| &entry.schemas) {
+    for tool in schemas.flatten() {
         if let Some(name) = tool["name"].as_str()
             && !matches!(name, "service_info" | CONVERSATION_PROOF_TOOL)
         {

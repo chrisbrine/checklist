@@ -5,6 +5,7 @@
 //! approved workspace. The host is the only user of the credential. It rotates the
 //! machine access itself and writes each rotation back before it uses the result.
 
+use crate::catalog::Catalogs;
 use checklist_client::{
     commands::{Attestor, BrokerBinding, Installation, Machine, MachineHost, Server},
     transport::Trust,
@@ -97,6 +98,8 @@ pub(crate) struct MachineStore {
     /// The file as opened, without `machine_credentials`: a save refuses when it changed.
     pairing: Value,
     rotation: tokio::sync::Mutex<Rotation>,
+    /// The last tool catalog of each workspace, listed before a conversation enrolls.
+    pub(crate) catalogs: Catalogs,
 }
 
 impl MachineStore {
@@ -121,6 +124,7 @@ impl MachineStore {
             record,
             pairing,
             rotation: tokio::sync::Mutex::new(rotation),
+            catalogs: Catalogs::open(dir),
         })
     }
 
@@ -215,20 +219,25 @@ impl MachineStore {
             ));
         }
         raw["machine_credentials"] = credentials.clone();
-        let next = self.dir.join(format!("{FILE}.next"));
-        let mut file = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&next)?;
-        // A stale file keeps its own mode on open; the result must stay private.
-        file.set_permissions(Permissions::from_mode(0o600))?;
-        file.write_all(&serde_json::to_vec(&raw).map_err(invalid)?)?;
-        file.sync_all()?;
-        fs::rename(&next, &path)?;
-        File::open(&self.dir)?.sync_all()
+        write_private(&self.dir, FILE, &serde_json::to_vec(&raw).map_err(invalid)?)
     }
+}
+
+/// Replace `<dir>/<name>` with `bytes` atomically; the file is mode 0600.
+pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+    let next = dir.join(format!("{name}.next"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&next)?;
+    // A stale file keeps its own mode on open; the result must stay private.
+    file.set_permissions(Permissions::from_mode(0o600))?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&next, dir.join(name))?;
+    File::open(dir)?.sync_all()
 }
 
 fn pairing(mut raw: Value) -> Value {
@@ -238,7 +247,7 @@ fn pairing(mut raw: Value) -> Value {
     raw
 }
 
-fn private(path: &Path, mode: u32) -> io::Result<()> {
+pub(crate) fn private(path: &Path, mode: u32) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
     // SAFETY: geteuid takes no arguments and has no error case.
     let owner = unsafe { libc::geteuid() };

@@ -116,6 +116,10 @@ impl Host for Sessions<'_> {
         self.channel.recheck()
     }
 
+    fn stored_catalog(&self) -> Vec<Value> {
+        self.store.catalogs.get(&self.channel.workspace)
+    }
+
     async fn enroll(
         &mut self,
         conversation: Uuid,
@@ -134,8 +138,13 @@ impl Host for Sessions<'_> {
         else {
             return Ok(None);
         };
-        let schemas = session.discover(&mut verify).await;
-        Ok(schemas.map(|schemas| ((machine, session), schemas)))
+        let Some(schemas) = session.discover(&mut verify).await else {
+            return Ok(None);
+        };
+        self.store
+            .catalogs
+            .remember(&self.channel.workspace, &schemas);
+        Ok(Some(((machine, session), schemas)))
     }
 
     async fn exchange(

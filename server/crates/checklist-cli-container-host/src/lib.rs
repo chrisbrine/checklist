@@ -8,6 +8,8 @@
 pub mod admission;
 #[cfg(any(target_os = "linux", test))]
 mod broker;
+#[cfg(target_os = "linux")]
+mod catalog;
 pub mod config;
 #[cfg(target_os = "linux")]
 pub mod contained;
