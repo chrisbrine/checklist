@@ -1,6 +1,7 @@
 use super::{AgentAction, AuthError, IdentityService, Subject};
 use checklist_domain::identity::Audience;
 use checklist_store_core::{Error, Lane};
+use checklist_store_identity_service::assembly::session_views::{CursorKey, SessionPage};
 use checklist_store_identity_service::assembly::{
     ReceiptAddress, ReceiptLocator,
     attachment_sources::{self, ApprovalAttachment},
@@ -52,7 +53,9 @@ impl IdentityService {
         access: &str,
         project: &str,
         args: &Value,
+        key: &CursorKey,
     ) -> Result<Value, ReadError> {
+        let page = SessionPage::parse(args, key, access)?;
         let task = args
             .get("task_id")
             .map(checklist_store_projects::id)
@@ -69,11 +72,14 @@ impl IdentityService {
             project,
             task,
             subject.audience() == Audience::Owner,
+            &page,
         )
         .await?;
         describe_session_proof(&mut tx, &mut sessions).await?;
         tx.commit().await?;
-        checklist_store_identity_service::assembly::session_views::session_projection(sessions)
+        checklist_store_identity_service::assembly::session_views::session_projection(
+            sessions, &page,
+        )
     }
     pub async fn policy_preview(
         &self,

@@ -34,7 +34,7 @@ LEFT JOIN LATERAL (
         OR sp.status='owner_disconnected' AND s.state IN ('fenced','active'))
   ) AS allowed
 ) control ON true
-WHERE sp.project_id=$1 AND (
+WHERE sp.project_id=$1 AND ($4 OR s.ended_at IS NULL) AND (
   $2::text IS NULL OR EXISTS (
     SELECT FROM checklist.workflow_records link
     WHERE link.project_id=sp.project_id AND link.task_id=$2 AND link.family='task_session' AND link.parent_id=s.id
@@ -51,4 +51,4 @@ WHERE sp.project_id=$1 AND (
           AND a.authorization_generation::text=s.details->>'owner_disconnect_generation')
   )
 )
-ORDER BY s.id LIMIT 2049
+ORDER BY s.id OFFSET $5 LIMIT $6

@@ -56,7 +56,12 @@ async fn enroll(
 async fn assert_projection(f: &Fixture, first: &str, second: &str) {
     let sessions = f
         .service
-        .session_list(&f.owner.access_token, fixtures::PROJECT, &json!({}))
+        .session_list(
+            &f.owner.access_token,
+            fixtures::PROJECT,
+            &json!({}),
+            &checklist_store_activity_service::activity::CursorKey::new(1, [1; 32]),
+        )
         .await
         .unwrap();
     for id in [first, second] {

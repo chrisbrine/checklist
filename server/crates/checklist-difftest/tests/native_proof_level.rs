@@ -18,7 +18,12 @@ async fn native_proof_level_l2_owner_roster_and_session_list_show_isolated() {
     let worker = f.agent(&key, &machine, &binding).await;
     let sessions = f
         .service
-        .session_list(&f.owner.access_token, PROJECT, &json!({}))
+        .session_list(
+            &f.owner.access_token,
+            PROJECT,
+            &json!({}),
+            &checklist_store_activity_service::activity::CursorKey::new(1, [1; 32]),
+        )
         .await
         .unwrap();
     let session = sessions["sessions"]
@@ -43,4 +48,50 @@ async fn native_proof_level_l2_owner_roster_and_session_list_show_isolated() {
             .unwrap()
             .ends_with(" · Isolated proof")
     );
+}
+
+#[tokio::test]
+async fn session_list_pages_a_project_with_more_sessions_than_one_page() {
+    let f = Fixture::new().await;
+    f.store.prepare_event_window().await.unwrap();
+    let mut approval = machine_approval(Permission::Write);
+    approval.workspaces[0].binding_scope = "codex_cli".into();
+    let key = Key::new();
+    let machine = f.enroll_approved_machine(MACHINE_ID, &key, approval).await;
+    let mut workers = Vec::new();
+    for conversation in ["conversation-1", "conversation-2", "conversation-3"] {
+        let mut binding = native_binding();
+        binding.binding_scope = "codex_cli".into();
+        binding.conversation = conversation.into();
+        workers.push(f.agent(&key, &machine, &binding).await.issuer_id);
+    }
+    let first = list(&f, json!({"limit":2})).await.unwrap();
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 2);
+    let token = first["next_cursor"]
+        .as_str()
+        .expect("a full page has a cursor");
+    let second = list(&f, json!({"limit":2,"cursor":token})).await.unwrap();
+    assert!(second.get("next_cursor").is_none());
+    let mut seen: Vec<_> = [&first, &second]
+        .iter()
+        .flat_map(|page| page["sessions"].as_array().unwrap())
+        .map(|session| session["id"].clone())
+        .collect();
+    seen.sort_by_key(ToString::to_string);
+    seen.dedup();
+    assert!(
+        workers.iter().all(|worker| seen.contains(&json!(worker))),
+        "{seen:?}"
+    );
+    assert!(list(&f, json!({"limit":3,"cursor":token})).await.is_none());
+    assert!(list(&f, json!({"limit":201})).await.is_none());
+}
+
+async fn list(f: &Fixture, args: Value) -> Option<Value> {
+    let key = checklist_store_activity_service::activity::CursorKey::new(1, [1; 32]);
+    let service = &f.service;
+    service
+        .session_list(&f.owner.access_token, PROJECT, &args, &key)
+        .await
+        .ok()
 }

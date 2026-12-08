@@ -455,7 +455,12 @@ async fn assert_app_location(
     );
     let sessions = f
         .service
-        .session_list(&f.owner.access_token, fixtures::PROJECT, &json!({}))
+        .session_list(
+            &f.owner.access_token,
+            fixtures::PROJECT,
+            &json!({}),
+            &checklist_store_activity_service::activity::CursorKey::new(1, [1; 32]),
+        )
         .await
         .unwrap();
     assert!(
@@ -534,7 +539,11 @@ async fn conversation_proof_l2_http_wire_returns_only_sealed_nonce() {
     let router = checklist_api::identity::router(f.service.clone(), proof_projection, |name| {
         matches!(
             name,
-            "settings_read" | "settings_write" | "session_inbox" | "history_list"
+            "settings_read"
+                | "settings_write"
+                | "session_inbox"
+                | "history_list"
+                | "human_request_answer"
         )
     });
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });

@@ -42,13 +42,13 @@ pub(super) fn schema(method: &str) -> Option<Value> {
     Some(json!({"properties":properties,"required":[]}))
 }
 
-pub(super) fn validate(method: &str, args: &Value) -> Result<(), Error> {
+pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
     let schema = schema(method).ok_or(Error::NotFound)?;
     let fields = args.as_object().ok_or(Error::InvalidInput)?;
     for (field, value) in fields {
-        let field_schema = schema["properties"].get(field).ok_or(Error::InvalidInput)?;
-        if !matches_query_field(value, field_schema) {
-            return Err(Error::InvalidInput);
+        let known = schema["properties"].get(field);
+        if !known.is_some_and(|field_schema| matches_query_field(value, field_schema)) {
+            return Err(ReadError::Rule("INVALID_INPUT", json!({"field": field})));
         }
     }
     if schema["required"].as_array().is_some_and(|required| {
@@ -58,7 +58,7 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), Error> {
                 .is_some_and(|field| !fields.contains_key(field))
         })
     }) {
-        return Err(Error::InvalidInput);
+        return Err(Error::InvalidInput.into());
     }
     Ok(())
 }

@@ -123,21 +123,25 @@ impl Registry {
         let allowed: &[&str] = if method == "policy_preview" {
             &["project_id", "policy", "mode"]
         } else {
-            &["project_id", "task_id"]
+            &["project_id", "task_id", "include_ended", "cursor", "limit"]
         };
-        if args.as_object().is_none_or(|fields| {
-            fields
-                .keys()
-                .any(|field| !allowed.contains(&field.as_str()))
-        }) || !checklist_domain::identity::identifier_valid(scoped()?)
+        let fields = args.as_object().ok_or(Error::InvalidInput)?;
+        if let Some(field) = fields
+            .keys()
+            .find(|field| !allowed.contains(&field.as_str()))
         {
+            return Err(ReadError::Rule("INVALID_INPUT", json!({"field": field})));
+        }
+        if !checklist_domain::identity::identifier_valid(scoped()?) {
             return Err(Error::InvalidInput.into());
         }
         let identity = &self.0.config.identity;
         if method == "policy_preview" {
             identity.policy_preview(access, scoped()?, args).await
         } else {
-            identity.session_list(access, scoped()?, args).await
+            identity
+                .session_list(access, scoped()?, args, &self.0.cursor)
+                .await
         }
     }
 

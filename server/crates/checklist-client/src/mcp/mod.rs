@@ -8,6 +8,8 @@ pub use call_metadata::host_thread;
 mod catalog;
 mod http;
 mod request_limits;
+#[cfg(test)]
+mod tests;
 pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 
 use crate::commands::{
@@ -41,14 +43,10 @@ pub fn tool_error(id: Value, code: &str, message: &str, command: Option<Uuid>) -
 }
 
 pub fn unknown_outcome(id: Value, command: Uuid) -> Value {
-    tool_error(
-        id,
-        "COMMAND_OUTCOME_UNKNOWN",
-        &format!(
-            "Command {command} outcome unknown. Check its receipt or reuse this ID with the original arguments."
-        ),
-        Some(command),
-    )
+    let text = format!(
+        "Command {command} outcome unknown. Check its receipt or reuse this ID with the original arguments."
+    );
+    tool_error(id, "COMMAND_OUTCOME_UNKNOWN", &text, Some(command))
 }
 
 #[derive(Clone, Copy)]
@@ -219,10 +217,8 @@ impl Mcp {
                 .await
                 .map_err(|_| Error::Unknown(command))?;
             check.verify().await.map_err(|_| Error::Unknown(command))?;
-            let reply = self
-                .pending_reply(id, params, command, deadline, check)
-                .await;
-            return proven_reply(reply, command);
+            let reply = self.pending_reply(id, params, command, deadline, check);
+            return proven_reply(reply.await, command, true);
         }
 
         let intent = intent_digest(&name, &logical_args)?;
@@ -345,7 +341,7 @@ impl Mcp {
             first
         };
         let reply = if lost || replay {
-            proven_reply(reply, command)
+            proven_reply(reply, command, false)
         } else {
             match reply {
                 Ok(value)
@@ -398,54 +394,11 @@ fn asset_replay_reply(reply: Value, replay: Option<Uuid>) -> Value {
     reply
 }
 
-#[cfg(test)]
-#[test]
-fn local_asset_replay_keeps_the_command_id_when_access_is_lost() {
-    let command = Uuid::from_u128(42);
-    let reply = tool_error(json!(1), "FILE_ACCESS_REQUIRED", "asset unavailable", None);
-    assert_eq!(
-        asset_replay_reply(reply.clone(), Some(command)),
-        unknown_outcome(json!(1), command)
-    );
-    assert_eq!(asset_replay_reply(reply.clone(), None), reply);
-}
-
 fn attachment_metadata_call(params: &Value) -> bool {
     params["name"] == "attachment_read"
         && params["arguments"]
             .get("representation")
             .is_none_or(|value| value == "metadata")
-}
-
-#[cfg(test)]
-#[test]
-fn attachment_metadata_bypasses_broker_command_admission() {
-    for (name, args, read) in [
-        ("attachment_read", json!({"attachment_id":"a"}), true),
-        (
-            "attachment_read",
-            json!({"representation":"metadata"}),
-            true,
-        ),
-        (
-            "attachment_read",
-            json!({"representation":"original"}),
-            false,
-        ),
-        (
-            "attachment_read",
-            json!({"representation":"preview"}),
-            false,
-        ),
-        ("attachment_read", json!({"representation":null}), false),
-        ("attachment_read_release", json!({}), false),
-    ] {
-        assert_eq!(
-            attachment_metadata_call(&json!({"name":name,"arguments":args})),
-            read,
-            "{name}: {args}"
-        );
-    }
 }
 
 fn place_id(params: &mut Value, tool: Tool, argument: Option<Value>, command: Uuid) {
@@ -465,10 +418,18 @@ fn place_id(params: &mut Value, tool: Tool, argument: Option<Value>, command: Uu
     }
 }
 
-fn proven_reply(reply: Result<Value, Error>, command: Uuid) -> Result<Value, Error> {
+fn proven_reply(reply: Result<Value, Error>, command: Uuid, recover: bool) -> Result<Value, Error> {
+    let code = "COMMAND_ADMISSION_REQUIRED";
     match reply {
         Ok(value) if known_outcome(&value["result"]["structuredContent"], command).is_some() => {
             Ok(value)
+        }
+        // The server never admitted a caller-selected ID: say how to start a new command.
+        Ok(value) if recover && value["result"]["structuredContent"]["error"]["code"] == code => {
+            let text = format!(
+                "{code}: command {command} outcome unknown. For a new command, omit command_id."
+            );
+            Ok(tool_error(value["id"].clone(), code, &text, Some(command)))
         }
         _ => Err(Error::Unknown(command)),
     }
