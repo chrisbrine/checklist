@@ -81,7 +81,7 @@ impl PendingConversationProof {
                 meta.and_then(|meta| meta.thread)
                     .is_some_and(|thread| self.binding.conversation == thread.to_string())
             } else {
-                meta.is_none()
+                meta.is_none_or(|meta| meta.thread.is_none())
             };
         if !matches_channel || reply.params.arguments.sealed_challenge != self.sealed_challenge() {
             return Err(Error::Protocol("invalid conversation proof reply"));

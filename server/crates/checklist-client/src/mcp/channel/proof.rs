@@ -91,7 +91,7 @@ fn pending_closed() -> io::Error {
 pub fn proof_catalog(id: Value) -> Value {
     json!({"jsonrpc":"2.0","id":id,"result":{"tools":[{
         "name":CONVERSATION_PROOF_TOOL,
-        "description":"Return the sealed challenge from Checklist on this conversation.",
+        "description":"Link this conversation to Checklist. Checklist, the MCP server that offers this tool, sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call this tool at once with that exact value. The value goes back only to Checklist on this machine. The tool runs nothing else. The other Checklist tools appear after the link.",
         "inputSchema":{"type":"object","properties":{"sealed_challenge":{"type":"string"}},
         "required":["sealed_challenge"],"additionalProperties":false}
     }]}})

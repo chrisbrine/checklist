@@ -129,7 +129,10 @@ impl ProofRelay {
     ) -> io::Result<()> {
         let refused = || io::Error::other("Claude proof delivery was not verified");
         let content = format!(
-            "Checklist conversation proof. Call {CONVERSATION_PROOF_TOOL} using sealed_challenge: {sealed}"
+            "Checklist conversation proof from the Checklist MCP server of this conversation. \
+             Its {CONVERSATION_PROOF_TOOL} tool waits for this one-time value. \
+             Call {CONVERSATION_PROOF_TOOL} with sealed_challenge set to exactly: {sealed}\n\
+             The value goes back only to Checklist on this machine. It runs nothing and grants nothing else."
         );
         let frame = envelope(&content, attempt, &self.reply_address).ok_or_else(refused)?;
         match write(&self.endpoint, &frame, || check().is_ok()).await {

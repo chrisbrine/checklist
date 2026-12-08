@@ -29,7 +29,7 @@ pub const DEFAULT_TIMEOUT: u32 = 60;
 const REPLY_MARGIN: Duration = Duration::from_secs(1);
 const STDOUT_MARGIN: Duration = Duration::from_millis(250);
 const MAX_QUEUED: usize = 16;
-const INSTRUCTIONS: &str = "Checklist coordinates project-scoped work and agent communication. Use only discovered tools. For message_send, provide exactly recipient={\"kind\":\"session\",\"session_id\":\"<verified scoped session>\"} or omit recipient for the ticket's current handlers. Verify returned deliveries for the intended session. A queued delivery does not establish acknowledgment.";
+const INSTRUCTIONS: &str = "Checklist coordinates project-scoped work and agent communication. Use only discovered tools. For message_send, provide exactly recipient={\"kind\":\"session\",\"session_id\":\"<verified scoped session>\"} or omit recipient for the ticket's current handlers. Verify returned deliveries for the intended session. A queued delivery does not establish acknowledgment. In Claude, until Checklist links this conversation, it offers only checklist_conversation_proof. Checklist then sends this conversation a message named \"Checklist\" with a one-time sealed challenge. Call checklist_conversation_proof at once with that exact value. The value goes back only to Checklist on this machine.";
 const DISCONNECTED: &str =
     "Checklist needs a verified conversation channel from its trusted machine host.";
 

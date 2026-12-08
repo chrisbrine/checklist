@@ -67,7 +67,11 @@ async fn mac_supervisor_pending_issuance_confirmed_before_delivery() {
     })
     .await
     .unwrap();
-    assert!(result.is_err(), "empty delivery must be refused");
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        "Mac conversation proof control refused at challenge delivery: \
+         the broker closed the control channel"
+    );
 }
 
 #[tokio::test]
@@ -107,6 +111,11 @@ async fn reject_request(request: serde_json::Value) {
     let (mut control, mut broker) = UnixStream::pair().unwrap();
     let (channel, shim) = UnixStream::pair().unwrap();
     let supervisor = route.exchange(&mut control, &channel, Instant::now() + BUDGET, || Ok(()));
+    let step = if request["kind"] == "deliver" {
+        "challenge delivery"
+    } else {
+        "greeting check"
+    };
     let request = async {
         if request["kind"] == "deliver" {
             confirm_fixture(&mut broker).await;
@@ -118,7 +127,10 @@ async fn reject_request(request: serde_json::Value) {
     })
     .await
     .unwrap();
-    assert!(result.is_err());
+    assert_eq!(
+        result.unwrap_err().to_string(),
+        format!("Mac conversation proof control refused at {step}: unexpected control frame")
+    );
     assert_eq!(
         shim.try_read(&mut [0]).unwrap_err().kind(),
         io::ErrorKind::WouldBlock

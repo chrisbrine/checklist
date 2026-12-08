@@ -22,6 +22,10 @@ use uuid::Uuid;
 
 pub(super) const BUDGET: Duration = Duration::from_secs(60);
 const GREETING_RECHECK: Duration = Duration::from_secs(1);
+const GREETING: &str = "greeting check";
+const DELIVERY: &str = "challenge delivery";
+const DELIVERED: &str = "reply check";
+const ADMISSION: &str = "admission";
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -100,17 +104,19 @@ impl Delivery {
     ) -> io::Result<Option<NativeRecipient>> {
         let mut control = BufReader::new(control);
         mac_channel::first_ready(
-            confirm(&mut control, async || self.relay.verify_peer(&check).await),
+            confirm(&mut control, GREETING, async || {
+                self.relay.verify_peer(&check).await
+            }),
             check_while_waiting_for_greeting(&check),
         )
         .await?;
         self.deliver(&mut control, &check).await?;
-        confirm(&mut control, async || check()).await?;
-        let Control::Admit { recipient } = read(&mut control).await? else {
-            return Err(refused());
+        confirm(&mut control, DELIVERED, async || check()).await?;
+        let Control::Admit { recipient } = read(&mut control, ADMISSION).await? else {
+            return Err(unexpected(ADMISSION));
         };
         if !control.buffer().is_empty() {
-            return Err(refused());
+            return Err(unexpected(ADMISSION));
         }
         acknowledge_admission(channel, &check).await?;
         write_frame(control.get_mut(), &json!({"proof_admitted":true})).await?;
@@ -125,12 +131,12 @@ impl Delivery {
         let Control::Deliver {
             sealed_challenge,
             attempt,
-        } = read(control).await?
+        } = read(control, DELIVERY).await?
         else {
-            return Err(refused());
+            return Err(unexpected(DELIVERY));
         };
         if attempt != self.target.delivery_attempt || !valid_sealed(&sealed_challenge) {
-            return Err(refused());
+            return Err(unexpected(DELIVERY));
         }
         self.relay
             .deliver(attempt, &sealed_challenge, &check)
@@ -181,10 +187,11 @@ impl Drop for Callback {
 
 async fn confirm(
     control: &mut BufReader<&mut UnixStream>,
+    step: &str,
     check: impl AsyncFnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
-    if !matches!(read(control).await?, Control::Confirm) || !control.buffer().is_empty() {
-        return Err(refused());
+    if !matches!(read(control, step).await?, Control::Confirm) || !control.buffer().is_empty() {
+        return Err(unexpected(step));
     }
     check().await?;
     write_frame(control.get_mut(), &json!({"proof_current":true})).await
@@ -197,9 +204,13 @@ async fn check_while_waiting_for_greeting(check: impl Fn() -> io::Result<()>) ->
     }
 }
 
-async fn read(control: &mut BufReader<&mut UnixStream>) -> io::Result<Control> {
-    let frame = read_frame(control, 512).await?.ok_or_else(refused)?;
-    serde_json::from_slice(&frame).map_err(|_| refused())
+// The broker closes the control channel when its own proof step fails, for
+// example when the native reply does not match. Name the step that saw it.
+async fn read(control: &mut BufReader<&mut UnixStream>, step: &str) -> io::Result<Control> {
+    let frame = read_frame(control, 512)
+        .await?
+        .ok_or_else(|| refused_at(step, "the broker closed the control channel"))?;
+    serde_json::from_slice(&frame).map_err(|_| unexpected(step))
 }
 
 fn require_deadline(deadline: Instant) -> io::Result<()> {
@@ -221,6 +232,16 @@ pub(super) fn valid_sealed(value: &str) -> bool {
 
 fn refused() -> io::Error {
     io::Error::other("Mac conversation proof control refused")
+}
+
+fn unexpected(step: &str) -> io::Error {
+    refused_at(step, "unexpected control frame")
+}
+
+fn refused_at(step: &str, reason: &str) -> io::Error {
+    io::Error::other(format!(
+        "Mac conversation proof control refused at {step}: {reason}"
+    ))
 }
 
 #[cfg(test)]

@@ -258,6 +258,32 @@ fn fixture() -> (Machine, SealedChallenge) {
     )
 }
 
+// An exclusive channel is the binding. Claude Code adds `_meta` with
+// `claudecode/toolUseId` to each tools/call; it names no thread. A thread
+// claim on that channel stays refused.
+#[test]
+fn conversation_proof_local_claude_reply_accepts_host_metadata_without_a_thread() {
+    let (_, wire) = fixture();
+    let (binding, target) = proof_binding();
+    let sealed = wire.sealed_challenge.clone();
+    let pending = PendingConversationProof {
+        wire,
+        key: [7; 32],
+        binding,
+        target,
+        deadline: Instant::now() + Duration::from_secs(60),
+    };
+    let mut call = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":CONVERSATION_PROOF_TOOL,"arguments":{"sealed_challenge":sealed}
+    }});
+    let matches = |call: &Value| pending.reply_id(&serde_json::to_vec(call).unwrap()).is_ok();
+    assert!(matches(&call));
+    call["params"]["_meta"]["claudecode/toolUseId"] = json!("toolu_fixture");
+    assert!(matches(&call));
+    call["params"]["_meta"]["threadId"] = json!(Uuid::new_v4());
+    assert!(!matches(&call));
+}
+
 #[test]
 fn conversation_proof_local_codex_reply_matches_only_the_host_thread() {
     let (_, wire) = fixture();
