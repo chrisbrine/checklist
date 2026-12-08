@@ -382,10 +382,29 @@ def resolved_process_paths(paths):
         canonical = parents[parent] / path.name
         if path.name == '..':
             canonical = canonical.parent.parent
-        elif canonical.is_symlink():
+        elif observed_link(canonical):
             canonical = canonical.resolve()
         resolved.append(canonical)
     return resolved
+
+
+def observed_link(path):
+    """Whether an observed name is a symlink; an unsearchable parent keeps the name.
+
+    A system file in a directory this user cannot search (for example
+    /private/var/db/analyticsd/events.allowlist) raised EACCES and stopped every
+    retirement. The name stays in the snapshot as observed text, so a name below a
+    bundle root still holds that bundle by prefix. Only a link inside a directory
+    this user cannot search goes unfollowed. A process that opens bundle files
+    through such a link still shows its open files by device and inode identity
+    (lsof D/i, used_items entries); a link named only in process arguments, with
+    no open file, cwd or executable in the bundle, no longer holds it. Other
+    errors stop the scan as before.
+    """
+    try:
+        return path.is_symlink()
+    except PermissionError:
+        return False
 
 
 _SHELL_SYNTAX = re.compile(r'[\'"\\]')

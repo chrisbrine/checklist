@@ -114,6 +114,22 @@ class RetireOldBundlesTests(unittest.TestCase):
             self.assertEqual(retirement.retire([bundle]), 0)
         self.assertFalse(bundle.exists())
 
+    def test_unsearchable_observed_name_neither_stops_scan_nor_hides_bundle_use(self):
+        # 7 Dec 2026: lstat EACCES on /private/var/db/analyticsd/events.allowlist stopped all retirement.
+        bundle = self.bundle('.Checklist-previous-20261020T010000Z-21.app')
+        outside, inside = self.root / 'system-db', bundle / 'Contents/locked'
+        for folder in (outside, inside):
+            folder.mkdir(parents=True)
+            (folder / 'events').write_bytes(b'x')
+            folder.chmod(0)
+            self.addCleanup(folder.chmod, 0o755)
+        with self.assertRaises(PermissionError):  # Python 3.9 Path.is_symlink() raised this; later versions return False.
+            os.lstat(outside / 'events')
+        paths = retirement.resolved_process_paths([str(outside / 'events'), str(inside / 'events')])
+        self.assertEqual(set(paths), {outside / 'events', inside / 'events'})
+        self.assertEqual(retirement.used_items(retirement.ProcessSnapshot([outside / 'events']), [bundle]), set())
+        self.assertEqual(retirement.used_items(retirement.ProcessSnapshot(paths), [bundle]), {bundle})
+
     def test_retire_previous_explicit_path(self):
         bundle = self.bundle('.Checklist-previous-20261020T010000Z-20.app')
         result = self.run_script('--retire-previous', str(bundle))
