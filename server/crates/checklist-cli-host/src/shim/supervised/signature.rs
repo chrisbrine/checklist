@@ -1,4 +1,9 @@
-use std::{ffi::c_void, os::unix::ffi::OsStrExt, path::Path, ptr::null};
+use std::{
+    ffi::{CStr, c_void},
+    os::unix::ffi::OsStrExt,
+    path::Path,
+    ptr::null,
+};
 
 type Cf = *const c_void;
 
@@ -27,6 +32,7 @@ unsafe extern "C" {
     ) -> Cf;
     fn CFStringCreateWithCString(allocator: Cf, value: *const libc::c_char, encoding: u32) -> Cf;
     fn CFRelease(value: Cf);
+    fn CFDateGetAbsoluteTime(date: Cf) -> f64;
 }
 
 #[link(name = "Security", kind = "framework")]
@@ -36,6 +42,7 @@ unsafe extern "C" {
     static kSecCodeInfoUnique: Cf;
     static kSecCodeInfoFlags: Cf;
     static kSecCodeInfoStatus: Cf;
+    static kSecCodeInfoTime: Cf;
     fn SecCodeCopyGuestWithAttributes(host: Cf, attributes: Cf, flags: u32, code: *mut Cf) -> i32;
     fn SecCodeCheckValidity(code: Cf, flags: u32, requirement: Cf) -> i32;
     fn SecCodeCopyStaticCode(code: Cf, flags: u32, static_code: *mut Cf) -> i32;
@@ -115,8 +122,24 @@ pub(super) fn hash(pid: i32, path: &Path) -> Option<[u8; 20]> {
     }
 }
 
+/// The Developer ID clauses shared by the app and its nested CLI: the Apple anchor,
+/// the Developer ID certificate fields, the team, and no debug or injection entitlements.
+macro_rules! developer_id {
+    () => {
+        " and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"M97PTQ2G59\" and !(entitlement[\"com.apple.security.get-task-allow\"] exists) and !(entitlement[\"com.apple.security.cs.disable-library-validation\"] exists) and !(entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] exists) and !(entitlement[\"com.apple.security.cs.disable-executable-page-protection\"] exists) and !(entitlement[\"com.apple.security.cs.allow-unsigned-executable-memory\"] exists)"
+    };
+}
+
+fn requirement(text: &'static str) -> Option<&'static CStr> {
+    CStr::from_bytes_with_nul(text.as_bytes()).ok()
+}
+
 pub(super) fn app_signer(audit: &[u32; 8]) -> Option<()> {
-    let policy = c"identifier \"org.checklist.app\" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"M97PTQ2G59\" and !(entitlement[\"com.apple.security.get-task-allow\"] exists) and !(entitlement[\"com.apple.security.cs.disable-library-validation\"] exists) and !(entitlement[\"com.apple.security.cs.allow-dyld-environment-variables\"] exists) and !(entitlement[\"com.apple.security.cs.disable-executable-page-protection\"] exists) and !(entitlement[\"com.apple.security.cs.allow-unsigned-executable-memory\"] exists)";
+    let policy = requirement(concat!(
+        "identifier \"org.checklist.app\"",
+        developer_id!(),
+        "\0"
+    ))?;
     // SAFETY: CFData copies the complete kernel token. The dictionary borrows
     // its key and value until SecCode resolves that exact guest.
     unsafe {
@@ -147,8 +170,48 @@ pub(super) fn app_signer(audit: &[u32; 8]) -> Option<()> {
     }
 }
 
+const CS_RUNTIME: i32 = 0x10000;
+
+/// Validate a protected on-disk copy of the nested CLI against the Developer ID
+/// requirement on every architecture, with Hardened Runtime. Return its signed
+/// time (seconds since 2001), which only the signer can set.
+pub(super) fn signed_cli(path: &Path) -> Option<f64> {
+    // kSecCSCheckAllArchitectures | kSecCSStrictValidate
+    const FLAGS: u32 = 1 | 16;
+    let policy = requirement(concat!(
+        "identifier \"org.checklist.app.cli\"",
+        developer_id!(),
+        "\0"
+    ))?;
+    let bytes = path.as_os_str().as_bytes();
+    let size = isize::try_from(bytes.len()).ok()?;
+    // SAFETY: Buffers outlive their use. Each created or copied object holds a
+    // retained reference; the signing time is borrowed from the live dictionary.
+    unsafe {
+        let url = Object::create(CFURLCreateFromFileSystemRepresentation(
+            null(),
+            bytes.as_ptr(),
+            size,
+            0,
+        ))?;
+        let code = Object::copy(|out| SecStaticCodeCreateWithPath(url.0, 0, out))?;
+        let text = Object::create(CFStringCreateWithCString(
+            null(),
+            policy.as_ptr(),
+            0x0800_0100,
+        ))?;
+        let requirement = Object::copy(|out| SecRequirementCreateWithString(text.0, 0, out))?;
+        if SecStaticCodeCheckValidity(code.0, FLAGS, requirement.0) != 0 {
+            return None;
+        }
+        let info = Object::copy(|out| SecCodeCopySigningInformation(code.0, 2, out))?;
+        let time = CFDictionaryGetValue(info.0, kSecCodeInfoTime);
+        let hardened = number(&info, kSecCodeInfoFlags)? & CS_RUNTIME != 0;
+        (hardened && !time.is_null()).then(|| CFDateGetAbsoluteTime(time))
+    }
+}
+
 fn hardened_app(guest: &Object) -> Option<()> {
-    const CS_RUNTIME: i32 = 0x10000;
     const CS_VALID: i32 = 0x1;
     const CS_DEBUGGED: i32 = 0x10000000;
     // SAFETY: The Security calls receive retained code objects and return

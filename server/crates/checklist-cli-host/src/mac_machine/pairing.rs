@@ -39,13 +39,7 @@ impl MacStore {
                 Ok(endpoint) => endpoint.check_health().await,
                 Err(reason) => Err(reason.to_owned()),
             };
-            match result {
-                Ok(()) => log_event("server check", &"reachable"),
-                Err(status) if status.starts_with("server returned") => {
-                    log_event("server check failed", &status);
-                }
-                Err(_) => log_event("server check failed", &transport_kind(authority).await),
-            }
+            log_server_check(result, authority).await;
         }
     }
 
@@ -169,14 +163,22 @@ impl MacStore {
         match result {
             Ok(Ok(_)) => {}
             Err(_) => log_event("pairing exchange failed", &"timeout"),
-            Ok(Err(error)) => {
-                log_event("pairing exchange failed", &failure(error));
-                if matches!(error, ClientError::Network) {
-                    // The client error hides the cause; one probe tells TLS trust from connect.
-                    self.check_server().await;
-                }
-            }
+            Ok(Err(error)) => log_event("pairing exchange failed", &failure(error)),
         }
+        if matches!(result, Ok(Err(ClientError::Network))) {
+            // The client error hides the cause; one probe tells TLS trust from connect.
+            self.check_server().await;
+        }
+    }
+}
+
+async fn log_server_check(result: Result<(), String>, authority: Option<String>) {
+    match result {
+        Ok(()) => log_event("server check", &"reachable"),
+        Err(status) if status.starts_with("server returned") => {
+            log_event("server check failed", &status);
+        }
+        Err(_) => log_event("server check failed", &transport_kind(authority).await),
     }
 }
 

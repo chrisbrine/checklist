@@ -53,7 +53,7 @@ impl Launch {
             return Err(refused());
         }
         let stdio = NativeStdio::observe(child.pid, provider.process.pid, Transport::Pipe)
-            .ok_or_else(refused)?;
+            .map_err(|error| io::Error::other(format!("{}: {error}", refused())))?;
         if MacProcess::read(child.pid) != Some(child)
             || observe(provider.process.pid, &provider.binary, &self.account)? != *provider
         {

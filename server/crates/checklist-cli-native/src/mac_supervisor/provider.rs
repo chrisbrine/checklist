@@ -47,22 +47,22 @@ pub(super) struct Desktop<'a>(pub(super) &'a Store);
 impl ProviderLaunchProof for Desktop<'_> {
     fn verify_launch(&self, shim: &ObservedShim) -> io::Result<VerifiedLaunch> {
         let shim_process = &shim.process;
-        let Some(app) = ClaudeLaunch::observe(
+        let app = ClaudeLaunch::observe(
             shim_process.pid,
             (shim_process.uid, shim_process.gid),
             shim_process.started,
             &shim.audit_token,
-        ) else {
-            return Err(io::Error::other(
-                crate::desktop_providers::claude::macos::launch_refusal(
-                    shim_process.pid,
-                    shim_process.uid,
-                    shim_process.gid,
-                    shim_process.started,
-                    &shim_process.executable,
-                ),
-            ));
-        };
+        )
+        .map_err(|reason| {
+            io::Error::other(crate::desktop_providers::claude::macos::launch_refusal(
+                shim_process.pid,
+                shim_process.uid,
+                shim_process.gid,
+                shim_process.started,
+                &shim_process.executable,
+                &reason,
+            ))
+        })?;
         let peer = app.endpoint.peer;
         let (started, code_hash) = app.worker_identity();
         let process = SignedProcess {

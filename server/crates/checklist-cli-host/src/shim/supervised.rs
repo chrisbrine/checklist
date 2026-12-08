@@ -5,6 +5,7 @@ mod lifecycle;
 mod native_host;
 mod peer;
 mod permissions;
+mod self_update;
 mod signature;
 mod socket;
 
@@ -29,6 +30,7 @@ pub use native_host::{
 };
 pub use peer::{PeerPin, pin_digest, socket_pin};
 pub use permissions::{protected_path, reject_extended_acl};
+pub use self_update::{CHECK_INTERVAL, Outcome as UpdateOutcome, Updater};
 
 pub const CLI_PATH: &str = "/Library/ChecklistMachine/checklist";
 pub const SOCKET_PATH: &str = "/Library/ChecklistMachine/supervisor.sock";

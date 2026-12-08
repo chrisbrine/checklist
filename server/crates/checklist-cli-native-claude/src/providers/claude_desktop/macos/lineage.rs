@@ -18,15 +18,16 @@ pub fn launch_refusal(
     gid: u32,
     started: (u64, u64),
     executable: &std::path::Path,
-) -> &'static str {
+    reason: &str,
+) -> String {
     let expected = inspect(pid as u32).filter(|shim| {
         (shim.uid, shim.gid, shim.started, shim.executable.as_path())
             == (uid, gid, started, executable)
     });
     if expected.as_ref().and_then(recognized_worker).is_some() {
-        "Claude worker lineage verified; same-channel sealed proof, live UUID collision admission and native qualification are unavailable"
+        format!("Claude worker lineage verified; launch proof refused: {reason}")
     } else {
-        "protected Mac provider launch proof unavailable"
+        format!("protected Mac provider launch proof refused: {reason}")
     }
 }
 

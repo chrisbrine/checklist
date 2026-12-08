@@ -338,7 +338,7 @@ fn claude_current(
         process.started,
         &shim.audit_token,
     );
-    current.is_some_and(|current| Some(&current) == launch.app.as_ref())
+    current.is_ok_and(|current| Some(&current) == launch.app.as_ref())
         && store.grant(launch).is_ok_and(|current| current == *binding)
 }
 

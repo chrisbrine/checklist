@@ -5,10 +5,14 @@ mod provision;
 mod wake;
 
 use checklist_cli_host::shim::supervised::{
-    CLI_PATH, bind_supervisor, log_event, private_descriptors, signed_process,
+    CHECK_INTERVAL, CLI_PATH, UpdateOutcome, Updater, bind_supervisor, log_event,
+    private_descriptors, signed_process,
 };
 use std::{io, path::Path, sync::Arc, time::Duration};
-use tokio::{task::JoinSet, time::timeout};
+use tokio::{
+    task::JoinSet,
+    time::{Instant, timeout, timeout_at},
+};
 
 pub enum Mode {
     Listen,
@@ -57,6 +61,9 @@ fn require_root(uid: u32, gid: u32) -> io::Result<()> {
 
 async fn listen(store: provision::Store) -> io::Result<()> {
     log_event("supervisor", &"started");
+    let mut updater = Updater::installed();
+    // No workload runs before serving starts, and no pairing exchange has started.
+    update(&mut updater, true);
     // The check only logs; the daemon continues whatever the result.
     tokio::spawn(store.check_server());
     store.await_pairing().await?;
@@ -65,25 +72,53 @@ async fn listen(store: provision::Store) -> io::Result<()> {
     let store = Arc::new(store);
     let _hints = wake::start(Arc::clone(&store));
     let mut workers = JoinSet::new();
+    let mut next_check = Instant::now() + CHECK_INTERVAL;
     loop {
         if workers.len() == 16 {
             let _ = workers.join_next().await;
         }
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => stream,
-            Err(error) => {
-                // A failed accept is transient: keep the socket and wait again.
-                log_event("workload accept failed", &error);
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
+        let Ok(accepted) = timeout_at(next_check, listener.accept()).await else {
+            update(&mut updater, idle(&mut workers));
+            next_check = Instant::now() + CHECK_INTERVAL;
+            continue;
         };
-        let store = Arc::clone(&store);
-        workers.spawn(async move {
-            if let Err(error) = launch::serve(stream, store).await {
-                log_event("workload refused or ended", &error);
-            }
-        });
+        if let Some(stream) = accepted_stream(accepted).await {
+            workers.spawn(serve(stream, Arc::clone(&store)));
+        }
+    }
+}
+
+/// Collect finished workloads, and report whether none is still live.
+fn idle(workers: &mut JoinSet<()>) -> bool {
+    while workers.try_join_next().is_some() {}
+    workers.is_empty()
+}
+
+/// A failed accept is transient: keep the socket, wait briefly and accept again.
+async fn accepted_stream(
+    accepted: io::Result<(tokio::net::UnixStream, tokio::net::unix::SocketAddr)>,
+) -> Option<tokio::net::UnixStream> {
+    match accepted {
+        Ok((stream, _)) => Some(stream),
+        Err(error) => {
+            log_event("workload accept failed", &error);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            None
+        }
+    }
+}
+
+async fn serve(stream: tokio::net::UnixStream, store: Arc<provision::Store>) {
+    if let Err(error) = launch::serve(stream, store).await {
+        log_event("workload refused or ended", &error);
+    }
+}
+
+/// Replace the protected CLI from the signed app when a newer verified copy exists and
+/// no workload is live, then execute it in place.
+fn update(updater: &mut Updater, idle: bool) {
+    if updater.check(idle) == UpdateOutcome::Installed {
+        updater.restart();
     }
 }
 

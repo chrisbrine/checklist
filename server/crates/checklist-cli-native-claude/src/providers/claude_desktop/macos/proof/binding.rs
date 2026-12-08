@@ -42,39 +42,50 @@ impl ClaudeLaunch {
             .1
     }
 
+    /// The error names the failed step. It never carries a secret.
     pub fn observe(
         shim_pid: i32,
         credentials: (u32, u32),
         started: (u64, u64),
         audit_token: &[u32; 8],
-    ) -> Option<Self> {
-        let child = Process::read(u32::try_from(shim_pid).ok()?)?;
-        if !matches_peer(audit_token, (shim_pid, credentials, started), child)
-            || !hardened_shim(shim_pid)
-        {
-            return None;
+    ) -> Result<Self, String> {
+        let child = need(
+            u32::try_from(shim_pid).ok().and_then(Process::read),
+            "the shim process record",
+        )?;
+        if !matches_peer(audit_token, (shim_pid, credentials, started), child) {
+            return Err("the shim does not match its connection audit token".into());
         }
-        let worker = parent(child)?;
-        let code_hash = claude_hash(worker.pid, ClaudeImage::Worker)?;
-        let lineage = lineage(worker, code_hash, parent, claude_hash)?;
-        let stdio = Stdio::observe(child.pid, worker.pid, Transport::Socket)?;
-        let cwd = workspace(child.pid)?;
-        let started_at = worker
-            .started
-            .0
-            .checked_mul(1_000_000)?
-            .checked_add(worker.started.1)?;
-        let endpoint = ProofRelay::observe_endpoint(worker.pid, worker.uid, started_at, &cwd.path)?;
-        let executable = executable(worker.pid)?;
-        if !lineage
-            .iter()
-            .all(|(process, _)| Process::read(process.pid) == Some(*process))
-            || Process::read(child.pid) != Some(child)
-            || workspace(worker.pid).as_ref() != Some(&cwd)
-        {
-            return None;
+        if !hardened_shim(shim_pid) {
+            return Err("the shim is not the Hardened Runtime Checklist binary".into());
         }
-        Some(Self {
+        let worker = need(parent(child), "the direct parent Claude worker")?;
+        let code_hash = need(
+            claude_hash(worker.pid, ClaudeImage::Worker),
+            "the Claude worker signature",
+        )?;
+        let lineage = need(
+            lineage(worker, code_hash, parent, claude_hash),
+            "the signed Claude Desktop lineage",
+        )?;
+        let stdio = Stdio::observe(child.pid, worker.pid, Transport::Socket)
+            .map_err(|error| error.to_string())?;
+        let cwd = need(workspace(child.pid), "the shim workspace")?;
+        let started_at = need(
+            worker
+                .started
+                .0
+                .checked_mul(1_000_000)
+                .and_then(|micros| micros.checked_add(worker.started.1)),
+            "the Claude worker start time",
+        )?;
+        let endpoint = need(
+            ProofRelay::observe_endpoint(worker.pid, worker.uid, started_at, &cwd.path),
+            "the Claude session registry relay endpoint",
+        )?;
+        let executable = need(executable(worker.pid), "the Claude worker executable path")?;
+        unchanged(&lineage, child, &cwd)?;
+        Ok(Self {
             endpoint,
             workspace: cwd,
             worker_executable: executable,
@@ -82,6 +93,31 @@ impl ClaudeLaunch {
             stdio,
         })
     }
+}
+
+fn need<T>(value: Option<T>, step: &str) -> Result<T, String> {
+    value.ok_or_else(|| format!("{step} is unavailable or failed verification"))
+}
+
+/// The lineage, the shim and the worker workspace did not change during the proof.
+fn unchanged(
+    lineage: &[(Process, [u8; 20])],
+    child: Process,
+    cwd: &Workspace,
+) -> Result<(), String> {
+    if !lineage
+        .iter()
+        .all(|(process, _)| Process::read(process.pid) == Some(*process))
+    {
+        return Err("the Claude lineage changed during the proof".into());
+    }
+    if Process::read(child.pid) != Some(child) {
+        return Err("the shim process changed during the proof".into());
+    }
+    if workspace(lineage[0].0.pid).as_ref() != Some(cwd) {
+        return Err("the Claude worker workspace differs from the shim workspace".into());
+    }
+    Ok(())
 }
 
 // The separate desktop dispatch registration has no live shim evidence.
