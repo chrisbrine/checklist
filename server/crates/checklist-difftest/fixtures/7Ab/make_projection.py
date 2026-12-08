@@ -467,6 +467,10 @@ if case == "object-references":
     from object_references import add_object_records
 
     additional_objects = add_object_records(bundle, files, specified, record, at)
+if case == "many-objects":
+    from many_objects import add_many_objects
+
+    many_inventory = add_many_objects(bundle, files, specified, record, ticket, project)
 retired = []
 if case in ("committed-backup", "foreign-backup"):
     backup = "00000000-0000-4000-8000-00000000001b"
@@ -592,6 +596,8 @@ if case == "storage-history":
     ])
 if case == "object-references":
     inventory.extend(additional_objects)
+if case == "many-objects":
+    inventory.extend(many_inventory)
 capture = root / "capture"
 capture.mkdir()
 capture_manifest = dict(storeID="00000000-0000-4000-8000-00000000006a",

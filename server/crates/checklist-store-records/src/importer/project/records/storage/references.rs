@@ -1,7 +1,7 @@
 use super::Record;
 use super::media_links::lookup;
 use crate::importer::{
-    Error, Importer, Result,
+    BATCH_ROWS, Error, Importer, Result,
     bundle::{Blob, Line, Managed, decimal, integer},
     canonical, digest, digest_text,
     measurements::observe,
@@ -42,7 +42,7 @@ impl Importer {
         for entry in self.bundle.managed()? {
             let row = reference_row(db, &entry?, self.destination.incarnation, last).await?;
             rows.extend(row);
-            if rows.len() == 512 {
+            if rows.len() == BATCH_ROWS {
                 insert_rows(db, &std::mem::take(&mut rows), bucket, captured).await?;
             }
         }

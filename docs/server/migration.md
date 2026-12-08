@@ -520,10 +520,26 @@ Set `staging_budget_bytes` in the private operator profile. Provision isolated
 PostgreSQL and Garage volumes with independent capacity limits and leave headroom
 for PostgreSQL WAL, indexes, temporary files, and Garage's storage overhead. The
 importer checks the combined estimated first-pass cost and persists a charge before
-each COPY, projection and upload attempt. The account includes raw and projected
-rows, indexing and spill allowances, staging objects and each final scoped copy.
-Retries keep their earlier charges even when a failed write left no visible object
-or row. A charge that would reach the limit is refused before the write starts.
+each COPY, projection and namespace upload attempt, before the first copy of each
+managed object, and before each retry of a multipart copy with a recorded upload ID.
+The account includes raw and projected rows, indexing and spill allowances, staging
+objects and each final scoped copy. Retries keep their earlier charges even when a
+failed write left no visible object or row. A charge that would reach the limit is
+refused before the write starts.
+Managed objects copy in batches of 512 with at most 16 copies at a time. After the
+first failed copy no new copy of the batch starts. Each started copy finishes before
+the error returns, so a failure in one copy cuts off no copy that has started.
+The importer logs each failed copy with its object key.
+A resumed object is charged again only when its journal entry holds a multipart
+upload ID, because parts of that upload were written. The batch charge commits
+before the importer aborts that upload and clears its ID. A refused charge, or a
+stop between the two steps, keeps the ID, so the next resume charges the object
+again. A resumed entry without an upload ID belongs to a copy that wrote no part,
+or to a small object, which is one PUT. The first charge covers that retry, as it
+covers request retries within one run. A failed small PUT can leave unreferenced
+Garage blocks until Garage collects them; the headroom for Garage's storage overhead
+covers them. Charges are never given back. A `StagingBudget` refusal is final for
+that target: the operator provisions a new disposable target with a larger budget.
 
 Managed bytes stage under `system/imports/<incarnation>/<manifest-sha256>/<sha256>`.
 The importer opens the source read-only under a pinned directory. It reads back

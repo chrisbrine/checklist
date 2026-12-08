@@ -1,5 +1,8 @@
 use super::fixture::{Services, Synthetic, Target};
 
+#[path = "object_batches.rs"]
+mod object_batches;
+
 #[tokio::test]
 async fn object_references_keep_all_media_versions_on_exact_original() {
     let Some(services) = Services::load() else {

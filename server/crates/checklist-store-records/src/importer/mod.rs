@@ -199,6 +199,9 @@ pub struct Importer {
     staging_budget: i64,
 }
 
+/// Rows in one object journal batch or one reference insert statement.
+const BATCH_ROWS: usize = 512;
+
 const MOVE_TIMEOUTS: &[&str] = &[
     "transaction_timeout",
     "statement_timeout",

@@ -2,13 +2,17 @@
 //! concurrent Garage requests and no open transaction during Garage I/O.
 
 use super::{ObjectPhase, observe_stage, require_known_upload};
-use crate::importer::{Error, Importer, Result, bundle, measurements::observe};
+use crate::importer::{BATCH_ROWS, Error, Importer, Result, bundle, measurements::observe};
 use checklist_move_json::{budget::object_charge, limits::get as move_limit};
 use checklist_object_recovery::backups::FileProof;
-use futures_util::{StreamExt, TryStreamExt, stream};
-use std::{collections::HashMap, time::Instant};
+use futures_util::{StreamExt, TryStreamExt, future, stream};
+use object_store::path::Path;
+use std::{
+    collections::HashMap,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
 
-const BATCH: usize = 512;
 const PARALLEL: usize = 16;
 
 /// A journal row: key, digest, length, verified and upload ID.
@@ -17,10 +21,35 @@ type Journal = (String, Vec<u8>, i64, bool, Option<String>);
 struct Item<'a> {
     blob: &'a bundle::Blob,
     key: String,
-    path: object_store::path::Path,
+    path: Path,
     proof: FileProof,
+    journaled: bool,
     verified: bool,
     upload: Option<String>,
+}
+
+impl<'a> Item<'a> {
+    fn new(blob: &'a bundle::Blob, key: String, path: Path, proof: FileProof) -> Self {
+        let (journaled, verified, upload) = (false, false, None);
+        Self {
+            blob,
+            key,
+            path,
+            proof,
+            journaled,
+            verified,
+            upload,
+        }
+    }
+
+    /// Whether a copy of this item needs a new budget charge. A new journal
+    /// row needs one. A resumed row needs one only when an earlier multipart
+    /// attempt received an upload ID, because its parts were written. A small
+    /// object is one atomic PUT, and a row without an upload ID had no part
+    /// written, so the charge of the first reservation covers the retry.
+    fn charged(&self) -> bool {
+        !self.journaled || self.upload.is_some()
+    }
 }
 
 /// Objects waiting for their batch. A repeated key closes the batch first, so
@@ -29,7 +58,13 @@ pub(in crate::importer) struct ObjectBatch<'a>(ObjectPhase, Vec<Item<'a>>);
 
 impl ObjectBatch<'_> {
     pub(in crate::importer) fn new(phase: ObjectPhase) -> Self {
-        Self(phase, Vec::with_capacity(BATCH))
+        Self(phase, Vec::with_capacity(BATCH_ROWS))
+    }
+
+    /// Whether the batch must close before it takes `key`: it is full, or it
+    /// already holds the key.
+    fn closes_before(&self, key: &str) -> bool {
+        self.1.len() == BATCH_ROWS || self.1.iter().any(|item| item.key == key)
     }
 }
 
@@ -50,18 +85,10 @@ impl Importer {
             return Err(Error::Invalid("object exceeds multipart part limit"));
         }
         let path = self.objects.path(&key)?;
-        if batch.1.len() == BATCH || batch.1.iter().any(|item| item.key == key) {
+        if batch.closes_before(&key) {
             self.finish_objects(batch).await?;
         }
-        let (verified, upload) = (false, None);
-        batch.1.push(Item {
-            blob,
-            key,
-            path,
-            proof,
-            verified,
-            upload,
-        });
+        batch.1.push(Item::new(blob, key, path, proof));
         Ok(())
     }
 
@@ -87,6 +114,24 @@ impl Importer {
         if copies.iter().any(|item| item.verified) || (!copies.is_empty() && mode != "importing") {
             return Err(Error::Conflict("previously verified object is missing"));
         }
+        let unmarked = found.iter().filter(|(item, _)| !item.verified);
+        let mut marks: Vec<&str> = unmarked.map(|(item, _)| item.key.as_str()).collect();
+        let started = Instant::now();
+        self.reserve_objects(&copies).await?;
+        self.abort_uploads(&copies).await?;
+        self.copy_all(&copies, phase).await?;
+        observe_stage(phase, started, |stats| &mut stats.initial_object_copy);
+        let started = Instant::now();
+        marks.extend(copies.iter().map(|item| item.key.as_str()));
+        self.mark_verified(&marks).await?;
+        observe_stage(phase, started, |stats| &mut stats.initial_object_verify);
+        Ok(())
+    }
+
+    /// Abort the earlier multipart upload of each copy and clear its ID. The
+    /// caller commits the batch charge first, so a refused charge, or a stop
+    /// before this step, keeps the ID and the next resume charges again.
+    async fn abort_uploads(&self, copies: &[&Item<'_>]) -> Result<()> {
         for (item, id) in copies
             .iter()
             .filter_map(|item| Some((item, item.upload.as_ref()?)))
@@ -95,25 +140,34 @@ impl Importer {
             self.record_upload(&item.key, None, false).await?;
             observe(|stats| stats.s3_retries += 1);
         }
-        let unmarked = found.iter().filter(|(item, _)| !item.verified);
-        let mut marks: Vec<&str> = unmarked.map(|(item, _)| item.key.as_str()).collect();
-        let started = Instant::now();
-        self.reserve_objects(&copies).await?;
-        stream::iter(&copies)
+        Ok(())
+    }
+
+    /// Copy every object, with at most `PARALLEL` copies at a time. After the
+    /// first error no new copy starts, and each started copy finishes before
+    /// the error returns, so no dropped copy leaves a multipart initiation
+    /// marker without its upload ID. Each failed copy is logged with its key.
+    async fn copy_all(&self, copies: &[&Item<'_>], phase: ObjectPhase) -> Result<()> {
+        let failed = &AtomicBool::new(false);
+        let errors: Vec<Error> = stream::iter(copies)
+            .take_while(|_| future::ready(!failed.load(Ordering::Relaxed)))
             .map(|item| async move {
-                let source = self.bundle.root.file(&item.blob.path)?;
-                self.copy_object(&item.path, item.proof, source, phase)
-                    .await
+                let error = self.copy_item(item, phase).await.err()?;
+                failed.store(true, Ordering::Relaxed);
+                eprintln!("object copy {} failed: {error}", item.key);
+                Some(error)
             })
             .buffer_unordered(PARALLEL)
-            .try_collect::<()>()
-            .await?;
-        observe_stage(phase, started, |stats| &mut stats.initial_object_copy);
-        let started = Instant::now();
-        marks.extend(copies.iter().map(|item| item.key.as_str()));
-        self.mark_verified(&marks).await?;
-        observe_stage(phase, started, |stats| &mut stats.initial_object_verify);
-        Ok(())
+            .filter_map(future::ready)
+            .collect()
+            .await;
+        errors.into_iter().next().map_or(Ok(()), Err)
+    }
+
+    async fn copy_item(&self, item: &Item<'_>, phase: ObjectPhase) -> Result<()> {
+        let source = self.bundle.root.file(&item.blob.path)?;
+        self.copy_object(&item.path, item.proof, source, phase)
+            .await
     }
 
     /// Read the journal row of each object.
@@ -153,7 +207,7 @@ impl Importer {
             return Ok(());
         }
         let mut charge = 0i64;
-        for item in copies {
+        for item in copies.iter().filter(|item| item.charged()) {
             let next = object_charge(item.proof.bytes as i64)?;
             charge = charge.checked_add(next).ok_or(Error::StagingBudget)?;
         }
@@ -204,6 +258,10 @@ fn check_journal(item: &mut Item<'_>, row: Option<Journal>) -> Result<()> {
         return Err(Error::Conflict("object journal digest or length"));
     }
     require_known_upload(upload.as_deref())?;
-    (item.verified, item.upload) = (verified, upload);
+    (item.journaled, item.verified, item.upload) = (true, verified, upload);
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "batch_tests.rs"]
+mod tests;

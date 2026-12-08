@@ -285,12 +285,23 @@ async fn release_upgrade_protection(
         assert!(kept(&planned, pre_upgrade, "protected_upgrade"));
         assert!(kept(&planned, newest, "newest"));
         assert_protected_prune_plan(f, &planned, old).await;
-        let result = complete(submit(f, service, Method::Pin, release.clone()).await);
-        if protection == "historical" {
-            assert!(result["upgrade_protection"].is_null());
-        } else {
-            assert_eq!(result["upgrade_protection"], protection);
+        if protection != "historical" {
+            // Only historical protection can be retired; the row keeps the rest.
+            let signed = sign_command(f, Method::Pin.name(), None, &release).await;
+            let token = &f.owner.access_token;
+            let refused = api::submit(
+                service,
+                token,
+                None,
+                Method::Pin,
+                &release,
+                signed.mutation(),
+            );
+            error_code(refused.await, "CONFLICT");
+            continue;
         }
+        let result = complete(submit(f, service, Method::Pin, release.clone()).await);
+        assert!(result["upgrade_protection"].is_null());
     }
     assert_eq!(preview(f).await["prune_count"], 2);
 }

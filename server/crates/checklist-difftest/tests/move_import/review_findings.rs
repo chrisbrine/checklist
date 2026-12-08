@@ -576,13 +576,16 @@ async fn persistent_budget_refuses_repeated_multipart_attempts_before_the_limit(
     let charged = target.scalar::<i64>(reservation).await;
     fs::rename(&file, source.root.join("failed-managed-bytes")).unwrap();
     fs::rename(&original, &file).unwrap();
-    assert!(matches!(
-        target.open_with_budget(&source, limit).stage().await,
-        Err(Error::StagingBudget)
-    ));
-    assert!(!target.scalar::<bool>(pending_upload).await);
+    // A refused charge keeps the upload ID, so the next resume is refused too.
+    for _ in 0..2 {
+        assert!(matches!(
+            target.open_with_budget(&source, limit).stage().await,
+            Err(Error::StagingBudget)
+        ));
+        assert!(target.scalar::<bool>(pending_upload).await);
+        assert_eq!(target.scalar::<i64>(reservation).await, charged);
+    }
     assert!(charged < limit);
-    assert_eq!(target.scalar::<i64>(reservation).await, charged);
     assert_eq!(target.mode().await, "importing");
     source.verify_source_unchanged();
 }
