@@ -1,3 +1,4 @@
+mod backup_schedule;
 mod startup;
 mod transfer_profile;
 use super::{
@@ -185,6 +186,7 @@ fn operation_services(
         retention: Retention::new(worker_store.clone(), worker_identity.clone(), verifier),
         transfer: ProjectTransfer::new(worker_store.clone(), worker_identity.clone()),
         stages,
+        backup_schedule: settings.backup_schedule()?,
     })
 }
 
@@ -321,6 +323,7 @@ async fn workers(
     let day = Duration::from_secs(24 * 60 * 60);
     let mut partitions = tokio::time::interval_at(tokio::time::Instant::now() + day, day);
     partitions.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut schedule = backup_schedule::ScheduleTurns::new(services.backup_schedule);
     loop {
         let (maintenance_due, partitions_due) = tokio::select! {
             _ = timer.tick() => (false, false),
@@ -339,7 +342,7 @@ async fn workers(
             prepare_partitions(&store).await;
         }
         if maintenance_due {
-            maintenance_turn(&store).await;
+            maintenance_turn(&store, &mut schedule).await;
         }
     }
 }
@@ -388,10 +391,11 @@ async fn prepare_partitions(store: &Store) {
     }
 }
 
-async fn maintenance_turn(store: &Store) {
+async fn maintenance_turn(store: &Store, schedule: &mut backup_schedule::ScheduleTurns) {
     if let Err(error) = store.rearm_backup_waiters().await {
         backup_wake_refused(error);
     }
+    schedule.run(store).await;
     if let Err(error) = store.retention_scan_turn().await {
         retention_scan_refused(error);
     }

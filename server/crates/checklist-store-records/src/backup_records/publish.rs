@@ -20,7 +20,7 @@ struct Published {
     command_id: String,
     intent: Value,
     issuer: Option<String>,
-    issuer_kind: Option<String>,
+    origin: Option<String>,
 }
 
 pub struct VerifiedBackup {
@@ -63,9 +63,9 @@ pub async fn publish_verified_backup(
         "captured_at": published.created_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
         "verified_at": published.verified_at.format(&Rfc3339).map_err(|_| Error::Conflict)?,
     });
-    let (origin, session) = match published.issuer_kind.as_deref() {
-        Some("agent_session") => ("agent", published.issuer.as_deref().ok_or(Error::Conflict)?),
-        Some("owner_device") => ("human_ui", ""),
+    let (origin, session) = match published.origin.as_deref() {
+        Some("agent") => ("agent", published.issuer.as_deref().ok_or(Error::Conflict)?),
+        Some(origin @ ("human_ui" | "service")) => (origin, ""),
         _ => return Err(Error::Conflict),
     };
     let proof = published.intent["owner_proof_id"]

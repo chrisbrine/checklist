@@ -156,14 +156,13 @@ impl Authorize for Policy {
 
 impl Policy {
     fn from_binding(binding: &PrivateBinding) -> Result<Self, Error> {
-        let method = PRIVATE_METHODS
-            .iter()
-            .copied()
-            .find(|&name| name == binding.method)
-            .ok_or(Error::NotFound)?;
+        let Some(&method) = PRIVATE_METHODS.iter().find(|&&name| name == binding.method) else {
+            return Err(Error::NotFound);
+        };
         let audience = match binding.kind.as_str() {
             "owner_device" => Audience::Owner,
             "agent_session" => Audience::Agent,
+            "setup" if service::is_service_backup(&binding.principal, method) => Audience::Machine,
             _ => return Err(Error::Unauthorized),
         };
         Ok(Self {
@@ -180,9 +179,50 @@ impl Policy {
 }
 impl PrivatePolicy for Policy {
     fn caller(&self) -> Caller<'_> {
-        caller(&self.subject)
+        let machine = self.subject.audience() == Audience::Machine;
+        service::private_caller(caller(&self.subject), machine)
     }
     fn method(&self) -> &'static str {
         self.method
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding(principal: &str, method: &str) -> PrivateBinding {
+        PrivateBinding {
+            project: None,
+            grant: None,
+            method: method.into(),
+            principal: principal.into(),
+            issuer: String::new(),
+            kind: "setup".into(),
+            generation: 0,
+            epoch: 3,
+        }
+    }
+
+    #[test]
+    fn only_the_schedule_principal_runs_a_setup_backup() {
+        let policy =
+            Policy::from_binding(&binding(service::SERVICE_BACKUP_PRINCIPAL, "backup_create"));
+        assert!(matches!(
+            policy.as_ref().map(PrivatePolicy::caller),
+            Ok(Caller::Setup {
+                principal: service::SERVICE_BACKUP_PRINCIPAL,
+                authority_epoch: 3
+            })
+        ));
+        for refused in [
+            binding("service:other", "backup_create"),
+            binding(service::SERVICE_BACKUP_PRINCIPAL, "restore_create"),
+        ] {
+            assert!(matches!(
+                Policy::from_binding(&refused),
+                Err(Error::Unauthorized)
+            ));
+        }
     }
 }

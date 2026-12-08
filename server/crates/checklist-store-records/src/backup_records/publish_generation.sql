@@ -12,4 +12,6 @@ JOIN checklist.objects m ON m.id=$2 AND m.bucket_role='operator_recovery'
 WHERE o.id=$1 AND o.method='backup_create' AND o.state='running'
   AND g.id=b.backup_id AND g.state='capturing' AND b.source_snapshot_digest IS NOT NULL
 RETURNING g.created_at,g.verified_at,o.project_id::text AS project,o.principal::text,o.command_id::text,
-          o.intent,r.details#>>'{identity,issuer}' AS issuer,r.details#>>'{identity,kind}' AS issuer_kind
+          o.intent,r.details#>>'{identity,issuer}' AS issuer,
+          CASE r.details#>>'{identity,kind}' WHEN 'agent_session' THEN 'agent'
+              WHEN 'owner_device' THEN 'human_ui' WHEN 'setup' THEN 'service' END AS origin

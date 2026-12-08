@@ -18,6 +18,7 @@ pub struct OperationServices {
     pub retention: Retention,
     pub transfer: ProjectTransfer,
     pub stages: Option<ObjectStageReader>,
+    pub backup_schedule: Option<super::BackupSchedule>,
 }
 
 use crate::queues::Lease;

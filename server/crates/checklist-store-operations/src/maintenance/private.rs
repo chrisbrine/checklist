@@ -17,8 +17,8 @@ pub struct PrivateBinding {
 pub async fn private_binding(db: &mut PgConnection, id: Uuid) -> Result<PrivateBinding, Error> {
     sqlx::query_as(
             "SELECT o.project_id::text AS project,o.grant_generation::bigint AS grant,o.method,o.principal::text,
-                 r.details#>>'{identity,issuer}' AS issuer,r.details#>>'{identity,kind}' AS kind,
-                 (r.details#>>'{identity,generation}')::bigint AS generation,
+                 coalesce(r.details#>>'{identity,issuer}','') AS issuer,r.details#>>'{identity,kind}' AS kind,
+                 coalesce((r.details#>>'{identity,generation}')::bigint,0) AS generation,
                  (r.details#>>'{identity,authority_epoch}')::bigint AS epoch
              FROM checklist.operations o JOIN checklist.internal_receipts r
                ON r.id='operation-authority:'||o.id::text AND r.family='operation_authority'

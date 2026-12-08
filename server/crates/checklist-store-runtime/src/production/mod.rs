@@ -10,4 +10,4 @@ pub use health::Health;
 pub use operations::OperationServices;
 pub(crate) use operations::{production_method, retention_method, transfer_method};
 pub use private_operations::PrivateOperation;
-pub use retention::recheck_retention_object;
+pub use retention::{BackupSchedule, Started, recheck_retention_object};

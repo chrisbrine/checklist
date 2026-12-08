@@ -648,6 +648,15 @@ The rule can become active through a fresh signed answer followed by apply or
 through a separately signed owner Settings write. Destination approval and rule
 approval are distinct decisions.
 
+## Scheduled backup principal
+
+The server-internal setup principal `service:backup-schedule` admits only the
+installation-wide `backup_create`, and only when `backup_interval_hours` is set.
+No HTTP or MCP route can act as it. Its operation-authority receipt has the kind
+`setup` and the current authority epoch; an epoch rotation refuses a queued run.
+The private worker runs a `setup` binding only for this principal and method.
+Restore, prune, export and retention consent stay with the owner.
+
 ## Credentials and recovery
 
 Use opaque 256-bit random access and refresh tokens. Prefix by audience and carry a random

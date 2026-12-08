@@ -272,6 +272,18 @@ its temporary database and staging directory. An interrupted copy stays private
 for operator inspection. The worker reconciles terminal source holds after the
 prior restore no longer uses the backup.
 
+Scheduled backups: when the API settings have `backup_interval_hours` (1 to
+168; production uses 24), the HTTP process checks every 30 seconds. It admits one
+ordinary installation-wide `backup_create` as the setup principal
+`service:backup-schedule` when no `backup_create` is queued or running, the
+newest complete verified generation started at least one interval ago, and the
+last scheduled attempt is at least 1 hour old. The private worker runs it like an
+owner backup and records `origin=service`. A failed capture keeps its failure
+code in backup attention. Every failed attempt, interrupted attempts included,
+waits 1 hour, and the next attempt logs its code. A refused check pauses the
+checks for 1 hour in memory and logs one warning. Without the setting the
+server starts no backup.
+
 Application ingress uses separate external files for the identity verifier, command
 admission and cursor keys. Set `identity_key_file`, `admission_key_file` and
 `cursor_key_file` together. Pin `server_id` and `store_incarnation` on a network

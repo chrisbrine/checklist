@@ -1,6 +1,6 @@
 use crate::{Error, Store};
 use checklist_store_production_service::production as service;
-pub use service::recheck_retention_object;
+pub use service::{BackupSchedule, Started, recheck_retention_object};
 use uuid::Uuid;
 impl Store {
     pub async fn automatic_clear_turn(
@@ -17,5 +17,8 @@ impl Store {
     }
     pub async fn retention_scan_turn(&self) -> Result<(), Error> {
         service::retention_scan_turn(&self.primary).await
+    }
+    pub async fn service_backup(&self, plan: BackupSchedule) -> Result<Option<Started>, Error> {
+        service::service_backup_turn(&self.primary, &self.admission, plan).await
     }
 }

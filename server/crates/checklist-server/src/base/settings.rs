@@ -1,4 +1,5 @@
 use axum::http::uri::Authority;
+use checklist_store_runtime::production::BackupSchedule;
 use figment::{
     Figment,
     providers::{Env, Format, Toml},
@@ -65,6 +66,7 @@ pub(super) struct Settings {
     pub backup_age_identity_file: Option<PathBuf>,
     pub backup_pg_dump: Option<PathBuf>,
     pub backup_pg_service_file: Option<PathBuf>,
+    backup_interval_hours: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -124,6 +126,7 @@ impl Default for Settings {
             backup_age_identity_file: None,
             backup_pg_dump: None,
             backup_pg_service_file: None,
+            backup_interval_hours: None,
         }
     }
 }
@@ -141,7 +144,17 @@ impl Settings {
             .extract()
             .map_err(|_| "invalid server configuration")?;
         settings.validate()?;
+        settings.backup_schedule()?;
         Ok(settings)
+    }
+
+    /// The API server admits a scheduled verified backup at this interval.
+    pub(super) fn backup_schedule(&self) -> Result<Option<BackupSchedule>, &'static str> {
+        self.backup_interval_hours
+            .map(|hours| {
+                BackupSchedule::every_hours(hours).ok_or("backup interval must be 1 to 168 hours")
+            })
+            .transpose()
     }
 
     fn validate(&self) -> Result<(), &'static str> {
@@ -365,5 +378,23 @@ mod tests {
         );
         assert!(approved_compose_address([internal, external].into_iter()).is_err());
         assert!(approved_compose_address([].into_iter()).is_err());
+    }
+
+    #[test]
+    fn backup_interval_is_optional_and_bounded() {
+        let parse = |toml: &str| {
+            Figment::new()
+                .merge(Toml::string(toml))
+                .extract::<Settings>()
+                .unwrap()
+                .backup_schedule()
+        };
+        assert_eq!(parse(""), Ok(None));
+        assert_eq!(
+            parse("backup_interval_hours = 24"),
+            Ok(BackupSchedule::every_hours(24))
+        );
+        assert!(parse("backup_interval_hours = 0").is_err());
+        assert!(parse("backup_interval_hours = 169").is_err());
     }
 }

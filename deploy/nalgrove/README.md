@@ -549,7 +549,15 @@ cargo test --locked -p checklist-difftest --test deployed_edge
 
 ## Back up, stop, and roll back
 
-From an enrolled owner request, issue `POST /v1/commands/backup_create`
+The API server starts a verified backup every 24 hours when its slot's
+`server.toml` has `backup_interval_hours = 24` (see the architecture notes).
+Add the line with `prepare-object-release.py --backup-interval-hours 24` for the
+first release whose server accepts it. An older server refuses the setting and
+does not start. Later slots carry it forward. Before the second scheduled
+backup, pin or protect any generation you want to keep as a fixed rollback
+point: with `keep_count = 2`, retention removes older verified generations.
+
+For an extra backup, from an enrolled owner request, issue `POST /v1/commands/backup_create`
 using the normal Checklist signing and command admission. Wait for the
 returned operation and verify the scoped backup receipt via
 `GET /v1/backups/{backup_id}`. The worker owns capture and readback
