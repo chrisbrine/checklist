@@ -14,7 +14,12 @@ use paths::{Directory, c_name};
 use ring::digest;
 use serde::Serialize;
 use sqlite::Database;
-use std::{ffi::OsStr, io, path::PathBuf, process::ExitCode};
+use std::{
+    ffi::OsStr,
+    io,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 type Error = Box<dyn std::error::Error>;
 type Result<T> = std::result::Result<T, Error>;
@@ -42,12 +47,28 @@ fn move_command() -> Command {
             required_option("exporter-build", "EXPORTER_BUILD")
                 .help("Exact build identifier from the exporter build hand-in"),
         );
+    let archive =
+        Command::new("archive")
+            .about("Convert an owner-selected Swift backup folder into an isolated restore bundle")
+            .arg(required_path("capture", "CAPTURE").help(
+                "Completed Swift backup directory. All components must be actual directories",
+            ))
+            .arg(
+                required_path("selection", "SELECTION")
+                    .help("Owner archive selection document outside the backup folder"),
+            )
+            .arg(required_path("output", "OUTPUT").help("New directory outside the backup folder"))
+            .arg(
+                required_option("exporter-build", "EXPORTER_BUILD")
+                    .help("Exact build identifier of this exporter"),
+            );
     Command::new(env!("CARGO_PKG_NAME"))
         .bin_name("checklist move")
         .about("Offline move tools")
         .subcommand_required(true)
         .arg_required_else_help(true)
         .subcommand(export)
+        .subcommand(archive)
 }
 
 /// Handle the offline move command after the private import dispatcher.
@@ -59,23 +80,19 @@ pub fn dispatch_export() -> Option<ExitCode> {
     }
     let mut matches =
         move_command().get_matches_from(std::iter::once("checklist move".into()).chain(args));
-    let (_, mut command) = matches
-        .remove_subcommand()
-        .expect("required export command");
-    let capture = command
+    let (name, mut command) = matches.remove_subcommand().expect("required move command");
+    let root: PathBuf = command
         .remove_one("capture")
         .expect("required verified capture");
-    let fence = command.remove_one("fence").expect("required source fence");
-    let fence_sha256: String = command
-        .remove_one("fence-sha256")
-        .expect("required fence digest");
     let output = command
         .remove_one("output")
         .expect("required output directory");
     let exporter_build: String = command
         .remove_one("exporter-build")
         .expect("required exporter build");
-    let result = export(capture, fence, &fence_sha256, output, &exporter_build);
+    let result = check_build(&exporter_build)
+        .and_then(|()| open_capture(&name, &mut command, &root))
+        .and_then(|capture| export(capture, output, &exporter_build));
     Some(match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -87,13 +104,21 @@ pub fn dispatch_export() -> Option<ExitCode> {
     })
 }
 
-fn export(
-    root: PathBuf,
-    fence: PathBuf,
-    fence_digest: &str,
-    output: PathBuf,
-    build: &str,
-) -> Result<()> {
+fn open_capture(name: &str, command: &mut clap::ArgMatches, root: &Path) -> Result<Capture> {
+    if name == "archive" {
+        let selection: PathBuf = command
+            .remove_one("selection")
+            .expect("required owner archive selection");
+        return Capture::open_archive(root, &selection);
+    }
+    let fence: PathBuf = command.remove_one("fence").expect("required source fence");
+    let fence_sha256: String = command
+        .remove_one("fence-sha256")
+        .expect("required fence digest");
+    Capture::open(root, &fence, &fence_sha256)
+}
+
+fn check_build(build: &str) -> Result<()> {
     if build.is_empty()
         || build.len() > 128
         || !build
@@ -102,7 +127,10 @@ fn export(
     {
         return Err(refusal("invalid exporter build identifier"));
     }
-    let capture = Capture::open(&root, &fence, fence_digest)?;
+    Ok(())
+}
+
+fn export(capture: Capture, output: PathBuf, build: &str) -> Result<()> {
     let db = Database::open(&capture.database.file)?;
     capture.verify_identity(&db)?;
     let output = Directory::new_output(&output, &capture.root)?;

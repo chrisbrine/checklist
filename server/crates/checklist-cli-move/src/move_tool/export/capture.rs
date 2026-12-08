@@ -95,7 +95,20 @@ pub(super) struct Capture {
 impl Capture {
     pub(super) fn open(root: &Path, fence: &Path, fence_digest: &str) -> Result<Self> {
         let root = Directory::open(root)?;
-        let (fence_file, fence) = open_fence(&root, fence, fence_digest)?;
+        let source = open_fence(&root, fence, fence_digest)?;
+        Self::with_source(root, source)
+    }
+
+    /// Open a completed Swift backup folder that the owner selected for restore.
+    /// The owner archive selection supplies the same four source values as an
+    /// operator fence, so every identity check below stays the same.
+    pub(super) fn open_archive(root: &Path, selection: &Path) -> Result<Self> {
+        let root = Directory::open(root)?;
+        let source = open_selection(&root, selection)?;
+        Self::with_source(root, source)
+    }
+
+    fn with_source(root: Directory, (fence_file, fence): (Pinned, Fence)) -> Result<Self> {
         let capture_time = parse_time(&fence.captured_at)?;
         let (manifest_file, manifest, manifest_sha256) =
             open_manifest(&root, &fence, capture_time)?;
@@ -216,6 +229,39 @@ fn open_fence(root: &Directory, fence: &Path, fence_digest: &str) -> Result<(Pin
         return Err(refusal("unsupported source fence"));
     }
     Ok((fence_file, fence))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Selection {
+    format: String,
+    version: u32,
+    selection_id: Uuid,
+    source_incarnation: Uuid,
+    source_manifest_sha256: String,
+    captured_at: String,
+}
+
+fn open_selection(root: &Directory, selection: &Path) -> Result<(Pinned, Fence)> {
+    let file = Directory::distinct_file(selection, root)?;
+    let selection: Selection = serde_json::from_slice(&file.bounded(4096)?)?;
+    if selection.format != "checklist-archive-selection"
+        || selection.version != 1
+        || selection.selection_id.is_nil()
+        || selection.source_incarnation.is_nil()
+        || !is_digest(&selection.source_manifest_sha256)
+    {
+        return Err(refusal("unsupported owner archive selection"));
+    }
+    let fence = Fence {
+        format: selection.format,
+        version: selection.version,
+        fence_id: selection.selection_id,
+        source_incarnation: selection.source_incarnation,
+        source_manifest_sha256: selection.source_manifest_sha256,
+        captured_at: selection.captured_at,
+    };
+    Ok((file, fence))
 }
 
 fn open_manifest(

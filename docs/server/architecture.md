@@ -67,7 +67,7 @@ store or routes the action to a different server.
 | checklist-cli-native-codex | Codex CLI and desktop observations and capability checks | checklist-cli-native-claude, checklist-cli-native-proof, checklist-client |
 | checklist-cli-native-proof | Shared desktop lifecycle proof and macOS process observations | checklist-client |
 | checklist-cli-capture | Source capture and machine-signed registration | checklist-client, dev:checklist-client |
-| checklist-cli-move | Offline legacy store export and migration import. | checklist-move-json |
+| checklist-cli-move | Offline legacy store export, owner archive conversion and migration import. | checklist-move-json |
 | checklist-move-json | Exact numeric JSON for legacy move export, staging and projection. |  |
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |

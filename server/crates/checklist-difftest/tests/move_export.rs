@@ -1,4 +1,5 @@
 mod move_export {
+    mod archive;
     mod descriptor_regression;
     pub(super) mod fixture;
     mod regressions;

@@ -127,6 +127,34 @@ impl Fixture {
         self.verify_source_unchanged();
     }
 
+    /// The owner archive selection that names the same source as the fixture fence.
+    pub(crate) fn selection(&self) -> Value {
+        let fence: Value =
+            serde_json::from_slice(&fs::read(self.root.join("fence.json")).unwrap()).unwrap();
+        serde_json::json!({
+            "format": "checklist-archive-selection", "version": 1,
+            "selection_id": fence["fence_id"], "source_incarnation": fence["source_incarnation"],
+            "source_manifest_sha256": fence["source_manifest_sha256"],
+            "captured_at": fence["captured_at"],
+        })
+    }
+
+    /// Run `checklist move archive` with `selection` written outside the capture.
+    pub(crate) fn archive(&self, output: &str, selection: &Value) -> Output {
+        let path = self.root.join(format!("{output}-selection.json"));
+        fs::write(&path, serde_json::to_vec(selection).unwrap()).unwrap();
+        Command::new(binary())
+            .args(["move", "archive", "--capture"])
+            .arg(self.root.join("capture"))
+            .arg("--selection")
+            .arg(path)
+            .arg("--output")
+            .arg(self.root.join(output))
+            .args(["--exporter-build", "7Aa-fixture-build"])
+            .output()
+            .unwrap()
+    }
+
     pub(crate) fn rows(&self, output: &str, name: &str) -> Vec<Value> {
         let path = self
             .root
