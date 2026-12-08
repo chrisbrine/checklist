@@ -34,7 +34,7 @@ use std::{
 use uuid::Uuid;
 
 use checklist_object_operations::{StorageError, backups::ExactStorage};
-use checklist_store_records::backup_records::attention::record_capture_failure;
+use checklist_store_backup_records::attention::record_capture_failure;
 
 pub struct WorkerStorage {
     pub managed: ExactStorage,

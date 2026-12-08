@@ -4,11 +4,11 @@
 use crate::identity::StrictJson;
 use checklist_domain::backup_records::Method;
 use checklist_store_admission::Receipt;
+#[cfg(feature = "difftest-fixture")]
+use checklist_store_backup_records::validation::validate;
 use checklist_store_core::AuthError;
 #[cfg(feature = "difftest-fixture")]
 use checklist_store_core::Error;
-#[cfg(feature = "difftest-fixture")]
-use checklist_store_records::backup_records::validation::validate;
 use checklist_store_runtime::{backup_records::BackupRecords, identity::Mutation};
 use serde_json::Value;
 

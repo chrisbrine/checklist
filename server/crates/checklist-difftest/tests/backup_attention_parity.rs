@@ -4,7 +4,7 @@
 pub mod identity_fixture;
 
 use checklist_store_admission::{ReceiptOutcome, Terminal};
-use checklist_store_records::backup_records::attention::record_capture_failure;
+use checklist_store_backup_records::attention::record_capture_failure;
 use checklist_store_runtime::backup_records::BackupRecords;
 use identity_fixture::{Fixture, OWNER_ID, PROJECT, sign_command};
 use serde_json::{Value, json};

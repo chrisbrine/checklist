@@ -1,0 +1,21 @@
+[package]
+name = "checklist-store-backup-records"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-domain = { path = "../checklist-domain" }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
+checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-core = { path = "../checklist-store-core" }
+checklist-store-events = { path = "../checklist-store-events" }
+checklist-store-queues = { path = "../checklist-store-queues" }
+serde.workspace = true
+serde_json.workspace = true
+sqlx = { workspace = true, features = ["uuid", "time", "json"] }
+time.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

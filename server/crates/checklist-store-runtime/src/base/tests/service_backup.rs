@@ -1,7 +1,7 @@
 use super::*;
 use crate::production::BackupSchedule;
 use checklist_domain::identity::Digest;
-use checklist_store_records::backup_records::VerifiedBackup;
+use checklist_store_backup_records::VerifiedBackup;
 use checklist_store_records_service::backup_records::publish_verified_backup;
 
 #[tokio::test]

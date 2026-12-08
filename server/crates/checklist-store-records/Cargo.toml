@@ -6,11 +6,10 @@ rust-version.workspace = true
 
 [dependencies]
 checklist-move-json = { path = "../checklist-move-json" }
-checklist-store-events = { path = "../checklist-store-events" }
-checklist-store-queues = { path = "../checklist-store-queues" }
 checklist-domain = { path = "../checklist-domain" }
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 checklist-store-core = { path = "../checklist-store-core" }
 futures-util.workspace = true
 object_store.workspace = true

@@ -133,16 +133,7 @@ impl Synthetic {
     }
 
     fn archive_root(root: PathBuf) -> Self {
-        let fence: serde_json::Value =
-            serde_json::from_slice(&fs::read(root.join("fence.json")).unwrap()).unwrap();
-        let selection = serde_json::json!({
-            "format": "checklist-archive-selection",
-            "version": 1,
-            "selection_id": fence["fence_id"],
-            "source_incarnation": fence["source_incarnation"],
-            "source_manifest_sha256": fence["source_manifest_sha256"],
-            "captured_at": fence["captured_at"],
-        });
+        let selection = selection_of(&root.join("fence.json"));
         let path = root.join("selection.json");
         fs::write(&path, serde_json::to_vec(&selection).unwrap()).unwrap();
         let bundle = root.join("output");
@@ -168,6 +159,11 @@ impl Synthetic {
             fence,
             &["capture/manifest.json", "selection.json"],
         )
+    }
+
+    /// An owner archive selection that names this fixture's fence values.
+    pub(super) fn fence_selection(&self) -> serde_json::Value {
+        selection_of(&self.fence)
     }
 
     pub(super) fn selection(&self) -> serde_json::Value {
@@ -540,4 +536,16 @@ impl Target {
             expires_at: self.expiry.clone(),
         }
     }
+}
+
+fn selection_of(fence: &Path) -> serde_json::Value {
+    let fence: serde_json::Value = serde_json::from_slice(&fs::read(fence).unwrap()).unwrap();
+    serde_json::json!({
+        "format": "checklist-archive-selection",
+        "version": 1,
+        "selection_id": fence["fence_id"],
+        "source_incarnation": fence["source_incarnation"],
+        "source_manifest_sha256": fence["source_manifest_sha256"],
+        "captured_at": fence["captured_at"],
+    })
 }

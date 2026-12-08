@@ -1,5 +1,6 @@
 use super::{
     Destination, Digest, Error, Importer, Result, canonical, digest, digest_text, files::Root,
+    parse,
 };
 use checklist_move_json::source::{FENCE_FORMAT, SELECTION_FORMAT, Statement, fingerprint_scope};
 use ring::digest::{Context, SHA256};
@@ -288,7 +289,12 @@ impl SourceFence {
         let bytes = marker_bytes(&mut file, expected)?;
         let statement = Marker::parse(&bytes, FENCE_FORMAT, Uuid::is_nil)
             .or_else(|_| Marker::parse(&bytes, SELECTION_FORMAT, Uuid::is_nil))
-            .map_err(|_| Error::Invalid("source fence format"))?;
+            .map_err(|_| match parse::<serde_json::Value>(&bytes) {
+                Ok(v) if v["format"] == SELECTION_FORMAT || v.get("selection_id").is_some() => {
+                    Error::Invalid("unsupported owner archive selection")
+                }
+                _ => Error::Invalid("source fence format"),
+            })?;
         Ok(Self {
             _file: file,
             root,

@@ -3,7 +3,7 @@
 pub mod identity_fixture;
 
 use checklist_domain::identity::Digest;
-use checklist_store_records::backup_records::{self, Selection};
+use checklist_store_backup_records::{self as backup_records, Selection};
 use identity_fixture::Fixture;
 use serde_json::Value;
 use sqlx::PgPool;

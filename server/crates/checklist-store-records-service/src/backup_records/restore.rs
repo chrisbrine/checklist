@@ -10,8 +10,8 @@ use checklist_domain::{
     backup_records::{Method, RestoreSource},
     identity::Digest,
 };
-use checklist_store_records::backup_records::restore::publish_result;
-pub use checklist_store_records::backup_records::restore::{
+use checklist_store_backup_records::restore::publish_result;
+pub use checklist_store_backup_records::restore::{
     PreviewProject, PreviewSummary, RestoreResult, RestoreSelection, UnavailableContent,
     VerifiedRestore, release_restore_hold, verify_isolated_restore,
 };

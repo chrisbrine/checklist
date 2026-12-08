@@ -292,15 +292,7 @@ impl Importer {
                 self.stage_stream(family, &self.bundle.files[path]).await?;
             }
         }
-        for blob in self
-            .bundle
-            .files
-            .values()
-            .filter(|blob| blob.path.starts_with("managed/"))
-        {
-            self.stage_object(blob).await?;
-        }
-        Ok(())
+        self.stage_objects().await
     }
 
     async fn lock_move(

@@ -54,7 +54,7 @@ pub(super) async fn set(
             .await?;
     }
     if after < before {
-        checklist_store_records::backup_records::enqueue_retention(db, proof).await?;
+        checklist_store_backup_records::enqueue_retention(db, proof).await?;
     }
     let mut work = success(status(db).await?);
     work.wake_jobs = after < before;

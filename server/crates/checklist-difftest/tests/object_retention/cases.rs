@@ -51,8 +51,8 @@ use checklist_store_admission::{
     Access, Authorize, Caller, IssuerKind, OperationRun, ReceiptBody, ReceiptOutcome, Scope,
     Terminal,
 };
+use checklist_store_backup_records as backup_records;
 use checklist_store_core::Error as StoreError;
-use checklist_store_records::backup_records;
 use checklist_store_runtime::backup_records::BackupRecords;
 use checklist_store_runtime::identity::Mutation;
 use serde_json::json;

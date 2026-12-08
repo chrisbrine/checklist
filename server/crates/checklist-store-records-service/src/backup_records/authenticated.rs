@@ -3,7 +3,7 @@
 use super as records;
 use records::{consent, owner_command, worker_command};
 
-use checklist_store_records::backup_records::{
+use checklist_store_backup_records::{
     attention, generations,
     validation::{id, validate},
 };

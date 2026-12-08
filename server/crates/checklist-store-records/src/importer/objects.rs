@@ -1,5 +1,5 @@
 use super::measurements::{Measurements, observe};
-use super::{Digest, Error, Importer, Result, bundle, digest};
+use super::{Digest, Error, Importer, Result, digest};
 use checklist_move_json::limits::get as move_limit;
 use checklist_object_recovery::backups::{ExactStorage, FileProof};
 use object_store::{
@@ -15,7 +15,10 @@ use std::{
 };
 use tokio::io::AsyncReadExt;
 
+mod batch;
 mod requests;
+
+pub(in crate::importer) use batch::ObjectBatch;
 
 use checklist_object_recovery::backups::move_requests;
 use requests::request;
@@ -23,7 +26,7 @@ use requests::request;
 const MULTIPART_PENDING: &str = "checklist:multipart-initiation-pending";
 
 #[derive(Clone, Copy)]
-pub(super) enum ObjectPhase {
+pub(in crate::importer) enum ObjectPhase {
     Staging,
     Final,
 }
@@ -182,105 +185,15 @@ impl Importer {
         Ok(())
     }
 
-    pub(super) async fn ensure_object(
-        &self,
-        blob: &bundle::Blob,
-        key: &str,
-        phase: ObjectPhase,
-    ) -> Result<()> {
-        let lookup_start = Instant::now();
-        let size = blob.bytes()?;
-        let proof = FileProof {
-            bytes: size as u64,
-            sha256: blob.digest()?,
-        };
-        if proof.bytes
-            > (move_limit("multipart_part_bytes") * move_limit("multipart_max_parts")) as u64
-        {
-            return Err(Error::Invalid("object exceeds multipart part limit"));
-        }
-        let path = self.objects.path(key)?;
-        let (mut tx, mode) = self.begin().await?;
-        self.require_capture(&mut tx).await?;
-        let previous: Option<(bool, bool, Option<String>)> = sqlx::query_as(
-            "SELECT digest=$2 AND bytes=$3,verified,upload_id FROM checklist.move_import_objects WHERE object_key=$1",
-        ).bind(key).bind(&proof.sha256[..]).bind(size).fetch_optional(&mut *tx).await?;
-        tx.commit().await?;
-        let (matches, verified, upload) = previous.unwrap_or((true, false, None));
-        if !matches {
-            return Err(Error::Conflict("object journal digest or length"));
-        }
-        require_known_upload(upload.as_deref())?;
-        let source = self.bundle.root.file(&blob.path)?;
-        let already_present = !self.objects.absent(&path).await?;
-        observe_stage(phase, lookup_start, |stats| &mut stats.stage_recheck);
-        if already_present {
-            return self
-                .verify_existing_object(blob, (&path, proof), source, phase, verified)
-                .await;
-        }
-        if verified || mode != "importing" {
-            return Err(Error::Conflict("previously verified object is missing"));
-        }
-        if let Some(id) = upload {
-            let started = Instant::now();
-            self.objects.abort(&path, &id).await?;
-            self.record_upload(key, None, false).await?;
-            observe_stage(phase, started, |stats| &mut stats.stage_recheck);
-            observe(|stats| stats.s3_retries += 1);
-        }
-
-        let started = Instant::now();
-        self.reserve_object(key, size, proof).await?;
-        observe_stage(phase, started, |stats| &mut stats.initial_object_copy);
-        self.upload_object(&path, proof, source, phase).await
-    }
-
-    async fn verify_existing_object(
-        &self,
-        blob: &bundle::Blob,
-        (path, proof): (&Path, FileProof),
-        mut source: File,
-        phase: ObjectPhase,
-        verified: bool,
-    ) -> Result<()> {
-        let started = Instant::now();
-        bundle::verify_file(&mut source, blob)?;
-        self.readback(path, proof, Some(phase)).await?;
-        if verified {
-            observe_stage(phase, started, |stats| &mut stats.stage_recheck);
-        } else {
-            self.record_upload(path.as_ref(), None, true).await?;
-            observe_stage(phase, started, |stats| &mut stats.initial_object_verify);
-        }
-        Ok(())
-    }
-
-    async fn reserve_object(&self, key: &str, size: i64, proof: FileProof) -> Result<()> {
-        let mut tx = self.begin_importing().await?;
-        self.reserve(&mut tx, checklist_move_json::budget::object_charge(size)?)
-            .await?;
-        sqlx::query(
-            "INSERT INTO checklist.move_import_objects (object_key,digest,bytes) VALUES ($1,$2,$3)
-             ON CONFLICT (object_key) DO NOTHING",
-        )
-        .bind(key)
-        .bind(&proof.sha256[..])
-        .bind(size)
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    async fn upload_object(
+    /// Copy one object's bytes and read them back. The caller committed the
+    /// journal row first and marks it verified afterwards.
+    async fn copy_object(
         &self,
         path: &Path,
         proof: FileProof,
         source: File,
         phase: ObjectPhase,
     ) -> Result<()> {
-        let started = Instant::now();
         if proof.bytes <= move_limit("multipart_part_bytes") as u64 {
             self.upload_small(path, source, proof).await?;
             record_object_write(phase, proof.bytes);
@@ -288,12 +201,7 @@ impl Importer {
             let id = self.start_multipart(path).await?;
             self.upload_parts(path, &id, source, proof, phase).await?;
         }
-        observe_stage(phase, started, |stats| &mut stats.initial_object_copy);
-        let started = Instant::now();
-        self.readback(path, proof, Some(phase)).await?;
-        self.record_upload(path.as_ref(), None, true).await?;
-        observe_stage(phase, started, |stats| &mut stats.initial_object_verify);
-        Ok(())
+        self.readback(path, proof, Some(phase)).await
     }
 
     async fn start_multipart(&self, path: &Path) -> Result<String> {

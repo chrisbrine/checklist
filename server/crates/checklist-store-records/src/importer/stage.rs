@@ -2,7 +2,7 @@ use super::{
     Error, Importer, Result,
     bundle::{self, Blob, Family, Line},
     measurements::observe,
-    objects::ObjectPhase,
+    objects::{ObjectBatch, ObjectPhase},
 };
 use checklist_move_json as wire;
 use ring::digest::{Context, SHA256};
@@ -98,25 +98,38 @@ impl Importer {
         Ok(())
     }
 
-    pub(super) async fn stage_object(&self, blob: &Blob) -> Result<()> {
-        let key = bundle::blob_key(
-            self.destination.incarnation,
-            self.bundle.manifest,
-            blob.digest()?,
-        );
-        self.ensure_object(blob, &key, ObjectPhase::Staging).await?;
+    /// Stage every managed object, then journal its part in one transaction.
+    pub(super) async fn stage_objects(&self) -> Result<()> {
+        let managed = || {
+            self.bundle
+                .files
+                .values()
+                .filter(|blob| blob.path.starts_with("managed/"))
+        };
+        let mut batch = ObjectBatch::new(ObjectPhase::Staging);
+        for blob in managed() {
+            self.push_object(&mut batch, blob, self.staged_key(blob)?)
+                .await?;
+        }
+        self.finish_objects(&mut batch).await?;
         let started = Instant::now();
         let (mut tx, mode) = self.begin().await?;
         self.require_capture(&mut tx).await?;
-        if !part_present(&mut tx, blob, Some(&key)).await? {
-            if mode != "importing" {
-                return Err(Error::Fenced);
-            }
-            save_part(&mut tx, blob, Some(&key)).await?;
+        for blob in managed() {
+            let key = self.staged_key(blob)?;
+            journal_part(&mut tx, blob, &key, mode == "importing").await?;
         }
         tx.commit().await?;
         observe(|stats| stats.stage_recheck += started.elapsed());
         Ok(())
+    }
+
+    fn staged_key(&self, blob: &Blob) -> Result<String> {
+        Ok(bundle::blob_key(
+            self.destination.incarnation,
+            self.bundle.manifest,
+            blob.digest()?,
+        ))
     }
 
     pub(super) async fn require_parts(&self, tx: &mut Transaction<'_, Postgres>) -> Result<()> {
@@ -139,11 +152,7 @@ impl Importer {
         }
         for blob in self.bundle.files.values() {
             let key = if blob.path.starts_with("managed/") {
-                Some(bundle::blob_key(
-                    self.destination.incarnation,
-                    self.bundle.manifest,
-                    blob.digest()?,
-                ))
+                Some(self.staged_key(blob)?)
             } else {
                 None
             };
@@ -153,6 +162,22 @@ impl Importer {
         }
         Ok(())
     }
+}
+
+/// Journal one staged object part. Only an importing destination adds one.
+async fn journal_part(
+    tx: &mut Transaction<'_, Postgres>,
+    blob: &Blob,
+    key: &str,
+    importing: bool,
+) -> Result<()> {
+    if part_present(tx, blob, Some(key)).await? {
+        return Ok(());
+    }
+    if !importing {
+        return Err(Error::Fenced);
+    }
+    save_part(tx, blob, Some(key)).await
 }
 
 async fn part_present(

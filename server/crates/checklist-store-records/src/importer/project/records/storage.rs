@@ -17,9 +17,7 @@ impl Importer {
         &self,
         tx: &mut Transaction<'_, Postgres>,
     ) -> Result<()> {
-        for entry in self.bundle.managed()? {
-            self.project_reference(tx, &entry?).await?;
-        }
+        self.project_references(tx).await?;
         media_links::project(tx).await?;
         sqlx::raw_sql(include_str!("storage/artifact_links.sql"))
             .execute(&mut **tx)
@@ -68,7 +66,9 @@ pub(in crate::importer::project) async fn check_reference(
     entry: &crate::importer::bundle::Managed,
     captured: time::OffsetDateTime,
 ) -> Result<()> {
-    references::project_reference(db, entry, uuid::Uuid::nil(), "preflight", captured).await
+    let last = &mut references::LastSource::default();
+    let row = references::reference_row(db, entry, uuid::Uuid::nil(), last).await?;
+    references::insert_rows(db, row.as_slice(), "preflight", captured).await
 }
 
 pub(super) use media_links::check_row as check_media_links;

@@ -2,43 +2,67 @@ use super::Record;
 use super::media_links::lookup;
 use crate::importer::{
     Error, Importer, Result,
-    bundle::{Managed, decimal, integer},
+    bundle::{Blob, Line, Managed, decimal, integer},
     canonical, digest, digest_text,
     measurements::observe,
+    objects::{ObjectBatch, ObjectPhase},
     project::{
         pg_text,
         receipts::read_metadata,
-        target::{ReadScalar as _, Target, WriteQuery as _},
+        target::{Target, WriteQuery as _},
     },
 };
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::time::Instant;
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 impl Importer {
     pub(in crate::importer::project) async fn prepare_managed_references(&self) -> Result<()> {
         let started = Instant::now();
+        let mut batch = ObjectBatch::new(ObjectPhase::Final);
         for entry in self.bundle.managed()? {
-            self.prepare_reference(&entry?).await?;
+            if let Some((blob, key)) = self.final_object(&entry?).await? {
+                self.push_object(&mut batch, blob, key).await?;
+            }
         }
+        self.finish_objects(&mut batch).await?;
         observe(|stats| stats.final_objects += started.elapsed());
         Ok(())
     }
 
-    async fn prepare_reference(&self, entry: &Managed) -> Result<()> {
+    /// Check every managed inventory entry and write mapped objects in batches.
+    pub(super) async fn project_references(&self, db: &mut PgConnection) -> Result<()> {
+        let (bucket, captured) = (self.objects.exact.bucket(), self.bundle.captured_at);
+        let (db, last, mut rows) = (
+            &mut Target::Live(db),
+            &mut LastSource::default(),
+            Vec::new(),
+        );
+        for entry in self.bundle.managed()? {
+            let row = reference_row(db, &entry?, self.destination.incarnation, last).await?;
+            rows.extend(row);
+            if rows.len() == 512 {
+                insert_rows(db, &std::mem::take(&mut rows), bucket, captured).await?;
+            }
+        }
+        insert_rows(db, &rows, bucket, captured).await
+    }
+
+    async fn final_object(&self, entry: &Managed) -> Result<Option<(&Blob, String)>> {
         if entry.state != "captured" || entry.staging_only() {
-            return Ok(());
+            return Ok(None);
         }
         if let Some(field) = source_state_field(entry)
             && !maps_source_state(
                 &mut Target::Live(&mut *self.pool.acquire().await?),
                 entry,
                 field,
+                &mut LastSource::default(),
             )
             .await?
         {
-            return Ok(());
+            return Ok(None);
         }
         let (_, key, _, _) = reference_destination(entry, self.destination.incarnation)?;
         let blob = entry
@@ -46,23 +70,7 @@ impl Importer {
             .as_ref()
             .and_then(|key| self.bundle.files.get(key))
             .ok_or(Error::Invalid("managed object locator"))?;
-        self.ensure_object(blob, &key, crate::importer::objects::ObjectPhase::Final)
-            .await
-    }
-
-    pub(super) async fn project_reference(
-        &self,
-        db: &mut PgConnection,
-        entry: &Managed,
-    ) -> Result<()> {
-        project_reference(
-            &mut Target::Live(db),
-            entry,
-            self.destination.incarnation,
-            self.objects.exact.bucket(),
-            self.bundle.captured_at,
-        )
-        .await
+        Ok(Some((blob, key)))
     }
 }
 
@@ -109,54 +117,83 @@ fn reference_destination(
     Ok((object, key, kind, name))
 }
 
-pub(super) async fn project_reference(
+/// Check one managed inventory entry. A captured entry that maps to a
+/// destination object returns its object and reference row.
+pub(super) async fn reference_row(
     db: &mut Target<'_>,
     entry: &Managed,
     incarnation: Uuid,
-    bucket: &str,
-    captured: OffsetDateTime,
-) -> Result<()> {
+    last: &mut LastSource,
+) -> Result<Option<Value>> {
     let reference = &entry.source;
     if entry.state != "captured" {
-        return project_unavailable_reference(db, entry).await;
+        project_unavailable_reference(db, entry).await?;
+        return Ok(None);
     }
     if reference.family == "metadata" {
-        return verify_historical_catalog(db, entry).await;
+        verify_historical_catalog(db, entry).await?;
+        return Ok(None);
     }
-    if !maps_object(db, entry).await? {
-        return Ok(());
+    if !maps_object(db, entry, last).await? {
+        return Ok(None);
     }
     let (sha256, size) = reference_bytes(entry)?;
-    let id = &reference.source_ref;
     let project = reference
         .project_id
         .as_deref()
         .ok_or(Error::Unproved("object project"))?;
-    let ticket = reference.ticket_id.as_deref();
-    let representation = reference.representation.as_str();
-    let revision = verify_reference(db, entry, size).await?;
+    let revision = verify_reference(db, entry, size, last).await?;
     let (object, key, kind, name) = reference_destination(entry, incarnation)?;
-    require_verified_object(db, &key, &sha256, size).await?;
-    sqlx::query(include_str!(
+    Ok(Some(json!({
+        "object": object.to_string(), "project": project, "ticket": reference.ticket_id,
+        "revision": revision, "key": key, "representation": reference.representation,
+        "size": size, "sha256": crate::importer::hex(&sha256), "id": reference.source_ref,
+        "kind": kind, "name": name, "family": reference.family,
+    })))
+}
+
+/// Write checked rows with one statement. Each object needs its verified final
+/// journal entry with the same digest and length.
+pub(super) async fn insert_rows(
+    db: &mut Target<'_>,
+    rows: &[Value],
+    bucket: &str,
+    captured: time::OffsetDateTime,
+) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let written = sqlx::query(include_str!(
         "statements/project_reference_with_objects.sql"
     ))
-    .bind(object)
-    .bind(project)
-    .bind(ticket)
-    .bind(revision)
+    .bind(sqlx::types::Json(rows))
     .bind(bucket)
-    .bind(&key)
-    .bind(representation)
-    .bind(size)
-    .bind(&sha256[..])
     .bind(captured)
-    .bind(id)
-    .bind(kind)
-    .bind(name)
-    .bind(&reference.family)
     .write(db)
     .await?;
+    if written != rows.len() as u64 {
+        return Err(Error::Unproved("verified final object journal entry"));
+    }
     Ok(())
+}
+
+/// The last managed source record. The inventory lists the files of one
+/// record next to each other, so most entries reuse it.
+#[derive(Default)]
+pub(super) struct LastSource(Option<(String, String, Line)>);
+
+impl LastSource {
+    async fn line(&mut self, db: &mut Target<'_>, entry: &Managed) -> Result<&Line> {
+        let source = &entry.source;
+        if !matches!(&self.0, Some((family, id, _)) if *family == source.family && *id == source.source_ref)
+        {
+            let line = lookup(db, &source.family, &source.source_ref)
+                .await?
+                .ok_or(Error::Unproved("managed representation source"))?;
+            self.0 = Some((source.family.clone(), source.source_ref.clone(), line));
+        }
+        Ok(&self.0.as_ref().expect("cached managed source").2)
+    }
 }
 
 fn reference_bytes(entry: &Managed) -> Result<(crate::importer::Digest, i64)> {
@@ -173,27 +210,6 @@ fn reference_bytes(entry: &Managed) -> Result<(crate::importer::Digest, i64)> {
             .ok_or(Error::Invalid("managed object size"))?,
     )?;
     Ok((sha256, size))
-}
-
-async fn require_verified_object(
-    db: &mut Target<'_>,
-    key: &str,
-    sha256: &crate::importer::Digest,
-    size: i64,
-) -> Result<()> {
-    let verified: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM checklist.move_import_objects
-         WHERE object_key=$1 AND digest=$2 AND bytes=$3 AND verified)",
-    )
-    .bind(key)
-    .bind(&sha256[..])
-    .bind(size)
-    .read_one(db, true)
-    .await?;
-    if !verified {
-        return Err(Error::Unproved("verified final object journal entry"));
-    }
-    Ok(())
 }
 
 async fn verify_historical_catalog(db: &mut Target<'_>, entry: &Managed) -> Result<()> {
@@ -239,12 +255,12 @@ async fn project_unavailable_reference(db: &mut Target<'_>, entry: &Managed) -> 
     Ok(())
 }
 
-async fn maps_object(db: &mut Target<'_>, entry: &Managed) -> Result<bool> {
+async fn maps_object(db: &mut Target<'_>, entry: &Managed, last: &mut LastSource) -> Result<bool> {
     if entry.staging_only() {
         return Ok(false);
     }
     match source_state_field(entry) {
-        Some(field) => maps_source_state(db, entry, field).await,
+        Some(field) => maps_source_state(db, entry, field, last).await,
         None => Ok(true),
     }
 }
@@ -260,9 +276,13 @@ fn source_state_field(entry: &Managed) -> Option<&'static str> {
     }
 }
 
-async fn maps_source_state(db: &mut Target<'_>, entry: &Managed, field: &str) -> Result<bool> {
-    let line = managed_source_line(db, entry).await?;
-    let record = Record::new(&line)?;
+async fn maps_source_state(
+    db: &mut Target<'_>,
+    entry: &Managed,
+    field: &str,
+    last: &mut LastSource,
+) -> Result<bool> {
+    let record = Record::new(last.line(db, entry).await?)?;
     match (field, record.body[field].as_str()) {
         ("availability", Some("available")) | ("state", Some("finalized")) => Ok(true),
         ("availability", Some("original_cleanup_pending" | "original_missing"))
@@ -271,21 +291,15 @@ async fn maps_source_state(db: &mut Target<'_>, entry: &Managed, field: &str) ->
     }
 }
 
-async fn managed_source_line(
+async fn verify_reference(
     db: &mut Target<'_>,
     entry: &Managed,
-) -> Result<crate::importer::bundle::Line> {
-    let source = &entry.source;
-    lookup(db, &source.family, &source.source_ref)
-        .await?
-        .ok_or(Error::Unproved("managed representation source"))
-}
-
-async fn verify_reference(db: &mut Target<'_>, entry: &Managed, size: i64) -> Result<i64> {
+    size: i64,
+    last: &mut LastSource,
+) -> Result<i64> {
     let source = &entry.source;
     let sha = entry.sha256.as_deref();
-    let line = managed_source_line(db, entry).await?;
-    let record = Record::new(&line)?;
+    let record = Record::new(last.line(db, entry).await?)?;
     let body = record.body;
     if record.project != source.project_id.as_deref()
         || body["task_id"].as_str() != source.ticket_id.as_deref()

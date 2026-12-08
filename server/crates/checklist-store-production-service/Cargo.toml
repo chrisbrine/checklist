@@ -8,12 +8,12 @@ rust-version.workspace = true
 checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-admission = { path = "../checklist-store-admission" }
+checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }
 checklist-store-operations = { path = "../checklist-store-operations" }
 checklist-store-projects = { path = "../checklist-store-projects" }
-checklist-store-records = { path = "../checklist-store-records" }
 checklist-store-records-service = { path = "../checklist-store-records-service" }
 checklist-store-retention = { path = "../checklist-store-retention" }
 futures-util.workspace = true

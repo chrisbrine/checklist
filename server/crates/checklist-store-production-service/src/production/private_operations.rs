@@ -2,11 +2,9 @@ use checklist_store_admission::queues::Lease;
 use checklist_store_admission::{
     AdmissionStore, Authorize, Caller, OperationRun, Scope, Terminal, TransactionWork,
 };
+use checklist_store_backup_records::{restore::reconcile_restore_holds, retention_completed_event};
 use checklist_store_core::{Error, Lane, Primary};
 use checklist_store_operations::{maintenance::private_binding, routing::PRIVATE_METHODS};
-use checklist_store_records::backup_records::{
-    restore::reconcile_restore_holds, retention_completed_event,
-};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -98,8 +96,7 @@ impl<P: PrivatePolicy> PrivateOperation<'_, P> {
     }
     pub async fn finish_restore_hold(&self) -> Result<(), Error> {
         let (mut tx, _) = self.primary.begin(Lane::Write).await?;
-        checklist_store_records::backup_records::restore::release_restore_hold(&mut tx, self.id)
-            .await?;
+        checklist_store_backup_records::restore::release_restore_hold(&mut tx, self.id).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -157,9 +154,7 @@ pub async fn backup_retention_step<T>(
     let (mut db, _) = primary.begin(Lane::Write).await?;
     let job =
         checklist_store_admission::queues::lock_lease(&mut db, primary.identity(), lease).await?;
-    if job.kind != checklist_store_records::backup_records::RETENTION_JOB_KIND
-        || job.project_id.is_some()
-    {
+    if job.kind != checklist_store_backup_records::RETENTION_JOB_KIND || job.project_id.is_some() {
         return Err(Error::LeaseLost);
     }
     let result = apply(&mut db).await?;
@@ -176,9 +171,7 @@ pub async fn finish_backup_retention(
     let (mut db, _) = primary.begin(Lane::Write).await?;
     let job =
         checklist_store_admission::queues::lock_lease(&mut db, primary.identity(), lease).await?;
-    if job.kind != checklist_store_records::backup_records::RETENTION_JOB_KIND
-        || job.project_id.is_some()
-    {
+    if job.kind != checklist_store_backup_records::RETENTION_JOB_KIND || job.project_id.is_some() {
         return Err(Error::LeaseLost);
     }
     let event = retention_completed_event(data, job.target_id);

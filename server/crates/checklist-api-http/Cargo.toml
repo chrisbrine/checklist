@@ -11,6 +11,7 @@ difftest-fixture = ["checklist-api-base/difftest-fixture"]
 checklist-api-base.workspace = true
 checklist-api-identity.workspace = true
 checklist-api-objects.workspace = true
+checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 serde.workspace = true
 axum.workspace = true
 futures-util.workspace = true
@@ -27,7 +28,6 @@ checklist-store-media-intake = { path = "../checklist-store-media-intake" }
 checklist-store-native = { path = "../checklist-store-native" }
 checklist-store-owner-service = { path = "../checklist-store-owner-service" }
 checklist-store-projects = { path = "../checklist-store-projects" }
-checklist-store-records = { path = "../checklist-store-records" }
 checklist-store-runtime = { path = "../checklist-store-runtime" }
 sqlx = { workspace = true, features = ["uuid"] }
 serde_json = { workspace = true, features = ["raw_value"] }

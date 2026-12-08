@@ -9,6 +9,7 @@ difftest-fixture = ["checklist-store-admission/difftest-fixture", "checklist-sto
 media-intake-test-support = ["checklist-store-media-intake/media-intake-test-support", "checklist-store-media-service/media-intake-test-support"]
 
 [dependencies]
+checklist-store-backup-records = { path = "../checklist-store-backup-records" }
 checklist-store-project-access.workspace = true
 checklist-store-identity-access.workspace = true
 checklist-store-identity = { path = "../checklist-store-identity" }

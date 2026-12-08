@@ -3,14 +3,14 @@
 pub mod consent;
 mod restore;
 
-pub use checklist_store_records::backup_records::reconcile_captured_backup_operations;
-pub use checklist_store_records::backup_records::validation::{prune_args, restore_args, validate};
-pub use checklist_store_records::backup_records::{
+pub use checklist_store_backup_records::reconcile_captured_backup_operations;
+pub use checklist_store_backup_records::validation::{prune_args, restore_args, validate};
+pub use checklist_store_backup_records::{
     PruneError, RETENTION_JOB_KIND, Retirement, Selection, VerifiedBackup, admit_prune,
     complete_prune_member, finish_retirement, lock, next_prune_member, prune_preview,
     require_worker_storage_policy, retiring, scan_prune_preview, stage_prune, stage_prune_batch,
 };
-use checklist_store_records::backup_records::{
+use checklist_store_backup_records::{
     attention, generations,
     validation::{decode, flag, id},
 };
@@ -98,12 +98,8 @@ pub async fn publish_verified_backup(
     operation_id: Uuid,
     verified: VerifiedBackup,
 ) -> Result<TransactionWork<Terminal>, Error> {
-    let (body, event) = checklist_store_records::backup_records::publish_verified_backup(
-        db,
-        operation_id,
-        verified,
-    )
-    .await?;
+    let (body, event) =
+        checklist_store_backup_records::publish_verified_backup(db, operation_id, verified).await?;
     let mut work = terminal_success(body);
     work.events.push(event);
     work.events.push(attention::changed());
@@ -112,7 +108,7 @@ pub async fn publish_verified_backup(
     Ok(work)
 }
 
-use checklist_store_records::backup_records::event;
+use checklist_store_backup_records::event;
 
 pub async fn dismiss_attention(
     db: &mut PgConnection,

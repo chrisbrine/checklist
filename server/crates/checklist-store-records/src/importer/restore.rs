@@ -1,12 +1,11 @@
 //! Admit a separately verified PostgreSQL restore only as a fenced incarnation.
 
 use super::{Digest, Error, Result, Signed, canonical, hex};
+use checklist_store_backup_records::RESTORE_SQL;
 use checklist_store_core::{Identity, begin_exclusive};
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
-
-use crate::RESTORE_SQL;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

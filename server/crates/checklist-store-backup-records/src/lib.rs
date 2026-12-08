@@ -1,5 +1,8 @@
 //! Protected backup record effects within an admitted transaction.
 
+/// Schema-preserving SQL shared by private restore paths.
+pub const RESTORE_SQL: &str = include_str!("restore.sql");
+
 pub mod attention;
 pub mod generations;
 mod production_prune;

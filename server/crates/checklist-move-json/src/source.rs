@@ -96,3 +96,83 @@ pub fn is_digest(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NIL: &str = "00000000-0000-0000-0000-000000000000";
+
+    fn statement(format: &str, id_keys: &[(&str, &str)]) -> Value {
+        let mut value = json!({
+            "format": format,
+            "version": 1,
+            "source_incarnation": "22222222-2222-2222-2222-222222222222",
+            "source_manifest_sha256": "a".repeat(64),
+            "captured_at": "2026-11-29T12:44:37Z",
+        });
+        for (key, id) in id_keys {
+            value[*key] = json!(id);
+        }
+        value
+    }
+
+    fn parse(value: &Value, format: &str) -> Result<Statement<String>> {
+        let bytes = serde_json::to_vec(value).unwrap();
+        Statement::parse(&bytes, format, |id: &String| id == NIL)
+    }
+
+    const ID: &str = "11111111-1111-1111-1111-111111111111";
+
+    #[test]
+    fn each_format_accepts_only_its_own_id_key() {
+        let fence = parse(&statement(FENCE_FORMAT, &[("fence_id", ID)]), FENCE_FORMAT).unwrap();
+        assert_eq!((fence.fence_id.as_str(), fence.is_archive()), (ID, false));
+        let selection = statement(SELECTION_FORMAT, &[("selection_id", ID)]);
+        let selection = parse(&selection, SELECTION_FORMAT).unwrap();
+        assert_eq!(
+            (selection.fence_id.as_str(), selection.is_archive()),
+            (ID, true)
+        );
+        for (format, keys) in [
+            (FENCE_FORMAT, &[("selection_id", ID)][..]),
+            (SELECTION_FORMAT, &[("fence_id", ID)][..]),
+            (FENCE_FORMAT, &[("fence_id", ID), ("selection_id", ID)][..]),
+            (
+                SELECTION_FORMAT,
+                &[("fence_id", ID), ("selection_id", ID)][..],
+            ),
+            (SELECTION_FORMAT, &[][..]),
+        ] {
+            assert_eq!(
+                parse(&statement(format, keys), format),
+                Err("unsupported source statement"),
+                "{format} {keys:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn statement_refuses_nil_ids_other_versions_formats_and_digests() {
+        let good = statement(SELECTION_FORMAT, &[("selection_id", ID)]);
+        let mut cases = Vec::new();
+        for (key, value) in [
+            ("selection_id", json!(NIL)),
+            ("source_incarnation", json!(NIL)),
+            ("version", json!(2)),
+            ("source_manifest_sha256", json!("A".repeat(64))),
+            ("source_manifest_sha256", json!("a".repeat(63))),
+        ] {
+            let mut changed = good.clone();
+            changed[key] = value;
+            cases.push((changed, SELECTION_FORMAT, "unsupported source statement"));
+        }
+        cases.push((good.clone(), FENCE_FORMAT, "unsupported source statement"));
+        let mut unknown = good.clone();
+        unknown["extra"] = json!(true);
+        cases.push((unknown, SELECTION_FORMAT, "source statement JSON"));
+        for (value, format, refusal) in cases {
+            assert_eq!(parse(&value, format), Err(refusal), "{value}");
+        }
+    }
+}

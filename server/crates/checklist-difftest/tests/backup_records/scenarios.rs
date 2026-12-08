@@ -12,10 +12,10 @@ use checklist_store_admission::{
     Access, Authorize, Caller, Interruption, IssuerKind, OperationRun, OperationState, ReceiptBody,
     ReceiptOutcome, Scope, Terminal, TransactionWork,
 };
+use checklist_store_backup_records as records;
+use checklist_store_backup_records::{Selection, VerifiedBackup};
 use checklist_store_core::Error;
 use checklist_store_identity::owner::OwnerHeaders;
-use checklist_store_records::backup_records as records;
-use checklist_store_records::backup_records::{Selection, VerifiedBackup};
 use checklist_store_records_service::backup_records as record_service;
 use checklist_store_records_service::backup_records::{
     PreviewProject, PreviewSummary, RestoreResult, UnavailableContent, VerifiedRestore,
