@@ -24,24 +24,47 @@ pub async fn read_frame_into(
     frame: &mut Vec<u8>,
 ) -> io::Result<Option<Vec<u8>>> {
     loop {
-        let chunk = input.fill_buf().await?;
-        if chunk.is_empty() && frame.is_empty() {
-            return Ok(None);
-        }
-        if chunk.is_empty() {
-            return Err(io::Error::other("incomplete Checklist JSON frame"));
-        }
-        let newline = chunk.iter().position(|byte| *byte == b'\n');
-        let count = newline.unwrap_or(chunk.len());
-        if count > limit - frame.len() {
-            return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
-        }
-        frame.extend_from_slice(&chunk[..count]);
-        input.consume(count + usize::from(newline.is_some()));
-        if newline.is_some() {
-            return Ok(Some(std::mem::take(frame)));
+        match append_chunk(input, limit, frame).await? {
+            FrameProgress::More => (),
+            FrameProgress::Done => return Ok(Some(std::mem::take(frame))),
+            FrameProgress::Eof => return Ok(None),
         }
     }
+}
+
+enum FrameProgress {
+    More,
+    Done,
+    Eof,
+}
+
+async fn append_chunk(
+    input: &mut (impl AsyncBufRead + Unpin),
+    limit: usize,
+    frame: &mut Vec<u8>,
+) -> io::Result<FrameProgress> {
+    let chunk = input.fill_buf().await?;
+    if chunk.is_empty() && frame.is_empty() {
+        return Ok(FrameProgress::Eof);
+    }
+    if chunk.is_empty() {
+        return Err(io::Error::other("incomplete Checklist JSON frame"));
+    }
+    let newline = chunk.iter().position(|byte| *byte == b'\n');
+    let count = newline.unwrap_or(chunk.len());
+    if limit
+        .checked_sub(frame.len())
+        .is_none_or(|left| count > left)
+    {
+        return Err(io::Error::other("Checklist JSON frame exceeds the limit"));
+    }
+    frame.extend_from_slice(&chunk[..count]);
+    input.consume(count + usize::from(newline.is_some()));
+    Ok(if newline.is_some() {
+        FrameProgress::Done
+    } else {
+        FrameProgress::More
+    })
 }
 
 pub async fn read_value(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Value> {

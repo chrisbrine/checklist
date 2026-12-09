@@ -291,7 +291,7 @@ async fn replay_source(
     mcp.source_operations.prune(&mut mcp.source_stages);
     if let Some(operation) = mcp.source_operations.get(command) {
         if operation.selection != selection {
-            return Err(refusal("INVALID_INPUT"));
+            return Err(refusal("OPERATION_NOT_FOUND"));
         }
         dispatch(Some(command)).await?;
         let result = mcp
@@ -299,14 +299,8 @@ async fn replay_source(
             .wait(command, deadline, &mut mcp.source_stages)
             .await;
         if !mcp.source_stages.contains_key(&command) {
-            source_operation::authorize_receipt(
-                &mcp.session,
-                command,
-                &selection.project_id,
-                &result,
-                check,
-            )
-            .await?;
+            source_operation::authorize_result(&mcp.session, command, &selection, &result, check)
+                .await?;
             return Ok(result);
         }
         return resume_source(mcp, binding, command, deadline, check).await;
@@ -398,6 +392,7 @@ async fn begin_source(
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
 ) -> Result<Value, CaptureFailure> {
+    selection.check_attempt(&mcp.session, check).await?;
     mcp.source_operations.prune(&mut mcp.source_stages);
     if mcp.source_operations.busy() {
         return Err(refusal("SOURCE_CAPTURE_IN_PROGRESS"));
@@ -409,16 +404,23 @@ async fn begin_source(
     {
         return Err(refusal("SOURCE_CAPTURE_REPLAY_REQUIRED"));
     }
-    selection.check_attempt(&mcp.session, check).await?;
     let registration = check.send(mcp.session.admit()).await?;
     let command = registration.command_id;
     dispatch(Some(command)).await?;
-    let operation = Operation::start(&mcp.session, binding, source, selection, registration);
+    let operation = Operation::start(
+        &mcp.session,
+        binding,
+        source,
+        selection.clone(),
+        registration,
+    );
     mcp.source_operations.insert(command, operation);
-    Ok(mcp
+    let result = mcp
         .source_operations
         .wait(command, deadline, &mut mcp.source_stages)
-        .await)
+        .await;
+    source_operation::authorize_result(&mcp.session, command, &selection, &result, check).await?;
+    Ok(result)
 }
 
 async fn register_source(

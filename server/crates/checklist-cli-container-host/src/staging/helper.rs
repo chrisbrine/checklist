@@ -1,7 +1,7 @@
 //! The helper process: the root host starts it, and it reads as the provider's user.
 //!
-//! Descriptors: 0 is the request from the root host, 1 is the unnamed output file,
-//! 2 is the report, and 3 (file jobs only) is the workspace directory inside the
+//! Descriptors: 0 is the unnamed request file, 1 is the unnamed output file,
+//! 2 is the unnamed report file, and 3 (file jobs only) is the workspace directory inside the
 //! container root. The helper drops to the requested user before it touches descriptor 3
 //! or a workspace path. The credential change makes the process non-dumpable, so no
 //! other process of that user can trace it or take its descriptors; `PR_SET_DUMPABLE`
@@ -130,15 +130,22 @@ fn exchange(
     if encoded.len() as u64 > FRAME_LIMIT || budget_ms == 0 {
         return Err(access());
     }
+    let mut input = unnamed_output()?;
+    input.write_all(&encoded)?;
+    input.rewind()?;
     let output = unnamed_output()?;
-    let mut child = spawn(workspace, &output, matches!(job, Job::Source(_)))?;
-    let sent = match child.stdin.take() {
-        Some(mut stdin) => stdin.write_all(&encoded),
-        None => Err(access()),
-    };
-    let budget = sent.as_ref().map_or(0, |()| budget_ms + WAIT_MARGIN_MS);
-    let finished = wait::finish(&mut child, Duration::from_millis(budget));
-    let status = match sent.and(finished) {
+    let mut report_file = unnamed_output()?;
+    let mut child = spawn(
+        workspace,
+        input,
+        &output,
+        report_file.try_clone()?,
+        matches!(job, Job::Source(_)),
+    )?;
+    let status = match wait::finish(
+        &mut child,
+        Duration::from_millis(budget_ms + WAIT_MARGIN_MS),
+    ) {
         Ok(status) => status,
         Err(error) => {
             drop(output);
@@ -146,9 +153,11 @@ fn exchange(
             return Err(error);
         }
     };
+    report_file.rewind()?;
     let mut report = Vec::new();
-    if let Some(stderr) = child.stderr.take() {
-        stderr.take(FRAME_LIMIT).read_to_end(&mut report)?;
+    report_file.take(FRAME_LIMIT + 1).read_to_end(&mut report)?;
+    if report.len() as u64 > FRAME_LIMIT {
+        return Err(access());
     }
     Ok((
         read_report(job, status, &report)?,
@@ -169,7 +178,13 @@ fn read_report(job: &Job, status: ExitStatus, report: &[u8]) -> io::Result<Repor
 
 /// Start the helper as the leader of a new process group. `isolate` gives it a new,
 /// empty network namespace (only `lo`, down) while it still runs as root.
-fn spawn(workspace: Option<&OwnedFd>, output: &File, isolate: bool) -> io::Result<Child> {
+fn spawn(
+    workspace: Option<&OwnedFd>,
+    input: File,
+    output: &File,
+    report: File,
+    isolate: bool,
+) -> io::Result<Child> {
     let raw = workspace.map(AsRawFd::as_raw_fd);
     if raw.is_some_and(|raw| raw <= 2) {
         return Err(access());
@@ -180,9 +195,9 @@ fn spawn(workspace: Option<&OwnedFd>, output: &File, isolate: bool) -> io::Resul
         .env_clear()
         .current_dir("/")
         .process_group(0)
-        .stdin(Stdio::piped())
+        .stdin(Stdio::from(input))
         .stdout(output.try_clone()?)
-        .stderr(Stdio::piped());
+        .stderr(Stdio::from(report));
     // SAFETY: the forked child uses only system calls on its own state.
     unsafe { command.pre_exec(move || prepare(raw, isolate)) };
     command.spawn()

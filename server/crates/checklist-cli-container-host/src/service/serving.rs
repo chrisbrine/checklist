@@ -293,7 +293,7 @@ fn stager(
     );
     match stager {
         Ok(stager) => Some(Arc::new(stager.with_channel(
-            Arc::clone(channel),
+            channel,
             workspace.shared.clone(),
             thread,
         ))),

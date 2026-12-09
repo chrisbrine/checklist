@@ -4,7 +4,7 @@ use super::*;
 use reqwest::Method;
 
 impl SourceSelection {
-    async fn read_ticket(
+    pub(in crate::commands::mcp::channel) async fn read_ticket(
         &self,
         session: &Session,
         check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
@@ -104,12 +104,21 @@ async fn stage_and_upload(
     check.verify().await?;
     let capture = Arc::clone(source);
     let paths = selection.additional_paths.clone();
-    let staged = tokio::task::spawn_blocking(move || {
-        let (file, details) = capture.stage(&paths, deadline).map_err(stage_failure)?;
-        StagedCapture::from_file(file, details)
-    })
-    .await
-    .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
+    let (ready, staged) = tokio::sync::oneshot::channel();
+    // A child helper can outlive its channel while it ends and is reaped.
+    std::thread::Builder::new()
+        .name("checklist-source-stage".into())
+        .spawn(move || {
+            let result = capture
+                .stage(&paths, deadline)
+                .map_err(stage_failure)
+                .and_then(|(file, details)| StagedCapture::from_file(file, details));
+            let _ = ready.send(result);
+        })
+        .map_err(stage_failure)?;
+    let staged = staged
+        .await
+        .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
 
     let command = registration.command_id;
     let (upload, put) = prepare_source_upload(
@@ -117,6 +126,7 @@ async fn stage_and_upload(
         &selection.project_id,
         &selection.task_id,
         staged,
+        deadline,
         check,
     )
     .await?;
@@ -128,6 +138,9 @@ async fn stage_and_upload(
         expires_at: Instant::now() + REPLAY_WINDOW,
     });
     // Retain the admitted commit before the PUT starts. Its reply can be lost.
+    let Some(put) = put else {
+        return Ok(());
+    };
     match send_put(put, "SOURCE_UPLOAD_REFUSED", check).await {
         Ok(()) => Ok(()),
         Err(CaptureFailure::Upstream(error)) if error.uncertain() => {

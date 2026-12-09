@@ -131,6 +131,14 @@ async fn project_transfer(
     mut data: Value,
 ) -> Result<Value, Failure> {
     match intent {
+        Intent::Reserve(_) if data["staged_recovery"] == true => {
+            routes
+                .begin(caller, issuer, project)
+                .await?
+                .commit()
+                .await
+                .map_err(Error::from)?;
+        }
         Intent::Reserve(_) => {
             let upload: Upload =
                 serde_json::from_value(data.clone()).map_err(|_| Error::Conflict)?;

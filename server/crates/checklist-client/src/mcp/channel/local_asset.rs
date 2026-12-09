@@ -340,7 +340,7 @@ impl LocalInput {
         else {
             return Err(refusal("ASSET_UPLOAD_REFUSED"));
         };
-        let request = transfer_request(session, &data["transfer"], size, digest)?
+        let request = transfer_request(session, &data["transfer"], size, digest, None)?
             .header(header::CONTENT_LENGTH, size)
             .body(file.into_body());
         send_put(request, "ASSET_UPLOAD_REFUSED", check).await?;

@@ -243,12 +243,7 @@ pub(super) async fn read(
     let args = &params["arguments"];
     let command = canonical_id(args["operation_id"].as_str()?).ok()?;
     mcp.source_operations.prune(&mut mcp.source_stages);
-    let project = mcp
-        .source_operations
-        .get(command)?
-        .selection
-        .project_id
-        .clone();
+    let selection = mcp.source_operations.get(command)?.selection.clone();
     let id = &request["id"];
     if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
         return Some(rpc_error(id.clone(), -32600, "Invalid Request"));
@@ -259,7 +254,7 @@ pub(super) async fn read(
     if check.verify().await.is_err()
         || args
             .get("project_id")
-            .is_some_and(|requested| requested != &project)
+            .is_some_and(|requested| requested != &selection.project_id)
     {
         return Some(tool_error(
             id.clone(),
@@ -272,16 +267,16 @@ pub(super) async fn read(
         .source_operations
         .wait(command, end, &mut mcp.source_stages)
         .await;
-    if let Err(error) = authorize_receipt(&mcp.session, command, &project, &result, check).await {
+    if let Err(error) = authorize_result(&mcp.session, command, &selection, &result, check).await {
         return Some(super::source::failure_reply(id.clone(), error));
     }
     Some(json!({"jsonrpc":"2.0","id":id,"result":read_result(command, result, wait)}))
 }
 
-pub(super) async fn authorize_receipt(
+pub(super) async fn authorize_result(
     session: &Session,
     command: Uuid,
-    project: &str,
+    selection: &SourceSelection,
     result: &Value,
     check: &mut LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<(), super::source::CaptureFailure> {
@@ -292,9 +287,10 @@ pub(super) async fn authorize_receipt(
         )
     };
     if !applied(&result["structuredContent"]) {
+        selection.read_ticket(session, check).await?;
         return Ok(());
     }
-    let query = [("project_id".into(), project.into())];
+    let query = [("project_id".into(), selection.project_id.clone())];
     let request = session.request_with_query(
         reqwest::Method::GET,
         &["v1", "commands", &command.to_string()],
@@ -341,3 +337,6 @@ fn set_finished_state(data: &mut Value, error: bool) {
     };
     data["state"] = json!(state);
 }
+
+#[cfg(test)]
+mod tests;

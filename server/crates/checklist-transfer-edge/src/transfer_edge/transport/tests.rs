@@ -35,6 +35,30 @@ async fn upload_borrows_a_full_tls_record_and_preserves_the_buffered_tail() {
     assert_eq!(client.upload_chunk().await.unwrap(), [0x62]);
 }
 
+#[tokio::test]
+async fn ready_upload_reads_records_and_returns_when_input_would_block() {
+    let record = [0x51; 16 * 1024];
+    let (mut client, _writer) = client_with_records(&[&record, &[0x62]]).await;
+    let until = Instant::now() + Duration::from_secs(1);
+    for expected in [&record[..], &[0x62]] {
+        tokio::time::timeout_at(until, check_ready_record(&mut client, expected, until))
+            .await
+            .unwrap();
+    }
+    assert_eq!(client.try_upload_chunk(until).unwrap(), None);
+}
+
+async fn check_ready_record(client: &mut Client, expected: &[u8], until: Instant) {
+    loop {
+        if let Some(bytes) = client.try_upload_chunk(until).unwrap() {
+            assert_eq!(bytes, expected);
+            client.consume_upload(expected.len());
+            return;
+        }
+        client.socket.stream.readable().await.unwrap();
+    }
+}
+
 async fn client_with_records(records: &[&[u8]]) -> (Client, TcpStream) {
     let (mut peer, tls) = connected_tls();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

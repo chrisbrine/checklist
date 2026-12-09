@@ -90,8 +90,9 @@ pub(super) async fn prepare_source_upload(
     project: &str,
     task: &str,
     staged: StagedCapture,
+    deadline: Instant,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-) -> Result<(UploadedSource, RequestBuilder), CaptureFailure> {
+) -> Result<(UploadedSource, Option<RequestBuilder>), CaptureFailure> {
     let path = ["v1", "projects", project, "uploads"];
     let size = staged.size;
     let reserve = upload_command(session, &path, json!({
@@ -114,9 +115,20 @@ pub(super) async fn prepare_source_upload(
         .as_str()
         .filter(|id| crate::commands::canonical_id(id).is_ok())
         .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
-    let request = transfer_request(session, &data["transfer"], size, object.sha256)?;
     let commit = UploadCommit::prepare(session, upload_id, check).await?;
-    let (put, details) = staged.into_upload(request);
+    let (put, details) = if data["staged_recovery"] == true && data.get("transfer").is_none() {
+        (None, staged.details)
+    } else {
+        let request = transfer_request(
+            session,
+            &data["transfer"],
+            size,
+            object.sha256,
+            Some(deadline),
+        )?;
+        let (put, details) = staged.into_upload(request);
+        (Some(put), details)
+    };
     let upload = UploadedSource {
         commit,
         details,
@@ -313,6 +325,7 @@ pub(super) fn transfer_request(
     transfer: &Value,
     size: u64,
     digest: Digest,
+    source_deadline: Option<Instant>,
 ) -> Result<RequestBuilder, CaptureFailure> {
     let refused = || refusal("SOURCE_UPLOAD_REFUSED");
     let url = transfer["url"]
@@ -344,10 +357,16 @@ pub(super) fn transfer_request(
     // Use the configured roots and no-redirect policy without the agent bearer.
     let mut grant = header::HeaderValue::from_str(grant).map_err(|_| refused())?;
     grant.set_sensitive(true);
-    Ok(session
-        .server
-        .client
-        .put(url)
+    let request = if let Some(deadline) = source_deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(refusal("SOURCE_CAPTURE_TIMEOUT"));
+        }
+        session.server.source_put_client.put(url).timeout(remaining)
+    } else {
+        session.server.client.put(url)
+    };
+    Ok(request
         .header("x-amz-checksum-sha256", checksum)
         .header("x-checklist-grant", grant))
 }

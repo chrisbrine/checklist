@@ -1,3 +1,5 @@
+mod round_two;
+
 use super::*;
 use crate::commands::Digest;
 use crate::commands::mcp::{
@@ -196,6 +198,8 @@ async fn source_resumes_when_put_stores_the_archive_but_loses_the_reply() {
             .start(origin, Reply::CapturePut(hold, false))
             .into_iter()
             .chain([
+                capture_ticket(ATTEMPT), // accepted
+                capture_ticket(ATTEMPT), // unknown outcome
                 Reply::Json(
                     "503 Service Unavailable",
                     json!({"error":{"code":"OBJECT_STORE_UNAVAILABLE"}}),
@@ -223,9 +227,9 @@ async fn source_resumes_when_put_stores_the_archive_but_loses_the_reply() {
     assert!(mcp.source_stages.is_empty());
     let requests = requests.await.unwrap();
     fixture.assert_put(&requests[5]);
-    fixture.assert_commit(&requests[6]);
-    fixture.assert_commit(&requests[7]);
-    fixture.assert_registration(&requests[8]);
+    fixture.assert_commit(&requests[8]);
+    fixture.assert_commit(&requests[9]);
+    fixture.assert_registration(&requests[10]);
 }
 
 #[tokio::test]
@@ -237,6 +241,8 @@ async fn source_completes_after_the_call_returns_an_operation() {
             .start(origin, Reply::CapturePut(hold, true))
             .into_iter()
             .chain([
+                capture_ticket(ATTEMPT), // accepted
+                capture_ticket(ATTEMPT), // running
                 fixture.published(),
                 fixture.registered(),
                 fixture.registered(),
@@ -259,10 +265,10 @@ async fn source_completes_after_the_call_returns_an_operation() {
     let (replayed, _) = exchange(&mut mcp, Some(command), Duration::from_secs(2)).await;
     fixture.assert_registered(&replayed);
     let requests = requests.await.unwrap();
-    assert_eq!(requests.len(), 10);
+    assert_eq!(requests.len(), 12);
     fixture.assert_put(&requests[5]);
-    fixture.assert_commit(&requests[6]);
-    fixture.assert_registration(&requests[7]);
+    fixture.assert_commit(&requests[8]);
+    fixture.assert_registration(&requests[9]);
 }
 
 #[tokio::test]
@@ -281,7 +287,11 @@ async fn source_expired_proof_requires_a_fresh_capture_after_a_terminal_refusal(
         ]
         .into_iter()
         .chain(fresh.start(origin, put_ok()))
-        .chain([fresh.published(), fresh.registration_at(replay_time)])
+        .chain([
+            fresh.published(),
+            fresh.registration_at(replay_time),
+            fresh.registered(),
+        ])
         .collect()
     })
     .await;
@@ -323,8 +333,9 @@ async fn source_capture_capacity_recovers_after_pending_entries_expire() {
         entries
             .iter()
             .flat_map(CaptureFixture::pending_admissions)
+            .chain([capture_ticket(ATTEMPT)])
             .chain(fresh.start(origin, put_ok()))
-            .chain([fresh.published(), fresh.registered()])
+            .chain([fresh.published(), fresh.registered(), fresh.registered()])
             .collect()
     })
     .await;
@@ -349,7 +360,7 @@ async fn source_capture_capacity_recovers_after_pending_entries_expire() {
 
     let (reply, _) = exchange(&mut mcp, None, Duration::from_secs(5)).await;
     fresh.assert_registered(&reply);
-    assert_eq!(requests.await.unwrap().len(), entries.len() * 2 + 8);
+    assert_eq!(requests.await.unwrap().len(), entries.len() * 2 + 10);
 }
 
 fn put_ok() -> Reply {
@@ -380,7 +391,7 @@ async fn exchange_request(
     request: Value,
     replay: Option<Uuid>,
     budget: Duration,
-    host: SigningHost,
+    host: impl SourceCapture,
 ) -> (Value, Option<Uuid>) {
     let window = RequestWindow {
         id: request["id"].clone(),
@@ -551,14 +562,7 @@ impl CaptureFixture {
         let mut reserved = self.object.clone();
         reserved["state"] = json!("reserved");
         reserved["upload_id"] = json!(self.upload);
-        reserved["transfer"] = json!({
-            "url": format!("{origin}/archive?fixture=1"),
-            "headers": {
-                "x-checklist-grant": Uuid::new_v4(),
-                "content-length": ARCHIVE.len().to_string(),
-                "x-amz-checksum-sha256": STANDARD.encode(Digest::hash(ARCHIVE).as_bytes()),
-            }
-        });
+        reserved["transfer"] = self.transfer(origin);
         [
             capture_ticket(ATTEMPT),
             self.registration_admission(),
@@ -570,6 +574,17 @@ impl CaptureFixture {
             admission(self.commit, PROOF),
             put,
         ]
+    }
+
+    fn transfer(&self, origin: &str) -> Value {
+        json!({
+            "url": format!("{origin}/archive?fixture=1"),
+            "headers": {
+                "x-checklist-grant": Uuid::new_v4(),
+                "content-length": ARCHIVE.len().to_string(),
+                "x-amz-checksum-sha256": STANDARD.encode(Digest::hash(ARCHIVE).as_bytes()),
+            }
+        })
     }
 
     fn published(&self) -> Reply {

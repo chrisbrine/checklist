@@ -7,6 +7,7 @@ mod listener;
 #[cfg(all(test, target_os = "linux"))]
 mod qualification;
 mod transport;
+mod upload;
 
 pub use db::{Authority, DEADLINE, GLOBAL_LIMIT, ISSUER_LIMIT};
 #[cfg(target_os = "linux")]
@@ -14,7 +15,6 @@ pub use listener::accept_caddy_socket;
 
 use crate::backend::BucketNames;
 use http::{Head, Request, client_response};
-use ring::digest;
 use rustls::ServerConfig;
 use std::{
     fmt,
@@ -311,55 +311,6 @@ impl Pipe<'_> {
         self.flush_client(client).await?;
         self.wait(client.socket.wait_drained(Drain::CloseNotify))
             .await
-    }
-
-    async fn upload(
-        &self,
-        client: &mut Client,
-        garage: &mut Socket,
-        initial: &[u8],
-    ) -> Result<(), Error> {
-        let mut remaining =
-            usize::try_from(self.admission.grant.bytes).map_err(|_| Error::Integrity)?;
-        let mut hash = digest::Context::new(&digest::SHA256);
-        if initial.len() > remaining {
-            return Err(Error::Integrity);
-        }
-        // Header reads can retain a short tail. It is consumed before reading any new body.
-        hash.update(initial);
-        remaining -= initial.len();
-        if remaining == 0 {
-            self.check_upload_end(client, hash)?;
-            return self.to_garage(garage, initial).await;
-        }
-        self.to_garage(garage, initial).await?;
-        while remaining > 1 {
-            let record = self.wait(client.upload_chunk()).await?;
-            let count = (1..=remaining)
-                .contains(&record.len())
-                .then_some(record.len().min(remaining - 1))
-                .ok_or(Error::Integrity)?;
-            hash.update(&record[..count]);
-            self.to_garage(garage, &record[..count]).await?;
-            client.consume_upload(count);
-            remaining -= count;
-        }
-        // The store cannot complete the PUT until the digest and buffered tail agree.
-        let mut last = [0];
-        if self.wait(client.receive(&mut last)).await? != last.len() {
-            return Err(Error::Integrity);
-        }
-        hash.update(&last);
-        self.check_upload_end(client, hash)?;
-        self.to_garage(garage, &last).await
-    }
-
-    fn check_upload_end(&self, client: &mut Client, hash: digest::Context) -> Result<(), Error> {
-        if client.has_buffered_plaintext()? || hash.finish().as_ref() != self.admission.grant.sha256
-        {
-            return Err(Error::Integrity);
-        }
-        Ok(())
     }
 
     async fn send_download(

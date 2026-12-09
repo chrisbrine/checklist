@@ -1,9 +1,10 @@
-SELECT u.id, o.id, o.object_series_id, o.bucket, u.staging_key, o.object_key
+SELECT u.id, o.id, o.object_series_id, o.bucket, u.staging_key, o.object_key,
+       to_json(u.expires_at)#>>'{}', u.ticket_revision::bigint
 FROM checklist.objects o
 JOIN checklist.uploads u ON o.id=u.object_id
 WHERE o.project_id=$1 AND o.ticket_id=$2 AND o.kind='source_capture'
   AND o.display_name=$3 AND o.size=$4 AND o.sha256=$5
-  AND o.state='reserved' AND o.bucket_role='managed' AND o.provider_version IS NULL
+  AND o.object_version=1 AND o.state='reserved' AND o.bucket_role='managed' AND o.provider_version IS NULL
   AND u.issuer_id=$6 AND u.principal=$7 AND u.issuer_generation=$8
   AND u.grant_generation=$9 AND u.authority_epoch=$10 AND u.incarnation=$11
   AND u.capability=$12 AND ($13::uuid IS NULL OR u.id=$13)

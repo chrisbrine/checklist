@@ -1351,10 +1351,13 @@ receipt. If the capture is still running near the MCP cutoff, the broker returns
 `command_outcome:"accepted"` with the registration ID as both `command_id` and
 `operation_id`. The broker continues staging, upload, publication and registration
 for up to four minutes. Read it with `operation_get` or `operation_wait` on the
-same broker channel, using the original project ID. A wait timeout leaves the
-capture running. A closed channel cancels further broker requests. A helper that
-already started can run until its stage deadline. After registration reaches the
-server, its command receipt is available through the server.
+same broker channel, using the original project ID. The broker checks current
+server scope before returning a state, including after a wait. A wait timeout
+leaves the capture running. The PUT uses the time left in the capture budget.
+A closed channel cancels further broker requests and releases its container-host
+slot. The host bounds and reaps any helper that already started. After
+registration reaches the server, its command receipt is available through the
+server.
 
 If `work_source_capture` reports an unknown outcome or an in-flight transfer,
 repeat the original selection on the same broker channel.
@@ -1362,7 +1365,12 @@ Set `params._meta["checklist/command-id"]` to the returned registration ID.
 Once the broker starts the PUT, it keeps the upload and registration admissions
 for up to five minutes. On replay, the upload commit checks the stored object
 and any prior publication. The broker sends no second PUT.
-If it already sent the signed registration, it replays the exact signed body.
+If the channel closes after storage receives the archive and before commit
+admission, run a fresh capture with the same selection. At quota, the reservation
+can return the same upload with `staged_recovery: true` and no transfer grant.
+Recovery requires the same bytes, name, ticket revision and current upload
+authority. The normal commit still verifies the staged bytes before publication.
+If the broker already sent the signed registration, it replays the exact signed body.
 The service checks for a receipt before it verifies proof expiry. If it records
 a terminal proof refusal, the broker returns `SOURCE_CAPTURE_RESTART_REQUIRED`.
 Run a fresh capture without the old command ID. A new signature would change

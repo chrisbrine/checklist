@@ -20,11 +20,19 @@ impl ProjectionCache {
 
     /// Keep only private revalidatable responses with a strong opaque ETag.
     pub async fn refresh(&mut self, request: RequestBuilder) -> Result<Value, Error> {
-        let mut request = request.timeout(REQUEST_TIME);
-        if let Some((tag, _)) = &self.snapshot {
-            request = request.header(header::IF_NONE_MATCH, tag);
+        let response = send(self.conditional(request)).await?;
+        self.update(response).await
+    }
+
+    fn conditional(&self, request: RequestBuilder) -> RequestBuilder {
+        let request = request.timeout(REQUEST_TIME);
+        match &self.snapshot {
+            Some((tag, _)) => request.header(header::IF_NONE_MATCH, tag),
+            None => request,
         }
-        let response = send(request).await?;
+    }
+
+    async fn update(&mut self, response: Response) -> Result<Value, Error> {
         let status = response.status();
         if status == StatusCode::NOT_MODIFIED {
             return self.revalidated(&response);
@@ -75,18 +83,25 @@ fn strong_tag(tag: &HeaderValue) -> bool {
 }
 
 fn cacheable(response: &Response) -> bool {
+    let headers = response.headers().get_all(header::CACHE_CONTROL);
+    let values = headers.iter().map(HeaderValue::to_str);
+    let mut directives = Vec::new();
+    for value in values {
+        let Ok(value) = value else { return false };
+        directives.extend(value.split(',').map(str::trim));
+    }
+    has_cache_policy(directives)
+}
+
+fn has_cache_policy(directives: Vec<&str>) -> bool {
     let mut private = false;
     let mut revalidate = false;
-    let mut no_store = false;
-    for header in response.headers().get_all(header::CACHE_CONTROL) {
-        let Ok(directives) = header.to_str() else {
+    for directive in directives {
+        if directive.eq_ignore_ascii_case("no-store") {
             return false;
-        };
-        for directive in directives.split(',').map(str::trim) {
-            no_store |= directive.eq_ignore_ascii_case("no-store");
-            private |= directive.eq_ignore_ascii_case("private");
-            revalidate |= directive.eq_ignore_ascii_case("no-cache");
         }
+        private |= directive.eq_ignore_ascii_case("private");
+        revalidate |= directive.eq_ignore_ascii_case("no-cache");
     }
-    private && revalidate && !no_store
+    private && revalidate
 }

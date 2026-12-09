@@ -26,9 +26,8 @@ pub(crate) use checklist_client_transport::http::{
 };
 use checklist_domain::identity::Origin;
 use reqwest::{
-    Certificate, Client, Method, RequestBuilder, Url,
+    Client, Method, RequestBuilder, Url,
     header::{self, HeaderValue},
-    redirect::Policy,
 };
 use serde::Deserialize;
 use serde_json::Value;
@@ -42,44 +41,31 @@ pub(crate) use checklist_client_transport::REQUEST_TIME;
 pub use checklist_client_transport::{Error, FRAME_BYTES};
 pub(crate) const MAX_COMMAND_ADMISSION_BYTES: usize = 512;
 
-/// One canonical HTTPS origin, one trust configuration and one connection pool.
+/// One canonical HTTPS origin and trust configuration.
 #[derive(Clone)]
 pub struct Server {
     origin: Url,
     client: Client,
+    source_put_client: Client,
 }
 
 impl Server {
     pub fn new(origin: &str, trust: Trust<'_>) -> Result<Self, Error> {
         let url = parse_origin(origin)?;
-        let mut builder = Client::builder()
-            .https_only(true)
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
-            .no_proxy()
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .connect_timeout(Duration::from_secs(5))
-            .read_timeout(Duration::from_secs(55));
-        if let Trust::PemRoots(pem) = trust {
-            let invalid = Error::Invalid("invalid endpoint CA roots");
-            if pem.len() > 1024 * 1024 {
-                return Err(invalid);
-            }
-            let roots = Certificate::from_pem_bundle(pem).map_err(|_| invalid.clone())?;
-            if roots.is_empty() {
-                return Err(invalid);
-            }
-            builder = builder.tls_certs_only(roots);
-        }
-        let client = builder
-            .build()
-            .map_err(|_| Error::Invalid("could not configure endpoint TLS"))?;
+        Self::with_clients(url, trust, true)
+    }
+
+    fn with_clients(origin: Url, trust: Trust<'_>, https_only: bool) -> Result<Self, Error> {
         Ok(Self {
-            origin: url,
-            client,
+            origin,
+            client: checklist_client_transport::http::server_client(
+                &trust,
+                https_only,
+                Some(Duration::from_secs(55)),
+            )?,
+            source_put_client: checklist_client_transport::http::server_client(
+                &trust, https_only, None,
+            )?,
         })
     }
 

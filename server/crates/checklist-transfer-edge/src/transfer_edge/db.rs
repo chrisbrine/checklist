@@ -164,8 +164,8 @@ impl Authority {
         })
     }
 
-    /// The callback is synchronous. Its caller may hand off one bounded chunk with a
-    /// nonblocking write. It cannot await transport readiness while the fence is held.
+    /// The callback is synchronous. It may make bounded, nonblocking handoffs.
+    /// It cannot await transport readiness while the fence is held.
     pub(super) async fn recheck<T>(
         &self,
         admission: &Admission,

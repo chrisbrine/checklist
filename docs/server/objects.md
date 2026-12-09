@@ -179,6 +179,16 @@ queued bytes at 64 KiB aggregate per transfer, measured as plaintext across
 both hops, including controllable HTTP, SDK, TLS and socket output buffers.
 Partition that budget between the hops and use backpressure before queueing data.
 
+For PUT body data, the edge may keep one current primary check under the same
+shared locks across immediately ready, bounded writes. Each write stays inside
+the socket output limit and the admission deadline. The write loop stops on
+backpressure or after 1 ms or 256 KiB, whichever comes first. It releases the
+fence before waiting on either socket. The shared locks prevent a revocation
+from committing during the loop. The edge starts zero new writes after the
+revocation commits. Bytes already handed to the socket remain subject to the
+64 KiB aggregate bound. The final PUT bytes still require a fresh primary check
+after length and digest validation.
+
 Use one admission for both hops and both directions. Under the authority
 fence and a deployment-wide capacity lock, the proxy counts durable live
 `transfer_admissions` using one primary clock reading. A row counts while

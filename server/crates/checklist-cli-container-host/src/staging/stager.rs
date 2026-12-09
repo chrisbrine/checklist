@@ -15,7 +15,7 @@ use std::{
     io,
     os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::PathBuf,
-    sync::{Arc, Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard, Weak},
 };
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -34,7 +34,8 @@ pub(crate) struct Stager {
     staging: Mutex<()>,
     store: Arc<MachineStore>,
     thread: Option<(SharedHost, Uuid)>,
-    channel: Option<Arc<Channel>>,
+    // A detached stage must not keep the admitted channel descriptors open.
+    channel: Weak<Channel>,
 }
 
 impl Stager {
@@ -60,7 +61,7 @@ impl Stager {
             staging: Mutex::new(()),
             store,
             thread: None,
-            channel: None,
+            channel: Weak::new(),
         };
         stager.check_user()?;
         Ok(stager)
@@ -72,11 +73,11 @@ impl Stager {
 
     pub(crate) fn with_channel(
         mut self,
-        channel: Arc<Channel>,
+        channel: &Arc<Channel>,
         host: Option<SharedHost>,
         thread: Uuid,
     ) -> Self {
-        self.channel = Some(channel);
+        self.channel = Arc::downgrade(channel);
         self.thread = host.map(|host| (host, thread));
         self
     }
@@ -148,7 +149,7 @@ impl SourceCapture for Stager {
     fn verify_capture(&self) -> io::Result<()> {
         let channel = self
             .channel
-            .as_ref()
+            .upgrade()
             .ok_or_else(|| refused("FILE_ACCESS_REQUIRED"))?;
         channel.recheck().map_err(|error| refused(error.code()))?;
         self.check_thread()

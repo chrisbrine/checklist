@@ -81,6 +81,7 @@ pub(in crate::commands::mcp) enum Reply {
     Json(&'static str, Value),
     Check(CheckedReply),
     Hold,
+    HoldAfter(tokio::sync::oneshot::Sender<()>),
     Drop,
     CapturePut(tokio::sync::oneshot::Receiver<()>, bool),
 }
@@ -98,15 +99,18 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let responses = responses(&origin);
     let session = Session {
-        server: Server {
-            origin: reqwest::Url::parse(&origin).unwrap(),
-            client: reqwest::Client::builder().no_proxy().build().unwrap(),
-        },
+        server: Server::with_clients(
+            reqwest::Url::parse(&origin).unwrap(),
+            crate::transport::Trust::Platform,
+            false,
+        )
+        .unwrap(),
         access: HeaderValue::from_static("Bearer fixture"),
     };
     let handle = tokio::spawn(async move {
         let mut requests = Vec::new();
         let mut held = Vec::new();
+        let mut puts = Vec::new();
         for response in responses {
             let (socket, _) = timeout(Duration::from_secs(5), listener.accept())
                 .await
@@ -116,12 +120,21 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
             let request = read_request(&mut stream).await;
             match response {
                 Reply::Hold => held.push(stream),
+                Reply::HoldAfter(stored) => {
+                    stored.send(()).unwrap();
+                    held.push(stream);
+                }
                 Reply::Drop => (),
-                Reply::CapturePut(gate, ok) => capture_put(stream.get_mut(), gate, ok).await,
+                Reply::CapturePut(gate, ok) => {
+                    puts.push(tokio::spawn(capture_put(stream.into_inner(), gate, ok)));
+                }
                 Reply::Json(status, body) => write_reply(stream.get_mut(), (status, body)).await,
                 Reply::Check(check) => write_reply(stream.get_mut(), check(&request)).await,
             }
             requests.push(request);
+        }
+        for put in puts {
+            put.await.unwrap();
         }
         requests
     });
@@ -129,13 +142,13 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
 }
 
 async fn capture_put(
-    socket: &mut tokio::net::TcpStream,
+    mut socket: tokio::net::TcpStream,
     release: tokio::sync::oneshot::Receiver<()>,
     respond: bool,
 ) {
     release.await.unwrap();
     if respond {
-        write_reply(socket, ("200 OK", json!({}))).await;
+        write_reply(&mut socket, ("200 OK", json!({}))).await;
     }
 }
 

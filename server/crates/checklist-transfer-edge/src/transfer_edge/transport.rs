@@ -10,6 +10,7 @@ use std::{
 use tokio::{
     io::{AsyncRead, AsyncReadExt, ReadBuf},
     net::TcpStream,
+    time::Instant,
 };
 
 #[cfg(test)]
@@ -298,10 +299,40 @@ impl Client {
         if !self.fill_plaintext().await? {
             return Ok(&[]);
         }
+        self.upload_plaintext()
+    }
+
+    pub(super) fn try_upload_chunk(&mut self, until: Instant) -> Result<Option<&[u8]>, Error> {
+        while self.plaintext == 0
+            && !self.peer_closed
+            && Instant::now() < until
+            && self.try_receive_upload_record()?
+        {}
+        if self.plaintext == 0 {
+            return Ok(None);
+        }
+        self.upload_plaintext().map(Some)
+    }
+
+    fn upload_plaintext(&mut self) -> Result<&[u8], Error> {
         self.tls
             .reader()
             .into_first_chunk()
             .map_err(|_| Error::Closed)
+    }
+
+    fn try_receive_upload_record(&mut self) -> Result<bool, Error> {
+        if self.unread.is_empty() {
+            match self.socket.stream.try_read(&mut self.encrypted) {
+                Ok(0) => return Err(Error::Integrity),
+                Ok(count) => self.unread = 0..count,
+                Err(err) if err.kind() == io::ErrorKind::WouldBlock => return Ok(false),
+                Err(_) => return Err(Error::Closed),
+            }
+        }
+        let processed = self.process_ciphertext()?;
+        self.check_read_traffic()?;
+        Ok(processed)
     }
 
     pub(super) fn consume_upload(&mut self, bytes: usize) {
@@ -318,11 +349,16 @@ impl Client {
         if self.peer_closed || !self.poll_record().await? {
             return Ok(false);
         }
+        self.check_read_traffic()?;
+        Ok(true)
+    }
+
+    fn check_read_traffic(&self) -> Result<(), Error> {
         // This profile emits no unsolicited post-handshake traffic. Never flush it on read.
         if self.wants_write() {
             return Err(Error::BadRequest);
         }
-        Ok(true)
+        Ok(())
     }
 
     async fn poll_record(&mut self) -> Result<bool, Error> {

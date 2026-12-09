@@ -526,6 +526,25 @@ fn env(name: &str) -> String {
         .unwrap_or_else(|_| panic!("required disposable fixture setting missing: {name}"))
 }
 
+#[tokio::test]
+#[ignore = "requires disposable PostgreSQL and Garage fixtures"]
+async fn local_garage_throughput() {
+    let fx = Fixture::new().await;
+    let issuer = fx.issuer().await;
+    let gateway = fx.edge(fx.garage, Duration::from_secs(30)).await;
+    let data: Vec<u8> = (0..=255).cycle().take(24 * 1024 * 1024).collect();
+    let bytes = data.len();
+    let upload = fx.put(&issuer, bytes as u64, hash(&data)).await;
+    let started = Instant::now();
+    let response = gateway.put(&upload.grant, data).await;
+    let seconds = started.elapsed().as_secs_f64();
+    assert_eq!(response.status(), StatusCode::OK);
+    println!(
+        "24 MiB PUT: {seconds:.3} s, {:.2} MB/s",
+        bytes as f64 / 1_000_000.0 / seconds
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "requires the isolated Nalgrove Garage and PostgreSQL fixtures; run the s3_backend gate"]
 async fn garage_2c() {

@@ -1,12 +1,12 @@
 use super::{
     super::missing::{self, Inspected},
     Caller, Failure, Intent,
-    interrupted::InterruptedUpload,
+    interrupted::{InterruptedUpload, Recovery},
 };
 use checklist_domain::identity::{Permission, identifier_valid};
 use checklist_object_operations::{
     backend::Maintenance,
-    uploads::{Reserve, Upload},
+    uploads::Reserve,
     versions::{Error as ObjectsError, Issuer, Kind, Objects, attachment_changes},
 };
 use checklist_store_admission::{
@@ -32,7 +32,7 @@ struct Write {
     intent: Intent,
     proof_digest: Option<String>,
     missing: Option<Inspected>,
-    interrupted: Option<InterruptedUpload>,
+    interrupted: Option<Recovery>,
 }
 
 impl Write {
@@ -61,9 +61,7 @@ impl Write {
         let project = project.as_str();
         let data = match &intent {
             Intent::Reserve(args) => {
-                reserve(db, (&objects, project, &issuer), args, interrupted.as_ref())
-                    .await
-                    .map(|upload| json!(upload))
+                reserve(db, (&objects, project, &issuer), args, interrupted.as_ref()).await
             }
             Intent::Lease(args) => objects
                 .lease(db, project, &issuer, args)
@@ -97,16 +95,16 @@ async fn reserve(
     db: &mut PgConnection,
     (objects, project, issuer): (&Objects, &str, &Issuer<'_>),
     args: &Reserve,
-    interrupted: Option<&InterruptedUpload>,
-) -> Result<Upload, ObjectsError> {
+    interrupted: Option<&Recovery>,
+) -> Result<Value, ObjectsError> {
     let first = objects.reserve(db, project, issuer, args).await;
     match (first, interrupted) {
         (Err(ObjectsError::InFlight), Some(interrupted)) => {
             interrupted
-                .replace(db, objects, project, issuer, args)
+                .resolve(db, objects, project, issuer, args)
                 .await
         }
-        (result, _) => result,
+        (result, _) => result.map(|upload| json!(upload)),
     }
 }
 
@@ -216,7 +214,7 @@ pub(super) struct Submission<'a> {
 }
 
 impl Submission<'_> {
-    async fn observe_interrupted(&self, issuer: &Issuer<'_>) -> Option<InterruptedUpload> {
+    async fn observe_interrupted(&self, issuer: &Issuer<'_>) -> Option<Recovery> {
         let Intent::Reserve(args) = self.intent else {
             return None;
         };

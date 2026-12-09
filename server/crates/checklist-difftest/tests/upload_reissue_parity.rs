@@ -211,23 +211,11 @@ async fn enrolled_worker_reissues_only_its_own_exact_reservation() {
 async fn interrupted_capture_replaces_only_the_proven_missing_reservation_when_quota_is_full() {
     let h = Harness::start().await;
     h.seed_ticket().await;
-    let mut input = json!({
-        "kind":"source_capture","name":"source.archive","task_id":"upload-ticket",
-        "size":1_u64 << 30,"sha256":Digest::hash(b"capture")
-    });
-    let abandoned = h.reserve_owner_with(&input).await;
-    for name in ["other1.archive", "other2.archive", "other3.archive"] {
-        input["name"] = json!(name);
-        h.reserve_owner_with(&input).await;
-    }
-    input["name"] = json!("source.archive");
+    let (input, abandoned) = h.fill_capture_quota().await;
     h.note_admitted_put(abandoned.upload()).await;
     h.assert_capture_at_quota(&input).await;
     h.note_ended_put(abandoned.upload()).await;
-    h.staging_present.store(true, Ordering::Relaxed);
-    h.assert_capture_at_quota(&input).await;
     assert_eq!(h.reservations().await, 4);
-    h.staging_present.store(false, Ordering::Relaxed);
     let replacement = h.reserve_owner_with(&input).await;
     assert_ne!(replacement.upload(), abandoned.upload());
     assert_ne!(replacement.data["object_id"], abandoned.data["object_id"]);
@@ -252,6 +240,32 @@ async fn interrupted_capture_replaces_only_the_proven_missing_reservation_when_q
         receipt,
         format!("staging/{}/source.archive", abandoned.upload())
     );
+}
+
+#[tokio::test]
+async fn interrupted_capture_recovers_staged_bytes_at_quota_before_commit_admission() {
+    let h = Harness::start().await;
+    h.seed_ticket().await;
+    let (input, abandoned) = h.fill_capture_quota().await;
+    h.note_admitted_put(abandoned.upload()).await;
+    h.staging_present.store(true, Ordering::Relaxed);
+    h.assert_capture_at_quota(&input).await;
+    h.note_ended_put(abandoned.upload()).await;
+
+    let mut changed = input.clone();
+    changed["sha256"] = json!(Digest::hash(b"different capture"));
+    h.assert_capture_at_quota(&changed).await;
+    let (_, reply) = h.owner_reservation(&input).await;
+    let fresh = succeed(reply)["data"].clone();
+    assert_eq!(fresh["upload_id"], json!(abandoned.upload()));
+    assert_eq!(fresh["object_id"], abandoned.data["object_id"]);
+    assert_eq!(fresh["staged_recovery"], true);
+    assert!(fresh.get("transfer").is_none());
+    assert_eq!(h.grants(abandoned.upload()).await, 1);
+    assert_eq!(h.reservations().await, 4);
+
+    h.edit_ticket(false).await;
+    h.assert_capture_at_quota(&input).await;
 }
 
 struct Reservation {
@@ -326,6 +340,20 @@ impl Harness {
             .post(format!("{}/v1/projects/{project}/{leaf}", self.endpoint))
             .bearer_auth(&actor.access_token)
             .header("content-type", "application/json")
+    }
+
+    async fn fill_capture_quota(&self) -> (Value, Reservation) {
+        let mut input = json!({
+            "kind":"source_capture","name":"source.archive","task_id":"upload-ticket",
+            "size":1_u64 << 30,"sha256":Digest::hash(b"capture")
+        });
+        let abandoned = self.reserve_owner_with(&input).await;
+        for name in ["other1.archive", "other2.archive", "other3.archive"] {
+            input["name"] = json!(name);
+            self.reserve_owner_with(&input).await;
+        }
+        input["name"] = json!("source.archive");
+        (input, abandoned)
     }
 
     async fn reserve_owner(&self) -> Reservation {

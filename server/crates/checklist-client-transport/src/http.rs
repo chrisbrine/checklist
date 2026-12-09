@@ -1,7 +1,47 @@
+use crate::health::Trust;
 use crate::{Error, FRAME_BYTES, REQUEST_TIME};
-use reqwest::{RequestBuilder, Response, StatusCode, header};
+use reqwest::{
+    Certificate, Client, RequestBuilder, Response, StatusCode, header, redirect::Policy,
+};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::time::Duration;
+
+/// Build an origin client or an upload client with the same transport policy.
+pub fn server_client(
+    trust: &Trust<'_>,
+    https_only: bool,
+    read_timeout: Option<Duration>,
+) -> Result<Client, Error> {
+    let builder = Client::builder()
+        .https_only(https_only)
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+        .no_proxy()
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .connect_timeout(Duration::from_secs(5));
+    let mut builder = match read_timeout {
+        Some(timeout) => builder.read_timeout(timeout),
+        None => builder,
+    };
+    if let Trust::PemRoots(pem) = trust {
+        let invalid = Error::Invalid("invalid endpoint CA roots");
+        if pem.len() > 1024 * 1024 {
+            return Err(invalid);
+        }
+        let roots = Certificate::from_pem_bundle(pem).map_err(|_| invalid.clone())?;
+        if roots.is_empty() {
+            return Err(invalid);
+        }
+        builder = builder.tls_certs_only(roots);
+    }
+    builder
+        .build()
+        .map_err(|_| Error::Invalid("could not configure endpoint TLS"))
+}
 
 pub fn with_json(request: RequestBuilder, value: &Value) -> Result<RequestBuilder, Error> {
     let bytes = serde_json::to_vec(value).map_err(|_| Error::Invalid("invalid JSON request"))?;

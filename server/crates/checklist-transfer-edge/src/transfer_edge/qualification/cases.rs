@@ -3,6 +3,7 @@ use crate::transfer_edge::GLOBAL_LIMIT;
 use std::{future::poll_fn, pin::pin, task::Poll};
 
 mod exact;
+mod put_revocation;
 pub(super) use exact::exact;
 
 const ADMISSION_BYTES: usize = 64 * 1024;
@@ -181,8 +182,11 @@ pub(super) async fn deadline_and_revocation(fx: &Fixture) {
     for fence in [Fence::Project, Fence::Issuer, Fence::Primary] {
         verify_revoked_range(fx, &object, fence).await;
     }
+    for fence in [Fence::Project, Fence::Issuer] {
+        put_revocation::verify(fx, fence).await;
+    }
     println!(
-        "2C expired grant, {:.0} ms hard deadline, backend 200 substitution, separate project/issuer revocation and failed recheck: pass",
+        "2C expired grant, {:.0} ms hard deadline, backend 200 substitution, GET and PUT project/issuer revocation and failed recheck: pass",
         elapsed.as_secs_f64() * 1000.0
     );
 }
