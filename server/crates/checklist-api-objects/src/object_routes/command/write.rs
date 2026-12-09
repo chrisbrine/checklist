@@ -1,7 +1,7 @@
 use super::{
     super::missing::{self, Inspected},
     Caller, Failure, Intent,
-    interrupted::{InterruptedUpload, Recovery},
+    interrupted::InterruptedUpload,
 };
 use checklist_domain::identity::{Permission, identifier_valid};
 use checklist_object_operations::{
@@ -9,7 +9,7 @@ use checklist_object_operations::{
     uploads::Reserve,
     versions::{Error as ObjectsError, Issuer, Kind, Objects, attachment_changes},
 };
-use checklist_object_recovery::cleanup::reclaim_upload_quota;
+use checklist_object_recovery::cleanup::UploadQuotaCleanup;
 use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
@@ -19,7 +19,7 @@ use checklist_store_runtime::identity::{
     AgentAction, AgentCommand, IdentityService, Mutation, OwnerCommand,
 };
 use serde_json::{Value, json};
-use sqlx::PgConnection;
+use sqlx::{Acquire, PgConnection};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -33,7 +33,8 @@ struct Write {
     intent: Intent,
     proof_digest: Option<String>,
     missing: Option<Inspected>,
-    interrupted: Option<Recovery>,
+    interrupted: Option<InterruptedUpload>,
+    cleanup: Option<UploadQuotaCleanup>,
 }
 
 impl Write {
@@ -52,6 +53,7 @@ impl Write {
             proof_digest,
             missing,
             interrupted,
+            cleanup,
         } = self;
         let issuer = Issuer {
             id: &issuer,
@@ -62,6 +64,11 @@ impl Write {
         let project = project.as_str();
         let data = match &intent {
             Intent::Reserve(args) => {
+                if let Some(cleanup) = cleanup {
+                    let scope = (&*objects, project, &issuer);
+                    return reserve_with_cleanup(db, scope, (&intent, args), interrupted, cleanup)
+                        .await;
+                }
                 reserve(db, (&objects, project, &issuer), args, interrupted.as_ref()).await
             }
             Intent::Lease(args) => objects
@@ -92,17 +99,50 @@ impl Write {
     }
 }
 
+async fn reserve_with_cleanup(
+    db: &mut PgConnection,
+    scope: (&Objects, &str, &Issuer<'_>),
+    (intent, args): (&Intent, &Reserve),
+    interrupted: Option<InterruptedUpload>,
+    cleanup: UploadQuotaCleanup,
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    let (_, project, issuer) = scope;
+    let reclaimed = match cleanup
+        .reclaim(db, project, issuer, args.task_id.as_deref())
+        .await
+    {
+        Ok(reclaimed) => reclaimed,
+        Err(error) => return finish_write(intent, Err(error)),
+    };
+    let mut attempt = db.begin().await?;
+    let data = reserve(&mut attempt, scope, args, interrupted.as_ref()).await;
+    if data.is_ok() {
+        attempt.commit().await?;
+    } else {
+        attempt.rollback().await?;
+    }
+    match data {
+        Err(error @ ObjectsError::UploadQuota(..)) if reclaimed => {
+            let (code, body) = write_failure(error);
+            Ok(TransactionWork::new(
+                CommandOutcome::RejectAfterMaintenance { code, body },
+            ))
+        }
+        result => finish_write(intent, result),
+    }
+}
+
 async fn reserve(
     db: &mut PgConnection,
     (objects, project, issuer): (&Objects, &str, &Issuer<'_>),
     args: &Reserve,
-    interrupted: Option<&Recovery>,
+    interrupted: Option<&InterruptedUpload>,
 ) -> Result<Value, ObjectsError> {
     let first = objects.reserve(db, project, issuer, args).await;
     match (first, interrupted) {
         (Err(quota @ ObjectsError::UploadQuota(..)), Some(interrupted)) => {
             interrupted
-                .resolve(db, objects, (project, issuer), args, quota)
+                .resolve(db, (project, issuer), args, quota)
                 .await
         }
         (result, _) => result.map(|upload| json!(upload)),
@@ -190,16 +230,21 @@ fn finish_write(
             return Err(Error::LeaseLost);
         }
         Err(error) => {
-            let fault = Failure::from(error);
-            Terminal::Failure {
-                code: fault.code.clone(),
-                body: Some(ReceiptBody::Inline(json!({
-                    "status": fault.status.as_u16(), "details": fault.details
-                }))),
-            }
+            let (code, body) = write_failure(error);
+            Terminal::Failure { code, body }
         }
     };
     Ok(TransactionWork::new(CommandOutcome::Complete(terminal)))
+}
+
+fn write_failure(error: ObjectsError) -> (String, Option<ReceiptBody>) {
+    let fault = Failure::from(error);
+    (
+        fault.code,
+        Some(ReceiptBody::Inline(json!({
+            "status": fault.status.as_u16(), "details": fault.details
+        }))),
+    )
 }
 
 pub(super) struct Submission<'a> {
@@ -215,7 +260,7 @@ pub(super) struct Submission<'a> {
 }
 
 impl Submission<'_> {
-    async fn observe_interrupted(&self, issuer: &Issuer<'_>) -> Option<Recovery> {
+    async fn observe_interrupted(&self, issuer: &Issuer<'_>) -> Option<InterruptedUpload> {
         let Intent::Reserve(args) = self.intent else {
             return None;
         };
@@ -279,9 +324,11 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         },
     };
     let agent_action = caller.action(input.identity, project, agent_action).await?;
-    if matches!(intent, Intent::Reserve(_)) {
-        reclaim_upload_quota(objects, project, &issuer).await?;
-    }
+    let cleanup = if matches!(intent, Intent::Reserve(_)) {
+        UploadQuotaCleanup::inspect(objects, project, &issuer).await?
+    } else {
+        None
+    };
     let missing = input.observe_missing(&issuer).await?;
     let work = Write {
         objects: (*objects).clone(),
@@ -293,6 +340,7 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         proof_digest: proof_digest.clone(),
         missing,
         interrupted: input.observe_interrupted(&issuer).await,
+        cleanup,
     };
     let receipt = write_receipt(&input, issuer.owner, agent_action, work)
         .await

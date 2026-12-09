@@ -1,4 +1,4 @@
-SELECT u.id, o.id, o.object_series_id, o.bucket, u.staging_key, o.object_key,
+SELECT u.id, o.id, o.object_series_id, o.bucket, u.staging_key,
        to_json(u.expires_at)#>>'{}', u.ticket_revision::bigint
 FROM checklist.objects o
 JOIN checklist.uploads u ON o.id=u.object_id

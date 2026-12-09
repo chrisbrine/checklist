@@ -216,9 +216,8 @@ fn validate_reservation(issuer: &Issuer<'_>, args: &Reserve) -> Result<[u8; 32],
             limit,
         });
     }
-    let ticket = args.task_id.as_deref();
     if args.name.contains('/')
-        || !args.kind.valid_scope(ticket, issuer)
+        || !args.kind.valid_scope(args.task_id.as_deref(), issuer)
         || (args.object_series_id.is_some() != args.expected_object_id.is_some())
     {
         return Err(Error::InvalidInput);
@@ -229,13 +228,17 @@ fn validate_reservation(issuer: &Issuer<'_>, args: &Reserve) -> Result<[u8; 32],
     hash_bytes(&args.sha256)
 }
 
-pub async fn check_quota(db: &mut PgConnection, project: &str, size: u64) -> Result<(), Error> {
-    // Serialize the quota check across series in this project.
+/// Serialize changes to pending upload quota across series in this project.
+pub async fn lock_quota(db: &mut PgConnection, project: &str) -> Result<(), Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 43405))")
         .bind(project)
-        .execute(&mut *db)
+        .execute(db)
         .await?;
+    Ok(())
+}
 
+pub async fn check_quota(db: &mut PgConnection, project: &str, size: u64) -> Result<(), Error> {
+    lock_quota(db, project).await?;
     let (pending, bytes): (i64, i64) = sqlx::query_as(
         "SELECT count(*), COALESCE(SUM(o.size),0)::bigint FROM checklist.uploads u
              JOIN checklist.objects o ON o.id=u.object_id
@@ -262,32 +265,29 @@ async fn next_version(
     if current != args.expected_object_id {
         return Err(Error::Conflict);
     }
-    let version =
-        if let Some(current) = current {
-            // Owning the series-ID is insufficient. Its exact existing head must
-            // also belong to the same target and be unambiguously live.
-            sqlx::query_scalar::<_, i64>(
-                "SELECT 1::bigint FROM checklist.objects WHERE id=$1 AND project_id=$2
+    let Some(current) = current else { return Ok(1) };
+    // The exact existing head must belong to the same target and still be live.
+    sqlx::query_scalar::<_, i64>(
+        "SELECT 1::bigint FROM checklist.objects WHERE id=$1 AND project_id=$2
                  AND ticket_id IS NOT DISTINCT FROM $3::text AND kind=$4
                  AND bucket_role='managed' AND state='available' FOR SHARE",
-            )
-            .bind(current)
-            .bind(project)
-            .bind(args.task_id.as_deref())
-            .bind(args.kind.as_str())
-            .fetch_optional(&mut *db)
-            .await?
-            .ok_or(Error::Missing)?;
-            if crate::versions::removing(db, current).await? {
-                return Err(Error::Conflict);
-            }
-            sqlx::query_scalar::<_, i64>(
-            "SELECT max(object_version)::bigint+1 FROM checklist.objects WHERE object_series_id=$1",
-        ).bind(series).fetch_one(&mut *db).await?
-        } else {
-            1
-        };
-    Ok(version)
+    )
+    .bind(current)
+    .bind(project)
+    .bind(args.task_id.as_deref())
+    .bind(args.kind.as_str())
+    .fetch_optional(&mut *db)
+    .await?
+    .ok_or(Error::Missing)?;
+    if crate::versions::removing(db, current).await? {
+        return Err(Error::Conflict);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT max(object_version)::bigint+1 FROM checklist.objects WHERE object_series_id=$1",
+    )
+    .bind(series)
+    .fetch_one(db)
+    .await?)
 }
 
 pub(super) async fn head(db: &mut PgConnection, series: Uuid) -> Result<Option<Uuid>, Error> {

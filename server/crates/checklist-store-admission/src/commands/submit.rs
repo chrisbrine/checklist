@@ -193,6 +193,13 @@ impl AdmissionStore {
                 save_terminal(tx, principal, canonical, &terminal, 0).await?;
                 (ReceiptOutcome::Terminal(terminal), Vec::new(), false)
             }
+            CommandOutcome::RejectAfterMaintenance { code, body } => {
+                attempt.commit().await?;
+                let terminal = Terminal::Failure { code, body };
+                save_terminal(tx, principal, canonical, &terminal, 0).await?;
+                mark_semantic(tx).await?;
+                (ReceiptOutcome::Terminal(terminal), Vec::new(), false)
+            }
             CommandOutcome::Complete(terminal @ Terminal::Success(_)) => {
                 attempt.commit().await?;
                 save_success(tx, input, &terminal, work.protected_refcount).await?;

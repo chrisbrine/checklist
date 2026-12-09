@@ -10,7 +10,7 @@ WHERE o.project_id=$1 AND ($3::uuid[] IS NULL OR u.id=ANY($3))
       SELECT FROM checklist.transfer_grants g
       LEFT JOIN checklist.transfer_admissions a ON a.grant_id=g.id
       WHERE g.upload_id=u.id AND (g.expires_at>$2 OR
-          (a.id IS NOT NULL AND (a.finished_at IS NULL OR a.finished_at>$2)))
+          (a.id IS NOT NULL AND (a.finished_at IS NULL OR a.finished_at>$2 - interval '1 hour')))
   )
   AND NOT EXISTS (
       SELECT FROM checklist.operations op WHERE op.project_id=o.project_id

@@ -27,7 +27,14 @@ pub enum Terminal {
 
 pub enum CommandOutcome {
     Complete(Terminal),
-    Queue { intent: ReceiptBody },
+    /// Persist authorized maintenance after the caller rolls back the failed domain work.
+    RejectAfterMaintenance {
+        code: String,
+        body: Option<ReceiptBody>,
+    },
+    Queue {
+        intent: ReceiptBody,
+    },
 }
 
 /// A callback holds only database locks. Do external preparation before

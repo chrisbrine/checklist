@@ -1,12 +1,12 @@
-//! Recover an interrupted source upload or replace its proven-empty reservation.
+//! Recover staged bytes from an interrupted source upload.
 
 use checklist_object_operations::{
     backend::{Locator, Maintenance},
     uploads::{Reserve, Upload, check_quota},
-    versions::{Authority, Error, Issuer, Kind, Objects, hash_bytes, lock_series, lock_ticket},
+    versions::{Authority, Error, Issuer, Kind, hash_bytes, lock_series, lock_ticket},
 };
 use serde_json::{Value, json};
-use sqlx::{Acquire, PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction};
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -18,15 +18,8 @@ pub(super) struct InterruptedUpload {
     object: Uuid,
     series: Uuid,
     staging: Locator,
-    destination: Locator,
     expires_at: String,
     ticket_revision: Option<i64>,
-}
-
-#[derive(Clone)]
-pub(super) struct Recovery {
-    candidate: InterruptedUpload,
-    staged: bool,
 }
 
 impl InterruptedUpload {
@@ -37,7 +30,7 @@ impl InterruptedUpload {
         project: &str,
         issuer: &Issuer<'_>,
         args: &Reserve,
-    ) -> Result<Option<Recovery>, Error> {
+    ) -> Result<Option<Self>, Error> {
         let digest = hash_bytes(&args.sha256)?;
         let authority = issuer.lock(&mut db, project).await?;
         let revision = lock_ticket(&mut db, project, args.task_id.as_deref()).await?;
@@ -52,54 +45,33 @@ impl InterruptedUpload {
         }
         db.commit().await?;
         let presence = maintenance.present(&candidate.staging, false);
-        let Ok(Ok(staged)) = tokio::time::timeout(Duration::from_secs(2), presence).await else {
-            return Ok(None);
-        };
-        Ok((!staged || revision == candidate.ticket_revision)
-            .then_some(Recovery { candidate, staged }))
+        Ok((matches!(
+            tokio::time::timeout(Duration::from_secs(2), presence).await,
+            Ok(Ok(true))
+        ) && revision == candidate.ticket_revision)
+            .then_some(candidate))
     }
-}
 
-impl Recovery {
     pub(super) async fn resolve(
         &self,
         db: &mut PgConnection,
-        objects: &Objects,
         (project, issuer): (&str, &Issuer<'_>),
         args: &Reserve,
         quota: Error,
     ) -> Result<Value, Error> {
         // The first reservation attempt took the authority, ticket and quota locks.
-        let mut retry = db.begin().await?;
-        let authority = issuer.lock(&mut retry, project).await?;
+        let authority = issuer.lock(db, project).await?;
         let scope = (project, issuer, &authority);
-        let old = &self.candidate;
-        if !old.same_candidate(&mut retry, scope, args).await? {
+        if !self.same_candidate(db, scope, args).await? {
             return Err(quota);
         }
-        let revision = lock_ticket(&mut retry, project, args.task_id.as_deref()).await?;
-        if self.staged && revision != old.ticket_revision {
+        let revision = lock_ticket(db, project, args.task_id.as_deref()).await?;
+        if revision != self.ticket_revision {
             return Err(quota);
         }
-        let result = if self.staged {
-            Ok(old.staged_receipt(args))
-        } else {
-            quarantine(&mut retry, project, old, args).await?;
-            objects
-                .reserve(&mut retry, project, issuer, args)
-                .await
-                .map(|upload| json!(upload))
-        };
-        if result.is_ok() {
-            retry.commit().await?;
-        } else {
-            retry.rollback().await?;
-        }
-        result
+        Ok(self.staged_receipt(args))
     }
-}
 
-impl InterruptedUpload {
     fn staged_receipt(&self, args: &Reserve) -> Value {
         let upload = Upload {
             upload_id: self.upload,
@@ -138,16 +110,7 @@ impl InterruptedUpload {
     }
 }
 
-type Candidate = (
-    Uuid,
-    Uuid,
-    Uuid,
-    String,
-    String,
-    String,
-    String,
-    Option<i64>,
-);
+type Candidate = (Uuid, Uuid, Uuid, String, String, String, Option<i64>);
 
 async fn candidate(
     db: &mut PgConnection,
@@ -177,9 +140,7 @@ async fn candidate(
         .bind(upload)
         .fetch_optional(db)
         .await?;
-    let Some((upload, object, series, bucket, staging, destination, expires_at, ticket_revision)) =
-        row
-    else {
+    let Some((upload, object, series, bucket, staging, expires_at, ticket_revision)) = row else {
         return Ok(None);
     };
     let staging = Locator::new(&bucket, &staging)?;
@@ -191,39 +152,7 @@ async fn candidate(
         object,
         series,
         staging,
-        destination: Locator::new(&bucket, &destination)?,
         expires_at,
         ticket_revision,
     }))
-}
-
-async fn quarantine(
-    db: &mut PgConnection,
-    project: &str,
-    old: &InterruptedUpload,
-    args: &Reserve,
-) -> Result<(), Error> {
-    sqlx::query(
-        "WITH quarantined_upload AS (
-             UPDATE checklist.uploads SET state='quarantined',revision=revision+1 WHERE id=$1
-         ), quarantined_object AS (
-             UPDATE checklist.objects SET state='quarantined',revision=revision+1,updated_at=clock_timestamp()
-             WHERE id=$2
-         )
-         INSERT INTO checklist.internal_receipts
-         (id,project_id,family,revision,subject_id,state,created_at,details)
-         VALUES($3,$4,'upload_cleanup',1,$5,'quarantined',clock_timestamp(),$6)",
-    )
-    .bind(old.upload)
-    .bind(old.object)
-    .bind(format!("upload-cleanup:{}", old.upload))
-    .bind(project)
-    .bind(old.upload.to_string())
-    .bind(json!({
-        "object_id":old.object,"staging":old.staging,"destination":old.destination,
-        "size":args.size,"sha256":args.sha256,"reason":Error::SourceChanged.code()
-    }))
-    .execute(db)
-    .await?;
-    Ok(())
 }

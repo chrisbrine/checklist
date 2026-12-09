@@ -1,6 +1,7 @@
 use checklist_object_operations::{
     backend::{Locator, Maintenance},
-    versions::{Error, GRANT_SECONDS, Issuer, Objects},
+    uploads::lock_quota,
+    versions::{Error, GRANT_SECONDS, Issuer, Objects, lock_ticket},
 };
 use futures_util::{StreamExt, stream};
 use sqlx::PgConnection;
@@ -10,31 +11,45 @@ use uuid::Uuid;
 
 type Candidate = (Uuid, String, String);
 
-/// Reclaim capacity before command admission so expiry survives a quota refusal.
-pub async fn reclaim_upload_quota(
-    objects: &Objects,
-    project: &str,
-    issuer: &Issuer<'_>,
-) -> Result<(), Error> {
-    let maintenance = objects.maintenance();
-    let pool = maintenance.primary();
-    let mut read = pool.begin().await?;
-    issuer.lock(&mut read, project).await?;
-    let cutoff: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut *read)
-        .await?;
-    let candidates = eligible(&mut read, project, cutoff, None).await?;
-    read.commit().await?;
+#[derive(Clone)]
+pub struct UploadQuotaCleanup {
+    cutoff: OffsetDateTime,
+    absent: Vec<Uuid>,
+}
 
-    let absent = missing_staging(maintenance, candidates).await;
-    if absent.is_empty() {
-        return Ok(());
+impl UploadQuotaCleanup {
+    /// Observe staging without holding database locks during storage I/O.
+    pub async fn inspect(
+        objects: &Objects,
+        project: &str,
+        issuer: &Issuer<'_>,
+    ) -> Result<Option<Self>, Error> {
+        let maintenance = objects.maintenance();
+        let mut read = maintenance.primary().begin().await?;
+        issuer.lock(&mut read, project).await?;
+        let cutoff = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *read)
+            .await?;
+        let candidates = eligible(&mut read, project, cutoff, None).await?;
+        read.commit().await?;
+
+        let absent = missing_staging(maintenance, candidates).await;
+        Ok((!absent.is_empty()).then_some(Self { cutoff, absent }))
     }
-    let mut write = pool.begin().await?;
-    issuer.lock(&mut write, project).await?;
-    expire(&mut write, project, cutoff, &absent).await?;
-    write.commit().await?;
-    Ok(())
+
+    /// Apply only in the authorized reservation transaction.
+    pub async fn reclaim(
+        &self,
+        db: &mut PgConnection,
+        project: &str,
+        issuer: &Issuer<'_>,
+        ticket: Option<&str>,
+    ) -> Result<bool, Error> {
+        issuer.lock(db, project).await?;
+        lock_ticket(db, project, ticket).await?;
+        lock_quota(db, project).await?;
+        expire(db, project, self.cutoff, &self.absent).await
+    }
 }
 
 async fn eligible(
@@ -77,7 +92,7 @@ async fn expire(
     project: &str,
     cutoff: OffsetDateTime,
     absent: &[Uuid],
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     // Reissue, PUT admission and commit admission all lock the object. Reread
     // after locking, using the original cutoff to reject any intervening grant.
     let locked: Vec<Uuid> = sqlx::query_scalar(
@@ -93,7 +108,7 @@ async fn expire(
         .into_iter()
         .map(|(upload, _, _)| upload)
         .collect();
-    sqlx::query(
+    let result = sqlx::query(
         "WITH expired AS (
              UPDATE checklist.uploads SET state='expired',revision=revision+1
              WHERE id=ANY($1) RETURNING object_id
@@ -104,5 +119,5 @@ async fn expire(
     .bind(&expired)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() != 0)
 }

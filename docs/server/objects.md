@@ -46,26 +46,30 @@ earlier versions and hashes.
    the reservation at most 24 h. A persisted or replayed receipt contains only the
    typed reference and outcome. Reauthorize reissuance. Once admitted, serialize
    attempts for a staging key. If the prior write or byte identity cannot be proved,
-   quarantine it and create a new key for any authorized retry. Expired staging is
+   an authorized retry needs a new staging key. Expired staging is
    retired only by exact locator after the cleanup fence proves no live commit,
    transfer deadline or reconciliation can still use it.
 
    Before checking quota, look for managed reservations at least five minutes old
-   whose grants have all expired and whose admitted transfers have all ended. A
-   trusted lookup must confirm the exact staging key is absent. Under the
-   object lock, recheck the reservation and exclude queued or running
-   commits. Mark the upload and object expired and keep their history. Present
-   staging keys and inconclusive lookups keep their charge. The project limit is
-   32 pending uploads and 4 GiB. A quota refusal gives `UPLOAD_QUOTA_EXCEEDED`
-   with `pending_uploads`, `pending_bytes`, `limit_bytes` and `requested_bytes`.
+   whose grants have all expired. Every admitted PUT must have a `finished_at`
+   at least one hour before the check. That timestamp covers the edge and proxy
+   end times. Garage can queue an asynchronous object insert before replying to
+   a PUT. An immediate HEAD after the edge closes can miss that insert. The
+   one-hour wait gives the insert time to become visible. A trusted HEAD must
+   confirm the exact staging key is absent. Present keys and inconclusive
+   lookups keep their charge. After command admission and authority checks pass,
+   recheck under the object lock and exclude queued or running commits and
+   claimed copies. Mark the upload and object expired and keep their history.
+   The project limit is 32 pending uploads and 4 GiB. A quota refusal gives
+   `UPLOAD_QUOTA_EXCEEDED` with `pending_uploads`, `pending_bytes`, `limit_bytes`
+   and `requested_bytes`.
 
    When quota blocks a fresh machine source capture, check the latest eligible reservation
    for the same ticket, issuer authority, name, size and digest. Check only an
-   admitted staging key whose transfer ended or reached its deadline. A trusted
-   object lookup must confirm the key is absent. Under the project quota and
-   object fences, recheck the reservation and exclude queued or running commits.
-   Quarantine the old reservation and reserve a fresh key in one transaction.
-   Keep a present key or an inconclusive lookup eligible for ordinary commit.
+   admitted staging key whose transfer ended or reached its deadline. When a
+   trusted HEAD finds the key, recheck the reservation under the project quota
+   and object locks and return the existing upload for ordinary commit. A
+   missing key can free quota only through the one-hour expiry check above.
 2. Commit claims the intent, verifies exact staged bytes and creates a server-only
    copy intent for the reserved immutable final key. Check source exact locator,
    length and SHA-256 and independently verify the final copy. Recheck authorization,

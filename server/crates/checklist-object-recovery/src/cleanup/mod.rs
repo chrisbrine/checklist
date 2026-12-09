@@ -9,7 +9,7 @@ pub use schedule::{
     automatic_candidate, result_page, retire_expired,
 };
 pub use trash::{Cleanup, ExactItem, RecheckExact, Step, Sweep, WorkerPermit};
-pub use upload_quota::reclaim_upload_quota;
+pub use upload_quota::UploadQuotaCleanup;
 
 pub use checklist_object_operations::StorageError as Error;
 use sqlx::{

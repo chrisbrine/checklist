@@ -1,4 +1,4 @@
-use super::{Digest, Harness, StatusCode, Uuid, Value, json, refused};
+use super::{Audience, Digest, Harness, PROJECT, StatusCode, Uuid, Value, json, refused, send};
 
 const GIB: u64 = 1 << 30;
 
@@ -19,7 +19,7 @@ async fn aged_capture_reservations_release_project_quota_for_changed_bytes() {
         h.note_ended_put(upload).await;
         stale.push(upload);
     }
-    age(&h, &stale).await;
+    age(&h, &stale, 120).await;
 
     let mut input = capture(758_000_000);
     input["sha256"] = json!(Digest::hash(b"different capture"));
@@ -27,6 +27,48 @@ async fn aged_capture_reservations_release_project_quota_for_changed_bytes() {
     assert_eq!(states(&h, &stale).await, vec![expired(); 5]);
     assert_eq!(states(&h, &[fresh.upload()]).await, vec![reserved()]);
     assert_eq!(h.reservations().await, 6);
+}
+
+#[tokio::test]
+async fn quota_reclaim_waits_an_hour_after_each_put_ends() {
+    let h = Harness::start().await;
+    h.seed_ticket().await;
+    let recent = h.reserve_owner_with(&capture(GIB)).await.upload();
+    let old = h.reserve_owner_with(&capture(GIB)).await.upload();
+    for upload in [recent, old] {
+        h.note_admitted_put(upload).await;
+        h.note_ended_put(upload).await;
+    }
+    age(&h, &[recent], 10).await;
+    age(&h, &[old], 120).await;
+
+    h.reserve_owner_with(&capture(GIB)).await;
+    assert_eq!(states(&h, &[recent]).await, vec![reserved()]);
+    assert_eq!(states(&h, &[old]).await, vec![expired()]);
+}
+
+#[tokio::test]
+async fn refused_owner_reservation_cannot_reclaim_quota() {
+    let h = Harness::start().await;
+    h.seed_ticket().await;
+    let stale = h.reserve_owner_with(&capture(GIB)).await.upload();
+    age(&h, &[stale], 120).await;
+    let args = capture(GIB);
+    let admission = h
+        .fixture
+        .service
+        .mint(&h.fixture.owner.access_token, Audience::Owner)
+        .await
+        .unwrap();
+    let request = h
+        .request("uploads", PROJECT, &h.fixture.owner)
+        .header("checklist-command-id", admission.command_id.to_string())
+        .header("checklist-command-admission", admission.proof());
+    let reply = send(request, &args).await;
+    assert_eq!(reply.1["error"]["code"], "OWNER_PROOF_REFUSED");
+    refused(reply, StatusCode::FORBIDDEN);
+    assert_eq!(states(&h, &[stale]).await, vec![reserved()]);
+    assert_eq!(h.reservations().await, 1);
 }
 
 #[tokio::test]
@@ -39,7 +81,7 @@ async fn active_capture_stays_charged_after_its_grant_expires() {
     let active = h.reserve_owner_with(&capture(GIB / 2)).await.upload();
     let never_admitted = h.reserve_owner_with(&capture(GIB / 2)).await.upload();
     h.note_admitted_put(active).await;
-    age(&h, &[active, never_admitted]).await;
+    age(&h, &[active, never_admitted], 10).await;
 
     let (_, reply) = h.owner_reservation(&capture(GIB)).await;
     assert_eq!(reply.1["command_outcome"], "rejected");
@@ -64,7 +106,7 @@ async fn quota_reclaim_skips_the_commit_fence_and_the_claimed_copy() {
     let upload = staged.upload();
     h.note_admitted_put(upload).await;
     h.note_ended_put(upload).await;
-    age(&h, &[upload]).await;
+    age(&h, &[upload], 120).await;
     input["sha256"] = json!(Digest::hash(b"different capture"));
 
     let mut commit = h.fixture.pool.begin().await.unwrap();
@@ -121,29 +163,37 @@ async fn states(h: &Harness, uploads: &[Uuid]) -> Vec<(String, String)> {
     .unwrap()
 }
 
-pub(super) async fn age(h: &Harness, uploads: &[Uuid]) {
+pub(super) async fn age(h: &Harness, uploads: &[Uuid], ended_minutes_ago: i32) {
     let mut db = h.fixture.pool.begin().await.unwrap();
     sqlx::query(
-        "UPDATE checklist.objects o SET created_at=now()-interval '8 minutes'
+        "UPDATE checklist.objects o SET created_at=now()-make_interval(mins => $2 + 6)
                  FROM checklist.uploads u WHERE u.object_id=o.id AND u.id=ANY($1)",
     )
     .bind(uploads)
+    .bind(ended_minutes_ago)
     .execute(&mut *db)
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE checklist.transfer_grants SET created_at=now()-interval '8 minutes',
-                 expires_at=now()-interval '3 minutes' WHERE upload_id=ANY($1)",
+        "UPDATE checklist.transfer_grants SET created_at=now()-make_interval(mins => $2 + 6),
+                 expires_at=now()-make_interval(mins => $2 + 1) WHERE upload_id=ANY($1)",
     )
     .bind(uploads)
+    .bind(ended_minutes_ago)
     .execute(&mut *db)
     .await
     .unwrap();
     sqlx::query(
-        "UPDATE checklist.transfer_admissions a SET started_at=now()-interval '4 minutes'
+        "UPDATE checklist.transfer_admissions a
+                 SET started_at=now()-make_interval(mins => $2 + 2),
+                     deadline=CASE WHEN a.finished_at IS NULL THEN a.deadline ELSE now()-make_interval(mins => $2 - 1) END,
+                     edge_ended_at=CASE WHEN a.edge_ended_at IS NOT NULL THEN now()-make_interval(mins => $2) END,
+                     proxy_ended_at=CASE WHEN a.proxy_ended_at IS NOT NULL THEN now()-make_interval(mins => $2) END,
+                     finished_at=CASE WHEN a.finished_at IS NOT NULL THEN now()-make_interval(mins => $2) END
                  FROM checklist.transfer_grants g WHERE a.grant_id=g.id AND g.upload_id=ANY($1)",
     )
     .bind(uploads)
+    .bind(ended_minutes_ago)
     .execute(&mut *db)
     .await
     .unwrap();

@@ -2,7 +2,7 @@ use super::*;
 use checklist_object_operations::uploads::{
     Commit, ReportCommit, ReportReservation, ReportStage, VerifiedReportStage,
 };
-use checklist_object_recovery::cleanup::reclaim_upload_quota;
+use checklist_object_recovery::cleanup::UploadQuotaCleanup;
 use checklist_store_admission::{OperationRun, queues::Lease};
 
 struct ReportIntent<'a> {
@@ -134,7 +134,7 @@ impl ReportService<'_> {
         let scope = input.scope();
         let caller = caller(subject);
         let issuer = issuer(subject);
-        reclaim_upload_quota(objects, project, &issuer)
+        let cleanup = UploadQuotaCleanup::inspect(objects, project, &issuer)
             .await
             .map_err(object_error)?;
         let policy = input.policy(self.read.credentials);
@@ -165,6 +165,7 @@ impl ReportService<'_> {
                             target: current,
                             report,
                         },
+                        cleanup,
                     )
                     .await?;
                     let staged = objects
@@ -354,6 +355,7 @@ struct UploadReservation<'a> {
 async fn reserve_report_upload(
     db: &mut PgConnection,
     input: UploadReservation<'_>,
+    cleanup: Option<UploadQuotaCleanup>,
 ) -> Result<Uuid, Error> {
     let UploadReservation {
         objects,
@@ -369,6 +371,12 @@ async fn reserve_report_upload(
                 .bind(binding).bind(project).fetch_optional(&mut *db).await?;
     if let Some(upload) = previous {
         return Ok(upload);
+    }
+    if let Some(cleanup) = cleanup {
+        cleanup
+            .reclaim(db, project, issuer, Some(&target))
+            .await
+            .map_err(object_error)?;
     }
     let upload = objects
         .reserve_report(

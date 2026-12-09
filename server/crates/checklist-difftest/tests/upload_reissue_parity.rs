@@ -217,7 +217,10 @@ async fn interrupted_capture_replaces_only_the_proven_missing_reservation_when_q
     h.note_admitted_put(abandoned.upload()).await;
     h.assert_capture_at_quota(&input).await;
     h.note_ended_put(abandoned.upload()).await;
+    quota::age(&h, &[abandoned.upload()], 10).await;
+    h.assert_capture_at_quota(&input).await;
     assert_eq!(h.reservations().await, 4);
+    quota::age(&h, &[abandoned.upload()], 120).await;
     let replacement = h.reserve_owner_with(&input).await;
     assert_ne!(replacement.upload(), abandoned.upload());
     assert_ne!(replacement.data["object_id"], abandoned.data["object_id"]);
@@ -228,20 +231,12 @@ async fn interrupted_capture_replaces_only_the_proven_missing_reservation_when_q
     assert_eq!(h.reservations().await, 5);
     h.refused_without_new_grant(&abandoned, StatusCode::CONFLICT, "UPLOAD_REISSUE_REFUSED")
         .await;
-    let (state, receipt): (String, String) = sqlx::query_as(
-        "SELECT u.state,r.details->'staging'->>'key'
-         FROM checklist.uploads u JOIN checklist.internal_receipts r ON r.subject_id=u.id::text
-         WHERE u.id=$1 AND r.family='upload_cleanup'",
-    )
-    .bind(abandoned.upload())
-    .fetch_one(&h.fixture.pool)
-    .await
-    .unwrap();
-    assert_eq!(state, "quarantined");
-    assert_eq!(
-        receipt,
-        format!("staging/{}/source.archive", abandoned.upload())
-    );
+    let state: String = sqlx::query_scalar("SELECT state FROM checklist.uploads WHERE id=$1")
+        .bind(abandoned.upload())
+        .fetch_one(&h.fixture.pool)
+        .await
+        .unwrap();
+    assert_eq!(state, "expired");
 }
 
 #[tokio::test]
@@ -253,7 +248,7 @@ async fn interrupted_capture_recovers_staged_bytes_at_quota_before_commit_admiss
     h.staging_present.store(true, Ordering::Relaxed);
     h.assert_capture_at_quota(&input).await;
     h.note_ended_put(abandoned.upload()).await;
-    quota::age(&h, &[abandoned.upload()]).await;
+    quota::age(&h, &[abandoned.upload()], 10).await;
 
     let mut changed = input.clone();
     changed["sha256"] = json!(Digest::hash(b"different capture"));
