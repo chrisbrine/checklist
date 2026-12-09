@@ -4,7 +4,7 @@ use super::{
 };
 use crate::commands::mcp::transfer_commit::{CommitRetry, IN_FLIGHT, in_flight};
 use crate::commands::{Admission, Digest, Error, Session};
-use base64::{Engine, engine::general_purpose::STANDARD};
+use checklist_client_transport::object;
 use reqwest::{Method, RequestBuilder, Url, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -95,7 +95,7 @@ pub(super) async fn prepare_source_upload(
 ) -> Result<(UploadedSource, Option<RequestBuilder>), CaptureFailure> {
     let path = ["v1", "projects", project, "uploads"];
     let size = staged.size;
-    let reserve = upload_command(session, &path, json!({
+    let reserve = object_command(session, &path, json!({
         "task_id":task,"kind":"source_capture","name":"source.archive","size":size,"sha256":staged.digest
     }), check).await?;
     if reserve["command_outcome"] != "succeeded" {
@@ -223,7 +223,7 @@ impl UploadCommit {
         path: &[&str],
         check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
-        let reply = admitted_upload_command(session, path, &json!({}), &self.admission, check)
+        let reply = admitted_object_command(session, path, &json!({}), &self.admission, check)
             .await
             .map_err(|error| self.commit_error(error))?;
         if reply.get("command_id").is_none()
@@ -283,41 +283,28 @@ impl UploadCommit {
     }
 }
 
-pub(super) async fn upload_command(
+pub(super) async fn object_command(
     session: &Session,
     path: &[&str],
     args: Value,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, Error> {
     let admission = check.send(session.admit()).await?;
-    admitted_upload_command(session, path, &args, &admission, check).await
+    admitted_object_command(session, path, &args, &admission, check).await
 }
 
-async fn admitted_upload_command(
+async fn admitted_object_command(
     session: &Session,
     path: &[&str],
     args: &Value,
     admission: &Admission,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, Error> {
-    let mut proof = header::HeaderValue::from_str(admission.proof())
-        .map_err(|_| Error::Protocol("invalid server command admission"))?;
-    proof.set_sensitive(true);
-    let request = session
-        .request(Method::POST, path)
-        .header("checklist-command-id", admission.command_id.to_string())
-        .header("checklist-command-admission", proof);
-    let request = crate::commands::with_json(request, args)?;
+    let request = object::command_request(session.request(Method::POST, path), args, admission)?;
     let reply = check
         .send(crate::commands::read_issuer_reply(request))
         .await?;
-    if crate::commands::known_outcome(&reply, admission.command_id).is_none()
-        && !in_flight(&reply, admission.command_id)
-        && !(reply.get("command_id").is_none() && reply["error"].is_object())
-    {
-        return Err(Error::Protocol("invalid upload command receipt"));
-    }
-    Ok(reply)
+    object::command_result(reply, admission.command_id)
 }
 
 pub(super) fn transfer_request(
@@ -327,51 +314,26 @@ pub(super) fn transfer_request(
     digest: Digest,
     source_deadline: Option<Instant>,
 ) -> Result<RequestBuilder, CaptureFailure> {
-    let refused = || refusal("SOURCE_UPLOAD_REFUSED");
-    let url = transfer["url"]
-        .as_str()
-        .and_then(|url| Url::parse(url).ok())
-        .filter(|url| {
-            (url.scheme() == "https" || fixture_transfer_url(session, url))
-                && url.has_host()
-                && url.username().is_empty()
-                && url.password().is_none()
-                && url.fragment().is_none()
-                && url.query().is_some()
-        })
-        .ok_or_else(refused)?;
-    let headers = transfer["headers"].as_object().ok_or_else(refused)?;
-    let length = size.to_string();
-    let checksum = STANDARD.encode(digest.as_bytes());
-    let grant = headers
-        .get("x-checklist-grant")
-        .and_then(Value::as_str)
-        .filter(|grant| crate::commands::canonical_id(grant).is_ok())
-        .ok_or_else(refused)?;
-    if headers.len() != 3
-        || headers.get("content-length").and_then(Value::as_str) != Some(&length)
-        || headers.get("x-amz-checksum-sha256").and_then(Value::as_str) != Some(&checksum)
-    {
-        return Err(refused());
-    }
-    // Use the configured roots and no-redirect policy without the agent bearer.
-    let mut grant = header::HeaderValue::from_str(grant).map_err(|_| refused())?;
-    grant.set_sensitive(true);
-    let request = if let Some(deadline) = source_deadline {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(refusal("SOURCE_CAPTURE_TIMEOUT"));
-        }
-        session.server.source_put_client.put(url).timeout(remaining)
+    let client = if source_deadline.is_some() {
+        &session.server.object_client
     } else {
-        session.server.client.put(url)
+        &session.server.client
     };
-    Ok(request
-        .header("x-amz-checksum-sha256", checksum)
-        .header("x-checklist-grant", grant))
+    let request = object::upload(client, transfer, size, digest, |url| {
+        fixture_transfer_url(session, url)
+    })
+    .map_err(|_| refusal("SOURCE_UPLOAD_REFUSED"))?;
+    let Some(deadline) = source_deadline else {
+        return Ok(request);
+    };
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(refusal("SOURCE_CAPTURE_TIMEOUT"));
+    }
+    Ok(request.timeout(remaining))
 }
 
-fn fixture_transfer_url(session: &Session, url: &Url) -> bool {
+pub(super) fn fixture_transfer_url(session: &Session, url: &Url) -> bool {
     cfg!(test)
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")

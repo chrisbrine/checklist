@@ -30,6 +30,7 @@ struct Write {
     issuer: String,
     principal: String,
     owner: bool,
+    action: AgentAction,
     intent: Intent,
     proof_digest: Option<String>,
     missing: Option<Inspected>,
@@ -49,6 +50,7 @@ impl Write {
             issuer,
             principal,
             owner,
+            action,
             intent,
             proof_digest,
             missing,
@@ -58,8 +60,8 @@ impl Write {
         let issuer = Issuer {
             id: &issuer,
             owner,
-            capability: intent.capability(),
-            write: intent.writes(),
+            capability: action.capability,
+            write: action.permission == Permission::Write,
         };
         let project = project.as_str();
         let data = match &intent {
@@ -336,6 +338,7 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         issuer: issuer.id.to_owned(),
         principal: caller.subject.principal().to_owned(),
         owner: issuer.owner,
+        action: agent_action,
         intent: (*intent).clone(),
         proof_digest: proof_digest.clone(),
         missing,

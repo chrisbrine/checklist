@@ -249,16 +249,25 @@ impl Registration {
             .fetch_optional(&mut *db)
             .await?;
         let Some(object) = current else {
-            return Err(rule("EVIDENCE_STALE"));
+            return Err(self.archive_unavailable("published_version_not_matched"));
         };
         if checklist_object_operations::versions::removing(db, target.object)
             .await
-            .map_err(object_error)?
+            .map_err(|error| object_error(error, target.object))?
         {
-            return Err(rule("EVIDENCE_STALE"));
+            return Err(self.archive_unavailable("removal_pending"));
         }
 
         Ok(object)
+    }
+
+    fn archive_unavailable(&self, state: &str) -> ReadError {
+        let target = &self.target;
+        super::stale(
+            "archive_unavailable",
+            json!({"object_id":target.object,"version":target.version,"sha256":target.archive_sha}),
+            json!({"state":state}),
+        )
     }
     fn publication_record(
         &self,

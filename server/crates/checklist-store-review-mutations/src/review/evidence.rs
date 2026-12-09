@@ -1,21 +1,20 @@
 //! Immutable evidence normalization and scoped managed-original checks.
 mod kind;
+mod target;
+
+pub(super) use target::check_target;
 
 use super::validation::{Invalid, array, array_at, coverage, exact_sha, text_at};
 use super::{Result, Review, attempts, input, targets, text};
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
-use checklist_store_projects::{Fault, new_id};
+use checklist_store_projects::Fault;
+use checklist_store_review::evidence_attachment::{self, Attachment, AttachmentScope};
 use checklist_store_review::manifest;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
-#[derive(sqlx::FromRow)]
-pub(super) struct Attachment {
-    pub details: Value,
-}
 
 fn invalid(error: Invalid) -> Fault {
     Fault::Rule("INVALID_INPUT", error.details())
@@ -31,28 +30,12 @@ pub(super) async fn attachment(
     id: &str,
     sha: &Value,
 ) -> Result<Attachment> {
-    let hash = input(exact_sha(sha))?;
-    let objects_lock = if work.write { " FOR SHARE OF o,r" } else { "" };
-    let attachment_lock = if work.write { " FOR SHARE OF a" } else { "" };
-    let query = format!(
-        "SELECT a.details FROM checklist.attachments a WHERE a.project_id=$1 AND a.task_id=$2 AND a.id=$3
-          AND a.mode='managed' AND a.availability='available' AND NOT a.unlinked AND encode(a.sha256,'hex')=$4
-          AND EXISTS(SELECT 1 FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-              WHERE r.project_id=a.project_id AND r.ticket_id=a.task_id AND r.ref_kind='attachment'
-                AND r.ref_id=a.id AND r.representation='original' AND r.active
-                AND o.project_id=a.project_id AND o.ticket_id=a.task_id AND o.bucket_role='managed'
-                AND o.state='available' AND o.sha256=a.sha256 AND o.size=a.size
-                AND (a.details->>'review_object_id' IS NULL OR a.details->>'review_object_id'=o.id::text){objects_lock})
-          {attachment_lock}",
-    );
-    sqlx::query_as(sqlx::AssertSqlSafe(query))
-        .bind(work.project)
-        .bind(work.task)
-        .bind(id)
-        .bind(hash)
-        .fetch_optional(db)
-        .await?
-        .ok_or_else(|| Fault::code("EVIDENCE_STALE"))
+    let scope = AttachmentScope {
+        project: work.project,
+        task: work.task,
+        write: work.write,
+    };
+    evidence_attachment::attachment(db, scope, id, sha).await
 }
 
 pub(super) async fn refs(db: &mut PgConnection, work: &Review<'_>, rows: &[Value]) -> Result<bool> {
@@ -124,12 +107,23 @@ pub(super) async fn submission(
     manifest::measures(&evidence).map_err(invalid)?;
     kind::normalize(db, work, &mut evidence, attempt, policy).await?;
     if evidence.get("playtest_bundle").is_some() {
-        normalize_playtest(db, work, &mut evidence).await?;
+        let scope = AttachmentScope {
+            project: work.project,
+            task: work.task,
+            write: work.write,
+        };
+        checklist_store_review::playtest::normalize(db, scope, &work.ticket["kind"], &mut evidence)
+            .await?;
     }
     let field = "evidence_manifest.artifact_refs";
     let artifacts = array_at(&evidence, "artifact_refs", field, 1_000).map_err(invalid)?;
     if evidence["kind"] == "artifact" && artifacts.is_empty() {
-        return Err(Fault::code("EVIDENCE_STALE"));
+        return Err(Fault::stale_evidence(
+            "artifact_refs_missing",
+            json!({"minimum_artifact_refs":1}),
+            json!({"artifact_refs":0}),
+            "Attach an artifact and include its ID and digest.",
+        ));
     }
     if evidence["kind"] == "decision" && !artifacts.is_empty() {
         return Err(bad(field, "empty array for kind decision"));
@@ -157,57 +151,13 @@ async fn verify_coverage(
     Ok(())
 }
 
-async fn normalize_playtest(
-    db: &mut PgConnection,
-    work: &Review<'_>,
-    evidence: &mut Value,
-) -> Result<()> {
-    if work.ticket["kind"] != "playtest" {
-        return Err(bad(
-            "evidence_manifest.playtest_bundle",
-            "absent unless the ticket kind is playtest",
-        ));
-    }
-    let bundle = &evidence["playtest_bundle"];
-    let files = manifest::playtest_files(bundle).map_err(invalid)?;
-    let field = "evidence_manifest.artifact_refs";
-    let mut artifact_refs = array_at(evidence, "artifact_refs", field, 1_000)
-        .map_err(invalid)?
-        .to_vec();
-    for file in &files {
-        if !artifact_refs
-            .iter()
-            .any(|prior| prior["artifact_id"] == file["artifact_id"])
-        {
-            artifact_refs.push(json!({"artifact_id":file["artifact_id"],"sha256":file["sha256"]}));
-        }
-    }
-    refs(db, work, &files).await?;
-    let prior: Vec<Value> = sqlx::query_scalar(
-        "SELECT details->'evidence'->'playtest_bundle' FROM checklist.manifests
-         WHERE project_id=$1 AND task_id=$2 AND details->'evidence' ? 'playtest_bundle'",
-    )
-    .bind(work.project)
-    .bind(work.task)
-    .fetch_all(db)
-    .await?;
-    verify_playtest_reuse(bundle, &files, prior)?;
-    let digest = Digest::canonical(bundle)
-        .map_err(|_| bad("evidence_manifest.playtest_bundle", "canonical JSON"))?;
-    evidence["playtest_bundle"]["id"] = new_id().into();
-    evidence["playtest_bundle"]["digest"] = json!(digest);
-    evidence["playtest_bundle"]["bundle_version"] = 1.into();
-    evidence["artifact_refs"] = json!(artifact_refs);
-    Ok(())
-}
-
 async fn capture_record(
     db: &mut PgConnection,
     work: &Review<'_>,
     attempt: &str,
     capture: &str,
 ) -> Result<Value> {
-    let record = checklist_store_native::source_capture::load_record(
+    checklist_store_native::source_capture::load_record(
         db,
         checklist_store_native::source_capture::CaptureTarget {
             project: work.project,
@@ -219,55 +169,13 @@ async fn capture_record(
         work.write,
     )
     .await
-    .map_err(source_capture_fault)?;
-    exact_sha(&record["sha256"]).map_err(|_| Fault::code("EVIDENCE_STALE"))?;
-    Ok(record)
+    .map_err(source_capture_fault)
 }
 fn source_capture_fault(error: checklist_store_projects::ReadError) -> Fault {
     match error {
         checklist_store_projects::ReadError::Rule(code, details) => Fault::Rule(code, details),
         checklist_store_projects::ReadError::Auth(error) => Fault::from(Error::from(error)),
     }
-}
-
-pub(super) async fn check_target(
-    db: &mut PgConnection,
-    work: &Review<'_>,
-    manifest: &targets::Manifest,
-) -> Result<()> {
-    let evidence = &manifest.details["evidence"];
-    if manifest.digest
-        != Digest::canonical(evidence)
-            .map_err(|_| Error::InvalidInput)?
-            .as_bytes()
-    {
-        return Err(Fault::code("EVIDENCE_STALE"));
-    }
-    let artifacts = input(array(evidence, "artifact_refs", 1_000))?;
-    match evidence["kind"].as_str() {
-        Some("decision") if artifacts.is_empty() => {
-            let text = text(&evidence["decision"], "text", 64_000)?;
-            if evidence["decision"]["sha256"] != json!(Digest::hash(text.as_bytes())) {
-                return Err(Fault::code("EVIDENCE_STALE"));
-            }
-        }
-        Some("source") => {
-            let capture = text(&evidence["source_capture"], "capture_id", 512)?;
-            let attempt = manifest
-                .attempt
-                .as_deref()
-                .ok_or_else(|| Fault::code("EVIDENCE_STALE"))?;
-            if capture_record(db, work, attempt, capture).await? != evidence["source_capture"] {
-                return Err(Fault::code("EVIDENCE_STALE"));
-            }
-        }
-        Some("artifact") if !artifacts.is_empty() => (),
-        _ => return Err(Fault::code("EVIDENCE_STALE")),
-    }
-    refs(db, work, artifacts).await?;
-    let map = input(array(evidence, "acceptance_evidence", 1_000))?;
-    acceptance_attachments(db, work, map).await?;
-    Ok(())
 }
 
 /// Validated report bytes for the 4A preparation phase. Only the object store
@@ -329,7 +237,11 @@ pub(super) async fn add_report(
          FOR UPDATE OF a FOR SHARE OF u,o,r",
     ).bind(upload).bind(work.project).bind(work.task).bind(&work.actor.principal).bind(&work.actor.issuer)
       .bind(work.actor.generation).bind(hash.as_bytes()).bind(i64::try_from(bytes.len()).map_err(|_| Error::InvalidInput)?)
-      .fetch_optional(&mut *db).await?.ok_or_else(|| Fault::code("EVIDENCE_STALE"))?;
+      .fetch_optional(&mut *db).await?.ok_or_else(|| Fault::stale_evidence(
+          "report_upload_unavailable", json!({"upload_id":upload,"sha256":hash,"state":"published"}),
+          json!({"state":"published_original_not_matched"}),
+          "Upload and commit the report again for this review attempt.",
+      ))?;
     if let Some(previous) = before["review_attempt_id"].as_str()
         && (previous != attempt.id
             || before["target_manifest_id"] != manifest.id
@@ -381,12 +293,13 @@ async fn verify_reference(
             512,
         )
         .map_err(invalid)?;
-        let Some(session) = entry.details["author_session_id"].as_str() else {
-            return Err(Fault::code("EVIDENCE_STALE"));
-        };
-        let Some(binding) = attempts::binding(db, work.project, session).await? else {
-            return Err(Fault::code("EVIDENCE_STALE"));
-        };
+        let unavailable = || report_mismatch(id, build, reference, "reporter_binding_unavailable");
+        let session = entry.details["author_session_id"]
+            .as_str()
+            .ok_or_else(unavailable)?;
+        let binding = attempts::binding(db, work.project, session)
+            .await?
+            .ok_or_else(unavailable)?;
         if reference["build_id"] != build
             || entry.details["author"] != binding.principal
             || !entry.details["description"]
@@ -402,10 +315,24 @@ async fn verify_reference(
             )
             .await?
         {
-            return Err(Fault::code("EVIDENCE_STALE"));
+            return Err(report_mismatch(
+                id,
+                build,
+                reference,
+                "build_or_provenance_not_matched",
+            ));
         }
     }
     Ok(())
+}
+
+fn report_mismatch(id: &str, build: &str, reference: &Value, state: &str) -> Fault {
+    Fault::stale_evidence(
+        "check_runner_report_mismatch",
+        json!({"build_id":build,"provenance":"independent_check_runner"}),
+        json!({"attachment_id":id,"build_id":reference["build_id"].as_str(),"state":state}),
+        "Use an independent check-runner report for the exact installed build.",
+    )
 }
 
 async fn acceptance_attachments(
@@ -433,31 +360,3 @@ async fn acceptance_attachments(
 
     Ok(())
 }
-
-fn verify_playtest_reuse(bundle: &Value, files: &[Value], prior: Vec<Value>) -> Result<()> {
-    for old in prior {
-        if old["build"]["sha256"] != bundle["build"]["sha256"] {
-            let reused = old["state_files"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .chain(old["screenshots"].as_array().into_iter().flatten())
-                .chain(std::iter::once(&old["log"]))
-                .any(|r| {
-                    files
-                        .iter()
-                        .skip(2) // scenario and build are not run files
-                        .any(|new| new["artifact_id"] == r["artifact_id"])
-                });
-            if reused {
-                return Err(Fault::code("EVIDENCE_STALE"));
-            }
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(test)]
-#[path = "evidence/tests.rs"]
-mod tests;

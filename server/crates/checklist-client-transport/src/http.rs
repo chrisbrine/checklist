@@ -1,7 +1,8 @@
 use crate::health::Trust;
 use crate::{Error, FRAME_BYTES, REQUEST_TIME};
 use reqwest::{
-    Certificate, Client, RequestBuilder, Response, StatusCode, header, redirect::Policy,
+    Certificate, Client, Method, RequestBuilder, Response, StatusCode, Url, header,
+    redirect::Policy,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -151,4 +152,26 @@ pub async fn read_success<T: DeserializeOwned>(request: RequestBuilder) -> Resul
     let mut value = read_json(response).await?;
     let data = value.get_mut("data").map(Value::take).unwrap_or(value);
     serde_json::from_value(data).map_err(|_| Error::Protocol("invalid Checklist success envelope"))
+}
+
+/// Build a bounded protocol request at the configured origin.
+pub fn origin_request(
+    client: &Client,
+    origin: &Url,
+    method: Method,
+    segments: &[&str],
+    query: &[(String, String)],
+) -> RequestBuilder {
+    let mut url = origin.clone();
+    url.path_segments_mut()
+        .expect("validated HTTPS origin")
+        .pop_if_empty()
+        .extend(segments);
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    client
+        .request(method, url)
+        .header(header::ACCEPT_ENCODING, "identity")
+        .header(header::CACHE_CONTROL, "no-store")
 }

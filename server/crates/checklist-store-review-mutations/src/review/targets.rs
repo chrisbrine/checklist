@@ -83,8 +83,14 @@ pub(super) async fn load_manifest(
          FROM checklist.manifests WHERE project_id=$1 AND task_id=$2 AND id=$3",
     ).bind(work.project).bind(work.task).bind(target).fetch_optional(&mut *db).await?
         .ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-    if work.ticket["acceptance_revision"].as_i64().unwrap_or(1) != manifest.acceptance_revision {
-        return Err(Fault::code("EVIDENCE_STALE"));
+    let acceptance = work.ticket["acceptance_revision"].as_i64().unwrap_or(1);
+    if acceptance != manifest.acceptance_revision {
+        return Err(
+            checklist_store_review::evidence_target::acceptance_revision_changed(
+                acceptance,
+                Some(manifest.acceptance_revision),
+            ),
+        );
     }
     evidence::check_target(db, work, &manifest).await?;
     Ok(manifest)

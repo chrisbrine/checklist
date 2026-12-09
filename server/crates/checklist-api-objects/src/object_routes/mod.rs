@@ -1,5 +1,6 @@
 //! Registration fragment for 4A's HTTP resource and MCP tool mappings.
 
+mod authority;
 mod command;
 mod missing;
 mod project_icon;
@@ -247,29 +248,6 @@ impl<'a> Caller<'a> {
             capability,
             write,
         }
-    }
-
-    async fn action(
-        &self,
-        identity: &IdentityService,
-        project: &str,
-        action: AgentAction,
-    ) -> Result<AgentAction, Failure> {
-        let issuer = self.issuer(
-            action.capability,
-            action.permission == checklist_domain::identity::Permission::Write,
-        );
-        if issuer.owner {
-            return Ok(action);
-        }
-        let actions: Vec<_> = issuer
-            .roles()
-            .iter()
-            .map(|&role| AgentAction { role, ..action })
-            .collect();
-        Ok(identity
-            .agent_project_action(self.access, project, &actions)
-            .await?)
     }
 }
 

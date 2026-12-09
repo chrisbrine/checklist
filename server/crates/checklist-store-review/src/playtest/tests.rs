@@ -1,5 +1,6 @@
 use super::verify_playtest_reuse;
-use checklist_store_review::manifest::playtest_files;
+use crate::manifest::playtest_files;
+use checklist_store_projects::Fault;
 use serde_json::{Value, json};
 
 const OLD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -30,5 +31,11 @@ fn a_new_build_refuses_reused_run_files_but_not_the_scenario_or_build() {
     assert!(reuse(&next).is_ok());
     next["log"] = file("old-log-again");
     next["screenshots"] = json!([file("shot")]);
-    assert!(reuse(&next).is_err());
+    let Err(Fault::Rule("EVIDENCE_STALE", details)) = reuse(&next) else {
+        panic!("run evidence from another build must be refused");
+    };
+    assert_eq!(details["reason"], "playtest_build_changed");
+    assert_eq!(details["expected"]["build_sha256"], NEW);
+    assert_eq!(details["actual"]["reused_evidence_build_sha256"], OLD);
+    assert!(details["next_step"].is_string());
 }

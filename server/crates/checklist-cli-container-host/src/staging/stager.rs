@@ -142,6 +142,31 @@ fn budget_ms(deadline: Instant) -> u64 {
 }
 
 impl SourceCapture for Stager {
+    fn broker_attachment_reads(&self) -> bool {
+        true
+    }
+
+    fn verify_attachment_workspace(&self) -> io::Result<()> {
+        self.verify_capture()?;
+        self.check_user()?;
+        self.open_workspace().map(|_| ())
+    }
+
+    fn attachment_file(
+        &self,
+        length: u64,
+        deadline: Instant,
+    ) -> io::Result<(tokio::net::UnixStream, String)> {
+        let _staging = self.begin()?;
+        let workspace = self.open_workspace()?;
+        let (stream, name) =
+            helper::open_attachment(&workspace, self.user, length, budget_ms(deadline))?;
+        Ok((
+            stream,
+            format!("{}/{name}", self.workspace.trim_end_matches('/')),
+        ))
+    }
+
     fn git_capture_available(&self) -> bool {
         Self::host_can_capture()
     }

@@ -167,42 +167,20 @@ fn submission(tools: &mut Vec<Tool>) {
 }
 
 fn reviews(tools: &mut Vec<Tool>) {
+    let target = &[
+        "project_id",
+        "review_request_id",
+        "task_id",
+        "target_manifest_id",
+        "gate",
+    ];
+    let prepare = [target.as_slice(), &["provider"]].concat();
     tools.extend([
-        Tool::read(
-            "review_context",
-            &[
-                "project_id",
-                "review_request_id",
-                "task_id",
-                "target_manifest_id",
-                "gate",
-            ],
-            &["project_id", "review_request_id"],
-        )
-        .with_actions(read_roles(
+        Tool::read("review_context", target, target).with_actions(read_roles(
             worker_read("review_context"),
             ["worker", "reviewer"],
         )),
-        Tool::read(
-            "review_prepare",
-            &[
-                "project_id",
-                "task_id",
-                "review_request_id",
-                "target_manifest_id",
-                "gate",
-                "provider",
-            ],
-            &[
-                "project_id",
-                "task_id",
-                "review_request_id",
-                "target_manifest_id",
-                "gate",
-                "provider",
-            ],
-        )
-        .with_actions(read_roles(
+        Tool::read("review_prepare", &prepare, &prepare).with_actions(read_roles(
             worker_read("review_prepare"),
             ["worker", "reviewer"],
         )),

@@ -926,8 +926,8 @@ Acknowledgment retains its separate recipient receipt.
 | `attachment_missing_settle` | `POST /v1/commands/attachment_missing_settle` | Catalog |
 | `attachment_original` | Docs representation. Use attachment_read with original. |  |
 | `attachment_preview` | Docs representation. Use attachment_read with preview. |  |
-| `attachment_read` | POST /v1/commands/attachment_read for an authorized original or preview lease, or GET /v1/queries/attachment_read for metadata. Each lease names its actual `representation` and exact `object_version`. An optional `object_version` in the lease request selects a retained version of the scoped attachment. A preview fallback declares `representation: "original"`. | Catalog, App |
-| `attachment_read_release` | `POST /v1/commands/attachment_read_release` | Catalog, App |
+| `attachment_read` | POST /v1/commands/attachment_read for an authorized original or preview lease, or GET /v1/queries/attachment_read for metadata. Each lease names its actual `representation` and exact `object_version`. An optional `object_version` in the lease request selects a retained version of the scoped attachment. A preview fallback declares `representation: "original"`. Managed originals and previews accept paired `offset,length` with a maximum of 8 MiB per agent lease. | Catalog, App |
+| `attachment_read_release` | `POST /v1/commands/attachment_read_release`. An agent with `attachment_read` can close its own hold. The API checks the hold owner and current project grant. | Catalog, App |
 | `attachment_reference_save` | `POST /v1/commands/attachment_reference_save`. Signed capture or relink of an exact workspace reference. | App |
 | `attachment_update` | `POST /v1/commands/attachment_update` | Catalog, App |
 | `backup_attention_dismiss` | `POST /v1/commands/backup_attention_dismiss`. The trusted owner signs the exact current `failure_id` at installation scope. The backup record and its failure outcome remain available in Storage. | App |
@@ -1295,7 +1295,7 @@ provider enrollment can still work when T3-specific identity is unavailable.
 | `finding_waive` | `POST /v1/commands/finding_waive` | Catalog, App |
 | `release_set_complete` | `POST /v1/commands/release_set_complete` | Catalog |
 | `review_batch_inputs` | `GET /v1/queries/review_batch_inputs` | Catalog |
-| `review_context` | `GET /v1/projects/{project_id}/review-requests/{review_request_id}/context` | Catalog |
+| `review_context` | `GET /v1/projects/{project_id}/review-requests/{review_request_id}/context`. The MCP call requires `task_id,review_request_id,target_manifest_id,gate` and names missing or invalid selectors in `details.field`. | Catalog |
 | `review_draft_save` | `POST /v1/commands/review_draft_save` | Catalog |
 | `review_draft_submit` | `POST /v1/commands/review_draft_submit` | Catalog |
 | `review_evidence_add` | `POST /v1/commands/review_evidence_add` | Catalog |
@@ -1403,6 +1403,12 @@ report returns `SOURCE_CAPTURE_HELPER_ABORTED`. Git reports its own failure
 through the existing capture error codes.
 
 Submit with `evidence_manifest: {kind:"source",source_capture:{capture_id,sha256}}`.
+You can omit `acceptance_revision` when you supply the current
+`expected_revision` from `task_context` and the verified source upload records
+that same ticket revision. If the ticket revision has changed, read
+`task_context` and supply its current `acceptance_revision` with evidence for
+those acceptance items. New `EVIDENCE_STALE` responses include a reason, scoped
+expected and actual values, and the next step.
 The service resolves the capture on the submitting attempt and includes the
 verified record in the immutable target manifest. Review context gives the
 same source fingerprint, the exact archive attachment/version and captured

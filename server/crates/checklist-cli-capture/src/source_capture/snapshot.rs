@@ -3,6 +3,7 @@ use super::{
     paths::{Leaf, Observation, refused, relative},
     workspace::{BoundWorkspace, unnamed_stage},
 };
+use checklist_client::commands::mcp::channel::is_workspace_attachment;
 use ring::digest::{Context, SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -182,7 +183,10 @@ fn scan(
     let index = git.run(root, &["ls-files", "--stage", "-z"])?;
     tracked(&mut paths, &index, true)?;
     let untracked = git.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    for path in records(&untracked)? {
+    for path in records(&untracked)?
+        .into_iter()
+        .filter(|path| !is_workspace_attachment(path))
+    {
         paths.insert(path, false);
     }
     let mut additional_paths = BTreeSet::new();

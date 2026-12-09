@@ -1,7 +1,7 @@
 //! Authentication for publication of a machine's verified source object.
 
 pub use checklist_store_native::source_capture::{
-    ArchiveHold, CaptureTarget, FORMAT, METHOD, VerifiedArchive, hold_record, load_record,
+    ArchiveHold, ArchiveVerification, CaptureTarget, FORMAT, METHOD, hold_record, load_record,
     validate_submission,
 };
 
@@ -69,12 +69,34 @@ mod tests {
             Err(ReadError::Rule("INVALID_INPUT", _))
         ));
         reference["sha256"] = json!(Digest::hash(b"different source"));
-        assert!(matches!(
-            validate_submission(&reference, &record),
-            Err(ReadError::Rule("EVIDENCE_STALE", _))
-        ));
+        let Err(ReadError::Rule("EVIDENCE_STALE", details)) =
+            validate_submission(&reference, &record)
+        else {
+            panic!("a different source digest must be refused");
+        };
+        assert_eq!(details["reason"], "digest_mismatch");
+        assert_eq!(details["expected"]["sha256"], record["sha256"]);
+        assert_eq!(details["actual"]["sha256"], reference["sha256"]);
+        assert!(details["next_step"].is_string());
+        reference["sha256"] = json!("not a digest");
+        let Err(ReadError::Rule("EVIDENCE_STALE", details)) =
+            validate_submission(&reference, &record)
+        else {
+            panic!("a malformed digest must be refused");
+        };
+        assert_eq!(details["reason"], "digest_mismatch");
+        assert!(details["actual"]["sha256"].is_null());
         reference["sha256"] = record["sha256"].clone();
         validate_submission(&reference, &record).unwrap();
+        reference["capture_id"] = json!("another-capture");
+        let Err(ReadError::Rule("EVIDENCE_STALE", details)) =
+            validate_submission(&reference, &record)
+        else {
+            panic!("a different capture ID must be refused");
+        };
+        assert_eq!(details["reason"], "capture_id_mismatch");
+        assert_eq!(details["expected"]["capture_id"], "capture");
+        assert_eq!(details["actual"]["capture_id"], "another-capture");
         validate_submission(&json!({"capture_id":"old-capture"}), &json!({})).unwrap();
     }
 }

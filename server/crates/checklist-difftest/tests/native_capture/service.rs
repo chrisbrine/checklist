@@ -54,7 +54,7 @@ async fn load_under_fence(
     task: &str,
     attempt: &str,
     capture: &str,
-    verified: &[source_capture::VerifiedArchive],
+    verified: &[source_capture::ArchiveVerification],
 ) -> Result<Value, ReadError> {
     let mut db = fixture.pool.begin().await.unwrap();
     checklist_store_core::lock_project_work(&mut db, PROJECT)
@@ -85,14 +85,22 @@ async fn assert_missing_target(
 ) {
     // All database rows still pass availability and exact-version checks.
     let hold = hold_capture(fixture, task, attempt, capture).await;
-    assert!(matches!(
-        hold.verify(backend).await,
-        Err(ReadError::Rule("EVIDENCE_STALE", _))
-    ));
-    assert!(matches!(
-        load_under_fence(fixture, task, attempt, capture, &[]).await,
-        Err(ReadError::Rule("EVIDENCE_STALE", _))
-    ));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let verified = [hold.verify(backend, deadline).await];
+    let details = stale_details(
+        Err(load_under_fence(fixture, task, attempt, capture, &verified)
+            .await
+            .unwrap_err()),
+        "archive_unverified",
+    );
+    assert_eq!(details["actual"]["state"], "object_missing");
+    let details = stale_details(
+        Err(load_under_fence(fixture, task, attempt, capture, &[])
+            .await
+            .unwrap_err()),
+        "archive_unverified",
+    );
+    assert_eq!(details["actual"]["state"], "check_missing");
     hold.release(&mut fixture.pool.acquire().await.unwrap())
         .await
         .unwrap();
@@ -466,6 +474,30 @@ fn assert_failure(result: Result<Receipt, ReadError>, expected: &str) {
         _ => panic!("expected refused command"),
     };
     assert_eq!(code, expected);
+}
+
+fn stale_details(result: Result<Receipt, ReadError>, expected: &str) -> Value {
+    let details = match result {
+        Err(ReadError::Rule("EVIDENCE_STALE", details)) => details,
+        Ok(Receipt {
+            outcome:
+                ReceiptOutcome::Terminal(Terminal::Failure {
+                    code,
+                    body: Some(ReceiptBody::Inline(details)),
+                }),
+            ..
+        }) if code == "EVIDENCE_STALE" => details,
+        _ => panic!("expected an evidence refusal with details"),
+    };
+    assert_eq!(details["reason"], expected);
+    assert!(details["expected"].is_object());
+    assert!(details["actual"].is_object());
+    assert!(
+        details["next_step"]
+            .as_str()
+            .is_some_and(|step| !step.is_empty())
+    );
+    details
 }
 
 fn read_code(error: ReadError) -> &'static str {

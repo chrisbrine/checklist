@@ -329,7 +329,7 @@ async fn serve_on(
         } else {
             return Ok(());
         };
-        let deadline = request.deadline;
+        let deadline = container::attachment_deadline(channel.as_ref(), &request, input.budget);
         let call = container::is_call(&request.value);
         let reply = match request.value {
             Ok(request) => {

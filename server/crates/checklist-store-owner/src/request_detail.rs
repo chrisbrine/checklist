@@ -1,6 +1,6 @@
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
-use checklist_store_projects::ReadError;
+use checklist_store_projects::{Fault, ReadError};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
@@ -241,7 +241,7 @@ pub async fn validate_review_answer(
     if let Some(inspected) = args.get("inspected_evidence") {
         let current = attachment(db, project, request).await?;
         let inspected = inspected.as_array().ok_or(Error::InvalidInput)?;
-        let matches = match current {
+        let matches = match &current {
             Some(current) if inspected.len() == 1 => {
                 inspected[0]["attachment_id"] == current["attachment_id"]
                     && inspected[0]["object_version"] == current["object_version"]
@@ -251,7 +251,15 @@ pub async fn validate_review_answer(
             _ => false,
         };
         if !matches {
-            return Err(ReadError::Rule("EVIDENCE_STALE", json!({})));
+            let actual = inspected.first();
+            return Err(Fault::stale_evidence(
+                "inspection_changed",
+                json!({"request_id":request,"attachment_id":current.as_ref().and_then(|a| a["attachment_id"].as_str()),
+                    "object_version":current.as_ref().and_then(|a| a["object_version"].as_i64())}),
+                json!({"attachment_id":actual.and_then(|a| a["attachment_id"].as_str()),
+                    "object_version":actual.and_then(|a| a["object_version"].as_i64()),"inspected_count":inspected.len()}),
+                "Open the current request and inspect its current attachment.",
+            ).into());
         }
     }
     Ok(())

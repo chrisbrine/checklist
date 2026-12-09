@@ -1,6 +1,6 @@
 //! Stable findings, explicit dispositions and attributed severity history.
 
-use super::validation::{array, distinct};
+use super::validation::{array, distinct, exact_sha};
 use super::{Result, Review, attempts, input, targets::Manifest, text};
 use checklist_domain::review::Verdict;
 use checklist_store_projects::{Fault, id, new_id, revision};
@@ -64,7 +64,12 @@ pub(super) async fn blockers(
 
 fn evidence(manifest: &Manifest, refs: &[Value]) -> Result<()> {
     if refs.is_empty() {
-        return Err(Fault::code("EVIDENCE_STALE"));
+        return Err(Fault::stale_evidence(
+            "finding_refs_missing",
+            json!({"manifest_id":manifest.id,"minimum_refs":1}),
+            json!({"refs":0}),
+            "Cite evidence from the current review target.",
+        ));
     }
     let target = &manifest.details["evidence"];
     let artifacts = input(array(target, "artifact_refs", 1_000))?;
@@ -80,20 +85,30 @@ fn evidence(manifest: &Manifest, refs: &[Value]) -> Result<()> {
                 return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
             }
         } else {
-            let id = reference
-                .as_str()
-                .or_else(|| reference["artifact_id"].as_str());
-            let artifact = artifacts
-                .iter()
-                .find(|row| row["artifact_id"].as_str() == id)
-                .ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-            if reference
-                .get("sha256")
-                .is_some_and(|hash| artifact["sha256"] != *hash)
-            {
-                return Err(Fault::code("EVIDENCE_STALE"));
-            }
+            validate_artifact_reference(reference, artifacts)?;
         }
+    }
+    Ok(())
+}
+
+fn validate_artifact_reference(reference: &Value, artifacts: &[Value]) -> Result<()> {
+    let id = reference
+        .as_str()
+        .or_else(|| reference["artifact_id"].as_str());
+    let artifact = artifacts
+        .iter()
+        .find(|row| row["artifact_id"].as_str() == id)
+        .ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
+    if reference
+        .get("sha256")
+        .is_some_and(|hash| artifact["sha256"] != *hash)
+    {
+        return Err(Fault::stale_evidence(
+            "digest_mismatch",
+            json!({"artifact_id":artifact["artifact_id"],"sha256":artifact["sha256"]}),
+            json!({"sha256":exact_sha(&reference["sha256"]).ok()}),
+            "Use the artifact ID and digest from the current review target.",
+        ));
     }
     Ok(())
 }

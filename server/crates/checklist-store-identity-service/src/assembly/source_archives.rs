@@ -58,14 +58,13 @@ pub(super) async fn prepare_source_archives(
     };
     let mut verified = Vec::with_capacity(holds.len());
     // The shared hold has a short lifetime. One bound covers the whole request.
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(45), async {
-        for hold in &holds {
-            if let Ok(proof) = hold.verify(backend).await {
-                verified.push(proof);
-            }
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(45);
+    for hold in &holds {
+        if tokio::time::Instant::now() >= deadline {
+            break;
         }
-    })
-    .await;
+        verified.push(hold.verify(backend, deadline).await);
+    }
     SourceArchives {
         verified: verified.into(),
         holds,

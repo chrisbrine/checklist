@@ -217,6 +217,36 @@ fn captures_dirty_file_and_staged_directory_replacements() {
 }
 
 #[test]
+fn source_capture_excludes_broker_downloads_unless_selected() {
+    use checklist_client::commands::mcp::channel::WORKSPACE_ATTACHMENT_PREFIX;
+    let fixture = Fixture::new();
+    fixture.setup();
+    let download = format!("{WORKSPACE_ATTACHMENT_PREFIX}{}", Uuid::new_v4());
+    let unrelated = format!("{WORKSPACE_ATTACHMENT_PREFIX}notes.txt");
+    fixture.put(&download, b"prior review archive");
+    fixture.put(&unrelated, b"ordinary workspace notes");
+    let workspace = BoundWorkspace::from_observed_root(&fixture.repo, &fixture.binding()).unwrap();
+    let mut automatic = Vec::new();
+    capture(&workspace, &[], &mut automatic, || Ok(()), Git::select).unwrap();
+    let (_, automatic) = catalog(&automatic);
+    assert!(automatic["files"].get(&download).is_none());
+    assert_eq!(automatic["files"][&unrelated]["kind"], "file");
+    let mut explicit = Vec::new();
+    capture(
+        &workspace,
+        std::slice::from_ref(&download),
+        &mut explicit,
+        || Ok(()),
+        Git::select,
+    )
+    .unwrap();
+    assert_eq!(
+        catalog(&explicit).1["files"][&download]["sha256"],
+        sha(b"prior review archive")
+    );
+}
+
+#[test]
 fn replay_counts_offsets_and_hashes_equal_length_file_changes() {
     let fixture = Fixture::new();
     fixture.git(&["init", "-q"]);

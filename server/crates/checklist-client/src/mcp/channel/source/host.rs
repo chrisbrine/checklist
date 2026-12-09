@@ -4,8 +4,25 @@ use std::{io, sync::Arc};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// File and Git capture from the broker's proved local workspace.
+/// Trusted file and Git access in the broker's proved local workspace.
 pub trait SourceCapture: Send + Sync + 'static {
+    /// A binding can require the host to consume its attachment leases.
+    fn broker_attachment_reads(&self) -> bool {
+        false
+    }
+    fn verify_attachment_workspace(&self) -> io::Result<()> {
+        self.verify_capture()
+    }
+    /// Accept exactly `length` bytes and then one commit byte. Publish only on commit,
+    /// and then acknowledge with one byte. Dropping the socket abandons the file.
+    #[cfg(unix)]
+    fn attachment_file(
+        &self,
+        _length: u64,
+        _deadline: Instant,
+    ) -> io::Result<(tokio::net::UnixStream, String)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
     fn git_capture_available(&self) -> bool {
         true
     }

@@ -61,12 +61,12 @@ type Result<T> = std::result::Result<T, Fault>;
 pub struct Prepared {
     project: String,
     tasks: Vec<String>,
-    archives: std::sync::Arc<[checklist_store_native::source_capture::VerifiedArchive]>,
+    archives: std::sync::Arc<[checklist_store_native::source_capture::ArchiveVerification]>,
 }
 impl Prepared {
     pub fn with_archives(
         mut self,
-        archives: std::sync::Arc<[checklist_store_native::source_capture::VerifiedArchive]>,
+        archives: std::sync::Arc<[checklist_store_native::source_capture::ArchiveVerification]>,
     ) -> Self {
         self.archives = archives;
         self
@@ -82,7 +82,7 @@ struct Review<'a> {
     events: Vec<EventDraft>,
     store: Option<DirectionProof<'a>>,
     write: bool,
-    archives: std::sync::Arc<[checklist_store_native::source_capture::VerifiedArchive]>,
+    archives: std::sync::Arc<[checklist_store_native::source_capture::ArchiveVerification]>,
 }
 
 impl Review<'_> {
@@ -407,7 +407,14 @@ async fn apply_member_with_store(
         "review_record" => verdicts::record(db, &mut work, args, None).await?,
         "review_draft_save" => verdicts::save_draft(db, &mut work, args).await?,
         "review_draft_submit" => verdicts::submit_draft(db, &mut work, args).await?,
-        "review_evidence_add" => return Err(Fault::code("EVIDENCE_STALE")),
+        "review_evidence_add" => {
+            return Err(Fault::stale_evidence(
+                "report_upload_unavailable",
+                serde_json::json!({"state":"prepared_review_report"}),
+                serde_json::json!({"state":"unprepared"}),
+                "Upload and commit the report before adding it as review evidence.",
+            ));
+        }
         "finding_waive" | "finding_severity_set" => {
             findings::change(db, &mut work, method, args).await?
         }

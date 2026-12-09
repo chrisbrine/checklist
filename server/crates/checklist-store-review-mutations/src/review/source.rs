@@ -3,7 +3,7 @@ use serde_json::Value;
 use sqlx::{Acquire, PgConnection};
 use std::{collections::BTreeSet, sync::Arc};
 
-pub type Archives = Arc<[checklist_store_native::source_capture::VerifiedArchive]>;
+pub type Archives = Arc<[checklist_store_native::source_capture::ArchiveVerification]>;
 type Selection = (String, String, String);
 
 /// A stale member of an independently completing batch does not undo holds
@@ -287,7 +287,12 @@ async fn selected(
         .bind(release).bind(checklist_store_native::source_capture::FORMAT)
         .bind(transition).bind(done).bind(target_status).fetch_all(db).await?;
     if selected.len() > 1000 {
-        return Err(Fault::code("EVIDENCE_STALE"));
+        return Err(Fault::stale_evidence(
+            "source_targets_limit",
+            serde_json::json!({"max_source_targets":1000}),
+            serde_json::json!({"minimum_source_targets":selected.len()}),
+            "Run the operation on fewer source targets.",
+        ));
     }
     Ok(selected)
 }

@@ -1,6 +1,6 @@
 use super::super::{Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size};
 use super::source::{CaptureFailure, failure_reply, receipt_failure, refusal, stage_failure};
-use super::source_upload::{complete_upload, send_put, transfer_request, upload_command};
+use super::source_upload::{complete_upload, object_command, send_put, transfer_request};
 use super::{SourceCapture, StagedFile};
 use crate::commands::{BrokerBinding, Digest, Error, Session, canonical_id};
 use checklist_domain::identity::{capability_allows as allows, identifier_valid};
@@ -317,7 +317,7 @@ impl LocalInput {
             Asset::Icon => "project_icon",
         };
         let path = ["v1", "projects", &self.project, "uploads"];
-        let reserved = upload_command(
+        let reserved = object_command(
             session,
             &path,
             json!({

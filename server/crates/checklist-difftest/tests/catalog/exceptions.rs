@@ -26,14 +26,18 @@ pub(super) fn reason(
     {
         return Some(contract);
     }
-    if field == "/inputSchema/required" {
-        let difference = required_difference(*swift, *rust, broker_admitted(definition));
-        if difference.is_some() {
-            return difference;
-        }
+    if field == "/inputSchema/required"
+        && let Some(contract) = required_difference(*swift, *rust, broker_admitted(definition))
+    {
+        return Some(contract);
     }
     if field == "/inputSchema/properties/command_id/description"
-        && legacy_command_id_help(scope, *swift)
+        && (swift.is_none()
+            || connected(scope)
+                && matches!(
+                    swift.and_then(Value::as_str),
+                    Some(LEGACY_COMMAND_ID | LEGACY_MEDIA_COMMAND_ID)
+                ))
         && rust.and_then(Value::as_str) == Some(BROKER_COMMAND_ID)
         && broker_admitted(definition)
     {
@@ -52,15 +56,6 @@ pub(super) fn reason(
             && field_matches(rule.rust, *rust))
         .then_some(rule.contract)
     })
-}
-
-fn legacy_command_id_help(scope: &str, value: Option<&Value>) -> bool {
-    value.is_none()
-        || connected(scope)
-            && matches!(
-                value.and_then(Value::as_str),
-                Some(LEGACY_COMMAND_ID | LEGACY_MEDIA_COMMAND_ID)
-            )
 }
 
 #[test]
@@ -413,11 +408,14 @@ const WIRE: &[WireException] = &[
         "docs/server/api.md:669, 982–987 and docs/server/objects.md:58–67"),
     WireException::new(None, "attachment_read", "/description",
         r####""Read one attachment of this project. representation is metadata (default), preview or original. Whole-file preview and original return an operation; result_expires_at is 24 hours after completion. Each result read rechecks access and original bytes; expiry is ATTACHMENT_READ_EXPIRED and cleanup is explicitly unavailable. File bytes are not journaled. Preview and original return content_base64, at most 8 MiB per file for an agent; a larger file returns FILE_TOO_LARGE with limit_bytes and size_bytes and stays available. To read a larger managed original, pass representation=original with offset and length (at most 8 MiB per range), join the ranges until eof is true and compare them with sha256. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
-        r####""Read scoped attachment metadata by default, or lease original or preview bytes. A preview fallback identifies the returned representation as original. Supply its exact object_version to select retained bytes. Offset and length select an agent range of at most 8 MiB. Use attachment_read_release to release the hold.""####,
+        r####""Read scoped attachment metadata by default, or lease original or preview bytes. A preview fallback identifies the returned representation as original. Supply its exact object_version to select retained bytes. Offset and length select a range of at most 8 MiB. Container brokers return verified content inline or by workspace path and close the holds. Direct clients get a lease and use attachment_read_release.""####,
         "docs/server/api.md:682 and docs/server/objects.md:58–67"),
     WireException::new(None, "attachment_read", "/inputSchema/required",
         r#"["project_id"]"#, r#"["project_id","attachment_id"]"#,
         "docs/mcp-contract.md:439 and docs/server/api.md:682"),
+    WireException::new(None, "review_context", "/inputSchema/required",
+        r#"["project_id"]"#, r#"["project_id","review_request_id","task_id","target_manifest_id","gate"]"#,
+        "docs/mcp-contract.md (review_context)"),
     WireException::new(None, "attachment_list", "/inputSchema/required",
         r#"["project_id"]"#, r#"["project_id","task_id"]"#,
         "docs/mcp-contract.md:438 and docs/server/api.md:677"),

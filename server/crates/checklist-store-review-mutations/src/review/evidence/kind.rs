@@ -29,6 +29,13 @@ pub(super) async fn normalize(
             let capture = text(&evidence["source_capture"], "capture_id", 512)?;
             let record = capture_record(db, work, &attempt.id, capture).await?;
             if record["format"] == checklist_store_native::source_capture::FORMAT {
+                checklist_store_native::source_capture::validate_binding(
+                    &record,
+                    attempt.session.as_deref(),
+                    attempt.generation,
+                    &attempt.details,
+                )
+                .map_err(source_capture_fault)?;
                 checklist_store_native::source_capture::validate_submission(
                     &evidence["source_capture"],
                     &record,

@@ -1,4 +1,7 @@
 use super::*;
+use checklist_store_review::evidence_target::{
+    acceptance_revision_changed, require_acceptance_revision,
+};
 
 pub(in crate::review) async fn submit(
     db: &mut PgConnection,
@@ -7,9 +10,7 @@ pub(in crate::review) async fn submit(
 ) -> Result<Value> {
     let attempt = attempts::authenticate(db, work, args, "implementation").await?;
     let acceptance = work.ticket["acceptance_revision"].as_i64().unwrap_or(1);
-    if args["acceptance_revision"].as_i64() != Some(acceptance) {
-        return Err(Fault::code("EVIDENCE_STALE"));
-    }
+    require_acceptance_revision(args, acceptance)?;
     directions::validate(db, work, args).await?;
     let snapshot = attempt
         .details
@@ -26,6 +27,7 @@ pub(in crate::review) async fn submit(
     }
     let contributors = authority::implementation_contributors(db, work.project, work.task).await?;
     let evidence = evidence::submission(db, work, args, &attempt, &contributors, &policy).await?;
+    bind_acceptance_to_capture(db, work, args, &evidence, acceptance).await?;
     let digest = Digest::canonical(&evidence).map_err(|_| Error::InvalidInput)?;
     let manifest = new_id();
     let mut report = attempts::final_report(args, &work.actor)?;
@@ -52,6 +54,32 @@ pub(in crate::review) async fn submit(
     sqlx::query("UPDATE checklist.attempts SET manifest_id=$3,health_progress_at=statement_timestamp() WHERE project_id=$1 AND id=$2")
         .bind(work.project).bind(&attempt.id).bind(&manifest).execute(&mut *db).await?;
     finish_submission(db, work, args, &manifest, gates, &attempt).await
+}
+
+async fn bind_acceptance_to_capture(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    args: &Value,
+    evidence: &Value,
+    acceptance: i64,
+) -> Result<()> {
+    if args.get("acceptance_revision").is_some() {
+        return Ok(());
+    }
+    let capture = &evidence["source_capture"];
+    if capture["format"] != checklist_store_native::source_capture::FORMAT {
+        return Err(acceptance_revision_changed(acceptance, None));
+    }
+    let current = work.revision()?;
+    revision(args, current)?;
+    checklist_store_native::source_capture::bind_capture_revision(
+        db,
+        work.project,
+        work.task,
+        capture,
+        current,
+    )
+    .await
 }
 
 pub(in crate::review) async fn request(

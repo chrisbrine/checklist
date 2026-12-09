@@ -36,7 +36,14 @@ pub(super) async fn verified_target(
                     && proof.attachment == attachment
                     && expected == proof.digest
             })
-            .ok_or_else(|| Fault::code("EVIDENCE_STALE"))?;
+            .ok_or_else(|| {
+                Fault::stale_evidence(
+                    "inspection_changed",
+                    json!({"attachment_id":attachment,"sha256":digest,"state":"verified"}),
+                    json!({"state":"inspection_proof_not_matched"}),
+                    "Open the current request and inspect its current attachment.",
+                )
+            })?;
         verified_digest = Some(digest);
     }
     Ok(verified_digest)

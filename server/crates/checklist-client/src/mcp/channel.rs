@@ -12,6 +12,8 @@ use uuid::Uuid;
 
 use super::{Mcp, rpc_error, tool_error, unknown_outcome};
 use source::broker_exchange;
+#[cfg(unix)]
+mod attachment;
 mod liveness;
 mod local_asset;
 mod proof;
@@ -25,6 +27,10 @@ mod source;
 mod source_operation;
 mod source_upload;
 pub use checklist_client_transport::StagedFile;
+#[cfg(unix)]
+pub use checklist_client_transport::attachment::{
+    WORKSPACE_ATTACHMENT_PREFIX, is_workspace_attachment,
+};
 #[cfg(test)]
 use checklist_client_transport::frames::refresh_frame;
 use checklist_client_transport::frames::{RefreshRead, refresh_while_reading};
@@ -39,7 +45,9 @@ pub use source::{ChannelOptions, SourceCapture};
 pub(super) use source_operation::CaptureOperations;
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
 pub(super) const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
-pub use checklist_client_transport::frames::{broker_deadline, stamp_deadline};
+pub use checklist_client_transport::frames::{
+    ATTACHMENT_BUDGET, attachment_byte_call, broker_deadline, stamp_deadline,
+};
 
 /// Serve a channel after the host verifies its peer and origin. The supervisor
 /// must reconfirm the same binding for each attestation and supply its current

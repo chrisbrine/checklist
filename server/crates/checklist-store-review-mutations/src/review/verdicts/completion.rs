@@ -127,7 +127,12 @@ pub(in crate::review) async fn complete(
             .map(|value| Ok(id(value)?.to_owned()))
             .collect::<Result<_>>()?;
         if required != supplied || supplied.len() != ids.len() {
-            return Err(Fault::code("EVIDENCE_STALE"));
+            return Err(Fault::stale_evidence(
+                "verdict_ids_changed",
+                json!({"manifest_id":manifest.id,"accepted_verdict_ids":required}),
+                json!({"accepted_verdict_ids":ids}),
+                "Read the current review verdicts and supply their IDs once each.",
+            ));
         }
     }
     finish_ticket(db, work, &manifest, &args["target_status_id"]).await?;

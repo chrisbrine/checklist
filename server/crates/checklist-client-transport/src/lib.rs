@@ -1,11 +1,14 @@
 //! Bounded HTTP requests, response streams and endpoint health for Checklist clients.
 
+#[cfg(unix)]
+pub mod attachment;
 pub mod call_metadata;
 pub mod command;
 pub mod frames;
 pub mod health;
 pub mod http;
 pub mod mcp;
+pub mod object;
 pub mod projection;
 pub mod sse;
 mod staged_file;

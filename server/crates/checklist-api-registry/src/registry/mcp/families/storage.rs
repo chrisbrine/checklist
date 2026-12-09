@@ -1,4 +1,5 @@
-use super::{Tool, json};
+use super::{Tool, json, read_roles, worker_action};
+use checklist_domain::identity::Permission;
 
 pub(super) fn extend(tools: &mut Vec<Tool>) {
     attachments(tools);
@@ -17,7 +18,11 @@ fn attachments(tools: &mut Vec<Tool>) {
         Tool::command("attachment_read", &["attachment_id"], &["representation", "object_version", "offset", "length"]).with_actions(super::read_roles(super::worker_read("attachment_read"), ["worker", "reviewer"]))
             .property("representation", json!({"type":"string","enum":["metadata","preview","original"],"default":"metadata"}))
             .property("length", json!({"type":"integer","minimum":1,"maximum":checklist_object_operations::versions::MAX_RANGE_BYTES})),
-        Tool::command("attachment_read_release", &["read_hold_id"], &[]).roles(&["worker", "reviewer"]),
+        Tool::command("attachment_read_release", &["read_hold_id"], &[]).with_actions(
+            read_roles(worker_action("attachment_read_release", Permission::Write), ["worker", "reviewer"])
+                .into_iter().chain(read_roles(super::AgentAction {
+                    method: "attachment_read_release", ..super::worker_read("attachment_read")
+                }, ["worker", "reviewer"]))),
         Tool::command("attachment_cleanup_preview", &["task_id"], &[]),
     ]);
 }

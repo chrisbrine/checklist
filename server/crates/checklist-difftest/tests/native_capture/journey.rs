@@ -1,8 +1,8 @@
 use super::{
     Credentials, Fixture, Key, ORIGIN, PROJECT, ReadError, RegistrationContext, assert_failure,
     assert_missing_target, claim_task, configure_backend, enroll, hold_capture, insert_task,
-    load_under_fence, mutation, replace_claim_during_registration, seed, source_capture, success,
-    workflow,
+    load_under_fence, mutation, replace_claim_during_registration, seed, source_capture,
+    stale_details, success, workflow,
 };
 use crate::objects::{Gateway, missing_archive};
 use checklist_domain::identity::{Audience, Digest, Origin};
@@ -170,7 +170,8 @@ impl SourceCase<'_> {
             capture_id,
         };
         let held = hold_capture(&self.fixture, task, attempt, capture_id).await;
-        let verified = [held.verify(&self.gateway.maintenance).await.unwrap()];
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let verified = [held.verify(&self.gateway.maintenance, deadline).await];
         let record = load_under_fence(&self.fixture, task, attempt, capture_id, &verified)
             .await
             .unwrap();
@@ -185,10 +186,14 @@ impl SourceCase<'_> {
         let mut db = self.fixture.pool.acquire().await.unwrap();
         held.release(&mut db).await.unwrap();
         drop(db);
-        assert!(matches!(
-            load_under_fence(&self.fixture, task, attempt, capture_id, &verified).await,
-            Err(ReadError::Rule("EVIDENCE_STALE", _))
-        ));
+        stale_details(
+            Err(
+                load_under_fence(&self.fixture, task, attempt, capture_id, &verified)
+                    .await
+                    .unwrap_err(),
+            ),
+            "archive_hold_expired",
+        );
     }
 
     async fn submit_verified(
@@ -220,18 +225,21 @@ impl SourceCase<'_> {
                 "evidence_manifest":{"kind":"source","source_capture":source},
             })
         };
-        assert_failure(
+        let details = stale_details(
             workflow(&self.fixture, &self.worker, "work_submit", submit(&wrong)).await,
-            "EVIDENCE_STALE",
+            "digest_mismatch",
         );
+        assert_eq!(details["expected"]["sha256"], source["sha256"]);
+        assert_eq!(details["actual"]["sha256"], wrong["sha256"]);
         let (unavailable, backend, missing_requests) =
             missing_archive(&self.fixture, object_id).await;
         assert_missing_target(&self.fixture, task, attempt, capture_id, &unavailable).await;
         configure_backend(&mut self.fixture, &unavailable);
-        assert_failure(
+        let details = stale_details(
             workflow(&self.fixture, &self.worker, "work_submit", submit(&source)).await,
-            "EVIDENCE_STALE",
+            "archive_unverified",
         );
+        assert_eq!(details["actual"]["state"], "object_missing");
         let manifests: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM checklist.manifests WHERE project_id=$1 AND task_id=$2",
         )
@@ -428,10 +436,10 @@ impl SourceCase<'_> {
         let healthy_capture = healthy_registration["capture_id"].as_str().unwrap();
         let healthy_hold =
             hold_capture(&self.fixture, &healthy, healthy_attempt, healthy_capture).await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
         let healthy_verified = [healthy_hold
-            .verify(&self.gateway.maintenance)
-            .await
-            .unwrap()];
+            .verify(&self.gateway.maintenance, deadline)
+            .await];
         let healthy_source = load_under_fence(
             &self.fixture,
             &healthy,

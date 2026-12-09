@@ -83,6 +83,13 @@ impl Fault {
         Self::Rule(code, json!({}))
     }
 
+    pub fn stale_evidence(reason: &str, expected: Value, actual: Value, next_step: &str) -> Self {
+        Self::Rule(
+            "EVIDENCE_STALE",
+            json!({"reason":reason,"expected":expected,"actual":actual,"next_step":next_step}),
+        )
+    }
+
     pub fn claim_recovery_required(attempt: &str) -> Self {
         Self::Rule(
             "CLAIM_RECOVERY_REQUIRED",

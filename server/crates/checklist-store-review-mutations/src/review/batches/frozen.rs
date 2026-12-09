@@ -20,8 +20,14 @@ fn digest_value(batch: &Value) -> Result<String> {
 }
 
 fn verify_digest(batch: &Value) -> Result<()> {
-    if batch["digest"].as_str() != Some(digest_value(batch)?.as_str()) {
-        return Err(Fault::code("EVIDENCE_STALE"));
+    let calculated = digest_value(batch)?;
+    if batch["digest"].as_str() != Some(calculated.as_str()) {
+        return Err(Fault::stale_evidence(
+            "digest_mismatch",
+            json!({"batch_id":batch["id"],"sha256":batch["digest"]}),
+            json!({"sha256":calculated}),
+            "Prepare a new batch from current tickets.",
+        ));
     }
     Ok(())
 }
@@ -101,8 +107,14 @@ pub(super) async fn claim(
             &json!({"expected_revision":member["task_revision"]}),
             integer(&task["revision"])?,
         )?;
-        if task.get("acceptance_revision").unwrap_or(&json!(1)) != &member["acceptance_revision"] {
-            return Err(Fault::code("EVIDENCE_STALE"));
+        let acceptance = task.get("acceptance_revision").cloned().unwrap_or(json!(1));
+        if acceptance != member["acceptance_revision"] {
+            return Err(Fault::stale_evidence(
+                "acceptance_revision_changed",
+                json!({"task_id":member["task_id"],"acceptance_revision":acceptance}),
+                json!({"acceptance_revision":member["acceptance_revision"]}),
+                "Prepare a new batch with the current acceptance revision.",
+            ));
         }
         if batch["phase"] == "review" {
             let target: Option<(i64, String, i64)> = sqlx::query_as(

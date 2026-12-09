@@ -29,7 +29,6 @@ use reqwest::{
     Client, Method, RequestBuilder, Url,
     header::{self, HeaderValue},
 };
-use serde::Deserialize;
 use serde_json::Value;
 use std::time::Duration;
 use uuid::Uuid;
@@ -38,15 +37,16 @@ use crate::transport::Trust;
 
 pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
 pub(crate) use checklist_client_transport::REQUEST_TIME;
+pub use checklist_client_transport::command::Admission;
+pub(crate) use checklist_client_transport::command::MAX_COMMAND_ADMISSION_BYTES;
 pub use checklist_client_transport::{Error, FRAME_BYTES};
-pub(crate) const MAX_COMMAND_ADMISSION_BYTES: usize = 512;
 
 /// One canonical HTTPS origin and trust configuration.
 #[derive(Clone)]
 pub struct Server {
     origin: Url,
     client: Client,
-    source_put_client: Client,
+    object_client: Client,
 }
 
 impl Server {
@@ -63,7 +63,7 @@ impl Server {
                 https_only,
                 Some(Duration::from_secs(55)),
             )?,
-            source_put_client: checklist_client_transport::http::server_client(
+            object_client: checklist_client_transport::http::server_client(
                 &trust, https_only, None,
             )?,
         })
@@ -83,18 +83,13 @@ impl Server {
         segments: &[&str],
         query: &[(String, String)],
     ) -> RequestBuilder {
-        let mut url = self.origin.clone();
-        url.path_segments_mut()
-            .expect("validated HTTPS origin")
-            .pop_if_empty()
-            .extend(segments);
-        if !query.is_empty() {
-            url.query_pairs_mut().extend_pairs(query);
-        }
-        self.client
-            .request(method, url)
-            .header(header::ACCEPT_ENCODING, "identity")
-            .header(header::CACHE_CONTROL, "no-store")
+        checklist_client_transport::http::origin_request(
+            &self.client,
+            &self.origin,
+            method,
+            segments,
+            query,
+        )
     }
 
     /// Construct a direct MCP client only in a trusted context with an enrolled
@@ -182,22 +177,10 @@ impl Session {
     }
 
     pub async fn admit(&self) -> Result<Admission, Error> {
-        let admission: Admission = read_success(
-            self.request(Method::POST, &["v1", "command-admissions"])
-                .timeout(REQUEST_TIME),
+        checklist_client_transport::command::admit(
+            self.request(Method::POST, &["v1", "command-admissions"]),
         )
-        .await?;
-        if admission.command_id.get_version_num() != 4
-            || admission.command_admission.is_empty()
-            || admission.command_admission.len() > MAX_COMMAND_ADMISSION_BYTES
-            || !admission
-                .command_admission
-                .bytes()
-                .all(|b| b.is_ascii_graphic())
-        {
-            return Err(Error::Protocol("invalid server command admission"));
-        }
-        Ok(admission)
+        .await
     }
 
     /// Prepare a new intent. Keep the returned value before sending, and reuse
@@ -295,18 +278,6 @@ impl Session {
     pub async fn query(&self, name: &str, query: &[(String, String)]) -> Result<Value, Error> {
         validate_name(name)?;
         read_reply(self.request_with_query(Method::GET, &["v1", "queries", name], query)).await
-    }
-}
-
-#[derive(Deserialize)]
-pub struct Admission {
-    pub command_id: Uuid,
-    command_admission: String,
-}
-
-impl Admission {
-    pub(crate) fn proof(&self) -> &str {
-        &self.command_admission
     }
 }
 

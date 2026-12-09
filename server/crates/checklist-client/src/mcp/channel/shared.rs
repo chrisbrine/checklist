@@ -63,6 +63,8 @@ impl SharedEnrollment {
     ) -> io::Result<Option<BrokerReply>> {
         let binding = self.enrolled.binding.clone();
         let due = Instant::now() >= self.refresh_at
+            || (attachment_byte_call(&request)
+                && deadline >= Instant::from_std(self.enrolled.expires_at))
             || (!self.mcp.source_operations.busy()
                 && self
                     .source

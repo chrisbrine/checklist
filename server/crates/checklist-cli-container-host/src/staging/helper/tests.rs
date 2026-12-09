@@ -4,15 +4,15 @@
 use super::*;
 use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf};
 
-struct Fixture {
+pub(super) struct Fixture {
     root: PathBuf,
-    workspace: PathBuf,
+    pub(super) workspace: PathBuf,
     user: (u32, u32),
 }
 
 impl Fixture {
     /// `None` when the test runs as root.
-    fn new() -> Option<Self> {
+    pub(super) fn new() -> Option<Self> {
         let ids = credential_ids();
         if ids[0].0 == 0 || ids[0].1 == 0 {
             eprintln!("skipped: the staging helper tests need an ordinary (non-root) user");

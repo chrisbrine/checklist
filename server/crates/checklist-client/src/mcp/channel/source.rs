@@ -19,7 +19,8 @@ pub(super) mod execution;
 mod host;
 pub use host::{ChannelOptions, SourceCapture};
 
-const SOURCE_TOOL: &str = "work_source_capture";
+use checklist_client_transport::mcp::SOURCE_TOOL;
+pub(super) use checklist_client_transport::mcp::source_tool;
 pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
 const RESTART_REQUIRED: &str = "SOURCE_CAPTURE_RESTART_REQUIRED";
 
@@ -49,7 +50,7 @@ pub(super) async fn broker_exchange(
     mcp: &mut Mcp,
     binding: &BrokerBinding,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    request: Value,
+    mut request: Value,
     deadline: Instant,
     dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
 ) -> Value {
@@ -74,10 +75,22 @@ pub(super) async fn broker_exchange(
         }
     }
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
+    #[cfg(unix)]
+    let download = super::attachment::call(binding, check, &mut request);
     let mut reply = mcp
         .exchange_with_dispatch(request, Some(deadline), dispatch, check)
         .await;
     check.lost |= remote_denial(&reply);
+    #[cfg(unix)]
+    if let Some(call) = download {
+        return call
+            .deliver(
+                &mut super::attachment::BoundObjects(&mcp.session, check),
+                reply,
+                deadline,
+            )
+            .await;
+    }
     if first_tool_page
         && let Some(tools) = reply["result"]["tools"].as_array_mut()
         && source.is_some_and(|source| source_enabled(binding, source.as_ref()))
@@ -85,25 +98,6 @@ pub(super) async fn broker_exchange(
         tools.push(source_tool());
     }
     reply
-}
-
-pub(super) fn source_tool() -> Value {
-    json!({
-            "name":SOURCE_TOOL,
-            "description":"Capture the enrolled Git workspace for the current implementation attempt. If accepted, use operation_wait with the returned ID on this broker.",
-            "inputSchema":{"type":"object","additionalProperties":false,
-                "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
-                "properties":{
-                    "project_id":{"type":"string"},
-                    "task_id":{"type":"string"},
-                    "attempt_id":{"type":"string","format":"uuid"},
-                    "ticket_revision":{"type":"integer","minimum":1},
-                    "attempt_revision":{"type":"integer","minimum":1},
-                    "additional_paths":{"type":"array","items":{"type":"string"}}
-                }
-            },
-            "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
-    })
 }
 
 fn remote_denial(reply: &Value) -> bool {

@@ -1,8 +1,9 @@
 use crate::{
-    Error,
-    http::{read_command_reply, with_json},
+    Error, REQUEST_TIME,
+    http::{read_command_reply, read_success, with_json},
 };
 use reqwest::{RequestBuilder, header::HeaderValue};
+use serde::Deserialize;
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use uuid::Uuid;
@@ -100,4 +101,33 @@ pub fn safe_segment(segment: &str) -> Result<(), Error> {
         return Err(Error::Invalid("invalid route identifier"));
     }
     Ok(())
+}
+
+pub const MAX_COMMAND_ADMISSION_BYTES: usize = 512;
+
+#[derive(Deserialize)]
+pub struct Admission {
+    pub command_id: Uuid,
+    command_admission: String,
+}
+
+impl Admission {
+    pub fn proof(&self) -> &str {
+        &self.command_admission
+    }
+}
+
+pub async fn admit(request: RequestBuilder) -> Result<Admission, Error> {
+    let admission: Admission = read_success(request.timeout(REQUEST_TIME)).await?;
+    if admission.command_id.get_version_num() != 4
+        || admission.command_admission.is_empty()
+        || admission.command_admission.len() > MAX_COMMAND_ADMISSION_BYTES
+        || !admission
+            .command_admission
+            .bytes()
+            .all(|b| b.is_ascii_graphic())
+    {
+        return Err(Error::Protocol("invalid server command admission"));
+    }
+    Ok(admission)
 }

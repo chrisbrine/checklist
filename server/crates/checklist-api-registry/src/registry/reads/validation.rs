@@ -1,5 +1,6 @@
 use axum::http::Uri;
 use checklist_api::base::{QueryJson, matches_query_field, named_query};
+use checklist_domain::identity::identifier_valid;
 use checklist_store_core::Error;
 use checklist_store_projects::ReadError;
 use serde_json::{Value, json};
@@ -46,19 +47,24 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
     let schema = schema(method).ok_or(Error::NotFound)?;
     let fields = args.as_object().ok_or(Error::InvalidInput)?;
     for (field, value) in fields {
-        let known = schema["properties"].get(field);
-        if !known.is_some_and(|field_schema| matches_query_field(value, field_schema)) {
+        if schema["properties"]
+            .get(field)
+            .is_none_or(|schema| !matches_query_field(value, schema))
+        {
             return Err(ReadError::Rule("INVALID_INPUT", json!({"field": field})));
         }
     }
-    if schema["required"].as_array().is_some_and(|required| {
-        required.iter().any(|field| {
-            field
-                .as_str()
-                .is_some_and(|field| !fields.contains_key(field))
-        })
-    }) {
-        return Err(Error::InvalidInput.into());
+    let required = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
+    for field in required.iter().filter_map(Value::as_str) {
+        if fields.get(field).is_none_or(|value| {
+            method == "review_context" && !identifier_valid(value.as_str().unwrap_or_default())
+        }) {
+            return Err(if method == "review_context" {
+                ReadError::Rule("INVALID_INPUT", json!({"field": field}))
+            } else {
+                Error::InvalidInput.into()
+            });
+        }
     }
     Ok(())
 }

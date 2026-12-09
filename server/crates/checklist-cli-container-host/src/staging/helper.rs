@@ -31,6 +31,9 @@ use std::{
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+mod receive;
+pub(crate) use receive::open_attachment;
+
 /// The request and report limit. A source report holds instruction refs of up to 32 KiB.
 const FRAME_LIMIT: u64 = 64 * 1024;
 const WORKSPACE_FD: i32 = 3;
@@ -80,6 +83,8 @@ enum Job {
     File(Request),
     /// Capture the Git workspace at a host path, in an empty network namespace.
     Source(SourceRequest),
+    /// Receive verified attachment bytes, then publish them inside descriptor 3.
+    Receive(receive::Request),
 }
 
 impl Job {
@@ -87,6 +92,7 @@ impl Job {
         match self {
             Self::File(request) => (request.user, request.budget_ms.min(FILE_BUDGET_MS)),
             Self::Source(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
+            Self::Receive(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
         }
     }
 }
@@ -96,6 +102,7 @@ impl Job {
 enum Report {
     Staged { size: u64, sha256: String },
     Captured(Box<CapturedSource>),
+    Received,
     Refused(String),
 }
 
@@ -272,6 +279,7 @@ fn stage() -> io::Result<Report> {
             let captured = source::capture(&request, credential_ids(), &mut destination)?;
             Ok(Report::Captured(Box::new(captured)))
         }
+        Job::Receive(request) => receive::run(&request, destination),
     }
 }
 

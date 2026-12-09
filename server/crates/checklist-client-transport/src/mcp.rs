@@ -140,3 +140,24 @@ pub fn unknown_outcome(id: Value, command: Uuid) -> Value {
 pub fn setup_result(value: Value) -> Value {
     json!({"isError":false,"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
 }
+
+pub const SOURCE_TOOL: &str = "work_source_capture";
+
+pub fn source_tool() -> Value {
+    json!({
+            "name":SOURCE_TOOL,
+            "description":"Capture the enrolled Git workspace for the current implementation attempt. If accepted, use operation_wait with the returned ID on this broker.",
+            "inputSchema":{"type":"object","additionalProperties":false,
+                "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
+                "properties":{
+                    "project_id":{"type":"string"},
+                    "task_id":{"type":"string"},
+                    "attempt_id":{"type":"string","format":"uuid"},
+                    "ticket_revision":{"type":"integer","minimum":1},
+                    "attempt_revision":{"type":"integer","minimum":1},
+                    "additional_paths":{"type":"array","items":{"type":"string"}}
+                }
+            },
+            "annotations":{"readOnlyHint":false,"destructiveHint":false,"idempotentHint":false,"openWorldHint":false}
+    })
+}

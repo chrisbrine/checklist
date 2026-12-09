@@ -84,6 +84,7 @@ pub(in crate::commands::mcp) enum Reply {
     HoldAfter(tokio::sync::oneshot::Sender<()>),
     Drop,
     CapturePut(tokio::sync::oneshot::Receiver<()>, bool),
+    Range(u64, u64, Vec<u8>),
 }
 
 pub(in crate::commands::mcp) async fn scripted_server(
@@ -148,6 +149,22 @@ async fn handle_reply(
         }
         Reply::Json(status, body) => write_reply(stream.get_mut(), (status, body)).await,
         Reply::Check(check) => write_reply(stream.get_mut(), check(request)).await,
+        Reply::Range(offset, size, bytes) => {
+            assert!(!request.headers.contains("authorization:"));
+            let end = offset + bytes.len() as u64 - 1;
+            assert!(
+                request
+                    .headers
+                    .contains(&format!("range: bytes={offset}-{end}\r\n"))
+            );
+            assert!(request.headers.contains("x-checklist-grant:"));
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {offset}-{end}/{size}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            stream.get_mut().write_all(head.as_bytes()).await.unwrap();
+            stream.get_mut().write_all(&bytes).await.unwrap();
+        }
     }
 }
 

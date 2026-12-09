@@ -208,3 +208,34 @@ fn disabled_assistant_resolve_checks_current_scope_before_empty_result() {
     );
     assert!(!body.contains("INSERT"));
 }
+
+#[test]
+fn review_context_names_missing_and_invalid_arguments() {
+    for (args, field) in [
+        (json!({"project_id":"p","task_id":"t"}), "review_request_id"),
+        (
+            json!({"project_id":"p","task_id":"t","review_request_id":3}),
+            "review_request_id",
+        ),
+        (
+            json!({"project_id":"p","task_id":"t","review_request_id":""}),
+            "review_request_id",
+        ),
+        (
+            json!({"project_id":"p","task_id":"t","review_request_id":"r"}),
+            "target_manifest_id",
+        ),
+        (
+            json!({"project_id":"p","task_id":"t","review_request_id":"r","target_manifest_id":"m"}),
+            "gate",
+        ),
+    ] {
+        let error = validate("review_context", &args).unwrap_err();
+        assert!(
+            matches!(error, ReadError::Rule("INVALID_INPUT", details) if details["field"] == field)
+        );
+    }
+    validate("review_context", &json!({
+        "project_id":"p","task_id":"t","review_request_id":"r","target_manifest_id":"m","gate":"code"
+    })).unwrap();
+}

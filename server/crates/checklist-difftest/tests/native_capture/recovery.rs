@@ -14,24 +14,204 @@ pub(crate) async fn source_backed_submit_recaptures_after_takeover() {
         key: &key,
         capture: &report,
     };
-    let task = seed(&fixture).await;
-    let first = claim_task(&fixture, &worker, &task).await;
-    let old_capture = capture(&context, &gateway, &task, &first, &archive).await;
-    let fresh = recover_claim(&context, &task, &first, &old_capture).await;
+    let task = seed_with_acceptance(&fixture).await;
+    let (mut fresh, new_capture) =
+        recapture_after_takeover(&context, &gateway, &task, &archive).await;
+    check_archive_states(&context, &gateway, &task, &fresh, &new_capture).await;
+    let current_revision =
+        check_stale_source_submission(&context, &task, &fresh, &new_capture).await;
+    fresh["task"]["revision"] = json!(current_revision);
+    let current_capture = capture(&context, &gateway, &task, &fresh, &archive).await;
+    success(submit(&context, &task, &fresh, &current_capture).await);
+    assert_submitted(&fixture, &task, &fresh).await;
+}
 
-    let new_capture = capture(&context, &gateway, &task, &fresh, &archive).await;
+async fn recapture_after_takeover(
+    context: &RegistrationContext<'_>,
+    gateway: &Gateway,
+    task: &str,
+    archive: &[u8],
+) -> (Value, Value) {
+    let first = claim_task(context.fixture, context.worker, task).await;
+    let old_capture = capture(context, gateway, task, &first, archive).await;
+    let fresh = recover_claim(context, task, &first, &old_capture).await;
+
+    let new_capture = capture(context, gateway, task, &fresh, archive).await;
     assert_ne!(new_capture["capture_id"], old_capture["capture_id"]);
     assert_eq!(new_capture["sha256"], old_capture["sha256"]);
-    success(submit(&context, &task, &fresh, &new_capture).await);
+    (fresh, new_capture)
+}
+
+async fn seed_with_acceptance(fixture: &Fixture) -> String {
+    let task = seed(fixture).await;
+    sqlx::query(
+        "UPDATE checklist.tickets SET details=jsonb_set(details,'{acceptance}','[\"Synthetic check\"]')
+         WHERE project_id=$1 AND id=$2",
+    )
+    .bind(PROJECT)
+    .bind(&task)
+    .execute(&fixture.pool)
+    .await
+    .unwrap();
+    task
+}
+
+async fn assert_submitted(fixture: &Fixture, task: &str, claim: &Value) {
     let attempt: String = sqlx::query_scalar(
         "SELECT attempt_id::text FROM checklist.manifests WHERE project_id=$1 AND task_id=$2",
     )
     .bind(PROJECT)
-    .bind(&task)
+    .bind(task)
     .fetch_one(&fixture.pool)
     .await
     .unwrap();
-    assert_eq!(attempt, fresh["id"].as_str().unwrap());
+    assert_eq!(attempt, claim["id"].as_str().unwrap());
+}
+
+async fn check_archive_states(
+    context: &RegistrationContext<'_>,
+    gateway: &Gateway,
+    task: &str,
+    claim: &Value,
+    capture: &Value,
+) {
+    let fixture = context.fixture;
+    let attempt = claim["id"].as_str().unwrap();
+    let id = capture["capture_id"].as_str().unwrap();
+    missing_archive_diagnostics(fixture, task, attempt, id).await;
+    check_archive_revision(fixture, gateway, task, attempt, id).await;
+    check_archive_hold(fixture, gateway, task, attempt, id).await;
+}
+
+async fn missing_archive_diagnostics(fixture: &Fixture, task: &str, attempt: &str, id: &str) {
+    let object = Uuid::parse_str(id).unwrap();
+    let (missing, listener, _) = crate::objects::missing_archive(fixture, object).await;
+    assert_missing_target(fixture, task, attempt, id, &missing).await;
+    listener.abort();
+}
+
+async fn check_archive_revision(
+    fixture: &Fixture,
+    gateway: &Gateway,
+    task: &str,
+    attempt: &str,
+    id: &str,
+) {
+    let hold = hold_capture(fixture, task, attempt, id).await;
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let verified = [hold.verify(&gateway.maintenance, deadline).await];
+    check_archive_unavailable(fixture, task, attempt, id, &verified).await;
+    set_archive_unlinked(fixture, id, false).await;
+    let result = load_under_fence(fixture, task, attempt, id, &verified).await;
+    let details = stale_details(Err(result.unwrap_err()), "archive_revision_changed");
+    assert_eq!(details["expected"]["attachment_revision"], 1);
+    assert_eq!(details["actual"]["attachment_revision"], 3);
+    hold.release(&mut fixture.pool.acquire().await.unwrap())
+        .await
+        .unwrap();
+}
+
+async fn check_archive_unavailable(
+    fixture: &Fixture,
+    task: &str,
+    attempt: &str,
+    id: &str,
+    verified: &[source_capture::ArchiveVerification],
+) {
+    set_archive_unlinked(fixture, id, true).await;
+    let result = load_under_fence(fixture, task, attempt, id, verified).await;
+    let details = stale_details(Err(result.unwrap_err()), "archive_unavailable");
+    assert_eq!(details["expected"]["object_version"], 1);
+}
+
+async fn check_archive_hold(
+    fixture: &Fixture,
+    gateway: &Gateway,
+    task: &str,
+    attempt: &str,
+    id: &str,
+) {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    let hold = hold_capture(fixture, task, attempt, id).await;
+    let verified = [hold.verify(&gateway.maintenance, deadline).await];
+    hold.release(&mut fixture.pool.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let result = load_under_fence(fixture, task, attempt, id, &verified).await;
+    stale_details(Err(result.unwrap_err()), "archive_hold_expired");
+}
+
+async fn set_archive_unlinked(fixture: &Fixture, id: &str, unlinked: bool) {
+    sqlx::query("UPDATE checklist.attachments SET unlinked=$3,revision=revision+1 WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT)
+        .bind(id)
+        .bind(unlinked)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+}
+
+async fn check_stale_source_submission(
+    context: &RegistrationContext<'_>,
+    task: &str,
+    claim: &Value,
+    captured: &Value,
+) -> i64 {
+    check_wrong_revision_inputs(context, task, claim, captured).await;
+    let mut missing = captured.clone();
+    missing["capture_id"] = json!(Uuid::new_v4());
+    let details = stale_details(
+        submit(context, task, claim, &missing).await,
+        "capture_missing",
+    );
+    assert_eq!(details["expected"]["capture_id"], missing["capture_id"]);
+
+    check_changed_capture_revision(context, task, claim, captured).await
+}
+
+async fn check_wrong_revision_inputs(
+    context: &RegistrationContext<'_>,
+    task: &str,
+    claim: &Value,
+    captured: &Value,
+) {
+    let mut args = submission(context, task, claim, captured).await;
+    args["acceptance_revision"] = json!(0);
+    let result = workflow(context.fixture, context.worker, "work_submit", args).await;
+    let details = stale_details(result, "acceptance_revision_changed");
+    assert_eq!(details["expected"]["acceptance_revision"], 1);
+    assert_eq!(details["actual"]["acceptance_revision"], 0);
+
+    let mut args = submission(context, task, claim, captured).await;
+    args["expected_revision"] = json!(0);
+    let result = workflow(context.fixture, context.worker, "work_submit", args).await;
+    assert_failure(result, "REVISION_CONFLICT");
+}
+
+async fn check_changed_capture_revision(
+    context: &RegistrationContext<'_>,
+    task: &str,
+    claim: &Value,
+    captured: &Value,
+) -> i64 {
+    let current_revision: i64 = sqlx::query_scalar(
+        "UPDATE checklist.tickets SET revision=revision+1 WHERE project_id=$1 AND id=$2 RETURNING revision",
+    )
+        .bind(PROJECT)
+        .bind(task)
+        .fetch_one(&context.fixture.pool)
+        .await
+        .unwrap();
+    let details = stale_details(
+        submit(context, task, claim, captured).await,
+        "capture_ticket_revision_changed",
+    );
+    assert_eq!(
+        details["actual"]["ticket_revision"],
+        claim["task"]["revision"]
+    );
+    assert_eq!(details["expected"]["ticket_revision"], current_revision);
+    current_revision
 }
 
 async fn recover_claim(
@@ -49,7 +229,9 @@ async fn recover_claim(
     let fresh = success(workflow(context.fixture, context.worker, "work_takeover", takeover).await);
     assert_ne!(fresh["id"], first["id"]);
     let retry = submit(context, task, &fresh, old_capture).await;
-    assert_failure(retry, "EVIDENCE_STALE");
+    let details = stale_details(retry, "capture_attempt_mismatch");
+    assert_eq!(details["actual"]["attempt_id"], first["id"]);
+    assert_eq!(details["expected"]["attempt_id"], fresh["id"]);
     fresh
 }
 
@@ -75,16 +257,38 @@ async fn submit(
     claim: &Value,
     captured: &Value,
 ) -> Result<Receipt, ReadError> {
-    let args = json!({"task_id":task,"attempt_id":claim["id"],"claim_token":claim["claim_token"],
-        "expected_revision":claim["task"]["revision"],"acceptance_revision":1,
-        "evidence_manifest":{"kind":"source","source_capture":{
-            "capture_id":captured["capture_id"],"sha256":captured["sha256"]}}});
+    let args = submission(context, task, claim, captured).await;
     workflow(context.fixture, context.worker, "work_submit", args).await
+}
+
+async fn submission(
+    context: &RegistrationContext<'_>,
+    task: &str,
+    claim: &Value,
+    captured: &Value,
+) -> Value {
+    let observed = context
+        .fixture
+        .service
+        .workflow_read(
+            &context.worker.access_token,
+            Some(PROJECT),
+            "task_context",
+            &json!({"task_id":task}),
+        )
+        .await
+        .unwrap();
+    json!({"task_id":task,"attempt_id":claim["id"],"claim_token":claim["claim_token"],
+        "expected_revision":observed["task"]["revision"],"direction_cursor":observed["direction_cursor"],
+        "acceptance_evidence":[{"item":0,"limitation":"Synthetic check did not run."}],
+        "evidence_manifest":{"kind":"source","source_capture":{
+            "capture_id":captured["capture_id"],"sha256":captured["sha256"]}}})
 }
 
 fn capture_fixture() -> (Vec<u8>, Value) {
     let mut binding = native_binding();
-    binding.binding_scope = "codex_cli".into();
+    binding.provider = "claude".into();
+    binding.binding_scope = "claude_container".into();
     let index = Digest::hash(b"");
     let catalog = serde_json::to_vec(&json!({"base_revision":null,"index_sha256":index,
         "additional_paths":[],"files":{}}))

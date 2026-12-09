@@ -174,7 +174,6 @@ impl Objects {
     ) -> Result<Lease, Error> {
         if args.representation == Representation::Metadata
             || (args.offset.is_some() != args.length.is_some())
-            || (args.offset.is_some() && args.representation != Representation::Original)
             || args.object_version.is_some_and(|version| version <= 0)
         {
             return Err(Error::InvalidInput);

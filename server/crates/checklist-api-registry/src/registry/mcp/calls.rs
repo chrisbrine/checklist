@@ -41,7 +41,7 @@ impl Registry {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        if !valid_tool_arguments(tool, &args) {
+        if name != "review_context" && !valid_tool_arguments(tool, &args) {
             return tool_failure(Error::InvalidInput.into());
         }
         if name == "attachment_read" && metadata_representation(&args) {

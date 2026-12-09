@@ -160,7 +160,8 @@ fn foreign_work_reads() -> [(&'static str, Value); 6] {
         ("batch_list", json!({})),
         (
             "review_context",
-            json!({"review_request_id":"foreign-review"}),
+            json!({"review_request_id":"foreign-review","task_id":"foreign-ticket",
+                "target_manifest_id":"foreign-target","gate":"code"}),
         ),
         (
             "review_prepare",

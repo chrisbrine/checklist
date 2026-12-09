@@ -1,3 +1,4 @@
+use crate::Error;
 use serde_json::{Value, json};
 use std::time::Duration;
 use tokio::time::{Instant, sleep_until};
@@ -35,5 +36,55 @@ impl CommitRetry {
         sleep_until(next).await;
         self.delay = (self.delay * 2).min(MAX_DELAY);
         Instant::now() < self.cutoff
+    }
+}
+
+pub fn proven_reply(
+    reply: Result<Value, Error>,
+    command: Uuid,
+    recover: bool,
+) -> Result<Value, Error> {
+    let code = "COMMAND_ADMISSION_REQUIRED";
+    match reply {
+        Ok(value)
+            if crate::command::known_outcome(&value["result"]["structuredContent"], command)
+                .is_some() =>
+        {
+            Ok(value)
+        }
+        // The server never admitted a caller-selected ID: say how to start a new command.
+        Ok(value) if recover && value["result"]["structuredContent"]["error"]["code"] == code => {
+            let text = format!(
+                "{code}: command {command} outcome unknown. For a new command, omit command_id."
+            );
+            Ok(crate::mcp::tool_error(
+                value["id"].clone(),
+                code,
+                &text,
+                Some(command),
+            ))
+        }
+        _ => Err(Error::Unknown(command)),
+    }
+}
+
+pub fn write_reply(
+    reply: Result<Value, Error>,
+    command: Uuid,
+    recover: bool,
+) -> Result<Value, Error> {
+    if let Ok(value) = &reply
+        && in_flight(&value["result"]["structuredContent"], command)
+    {
+        return reply;
+    }
+    if recover {
+        return proven_reply(reply, command, false);
+    }
+    match reply {
+        Ok(value) if value["result"]["structuredContent"]["command_outcome"] == "unknown" => {
+            Err(Error::Unknown(command))
+        }
+        reply => reply,
     }
 }

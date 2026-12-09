@@ -10,10 +10,14 @@
 //! earlier host. The kernel admission of each connection is the proof, not the MCP
 //! handshake, so a new and a reconnected shim get the same service.
 
-use super::{Channel, Reconnect, serve_on};
+use super::{Channel, Reconnect, Request, serve_on};
+use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
 use serde_json::Value;
-use std::io;
-use tokio::io::{AsyncRead, AsyncWrite};
+use std::{io, time::Duration};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    time::Instant,
+};
 
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
@@ -68,4 +72,18 @@ pub async fn run_on(
 
 pub(super) fn is_call(request: &Result<Value, serde_json::Error>) -> bool {
     matches!(request, Ok(request) if request["method"] == "tools/call")
+}
+
+pub(super) fn attachment_deadline(
+    channel: Option<&Channel>,
+    request: &Request,
+    budget: Duration,
+) -> Instant {
+    if channel.is_some_and(|channel| !channel.resources)
+        && request.value.as_ref().is_ok_and(attachment_byte_call)
+    {
+        request.deadline + ATTACHMENT_BUDGET.saturating_sub(budget)
+    } else {
+        request.deadline
+    }
 }

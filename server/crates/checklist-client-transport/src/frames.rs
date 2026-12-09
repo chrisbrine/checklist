@@ -180,7 +180,18 @@ pub async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) 
 }
 
 const REQUEST_BUDGET: Duration = Duration::from_secs(46);
+/// The total budget for sequential object leases and streamed workspace output.
+pub const ATTACHMENT_BUDGET: Duration = Duration::from_secs(240);
 const DEADLINE: &str = "broker_deadline_ms";
+
+pub fn attachment_byte_call(request: &Value) -> bool {
+    request["method"] == "tools/call"
+        && request["params"]["name"] == "attachment_read"
+        && matches!(
+            request["params"]["arguments"]["representation"].as_str(),
+            Some("original" | "preview")
+        )
+}
 
 /// Convert the time left on the shim's monotonic cutoff to a same-host timestamp.
 pub fn stamp_deadline(request: &mut Value, deadline: Instant) -> io::Result<()> {
@@ -197,7 +208,12 @@ pub fn broker_deadline(request: &Value) -> Option<Instant> {
     let expiry = UNIX_EPOCH.checked_add(Duration::from_millis(request[DEADLINE].as_u64()?))?;
     let now = Instant::now();
     let remaining = expiry.duration_since(SystemTime::now()).ok()?;
-    Some(now + remaining.min(REQUEST_BUDGET))
+    let budget = if attachment_byte_call(request) {
+        ATTACHMENT_BUDGET
+    } else {
+        REQUEST_BUDGET
+    };
+    Some(now + remaining.min(budget))
 }
 
 pub fn cancel_request(id: &Value) -> Value {
