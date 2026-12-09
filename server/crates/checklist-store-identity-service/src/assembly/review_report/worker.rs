@@ -2,6 +2,7 @@ use super::*;
 use checklist_object_operations::uploads::{
     Commit, ReportCommit, ReportReservation, ReportStage, VerifiedReportStage,
 };
+use checklist_object_recovery::cleanup::reclaim_upload_quota;
 use checklist_store_admission::{OperationRun, queues::Lease};
 
 struct ReportIntent<'a> {
@@ -133,6 +134,9 @@ impl ReportService<'_> {
         let scope = input.scope();
         let caller = caller(subject);
         let issuer = issuer(subject);
+        reclaim_upload_quota(objects, project, &issuer)
+            .await
+            .map_err(object_error)?;
         let policy = input.policy(self.read.credentials);
         let report = &intent.report;
         let target = intent.target;

@@ -1515,6 +1515,7 @@ version = "0.1.0"
 dependencies = [
  "checklist-domain",
  "checklist-object-operations",
+ "checklist-object-recovery",
  "checklist-store-activity-service",
  "checklist-store-admission",
  "checklist-store-authority",

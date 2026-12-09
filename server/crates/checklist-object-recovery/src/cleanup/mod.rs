@@ -2,12 +2,14 @@
 
 pub(crate) mod schedule;
 pub(crate) mod trash;
+mod upload_quota;
 
 pub use schedule::{
     Apply, ClearSchedules, Filter, Page, ScheduledObject, Summary, apply, automatic,
     automatic_candidate, result_page, retire_expired,
 };
 pub use trash::{Cleanup, ExactItem, RecheckExact, Step, Sweep, WorkerPermit};
+pub use upload_quota::reclaim_upload_quota;
 
 pub use checklist_object_operations::StorageError as Error;
 use sqlx::{

@@ -50,6 +50,15 @@ earlier versions and hashes.
    retired only by exact locator after the cleanup fence proves no live commit,
    transfer deadline or reconciliation can still use it.
 
+   Before checking quota, look for managed reservations at least five minutes old
+   whose grants have all expired and whose admitted transfers have all ended. A
+   trusted lookup must confirm the exact staging key is absent. Under the
+   object lock, recheck the reservation and exclude queued or running
+   commits. Mark the upload and object expired and keep their history. Present
+   staging keys and inconclusive lookups keep their charge. The project limit is
+   32 pending uploads and 4 GiB. A quota refusal gives `UPLOAD_QUOTA_EXCEEDED`
+   with `pending_uploads`, `pending_bytes`, `limit_bytes` and `requested_bytes`.
+
    When quota blocks a fresh machine source capture, check the latest eligible reservation
    for the same ticket, issuer authority, name, size and digest. Check only an
    admitted staging key whose transfer ended or reached its deadline. A trusted

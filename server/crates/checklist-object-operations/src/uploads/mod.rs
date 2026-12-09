@@ -22,7 +22,7 @@ pub use publication::{
 
 // Bound outstanding staged capacity per project before granting any PUTs.
 const MAX_PENDING_UPLOADS: i64 = 32;
-const MAX_PENDING_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const MAX_PENDING_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 
 pub struct ReportReservation {
     pub task: String,
@@ -78,23 +78,22 @@ impl Objects {
         if issuer.owner || issuer.capability != "review_evidence_add" {
             return Err(Error::Forbidden);
         }
-        let reserved = self
-            .reserve_scoped(
-                db,
-                project,
-                issuer,
-                &Reserve {
-                    task_id: Some(report.task),
-                    kind: Kind::Attachment,
-                    object_series_id: None,
-                    expected_object_id: None,
-                    name: "review-report.txt".into(),
-                    size: report.size,
-                    sha256: report.sha256,
-                },
-            )
-            .await?;
-        Ok(reserved.upload_id)
+        self.reserve_scoped(
+            db,
+            project,
+            issuer,
+            &Reserve {
+                task_id: Some(report.task),
+                kind: Kind::Attachment,
+                object_series_id: None,
+                expected_object_id: None,
+                name: "review-report.txt".into(),
+                size: report.size,
+                sha256: report.sha256,
+            },
+        )
+        .await
+        .map(|upload| upload.upload_id)
     }
 
     async fn reserve_scoped(
@@ -244,10 +243,10 @@ pub async fn check_quota(db: &mut PgConnection, project: &str, size: u64) -> Res
                 AND u.expires_at > clock_timestamp()",
     )
     .bind(project)
-    .fetch_one(&mut *db)
+    .fetch_one(db)
     .await?;
     if pending >= MAX_PENDING_UPLOADS || bytes as u64 + size > MAX_PENDING_BYTES {
-        return Err(Error::InFlight);
+        return Err(Error::UploadQuota(pending, bytes as u64, size));
     }
     Ok(())
 }

@@ -9,6 +9,7 @@ use checklist_object_operations::{
     uploads::Reserve,
     versions::{Error as ObjectsError, Issuer, Kind, Objects, attachment_changes},
 };
+use checklist_object_recovery::cleanup::reclaim_upload_quota;
 use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
 };
@@ -99,9 +100,9 @@ async fn reserve(
 ) -> Result<Value, ObjectsError> {
     let first = objects.reserve(db, project, issuer, args).await;
     match (first, interrupted) {
-        (Err(ObjectsError::InFlight), Some(interrupted)) => {
+        (Err(quota @ ObjectsError::UploadQuota(..)), Some(interrupted)) => {
             interrupted
-                .resolve(db, objects, project, issuer, args)
+                .resolve(db, objects, (project, issuer), args, quota)
                 .await
         }
         (result, _) => result.map(|upload| json!(upload)),
@@ -278,6 +279,9 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         },
     };
     let agent_action = caller.action(input.identity, project, agent_action).await?;
+    if matches!(intent, Intent::Reserve(_)) {
+        reclaim_upload_quota(objects, project, &issuer).await?;
+    }
     let missing = input.observe_missing(&issuer).await?;
     let work = Write {
         objects: (*objects).clone(),

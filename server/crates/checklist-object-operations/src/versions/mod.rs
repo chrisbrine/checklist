@@ -26,6 +26,7 @@ pub enum Error {
     ReferenceRequired,
     Rule(&'static str),
     TooLarge { size: u64, limit: u64 },
+    UploadQuota(i64, u64, u64),
     Conflict,
     InFlight,
     AdmissionRequired,
@@ -45,6 +46,7 @@ impl Error {
             Self::ReferenceRequired => "ATTACHMENT_REFERENCE_REQUIRED",
             Self::Rule(code) => code,
             Self::TooLarge { .. } => "FILE_TOO_LARGE",
+            Self::UploadQuota(..) => "UPLOAD_QUOTA_EXCEEDED",
             Self::Conflict => "REVISION_CONFLICT",
             Self::InFlight => "OBJECT_TRANSFER_IN_FLIGHT",
             Self::AdmissionRequired => "COMMAND_ADMISSION_REQUIRED",
@@ -212,13 +214,8 @@ impl Objects {
         }
     }
 
-    pub async fn lock_issuer(
-        &self,
-        db: &mut PgConnection,
-        project: &str,
-        issuer: &Issuer<'_>,
-    ) -> Result<(), Error> {
-        issuer.lock(db, project).await.map(|_| ())
+    pub fn maintenance(&self) -> &Maintenance {
+        &self.maintenance
     }
 
     pub(crate) fn require_signer(&self) -> Result<&Signer, Error> {

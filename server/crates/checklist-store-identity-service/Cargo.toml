@@ -7,6 +7,7 @@ rust-version.workspace = true
 [dependencies]
 checklist-domain = { path = "../checklist-domain" }
 checklist-object-operations = { path = "../checklist-object-operations" }
+checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-authority = { path = "../checklist-store-authority" }

@@ -1,6 +1,8 @@
 //! Explicit continuation of the exact reservation across an HTTP reconnect.
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
+#[path = "upload_reissue_parity/quota.rs"]
+mod quota;
 
 use axum::{Json, http::StatusCode, response::IntoResponse, routing::head};
 use checklist_api_registry::registry::{
@@ -251,6 +253,7 @@ async fn interrupted_capture_recovers_staged_bytes_at_quota_before_commit_admiss
     h.staging_present.store(true, Ordering::Relaxed);
     h.assert_capture_at_quota(&input).await;
     h.note_ended_put(abandoned.upload()).await;
+    quota::age(&h, &[abandoned.upload()]).await;
 
     let mut changed = input.clone();
     changed["sha256"] = json!(Digest::hash(b"different capture"));
@@ -367,7 +370,7 @@ impl Harness {
 
     async fn assert_capture_at_quota(&self, args: &Value) {
         let (_, reply) = self.owner_reservation(args).await;
-        assert_eq!(reply.1["error"]["code"], "OBJECT_TRANSFER_IN_FLIGHT");
+        assert_eq!(reply.1["error"]["code"], "UPLOAD_QUOTA_EXCEEDED");
         refused(reply, StatusCode::CONFLICT);
     }
 

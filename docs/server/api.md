@@ -1370,6 +1370,9 @@ admission, run a fresh capture with the same selection. At quota, the reservatio
 can return the same upload with `staged_recovery: true` and no transfer grant.
 Recovery requires the same bytes, name, ticket revision and current upload
 authority. The normal commit still verifies the staged bytes before publication.
+If the project remains full, the reservation returns HTTP 409 with
+`UPLOAD_QUOTA_EXCEEDED` and details `pending_uploads`, `pending_bytes`,
+`limit_bytes` and `requested_bytes`. The broker surfaces the code to the caller.
 If the broker already sent the signed registration, it replays the exact signed body.
 The service checks for a receipt before it verifies proof expiry. If it records
 a terminal proof refusal, the broker returns `SOURCE_CAPTURE_RESTART_REQUIRED`.

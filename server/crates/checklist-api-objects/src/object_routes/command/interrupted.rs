@@ -46,7 +46,7 @@ impl InterruptedUpload {
             return Ok(None);
         };
         match check_quota(&mut db, project, args.size).await {
-            Err(Error::InFlight) => (),
+            Err(Error::UploadQuota(..)) => (),
             Ok(()) => return Ok(None),
             Err(error) => return Err(error),
         }
@@ -65,9 +65,9 @@ impl Recovery {
         &self,
         db: &mut PgConnection,
         objects: &Objects,
-        project: &str,
-        issuer: &Issuer<'_>,
+        (project, issuer): (&str, &Issuer<'_>),
         args: &Reserve,
+        quota: Error,
     ) -> Result<Value, Error> {
         // The first reservation attempt took the authority, ticket and quota locks.
         let mut retry = db.begin().await?;
@@ -75,11 +75,11 @@ impl Recovery {
         let scope = (project, issuer, &authority);
         let old = &self.candidate;
         if !old.same_candidate(&mut retry, scope, args).await? {
-            return Err(Error::InFlight);
+            return Err(quota);
         }
         let revision = lock_ticket(&mut retry, project, args.task_id.as_deref()).await?;
         if self.staged && revision != old.ticket_revision {
-            return Err(Error::InFlight);
+            return Err(quota);
         }
         let result = if self.staged {
             Ok(old.staged_receipt(args))

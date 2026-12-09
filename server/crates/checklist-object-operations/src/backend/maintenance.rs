@@ -33,6 +33,10 @@ pub struct Maintenance {
 }
 
 impl Maintenance {
+    pub fn primary(&self) -> &PgPool {
+        &self.primary
+    }
+
     /// Plain HTTP requires numeric loopback. Other endpoints require verified HTTPS.
     pub fn new(
         endpoint: MaintenanceEndpoint<'_>,

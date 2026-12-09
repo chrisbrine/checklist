@@ -24,6 +24,7 @@ use checklist_domain::identity::{Audience, identifier_valid};
 use checklist_object_operations::{
     backend::{Maintenance, SignedTransfer},
     reads::Representation,
+    uploads::MAX_PENDING_BYTES,
     versions::{Error, Issuer, Objects},
 };
 use checklist_store_core::{AuthError, postgres::Pool};
@@ -316,7 +317,7 @@ impl ObjectCommands {
         issuer: &Issuer<'_>,
         project: &str,
     ) -> Result<(), Failure> {
-        self.objects.lock_issuer(db, project, issuer).await?;
+        issuer.lock(db, project).await?;
         // The 5A credential verification runs under the live generation locks
         // on the transfer-control connection. No stale access token may cross
         // revocation and then mint against a successor binding.
@@ -444,15 +445,20 @@ impl From<Error> for Failure {
             Error::Conflict => StatusCode::PRECONDITION_FAILED,
             Error::Rule("OBJECT_WORK_BUSY") => StatusCode::SERVICE_UNAVAILABLE,
             Error::Rule("HUMAN_CHANNEL_REQUIRED") => StatusCode::FORBIDDEN,
-            Error::Rule(_) => StatusCode::CONFLICT,
-            Error::InFlight | Error::SourceChanged | Error::AdmissionRequired => {
-                StatusCode::CONFLICT
-            }
+            Error::Rule(_)
+            | Error::InFlight
+            | Error::SourceChanged
+            | Error::AdmissionRequired
+            | Error::UploadQuota(..) => StatusCode::CONFLICT,
             Error::Store(_) | Error::Backend(_) => StatusCode::SERVICE_UNAVAILABLE,
         };
         let mut fault = Self::new(status, error.code());
         fault.details = match error {
             Error::TooLarge { size, limit } => json!({ "size_bytes": size, "limit_bytes": limit }),
+            Error::UploadQuota(pending, bytes, requested) => json!({
+                "pending_uploads": pending, "pending_bytes": bytes,
+                "limit_bytes": MAX_PENDING_BYTES, "requested_bytes": requested
+            }),
             Error::OriginalUnavailable(availability) => json!({ "availability": availability }),
             _ => fault.details,
         };
