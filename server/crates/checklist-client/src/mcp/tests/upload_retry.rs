@@ -118,19 +118,7 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
                 .unwrap();
             let mut stream = BufReader::new(socket);
             let request = read_request(&mut stream).await;
-            match response {
-                Reply::Hold => held.push(stream),
-                Reply::HoldAfter(stored) => {
-                    stored.send(()).unwrap();
-                    held.push(stream);
-                }
-                Reply::Drop => (),
-                Reply::CapturePut(gate, ok) => {
-                    puts.push(tokio::spawn(capture_put(stream.into_inner(), gate, ok)));
-                }
-                Reply::Json(status, body) => write_reply(stream.get_mut(), (status, body)).await,
-                Reply::Check(check) => write_reply(stream.get_mut(), check(&request)).await,
-            }
+            handle_reply(response, stream, &request, &mut held, &mut puts).await;
             requests.push(request);
         }
         for put in puts {
@@ -139,6 +127,28 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
         requests
     });
     (session, handle)
+}
+
+async fn handle_reply(
+    response: Reply,
+    mut stream: BufReader<tokio::net::TcpStream>,
+    request: &Request,
+    held: &mut Vec<BufReader<tokio::net::TcpStream>>,
+    puts: &mut Vec<tokio::task::JoinHandle<()>>,
+) {
+    match response {
+        Reply::Hold => held.push(stream),
+        Reply::HoldAfter(stored) => {
+            stored.send(()).unwrap();
+            held.push(stream);
+        }
+        Reply::Drop => (),
+        Reply::CapturePut(gate, ok) => {
+            puts.push(tokio::spawn(capture_put(stream.into_inner(), gate, ok)));
+        }
+        Reply::Json(status, body) => write_reply(stream.get_mut(), (status, body)).await,
+        Reply::Check(check) => write_reply(stream.get_mut(), check(request)).await,
+    }
 }
 
 async fn capture_put(

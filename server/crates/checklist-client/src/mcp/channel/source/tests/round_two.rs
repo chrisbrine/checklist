@@ -131,18 +131,7 @@ async fn source_closing_channel_releases_its_runtime_while_staging_is_still_runn
             .enable_all()
             .build()
             .unwrap();
-        runtime.block_on(async move {
-            let mut mcp = Mcp::new(session);
-            let (accepted, _) = exchange_request(
-                &mut mcp,
-                capture_request(None),
-                None,
-                Duration::from_millis(650),
-                host,
-            )
-            .await;
-            assert_eq!(accepted_id(&accepted), fixture.registration);
-        });
+        runtime.block_on(start_gated_capture(session, host, fixture.registration));
         drop(runtime);
         ended.send(()).unwrap();
     });
@@ -155,4 +144,17 @@ async fn source_closing_channel_releases_its_runtime_while_staging_is_still_runn
     connection.join().unwrap();
     result.unwrap().unwrap();
     assert_eq!(requests.await.unwrap().len(), 3);
+}
+
+async fn start_gated_capture(session: Session, host: GatedStage, registration: Uuid) {
+    let mut mcp = Mcp::new(session);
+    let (accepted, _) = exchange_request(
+        &mut mcp,
+        capture_request(None),
+        None,
+        Duration::from_millis(650),
+        host,
+    )
+    .await;
+    assert_eq!(accepted_id(&accepted), registration);
 }
