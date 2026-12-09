@@ -1343,8 +1343,21 @@ repository. The archive SHA-256 covers the uploaded bytes. The source SHA-256
 covers the canonical catalog and its file hashes. A receipt returns
 `capture_id`, `sha256`, `archive_attachment_id`, `archive_object_version`
 and `archive_sha256`. A replay of the same admitted command returns its
-receipt. A different attempt, changed revisions, missing publication,
-wrong version or digest, or invalid machine proof cannot publish evidence.
+receipt. If `work_source_capture` reports an unknown outcome or an in-flight
+transfer, repeat the original selection on the same broker channel.
+Set `params._meta["checklist/command-id"]` to the returned registration ID.
+Once the broker starts the PUT, it keeps the upload and registration admissions
+for up to five minutes. On replay, the upload commit checks the stored object
+and any prior publication. The broker sends no second PUT.
+If it already sent the signed registration, it replays the exact signed body.
+The service checks for a receipt before it verifies proof expiry. If it records
+a terminal proof refusal, the broker returns `SOURCE_CAPTURE_RESTART_REQUIRED`.
+Run a fresh capture without the old command ID. A new signature would change
+the request digest for the old ID. After replay expires, check the command receipt
+with `GET /v1/commands/{command_id}?project_id={project_id}`. An unknown outcome
+does not establish whether the capture failed.
+A different attempt, changed revisions, missing publication, wrong version or
+digest, or invalid machine proof cannot publish evidence.
 Registration takes the project work fence before authority and command locks.
 It checks the active attempt and ticket revisions again under that fence.
 

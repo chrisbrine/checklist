@@ -1,5 +1,5 @@
 use super::*;
-use crate::commands::Server;
+use crate::commands::{Digest, Server};
 use reqwest::header::HeaderValue;
 use std::time::Duration;
 use tokio::{
@@ -60,13 +60,42 @@ pub(in crate::commands::mcp) struct Request {
     pub path: String,
     pub headers: String,
     pub body: Value,
+    pub digest: Digest,
 }
 
 pub(in crate::commands::mcp) async fn fake_server(
     responses: Vec<(&'static str, Value)>,
 ) -> (Session, tokio::task::JoinHandle<Vec<Request>>) {
+    scripted_server(
+        responses
+            .into_iter()
+            .map(|(status, body)| Reply::Json(status, body))
+            .collect(),
+    )
+    .await
+}
+
+type CheckedReply = Box<dyn FnOnce(&Request) -> (&'static str, Value) + Send>;
+
+pub(in crate::commands::mcp) enum Reply {
+    Json(&'static str, Value),
+    Check(CheckedReply),
+    Hold,
+    Drop,
+}
+
+pub(in crate::commands::mcp) async fn scripted_server(
+    responses: Vec<Reply>,
+) -> (Session, tokio::task::JoinHandle<Vec<Request>>) {
+    scripted_server_with(|_| responses).await
+}
+
+pub(in crate::commands::mcp) async fn scripted_server_with(
+    responses: impl FnOnce(&str) -> Vec<Reply>,
+) -> (Session, tokio::task::JoinHandle<Vec<Request>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
+    let responses = responses(&origin);
     let session = Session {
         server: Server {
             origin: reqwest::Url::parse(&origin).unwrap(),
@@ -76,23 +105,34 @@ pub(in crate::commands::mcp) async fn fake_server(
     };
     let handle = tokio::spawn(async move {
         let mut requests = Vec::new();
-        for (status, response) in responses {
+        let mut held = Vec::new();
+        for response in responses {
             let (socket, _) = timeout(Duration::from_secs(5), listener.accept())
                 .await
                 .expect("fixture request timed out")
                 .unwrap();
             let mut stream = BufReader::new(socket);
-            requests.push(read_request(&mut stream).await);
-            let body = response.to_string();
-            let wire = format!(
-                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            );
-            stream.get_mut().write_all(wire.as_bytes()).await.unwrap();
+            let request = read_request(&mut stream).await;
+            match response {
+                Reply::Hold => held.push(stream),
+                Reply::Drop => (),
+                Reply::Json(status, body) => write_reply(stream.get_mut(), (status, body)).await,
+                Reply::Check(check) => write_reply(stream.get_mut(), check(&request)).await,
+            }
+            requests.push(request);
         }
         requests
     });
     (session, handle)
+}
+
+async fn write_reply(socket: &mut tokio::net::TcpStream, (status, body): (&str, Value)) {
+    let body = body.to_string();
+    let wire = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    socket.write_all(wire.as_bytes()).await.unwrap();
 }
 
 async fn read_request(stream: &mut BufReader<tokio::net::TcpStream>) -> Request {
@@ -117,5 +157,6 @@ async fn read_request(stream: &mut BufReader<tokio::net::TcpStream>) -> Request 
         path,
         headers,
         body,
+        digest: Digest::hash(&bytes),
     }
 }

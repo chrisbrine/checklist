@@ -3,17 +3,14 @@ use super::{
     StagedFile,
     local_asset::Asset,
     requested_write_id, setup_result,
-    source_upload::{SourceObject, StagedCapture, UploadedSource, upload_source},
+    source_upload::{SourceObject, StagedCapture, UploadedSource, prepare_source_upload, send_put},
 };
-use crate::commands::{Admission, BrokerBinding, Error, Session};
+use crate::commands::{Admission, BrokerBinding, CommandRequest, Error, Session, known_outcome};
 use checklist_domain::identity::{capability_allows, identifier_valid};
 use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{
-    io,
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::{io, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -59,6 +56,8 @@ pub struct ChannelOptions<'a> {
 }
 
 const SOURCE_TOOL: &str = "work_source_capture";
+const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
+const RESTART_REQUIRED: &str = "SOURCE_CAPTURE_RESTART_REQUIRED";
 
 pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture) -> bool {
     binding.subagent.is_none()
@@ -232,6 +231,9 @@ pub(super) fn failure_reply(id: Value, failure: CaptureFailure) -> Value {
                 "ICON_ANIMATED" => "Choose a still image.",
                 "ICON_FORMAT_UNSUPPORTED" => "Choose a PNG, JPEG or WebP image.",
                 "ICON_INVALID_IMAGE" => "The image is incomplete or cannot be decoded.",
+                RESTART_REQUIRED => {
+                    "The server refused the source proof. Run a fresh capture without the old command ID."
+                }
                 _ => &code,
             };
             tool_error(id, &code, message, None)
@@ -280,7 +282,9 @@ async fn capture_source(
     ),
 ) -> Result<Value, CaptureFailure> {
     check.verify().await?;
-    let session = &mcp.session;
+    let now = Instant::now();
+    mcp.source_stages
+        .retain(|_, pending| pending.expires_at > now);
     let command = if let Some(command) = replay {
         let pending = mcp
             .source_stages
@@ -289,53 +293,58 @@ async fn capture_source(
         if pending.selection != selection {
             return Err(refusal("INVALID_INPUT"));
         }
-        dispatch(Some(pending.registration.command_id)).await?;
+        dispatch(Some(command)).await?;
         command
     } else {
-        if mcp.source_stages.len() >= super::super::MAX_PENDING {
-            return Err(refusal("SOURCE_CAPTURE_REPLAY_REQUIRED"));
-        }
-        let pending = stage_source(session, source, selection, deadline, (dispatch, check)).await?;
-        let command = pending.upload.commit.id();
-        mcp.source_stages.insert(command, pending);
-        command
-    };
-    let pending = &mcp.source_stages[&command];
-    let published = match pending
-        .upload
-        .publish(session, &pending.selection.project_id, deadline, check)
-        .await
-    {
-        Err(
-            failure @ (CaptureFailure::InFlight(_) | CaptureFailure::Upstream(Error::Unknown(_))),
-        ) => {
-            return Err(failure);
-        }
-        result => result,
+        start_source(mcp, source, selection, deadline, (dispatch, check)).await?
     };
     let pending = mcp
         .source_stages
-        .remove(&command)
+        .get_mut(&command)
         .expect("pending source capture");
-    register_source(
-        session,
+    let result = register_source(
+        &mcp.session,
         binding,
         source.as_ref(),
         pending,
-        published?,
+        deadline,
         check,
     )
-    .await
+    .await;
+    match result {
+        Err(CaptureFailure::InFlight(_)) => Err(CaptureFailure::InFlight(command)),
+        Err(CaptureFailure::Upstream(Error::Unknown(_))) => Err(Error::Unknown(command).into()),
+        Ok(reply) if known_outcome(&reply, command) == Some("accepted") => {
+            Err(Error::Unknown(command).into())
+        }
+        settled => {
+            mcp.source_stages.remove(&command);
+            settled.and_then(|reply| registration_receipt(reply, command))
+        }
+    }
 }
 
 pub(in crate::commands::mcp) struct PendingCapture {
     selection: SourceSelection,
     registration: Admission,
     upload: UploadedSource,
+    signed: Option<CommandRequest>,
+    expires_at: Instant,
 }
 
-async fn stage_source(
-    session: &Session,
+fn registration_receipt(reply: Value, command: Uuid) -> Result<Value, CaptureFailure> {
+    match known_outcome(&reply, command) {
+        Some("succeeded" | "committed") => Ok(reply),
+        Some("failed" | "rejected") if reply["error"]["code"] == "SOURCE_ATTESTATION_REFUSED" => {
+            // The journal hashes the full signed body. A new signature changes that intent.
+            Err(refusal(RESTART_REQUIRED))
+        }
+        _ => Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED")),
+    }
+}
+
+async fn start_source(
+    mcp: &mut Mcp,
     source: &Arc<dyn SourceCapture>,
     selection: SourceSelection,
     deadline: Instant,
@@ -343,7 +352,10 @@ async fn stage_source(
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
-) -> Result<PendingCapture, CaptureFailure> {
+) -> Result<Uuid, CaptureFailure> {
+    if mcp.source_stages.len() >= super::super::MAX_PENDING {
+        return Err(refusal("SOURCE_CAPTURE_REPLAY_REQUIRED"));
+    }
     let capture = Arc::clone(source);
     let paths = selection.additional_paths.clone();
     let staged = tokio::task::spawn_blocking(move || {
@@ -353,10 +365,12 @@ async fn stage_source(
     .await
     .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
 
+    let session = &mcp.session;
     let registration = check.send(session.admit()).await?;
+    let command = registration.command_id;
     // Announce the receipt ID before the first write.
-    dispatch(Some(registration.command_id)).await?;
-    let upload = upload_source(
+    dispatch(Some(command)).await?;
+    let (upload, put) = prepare_source_upload(
         session,
         &selection.project_id,
         &selection.task_id,
@@ -364,52 +378,81 @@ async fn stage_source(
         check,
     )
     .await?;
-    Ok(PendingCapture {
+    let pending = PendingCapture {
         selection,
         registration,
         upload,
-    })
+        signed: None,
+        expires_at: Instant::now() + REPLAY_WINDOW,
+    };
+    // A deadline can drop this future while PUT waits for the edge response.
+    mcp.source_stages.insert(command, pending);
+    match send_put(put, "SOURCE_UPLOAD_REFUSED", check).await {
+        Ok(()) => Ok(command),
+        Err(CaptureFailure::Upstream(error)) if error.uncertain() => {
+            Err(Error::Unknown(command).into())
+        }
+        Err(CaptureFailure::PutRefused(_, status)) if status.is_server_error() => {
+            Err(Error::Unknown(command).into())
+        }
+        Err(failure) => {
+            mcp.source_stages.remove(&command);
+            Err(failure)
+        }
+    }
 }
 
 async fn register_source(
     session: &Session,
     binding: &BrokerBinding,
     source: &dyn SourceCapture,
-    pending: PendingCapture,
-    object: SourceObject,
+    pending: &mut PendingCapture,
+    deadline: Instant,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
 ) -> Result<Value, CaptureFailure> {
-    check.verify().await?;
-    let PendingCapture {
-        selection,
-        registration,
-        upload,
-    } = pending;
-    let command = registration.command_id;
+    if pending.signed.is_none() {
+        // Commit checks the edge admission and stored object before publication.
+        // A replay keeps the original reservation and cannot send another PUT.
+        let object = pending
+            .upload
+            .publish(session, &pending.selection.project_id, deadline, check)
+            .await?;
+        check.verify().await?;
+        // The server uses the signed body to identify the original intent.
+        pending.signed = Some(sign_registration(binding, source, pending, object)?);
+    }
+    let request = pending.signed.as_ref().expect("signed source registration");
+    check
+        .send(request.send(session, "source_capture_register", &pending.registration))
+        .await
+        .map_err(Into::into)
+}
+
+fn sign_registration(
+    binding: &BrokerBinding,
+    source: &dyn SourceCapture,
+    pending: &PendingCapture,
+    object: SourceObject,
+) -> Result<CommandRequest, CaptureFailure> {
+    let selection = &pending.selection;
     let project = &selection.project_id;
+    let registration = &pending.registration;
     let report = json!({
         "task_id":selection.task_id,"attempt_id":selection.attempt_id,
         "ticket_revision":selection.ticket_revision,"attempt_revision":selection.attempt_revision,
         "workspace_id":binding.workspace_id,"root_fingerprint":binding.root_fingerprint,
-        "object_id":object.id,"object_version":object.version,"capture":upload.details
+        "object_id":object.id,"object_version":object.version,"capture":pending.upload.details
     });
     let mut args = source
-        .sign(project, command, registration.proof(), report)
+        .sign(
+            project,
+            registration.command_id,
+            registration.proof(),
+            report,
+        )
         .map_err(|_| refusal("SOURCE_ATTESTATION_REFUSED"))?;
     args["project_id"] = json!(project);
-    let pending = crate::commands::PendingCommand {
-        session,
-        admission: registration,
-        name: "source_capture_register".into(),
-        args,
-        id_in_body: false,
-        sent: AtomicBool::new(false),
-    };
-    let reply = check.send(pending.send()).await?;
-    match crate::commands::known_outcome(&reply, command) {
-        Some("succeeded" | "committed") => Ok(reply),
-        _ => Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED")),
-    }
+    Ok(CommandRequest::new(args, false))
 }
 
 pub(super) fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {

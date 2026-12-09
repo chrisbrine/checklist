@@ -251,9 +251,7 @@ impl Session {
             session: self,
             admission: self.admit().await?,
             name: name.to_owned(),
-            args,
-            id_in_body,
-            sent: AtomicBool::new(false),
+            request: CommandRequest::new(args, id_in_body),
         })
     }
 
@@ -317,9 +315,7 @@ pub struct PendingCommand<'a> {
     session: &'a Session,
     admission: Admission,
     name: String,
-    args: Value,
-    id_in_body: bool,
-    sent: AtomicBool,
+    request: CommandRequest,
 }
 
 impl PendingCommand<'_> {
@@ -328,23 +324,51 @@ impl PendingCommand<'_> {
     }
 
     pub async fn send(&self) -> Result<Value, Error> {
-        let mut proof = HeaderValue::from_str(self.admission.proof())
+        self.request
+            .send(self.session, &self.name, &self.admission)
+            .await
+    }
+}
+
+/// A command body and its send history. Keep both for an exact replay.
+struct CommandRequest {
+    args: Value,
+    id_in_body: bool,
+    sent: AtomicBool,
+}
+
+impl CommandRequest {
+    fn new(args: Value, id_in_body: bool) -> Self {
+        Self {
+            args,
+            id_in_body,
+            sent: AtomicBool::new(false),
+        }
+    }
+
+    async fn send(
+        &self,
+        session: &Session,
+        name: &str,
+        admission: &Admission,
+    ) -> Result<Value, Error> {
+        let command = admission.command_id;
+        let mut proof = HeaderValue::from_str(admission.proof())
             .map_err(|_| Error::Protocol("invalid server command admission"))?;
         proof.set_sensitive(true);
-        let mut request = self
-            .session
-            .request(Method::POST, &["v1", "commands", &self.name])
+        let mut request = session
+            .request(Method::POST, &["v1", "commands", name])
             .header("checklist-command-admission", proof);
         let mut args = self.args.clone();
         if self.id_in_body {
-            args["command_id"] = serde_json::json!(self.id());
+            args["command_id"] = serde_json::json!(command);
         } else {
-            request = request.header("checklist-command-id", self.id().to_string());
+            request = request.header("checklist-command-id", command.to_string());
         }
         let request = with_json(request, &args)?;
         let replay = self.sent.swap(true, Ordering::Relaxed);
         match read_command_reply(request).await {
-            Ok(value) if known_outcome(&value, self.id()).is_some() => Ok(value),
+            Ok(value) if known_outcome(&value, command).is_some() => Ok(value),
             Ok(value)
                 if !replay && value.get("command_id").is_none() && value["error"].is_object() =>
             {
@@ -354,7 +378,7 @@ impl PendingCommand<'_> {
                 Err(Error::Http(status))
             }
             Err(Error::Invalid(reason)) if !replay => Err(Error::Invalid(reason)),
-            _ => Err(Error::Unknown(self.id())),
+            _ => Err(Error::Unknown(command)),
         }
     }
 }

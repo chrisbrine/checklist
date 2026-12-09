@@ -85,13 +85,13 @@ impl UploadedSource {
     }
 }
 
-pub(super) async fn upload_source(
+pub(super) async fn prepare_source_upload(
     session: &Session,
     project: &str,
     task: &str,
     staged: StagedCapture,
     check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-) -> Result<UploadedSource, CaptureFailure> {
+) -> Result<(UploadedSource, RequestBuilder), CaptureFailure> {
     let path = ["v1", "projects", project, "uploads"];
     let size = staged.size;
     let reserve = upload_command(session, &path, json!({
@@ -115,15 +115,14 @@ pub(super) async fn upload_source(
         .filter(|id| crate::commands::canonical_id(id).is_ok())
         .ok_or_else(|| refusal("SOURCE_UPLOAD_REFUSED"))?;
     let request = transfer_request(session, &data["transfer"], size, object.sha256)?;
-    let (put, details) = staged.into_upload(request);
-    send_put(put, "SOURCE_UPLOAD_REFUSED", check).await?;
-
     let commit = UploadCommit::prepare(session, upload_id, check).await?;
-    Ok(UploadedSource {
+    let (put, details) = staged.into_upload(request);
+    let upload = UploadedSource {
         commit,
         details,
         expected: object,
-    })
+    };
+    Ok((upload, put))
 }
 
 pub(super) async fn send_put(
@@ -171,7 +170,7 @@ impl UploadCommit {
         })
     }
 
-    pub(super) fn id(&self) -> Uuid {
+    fn id(&self) -> Uuid {
         self.admission.command_id
     }
 
@@ -192,13 +191,13 @@ impl UploadCommit {
                 Err(_) => break,
             }
         }
-        if self.in_flight(&commit) {
-            return Err(CaptureFailure::InFlight(self.id()));
-        }
         if commit["command_outcome"] == "accepted" {
             commit = self
                 .wait(session, project, deadline, &commit, check)
                 .await?;
+        }
+        if self.in_flight(&commit) || commit["command_outcome"] == "accepted" {
+            return Err(CaptureFailure::InFlight(self.id()));
         }
         if commit["command_outcome"] != "succeeded" || commit["data"]["state"] != "published" {
             return Err(receipt_failure(&commit, "SOURCE_UPLOAD_REFUSED"));
@@ -212,9 +211,23 @@ impl UploadCommit {
         path: &[&str],
         check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<Value, Error> {
-        admitted_upload_command(session, path, &json!({}), &self.admission, check)
+        let reply = admitted_upload_command(session, path, &json!({}), &self.admission, check)
             .await
-            .map_err(|error| self.commit_error(error))
+            .map_err(|error| self.commit_error(error))?;
+        if reply.get("command_id").is_none()
+            && matches!(
+                reply["error"]["code"].as_str(),
+                Some(
+                    "OBJECT_WORK_BUSY"
+                        | "OBJECT_STORE_UNAVAILABLE"
+                        | "STORE_UNAVAILABLE"
+                        | "STORE_FENCED"
+                )
+            )
+        {
+            return Err(Error::Unknown(self.id()));
+        }
+        Ok(reply)
     }
 
     fn in_flight(&self, reply: &Value) -> bool {
@@ -243,8 +256,8 @@ impl UploadCommit {
             .send(crate::commands::read_issuer_reply(request))
             .await
             .map_err(|error| self.commit_error(error))?;
-        if terminal["command_id"] != json!(self.id()) {
-            return Err(refusal("SOURCE_UPLOAD_REFUSED"));
+        if crate::commands::known_outcome(&terminal, self.id()).is_none() {
+            return Err(Error::Unknown(self.id()).into());
         }
         Ok(terminal)
     }
@@ -306,7 +319,7 @@ pub(super) fn transfer_request(
         .as_str()
         .and_then(|url| Url::parse(url).ok())
         .filter(|url| {
-            url.scheme() == "https"
+            (url.scheme() == "https" || fixture_transfer_url(session, url))
                 && url.has_host()
                 && url.username().is_empty()
                 && url.password().is_none()
@@ -337,6 +350,13 @@ pub(super) fn transfer_request(
         .put(url)
         .header("x-amz-checksum-sha256", checksum)
         .header("x-checklist-grant", grant))
+}
+
+fn fixture_transfer_url(session: &Session, url: &Url) -> bool {
+    cfg!(test)
+        && url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.origin() == session.server.origin.origin()
 }
 
 #[cfg(test)]
