@@ -18,7 +18,9 @@ pub(super) async fn previous(
         if !target.holds(&old) {
             return Err(Fault::code("FORBIDDEN"));
         }
-        old.policy_current()?;
+        if old.details["policy_authority_revoked"] == true {
+            return Err(Fault::code("POLICY_DENIED"));
+        }
     }
     claims::validate_selection(work, args, &old.phase)?;
     claims::review_target(db, work, &old, "active").await?;
@@ -75,6 +77,17 @@ pub(super) fn attempt(work: &Work<'_>, old: &Attempt, reason: &str) -> Attempt {
             next.details["review_requirement_snapshot"] = requirements.clone();
         }
     }
+    if old.session == next.session && !old.details["pending_policy_revision"].is_null() {
+        next.policy_revision = old.policy_revision;
+        for key in [
+            "policy_snapshot",
+            "pending_policy_revision",
+            "pending_policy_snapshot",
+        ] {
+            next.details[key] = old.details[key].clone();
+        }
+        next.details["pending_policy_checkpoint_revision"] = json!(next.revision);
+    }
 
     next
 }
@@ -105,16 +118,14 @@ pub(super) async fn publish(
     let rev = work
         .point_ticket(db, Some(&old.id), Some(&next.id), None)
         .await?;
-    if old.session != next.session {
+    let review = next.phase == "review";
+    let event = if old.session == next.session {
+        WorkEvent::ClaimRecovery { review }
+    } else {
         set_agent_preference(db, work, "takeover", &json!(reason), &next.id).await?;
-        work.reconcile(
-            db,
-            WorkEvent::Claim {
-                review: next.phase == "review",
-            },
-        )
-        .await?;
-    }
+        WorkEvent::Claim { review }
+    };
+    work.reconcile(db, event).await?;
     work.event(
         "work_taken_over",
         rev,

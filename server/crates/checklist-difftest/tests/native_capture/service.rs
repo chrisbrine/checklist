@@ -22,6 +22,7 @@ use uuid::Uuid;
 const ORIGIN: &str = "https://identity.example";
 const CAPABILITIES: &[&str] = &[
     "work_claim",
+    "work_takeover",
     "task_context",
     "task_get",
     "batch_complete_passing",
@@ -41,9 +42,12 @@ mod approval;
 mod container;
 #[path = "journey.rs"]
 mod journey;
+#[path = "recovery.rs"]
+mod recovery;
 pub(super) use approval::exercise_mixed_approval;
 pub(super) use container::exercise_container;
 pub(super) use journey::exercise;
+pub(super) use recovery::source_backed_submit_recaptures_after_takeover;
 
 async fn load_under_fence(
     fixture: &Fixture,

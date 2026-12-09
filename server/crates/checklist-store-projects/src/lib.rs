@@ -86,7 +86,23 @@ impl Fault {
     pub fn claim_recovery_required(attempt: &str) -> Self {
         Self::Rule(
             "CLAIM_RECOVERY_REQUIRED",
-            json!({"current_attempt_id":attempt,"holder_is_caller":true,"recovery_tool":"work_takeover"}),
+            json!({"current_attempt_id":attempt,"holder_is_caller":true,"recovery_tool":"work_takeover",
+                "source_recapture_tool":"work_source_capture"}),
+        )
+    }
+
+    pub fn policy_ack_required(details: &Value) -> Self {
+        let next_tool = if details["last_checkpoint"].is_null()
+            || details["last_checkpoint"] == details["pending_policy_checkpoint"]
+        {
+            "work_checkpoint"
+        } else {
+            "policy_acknowledge"
+        };
+        Self::Rule(
+            "POLICY_ACK_REQUIRED",
+            json!({"policy_revision":details["pending_policy_revision"],
+                "next_tool":next_tool,"acknowledgment_tool":"policy_acknowledge"}),
         )
     }
 }

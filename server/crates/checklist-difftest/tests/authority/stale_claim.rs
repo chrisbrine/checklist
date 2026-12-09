@@ -1,17 +1,14 @@
 use super::*;
+use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal};
+use checklist_store_identity_service::assembly::compatibility::CompatibilityWrite;
+use checklist_store_projects::Actor;
 use checklist_store_runtime::review;
 
 const TASK: &str = "stale-claim";
 
 pub(crate) async fn restarted_holder_recovers_and_submits() {
     let mut c = Case::new().await;
-    c.ticket(PROJECT, TASK, false, false).await;
-    sqlx::query("UPDATE checklist.tickets SET kind='question' WHERE project_id=$1 AND id=$2")
-        .bind(PROJECT)
-        .bind(TASK)
-        .execute(&c.fixture.pool)
-        .await
-        .unwrap();
+    question(&c).await;
     let first = c
         .command(
             0, PROJECT, "work_claim",
@@ -29,12 +26,7 @@ pub(crate) async fn restarted_holder_recovers_and_submits() {
         &first,
     );
 
-    let args = json!({"task_id":TASK,"expected_revision":first["task"]["revision"],
-        "reason":"Recover work after restarting this conversation"});
-    let fresh = c
-        .command(0, PROJECT, "work_takeover", args, None)
-        .await
-        .unwrap();
+    let fresh = takeover(&c, &first["task"]["revision"]).await;
     assert_ne!(id(&first), id(&fresh));
     assert!(first["claim_token"] != fresh["claim_token"]);
     assert_eq!(fresh["session_id"], first["session_id"]);
@@ -46,6 +38,126 @@ pub(crate) async fn restarted_holder_recovers_and_submits() {
     assert_eq!(membership(&c).await, "member");
     submit(&c, &fresh).await.unwrap();
     assert_eq!(c.history(&fresh).await["state"], "submitted");
+}
+
+pub(crate) async fn pending_policy_survives_recovery() {
+    let mut c = Case::new().await;
+    question(&c).await;
+    let prior = c.claim(0, PROJECT, TASK, None).await.unwrap();
+    checkpoint(&c, &prior).await;
+    require_acknowledgment(&c, &prior).await;
+    restart(&mut c).await;
+    assert_recovery_required(submit(&c, &prior).await, &prior);
+    assert_eq!(denied(acknowledge(&c, &prior).await), "STALE_CLAIM");
+
+    let fresh = takeover(&c, &json!(3)).await;
+    assert_eq!(fresh["pending_policy_revision"], 2);
+    assert_eq!(c.history(&prior).await["state"], "taken_over");
+    assert_eq!(denied(acknowledge(&c, &fresh).await), "CHECKPOINT_REQUIRED");
+    let Err(ReadError::Rule("POLICY_ACK_REQUIRED", details)) = submit(&c, &fresh).await else {
+        panic!("the replacement claim must still require policy acknowledgment");
+    };
+    assert_eq!(details["next_tool"], "work_checkpoint");
+    assert_eq!(details["acknowledgment_tool"], "policy_acknowledge");
+    assert_eq!(details["policy_revision"], 2);
+
+    checkpoint(&c, &fresh).await;
+    let Err(ReadError::Rule("POLICY_ACK_REQUIRED", details)) = submit(&c, &fresh).await else {
+        panic!("a checkpoint alone cannot satisfy policy acknowledgment");
+    };
+    assert_eq!(details["next_tool"], "policy_acknowledge");
+    let acknowledged = acknowledge(&c, &fresh).await.unwrap();
+    assert_eq!(acknowledged["attempt"]["policy_revision"], 2);
+    assert_eq!(acknowledged["task"]["pending_policy_revision"], Value::Null);
+    submit(&c, &fresh).await.unwrap();
+    assert_eq!(c.history(&fresh).await["state"], "submitted");
+}
+
+async fn question(c: &Case) {
+    c.ticket(PROJECT, TASK, false, false).await;
+    sqlx::query("UPDATE checklist.tickets SET kind='question' WHERE project_id=$1 AND id=$2")
+        .bind(PROJECT)
+        .bind(TASK)
+        .execute(&c.fixture.pool)
+        .await
+        .unwrap();
+}
+
+async fn checkpoint(c: &Case, claim: &Value) {
+    let mut args = holder(claim);
+    args["progress"] = json!("Saved the current work");
+    c.command(0, PROJECT, "work_checkpoint", args, None)
+        .await
+        .unwrap();
+}
+
+async fn require_acknowledgment(c: &Case, claim: &Value) {
+    let mut db = c.fixture.pool.begin().await.unwrap();
+    let policy = json!({"pending_policy_revision":2,"pending_policy_snapshot":{}});
+    sqlx::query(
+        "UPDATE checklist.tickets SET revision=revision+1,details=details||$3::jsonb
+        WHERE project_id=$1 AND id=$2",
+    )
+    .bind(PROJECT)
+    .bind(TASK)
+    .bind(&policy)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE checklist.attempts SET revision=revision+1,details=details||$3::jsonb||
+        jsonb_build_object('pending_policy_checkpoint_revision',revision+1,
+        'pending_policy_checkpoint',details->'last_checkpoint') WHERE project_id=$1 AND id=$2",
+    )
+    .bind(PROJECT)
+    .bind(id(claim))
+    .bind(policy)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    db.commit().await.unwrap();
+}
+
+async fn acknowledge(c: &Case, claim: &Value) -> Result<Value, ReadError> {
+    let mut db = c.fixture.pool.begin().await.unwrap();
+    let agent = &c.agents[0].session;
+    let mut args = holder(claim);
+    args["reason"] = json!("Acknowledge the current policy");
+    let input = CompatibilityWrite {
+        project: PROJECT.into(),
+        method: "policy_acknowledge",
+        args,
+        store: c.fixture.store.identity(),
+        epoch: 1,
+        role: "worker",
+        actor: Actor {
+            principal: agent.issuer_id.clone(),
+            issuer: agent.issuer_id.clone(),
+            generation: agent.issuer_generation.parse().unwrap(),
+            key_version: 1,
+            proof: None,
+            command_id: uuid::Uuid::new_v4().to_string(),
+        },
+    };
+    let result = input.apply(&mut db).await.unwrap();
+    db.commit().await.unwrap();
+    match result.outcome {
+        CommandOutcome::Complete(Terminal::Success(ReceiptBody::Inline(value))) => Ok(value),
+        CommandOutcome::Complete(Terminal::Failure { code, .. }) => match code.as_str() {
+            "STALE_CLAIM" => Err(ReadError::Rule("STALE_CLAIM", Value::Null)),
+            "CHECKPOINT_REQUIRED" => Err(ReadError::Rule("CHECKPOINT_REQUIRED", Value::Null)),
+            _ => panic!("unexpected policy error: {code}"),
+        },
+        _ => panic!("expected a terminal acknowledgment receipt"),
+    }
+}
+
+async fn takeover(c: &Case, revision: &Value) -> Value {
+    let args = json!({"task_id":TASK,"expected_revision":revision,
+        "reason":"Recover work after restarting this conversation"});
+    c.command(0, PROJECT, "work_takeover", args, None)
+        .await
+        .unwrap()
 }
 
 async fn restart(c: &mut Case) {
@@ -91,6 +203,7 @@ fn assert_recovery_required(result: Result<Value, ReadError>, first: &Value) {
     assert_eq!(details["current_attempt_id"], id(first));
     assert_eq!(details["holder_is_caller"], true);
     assert_eq!(details["recovery_tool"], "work_takeover");
+    assert_eq!(details["source_recapture_tool"], "work_source_capture");
 }
 
 async fn submit(c: &Case, claim: &Value) -> Result<Value, ReadError> {

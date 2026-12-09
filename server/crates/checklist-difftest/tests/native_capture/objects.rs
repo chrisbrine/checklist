@@ -3,6 +3,7 @@ use axum_server::tls_rustls::RustlsConfig;
 use checklist_domain::identity::Digest;
 use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint, SignedTransfer, Signer},
+    backups::ExactStorage,
     reads::{Read, Representation},
     uploads::{CommitOutcome, Reserve, Upload},
     versions::{Issuer, Kind, Objects},
@@ -124,6 +125,49 @@ impl Gateway {
         bytes: &[u8],
     ) -> Upload {
         self.put_kind(fixture, session, task, bytes, None).await
+    }
+
+    /// Seed the completed edge transfer, then run the ordinary upload commit.
+    pub(super) async fn put_staged_capture(
+        &self,
+        fixture: &Fixture,
+        session: &str,
+        task: &str,
+        archive: &[u8],
+    ) -> Upload {
+        let issuer = Issuer {
+            id: session,
+            owner: false,
+            capability: "attachment_add",
+            write: true,
+        };
+        let (upload, grant) = self.reserve(fixture, &issuer, task, archive, true).await;
+        let address = std::env::var("CHECKLIST_TEST_S3_ADDR").unwrap();
+        let storage = ExactStorage::connect(
+            &format!("http://{address}"),
+            "us-east-1",
+            constant("KEY"),
+            constant("SECRET"),
+            None,
+            constant("MANAGED"),
+        )
+        .unwrap();
+        storage
+            .upload_bytes(&grant.binding.locator, archive)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO checklist.transfer_admissions
+                 (id,grant_id,started_at,deadline,finished_at,edge_ended_at,proxy_ended_at)
+             SELECT $1,id,now(),now()+interval '1 minute',now(),now(),now()
+             FROM checklist.transfer_grants WHERE upload_id=$2",
+        )
+        .bind(Uuid::new_v4())
+        .bind(upload.upload_id)
+        .execute(&fixture.pool)
+        .await
+        .unwrap();
+        self.commit_upload(fixture, &issuer, upload, true).await
     }
 
     async fn put_kind(

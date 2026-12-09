@@ -30,6 +30,22 @@ async fn native_capture() {
 }
 
 #[tokio::test]
+async fn source_backed_submit_recaptures_after_takeover() {
+    if std::env::var_os("CHECKLIST_TEST_S3_ADDR").is_none() {
+        eprintln!(
+            "source recovery skipped: run with the disposable PostgreSQL and Garage fixtures"
+        );
+        return;
+    }
+    tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        service::source_backed_submit_recaptures_after_takeover(),
+    )
+    .await
+    .expect("bounded source recovery");
+}
+
+#[tokio::test]
 async fn mixed_source_artifact_approval() {
     let Some(root) = std::env::var_os("CHECKLIST_6D_SCRATCH") else {
         eprintln!("mixed_source_artifact_approval skipped: run the disposable service gate");

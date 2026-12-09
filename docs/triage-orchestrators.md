@@ -14,7 +14,7 @@ These rules are product invariants for every project. Project workflow policy (p
 2. A Triage with no orchestrator is a **plan** (for example "Pass 5"). Plans are optional; a project that does not plan never has one.
 3. One conversation orchestrates at most one Triage per project. `triage_orchestrate` `start` with no Triage creates the caller's Triage (optional name; default `<Provider> · <short thread id>`). `start` with a plan makes the caller its orchestrator, only when the caller has no orchestrated Triage in that project. A second active Triage for the same conversation in the same project is refused with a clear error.
 4. A ticket is in at most one Triage at a time.
-5. A ticket moves into the orchestrator's Triage when that orchestrator handles it: its own `work_claim`, `batch_claim`, review claim, `work_takeover` or handoff acceptance, or an explicit add. Only the orchestrator, or the owner in the app, adds tickets to a Triage that has an orchestrator. Any eligible agent can still edit a plan.
+5. A ticket moves into the orchestrator's Triage when that orchestrator handles it: its own `work_claim`, `batch_claim`, review claim, `work_takeover` (including recovery of its own claim) or handoff acceptance, or an explicit add. Only the orchestrator, or the owner in the app, adds tickets to a Triage that has an orchestrator. Any eligible agent can still edit a plan.
 6. A claim by another session (a subagent, sub-thread or helper conversation) does not move the ticket. That session becomes the **ticket holder**, and the ticket stays in the orchestrator's Triage. Dispatch pattern: the orchestrator adds the ticket to its Triage, then hands it out. A new ticket joins no Triage by itself, because split and follow-up tickets go to the next unstarted plan. An orchestrator adds a ticket that it creates during a pass with `task_create` `triage_id` or says why not; the `task_create` reply states the membership (CL-411).
 7. A claim on a ticket in a plan removes the ticket from the plan (and, when the claimant orchestrates a Triage, moves it there by rule 5).
 8. Status changes do not remove membership. A ticket leaves a Triage only when it is Done or canceled, when another orchestrator handles it, or when it is removed.
@@ -31,6 +31,7 @@ Every move closes the old membership interval with a reason (`orchestrator_claim
 |---|---|---|---|---|
 | Orchestrator's own claim, batch claim, review claim, takeover or handoff acceptance | Stays | Moves to the caller's Triage | Leaves the plan; joins the caller's Triage | Joins the caller's Triage |
 | Claim by a session that orchestrates no Triage (subagent, helper) | Stays; that session is the holder | Stays | Leaves the plan | Stays in no Triage |
+| Self-takeover by a session that orchestrates no Triage | — | Stays | Stays in the plan | Stays in no Triage |
 | Submission | Stays; return Triage recorded | Stays; return Triage recorded | Not applicable (a claim left the plan) | Stays in no Triage |
 | Verdict that returns work to implementation | Moves to the return Triage when it has an orchestrator, else leaves | Same | Same | Same |
 | Pass verdict without Done, reviewer-side `blocked`, ordinary status action, note, metadata edit | Stays | Stays | Stays | Stays |

@@ -1415,12 +1415,20 @@ current files on the machine.
 
 
 For an agent's active top-level claim, `CLAIM_RECOVERY_REQUIRED` includes
-`current_attempt_id`, `holder_is_caller: true` and `recovery_tool: "work_takeover"`.
+`current_attempt_id`, `holder_is_caller: true`, `recovery_tool: "work_takeover"`,
+and `source_recapture_tool: "work_source_capture"` for a source-backed retry.
 The same currently authorized session and principal can send `work_takeover`
 with the current ticket revision and a reason. The transaction ends the old
 attempt and its children, and issues a new attempt and token for the current
-binding. It keeps the scopes, review target and Triage membership. An attempt
+binding. It keeps the scopes, review target and planned assignee. The ticket
+moves into the caller’s Triage when the caller orchestrates one. An attempt
 from a different store epoch requires the store recovery path.
+
+A replacement with `pending_policy_revision` needs a fresh `work_checkpoint`
+and `policy_acknowledge` on the new attempt. Gated commands return
+`POLICY_ACK_REQUIRED` with `policy_revision`, `next_tool` and
+`acknowledgment_tool`. For source evidence, run `work_source_capture` on the
+replacement attempt before submission. Use the new capture ID and SHA-256.
 
 `work_claim_recover` is a signed owner command for
 `{project_id,task_id,attempt_id,expected_revision,expected_attempt_revision,original_command_id}`.

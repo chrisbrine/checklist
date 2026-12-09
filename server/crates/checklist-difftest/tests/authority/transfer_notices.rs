@@ -100,6 +100,55 @@ pub(crate) async fn holder_note_reaches_live_triage_orchestrator() {
     assert!(!inbox_has(&c, 1, message).await);
 }
 
+pub(crate) async fn self_takeover_moves_to_holders_triage() {
+    let c = Case::new().await;
+    c.ticket(PROJECT, TASK, false, true).await;
+    seed_orchestration(&c).await;
+    let initial = c.claim(0, PROJECT, TASK, None).await.unwrap();
+    let generation: i64 = c.agents[0].session.issuer_generation.parse().unwrap();
+    sqlx::query(
+        "WITH triage AS (
+            INSERT INTO checklist.triages(project_id,id,key,revision,name)
+            VALUES($1,'holder-triage','ID-T2',1,'Holder Triage') RETURNING id
+         )
+         INSERT INTO checklist.triage_orchestrations
+             (project_id,id,revision,triage_id,session_id,authorization_generation,state,started_at)
+         SELECT $1,'holder-orchestration',1,id,$2,$3,'active',clock_timestamp() FROM triage",
+    )
+    .bind(PROJECT)
+    .bind(c.session(0))
+    .bind(generation)
+    .execute(&c.fixture.pool)
+    .await
+    .unwrap();
+    let take = json!({"task_id":TASK,"expected_revision":initial["task"]["revision"],
+        "reason":"Recover the implementation claim"});
+    let taken = c
+        .command(0, PROJECT, "work_takeover", take, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        taken["task"]["planned_assignee"]["session_id"],
+        c.session(1)
+    );
+    let memberships: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT triage_id::text,exit_reason FROM checklist.triage_memberships
+          WHERE project_id=$1 AND task_id=$2 ORDER BY joined_at",
+    )
+    .bind(PROJECT)
+    .bind(TASK)
+    .fetch_all(&c.fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        memberships,
+        [
+            ("triage".into(), Some("other_orchestrator".into())),
+            ("holder-triage".into(), None)
+        ]
+    );
+}
+
 async fn check_takeover(c: &Case) -> Value {
     let args = json!({"task_id":TASK,"expected_revision":2,"reason":"Earlier holder stopped"});
     let taken = command_work(c, 1, "work_takeover", args).await;

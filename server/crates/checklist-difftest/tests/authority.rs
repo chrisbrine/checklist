@@ -48,6 +48,16 @@ async fn restarted_holder_recovers_and_submits() {
 }
 
 #[tokio::test]
+async fn self_takeover_moves_to_holders_triage() {
+    scenarios::self_takeover_moves_to_holders_triage().await;
+}
+
+#[tokio::test]
+async fn pending_policy_survives_recovery() {
+    scenarios::pending_policy_survives_recovery().await;
+}
+
+#[tokio::test]
 async fn holder_note_reaches_live_triage_orchestrator() {
     scenarios::holder_note_reaches_live_triage_orchestrator().await;
 }

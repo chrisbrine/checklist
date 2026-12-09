@@ -4,6 +4,7 @@
 pub enum WorkEvent<'a> {
     Status,
     Claim { review: bool },
+    ClaimRecovery { review: bool },
     Submission,
     VerdictReturn { return_triage: Option<&'a str> },
 }
@@ -50,7 +51,8 @@ pub fn membership_change<'a>(
     match event {
         WorkEvent::Status => Keep,
         WorkEvent::Submission => current.map_or(Keep, |member| RecordReturn(member.triage)),
-        WorkEvent::Claim { review } => {
+        WorkEvent::ClaimRecovery { .. } if orchestrated_by_caller.is_none() => Keep,
+        WorkEvent::Claim { review } | WorkEvent::ClaimRecovery { review } => {
             if current.map(|member| member.triage) == orchestrated_by_caller
                 || orchestrated_by_caller.is_none()
                     && current.is_some_and(|member| member.orchestrated)

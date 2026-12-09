@@ -184,9 +184,6 @@ impl Attempt {
         if self.details["policy_authority_revoked"] == true {
             return Err(Fault::code("POLICY_DENIED"));
         }
-        if !self.details["pending_policy_revision"].is_null() {
-            return Err(Fault::code("POLICY_ACK_REQUIRED"));
-        }
         Ok(())
     }
 }
@@ -224,6 +221,9 @@ pub async fn authenticate(
             return Err(Fault::claim_recovery_required(&attempt.id));
         }
         return Err(Fault::code("STALE_CLAIM"));
+    }
+    if !attempt.details["pending_policy_revision"].is_null() {
+        return Err(Fault::policy_ack_required(&attempt.details));
     }
     Ok(attempt)
 }

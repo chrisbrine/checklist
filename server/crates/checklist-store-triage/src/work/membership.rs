@@ -236,12 +236,12 @@ impl TriageWrite<'_> {
                 .is_some(),
             None => false,
         };
-        let orchestrated_by_caller =
-            if matches!(event, WorkEvent::Claim { .. }) && terminal.is_none() {
+        let orchestrated_by_caller = match event {
+            WorkEvent::Claim { .. } | WorkEvent::ClaimRecovery { .. } if terminal.is_none() => {
                 orchestration::for_actor(db, self.project, self.actor).await?
-            } else {
-                None
-            };
+            }
+            _ => None,
+        };
         let mut live_return = None;
         if let WorkEvent::VerdictReturn { return_triage } = event
             && let Some(target) = return_triage.or_else(|| {

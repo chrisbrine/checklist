@@ -306,12 +306,14 @@ pub(crate) use transfer_and_recovery::{closure, recovery, target_and_prerequisit
 mod transfer_notices;
 pub(crate) use transfer_notices::{
     child_offer_notifies_root_orchestrator, holder_note_reaches_live_triage_orchestrator,
-    transfer_notices,
+    self_takeover_moves_to_holders_triage, transfer_notices,
 };
 
 #[path = "stale_claim.rs"]
 mod stale_claim;
-pub(crate) use stale_claim::restarted_holder_recovers_and_submits;
+pub(crate) use stale_claim::{
+    pending_policy_survives_recovery, restarted_holder_recovers_and_submits,
+};
 
 #[path = "independence.rs"]
 mod independence;

@@ -86,7 +86,7 @@ impl Attempt {
             return Err(Fault::code("POLICY_DENIED"));
         }
         if !self.details["pending_policy_revision"].is_null() {
-            return Err(Fault::code("POLICY_ACK_REQUIRED"));
+            return Err(Fault::policy_ack_required(&self.details));
         }
         Ok(())
     }
