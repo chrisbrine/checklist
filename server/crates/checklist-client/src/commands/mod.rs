@@ -1,6 +1,5 @@
 //! Origin-bound HTTPS requests and explicit command admission.
 
-mod http;
 mod identity;
 mod projection;
 
@@ -19,11 +18,13 @@ pub use identity::{
 };
 pub use projection::Projection;
 
-use checklist_domain::identity::Origin;
-use http::read_command_reply;
-pub(crate) use http::{
-    media_type, read_issuer_reply, read_json, read_reply, read_success, send, with_json,
+use checklist_client_transport::command::CommandRequest;
+use checklist_client_transport::command::safe_segment;
+pub(crate) use checklist_client_transport::command::{canonical_id, known_outcome, validate_name};
+pub(crate) use checklist_client_transport::http::{
+    read_issuer_reply, read_reply, read_success, send, with_json,
 };
+use checklist_domain::identity::Origin;
 use reqwest::{
     Certificate, Client, Method, RequestBuilder, Url,
     header::{self, HeaderValue},
@@ -31,10 +32,7 @@ use reqwest::{
 };
 use serde::Deserialize;
 use serde_json::Value;
-use std::{
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::time::Duration;
 use uuid::Uuid;
 
 use crate::transport::Trust;
@@ -255,6 +253,21 @@ impl Session {
         })
     }
 
+    async fn send_command(
+        &self,
+        name: &str,
+        request: &CommandRequest,
+        admission: &Admission,
+    ) -> Result<Value, Error> {
+        request
+            .send(
+                self.request(Method::POST, &["v1", "commands", name]),
+                admission.command_id,
+                admission.proof(),
+            )
+            .await
+    }
+
     pub async fn command_status(&self, id: &str) -> Result<Value, Error> {
         Uuid::parse_str(id).map_err(|_| Error::Invalid("invalid command UUID"))?;
         read_reply(self.request(Method::GET, &["v1", "commands", id])).await
@@ -324,106 +337,8 @@ impl PendingCommand<'_> {
     }
 
     pub async fn send(&self) -> Result<Value, Error> {
-        self.request
-            .send(self.session, &self.name, &self.admission)
+        self.session
+            .send_command(&self.name, &self.request, &self.admission)
             .await
     }
-}
-
-/// A command body and its send history. Keep both for an exact replay.
-struct CommandRequest {
-    args: Value,
-    id_in_body: bool,
-    sent: AtomicBool,
-}
-
-impl CommandRequest {
-    fn new(args: Value, id_in_body: bool) -> Self {
-        Self {
-            args,
-            id_in_body,
-            sent: AtomicBool::new(false),
-        }
-    }
-
-    async fn send(
-        &self,
-        session: &Session,
-        name: &str,
-        admission: &Admission,
-    ) -> Result<Value, Error> {
-        let command = admission.command_id;
-        let mut proof = HeaderValue::from_str(admission.proof())
-            .map_err(|_| Error::Protocol("invalid server command admission"))?;
-        proof.set_sensitive(true);
-        let mut request = session
-            .request(Method::POST, &["v1", "commands", name])
-            .header("checklist-command-admission", proof);
-        let mut args = self.args.clone();
-        if self.id_in_body {
-            args["command_id"] = serde_json::json!(command);
-        } else {
-            request = request.header("checklist-command-id", command.to_string());
-        }
-        let request = with_json(request, &args)?;
-        let replay = self.sent.swap(true, Ordering::Relaxed);
-        match read_command_reply(request).await {
-            Ok(value) if known_outcome(&value, command).is_some() => Ok(value),
-            Ok(value)
-                if !replay && value.get("command_id").is_none() && value["error"].is_object() =>
-            {
-                Ok(value)
-            }
-            Err(Error::Http(status)) if !replay && !status.is_server_error() => {
-                Err(Error::Http(status))
-            }
-            Err(Error::Invalid(reason)) if !replay => Err(Error::Invalid(reason)),
-            _ => Err(Error::Unknown(command)),
-        }
-    }
-}
-
-pub(crate) fn known_outcome(value: &Value, command: Uuid) -> Option<&str> {
-    if value["command_id"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        != Some(command)
-    {
-        return None;
-    }
-    match value["command_outcome"].as_str()? {
-        outcome @ ("accepted" | "succeeded" | "committed" | "rejected" | "failed") => Some(outcome),
-        _ => None,
-    }
-}
-
-pub(crate) fn canonical_id(id: &str) -> Result<Uuid, Error> {
-    let uuid = Uuid::parse_str(id).map_err(|_| Error::Invalid("invalid canonical UUID"))?;
-    (uuid.to_string() == id)
-        .then_some(uuid)
-        .ok_or(Error::Invalid("invalid canonical UUID"))
-}
-
-pub(crate) fn validate_name(name: &str) -> Result<(), Error> {
-    if name.is_empty()
-        || name.len() > 96
-        || !name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(Error::Invalid("invalid Checklist command or query name"));
-    }
-    Ok(())
-}
-
-pub(super) fn safe_segment(segment: &str) -> Result<(), Error> {
-    if segment.is_empty()
-        || segment.len() > 512
-        || !segment
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(Error::Invalid("invalid route identifier"));
-    }
-    Ok(())
 }

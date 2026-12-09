@@ -230,7 +230,7 @@ fn validate_reservation(issuer: &Issuer<'_>, args: &Reserve) -> Result<[u8; 32],
     hash_bytes(&args.sha256)
 }
 
-async fn check_quota(db: &mut PgConnection, project: &str, size: u64) -> Result<(), Error> {
+pub async fn check_quota(db: &mut PgConnection, project: &str, size: u64) -> Result<(), Error> {
     // Serialize the quota check across series in this project.
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 43405))")
         .bind(project)

@@ -22,7 +22,7 @@ use axum::{
 use checklist_api_base::ReserveOutput;
 use checklist_domain::identity::{Audience, identifier_valid};
 use checklist_object_operations::{
-    backend::SignedTransfer,
+    backend::{Maintenance, SignedTransfer},
     reads::Representation,
     versions::{Error, Issuer, Objects},
 };
@@ -70,6 +70,7 @@ pub struct ObjectCommands {
 #[derive(Clone)]
 struct Routes {
     commands: ObjectCommands,
+    maintenance: Arc<Maintenance>,
     project_response: ProjectResponse,
     cursor_key: [u8; 32],
     reserve: ReserveOutput,
@@ -88,7 +89,7 @@ impl ObjectCommands {
 pub fn router(
     identity: Arc<IdentityService>,
     pool: Pool,
-    objects: Arc<Objects>,
+    (objects, maintenance): (Arc<Objects>, Arc<Maintenance>),
     project_response: ProjectResponse,
     cursor_key: &[u8; 32],
     reserve: ReserveOutput,
@@ -142,6 +143,7 @@ pub fn router(
         .merge(missing::router())
         .with_state(Routes {
             commands: ObjectCommands::new(identity, pool, objects),
+            maintenance,
             project_response,
             cursor_key: *cursor_key,
             reserve,

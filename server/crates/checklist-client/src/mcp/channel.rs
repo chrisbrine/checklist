@@ -12,7 +12,6 @@ use uuid::Uuid;
 
 use super::{Mcp, rpc_error, tool_error, unknown_outcome};
 use source::broker_exchange;
-mod frames;
 mod liveness;
 mod local_asset;
 mod proof;
@@ -23,21 +22,24 @@ mod setup;
 mod shared;
 pub use shared::{BeforeDispatch, SharedEnrollment};
 mod source;
+mod source_operation;
 mod source_upload;
-mod staged_file;
+pub use checklist_client_transport::StagedFile;
 #[cfg(test)]
-use frames::refresh_frame;
-use frames::{RefreshRead, refresh_while_reading};
-pub use frames::{decode_frame, read_frame, read_frame_into, read_value, write_frame};
+use checklist_client_transport::frames::refresh_frame;
+use checklist_client_transport::frames::{RefreshRead, refresh_while_reading};
+pub use checklist_client_transport::frames::{
+    cancel_request, decode_frame, read_frame, read_frame_into, read_value, write_frame,
+};
 pub(crate) use liveness::LiveBinding;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
 pub(super) use source::PendingCapture;
 pub use source::{ChannelOptions, SourceCapture};
-pub use staged_file::StagedFile;
+pub(super) use source_operation::CaptureOperations;
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
 pub(super) const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
-pub use frames::{broker_deadline, stamp_deadline};
+pub use checklist_client_transport::frames::{broker_deadline, stamp_deadline};
 
 /// Serve a channel after the host verifies its peer and origin. The supervisor
 /// must reconfirm the same binding for each attestation and supply its current
@@ -140,6 +142,14 @@ async fn serve_requests(
             io.reply(&request_timeout(id, replay)).await?;
             continue;
         };
+        match renewal
+            .before_source(io, mcp, source, &request, deadline)
+            .await?
+        {
+            Some(Disposition::Continue) => continue,
+            Some(_) => return Ok(()),
+            None => {}
+        }
         let window = RequestWindow {
             id,
             replay,
@@ -366,10 +376,6 @@ impl DispatchExchange {
     }
 }
 
-fn setup_result(value: Value) -> Value {
-    json!({"isError":false,"content":[{"type":"text","text":value.to_string()}],"structuredContent":value})
-}
-
 fn request_timeout(id: Value, command: Option<Uuid>) -> Value {
     if let Some(command) = command {
         return unknown_outcome(id, command);
@@ -457,10 +463,6 @@ pub fn requested_write_id(request: &Value) -> Option<Uuid> {
 
 pub(super) fn receipt_read(name: &str) -> bool {
     matches!(name, "command_status" | "operation_get" | "operation_wait")
-}
-
-pub fn cancel_request(id: &Value) -> Value {
-    json!({"cancel_request_id":id})
 }
 
 pub fn dispatch_acknowledgment(id: &Value, command: Option<Uuid>) -> Value {

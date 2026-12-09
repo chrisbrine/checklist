@@ -6,6 +6,8 @@ use sqlx::{Postgres, Row, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+mod upload;
+
 pub(in crate::transfer_edge) struct Grant {
     pub(super) id: Uuid,
     pub(super) issuer: String,
@@ -18,6 +20,7 @@ pub(in crate::transfer_edge) struct Grant {
     pub(super) upload: Option<Uuid>,
     object_id: Uuid,
     pub(in crate::transfer_edge) binding: GrantBinding,
+    binding_record: Value,
     pub(in crate::transfer_edge) bytes: u64,
     pub(in crate::transfer_edge) object_bytes: u64,
     pub(in crate::transfer_edge) sha256: [u8; 32],
@@ -110,8 +113,9 @@ async fn read_grant(
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::Forbidden)?;
-    let binding: GrantBinding = serde_json::from_value(row.try_get::<Value, _>("locator")?)
-        .map_err(|_| Error::Forbidden)?;
+    let binding_record: Value = row.try_get("locator")?;
+    let binding: GrantBinding =
+        serde_json::from_value(binding_record.clone()).map_err(|_| Error::Forbidden)?;
     let grant = Grant {
         id,
         issuer: issuer.0.clone(),
@@ -124,6 +128,7 @@ async fn read_grant(
         upload: row.try_get("upload_id")?,
         object_id: row.try_get("object_id")?,
         binding,
+        binding_record,
         bytes: row
             .try_get::<i64, _>("expected_bytes")?
             .try_into()
@@ -250,17 +255,7 @@ impl Grant {
         epoch: i64,
         incarnation: Uuid,
     ) -> Result<(), Error> {
-        let (role, capability) = match (&self.binding.agent_scope, owner) {
-            (Some(action), false) => (action.role.as_str(), action.capability.as_str()),
-            (None, true) => ("worker", "owner"),
-            _ => return Err(Error::Forbidden),
-        };
-        if [role, capability]
-            .iter()
-            .any(|value| value.is_empty() || value.len() > 128)
-        {
-            return Err(Error::Forbidden);
-        }
+        let (role, capability) = self.managed_role(owner)?;
         sqlx::query_scalar::<_, i32>(
             "SELECT 1 FROM checklist.object_authority($1,$2,$3,$4,$5,$6) a
              WHERE a.principal=$7 AND a.issuer_generation=$8 AND a.grant_generation=$9
@@ -281,6 +276,21 @@ impl Grant {
         .await?
         .ok_or(Error::Forbidden)?;
         Ok(())
+    }
+
+    fn managed_role(&self, owner: bool) -> Result<(&str, &str), Error> {
+        let (role, capability) = match (&self.binding.agent_scope, owner) {
+            (Some(action), false) => (action.role.as_str(), action.capability.as_str()),
+            (None, true) => ("worker", "owner"),
+            _ => return Err(Error::Forbidden),
+        };
+        if [role, capability]
+            .iter()
+            .any(|value| value.is_empty() || value.len() > 128)
+        {
+            return Err(Error::Forbidden);
+        }
+        Ok((role, capability))
     }
 
     pub(super) async fn check_reservation(

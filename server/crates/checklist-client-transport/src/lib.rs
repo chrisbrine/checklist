@@ -1,8 +1,17 @@
 //! Bounded HTTP requests, response streams and endpoint health for Checklist clients.
 
+pub mod call_metadata;
+pub mod command;
+pub mod frames;
 pub mod health;
 pub mod http;
+pub mod mcp;
+pub mod projection;
 pub mod sse;
+mod staged_file;
+pub mod transfer_commit;
+
+pub use staged_file::StagedFile;
 
 use checklist_domain::identity::AttestationError;
 use reqwest::StatusCode;

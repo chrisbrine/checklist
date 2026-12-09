@@ -6,6 +6,7 @@ use crate::{
     conversation::codex_workspace::SharedHost,
     machine::MachineStore,
     procfs::{Process, Stat},
+    service::Channel,
 };
 use checklist_client::commands::mcp::channel::{SourceCapture, StagedFile};
 use serde_json::Value;
@@ -33,6 +34,7 @@ pub(crate) struct Stager {
     staging: Mutex<()>,
     store: Arc<MachineStore>,
     thread: Option<(SharedHost, Uuid)>,
+    channel: Option<Arc<Channel>>,
 }
 
 impl Stager {
@@ -58,6 +60,7 @@ impl Stager {
             staging: Mutex::new(()),
             store,
             thread: None,
+            channel: None,
         };
         stager.check_user()?;
         Ok(stager)
@@ -67,7 +70,13 @@ impl Stager {
         check_host().is_ok()
     }
 
-    pub(crate) fn with_thread(mut self, host: Option<SharedHost>, thread: Uuid) -> Self {
+    pub(crate) fn with_channel(
+        mut self,
+        channel: Arc<Channel>,
+        host: Option<SharedHost>,
+        thread: Uuid,
+    ) -> Self {
+        self.channel = Some(channel);
         self.thread = host.map(|host| (host, thread));
         self
     }
@@ -134,6 +143,15 @@ fn budget_ms(deadline: Instant) -> u64 {
 impl SourceCapture for Stager {
     fn git_capture_available(&self) -> bool {
         Self::host_can_capture()
+    }
+
+    fn verify_capture(&self) -> io::Result<()> {
+        let channel = self
+            .channel
+            .as_ref()
+            .ok_or_else(|| refused("FILE_ACCESS_REQUIRED"))?;
+        channel.recheck().map_err(|error| refused(error.code()))?;
+        self.check_thread()
     }
 
     /// Capture the workspace through its host path. The helper does all Git work and

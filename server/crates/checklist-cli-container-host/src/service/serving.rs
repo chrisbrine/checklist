@@ -68,7 +68,7 @@ impl Stores {
     }
 
     /// Serve MCP on the channel until the provider or the broker closes it.
-    pub fn serve(&self, channel: &Channel) -> Result<(), Refusal> {
+    pub fn serve(&self, channel: &Arc<Channel>) -> Result<(), Refusal> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
@@ -99,7 +99,7 @@ impl Stores {
 }
 
 async fn serve(
-    channel: &Channel,
+    channel: &Arc<Channel>,
     workspace: &Workspace,
     store: &Arc<MachineStore>,
     registry: &Registry,
@@ -126,7 +126,7 @@ async fn serve(
 }
 
 struct Sessions<'a> {
-    channel: &'a Channel,
+    channel: &'a Arc<Channel>,
     workspace: &'a Workspace,
     store: &'a Arc<MachineStore>,
     registry: &'a Registry,
@@ -277,7 +277,7 @@ impl Sessions<'_> {
 /// The file stager for `attachment_add` and `project_icon_import` with a `path`. Without
 /// it (the provider ended or runs as root) such a call returns `FILE_ACCESS_REQUIRED`.
 fn stager(
-    channel: &Channel,
+    channel: &Arc<Channel>,
     workspace: &Workspace,
     store: &Arc<MachineStore>,
     thread: Uuid,
@@ -292,9 +292,11 @@ fn stager(
         Arc::clone(store),
     );
     match stager {
-        Ok(stager) => Some(Arc::new(
-            stager.with_thread(workspace.shared.clone(), thread),
-        )),
+        Ok(stager) => Some(Arc::new(stager.with_channel(
+            Arc::clone(channel),
+            workspace.shared.clone(),
+            thread,
+        ))),
         Err(error) => {
             eprintln!("checklist-container-host: no file staging: {error}");
             None

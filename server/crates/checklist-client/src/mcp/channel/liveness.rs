@@ -2,14 +2,8 @@ use super::{FRAME_WRITE_BUDGET, SourceCapture};
 use crate::commands::Error;
 use reqwest::StatusCode;
 use serde_json::Value;
-use std::{
-    future::poll_fn,
-    io,
-    pin::{Pin, pin},
-    sync::Arc,
-    task::{Poll, ready},
-};
-use tokio::{io::AsyncBufRead, time::timeout};
+use std::{io, sync::Arc};
+use tokio::time::timeout;
 
 pub(crate) struct LiveBinding<'a, V> {
     pub(super) source: Option<&'a Arc<dyn SourceCapture>>,
@@ -79,22 +73,6 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
         self.lost = true;
         Err(Error::Http(StatusCode::FORBIDDEN))
     }
-}
-
-pub(super) async fn while_shim_idle<T>(
-    reader: &mut (impl AsyncBufRead + Unpin),
-    effect: impl Future<Output = T>,
-) -> Option<T> {
-    let mut effect = pin!(effect);
-    // EOF or unexpected input takes priority over an in-flight exchange.
-    poll_fn(|cx| {
-        drop(ready!(tokio::task::coop::poll_proceed(cx)));
-        if Pin::new(&mut *reader).poll_fill_buf(cx).is_ready() {
-            return Poll::Ready(None);
-        }
-        effect.as_mut().poll(cx).map(Some)
-    })
-    .await
 }
 
 #[cfg(test)]

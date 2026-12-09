@@ -1,11 +1,11 @@
 use super::super::{rpc_error, tool_error, unknown_outcome};
-use super::liveness::while_shim_idle;
 use super::{
     FRAME_WRITE_BUDGET, LiveBinding, broker_deadline, cancel_request, cancelled, decode_frame,
-    dispatch_acknowledgment, read_frame, request_timeout, requested_write_id, setup_result,
-    write_frame,
+    dispatch_acknowledgment, read_frame, request_timeout, requested_write_id, write_frame,
 };
 use crate::commands::{Enrollment, Error, FRAME_BYTES, Machine};
+use checklist_client_transport::frames::while_shim_idle;
+use checklist_client_transport::mcp::setup_result;
 use checklist_domain::identity::WorkspaceSetup;
 use reqwest::StatusCode;
 use serde_json::{Value, json};

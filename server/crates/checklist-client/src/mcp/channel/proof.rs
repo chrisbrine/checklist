@@ -1,6 +1,6 @@
-use super::liveness::while_shim_idle;
 use super::*;
 use crate::commands::ConversationProofTarget;
+use checklist_client_transport::frames::while_shim_idle;
 
 pub const CONVERSATION_PROOF_TOOL: &str = "checklist_conversation_proof";
 const MAX_PENDING_FRAME: usize = 4096;

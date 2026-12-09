@@ -190,13 +190,14 @@ impl Edge {
         // An admission is a private, owned value. The edge opens Garage once. There is
         // no upstream retry, redirect, replayable internal URL, or shared HTTP pool.
         pipe.check().await?;
-        let mut garage = Socket::new(
+        let mut garage = Socket::garage(
             pipe.wait(async {
                 TcpStream::connect(self.garage)
                     .await
                     .map_err(|_| Error::Backend)
             })
             .await?,
+            req.put,
         )?;
         let headers = req.to_garage(&self.host);
         pipe.to_garage(&mut garage, headers.as_bytes()).await?;
@@ -263,17 +264,15 @@ impl Pipe<'_> {
             .await
     }
 
-    async fn to_garage(&self, garage: &mut Socket, bytes: &[u8]) -> Result<(), Error> {
-        for chunk in bytes.chunks(CHUNK_BYTES) {
-            let Handoff { bytes: mut pending } = self.handoff(chunk).await?;
-            while !pending.is_empty() {
-                self.wait(garage.wait_output()).await?;
-                let wrote = self
-                    .authority
-                    .recheck(self.admission, || garage.try_send(pending))
-                    .await?;
-                pending = &pending[wrote..];
-            }
+    async fn to_garage(&self, garage: &mut Socket, mut pending: &[u8]) -> Result<(), Error> {
+        while !pending.is_empty() {
+            self.wait(garage.wait_output_for(pending.len())).await?;
+            // The nonblocking socket write is the handoff. There is no queue between hops.
+            let wrote = self
+                .authority
+                .recheck(self.admission, || garage.try_send(pending))
+                .await?;
+            pending = &pending[wrote..];
         }
         Ok(())
     }
@@ -320,33 +319,39 @@ impl Pipe<'_> {
         garage: &mut Socket,
         initial: &[u8],
     ) -> Result<(), Error> {
-        let mut remaining = self.admission.grant.bytes;
+        let mut remaining =
+            usize::try_from(self.admission.grant.bytes).map_err(|_| Error::Integrity)?;
         let mut hash = digest::Context::new(&digest::SHA256);
-        if initial.len() as u64 > remaining {
+        if initial.len() > remaining {
             return Err(Error::Integrity);
         }
         // Header reads can retain a short tail. It is consumed before reading any new body.
         hash.update(initial);
-        remaining -= initial.len() as u64;
+        remaining -= initial.len();
         if remaining == 0 {
             self.check_upload_end(client, hash)?;
             return self.to_garage(garage, initial).await;
         }
         self.to_garage(garage, initial).await?;
-        let mut buf = [0u8; CHUNK_BYTES];
-        loop {
-            let n = self.wait(client.receive(&mut buf)).await?;
-            if n == 0 || n as u64 > remaining {
-                return Err(Error::Integrity);
-            }
-            hash.update(&buf[..n]);
-            remaining -= n as u64;
-            if remaining == 0 {
-                self.check_upload_end(client, hash)?;
-                return self.to_garage(garage, &buf[..n]).await;
-            }
-            self.to_garage(garage, &buf[..n]).await?;
+        while remaining > 1 {
+            let record = self.wait(client.upload_chunk()).await?;
+            let count = (1..=remaining)
+                .contains(&record.len())
+                .then_some(record.len().min(remaining - 1))
+                .ok_or(Error::Integrity)?;
+            hash.update(&record[..count]);
+            self.to_garage(garage, &record[..count]).await?;
+            client.consume_upload(count);
+            remaining -= count;
         }
+        // The store cannot complete the PUT until the digest and buffered tail agree.
+        let mut last = [0];
+        if self.wait(client.receive(&mut last)).await? != last.len() {
+            return Err(Error::Integrity);
+        }
+        hash.update(&last);
+        self.check_upload_end(client, hash)?;
+        self.to_garage(garage, &last).await
     }
 
     fn check_upload_end(&self, client: &mut Client, hash: digest::Context) -> Result<(), Error> {

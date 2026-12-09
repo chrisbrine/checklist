@@ -8,10 +8,11 @@ has no reverse proxy, retry target, or fallback route. Ordinary Caddy sites
 keep their own listeners.
 
 The edge owns the client-facing guard and Garage serving hop in the same
-process. They share one private admission value. A borrowed chunk crosses
-between them under the primary's shared authority fence. The receiver rechecks
-authority immediately before its nonblocking send. TLS uses a third check
-immediately before the ciphertext enters the client socket. No transport
+process. They share one private admission value. For a PUT, the nonblocking
+write to Garage hands off a borrowed TLS record under the primary's shared
+authority fence. The primary locks current authority, the exact grant and
+object, the admission and the upload reservation in one statement. For a GET,
+the handoff, the TLS queue and the client socket send each check the fence. No transport
 readiness wait runs under the fence. Both sockets abort on drop on failed
 checks and deadline. The edge waits for acknowledgment of all application output
 before sending the TLS close alert. If the peer has sent a TCP FIN and the alert
@@ -30,11 +31,12 @@ admissions. A stalled stream checks authority at least once every 500 ms when
 the primary is responsive. The absolute deadline covers both directions even
 during a primary or network stall.
 
-The edge allocates up to 20 KiB of the per-transfer charge to the Garage hop.
-That includes one 4 KiB head/tail, one 4 KiB working slice, and a 10 KiB cap on
-the TCP output queue. The client-facing hop has the remaining 44 KiB. It
-reserves up to 20 KiB of decrypted input, a 4 KiB head/tail, a 4 KiB ciphertext buffer,
-a single 4 KiB plaintext-equivalent TLS record, and a 10 KiB TCP output cap.
+For a GET, the Garage hop has a 4 KiB head/tail, a 4 KiB working slice and
+a 10 KiB TCP output cap. For a PUT, the hop has the same head/tail, no working
+slice and an 18 KiB TCP output cap. It borrows a record from decrypted input.
+The client-facing hop reserves up to 20 KiB of decrypted input, a 4 KiB
+head/tail, a 4 KiB ciphertext buffer, one 4 KiB plaintext-equivalent TLS record
+and a 10 KiB TCP output cap. The per-transfer total is at most 64 KiB.
 Rustls also reserves at most 64 bytes of overhead for the outbound record.
 The hops share one borrowed transfer chunk and have no inter-hop byte queue.
 Linux `TIOCOUTQ` checks queue space before each send. No HTTP, SDK or Go

@@ -2,15 +2,14 @@
 
 pub mod channel;
 
-mod call_metadata;
-pub(crate) use call_metadata::CallMetadata;
-pub use call_metadata::host_thread;
+pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
+pub use checklist_client_transport::call_metadata::host_thread;
 mod catalog;
 mod http;
 mod request_limits;
 #[cfg(test)]
 mod tests;
-mod transfer_commit;
+use checklist_client_transport::transfer_commit;
 pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 
 use crate::commands::{
@@ -23,32 +22,12 @@ use std::collections::HashMap;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-pub const PROTOCOL: &str = "2026-07-28";
+pub use checklist_client_transport::mcp::PROTOCOL;
 const COMMAND_ID: &str = "checklist/command-id";
 const COMMAND_ADMISSION: &str = "checklist/command-admission";
 const MAX_PENDING: usize = 32;
 
-pub fn rpc_error(id: Value, code: i64, message: &str) -> Value {
-    json!({"jsonrpc":"2.0", "id":id, "error":{"code":code, "message":message}})
-}
-
-pub fn tool_error(id: Value, code: &str, message: &str, command: Option<Uuid>) -> Value {
-    let mut data = json!({"error":{"code":code,"message":message,"details":{}}});
-    if let Some(command) = command {
-        data["command_id"] = json!(command);
-        data["command_outcome"] = json!("unknown");
-    }
-    json!({"jsonrpc":"2.0", "id":id, "result":{
-        "isError":true, "content":[{"type":"text","text":message}], "structuredContent":data
-    }})
-}
-
-pub fn unknown_outcome(id: Value, command: Uuid) -> Value {
-    let text = format!(
-        "Command {command} outcome unknown. Check its receipt or reuse this ID with the original arguments."
-    );
-    tool_error(id, "COMMAND_OUTCOME_UNKNOWN", &text, Some(command))
-}
+pub use checklist_client_transport::mcp::{rpc_error, tool_error, unknown_outcome};
 
 #[derive(Clone, Copy)]
 struct Tool {
@@ -115,6 +94,7 @@ pub struct Mcp {
     pending: HashMap<Uuid, Pending>,
     stages: channel::StageReceipts,
     source_stages: HashMap<Uuid, channel::PendingCapture>,
+    source_operations: channel::CaptureOperations,
 }
 
 impl Mcp {
@@ -125,6 +105,7 @@ impl Mcp {
             pending: HashMap::new(),
             stages: channel::StageReceipts::default(),
             source_stages: HashMap::new(),
+            source_operations: channel::CaptureOperations::default(),
         }
     }
 

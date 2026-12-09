@@ -82,6 +82,7 @@ pub(in crate::commands::mcp) enum Reply {
     Check(CheckedReply),
     Hold,
     Drop,
+    CapturePut(tokio::sync::oneshot::Receiver<()>, bool),
 }
 
 pub(in crate::commands::mcp) async fn scripted_server(
@@ -116,6 +117,7 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
             match response {
                 Reply::Hold => held.push(stream),
                 Reply::Drop => (),
+                Reply::CapturePut(gate, ok) => capture_put(stream.get_mut(), gate, ok).await,
                 Reply::Json(status, body) => write_reply(stream.get_mut(), (status, body)).await,
                 Reply::Check(check) => write_reply(stream.get_mut(), check(&request)).await,
             }
@@ -124,6 +126,17 @@ pub(in crate::commands::mcp) async fn scripted_server_with(
         requests
     });
     (session, handle)
+}
+
+async fn capture_put(
+    socket: &mut tokio::net::TcpStream,
+    release: tokio::sync::oneshot::Receiver<()>,
+    respond: bool,
+) {
+    release.await.unwrap();
+    if respond {
+        write_reply(socket, ("200 OK", json!({}))).await;
+    }
 }
 
 async fn write_reply(socket: &mut tokio::net::TcpStream, (status, body): (&str, Value)) {

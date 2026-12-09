@@ -105,11 +105,11 @@ impl Maintenance {
         self.verified(locator, expected).await.map(|_| ())
     }
 
-    /// Metadata-only observation of an immutable managed key. An unsupported
-    /// provider version or a transport/authority error never establishes absence.
-    pub(crate) async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
-        let allowed =
-            (catalog && locator.is_import_blob()) || (!catalog && locator.is_final_managed());
+    /// Observe an exact catalog, immutable managed, or staging key. An
+    /// unsupported backend version, transport or authority error proves no absence.
+    pub async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
+        let object = locator.is_final_managed() || locator.staging_upload().is_some();
+        let allowed = (catalog && locator.is_import_blob()) || (!catalog && object);
         if locator.bucket() != self.buckets.managed() || !allowed {
             return Err(Error::InvalidKey);
         }

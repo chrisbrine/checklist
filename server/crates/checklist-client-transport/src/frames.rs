@@ -1,11 +1,14 @@
-use crate::commands::FRAME_BYTES;
+use crate::FRAME_BYTES;
 use serde_json::{Value, json};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{future::poll_fn, io, pin::pin, task::Poll};
+use std::{
+    future::poll_fn,
+    io,
+    pin::{Pin, pin},
+    task::{Poll, ready},
+};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::Instant;
-
-use super::{cancel_request, liveness::while_shim_idle};
 
 pub async fn read_frame(
     input: &mut (impl AsyncBufRead + Unpin),
@@ -22,12 +25,11 @@ pub async fn read_frame_into(
 ) -> io::Result<Option<Vec<u8>>> {
     loop {
         let chunk = input.fill_buf().await?;
+        if chunk.is_empty() && frame.is_empty() {
+            return Ok(None);
+        }
         if chunk.is_empty() {
-            return if frame.is_empty() {
-                Ok(None)
-            } else {
-                Err(io::Error::other("incomplete Checklist JSON frame"))
-            };
+            return Err(io::Error::other("incomplete Checklist JSON frame"));
         }
         let newline = chunk.iter().position(|byte| *byte == b'\n');
         let count = newline.unwrap_or(chunk.len());
@@ -49,7 +51,7 @@ pub async fn read_value(input: &mut (impl AsyncBufRead + Unpin)) -> io::Result<V
     decode_frame(&bytes)
 }
 
-pub(super) async fn refresh_frame(
+pub async fn refresh_frame(
     next: impl Future<Output = io::Result<Option<Vec<u8>>>>,
 ) -> io::Result<Option<Vec<u8>>> {
     // Drain an already queued frame without waiting for an idle revoked caller.
@@ -63,14 +65,14 @@ pub(super) async fn refresh_frame(
     .await
 }
 
-pub(super) enum RefreshRead {
+pub enum RefreshRead {
     Refreshed,
     Frame(Option<Vec<u8>>),
     Cancelled(Value),
     Refused(io::Error, Option<Vec<u8>>),
 }
 
-pub(super) async fn refresh_while_reading(
+pub async fn refresh_while_reading(
     reader: &mut (impl AsyncBufRead + Unpin),
     buffer: &mut Vec<u8>,
     refresh: impl Future<Output = io::Result<()>>,
@@ -173,4 +175,24 @@ pub fn broker_deadline(request: &Value) -> Option<Instant> {
     let now = Instant::now();
     let remaining = expiry.duration_since(SystemTime::now()).ok()?;
     Some(now + remaining.min(REQUEST_BUDGET))
+}
+
+pub fn cancel_request(id: &Value) -> Value {
+    json!({"cancel_request_id":id})
+}
+
+pub async fn while_shim_idle<T>(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    effect: impl Future<Output = T>,
+) -> Option<T> {
+    let mut effect = pin!(effect);
+    // EOF or unexpected input takes priority over an in-flight exchange.
+    poll_fn(|cx| {
+        drop(ready!(tokio::task::coop::poll_proceed(cx)));
+        if Pin::new(&mut *reader).poll_fill_buf(cx).is_ready() {
+            return Poll::Ready(None);
+        }
+        effect.as_mut().poll(cx).map(Some)
+    })
+    .await
 }

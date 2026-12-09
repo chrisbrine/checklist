@@ -100,7 +100,7 @@ struct Host {
 /// returns when the channel ends; the host then closes the shim socket.
 pub fn run(
     config: Config,
-    serve: impl Fn(&Channel) -> Result<(), Refusal> + Send + Sync + 'static,
+    serve: impl Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let shims = peer::pinned_shims(&config)?;
     let listener = bind(&config.socket)?;
@@ -136,7 +136,7 @@ pub fn run(
 /// Start a connection thread under an admission permit. Refuse at once when none is free.
 fn start<S>(host: &Arc<Host>, serve: &Arc<S>, gate: &Arc<Gate>, stream: UnixStream)
 where
-    S: Fn(&Channel) -> Result<(), Refusal> + Send + Sync + 'static,
+    S: Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
 {
     let Some(permit) = gate.try_acquire(&admission_key(&host.proc, &stream)) else {
         // The reply line fits in an empty socket buffer; a full buffer drops the answer.
@@ -177,7 +177,7 @@ impl Host {
         &self,
         stream: &UnixStream,
         permit: Permit,
-        serve: &impl Fn(&Channel) -> Result<(), Refusal>,
+        serve: &impl Fn(&Arc<Channel>) -> Result<(), Refusal>,
     ) {
         let timeouts = stream
             .set_read_timeout(Some(IO_TIMEOUT))
@@ -195,7 +195,7 @@ impl Host {
                 "checklist-container-host: admitted container={} provider={:?} issuer={}",
                 channel.container.name, channel.provider, channel.issuer
             );
-            serve(&channel)
+            serve(&Arc::new(channel))
         });
         if let Err(refusal) = outcome {
             eprintln!("checklist-container-host: refused {}", refusal.code());

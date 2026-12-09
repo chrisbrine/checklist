@@ -1,10 +1,13 @@
 use super::{
     super::missing::{self, Inspected},
     Caller, Failure, Intent,
+    interrupted::InterruptedUpload,
 };
 use checklist_domain::identity::{Permission, identifier_valid};
-use checklist_object_operations::versions::{
-    Error as ObjectsError, Issuer, Objects, attachment_changes,
+use checklist_object_operations::{
+    backend::Maintenance,
+    uploads::{Reserve, Upload},
+    versions::{Error as ObjectsError, Issuer, Kind, Objects, attachment_changes},
 };
 use checklist_store_admission::{
     CommandOutcome, Receipt, ReceiptBody, RemovalScope, Terminal, TransactionWork,
@@ -29,6 +32,7 @@ struct Write {
     intent: Intent,
     proof_digest: Option<String>,
     missing: Option<Inspected>,
+    interrupted: Option<InterruptedUpload>,
 }
 
 impl Write {
@@ -46,6 +50,7 @@ impl Write {
             intent,
             proof_digest,
             missing,
+            interrupted,
         } = self;
         let issuer = Issuer {
             id: &issuer,
@@ -55,10 +60,11 @@ impl Write {
         };
         let project = project.as_str();
         let data = match &intent {
-            Intent::Reserve(args) => objects
-                .reserve(db, project, &issuer, args)
-                .await
-                .map(|upload| json!(upload)),
+            Intent::Reserve(args) => {
+                reserve(db, (&objects, project, &issuer), args, interrupted.as_ref())
+                    .await
+                    .map(|upload| json!(upload))
+            }
             Intent::Lease(args) => objects
                 .lease(db, project, &issuer, args)
                 .await
@@ -84,6 +90,23 @@ impl Write {
             }
         };
         finish_write(&intent, data)
+    }
+}
+
+async fn reserve(
+    db: &mut PgConnection,
+    (objects, project, issuer): (&Objects, &str, &Issuer<'_>),
+    args: &Reserve,
+    interrupted: Option<&InterruptedUpload>,
+) -> Result<Upload, ObjectsError> {
+    let first = objects.reserve(db, project, issuer, args).await;
+    match (first, interrupted) {
+        (Err(ObjectsError::InFlight), Some(interrupted)) => {
+            interrupted
+                .replace(db, objects, project, issuer, args)
+                .await
+        }
+        (result, _) => result,
     }
 }
 
@@ -189,9 +212,32 @@ pub(super) struct Submission<'a> {
     pub(super) args: &'a Value,
     pub(super) mutation: Mutation<'a>,
     pub(super) proof_digest: Option<String>,
+    pub(super) maintenance: Option<&'a Maintenance>,
 }
 
 impl Submission<'_> {
+    async fn observe_interrupted(&self, issuer: &Issuer<'_>) -> Option<InterruptedUpload> {
+        let Intent::Reserve(args) = self.intent else {
+            return None;
+        };
+        if args.kind != Kind::SourceCapture
+            || args.object_series_id.is_some()
+            || args.size > args.kind.max_bytes()
+        {
+            return None;
+        }
+        let maintenance = self.maintenance?;
+        let (db, _) = self
+            .identity
+            .authenticate_transaction(self.caller.access, self.caller.subject.audience())
+            .await
+            .ok()?;
+        InterruptedUpload::inspect(maintenance, db, self.project, issuer, args)
+            .await
+            .ok()
+            .flatten()
+    }
+
     async fn observe_missing(&self, issuer: &Issuer<'_>) -> Result<Option<Inspected>, Failure> {
         let Intent::Settle(selector, _) = self.intent else {
             return Ok(None);
@@ -244,6 +290,7 @@ pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentActio
         intent: (*intent).clone(),
         proof_digest: proof_digest.clone(),
         missing,
+        interrupted: input.observe_interrupted(&issuer).await,
     };
     let receipt = write_receipt(&input, issuer.owner, agent_action, work)
         .await

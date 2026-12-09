@@ -25,7 +25,7 @@ impl StagedFile {
         self.file.metadata()
     }
 
-    pub(super) fn into_body(self) -> Body {
+    pub fn into_body(self) -> Body {
         if self.permit.is_none() {
             return tokio::fs::File::from_std(self.file).into();
         }

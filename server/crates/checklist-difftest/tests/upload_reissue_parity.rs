@@ -2,7 +2,7 @@
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 
-use axum::{Json, http::StatusCode, response::IntoResponse};
+use axum::{Json, http::StatusCode, response::IntoResponse, routing::head};
 use checklist_api_registry::registry::{
     Access, Config, ObjectServices, Registry, deployment_routes,
 };
@@ -18,7 +18,13 @@ use identity_fixture::{
     native_binding, sign_command,
 };
 use serde_json::{Value, json};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 use tokio::{net::TcpListener, sync::watch};
 use uuid::Uuid;
 
@@ -201,6 +207,53 @@ async fn enrolled_worker_reissues_only_its_own_exact_reservation() {
     assert_eq!(h.grants(first.upload()).await, 2);
 }
 
+#[tokio::test]
+async fn interrupted_capture_replaces_only_the_proven_missing_reservation_when_quota_is_full() {
+    let h = Harness::start().await;
+    h.seed_ticket().await;
+    let mut input = json!({
+        "kind":"source_capture","name":"source.archive","task_id":"upload-ticket",
+        "size":1_u64 << 30,"sha256":Digest::hash(b"capture")
+    });
+    let abandoned = h.reserve_owner_with(&input).await;
+    for name in ["other1.archive", "other2.archive", "other3.archive"] {
+        input["name"] = json!(name);
+        h.reserve_owner_with(&input).await;
+    }
+    input["name"] = json!("source.archive");
+    h.note_admitted_put(abandoned.upload()).await;
+    h.assert_capture_at_quota(&input).await;
+    h.note_ended_put(abandoned.upload()).await;
+    h.staging_present.store(true, Ordering::Relaxed);
+    h.assert_capture_at_quota(&input).await;
+    assert_eq!(h.reservations().await, 4);
+    h.staging_present.store(false, Ordering::Relaxed);
+    let replacement = h.reserve_owner_with(&input).await;
+    assert_ne!(replacement.upload(), abandoned.upload());
+    assert_ne!(replacement.data["object_id"], abandoned.data["object_id"]);
+    assert_ne!(
+        replacement.data["object_series_id"],
+        abandoned.data["object_series_id"]
+    );
+    assert_eq!(h.reservations().await, 5);
+    h.refused_without_new_grant(&abandoned, StatusCode::CONFLICT, "UPLOAD_REISSUE_REFUSED")
+        .await;
+    let (state, receipt): (String, String) = sqlx::query_as(
+        "SELECT u.state,r.details->'staging'->>'key'
+         FROM checklist.uploads u JOIN checklist.internal_receipts r ON r.subject_id=u.id::text
+         WHERE u.id=$1 AND r.family='upload_cleanup'",
+    )
+    .bind(abandoned.upload())
+    .fetch_one(&h.fixture.pool)
+    .await
+    .unwrap();
+    assert_eq!(state, "quarantined");
+    assert_eq!(
+        receipt,
+        format!("staging/{}/source.archive", abandoned.upload())
+    );
+}
+
 struct Reservation {
     data: Value,
     selector: Value,
@@ -230,14 +283,29 @@ struct Harness {
     endpoint: String,
     client: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
+    staging_present: Arc<AtomicBool>,
 }
 
 impl Harness {
     async fn start() -> Self {
         let fixture = Fixture::new().await;
-        let app = assembled_router(&fixture);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let staging_present = Arc::new(AtomicBool::new(false));
+        let observed = staging_present.clone();
+        let app = assembled_router(&fixture, &endpoint)
+            .route("/managed-fixture", head(|| async { StatusCode::OK }))
+            .route("/managed-fixture/", head(|| async { StatusCode::OK }))
+            .route(
+                "/managed-fixture/{*key}",
+                head(move || async move {
+                    if observed.load(Ordering::Relaxed) {
+                        StatusCode::OK
+                    } else {
+                        StatusCode::NOT_FOUND
+                    }
+                }),
+            );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -249,6 +317,7 @@ impl Harness {
             endpoint,
             client,
             server,
+            staging_present,
         }
     }
 
@@ -264,6 +333,17 @@ impl Harness {
     }
 
     async fn reserve_owner_with(&self, args: &Value) -> Reservation {
+        let (command, reply) = self.owner_reservation(args).await;
+        Reservation::read(&command, reply)
+    }
+
+    async fn assert_capture_at_quota(&self, args: &Value) {
+        let (_, reply) = self.owner_reservation(args).await;
+        assert_eq!(reply.1["error"]["code"], "OBJECT_TRANSFER_IN_FLIGHT");
+        refused(reply, StatusCode::CONFLICT);
+    }
+
+    async fn owner_reservation(&self, args: &Value) -> (String, (StatusCode, Value)) {
         let signed = sign_command(&self.fixture, "upload_reserve", Some(PROJECT), args).await;
         let mutation = signed.mutation();
         let request = self
@@ -279,7 +359,7 @@ impl Harness {
                 "checklist-signature",
                 encode_secret(signed.headers.signature.as_bytes()),
             );
-        Reservation::read(mutation.command_id, send(request, args).await)
+        (mutation.command_id.to_owned(), send(request, args).await)
     }
 
     async fn reissue(
@@ -408,6 +488,19 @@ impl Harness {
         assert_eq!(rows.rows_affected(), 1);
     }
 
+    async fn note_ended_put(&self, upload: Uuid) {
+        let result = sqlx::query(
+            "UPDATE checklist.transfer_admissions a
+             SET edge_ended_at=now(),proxy_ended_at=now(),finished_at=now()
+             FROM checklist.transfer_grants g WHERE g.id=a.grant_id AND g.upload_id=$1",
+        )
+        .bind(upload)
+        .execute(&self.fixture.pool)
+        .await
+        .unwrap();
+        assert_eq!(result.rows_affected(), 1);
+    }
+
     async fn change_original_digest(&self, upload: Uuid) {
         sqlx::query(
             "UPDATE checklist.objects o SET sha256=$2 FROM checklist.uploads u
@@ -432,8 +525,8 @@ impl Drop for Harness {
     }
 }
 
-fn assembled_router(fixture: &Fixture) -> axum::Router {
-    let (objects, transfer_origin) = object_services(fixture);
+fn assembled_router(fixture: &Fixture, endpoint: &str) -> axum::Router {
+    let (objects, transfer_origin) = object_services(fixture, endpoint);
     let (_signals, wakes) = watch::channel(());
     let registry = Registry::new(
         Config {
@@ -455,8 +548,7 @@ fn assembled_router(fixture: &Fixture) -> axum::Router {
     registry.routers().ordinary
 }
 
-fn object_services(fixture: &Fixture) -> (ObjectServices, &'static str) {
-    let endpoint = "http://127.0.0.1:9";
+fn object_services(fixture: &Fixture, endpoint: &str) -> (ObjectServices, &'static str) {
     let transfer = "https://upload-edge.example";
     let region = "us-east-1";
     let auth = "fixture";

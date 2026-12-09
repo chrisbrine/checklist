@@ -3,9 +3,9 @@ use uuid::Uuid;
 
 /// Selects an app thread from host-authored metadata on a verified channel.
 #[derive(Clone, Copy, Debug, Deserialize)]
-pub(crate) struct CallMetadata {
+pub struct CallMetadata {
     #[serde(rename = "threadId", default, deserialize_with = "uuid")]
-    pub(crate) thread: Option<Uuid>,
+    pub thread: Option<Uuid>,
 }
 
 fn uuid<'de, D: Deserializer<'de>>(decoder: D) -> Result<Option<Uuid>, D::Error> {

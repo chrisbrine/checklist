@@ -1,11 +1,12 @@
 use super::super::{Mcp, rpc_error, tool_error, unknown_outcome};
 use super::{
-    StagedFile,
     local_asset::Asset,
-    requested_write_id, setup_result,
-    source_upload::{SourceObject, StagedCapture, UploadedSource, prepare_source_upload, send_put},
+    requested_write_id,
+    source_operation::{self, Operation},
+    source_upload::{SourceObject, UploadedSource},
 };
 use crate::commands::{Admission, BrokerBinding, CommandRequest, Error, Session, known_outcome};
+use checklist_client_transport::mcp::setup_result;
 use checklist_domain::identity::{capability_allows, identifier_valid};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -14,63 +15,34 @@ use std::{io, sync::Arc, time::Duration};
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// File and Git capture from the broker's proved local workspace.
-pub trait SourceCapture: Send + Sync + 'static {
-    fn git_capture_available(&self) -> bool {
-        true
-    }
-    fn stage(&self, _paths: &[String], _deadline: Instant) -> io::Result<(StagedFile, Value)> {
-        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
-    }
-    /// Additional local workspace check when the supervisor callback cannot
-    /// perform it. The callback always verifies the pinned native binding.
-    fn verify_launch(&self) -> io::Result<()> {
-        Ok(())
-    }
-    /// Verify any host-authored metadata needed by this native channel.
-    fn verify_native_request(&self, _method: &str, _frame: &[u8]) -> io::Result<()> {
-        Ok(())
-    }
-    fn sign(
-        &self,
-        _project: &str,
-        _command: Uuid,
-        _proof: &str,
-        _report: Value,
-    ) -> io::Result<Value> {
-        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
-    }
-    fn stage_file(
-        &self,
-        _path: &str,
-        _limit: u64,
-        _deadline: Instant,
-    ) -> io::Result<(StagedFile, u64, String)> {
-        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
-    }
-}
-
-pub struct ChannelOptions<'a> {
-    pub verified_workspace: Option<&'a str>,
-    pub source: Option<Arc<dyn SourceCapture>>,
-}
+pub(super) mod execution;
+mod host;
+pub use host::{ChannelOptions, SourceCapture};
 
 const SOURCE_TOOL: &str = "work_source_capture";
-const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
+pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
 const RESTART_REQUIRED: &str = "SOURCE_CAPTURE_RESTART_REQUIRED";
 
 pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture) -> bool {
     binding.subagent.is_none()
         && binding.parent_session.is_none()
         && binding.roles.contains("worker")
-        && capability_allows(&binding.capabilities, "work_submit", true)
-        && capability_allows(&binding.capabilities, "attachment_add", true)
+        && ["work_submit", "attachment_add", "task_get"]
+            .into_iter()
+            .all(|capability| capability_allows(&binding.capabilities, capability, true))
         && matches!(
             (binding.provider.as_str(), binding.binding_scope.as_str()),
             ("codex", "codex_cli" | "codex_container")
                 | ("claude", "claude_cli" | "claude_container")
         )
         && source.git_capture_available()
+}
+
+pub(super) fn source_refresh_needed(request: &Value, refresh_at: Instant) -> bool {
+    request["method"] == "tools/call"
+        && request["params"]["name"] == SOURCE_TOOL
+        && refresh_at <= Instant::now() + source_operation::CAPTURE_BUDGET + Duration::from_secs(46)
+        && parse_selection(request, &request["id"]).is_ok_and(|(_, replay)| replay.is_none())
 }
 
 pub(super) async fn broker_exchange(
@@ -91,10 +63,15 @@ pub(super) async fn broker_exchange(
         return super::super::asset_replay_reply(reply, replay);
     }
     if request["method"] == "tools/call"
-        && params["name"] == SOURCE_TOOL
         && let Some(source) = source.filter(|source| source_enabled(binding, source.as_ref()))
     {
-        return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check)).await;
+        if params["name"] == SOURCE_TOOL {
+            return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check))
+                .await;
+        }
+        if let Some(reply) = source_operation::read(mcp, &request, deadline, check).await {
+            return reply;
+        }
     }
     let first_tool_page = request["method"] == "tools/list" && params.get("cursor").is_none();
     let mut reply = mcp
@@ -113,13 +90,13 @@ pub(super) async fn broker_exchange(
 pub(super) fn source_tool() -> Value {
     json!({
             "name":SOURCE_TOOL,
-            "description":"Capture the enrolled Git workspace for the current implementation attempt.",
+            "description":"Capture the enrolled Git workspace for the current implementation attempt. If accepted, use operation_wait with the returned ID on this broker.",
             "inputSchema":{"type":"object","additionalProperties":false,
                 "required":["project_id","task_id","attempt_id","ticket_revision","attempt_revision"],
                 "properties":{
                     "project_id":{"type":"string"},
                     "task_id":{"type":"string"},
-                    "attempt_id":{"type":"string"},
+                    "attempt_id":{"type":"string","format":"uuid"},
                     "ticket_revision":{"type":"integer","minimum":1},
                     "attempt_revision":{"type":"integer","minimum":1},
                     "additional_paths":{"type":"array","items":{"type":"string"}}
@@ -154,8 +131,28 @@ async fn source_exchange(
         Ok(capture) => capture,
         Err(error) => return error,
     };
-    match capture_source(mcp, binding, source, capture, deadline, (dispatch, verify)).await {
-        Ok(reply) => json!({"jsonrpc":"2.0","id":id,"result":setup_result(reply)}),
+    let (selection, replay) = capture;
+    let result = if let Some(command) = replay {
+        replay_source(
+            mcp,
+            binding,
+            selection,
+            (command, deadline),
+            (dispatch, verify),
+        )
+        .await
+    } else {
+        begin_source(
+            mcp,
+            binding,
+            selection,
+            (deadline, source),
+            (dispatch, verify),
+        )
+        .await
+    };
+    match result {
+        Ok(result) => json!({"jsonrpc":"2.0","id":id,"result":result}),
         Err(failure) => failure_reply(id, failure),
     }
 }
@@ -177,6 +174,16 @@ fn parse_selection(request: &Value, id: &Value) -> Result<(SourceSelection, Opti
     if replay.is_none() && meta.get(super::super::COMMAND_ID).is_some() {
         return Err(invalid_input("Invalid command ID."));
     }
+    let attempt = params["arguments"]["attempt_id"].as_str().and_then(|id| {
+        crate::commands::canonical_id(id)
+            .ok()
+            .filter(|id| !id.is_nil())
+    });
+    if attempt.is_none() {
+        return Err(invalid_input(
+            "Invalid attempt ID. Use the UUID from the claim.",
+        ));
+    }
     serde_json::from_value::<SourceSelection>(params["arguments"].clone())
         .ok()
         .filter(SourceSelection::valid)
@@ -184,10 +191,10 @@ fn parse_selection(request: &Value, id: &Value) -> Result<(SourceSelection, Opti
         .ok_or_else(|| invalid_input("Invalid source selection."))
 }
 
-#[derive(Deserialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
-struct SourceSelection {
-    project_id: String,
+pub(super) struct SourceSelection {
+    pub(super) project_id: String,
     task_id: String,
     attempt_id: String,
     ticket_revision: i64,
@@ -200,7 +207,7 @@ impl SourceSelection {
     fn valid(&self) -> bool {
         self.ticket_revision > 0
             && self.attempt_revision > 0
-            && [&self.project_id, &self.task_id, &self.attempt_id]
+            && [&self.project_id, &self.task_id]
                 .into_iter()
                 .all(|id| identifier_valid(id))
     }
@@ -270,34 +277,59 @@ pub(super) fn stage_failure(error: io::Error) -> CaptureFailure {
     })
 }
 
-async fn capture_source(
+async fn replay_source(
     mcp: &mut Mcp,
     binding: &BrokerBinding,
-    source: &Arc<dyn SourceCapture>,
-    (selection, replay): (SourceSelection, Option<Uuid>),
-    deadline: Instant,
+    selection: SourceSelection,
+    (command, deadline): (Uuid, Instant),
     (dispatch, check): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
 ) -> Result<Value, CaptureFailure> {
     check.verify().await?;
-    let now = Instant::now();
-    mcp.source_stages
-        .retain(|_, pending| pending.expires_at > now);
-    let command = if let Some(command) = replay {
-        let pending = mcp
-            .source_stages
-            .get(&command)
-            .ok_or(Error::Unknown(command))?;
-        if pending.selection != selection {
+    mcp.source_operations.prune(&mut mcp.source_stages);
+    if let Some(operation) = mcp.source_operations.get(command) {
+        if operation.selection != selection {
             return Err(refusal("INVALID_INPUT"));
         }
         dispatch(Some(command)).await?;
-        command
-    } else {
-        start_source(mcp, source, selection, deadline, (dispatch, check)).await?
-    };
+        let result = mcp
+            .source_operations
+            .wait(command, deadline, &mut mcp.source_stages)
+            .await;
+        if !mcp.source_stages.contains_key(&command) {
+            source_operation::authorize_receipt(
+                &mcp.session,
+                command,
+                &selection.project_id,
+                &result,
+                check,
+            )
+            .await?;
+            return Ok(result);
+        }
+        return resume_source(mcp, binding, command, deadline, check).await;
+    }
+    let pending = mcp
+        .source_stages
+        .get(&command)
+        .ok_or(Error::Unknown(command))?;
+    if pending.selection != selection {
+        return Err(refusal("INVALID_INPUT"));
+    }
+    dispatch(Some(command)).await?;
+    resume_source(mcp, binding, command, deadline, check).await
+}
+
+async fn resume_source(
+    mcp: &mut Mcp,
+    binding: &BrokerBinding,
+    command: Uuid,
+    deadline: Instant,
+    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<Value, CaptureFailure> {
+    let source = check.source.expect("source replay host");
     let pending = mcp
         .source_stages
         .get_mut(&command)
@@ -311,17 +343,41 @@ async fn capture_source(
         check,
     )
     .await;
+    let result = settled_result(result, command);
+    if !retryable(&result) {
+        mcp.source_stages.remove(&command);
+    }
+    let result = result_content(result);
+    mcp.source_operations.update(command, &result);
+    Ok(result)
+}
+
+fn settled_result(
+    result: Result<Value, CaptureFailure>,
+    command: Uuid,
+) -> Result<Value, CaptureFailure> {
     match result {
         Err(CaptureFailure::InFlight(_)) => Err(CaptureFailure::InFlight(command)),
         Err(CaptureFailure::Upstream(Error::Unknown(_))) => Err(Error::Unknown(command).into()),
         Ok(reply) if known_outcome(&reply, command) == Some("accepted") => {
             Err(Error::Unknown(command).into())
         }
-        settled => {
-            mcp.source_stages.remove(&command);
-            settled.and_then(|reply| registration_receipt(reply, command))
-        }
+        settled => settled.and_then(|reply| execution::registration_receipt(reply, command)),
     }
+}
+
+pub(super) fn result_content(result: Result<Value, CaptureFailure>) -> Value {
+    match result {
+        Ok(reply) => setup_result(reply),
+        Err(failure) => failure_reply(Value::Null, failure)["result"].take(),
+    }
+}
+
+fn retryable(result: &Result<Value, CaptureFailure>) -> bool {
+    matches!(
+        result,
+        Err(CaptureFailure::InFlight(_) | CaptureFailure::Upstream(Error::Unknown(_)))
+    )
 }
 
 pub(in crate::commands::mcp) struct PendingCapture {
@@ -329,77 +385,40 @@ pub(in crate::commands::mcp) struct PendingCapture {
     registration: Admission,
     upload: UploadedSource,
     signed: Option<CommandRequest>,
-    expires_at: Instant,
+    pub(super) expires_at: Instant,
 }
 
-fn registration_receipt(reply: Value, command: Uuid) -> Result<Value, CaptureFailure> {
-    match known_outcome(&reply, command) {
-        Some("succeeded" | "committed") => Ok(reply),
-        Some("failed" | "rejected") if reply["error"]["code"] == "SOURCE_ATTESTATION_REFUSED" => {
-            // The journal hashes the full signed body. A new signature changes that intent.
-            Err(refusal(RESTART_REQUIRED))
-        }
-        _ => Err(receipt_failure(&reply, "SOURCE_REGISTRATION_REFUSED")),
-    }
-}
-
-async fn start_source(
+async fn begin_source(
     mcp: &mut Mcp,
-    source: &Arc<dyn SourceCapture>,
+    binding: &BrokerBinding,
     selection: SourceSelection,
-    deadline: Instant,
+    (deadline, source): (Instant, &Arc<dyn SourceCapture>),
     (dispatch, check): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
         &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ),
-) -> Result<Uuid, CaptureFailure> {
-    if mcp.source_stages.len() >= super::super::MAX_PENDING {
+) -> Result<Value, CaptureFailure> {
+    mcp.source_operations.prune(&mut mcp.source_stages);
+    if mcp.source_operations.busy() {
+        return Err(refusal("SOURCE_CAPTURE_IN_PROGRESS"));
+    }
+    if !mcp
+        .source_operations
+        .make_room(&mut mcp.source_stages)
+        .await
+    {
         return Err(refusal("SOURCE_CAPTURE_REPLAY_REQUIRED"));
     }
-    let capture = Arc::clone(source);
-    let paths = selection.additional_paths.clone();
-    let staged = tokio::task::spawn_blocking(move || {
-        let (file, details) = capture.stage(&paths, deadline).map_err(stage_failure)?;
-        StagedCapture::from_file(file, details)
-    })
-    .await
-    .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
-
-    let session = &mcp.session;
-    let registration = check.send(session.admit()).await?;
+    selection.check_attempt(&mcp.session, check).await?;
+    let registration = check.send(mcp.session.admit()).await?;
     let command = registration.command_id;
-    // Announce the receipt ID before the first write.
     dispatch(Some(command)).await?;
-    let (upload, put) = prepare_source_upload(
-        session,
-        &selection.project_id,
-        &selection.task_id,
-        staged,
-        check,
-    )
-    .await?;
-    let pending = PendingCapture {
-        selection,
-        registration,
-        upload,
-        signed: None,
-        expires_at: Instant::now() + REPLAY_WINDOW,
-    };
-    // A deadline can drop this future while PUT waits for the edge response.
-    mcp.source_stages.insert(command, pending);
-    match send_put(put, "SOURCE_UPLOAD_REFUSED", check).await {
-        Ok(()) => Ok(command),
-        Err(CaptureFailure::Upstream(error)) if error.uncertain() => {
-            Err(Error::Unknown(command).into())
-        }
-        Err(CaptureFailure::PutRefused(_, status)) if status.is_server_error() => {
-            Err(Error::Unknown(command).into())
-        }
-        Err(failure) => {
-            mcp.source_stages.remove(&command);
-            Err(failure)
-        }
-    }
+    let operation = Operation::start(&mcp.session, binding, source, selection, registration);
+    mcp.source_operations.insert(command, operation);
+    Ok(mcp
+        .source_operations
+        .wait(command, deadline, &mut mcp.source_stages)
+        .await)
 }
 
 async fn register_source(
@@ -423,7 +442,7 @@ async fn register_source(
     }
     let request = pending.signed.as_ref().expect("signed source registration");
     check
-        .send(request.send(session, "source_capture_register", &pending.registration))
+        .send(session.send_command("source_capture_register", request, &pending.registration))
         .await
         .map_err(Into::into)
 }

@@ -2,8 +2,8 @@ use super::*;
 use crate::commands::Digest;
 use crate::commands::mcp::{
     channel::{
-        BrokerIo, Disposition, RequestWindow, decode_frame, dispatch_acknowledgment, read_frame,
-        write_frame,
+        BrokerIo, Disposition, RequestWindow, StagedFile, decode_frame, dispatch_acknowledgment,
+        read_frame, write_frame,
     },
     tests::upload_retry::{
         PROOF, Reply, Request, in_flight, scripted_server, scripted_server_with,
@@ -29,7 +29,7 @@ fn binding(provider: &str, scope: &str) -> BrokerBinding {
     serde_json::from_value(json!({
         "provider": provider, "native_installation": "fixture-machine", "conversation": "fixture-conversation",
         "workspace_id": "fixture-workspace", "root_ref": "fixture-root", "root_fingerprint": "ab".repeat(32),
-        "binding_scope": scope, "roles": ["worker"], "capabilities": ["work_submit", "attachment_add"],
+        "binding_scope": scope, "roles": ["worker"], "capabilities": ["work_submit", "attachment_add", "task_get"],
     })).unwrap()
 }
 
@@ -64,11 +64,32 @@ fn child_sessions_and_workers_without_both_grants_cannot_capture() {
     let mut binding = root.clone();
     binding.parent_session = Some("fixture-parent".into());
     assert!(!source_enabled(&binding, &Host(true)));
-    for missing in ["work_submit", "attachment_add"] {
+    for missing in ["work_submit", "attachment_add", "task_get"] {
         let mut binding = root.clone();
         binding.capabilities.remove(missing);
         assert!(!source_enabled(&binding, &Host(true)));
     }
+}
+
+#[test]
+fn malformed_attempt_is_refused_before_dispatch() {
+    let mut request = capture_request(None);
+    request["params"]["arguments"]["attempt_id"] = json!("none");
+    let reply = parse_selection(&request, &json!(1))
+        .err()
+        .expect("invalid attempt accepted");
+    assert_eq!(structured(&reply)["error"]["code"], "INVALID_INPUT");
+}
+
+#[tokio::test]
+async fn noncurrent_attempt_is_refused_before_capture() {
+    let (session, requests) = scripted_server(vec![capture_ticket(Uuid::new_v4())]).await;
+    let mut mcp = Mcp::new(session);
+    let (reply, announced) = exchange(&mut mcp, None, Duration::from_secs(2)).await;
+    assert_eq!(structured(&reply)["error"]["code"], "STALE_CLAIM");
+    assert!(announced.is_none());
+    let requests = requests.await.unwrap();
+    assert_eq!(requests[0].path, "/v1/projects/project/tickets/task");
 }
 
 #[tokio::test]
@@ -169,9 +190,10 @@ async fn source_replays_registration_after_the_request_is_lost() {
 #[tokio::test]
 async fn source_resumes_when_put_stores_the_archive_but_loses_the_reply() {
     let fixture = CaptureFixture::new();
+    let (release, hold) = tokio::sync::oneshot::channel();
     let (session, requests) = scripted_server_with(|origin| {
         fixture
-            .start(origin, Reply::Hold)
+            .start(origin, Reply::CapturePut(hold, false))
             .into_iter()
             .chain([
                 Reply::Json(
@@ -185,10 +207,13 @@ async fn source_resumes_when_put_stores_the_archive_but_loses_the_reply() {
     })
     .await;
     let mut mcp = Mcp::new(session);
-    let (timeout, announced) = exchange(&mut mcp, None, Duration::from_millis(600)).await;
-    let command = returned_id(&timeout);
+    let (accepted, announced) = exchange(&mut mcp, None, Duration::from_millis(600)).await;
+    let command = accepted_id(&accepted);
     assert_eq!(announced, Some(command));
     assert_eq!(command, fixture.registration);
+    release.send(()).unwrap();
+    let outcome = operation(&mut mcp, "operation_wait", command, "project").await;
+    assert_eq!(returned_id(&outcome), command);
 
     let (unavailable, _) = exchange(&mut mcp, Some(command), Duration::from_secs(5)).await;
     assert_eq!(returned_id(&unavailable), command);
@@ -197,8 +222,45 @@ async fn source_resumes_when_put_stores_the_archive_but_loses_the_reply() {
     fixture.assert_registered(&reply);
     assert!(mcp.source_stages.is_empty());
     let requests = requests.await.unwrap();
-    fixture.assert_put(&requests[4]);
-    fixture.assert_commit(&requests[5]);
+    fixture.assert_put(&requests[5]);
+    fixture.assert_commit(&requests[6]);
+    fixture.assert_commit(&requests[7]);
+    fixture.assert_registration(&requests[8]);
+}
+
+#[tokio::test]
+async fn source_completes_after_the_call_returns_an_operation() {
+    let fixture = CaptureFixture::new();
+    let (release, hold) = tokio::sync::oneshot::channel();
+    let (session, requests) = scripted_server_with(|origin| {
+        fixture
+            .start(origin, Reply::CapturePut(hold, true))
+            .into_iter()
+            .chain([
+                fixture.published(),
+                fixture.registered(),
+                fixture.registered(),
+                fixture.registered(),
+            ])
+            .collect()
+    })
+    .await;
+    let mut mcp = Mcp::new(session);
+    let (reply, _) = exchange(&mut mcp, None, Duration::from_millis(600)).await;
+    let command = accepted_id(&reply);
+    let wrong = operation(&mut mcp, "operation_get", command, "other-project").await;
+    assert_eq!(structured(&wrong)["error"]["code"], "OPERATION_NOT_FOUND");
+    let running = operation(&mut mcp, "operation_get", command, "project").await;
+    assert_eq!(accepted_id(&running), command);
+    release.send(()).unwrap();
+    let finished = operation(&mut mcp, "operation_wait", command, "project").await;
+    fixture.assert_registered(&finished);
+    assert_eq!(structured(&finished)["wait"]["finished"], true);
+    let (replayed, _) = exchange(&mut mcp, Some(command), Duration::from_secs(2)).await;
+    fixture.assert_registered(&replayed);
+    let requests = requests.await.unwrap();
+    assert_eq!(requests.len(), 10);
+    fixture.assert_put(&requests[5]);
     fixture.assert_commit(&requests[6]);
     fixture.assert_registration(&requests[7]);
 }
@@ -246,9 +308,9 @@ async fn source_expired_proof_requires_a_fresh_capture_after_a_terminal_refusal(
     expired.assert_registration(&requests[4]);
     assert_eq!(requests[3].body["expires_at"], original_expiry);
     assert_eq!(requests[3].digest, requests[4].digest);
-    fresh.assert_put(&requests[9]);
-    fresh.assert_commit(&requests[10]);
-    fresh.assert_registration(&requests[11]);
+    fresh.assert_put(&requests[10]);
+    fresh.assert_commit(&requests[11]);
+    fresh.assert_registration(&requests[12]);
 }
 
 #[tokio::test]
@@ -287,7 +349,7 @@ async fn source_capture_capacity_recovers_after_pending_entries_expire() {
 
     let (reply, _) = exchange(&mut mcp, None, Duration::from_secs(5)).await;
     fresh.assert_registered(&reply);
-    assert_eq!(requests.await.unwrap().len(), entries.len() * 2 + 7);
+    assert_eq!(requests.await.unwrap().len(), entries.len() * 2 + 8);
 }
 
 fn put_ok() -> Reply {
@@ -310,7 +372,16 @@ async fn exchange_as(
     budget: Duration,
     host: SigningHost,
 ) -> (Value, Option<Uuid>) {
-    let request = capture_request(replay);
+    exchange_request(mcp, capture_request(replay), replay, budget, host).await
+}
+
+async fn exchange_request(
+    mcp: &mut Mcp,
+    request: Value,
+    replay: Option<Uuid>,
+    budget: Duration,
+    host: SigningHost,
+) -> (Value, Option<Uuid>) {
     let window = RequestWindow {
         id: request["id"].clone(),
         replay,
@@ -332,6 +403,28 @@ async fn exchange_as(
     let (reply, disposition) = reply.unwrap().unwrap();
     assert!(disposition == Disposition::Continue);
     (reply, announced)
+}
+
+async fn operation(mcp: &mut Mcp, name: &str, command: Uuid, project: &str) -> Value {
+    let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":name,"arguments":{"project_id":project,"operation_id":command}
+    }});
+    exchange_request(
+        mcp,
+        request,
+        None,
+        Duration::from_secs(2),
+        SigningHost("2026-12-09T17:01:00Z"),
+    )
+    .await
+    .0
+}
+
+fn accepted_id(reply: &Value) -> Uuid {
+    let data = structured(reply);
+    assert_eq!(data["command_outcome"], "accepted");
+    assert_eq!(data["operation_id"], data["command_id"]);
+    serde_json::from_value(data["operation_id"].clone()).unwrap()
 }
 
 async fn acknowledge(shim: &mut BufReader<tokio::io::DuplexStream>) -> Option<Uuid> {
@@ -385,6 +478,7 @@ struct CaptureFixture {
 }
 
 const REGISTRATION_PROOF: &str = "fixture-registration-admission";
+const ATTEMPT: Uuid = uuid::uuid!("42d2043a-895a-4976-8d60-b0811409e105");
 const ARCHIVE: &[u8] = include_bytes!("../source_upload/archive.fixture");
 
 impl CaptureFixture {
@@ -453,7 +547,7 @@ impl CaptureFixture {
         [self.registration_admission(), admission(self.commit, PROOF)]
     }
 
-    fn start(&self, origin: &str, put: Reply) -> [Reply; 5] {
+    fn start(&self, origin: &str, put: Reply) -> [Reply; 6] {
         let mut reserved = self.object.clone();
         reserved["state"] = json!("reserved");
         reserved["upload_id"] = json!(self.upload);
@@ -466,6 +560,7 @@ impl CaptureFixture {
             }
         });
         [
+            capture_ticket(ATTEMPT),
             self.registration_admission(),
             admission(self.reservation, PROOF),
             Reply::Json(
@@ -565,11 +660,20 @@ fn admission(command: Uuid, proof: &str) -> Reply {
 
 fn capture_request(command: Option<Uuid>) -> Value {
     let mut request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":SOURCE_TOOL,
-        "arguments":{"project_id":"project","task_id":"task","attempt_id":"attempt",
+        "arguments":{"project_id":"project","task_id":"task","attempt_id":ATTEMPT,
                      "ticket_revision":1,"attempt_revision":1}
     }});
     if let Some(command) = command {
         request["params"]["_meta"][super::super::super::COMMAND_ID] = json!(command);
     }
     request
+}
+
+fn capture_ticket(attempt: Uuid) -> Reply {
+    Reply::Json(
+        "200 OK",
+        json!({"data":{
+            "id":"task","project_id":"project","active_attempt_id":attempt,"revision":1,
+        }}),
+    )
 }

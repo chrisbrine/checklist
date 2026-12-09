@@ -49,6 +49,14 @@ earlier versions and hashes.
    quarantine it and create a new key for any authorized retry. Expired staging is
    retired only by exact locator after the cleanup fence proves no live commit,
    transfer deadline or reconciliation can still use it.
+
+   When quota blocks a fresh machine source capture, check the latest eligible reservation
+   for the same ticket, issuer authority, name, size and digest. Check only an
+   admitted staging key whose transfer ended or reached its deadline. A trusted
+   object lookup must confirm the key is absent. Under the project quota and
+   object fences, recheck the reservation and exclude queued or running commits.
+   Quarantine the old reservation and reserve a fresh key in one transaction.
+   Keep a present key or an inconclusive lookup eligible for ordinary commit.
 2. Commit claims the intent, verifies exact staged bytes and creates a server-only
    copy intent for the reserved immutable final key. Check source exact locator,
    length and SHA-256 and independently verify the final copy. Recheck authorization,

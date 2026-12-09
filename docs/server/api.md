@@ -1325,8 +1325,12 @@ siblings can complete independently under the batch policy.
 
 #### Machine source evidence
 
-The native broker captures the whole enrolled Git root for a live, top-level
-implementation claim. It uses the normal ticket-scoped upload reservation and
+The native broker captures the enrolled Git worktree for a live, top-level
+implementation claim. The archive contains tracked files and deletions, nonignored
+untracked files, and explicitly selected additional paths. It excludes the Git
+object database. The broker requires `task_get`, `attachment_add` and `work_submit`
+access. An invalid UUID gives `INVALID_INPUT`. A different active attempt gives
+`STALE_CLAIM`. Both checks run before staging or upload. The broker uses the normal ticket-scoped upload reservation and
 commit with `kind=source_capture` and a new object series. A `source_capture` object may be up to 1 GiB (1,073,741,824 bytes) and the capture up to 50,000 files; every other object kind keeps its own limit (500 MiB, project icons 5 MiB). A larger capture gives `SOURCE_LIMIT_EXCEEDED` before upload; a larger reservation or registration is refused. The archive bytes
 move only through the object transfer edge. The broker then sends
 `POST /v1/commands/source_capture_register` with an agent bearer, command
@@ -1343,8 +1347,17 @@ repository. The archive SHA-256 covers the uploaded bytes. The source SHA-256
 covers the canonical catalog and its file hashes. A receipt returns
 `capture_id`, `sha256`, `archive_attachment_id`, `archive_object_version`
 and `archive_sha256`. A replay of the same admitted command returns its
-receipt. If `work_source_capture` reports an unknown outcome or an in-flight
-transfer, repeat the original selection on the same broker channel.
+receipt. If the capture is still running near the MCP cutoff, the broker returns
+`command_outcome:"accepted"` with the registration ID as both `command_id` and
+`operation_id`. The broker continues staging, upload, publication and registration
+for up to four minutes. Read it with `operation_get` or `operation_wait` on the
+same broker channel, using the original project ID. A wait timeout leaves the
+capture running. A closed channel cancels further broker requests. A helper that
+already started can run until its stage deadline. After registration reaches the
+server, its command receipt is available through the server.
+
+If `work_source_capture` reports an unknown outcome or an in-flight transfer,
+repeat the original selection on the same broker channel.
 Set `params._meta["checklist/command-id"]` to the returned registration ID.
 Once the broker starts the PUT, it keeps the upload and registration admissions
 for up to five minutes. On replay, the upload commit checks the stored object

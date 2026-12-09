@@ -20,6 +20,7 @@ checklist-store-runtime = { path = "../checklist-store-runtime" }
 serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 sqlx = { workspace = true, features = ["uuid"] }
+tokio.workspace = true
 uuid = { workspace = true, features = ["serde"] }
 
 [lints]

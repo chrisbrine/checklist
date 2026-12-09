@@ -2,6 +2,32 @@ use super::*;
 use tokio::io::{AsyncWriteExt, BufReader};
 
 #[tokio::test]
+async fn cancelled_source_dispatch_allows_started_renewal_to_settle() {
+    let (mut peer, broker) = tokio::io::duplex(1024);
+    let (reader, mut writer) = tokio::io::split(broker);
+    let mut reader = BufReader::new(reader);
+    let mut io = BrokerIo::new(&mut reader, &mut writer);
+    let (issued, started) = oneshot::channel();
+    let (settle, response) = oneshot::channel();
+    let renewal = async {
+        issued.send(()).unwrap();
+        response.await.unwrap();
+        Ok(())
+    };
+    let drive = async {
+        started.await.unwrap();
+        write_frame(&mut peer, &cancel_request(&json!(1)))
+            .await
+            .unwrap();
+        settle.send(()).unwrap();
+    };
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let id = json!(1);
+    let (result, ()) = tokio::join!(io.before_renewal(&id, deadline, renewal), drive);
+    assert!(matches!(result.unwrap(), BeforeDispatch::Cancelled));
+}
+
+#[tokio::test]
 async fn terminal_refresh_closes_idle_live_binding_without_waiting_for_stdin() {
     let (_sender, receiver) = tokio::io::duplex(1024);
     let mut reader = BufReader::new(receiver);

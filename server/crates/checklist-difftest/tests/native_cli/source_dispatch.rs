@@ -57,7 +57,12 @@ async fn exercise() {
         .unwrap();
     let mut binding = native_binding();
     binding.binding_scope = "codex_cli".into();
-    binding.capabilities = ["work_submit".into(), "attachment_add".into()].into();
+    binding.capabilities = [
+        "work_submit".into(),
+        "attachment_add".into(),
+        "task_get".into(),
+    ]
+    .into();
     binding.roles = ["worker".into()].into();
 
     // The unextended broker takes the old forwarding path with the same arguments.
@@ -230,8 +235,8 @@ async fn test_peer(
     let id = json!(2);
     let mut request = json!({"id":id,"jsonrpc":"2.0","method":"tools/call","params":{
         "name":"work_source_capture","arguments":{
-            "project_id":"synthetic","task_id":"ticket","attempt_id":"attempt",
-            "ticket_revision":1,"attempt_revision":0,
+            "project_id":"synthetic","task_id":"ticket","attempt_id":"none",
+            "ticket_revision":1,"attempt_revision":1,
         }
     }});
     channel::stamp_deadline(&mut request, Instant::now() + Duration::from_secs(5)).unwrap();

@@ -1,0 +1,50 @@
+use super::super::StagedFile;
+use serde_json::Value;
+use std::{io, sync::Arc};
+use tokio::time::Instant;
+use uuid::Uuid;
+
+/// File and Git capture from the broker's proved local workspace.
+pub trait SourceCapture: Send + Sync + 'static {
+    fn git_capture_available(&self) -> bool {
+        true
+    }
+    fn stage(&self, _paths: &[String], _deadline: Instant) -> io::Result<(StagedFile, Value)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    /// Additional local workspace check when the supervisor callback cannot
+    /// perform it. The callback always verifies the pinned native binding.
+    fn verify_launch(&self) -> io::Result<()> {
+        Ok(())
+    }
+    /// Verify the native binding of an operation after its MCP request returns.
+    fn verify_capture(&self) -> io::Result<()> {
+        self.verify_launch()
+    }
+    /// Verify any host-authored metadata needed by this native channel.
+    fn verify_native_request(&self, _method: &str, _frame: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn sign(
+        &self,
+        _project: &str,
+        _command: Uuid,
+        _proof: &str,
+        _report: Value,
+    ) -> io::Result<Value> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    fn stage_file(
+        &self,
+        _path: &str,
+        _limit: u64,
+        _deadline: Instant,
+    ) -> io::Result<(StagedFile, u64, String)> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+}
+
+pub struct ChannelOptions<'a> {
+    pub verified_workspace: Option<&'a str>,
+    pub source: Option<Arc<dyn SourceCapture>>,
+}

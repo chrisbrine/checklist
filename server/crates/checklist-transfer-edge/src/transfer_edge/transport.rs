@@ -1,7 +1,7 @@
 use super::{CHUNK_BYTES, Error};
 use rustls::{ServerConfig, ServerConnection};
 use std::{
-    io::{self, Read, Write},
+    io::{self, BufRead, Read, Write},
     ops::Range,
     os::fd::{AsRawFd, RawFd},
     sync::Arc,
@@ -16,6 +16,7 @@ use tokio::{
 mod tests;
 
 const SOCKET_BYTES: usize = 10 * 1024;
+const GARAGE_PUT_PENDING: usize = 18 * 1024;
 #[cfg(test)]
 pub(super) static PEAK_OUTPUT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
@@ -33,16 +34,33 @@ pub(super) enum Drain {
 
 pub(super) struct Socket {
     stream: TcpStream,
+    output_limit: usize,
 }
 
 impl Socket {
     pub(super) fn new(stream: TcpStream) -> Result<Self, Error> {
+        Self::with_output_limit(stream, SOCKET_BYTES)
+    }
+
+    pub(super) fn garage(stream: TcpStream, put: bool) -> Result<Self, Error> {
+        let limit = if put {
+            GARAGE_PUT_PENDING
+        } else {
+            SOCKET_BYTES
+        };
+        Self::with_output_limit(stream, limit)
+    }
+
+    fn with_output_limit(stream: TcpStream, output_limit: usize) -> Result<Self, Error> {
         stream.set_nodelay(true).map_err(|_| Error::Closed)?;
-        let socket = Self { stream };
+        let socket = Self {
+            stream,
+            output_limit,
+        };
         set_socket(
             socket.fd(),
             libc::SO_SNDBUF,
-            &((SOCKET_BYTES / 2) as libc::c_int),
+            &((output_limit / 2) as libc::c_int),
         )?;
         // Arm abortive close before the first possible socket send. An authority
         // failure, timeout or lost task can then discard unsent data on drop.
@@ -72,7 +90,15 @@ impl Socket {
     }
 
     pub(super) async fn wait_output(&self) -> Result<(), Error> {
-        while self.pending()? > SOCKET_BYTES - TLS_BYTES {
+        self.wait_output_for(TLS_BYTES).await
+    }
+
+    pub(super) async fn wait_output_for(&self, bytes: usize) -> Result<(), Error> {
+        let allowance = self
+            .output_limit
+            .checked_sub(bytes)
+            .ok_or(Error::Unavailable)?;
+        while self.pending()? > allowance {
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         self.stream.writable().await.map_err(|_| Error::Closed)
@@ -88,7 +114,7 @@ impl Socket {
 
     fn try_bounded(&self, buf: &[u8]) -> io::Result<usize> {
         let pending = self.pending().map_err(io::Error::other)?;
-        let bytes = buf.len().min(SOCKET_BYTES.saturating_sub(pending));
+        let bytes = buf.len().min(self.output_limit.saturating_sub(pending));
         if bytes == 0 {
             return Err(io::ErrorKind::WouldBlock.into());
         }
@@ -96,7 +122,7 @@ impl Socket {
         #[cfg(test)]
         if let Ok(n) = result {
             PEAK_OUTPUT.fetch_max(pending + n, std::sync::atomic::Ordering::Relaxed);
-            assert!(pending + n <= SOCKET_BYTES);
+            assert!(pending + n <= self.output_limit);
         }
         result
     }
@@ -260,20 +286,43 @@ impl Client {
     }
 
     pub(super) async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-        loop {
-            if self.plaintext > 0 {
-                let n = self.tls.reader().read(buf).map_err(|_| Error::Closed)?;
-                self.plaintext -= n;
-                return Ok(n);
-            }
-            if self.peer_closed || !self.poll_record().await? {
-                return Ok(0);
-            }
-            // This profile emits no unsolicited post-handshake traffic. Never flush it on read.
-            if self.wants_write() {
-                return Err(Error::BadRequest);
-            }
+        if !self.fill_plaintext().await? {
+            return Ok(0);
         }
+        let n = self.tls.reader().read(buf).map_err(|_| Error::Closed)?;
+        self.plaintext -= n;
+        Ok(n)
+    }
+
+    pub(super) async fn upload_chunk(&mut self) -> Result<&[u8], Error> {
+        if !self.fill_plaintext().await? {
+            return Ok(&[]);
+        }
+        self.tls
+            .reader()
+            .into_first_chunk()
+            .map_err(|_| Error::Closed)
+    }
+
+    pub(super) fn consume_upload(&mut self, bytes: usize) {
+        self.tls.reader().consume(bytes);
+        self.plaintext -= bytes;
+    }
+
+    async fn fill_plaintext(&mut self) -> Result<bool, Error> {
+        while self.plaintext == 0 && self.receive_record().await? {}
+        Ok(self.plaintext != 0)
+    }
+
+    async fn receive_record(&mut self) -> Result<bool, Error> {
+        if self.peer_closed || !self.poll_record().await? {
+            return Ok(false);
+        }
+        // This profile emits no unsolicited post-handshake traffic. Never flush it on read.
+        if self.wants_write() {
+            return Err(Error::BadRequest);
+        }
+        Ok(true)
     }
 
     async fn poll_record(&mut self) -> Result<bool, Error> {

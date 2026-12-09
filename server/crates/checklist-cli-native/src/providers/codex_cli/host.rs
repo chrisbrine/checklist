@@ -118,6 +118,10 @@ impl BrokerSource {
 }
 
 impl SourceCapture for BrokerSource {
+    fn verify_capture(&self) -> io::Result<()> {
+        self.verify_staging()
+    }
+
     fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
         // A timed-out blocking task may still be unwinding a Git scan.
         let _staging = self

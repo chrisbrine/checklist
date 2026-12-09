@@ -45,7 +45,8 @@ impl Authority {
     ) -> Result<Self, Error> {
         let mut config = PgConnectOptions::from_str(database)
             .map_err(|_| Error::Unavailable)?
-            .disable_statement_logging();
+            .disable_statement_logging()
+            .options([("statement_timeout", "1500ms")]);
         let loopback = config
             .get_host()
             .parse::<IpAddr>()
@@ -59,6 +60,7 @@ impl Authority {
         let pool = PgPoolOptions::new()
             .max_connections(2)
             .min_connections(2)
+            .test_before_acquire(false)
             .acquire_timeout(Duration::from_secs(2))
             .connect_with(config)
             .await
@@ -87,8 +89,10 @@ impl Authority {
     }
 
     async fn begin(&self) -> Result<Transaction<'static, Postgres>, Error> {
-        let tx = self.pool.begin_with("BEGIN READ WRITE").await?;
-        bounded(tx).await
+        self.pool
+            .begin_with("BEGIN READ WRITE")
+            .await
+            .map_err(Into::into)
     }
 
     async fn installation(&self, tx: &mut Transaction<'_, Postgres>) -> Result<i64, Error> {
@@ -122,12 +126,11 @@ impl Authority {
             .admission_lane
             .try_acquire()
             .map_err(|_| Error::Capacity)?;
-        let tx = self
+        let mut tx = self
             .pool
             .try_begin_with("BEGIN READ WRITE")
             .await?
             .ok_or(Error::Capacity)?;
-        let mut tx = bounded(tx).await?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(CAPACITY_LOCK)
             .execute(&mut *tx)
@@ -170,8 +173,30 @@ impl Authority {
     ) -> Result<T, Error> {
         // The transport's absolute deadline also covers pool wait, lock wait and commit.
         let mut tx = self.begin().await?;
-        let epoch = self.installation(&mut tx).await?;
-        let current = lock_grant(&mut tx, admission.grant.id, epoch, self.incarnation).await?;
+        if admission.grant.put {
+            admission
+                .grant
+                .lock_upload(&mut tx, self.server_id, self.incarnation, admission.id)
+                .await?;
+        } else {
+            self.lock_read(&mut tx, admission).await?;
+        }
+        if Instant::now() >= admission.deadline {
+            return Err(Error::Deadline);
+        }
+        let result = handoff();
+        // A commit error stops the transfer. It cannot release a pending capacity charge.
+        tx.commit().await?;
+        result
+    }
+
+    async fn lock_read(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        admission: &Admission,
+    ) -> Result<(), Error> {
+        let epoch = self.installation(tx).await?;
+        let current = lock_grant(tx, admission.grant.id, epoch, self.incarnation).await?;
         if !current.same_transfer(&admission.grant) {
             return Err(Error::Forbidden);
         }
@@ -183,17 +208,10 @@ impl Authority {
         )
         .bind(admission.id)
         .bind(admission.grant.id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?
         .ok_or(Error::Forbidden)?;
-        current.check_reservation(&mut tx, deadline).await?;
-        if Instant::now() >= admission.deadline {
-            return Err(Error::Deadline);
-        }
-        let result = handoff();
-        // A commit error stops the transfer. It cannot release a pending capacity charge.
-        tx.commit().await?;
-        result
+        current.check_reservation(tx, deadline).await
     }
 
     pub(super) async fn end(&self, admission: &Admission) -> Result<(), Error> {
@@ -210,15 +228,6 @@ impl Authority {
         .await?;
         Ok(())
     }
-}
-
-async fn bounded(
-    mut tx: Transaction<'static, Postgres>,
-) -> Result<Transaction<'static, Postgres>, Error> {
-    sqlx::query("SET LOCAL statement_timeout = '1500ms'")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
 }
 
 async fn check_capacity(

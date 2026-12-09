@@ -130,7 +130,7 @@ impl Registry {
             ordinary = ordinary.merge(checklist_api::object_routes::router(
                 identity.clone(),
                 config.pool.clone(),
-                object.objects.clone(),
+                (object.objects.clone(), object.maintenance.clone()),
                 *respond,
                 &config.cursor_key,
                 self.0.reserve,

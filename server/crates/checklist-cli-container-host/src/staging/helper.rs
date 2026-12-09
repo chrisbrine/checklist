@@ -34,7 +34,8 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 /// The request and report limit. A source report holds instruction refs of up to 32 KiB.
 const FRAME_LIMIT: u64 = 64 * 1024;
 const WORKSPACE_FD: i32 = 3;
-const BUDGET_CAP_MS: u64 = 46_000;
+const FILE_BUDGET_MS: u64 = 46_000;
+const SOURCE_BUDGET_MS: u64 = 240_000;
 /// The helper's own alarm ends it this long after its budget.
 const ALARM_MARGIN_MS: u64 = 1_000;
 /// The root host waits this long after the budget, then kills and reaps the helper.
@@ -84,8 +85,8 @@ enum Job {
 impl Job {
     fn limits(&self) -> ((u32, u32), u64) {
         match self {
-            Self::File(request) => (request.user, request.budget_ms),
-            Self::Source(request) => (request.user, request.budget_ms),
+            Self::File(request) => (request.user, request.budget_ms.min(FILE_BUDGET_MS)),
+            Self::Source(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
         }
     }
 }
@@ -135,9 +136,7 @@ fn exchange(
         Some(mut stdin) => stdin.write_all(&encoded),
         None => Err(access()),
     };
-    let budget = sent
-        .as_ref()
-        .map_or(0, |()| budget_ms.min(BUDGET_CAP_MS) + WAIT_MARGIN_MS);
+    let budget = sent.as_ref().map_or(0, |()| budget_ms + WAIT_MARGIN_MS);
     let finished = wait::finish(&mut child, Duration::from_millis(budget));
     let status = match sent.and(finished) {
         Ok(status) => status,
@@ -240,7 +239,7 @@ fn stage() -> io::Result<Report> {
     }
     let job: Job = serde_json::from_slice(&bytes).map_err(|_| access())?;
     let (user, budget_ms) = job.limits();
-    let alarm = budget_ms.min(BUDGET_CAP_MS) + ALARM_MARGIN_MS;
+    let alarm = budget_ms + ALARM_MARGIN_MS;
     // SAFETY: alarm only arms this process's timer. Its SIGALRM ends the helper, and the
     // timer stays across the credential change, so no capability is needed for it.
     unsafe { libc::alarm(u32::try_from(alarm.div_ceil(1000)).unwrap_or(u32::MAX)) };
@@ -307,7 +306,7 @@ fn capture(
         return Err(access());
     }
     let relative = selector("", &request.path)?;
-    let live = budget(request.budget_ms);
+    let live = budget(request.budget_ms.min(FILE_BUDGET_MS));
     let resolve = libc::RESOLVE_BENEATH | libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
     let flags = libc::O_PATH | libc::O_NOFOLLOW;
     let pinned =
@@ -383,10 +382,10 @@ fn fingerprint(seen: &std::fs::Metadata) -> [i128; 9] {
     ]
 }
 
-/// A check that fails with `SOURCE_CAPTURE_TIMEOUT` once `budget_ms` (capped) has passed.
+/// A check that fails with `SOURCE_CAPTURE_TIMEOUT` once the job budget has passed.
 fn budget(budget_ms: u64) -> impl Fn() -> io::Result<()> {
     let start = Instant::now();
-    let budget = Duration::from_millis(budget_ms.min(BUDGET_CAP_MS));
+    let budget = Duration::from_millis(budget_ms);
     move || {
         if start.elapsed() < budget {
             Ok(())

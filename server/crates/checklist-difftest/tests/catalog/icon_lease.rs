@@ -76,7 +76,7 @@ async fn start_component(fixture: &Fixture) -> (SocketAddr, JoinHandle<()>) {
     let router = checklist_api::object_routes::router(
         fixture.service.clone(),
         fixture.pool.clone(),
-        Arc::new(component_objects(fixture)),
+        component_objects(fixture),
         |_, body| Json(body.clone()).into_response(),
         &[0; 32],
         |_, _| None,
@@ -100,7 +100,7 @@ async fn catalog_row(fixture: &Fixture) -> Value {
         .clone()
 }
 
-fn component_objects(fixture: &Fixture) -> Objects {
+fn component_objects(fixture: &Fixture) -> (Arc<Objects>, Arc<Maintenance>) {
     let buckets = BucketNames::new("synthetic-icons", "synthetic-exports").unwrap();
     let maintenance = Maintenance::new(
         MaintenanceEndpoint {
@@ -122,7 +122,8 @@ fn component_objects(fixture: &Fixture) -> Objects {
         buckets.clone(),
     )
     .unwrap();
-    Objects::new(buckets, maintenance, Some(signer))
+    let objects = Objects::new(buckets, maintenance.clone(), Some(signer));
+    (Arc::new(objects), Arc::new(maintenance))
 }
 
 struct SeededIcon {

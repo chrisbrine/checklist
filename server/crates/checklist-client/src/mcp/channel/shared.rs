@@ -62,12 +62,17 @@ impl SharedEnrollment {
         deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
         let binding = self.enrolled.binding.clone();
-        let due = Instant::now() >= self.refresh_at;
+        let due = Instant::now() >= self.refresh_at
+            || (!self.mcp.source_operations.busy()
+                && self
+                    .source
+                    .as_ref()
+                    .is_some_and(|source| source::source_enabled(&binding, source.as_ref()))
+                && source::source_refresh_needed(&request, self.refresh_at));
         let outcome = if due {
             let mut check = LiveBinding::new(self.source.as_ref(), &mut verify);
             let renewal = renew(machine, &mut self.enrolled, &binding, &mut check);
-            io.before_dispatch(&request["id"], deadline, renewal)
-                .await?
+            io.before_renewal(&request["id"], deadline, renewal).await?
         } else {
             BeforeDispatch::Finished(Ok(()))
         };
@@ -79,8 +84,10 @@ impl SharedEnrollment {
             }
             BeforeDispatch::Finished(Ok(())) => {}
             BeforeDispatch::Cancelled => {
+                update_session(&mut self.mcp, &self.enrolled);
+                self.refresh_at = refresh_deadline(&self.enrolled);
                 let reply = cancelled(request["id"].clone());
-                return Ok(Some((reply, Disposition::Revoked)));
+                return Ok(Some((reply, Disposition::Continue)));
             }
             _ => return Ok(Some((refresh_failure(&request), Disposition::Revoked))),
         }
@@ -101,6 +108,27 @@ impl SharedEnrollment {
 }
 
 impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
+    pub(super) async fn before_renewal(
+        &mut self,
+        id: &Value,
+        deadline: Instant,
+        renewal: impl Future<Output = io::Result<()>>,
+    ) -> io::Result<BeforeDispatch<io::Result<()>>> {
+        let mut renewal = pin!(renewal);
+        match self.before_dispatch(id, deadline, &mut renewal).await? {
+            BeforeDispatch::Cancelled => Ok(
+                match checklist_client_transport::frames::while_shim_idle(self.reader, renewal)
+                    .await
+                {
+                    Some(Ok(())) => BeforeDispatch::Cancelled,
+                    Some(error) => BeforeDispatch::Finished(error),
+                    None => BeforeDispatch::Closed,
+                },
+            ),
+            other => Ok(other),
+        }
+    }
+
     pub fn new(reader: &'a mut R, writer: &'a mut W) -> Self {
         Self {
             reader,

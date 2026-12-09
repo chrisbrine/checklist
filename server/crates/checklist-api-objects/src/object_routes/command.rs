@@ -1,3 +1,4 @@
+mod interrupted;
 mod projection;
 mod staged;
 mod wire;
@@ -14,6 +15,7 @@ use axum::{
     response::Response,
 };
 use checklist_object_operations::{
+    backend::Maintenance,
     reads::Read,
     uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
     versions::{Issuer, Objects, attachment_changes::Update},
@@ -179,6 +181,7 @@ impl ObjectCommands {
             args: &command.args,
             mutation,
             proof_digest: proof_digest.clone(),
+            maintenance: None,
         })
         .await?;
         let issuer = caller.issuer(command.intent.capability(), command.intent.writes());
@@ -210,7 +213,17 @@ pub(super) async fn handle(routes: Routes, action: Action, request: Request) -> 
             )
             .await
         }
-        action => admit(&commands.identity, &commands.objects, action, &parts, body).await,
+        action => {
+            admit(
+                &commands.identity,
+                &commands.objects,
+                action,
+                &parts,
+                body,
+                Some(&routes.maintenance),
+            )
+            .await
+        }
     };
     let result = match admitted {
         Ok(admitted) => respond_to_admission(&routes, &parts.extensions, admitted).await,
@@ -316,6 +329,7 @@ async fn admit<'a>(
     action: Action,
     parts: &'a Parts,
     body: Body,
+    maintenance: Option<&Maintenance>,
 ) -> Result<Admitted<'a>, Failure> {
     let caller = Caller::authenticate(identity, &parts.headers).await?;
     let (command_wire, command, project, normalized) = command_input(&action, parts, body).await?;
@@ -354,6 +368,7 @@ async fn admit<'a>(
             signature: signature.as_ref(),
         },
         proof_digest: proof_digest.clone(),
+        maintenance,
     })
     .await?;
     Ok(Admitted {
@@ -381,6 +396,7 @@ pub async fn admit_commit<'a>(
         Action::Commit(project, upload),
         parts,
         body,
+        None,
     )
     .await
 }

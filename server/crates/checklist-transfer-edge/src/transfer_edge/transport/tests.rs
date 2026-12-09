@@ -7,19 +7,45 @@ use tokio::{io::AsyncWriteExt, net::TcpListener, time::timeout};
 
 #[tokio::test]
 async fn full_tls_records_preserve_ciphertext_left_in_the_socket_read() {
+    let records = [
+        &[0x51; 16 * 1024][..],
+        &[0x62; 100][..],
+        &[0x72; 16 * 1024][..],
+    ];
+    let (mut client, _writer) = client_with_records(&records).await;
+    let expected = records.concat();
+    timeout(
+        Duration::from_secs(1),
+        receive_records(&mut client, &expected),
+    )
+    .await
+    .expect("records did not drain");
+}
+
+#[tokio::test]
+async fn upload_borrows_a_full_tls_record_and_preserves_the_buffered_tail() {
+    let record = [0x51; 16 * 1024];
+    let (mut client, _writer) = client_with_records(&[&record, &[0x62]]).await;
+    assert_eq!(client.upload_chunk().await.unwrap(), record);
+    client.consume_upload(record.len() - 1);
+    let mut last = [0];
+    assert_eq!(client.receive(&mut last).await.unwrap(), 1);
+    assert_eq!(last, [0x51]);
+    assert!(client.has_buffered_plaintext().unwrap());
+    assert_eq!(client.upload_chunk().await.unwrap(), [0x62]);
+}
+
+async fn client_with_records(records: &[&[u8]]) -> (Client, TcpStream) {
     let (mut peer, tls) = connected_tls();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut writer = TcpStream::connect(listener.local_addr().unwrap())
         .await
         .unwrap();
     let (stream, _) = listener.accept().await.unwrap();
-    let mut client = Client::new(Socket { stream }, tls);
-    let records = [
-        &[0x51; 16 * 1024][..],
-        &[0x62; 100][..],
-        &[0x72; 16 * 1024][..],
-    ];
-    let expected = records.concat();
+    let socket = Socket {
+        stream,
+        output_limit: SOCKET_BYTES,
+    };
     for record in records {
         peer.writer().write_all(record).unwrap();
     }
@@ -28,13 +54,7 @@ async fn full_tls_records_preserve_ciphertext_left_in_the_socket_read() {
         peer.write_tls(&mut encrypted).unwrap();
     }
     writer.write_all(&encrypted).await.unwrap();
-
-    timeout(
-        Duration::from_secs(1),
-        receive_records(&mut client, &expected),
-    )
-    .await
-    .expect("records did not drain");
+    (Client::new(socket, tls), writer)
 }
 
 async fn receive_records(client: &mut Client, expected: &[u8]) {

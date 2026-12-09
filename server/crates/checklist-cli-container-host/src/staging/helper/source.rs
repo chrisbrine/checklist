@@ -63,7 +63,7 @@ pub(super) fn capture(
     output: &mut File,
 ) -> io::Result<CapturedSource> {
     credentials_match(request.user, ids)?;
-    let live = budget(request.budget_ms);
+    let live = budget(request.budget_ms.min(super::SOURCE_BUDGET_MS));
     let path = Path::new(&request.workspace_path);
     let workspace = BoundWorkspace::from_pinned_root(path, request.pin)?;
     stage_into(&workspace, &request.additional_paths, output, live)
