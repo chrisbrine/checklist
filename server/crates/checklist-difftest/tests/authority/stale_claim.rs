@@ -1,7 +1,8 @@
 use super::*;
-use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal};
+use checklist_store_admission::{CommandOutcome, Receipt, ReceiptBody, ReceiptOutcome, Terminal};
 use checklist_store_identity_service::assembly::compatibility::CompatibilityWrite;
 use checklist_store_projects::Actor;
+use checklist_store_runtime::identity::Mutation;
 use checklist_store_runtime::review;
 
 pub(super) const TASK: &str = "stale-claim";
@@ -51,13 +52,53 @@ async fn assert_replacement_claim(c: &Case, first: &Value, fresh: &Value) {
 pub(crate) async fn pending_policy_survives_recovery() {
     let mut c = Case::new().await;
     let prior = fence_claim_with_pending_policy(&mut c).await;
-    let fresh = takeover(&c, &json!(3)).await;
+    let fresh = replay_pending_takeover(&c).await;
     assert_eq!(fresh["pending_policy_revision"], 2);
     assert_eq!(c.history(&prior).await["state"], "taken_over");
     assert_policy_needs_checkpoint(&c, &fresh).await;
     assert_policy_needs_acknowledgment(&c, &fresh).await;
     submit(&c, &fresh).await.unwrap();
     assert_eq!(c.history(&fresh).await["state"], "submitted");
+}
+
+async fn replay_pending_takeover(c: &Case) -> Value {
+    c.fixture.store.prepare_event_window().await.unwrap();
+    let service = &c.fixture.service;
+    let access = &c.agents[0].session.access_token;
+    let admission = service.mint(access, Audience::Agent).await.unwrap();
+    let command_id = admission.command_id.to_string();
+    let args = takeover_args(&json!(3));
+    let invoke = || {
+        service.write_workflow(
+            access,
+            PROJECT,
+            "work_takeover",
+            &args,
+            Mutation {
+                command_id: &command_id,
+                admission: Some(admission.proof()),
+                signature: None,
+            },
+        )
+    };
+
+    let committed = id(&takeover_result(invoke().await.unwrap())).to_owned();
+    let replay = invoke().await.unwrap();
+    assert_eq!(replay.command_id, command_id);
+    let recovered = takeover_result(replay);
+    assert_eq!(id(&recovered), committed);
+    assert!(recovered["claim_token"].is_string());
+    recovered
+}
+
+fn takeover_result(receipt: Receipt) -> Value {
+    match receipt.outcome {
+        ReceiptOutcome::Terminal(Terminal::Success(ReceiptBody::Inline(value))) => value,
+        ReceiptOutcome::Terminal(Terminal::Failure { code, .. }) => {
+            panic!("takeover refused: {code}")
+        }
+        _ => panic!("expected a terminal takeover reply"),
+    }
 }
 
 async fn fence_claim_with_pending_policy(c: &mut Case) -> Value {
@@ -172,11 +213,14 @@ pub(super) async fn acknowledge(c: &Case, claim: &Value) -> Result<Value, ReadEr
 }
 
 async fn takeover(c: &Case, revision: &Value) -> Value {
-    let args = json!({"task_id":TASK,"expected_revision":revision,
-        "reason":"Recover work after restarting this conversation"});
-    c.command(0, PROJECT, "work_takeover", args, None)
+    c.command(0, PROJECT, "work_takeover", takeover_args(revision), None)
         .await
         .unwrap()
+}
+
+fn takeover_args(revision: &Value) -> Value {
+    json!({"task_id":TASK,"expected_revision":revision,
+        "reason":"Recover work after restarting this conversation"})
 }
 
 pub(super) async fn reenroll(c: &mut Case, index: usize) {

@@ -47,6 +47,9 @@ fn approval() -> MachineApproval {
     approval.workspaces[0]
         .capabilities
         .insert("session_inbox".into());
+    approval.workspaces[0]
+        .capabilities
+        .insert("work_takeover".into());
     let mut secondary = approval.workspaces[0].clone();
     secondary.project_id = OTHER_PROJECT.into();
     secondary.id = "secondary-root".into();
@@ -59,6 +62,7 @@ fn authority_binding(n: usize, installation: String) -> BrokerBinding {
     let mut binding = native_binding();
     binding.roles.insert("reviewer".into());
     binding.capabilities.insert("session_inbox".into());
+    binding.capabilities.insert("work_takeover".into());
     binding.conversation = format!("authority-conversation-{n}");
     binding.native_installation = installation;
     if n == 4 {

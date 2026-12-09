@@ -82,11 +82,16 @@ impl Attempt {
     }
 
     pub(super) fn policy_current(&self) -> Result<()> {
-        if self.details["policy_authority_revoked"] == true {
-            return Err(Fault::code("POLICY_DENIED"));
-        }
+        self.policy_authorized()?;
         if !self.details["pending_policy_revision"].is_null() {
             return Err(Fault::policy_ack_required(&self.details));
+        }
+        Ok(())
+    }
+
+    fn policy_authorized(&self) -> Result<()> {
+        if self.details["policy_authority_revoked"] == true {
+            return Err(Fault::code("POLICY_DENIED"));
         }
         Ok(())
     }
@@ -453,15 +458,6 @@ pub async fn rotate_replayed_claim(
     attempt: &str,
     subject: &super::Subject<'_>,
 ) -> std::result::Result<Option<String>, ReadError> {
-    Ok(replay(db, project, attempt, subject).await?)
-}
-
-async fn replay(
-    db: &mut PgConnection,
-    project: &str,
-    attempt: &str,
-    subject: &super::Subject<'_>,
-) -> Result<Option<String>> {
     let attempt = load(db, project, attempt).await?;
     let store = StoreGeneration::read(db).await?;
     if attempt.state != "active" || !attempt.same_store(store) {
@@ -492,6 +488,7 @@ async fn replay(
     {
         return Ok(None);
     }
-    attempt.policy_current()?;
+    // The holder needs the token to checkpoint and acknowledge pending policy.
+    attempt.policy_authorized()?;
     Ok(Some(rotate(db, project, &attempt).await?))
 }
