@@ -9,7 +9,9 @@ offline installation. The release receipt binds both that lock and the captured
 Cargo lockfile. The Alpine 3.24 main and community mirrors supplied the locked
 archives on 5 December 2026. A changed or unavailable archive fails the build.
 It retains a separate, locked CLI workspace on the builder. The content sync
-preserves timestamps for unchanged source so later builds can reuse the cache.
+preserves timestamps for unchanged files and retains Cargo's target directory.
+Manifest and lockfile changes reuse this cache. Keep the same builder and
+cache IDs between CLI releases.
 
 From the repository root, use a new context archive and a new output directory.
 The capture records current contents of tracked and new nonignored Cargo source

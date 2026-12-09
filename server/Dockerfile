@@ -1,37 +1,29 @@
 # syntax=docker/dockerfile:1
-FROM rust:1.96.0-alpine AS chef
-RUN apk add --no-cache build-base binutils cmake linux-headers lld perl
+FROM rust:1.96.0-alpine AS toolchain
+RUN apk add --no-cache build-base binutils cmake linux-headers lld perl rsync
 WORKDIR /workspace
-COPY rust-toolchain.toml ./
-RUN cargo install --locked --version 0.1.78 cargo-chef
-
-FROM chef AS planner
-COPY Cargo.toml Cargo.lock ./
-COPY crates/ crates/
-RUN cargo chef prepare --recipe-path /recipe.json
-
-FROM chef AS dependencies
 ARG TARGETARCH
 ENV SQLX_OFFLINE=true RUSTFLAGS="-C target-feature=+crt-static -C link-arg=-fuse-ld=lld"
-COPY --from=planner /recipe.json /recipe.json
 RUN set -eu; \
     case "$TARGETARCH" in \
         amd64) target=x86_64-unknown-linux-musl ;; \
         arm64) target=aarch64-unknown-linux-musl ;; \
         *) exit 2 ;; \
     esac; \
-    printf '%s\n' "$target" > /rust-target; \
-    cargo chef cook --locked --release --jobs 6 --target "$target" \
-        --bin checklist-server --bin checklist --recipe-path /recipe.json
+    printf '%s\n' "$target" > /rust-target
 
-FROM dependencies AS build
-COPY Cargo.toml Cargo.lock ./
-COPY crates/ crates/
-COPY .sqlx/ .sqlx/
-RUN --mount=type=cache,id=checklist-release-${TARGETARCH},from=dependencies,source=/workspace/target,target=/workspace/target,sharing=locked \
+FROM toolchain AS build
+COPY Cargo.toml Cargo.lock rust-toolchain.toml /build-input/
+COPY crates/ /build-input/crates/
+COPY .sqlx/ /build-input/.sqlx/
+COPY scripts/sync-linux-build-input.sh /usr/local/bin/sync-linux-build-input
+# Keep source timestamps and Cargo artifacts together at a fixed path.
+RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=checklist-release-workspace-${TARGETARCH},target=/workspace,sharing=locked \
     set -eu; \
+    sh /usr/local/bin/sync-linux-build-input; \
     target="$(cat /rust-target)"; \
-    cargo build --locked --release --jobs 6 \
+    cargo build --locked --release --jobs 4 \
         --target "$target" --bin checklist-server --bin checklist; \
     mkdir /artifacts; \
     for binary in checklist-server checklist; do \
@@ -48,6 +40,27 @@ RUN --mount=type=cache,id=checklist-release-${TARGETARCH},from=dependencies,sour
 FROM scratch AS binaries
 COPY --from=build /artifacts/checklist-server /checklist-server
 COPY --from=build /artifacts/checklist /checklist
+
+FROM build AS transfer-edge-build
+RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
+    --mount=type=cache,id=checklist-release-workspace-${TARGETARCH},target=/workspace,sharing=locked \
+    set -eu; \
+    sh /usr/local/bin/sync-linux-build-input; \
+    target="$(cat /rust-target)"; \
+    cargo build --locked --release --jobs 4 \
+        --target "$target" --bin checklist-transfer-edge; \
+    source="target/$target/release/checklist-transfer-edge"; \
+    program_headers="$(readelf -lW "$source")"; \
+    dynamic_section="$(readelf -dW "$source")"; \
+    if printf '%s\n%s\n' "$program_headers" "$dynamic_section" | grep -Eq 'INTERP|\(NEEDED\)'; then \
+        echo 'checklist-transfer-edge links dynamically' >&2; \
+        exit 1; \
+    fi; \
+    install -s "$source" /artifacts/checklist-transfer-edge
+
+FROM scratch AS fix35-binaries
+COPY --from=build /artifacts/checklist-server /checklist-server
+COPY --from=transfer-edge-build /artifacts/checklist-transfer-edge /checklist-transfer-edge
 
 FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates

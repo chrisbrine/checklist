@@ -96,12 +96,10 @@ features. The expanded features added seven packages to the client build
 graph without a measured warm speedup, so the workspace kept the original
 features.
 
-The Nalgrove amd64 release export after a one-line server edit took 16.68 s
-before 2E and 12.88 s in the original 2E Docker benchmark. The
-`cargo chef cook` layer was cached and Cargo
-compiled `checklist-server` alone. With a fresh BuildKit target mount and the
-same dependency layer, a one-line edit took 29.25 s and compiled five workspace
-crates. The layer supplied all registry dependencies in both 2E runs.
+In the 2E Nalgrove amd64 benchmark, a one-line server edit took 12.88 s with a
+warm target cache and 29.25 s with a fresh target cache seeded with prebuilt
+dependencies. Those figures apply to the previous Dockerfile. The current
+release build keeps Cargo artifacts across manifest and lockfile changes.
 
 ## Start the local HTTPS bundle
 
@@ -260,12 +258,26 @@ CHECKLIST_BUILD_SERVER_BASE_TEST=1 ./scripts/build-linux.sh x86_64
 The first command builds for both x86_64 and aarch64. The second builds one
 architecture. The script includes the checked-in PostgreSQL query metadata
 for the offline build. The Alpine builder uses musl and lld and checks each ELF
-binary for a dynamic interpreter and shared libraries. Cargo Chef cooks release
-dependencies in a layer keyed by the Cargo recipe and pinned toolchain. The
-next layer copies the Rust source and SQLx metadata. An architecture-specific
-BuildKit cache keeps the workspace artifacts warm between edits. The stripped
-binaries export to `target/linux/<arch>/`. The optional third command also
-exports the static `server_base` test binary. Use an isolated native Linux container, the
-artifact directory mounted read-only and a writable fixture directory. Set
+binary for a dynamic interpreter and shared libraries. The build syncs changed
+input files into a locked BuildKit workspace cache for that architecture. It
+keeps the timestamps of identical files and retains Cargo's target directory.
+Cargo uses its fingerprints to select work, including after a lockfile or
+manifest change. A new cache or an evicted cache requires a cold build. Keep
+the same builder and cache IDs between releases of the same architecture.
+An SQLx offline metadata change invalidates workspace Rust sources because
+stable SQLx does not track these files in Cargo's dependency information.
+
+The `binaries` target builds the server and CLI and exports them stripped to
+`target/linux/<arch>/` through the script. The `fix35-binaries` target exports
+the stripped server and transfer edge at the root of the export directory.
+Only `fix35-binaries` runs the extra stage that builds the transfer edge. That
+stage uses the same workspace and registry caches. For deploy prep that uses
+`.next.Dockerfile`, copy the reviewed `server/Dockerfile` into the frozen server
+context under that name. Record its hash in the context manifest and verify the
+manifest before building.
+
+The optional third command also exports the static `server_base` test binary
+and uses the same workspace cache. Use an isolated native Linux container with
+the artifact directory mounted read-only and a writable fixture directory. Set
 `CHECKLIST_SERVER_BASE_BINARY` to the exported server and
 `CHECKLIST_SERVER_BASE_WORK` to the fixture directory for the process tests.
