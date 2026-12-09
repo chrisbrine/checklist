@@ -439,8 +439,8 @@ Receipt retrieval resolves the original canonical command UUID under the caller'
 logical principal. An operation ID resolves to the same command and project before
 its method-specific authorization runs. A supplied project must match. Detached
 bodies also match the payload ID and retained state in the command journal. Status and
-wait reads never rotate claim tokens. Same-intent command replay is the claim recovery
-path. An operation wait takes nonnegative `wait_seconds`, capped at 45 seconds.
+wait reads never rotate claim tokens. Same-intent command replay can rotate the token
+for a claim bound to the current authorization generation. An operation wait takes nonnegative `wait_seconds`, capped at 45 seconds.
 The MCP `operation_wait` tool uses `timeout_seconds` for the same bounded read.
 An authorized media deletion status can include `data.waiting_reason` while
 an earlier project deletion or attachment import recovery holds it.
@@ -1413,6 +1413,14 @@ The existing claim, acceptance, directions, independent review and completion
 rules apply. The server evaluates the preserved target and has no access to
 current files on the machine.
 
+
+For an agent's active top-level claim, `CLAIM_RECOVERY_REQUIRED` includes
+`current_attempt_id`, `holder_is_caller: true` and `recovery_tool: "work_takeover"`.
+The same currently authorized session and principal can send `work_takeover`
+with the current ticket revision and a reason. The transaction ends the old
+attempt and its children, and issues a new attempt and token for the current
+binding. It keeps the scopes, review target and Triage membership. An attempt
+from a different store epoch requires the store recovery path.
 
 `work_claim_recover` is a signed owner command for
 `{project_id,task_id,attempt_id,expected_revision,expected_attempt_revision,original_command_id}`.

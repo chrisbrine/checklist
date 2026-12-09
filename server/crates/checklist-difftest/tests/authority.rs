@@ -43,6 +43,16 @@ async fn exact_generation_and_recovery() {
 }
 
 #[tokio::test]
+async fn restarted_holder_recovers_and_submits() {
+    scenarios::restarted_holder_recovers_and_submits().await;
+}
+
+#[tokio::test]
+async fn holder_note_reaches_live_triage_orchestrator() {
+    scenarios::holder_note_reaches_live_triage_orchestrator().await;
+}
+
+#[tokio::test]
 async fn verified_closure_returns_pickup() {
     check("closure", scenarios::closure().await);
 }

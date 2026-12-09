@@ -15,7 +15,10 @@ pub(super) async fn previous(
         return Err(Fault::code("STALE_CLAIM"));
     }
     if old.session.as_deref() == Some(&target.session) {
-        return Err(Fault::code("INVALID_INPUT"));
+        if !target.holds(&old) {
+            return Err(Fault::code("FORBIDDEN"));
+        }
+        old.policy_current()?;
     }
     claims::validate_selection(work, args, &old.phase)?;
     claims::review_target(db, work, &old, "active").await?;
@@ -30,6 +33,15 @@ pub(super) async fn scopes(
     proof: Option<&VerifiedFiles>,
     target: &Binding,
 ) -> Result<Scopes> {
+    if target.holds(old) {
+        let mut inherited = attempts::scopes(db, work.project, &old.id, false).await?;
+        inherited_files(target, old, &mut inherited, proof)?;
+        let selected = scope_input(args, proof, inherited.clone())?;
+        if selected != inherited {
+            return Err(Fault::code("SCOPE_CONFLICT"));
+        }
+        return Ok(inherited);
+    }
     let scopes = if args.get("file_scopes").is_some() || args.get("lane_scopes").is_some() {
         scope_input(args, proof, Scopes::default())?
     } else {
@@ -93,14 +105,16 @@ pub(super) async fn publish(
     let rev = work
         .point_ticket(db, Some(&old.id), Some(&next.id), None)
         .await?;
-    set_agent_preference(db, work, "takeover", &json!(reason), &next.id).await?;
-    work.reconcile(
-        db,
-        WorkEvent::Claim {
-            review: next.phase == "review",
-        },
-    )
-    .await?;
+    if old.session != next.session {
+        set_agent_preference(db, work, "takeover", &json!(reason), &next.id).await?;
+        work.reconcile(
+            db,
+            WorkEvent::Claim {
+                review: next.phase == "review",
+            },
+        )
+        .await?;
+    }
     work.event(
         "work_taken_over",
         rev,

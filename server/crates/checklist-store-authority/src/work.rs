@@ -308,6 +308,13 @@ impl StoreGeneration {
     }
 }
 
+impl Binding {
+    fn holds(&self, attempt: &attempts::Attempt) -> bool {
+        attempt.session.as_deref() == Some(&self.session)
+            && attempt.principal.as_deref() == Some(&self.principal)
+    }
+}
+
 struct Work<'a> {
     project: &'a str,
     task: &'a str,

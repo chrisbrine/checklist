@@ -28,7 +28,15 @@ pub(super) async fn resume_returned(
             .await?;
         return Ok(claim_view(work, &live, &scopes, token));
     }
-    Err(Fault::code("CLAIM_CONFLICT"))
+    let self_held = work.binding.as_ref().is_some_and(|b| b.holds(&live));
+    if self_held && live.same_store(work.generation) && frozen.is_none() {
+        return Err(Fault::claim_recovery_required(&live.id));
+    }
+    Err(Fault::Rule(
+        "CLAIM_CONFLICT",
+        json!({"current_attempt_id":live.id,"holder_is_caller":self_held,
+            "recovery_tool":if self_held { "work_recover" } else { "work_takeover" }}),
+    ))
 }
 pub(super) async fn review_attempt(
     db: &mut PgConnection,

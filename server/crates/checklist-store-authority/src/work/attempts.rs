@@ -73,8 +73,7 @@ impl Attempt {
     }
 
     pub(super) fn bound_to(&self, binding: &Binding) -> bool {
-        self.session.as_deref() == Some(&binding.session)
-            && self.principal.as_deref() == Some(&binding.principal)
+        binding.holds(self)
             && self.generation == Some(binding.generation)
             && self.details["installation"] == binding.installation
             && self.details["execution_domain"] == binding.domain

@@ -82,6 +82,13 @@ impl Fault {
     pub fn code(code: &'static str) -> Self {
         Self::Rule(code, json!({}))
     }
+
+    pub fn claim_recovery_required(attempt: &str) -> Self {
+        Self::Rule(
+            "CLAIM_RECOVERY_REQUIRED",
+            json!({"current_attempt_id":attempt,"holder_is_caller":true,"recovery_tool":"work_takeover"}),
+        )
+    }
 }
 
 impl From<Error> for Fault {

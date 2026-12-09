@@ -217,6 +217,12 @@ pub async fn authenticate(
         _ => false,
     };
     if !owned || !verified {
+        if claim.actor.proof.is_none()
+            && attempt.session.as_deref() == Some(&claim.actor.issuer)
+            && attempt.principal.as_deref() == Some(&claim.actor.principal)
+        {
+            return Err(Fault::claim_recovery_required(&attempt.id));
+        }
         return Err(Fault::code("STALE_CLAIM"));
     }
     Ok(attempt)

@@ -60,6 +60,46 @@ pub(crate) async fn child_offer_notifies_root_orchestrator() {
     assert!(!inbox_has(&c, 1, &message).await);
 }
 
+pub(crate) async fn holder_note_reaches_live_triage_orchestrator() {
+    use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal};
+    use checklist_store_runtime::communication::{Author, apply};
+
+    let c = Case::new().await;
+    c.ticket(PROJECT, TASK, false, false).await;
+    seed_orchestration(&c).await;
+    c.claim(0, PROJECT, TASK, None).await.unwrap();
+    let take = json!({"task_id":TASK,"expected_revision":2,"reason":"Continue the ticket"});
+    c.command(1, PROJECT, "work_takeover", take, None)
+        .await
+        .unwrap();
+    let mut db = c.fixture.pool.begin().await.unwrap();
+    let note = json!({"task_id":TASK,"body":"Progress from the current holder"});
+    let sent = apply(
+        &mut db,
+        "message_send",
+        PROJECT,
+        &note,
+        Author::Worker(c.session(1)),
+    )
+    .await
+    .unwrap();
+    db.commit().await.unwrap();
+    let CommandOutcome::Complete(Terminal::Success(ReceiptBody::Inline(reply))) = sent.outcome
+    else {
+        panic!("expected a successful note receipt");
+    };
+    let message = id(&reply);
+    assert_eq!(
+        copies(&c, message).await,
+        [(
+            c.session(ORCHESTRATOR).to_owned(),
+            "triage_orchestrator".to_owned()
+        )]
+    );
+    assert!(inbox_has(&c, ORCHESTRATOR, message).await);
+    assert!(!inbox_has(&c, 1, message).await);
+}
+
 async fn check_takeover(c: &Case) -> Value {
     let args = json!({"task_id":TASK,"expected_revision":2,"reason":"Earlier holder stopped"});
     let taken = command_work(c, 1, "work_takeover", args).await;
