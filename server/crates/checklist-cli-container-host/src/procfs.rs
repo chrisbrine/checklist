@@ -137,6 +137,28 @@ impl Process {
         Ok(true)
     }
 
+    /// Command-line arguments from `cmdline`, bounded to 16 KiB.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cmdline_args(&self) -> io::Result<Vec<String>> {
+        use std::io::Read;
+        const LIMIT: usize = 16 * 1024;
+        let mut raw = Vec::new();
+        fs::File::open(self.dir.join("cmdline"))?
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut raw)?;
+        if raw.len() > LIMIT {
+            return Err(malformed());
+        }
+        if raw.is_empty() {
+            return Ok(Vec::new());
+        }
+        let trimmed = raw.strip_suffix(b"\0").unwrap_or(&raw);
+        Ok(trimmed
+            .split(|byte| *byte == 0)
+            .map(|part| String::from_utf8_lossy(part).into_owned())
+            .collect())
+    }
+
     /// One variable from `environ`. The caller asks only for variables it needs.
     pub fn environment(&self, name: &str) -> io::Result<Option<String>> {
         let environ = fs::read(self.dir.join("environ"))?;

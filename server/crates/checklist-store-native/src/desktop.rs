@@ -10,6 +10,7 @@ use uuid::Uuid;
 pub enum DesktopProvider {
     Codex,
     Claude,
+    Gemini,
 }
 
 impl DesktopProvider {
@@ -17,13 +18,15 @@ impl DesktopProvider {
         match self {
             Self::Codex => "codex",
             Self::Claude => "claude",
+            Self::Gemini => "gemini",
         }
     }
 
-    pub fn scope(self) -> &'static str {
+    pub fn desktop_scope(self) -> Option<&'static str> {
         match self {
-            Self::Codex => "codex_desktop",
-            Self::Claude => "claude_desktop",
+            Self::Codex => Some("codex_desktop"),
+            Self::Claude => Some("claude_desktop"),
+            Self::Gemini => None,
         }
     }
 }

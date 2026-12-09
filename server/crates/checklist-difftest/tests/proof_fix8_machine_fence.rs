@@ -30,7 +30,7 @@ impl Case {
         fixture.store.prepare_event_window().await.unwrap();
         let mut binding = native_binding();
         binding.provider = provider.name().into();
-        binding.binding_scope = provider.scope().into();
+        binding.binding_scope = provider.desktop_scope().expect("desktop scope").into();
         binding.conversation = Uuid::new_v4().to_string();
         binding.capabilities = ["session_inbox".into()].into();
         let mut approval = machine_approval(Permission::Write);

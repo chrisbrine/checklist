@@ -78,8 +78,14 @@ struct WorkReviewPreparation: Equatable, Sendable {
         let policy = contract["review_policy"]
         let allowed = policy["allowed_providers"].array.compactMap(\.string)
         let reviewers = policy["roles"]["reviewer"]["providers"].array.compactMap(\.string)
-        return ["codex", "claude"].filter { allowed.contains($0) && reviewers.contains($0) }
+        return ["codex", "claude", "gemini"].filter { allowed.contains($0) && reviewers.contains($0) }
     }
 
-    static func providerTitle(_ provider: String) -> String { provider == "codex" ? "Codex" : "Claude" }
+    static func providerTitle(_ provider: String) -> String {
+        switch provider {
+        case "codex": "Codex"
+        case "gemini": "Gemini"
+        default: "Claude"
+        }
+    }
 }

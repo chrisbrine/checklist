@@ -62,6 +62,7 @@ pub async fn hint_target(
         provider: match address.provider.as_str() {
             "claude" => DesktopProvider::Claude,
             "codex" => DesktopProvider::Codex,
+            "gemini" => DesktopProvider::Gemini,
             _ => return Err(Error::Unauthorized),
         },
     })
@@ -76,10 +77,10 @@ pub async fn inactive_hint(
     let DesktopTransaction { mut tx, epoch } = context;
     let machine = policy.require_machine_access(&mut tx, epoch).await?;
     // A container host's issuer serves the container scope; a Mac host the desktop scope.
-    let scopes = [
-        target.provider.scope().to_owned(),
-        container_scope(target.provider),
-    ];
+    let mut scopes = vec![container_scope(target.provider)];
+    if let Some(desktop) = target.provider.desktop_scope() {
+        scopes.push(desktop.to_owned());
+    }
     let recipient =
         require_scoped_target(&mut tx, (&machine, epoch), target, false, &scopes).await?;
     let delivery = inactive_delivery(&mut tx, target, message, recipient.grant_generation).await?;

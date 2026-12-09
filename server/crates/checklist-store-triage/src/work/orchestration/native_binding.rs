@@ -34,7 +34,7 @@ impl NativeBinding {
             rule.as_array()
                 .is_some_and(|rows| rows.iter().any(|row| row == &provider))
         });
-        if !matches!(provider.as_str(), "codex" | "claude") || !permitted {
+        if !matches!(provider.as_str(), "codex" | "claude" | "gemini") || !permitted {
             return Err(Fault::code("POLICY_DENIED"));
         }
         Ok(Self {

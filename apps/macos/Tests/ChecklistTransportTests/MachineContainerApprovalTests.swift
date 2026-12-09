@@ -23,7 +23,7 @@ final class MachineContainerApprovalTests: XCTestCase {
     }
 
     func testContainerPolicyAcceptsOneProviderAndOneToThirtyTwoWorkspaces() throws {
-        for provider in ["claude", "codex"] {
+        for provider in ["claude", "codex", "gemini"] {
             for count in [1, 5, 32] {
                 let data = try ContainerShape(provider: provider, count: count).encoded()
                 XCTAssertNoThrow(try MachineApprovalIntent(data, digest: data.sha256, epoch: "1", policy: .container))
@@ -41,7 +41,7 @@ final class MachineContainerApprovalTests: XCTestCase {
         try assertRefused(ContainerShape(count: 2, scopes: ["codex_container", "codex_cli"]))
         try assertRefused(ContainerShape(provider: "claude", scopes: ["codex_container"]))
         try assertRefused(ContainerShape(count: 2, providers: ["claude", "codex"], scopes: ["claude_container", "codex_container"]))
-        try assertRefused(ContainerShape(provider: "gemini"))
+        try assertRefused(ContainerShape(provider: "unknown_provider"))
         for scope in ["codex_cli", "codex_desktop", "claude_container", "codex_container_extra"] {
             try assertRefused(ContainerShape(scopes: [scope]))
         }

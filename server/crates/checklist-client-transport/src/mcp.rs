@@ -120,7 +120,17 @@ pub fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 }
 
 pub fn tool_error(id: Value, code: &str, message: &str, command: Option<Uuid>) -> Value {
-    let mut data = json!({"error":{"code":code,"message":message,"details":{}}});
+    tool_error_details(id, code, message, json!({}), command)
+}
+
+pub fn tool_error_details(
+    id: Value,
+    code: &str,
+    message: &str,
+    details: Value,
+    command: Option<Uuid>,
+) -> Value {
+    let mut data = json!({"error":{"code":code,"message":message,"details":details}});
     if let Some(command) = command {
         data["command_id"] = json!(command);
         data["command_outcome"] = json!("unknown");

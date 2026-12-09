@@ -189,7 +189,7 @@ async fn agent_assignment<'a>(
     let policy = checklist_store_projects::effective_policy(&current["policy"], task_kind);
     let rule = policy["roles"]["implementer"]["providers"].as_array();
     let is_eligible = provider.is_some_and(|provider| {
-        matches!(provider, "codex" | "claude" | "t3")
+        matches!(provider, "codex" | "claude" | "gemini" | "t3")
             && rule.is_some_and(|providers| providers.iter().any(|p| p == provider))
     });
     if !is_eligible {

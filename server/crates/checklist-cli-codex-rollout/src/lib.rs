@@ -1,9 +1,11 @@
 //! Check the file and workspace evidence for one Codex app-server thread.
 
+mod scan;
+
 use serde::Deserialize;
 use std::{
     fs::{self, File, Metadata},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read},
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
@@ -11,9 +13,12 @@ use std::{
 use uuid::Uuid;
 
 const MAX_FDS: usize = 4096;
-const HEADER: u64 = 128 * 1024;
-const TAIL: u64 = 4 * 1024 * 1024;
-const BUDGET: Duration = Duration::from_millis(250);
+const HEADER: u64 = 1024 * 1024;
+const CHUNK: u64 = 512 * 1024;
+const MAX_SCAN: u64 = 128 * 1024 * 1024;
+const BUDGET: Duration = Duration::from_millis(1500);
+const RECHECK_TRIES: usize = 3;
+const TURN_MARKER: &[u8] = b"turn_context";
 const UNPROVEN: Refusal = Refusal::Unproven;
 const MISMATCH: Refusal = Refusal::WorkspaceMismatch;
 
@@ -63,11 +68,17 @@ pub fn prove(
         }
     }
     let mut selected = selected.ok_or(Refusal::Missing)?;
-    match_workspace(&mut selected, workspace)?;
+    scan::match_workspace(
+        &mut selected.file,
+        selected.metadata.len(),
+        &selected.cwd,
+        workspace,
+        deadline,
+    )?;
     if Instant::now() >= deadline {
         return Err(UNPROVEN);
     }
-    selected.recheck(&open)
+    selected.recheck(&open, workspace, deadline)
 }
 
 struct Candidate {
@@ -135,16 +146,42 @@ fn open_rollout(
 }
 
 impl Candidate {
-    fn recheck(&self, open: &impl Fn(&str) -> std::io::Result<File>) -> Result<(), Refusal> {
-        let (_, now) = open_rollout(open, &self.path, &self.held)?;
+    fn open_same(&self, open: &impl Fn(&str) -> std::io::Result<File>) -> Result<(File, Metadata), Refusal> {
+        let (file, now) = open_rollout(open, &self.path, &self.held)?;
         let target = fs::read_link(&self.held).map_err(|_| UNPROVEN)?;
-        if target != Path::new(&self.path)
-            || identity(&now) != identity(&self.metadata)
-            || revision(&now) != revision(&self.metadata)
-        {
+        if target != Path::new(&self.path) || identity(&now) != identity(&self.metadata) {
             return Err(UNPROVEN);
         }
-        Ok(())
+        Ok((file, now))
+    }
+
+    fn recheck(
+        &mut self,
+        open: &impl Fn(&str) -> std::io::Result<File>,
+        workspace: &str,
+        deadline: Instant,
+    ) -> Result<(), Refusal> {
+        for _ in 0..RECHECK_TRIES {
+            if Instant::now() >= deadline {
+                return Err(UNPROVEN);
+            }
+            let (mut file, now) = self.open_same(open)?;
+            if now.len() < self.metadata.len() {
+                return Err(UNPROVEN);
+            }
+            if now.len() == self.metadata.len() {
+                return (revision(&now) == revision(&self.metadata))
+                    .then_some(())
+                    .ok_or(UNPROVEN);
+            }
+            scan::check_appended(&mut file, self.metadata.len(), now.len(), workspace, deadline)?;
+            self.metadata = now;
+            self.file = file;
+        }
+        let (_, now) = self.open_same(open)?;
+        (revision(&now) == revision(&self.metadata))
+            .then_some(())
+            .ok_or(UNPROVEN)
     }
 }
 
@@ -176,54 +213,15 @@ fn header(file: &File) -> Result<SessionMeta, Refusal> {
     payload(&line)
 }
 
-fn match_workspace(candidate: &mut Candidate, workspace: &str) -> Result<(), Refusal> {
-    let length = candidate.metadata.len();
-    let start = length.saturating_sub(TAIL);
-    candidate
-        .file
-        .seek(SeekFrom::Start(start))
-        .map_err(|_| UNPROVEN)?;
-    let mut bytes = Vec::new();
-    candidate
-        .file
-        .by_ref()
-        .take(length - start)
-        .read_to_end(&mut bytes)
-        .map_err(|_| UNPROVEN)?;
-    let Some((b'\n', body)) = bytes.split_last() else {
-        return Err(UNPROVEN);
-    };
-    let mut lines = body.rsplit(|&byte| byte == b'\n').peekable();
-    while let Some(line) = lines.next() {
-        if start != 0 && lines.peek().is_none() {
-            break;
-        }
-        if record_type(line)? == "turn_context" {
-            return turn_matches(line, workspace);
-        }
-    }
-    if start != 0 {
-        return Err(UNPROVEN);
-    }
-    (candidate.cwd == workspace).then_some(()).ok_or(MISMATCH)
-}
+#[cfg(test)]
+mod tests;
 
-#[derive(Deserialize)]
-struct Turn {
-    cwd: String,
-}
-
-fn turn_matches(line: &[u8], workspace: &str) -> Result<(), Refusal> {
-    let turn: Turn = payload(line)?;
-    (turn.cwd == workspace).then_some(()).ok_or(MISMATCH)
-}
-
-fn record_type(line: &[u8]) -> Result<&str, Refusal> {
+pub(crate) fn record_type(line: &[u8]) -> Result<&str, Refusal> {
     let record: RecordType<'_> = serde_json::from_slice(line).map_err(|_| UNPROVEN)?;
     Ok(record.kind)
 }
 
-fn payload<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, Refusal> {
+pub(crate) fn payload<'a, T: Deserialize<'a>>(line: &'a [u8]) -> Result<T, Refusal> {
     let record: Payload<T> = serde_json::from_slice(line).map_err(|_| UNPROVEN)?;
     Ok(record.payload)
 }

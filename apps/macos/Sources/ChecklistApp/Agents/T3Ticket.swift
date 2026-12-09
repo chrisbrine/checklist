@@ -14,7 +14,7 @@ struct T3Binding: Sendable {
         let binding = preview["binding"]
         values = try Dictionary(uniqueKeysWithValues: Self.fields.map { ($0, try binding.requiredText($0)) })
         digest = try preview.requiredText("binding_digest")
-        guard digest == (try Self.digest(of: values)), ["claude", "codex"].contains(values["provider"] ?? "") else {
+        guard digest == (try Self.digest(of: values)), ["claude", "codex", "gemini"].contains(values["provider"] ?? "") else {
             throw ClientError.invalidResponse
         }
         machineLabel = preview["machine_label"].string

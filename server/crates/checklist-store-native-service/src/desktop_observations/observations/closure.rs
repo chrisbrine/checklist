@@ -22,7 +22,7 @@ pub(super) async fn desktop_closure(
         session: &target.session_id,
         generation: target.recipient_generation,
         installation: &target.installation,
-        domain: target.provider.scope(),
+        domain: target.provider.desktop_scope().ok_or(Error::Unauthorized)?,
         provider: target.provider.name(),
         process_state,
         registry_digest: Some(&registry_digest),

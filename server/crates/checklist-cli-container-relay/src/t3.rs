@@ -129,7 +129,7 @@ async fn dispatch(
             None,
         )
         .await?;
-    check_show(&output, &thread)?;
+    check_show(&output, &thread, serving.provider)?;
     if pinned_thread(registry, probe, serving, hint)? != thread {
         return Err(Outcome::ProcessChanged);
     }
@@ -158,7 +158,7 @@ fn eligible_note<'a>(
     if !ENABLED {
         return Err(Outcome::Disabled);
     }
-    if serving.provider != Provider::Claude {
+    if serving.provider == Provider::Codex {
         return Err(Outcome::CodexUnsupported);
     }
     let note = hint
@@ -220,11 +220,16 @@ struct Thread {
     snoozed: bool,
 }
 
-fn check_show(output: &[u8], expected: &str) -> Result<(), Outcome> {
+fn check_show(output: &[u8], expected: &str, provider: Provider) -> Result<(), Outcome> {
+    let expected_provider = match provider {
+        Provider::Claude => "claudeAgent",
+        Provider::Gemini => "antigravity",
+        Provider::Codex => return Err(Outcome::CodexUnsupported),
+    };
     let thread = serde_json::from_slice::<Show>(output)
         .map_err(|_| Outcome::ThreadMismatch)?
         .thread;
-    if thread.thread_id != expected || thread.provider_instance_id != "claudeAgent" {
+    if thread.thread_id != expected || thread.provider_instance_id != expected_provider {
         return Err(Outcome::ThreadMismatch);
     }
     if thread.archived || thread.settled || thread.snoozed {

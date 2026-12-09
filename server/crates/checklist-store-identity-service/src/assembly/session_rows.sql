@@ -23,7 +23,7 @@ LEFT JOIN LATERAL (
     JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=sg.workspace_id
       AND w.id=b.workspace_id AND w.machine_id=m.id AND w.project_id=sp.project_id
     WHERE b.session_id=s.id AND i.principal=s.principal AND i.generation=s.authorization_generation
-      AND sp.generation=s.authorization_generation AND s.provider IN ('codex','claude')
+      AND sp.generation=s.authorization_generation AND s.provider IN ('codex','claude','gemini')
       AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL
       AND s.native_subagent_id IS NULL AND s.parent_session_id IS NULL
       AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND sg.revoked_at IS NULL AND mg.revoked_at IS NULL

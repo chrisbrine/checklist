@@ -58,10 +58,7 @@ impl Case {
     ) -> Self {
         let fixture = Fixture::new().await;
         seed_ticket(&fixture).await;
-        let name = match provider {
-            DesktopProvider::Codex => "codex",
-            DesktopProvider::Claude => "claude",
-        };
+        let name = provider.name();
         let mut binding = native_binding();
         binding.provider = name.to_owned();
         binding.binding_scope = if desktop {

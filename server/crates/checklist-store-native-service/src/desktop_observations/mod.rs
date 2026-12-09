@@ -66,7 +66,8 @@ pub(crate) async fn require_target(
     target: &Target,
     allow_ended: bool,
 ) -> Result<Recipient, Error> {
-    let scopes = [target.provider.scope().to_owned()];
+    let scope = target.provider.desktop_scope().ok_or(Error::Unauthorized)?;
+    let scopes = [scope.to_owned()];
     require_scoped_target(db, (machine, authority_epoch), target, allow_ended, &scopes).await
 }
 

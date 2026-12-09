@@ -78,7 +78,7 @@ struct TriageOrchestratorBinding: Equatable, Sendable {
               let id = active["id"].string, !id.isEmpty,
               actor["session_id"].string.opaqueID == session.opaqueID,
               actor["orchestration_id"].string.opaqueID == id.opaqueID,
-              let provider = active["provider"].string, ["codex", "claude"].contains(provider),
+              let provider = active["provider"].string, ["codex", "claude", "gemini"].contains(provider),
               actor["provider"].string == provider,
               let generation = active["session_authorization_generation"].string,
               let number = Int64(generation), number > 0, String(number) == generation else { return nil }
@@ -142,13 +142,13 @@ struct TriageNativeRequest: Identifiable, Sendable {
 
     private func callerInstruction(_ encoder: JSONEncoder) throws -> String {
         guard let binding = orchestration.binding else {
-            return "Run this from an eligible enrolled Codex or Claude conversation."
+            return "Run this from an eligible enrolled Codex, Claude or Gemini conversation."
         }
         let session = try encoder.encode(binding.session.rawValue)
         let reference = "\(binding.provider) session \(String(decoding: session, as: UTF8.self))"
         switch action {
-        case .start: return "Run this from an eligible enrolled Codex or Claude conversation."
-        case .takeover: return "Run this from a different eligible enrolled Codex or Claude conversation than \(reference)."
+        case .start: return "Run this from an eligible enrolled Codex, Claude or Gemini conversation."
+        case .takeover: return "Run this from a different eligible enrolled Codex, Claude or Gemini conversation than \(reference)."
         case .checkpoint: return "Run this from the exact current \(reference) at authorization generation \(binding.generation)."
         case .resume:
             return "Run this from the same verified native conversation as \(reference), after its compatible reenrollment. Check that `service_info` reports resume available for this Triage."

@@ -188,6 +188,7 @@ extension AgentSession {
         let name = switch provider.lowercased() {
         case "codex": "Codex"
         case "claude": "Claude"
+        case "gemini": "Gemini"
         default: provider.capitalized
         }
         return [name, model].compactMap { $0 }.joined(separator: " · ")

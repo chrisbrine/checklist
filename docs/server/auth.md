@@ -521,10 +521,11 @@ proof level, and it states a wider trust domain.
 
 ### Container host
 
-Owner decision, 8 December 2026: ordinary Claude Code and Codex sessions in a
-named Fleet container get a verified channel from a root host service on the
-container host. The scopes are `claude_container` and `codex_container`. The proof
-level is `container_host`, and the roster label ends with ` · Container proof`.
+Owner decision, 8 December 2026: ordinary Claude Code, Codex and Gemini
+(Antigravity) sessions in a named Fleet container get a verified channel from a
+root host service on the container host. The scopes are `claude_container`,
+`codex_container` and `gemini_container`. The proof level is `container_host`,
+and the roster label ends with ` · Container proof`.
 
 Trust domain: all processes with the container's UID in one container are one
 domain. The level proves the container (kernel PID namespace and cgroup read by
@@ -562,16 +563,20 @@ machine enrollment with `*_container` workspace scopes. Revoking that issuer end
 new enrollments for that container provider. The signed Mac app approves that
 enrollment with `--approve-container-machine <intent-sha256> <owner-issuer> <epoch>`
 (Fleet `approve.py --container`). It uses the same `ChecklistMachineApprovalPermits`
-permit and stdin socket as `--approve-machine`. The app accepts exactly one provider
-(`claude` or `codex`), 1 to 32 workspaces with distinct `id` and `root_ref`, and
-binding scope `<provider>_container` on every workspace. The workspace fields,
-permission and capability checks are those of `--approve-machine`. The app refuses
-mixed providers, mixed scopes and `_cli` or `_desktop` scopes. `--approve-machine`
-and `--approve-mac-machine` refuse a container scope. The host reads the Claude session ID
-from the transcript that holds the exact `_meta["claudecode/toolUseId"]` of the
-current call. Direct `codex exec` and `codex review` use the provider's held
-rollout. These direct routes use the provider's kernel working directory.
-All container paths open beneath the process root with no symlink resolution.
+permit and stdin socket as `--approve-machine`. The app accepts exactly one provider (`claude`, `codex` or `gemini`), 1 to 32
+workspaces with distinct `id` and `root_ref`, and binding scope
+`<provider>_container` on every workspace. The workspace fields, permission and
+capability checks are those of `--approve-machine`. The app refuses mixed
+providers, mixed scopes and `_cli` or `_desktop` scopes. `--approve-machine` and
+`--approve-mac-machine` refuse a container scope. The host reads the Claude
+session ID from the transcript that holds the exact
+`_meta["claudecode/toolUseId"]` of the current call. Antigravity (Gemini) proves
+its conversation UUID from the single `<uuid>.db` descriptor held open under the
+process's resolved `--gemini-dir`/`--app-data-dir` `conversations/` directory,
+verified against the contained regular file by device and inode. Direct
+`codex exec` and `codex review` use the provider's held rollout. These direct
+routes use the provider's kernel working directory. All container paths open
+beneath the process root with no symlink resolution.
 
 A Codex issuer may opt in with `codex_shared_app_server: true`. The default is
 false. The host classifies the Codex parent before looking up a workspace.
@@ -589,10 +594,11 @@ regular rollout in the app-server's open descriptor table must match that thread
 The contained path and held descriptor must have the same device and inode.
 The session record must name the thread. The latest `turn_context.cwd` must
 match the shim's approved workspace. If the rollout has no turn context, the
-check uses `session_meta.cwd`. The check allows up to 4,096 descriptors, a 128 KiB
-header, a 4 MiB tail and a 250 ms scan budget. If a partial tail has no turn
-context, the call fails because the check cannot prove that none exists. An
-unreadable held rollout can also block proof for another thread on the same
+check uses `session_meta.cwd`. The check allows up to 4,096 descriptors, a 1 MiB header, a 128 MiB backward
+chunked scan and a 1,500 ms scan budget. Recheck verifies the same held
+descriptor and inode, refuses truncation or in-place overwrites, and scans any
+concurrently appended bytes to confirm no mismatched `turn_context` was written.
+An unreadable held rollout can also block proof for another thread on the same
 app-server, because the host cannot rule out a second matching session record.
 The caller's session and turn metadata give no authority.
 
@@ -612,12 +618,14 @@ and a prompt to retry after the first turn. Other refusals include
 #### T3 wake
 
 Owner direction, 8 December 2026: “yes, build the T3 wake route”. The root
-container host can wake an existing enrolled Claude thread in `t3code`. It
-checks the admitted parent's start time, UID and full Docker ID before and
-after reading `T3CODE_THREAD_ID`. It checks the live registration and process
-again after `t3 thread show --json --messages 0`. The show result must match the
-ID and the default Claude provider. An archived, settled or snoozed thread
-refuses. A Codex app-server serves multiple threads and is out of scope.
+container host can wake an existing enrolled Claude or Gemini (Antigravity)
+thread in `t3code`. It checks the admitted parent's start time, UID and full
+Docker ID before and after reading `T3CODE_THREAD_ID`. It checks the live
+registration and process again after `t3 thread show --json --messages 0`. The
+show result must match the ID and the expected T3 provider instance
+(`claudeAgent` for Claude, `antigravity` for Gemini). An archived, settled or
+snoozed thread refuses. A Codex app-server serves multiple threads and is out of
+scope.
 
 The host runs `/usr/local/bin/t3` inside the pinned container as UID 1000. It
 uses a 20-second Docker deadline and an inner timeout. T3 gets the pointer on
@@ -645,7 +653,7 @@ the delivery's acknowledgment state intact. T3 command success proves CLI
 acceptance only.
 
 Source capture registration: the server accepts `source_capture_register` from a
-`claude_container` or `codex_container` session whose provider matches the scope.
+`claude_container`, `codex_container` or `gemini_container` session whose provider matches the scope.
 The signature must come from the container issuer's current machine attestation
 key, as for a native machine. The capture record stores `binding_scope` and
 `proof_level` `container_host`, and review shows that level. The accepted trust

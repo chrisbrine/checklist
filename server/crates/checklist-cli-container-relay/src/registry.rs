@@ -35,6 +35,7 @@ pub struct Serving {
 pub enum Provider {
     Claude,
     Codex,
+    Gemini,
 }
 
 /// The sessions of all live channels on this host, shared by the channel threads and

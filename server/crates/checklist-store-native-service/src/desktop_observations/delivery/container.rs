@@ -22,7 +22,11 @@ pub async fn container_result(
         &[container_scope(target.provider)],
     )
     .await?;
-    if target.provider != DesktopProvider::Claude && matches!(outcome, Outcome::Relayed) {
+    if !matches!(
+        target.provider,
+        DesktopProvider::Claude | DesktopProvider::Gemini
+    ) && matches!(outcome, Outcome::Relayed)
+    {
         return Err(Error::InvalidInput.into());
     }
     let id = id.to_string();

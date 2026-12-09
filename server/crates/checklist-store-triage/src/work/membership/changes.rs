@@ -19,7 +19,13 @@ impl TriageWrite<'_> {
         let mut removed = false;
         for change in changes {
             if change.get("expected_task_revision").is_none() {
-                return Err(Fault::code("REVISION_REQUIRED"));
+                return Err(Fault::Rule(
+                    "REVISION_REQUIRED",
+                    json!({
+                        "field": "expected_task_revision",
+                        "next_step": "Read each task's current revision and pass expected_task_revision."
+                    }),
+                ));
             }
             if !tasks.insert(id(&change["task_id"])?) {
                 return Err(Fault::code("INVALID_INPUT"));

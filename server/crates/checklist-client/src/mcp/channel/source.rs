@@ -34,7 +34,7 @@ pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture
         && matches!(
             (binding.provider.as_str(), binding.binding_scope.as_str()),
             ("codex", "codex_cli" | "codex_container")
-                | ("claude", "claude_cli" | "claude_container")
+                | ("claude", "claude_cli" | "claude_container") | ("gemini", "gemini_container")
         )
         && source.git_capture_available()
 }

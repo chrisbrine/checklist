@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 #[cfg(target_os = "linux")]
 pub(crate) mod codex_workspace;
+pub(crate) mod gemini;
 
 #[cfg(target_os = "linux")]
 pub(crate) fn process_home(process: &crate::procfs::Process) -> Result<String, Refusal> {

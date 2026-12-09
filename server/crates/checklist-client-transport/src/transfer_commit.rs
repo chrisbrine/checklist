@@ -55,12 +55,17 @@ pub fn proven_reply(
         // The server never admitted a caller-selected ID: say how to start a new command.
         Ok(value) if recover && value["result"]["structuredContent"]["error"]["code"] == code => {
             let text = format!(
-                "{code}: command {command} outcome unknown. For a new command, omit command_id."
+                "{code}: command {command} outcome unknown. Call command_status with this command_id or inspect the target record to check a prior attempt. For a new command, omit command_id."
             );
-            Ok(crate::mcp::tool_error(
+            let details = json!({
+                "field": "command_id",
+                "next_step": "Call command_status with this command_id or inspect the target record to reconcile a prior attempt; omit command_id to start a new command."
+            });
+            Ok(crate::mcp::tool_error_details(
                 value["id"].clone(),
                 code,
                 &text,
+                details,
                 Some(command),
             ))
         }

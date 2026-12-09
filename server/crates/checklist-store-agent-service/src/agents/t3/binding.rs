@@ -29,7 +29,7 @@ impl Binding {
             && option_value(&self.t3_project_id)
             && path_segment(&self.environment_id)
             && option_value(&self.provider_instance_id)
-            && matches!(self.provider.as_str(), "codex" | "claude")
+            && matches!(self.provider.as_str(), "codex" | "claude" | "gemini")
             && option_value(&self.model)
     }
 }

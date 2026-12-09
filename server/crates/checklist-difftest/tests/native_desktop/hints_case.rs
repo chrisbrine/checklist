@@ -115,6 +115,7 @@ async fn mac_inactive_hint_never_admits_a_provider_effect() {
 async fn container_delivery_hint_reaches_only_its_container_issuer() {
     container_hint(DesktopProvider::Claude, "claude_container", Some(TASK)).await;
     container_hint(DesktopProvider::Codex, "codex_container", None).await;
+    container_hint(DesktopProvider::Gemini, "gemini_container", Some(TASK)).await;
 }
 
 async fn container_hint(provider: DesktopProvider, scope: &str, task: Option<&str>) {
@@ -236,7 +237,10 @@ async fn assert_container_result(case: &Case, other: &str, note: &Value) {
     .await
     .unwrap();
     assert_eq!(saved, refused["data"]["route_receipt"]);
-    if case.target.provider == DesktopProvider::Claude {
+    if matches!(
+        case.target.provider,
+        DesktopProvider::Claude | DesktopProvider::Gemini
+    ) {
         assert_relayed(case, note, &route, body).await;
     }
     let (state, _, acked) = case.delivery_state(delivery(note)).await;

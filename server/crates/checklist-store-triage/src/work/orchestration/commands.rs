@@ -121,10 +121,10 @@ impl TriageWrite<'_> {
             return Ok(triage.to_owned());
         }
         let native = input.native.as_ref().ok_or(Error::Conflict)?;
-        let prefix = if native.provider == "codex" {
-            "Codex"
-        } else {
-            "Claude"
+        let prefix = match native.provider.as_str() {
+            "codex" => "Codex",
+            "gemini" => "Gemini",
+            _ => "Claude",
         };
         let name = format!(
             "{prefix} · {}",

@@ -19,6 +19,19 @@ pub enum ProviderKind {
     Claude,
     /// Codex.
     Codex,
+    /// Gemini (Antigravity).
+    Gemini,
+}
+
+impl ProviderKind {
+    /// The container binding scope served for this provider.
+    pub fn container_scope(self) -> &'static str {
+        match self {
+            Self::Claude => "claude_container",
+            Self::Codex => "codex_container",
+            Self::Gemini => "gemini_container",
+        }
+    }
 }
 
 /// Fixed host settings for admission.

@@ -14,7 +14,7 @@ fn normalize_policy(raw: &Value, current: &Value) -> Result<Value, Fault> {
     let providers = policy["allowed_providers"]
         .as_array()
         .ok_or(Error::InvalidInput)?;
-    if providers.is_empty() || !valid_choices(providers, &["codex", "claude"]) {
+    if providers.is_empty() || !valid_choices(providers, &["codex", "claude", "gemini"]) {
         return Err(Fault::code("INVALID_INPUT"));
     }
     validate_policy_rules(&policy, providers)?;

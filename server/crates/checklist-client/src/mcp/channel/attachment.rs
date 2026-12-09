@@ -19,7 +19,7 @@ pub(super) fn call(
 ) -> Option<Download> {
     let broker_reads = matches!(
         binding.binding_scope.as_str(),
-        "codex_container" | "claude_container"
+        "codex_container" | "claude_container" | "gemini_container"
     ) || check
         .source
         .is_some_and(|source| source.broker_attachment_reads());

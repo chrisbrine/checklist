@@ -2,7 +2,7 @@ import ChecklistOwner
 import Foundation
 
 struct ProjectWorkflowDraft {
-    static let providers = ["codex", "claude"]
+    static let providers = ["codex", "claude", "gemini"]
     static let roles = [("Coordinator", "coordinator"), ("Implementation", "implementer"), ("Independent review", "reviewer")]
     var policy: [String: WatchValue]
     var mode = "future_attempts"
@@ -26,25 +26,27 @@ struct ProjectWorkflowDraft {
     }
 
     mutating func setProvider(_ id: String, enabled: Bool) {
-        let providers = Set(enabledProviders)
-        let updated = enabled ? providers.union([id]) : providers.subtracting([id])
+        let previous = Set(enabledProviders)
+        let updated = enabled ? previous.union([id]) : previous.subtracting([id])
         guard !updated.isEmpty else { return }
         policy["allowed_providers"] = .array(Self.providers.filter(updated.contains).map(WatchValue.string))
-        policy["roles"] = adjustedRoles(policy["roles"])
+        policy["roles"] = adjustedRoles(policy["roles"], previous: previous)
         if let overrides = policy["task_kind_overrides"] {
             policy["task_kind_overrides"] = .array(overrides.array.map { row in
                 var fields = row.fields
-                if let roles = fields["roles"] { fields["roles"] = adjustedRoles(roles) }
+                if let roles = fields["roles"] { fields["roles"] = adjustedRoles(roles, previous: previous) }
                 return .object(fields)
             })
         }
     }
 
-    private func adjustedRoles(_ record: WatchValue?) -> WatchValue {
+    private func adjustedRoles(_ record: WatchValue?, previous: Set<String>) -> WatchValue {
         .object((record?.fields ?? [:]).mapValues { role in
             var result = role.fields
-            let allowed = role["providers"].array.compactMap(\.string).filter(enabledProviders.contains)
-            let selected = allowed.isEmpty ? enabledProviders : allowed
+            let existing = role["providers"].array.compactMap(\.string)
+            let wasShared = Set(existing) == previous && (previous.count > 1 || role["preferred_provider"].string == nil)
+            let allowed = existing.filter(enabledProviders.contains)
+            let selected = (wasShared || allowed.isEmpty) ? enabledProviders : allowed
             result["providers"] = .array(selected.map(WatchValue.string))
             if let preferred = role["preferred_provider"].string, !selected.contains(preferred) {
                 result["preferred_provider"] = nil

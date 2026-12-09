@@ -52,7 +52,8 @@ package struct MachineApprovalIntent: Sendable {
 
     private static func validateAgentGrant(_ workspaces: [[String: Any]], providers: [String], scopes: [String], policy: Policy) throws {
         let (suffix, limit) = policy == .container ? ("container", 32) : ("cli", 1)
-        guard providers.count == 1, let provider = providers.first, ["claude", "codex"].contains(provider), scopes.count <= limit,
+        let allowed = policy == .container ? ["claude", "codex", "gemini"] : ["claude", "codex"]
+        guard providers.count == 1, let provider = providers.first, allowed.contains(provider), scopes.count <= limit,
               distinct(workspaces), scopes.allSatisfy({ $0 == "\(provider)_\(suffix)" }) else { throw ClientError.invalidRequest }
     }
 

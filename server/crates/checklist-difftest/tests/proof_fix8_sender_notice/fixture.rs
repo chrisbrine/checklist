@@ -23,7 +23,7 @@ impl Endpoint {
     pub(super) async fn enroll(fixture: &Fixture, id: &str, provider: DesktopProvider) -> Self {
         let mut binding = native_binding();
         binding.provider = provider.name().into();
-        binding.binding_scope = provider.scope().into();
+        binding.binding_scope = provider.desktop_scope().expect("desktop scope").into();
         binding.workspace_id = format!("{id}-workspace");
         binding.conversation = Uuid::new_v4().to_string();
         binding.capabilities = ["message_send".into(), "session_inbox".into()].into();

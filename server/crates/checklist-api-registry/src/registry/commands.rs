@@ -84,25 +84,23 @@ async fn command(
         (Ok((receipt, None)), _) => {
             registry.receipt_response(&parts.extensions, receipt, true, None)
         }
-        (Err(error), Some(id)) if admission_refusal(&error) => registry.json(
-            &parts.extensions,
-            &admission_refusal_wire(&id),
-            StatusCode::CONFLICT,
-        ),
+        (Err(error), Some(id)) => match command_refusal_wire(&id, &error) {
+            Some(wire) => registry.json(&parts.extensions, &wire, StatusCode::CONFLICT),
+            None => registry.refused_read(&parts.extensions, error),
+        },
         (Err(error), _) => registry.refused_read(&parts.extensions, error),
     }
 }
 pub(super) fn admission_refusal(error: &ReadError) -> bool {
-    matches!(
-        error,
-        ReadError::Auth(AuthError::Store(Error::AdmissionRequired))
-            | ReadError::Rule("COMMAND_ADMISSION_REQUIRED", _)
-    )
+    matches!(error, ReadError::Auth(AuthError::Store(Error::AdmissionRequired)) | ReadError::Rule("COMMAND_ADMISSION_REQUIRED", _))
 }
-
-pub(super) fn admission_refusal_wire(command_id: &str) -> Value {
-    json!({"command_id":command_id,"command_outcome":"unknown",
-        "error":{"code":"COMMAND_ADMISSION_REQUIRED","details":{}}})
+pub(super) fn command_refusal_wire(id: &str, error: &ReadError) -> Option<Value> {
+    let (code, details) = if admission_refusal(error) {
+        ("COMMAND_ADMISSION_REQUIRED", json!({"field":"command_id","next_step":"Omit command_id for a new command, or call command_status to check a prior command."}))
+    } else if matches!(error, ReadError::Auth(AuthError::Store(Error::EffectRequiresReconciliation)) | ReadError::Rule("EFFECT_REQUIRES_RECONCILIATION", _)) {
+        ("EFFECT_REQUIRES_RECONCILIATION", json!({"command_id":id,"next_step":"Call command_status or inspect the target record before retrying with this command_id."}))
+    } else { return None; };
+    Some(json!({"command_id":id,"command_outcome":"unknown","error":{"code":code,"details":details}}))
 }
 
 async fn command_status(

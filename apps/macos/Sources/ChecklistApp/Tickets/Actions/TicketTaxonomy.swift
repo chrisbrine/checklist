@@ -72,7 +72,7 @@ struct TicketWorkers: Sendable {
         let effective = policy["policy"]
         let rules = effective["roles"]["implementer"]["providers"].array.compactMap(\.string)
         let allowed = effective["allowed_providers"].array.compactMap(\.string)
-        let supported = Set(["codex", "claude", "t3"]).intersection(rules).intersection(allowed)
+        let supported = Set(["codex", "claude", "gemini", "t3"]).intersection(rules).intersection(allowed)
         rows = try sessions.requireArray("sessions").compactMap {
             TicketWorker($0, project: project, providers: supported)
         }

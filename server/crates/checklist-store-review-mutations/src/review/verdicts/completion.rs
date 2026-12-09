@@ -179,7 +179,7 @@ pub(in crate::review) async fn complete_release_set(
     super::super::authorize(db, p, subject).await?;
     let supplied = args
         .get("expected_task_revisions")
-        .ok_or_else(|| Fault::code("REVISION_REQUIRED"))?
+        .ok_or_else(|| checklist_store_projects::revision_required("expected_task_revisions", "Read each task's current revision and pass expected_task_revisions."))?
         .as_object()
         .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
     if supplied.len() != tasks.len() || tasks.iter().any(|task| !supplied.contains_key(task)) {

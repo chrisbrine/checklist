@@ -7,7 +7,9 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 pub mod inspection_snapshot;
+mod revision;
 pub mod workspace;
+pub use revision::{revision, revision_required};
 
 macro_rules! project_fields {
     () => {
@@ -154,17 +156,6 @@ pub fn string(value: &Value, limit: usize, allow_empty: bool) -> Result<&str, Fa
                 && (allow_empty || !value.trim().is_empty())
         })
         .ok_or_else(|| Fault::code("INVALID_INPUT"))
-}
-
-pub fn revision(args: &Value, current: i64) -> Result<(), Fault> {
-    match args.get("expected_revision").and_then(Value::as_i64) {
-        Some(expected) if expected > 0 && expected == current => Ok(()),
-        Some(_) => Err(Fault::Rule(
-            "REVISION_CONFLICT",
-            json!({"current_revision":current}),
-        )),
-        None => Err(Fault::code("REVISION_REQUIRED")),
-    }
 }
 
 pub fn new_id() -> String {

@@ -222,13 +222,24 @@ fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>, git: bo
 
 fn unidentified(id: Value, refusal: Refusal) -> Value {
     let message = match refusal {
-        Refusal::CodexThreadRequired => "A shared Codex call needs a native thread ID.",
-        Refusal::CodexRolloutMissing => {
-            "Codex has no live rollout for this thread. Retry after the first turn."
+        Refusal::CodexThreadRequired => {
+            "Missing native threadId metadata on a shared Codex channel. Retry from an active Codex thread."
         }
-        Refusal::CodexRolloutUnproven => "Checklist could not verify the held Codex rollout.",
-        Refusal::CodexWorkspaceMismatch => "The Codex workspace no longer matches this channel.",
-        _ => "Checklist could not identify the conversation of this call.",
+        Refusal::CodexRolloutMissing => {
+            "Codex has no open rollout file for this thread yet. Retry after the first turn starts."
+        }
+        Refusal::CodexRolloutUnproven => {
+            "Checklist could not verify the held Codex rollout file (changed, unreadable, or outside bounds). Retry the call once the rollout settles."
+        }
+        Refusal::CodexWorkspaceMismatch => {
+            "The Codex rollout workspace no longer matches this channel's approved workspace. Start a thread in the target workspace."
+        }
+        Refusal::AmbiguousSession => {
+            "More than one live conversation matched this call. Start a fresh conversation and retry."
+        }
+        _ => {
+            "Missing verified conversation proof (transcript, rollout, or Antigravity conversation database). Retry from an active provider turn."
+        }
     };
     reject(id, refusal.code(), message)
 }

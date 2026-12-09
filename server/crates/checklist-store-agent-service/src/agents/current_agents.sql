@@ -10,7 +10,7 @@ WITH RECURSIVE session_base AS (
            COALESCE(NULLIF(left(s.details->>'label',128),''),
                     NULLIF(left(s.details->>'native_conversation_title',128),''),
                     initcap(left(s.provider,64)) || ' · ' || left(s.id,8)) AS label,
-           CASE WHEN lower(s.provider) IN ('codex','claude') THEN lower(s.provider) ELSE 'other' END AS provider,
+           CASE WHEN lower(s.provider) IN ('codex','claude','gemini') THEN lower(s.provider) ELSE 'other' END AS provider,
            NULLIF(left(s.details->>'model',128),'') AS model,
            sr.statement - 'session_revision' AS stated_role
     FROM checklist.projects p

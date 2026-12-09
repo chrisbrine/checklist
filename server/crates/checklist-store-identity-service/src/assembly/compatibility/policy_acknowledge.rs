@@ -72,8 +72,8 @@ impl CompatibilityWrite {
         if projects::id(&args["task_id"])? != attempt.pending.task {
             return Err(Fault::code("STALE_CLAIM"));
         }
-        require_positive_revision(&args["policy_revision"])?;
-        if require_positive_revision(&args["expected_attempt_revision"])?
+        require_positive_revision(&args["policy_revision"], "policy_revision")?;
+        if require_positive_revision(&args["expected_attempt_revision"], "expected_attempt_revision")?
             != attempt.pending.revision
         {
             return Err(Fault::Rule(
@@ -216,11 +216,9 @@ impl CompatibilityWrite {
     }
 }
 
-fn require_positive_revision(value: &Value) -> Result<i64, Fault> {
-    value
-        .as_i64()
-        .filter(|revision| *revision > 0)
-        .ok_or_else(|| Fault::code("REVISION_REQUIRED"))
+fn require_positive_revision(value: &Value, field: &'static str) -> Result<i64, Fault> {
+    let hint = "Read the current attempt or policy revision and pass it in the request.";
+    value.as_i64().filter(|r| *r > 0).ok_or_else(|| projects::revision_required(field, hint))
 }
 
 fn policy_changed(version: i64) -> Fault {

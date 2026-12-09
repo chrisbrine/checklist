@@ -11,7 +11,7 @@ JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=sg.workspace_
 JOIN checklist.tickets t ON t.project_id=sp.project_id AND t.id=$2 AND NOT t.purged AND NOT t.trashed
 WHERE sp.project_id=$1 AND s.id=$3 AND s.native_installation=$4
   AND s.authorization_generation=$5 AND i.generation=$5 AND sp.generation=$5 AND s.revision=$6
-  AND i.principal=s.principal AND s.provider IN ('codex','claude')
+  AND i.principal=s.principal AND s.provider IN ('codex','claude','gemini')
   AND s.native_conversation_id IS NOT NULL AND s.native_subagent_id IS NULL AND s.parent_session_id IS NULL
   AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND sg.revoked_at IS NULL AND mg.revoked_at IS NULL
   AND w.revoked_at IS NULL AND b.attestation->'roles' ? 'worker'

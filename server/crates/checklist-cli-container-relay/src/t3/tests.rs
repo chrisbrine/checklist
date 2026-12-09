@@ -300,4 +300,20 @@ fn a_new_generation_releases_old_wakes_and_fences_old_channels() {
     assert!(registry.serving(session).is_empty());
 }
 
+#[tokio::test]
+async fn wakes_antigravity_gemini_threads_and_rejects_mismatched_provider() {
+    let case = Scenario::new(Provider::Gemini);
+    let mut fake = Fake::default();
+    assert_eq!(
+        case.wake(Probe(Some(THREAD)), &fake).await,
+        Outcome::ThreadMismatch
+    );
+    fake.show["thread"]["providerInstanceId"] = json!("antigravity");
+    assert_eq!(
+        case.wake(Probe(Some(THREAD)), &fake).await,
+        Outcome::Accepted
+    );
+    assert_eq!(fake.inputs.borrow().len(), 1);
+}
+
 mod pickup;

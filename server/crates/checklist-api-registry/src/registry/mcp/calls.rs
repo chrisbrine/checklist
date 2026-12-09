@@ -285,10 +285,10 @@ impl Registry {
             .await
         {
             Ok(receipt) => receipt,
-            Err(error) if commands::admission_refusal(&error) => {
-                return tool_result(true, commands::admission_refusal_wire(&input.id));
-            }
-            Err(error) => return tool_failure(error),
+            Err(error) => match commands::command_refusal_wire(&input.id, &error) {
+                Some(wire) => return tool_result(true, wire),
+                None => return tool_failure(error),
+            },
         };
         output.receipt_id = Some(receipt.command_id.clone());
         if tool.name == "message_send" {

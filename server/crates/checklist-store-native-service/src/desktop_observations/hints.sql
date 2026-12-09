@@ -1,7 +1,7 @@
 SELECT e.seq, d.recipient_session_id::text, d.message_id::text,
        d.project_id::text AS project, d.recipient_generation AS generation,
        d.details->'recipient_grant' AS grant,
-       CASE WHEN w.binding_scope IN ('claude_container','codex_container') THEN
+       CASE WHEN w.binding_scope IN ('claude_container','codex_container','gemini_container') THEN
            jsonb_build_object('delivery_id',d.id,'recipient_generation',d.recipient_generation,
                'created_at',to_char(note.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'),
                'ticket_key',t.key)
@@ -36,9 +36,10 @@ WHERE e.seq>$3 AND e.seq<=$4 AND e.kind='message_delivery_queued' AND e.entity_k
   AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL
   AND sp.status='active' AND sp.generation=d.recipient_generation
   AND w.project_id=d.project_id AND w.machine_id=s.machine_id
-  AND w.binding_scope IN (s.provider || '_desktop', s.provider || '_container')
+  AND (w.binding_scope = s.provider || '_container'
+       OR (s.provider IN ('claude','codex') AND w.binding_scope = s.provider || '_desktop'))
   AND b.attestation->>'binding_scope'=w.binding_scope
-  AND s.provider IN ('claude','codex') AND m.providers ? s.provider AND b.attestation->'roles' ? 'worker'
+  AND s.provider IN ('claude','codex','gemini') AND m.providers ? s.provider AND b.attestation->'roles' ? 'worker'
   AND w.revision=b.workspace_revision AND w.revoked_at IS NULL
   AND worker.revoked_at IS NULL AND machine.revoked_at IS NULL
   AND checklist.capability_allows(worker.capabilities,'session_inbox',true)

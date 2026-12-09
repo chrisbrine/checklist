@@ -76,7 +76,7 @@ async fn home(db: &mut PgConnection, session: &str) -> Result<Home, Fault> {
         "SELECT w.project_id::text AS project,w.binding_scope::text AS scope,s.authorization_generation::bigint AS generation
          FROM checklist.identity_broker_sessions b JOIN checklist.workspace_grants w ON w.id=b.workspace_id
          JOIN checklist.sessions s ON s.id=b.session_id
-         WHERE s.id=$1 AND s.provider IN ('codex','claude','t3') AND s.native_conversation_id IS NOT NULL
+         WHERE s.id=$1 AND s.provider IN ('codex','claude','gemini','t3') AND s.native_conversation_id IS NOT NULL
          AND (b.attestation->'roles') ? 'worker' AND w.permission='write'",
     ).bind(session).fetch_optional(&mut *db).await?.ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))?;
     if super::routing::live_session(db, &home.project, session, None)

@@ -38,7 +38,7 @@ pub(super) async fn snapshot(
     let expected = args
         .get("expected_member_revisions")
         .and_then(Value::as_object)
-        .ok_or_else(|| Fault::code("REVISION_REQUIRED"))?;
+        .ok_or_else(|| checklist_store_projects::revision_required("expected_member_revisions", "Read the Triage members and pass their current revisions as expected_member_revisions."))?;
     let current_ids: BTreeSet<_> = members.iter().map(|row| row.task.as_str()).collect();
     let supplied_ids: BTreeSet<_> = expected.keys().map(String::as_str).collect();
     if current_ids != supplied_ids {

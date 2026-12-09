@@ -148,6 +148,7 @@ impl Host for Sessions<'_> {
         match self.channel.provider {
             ProviderKind::Claude => claude(&process, request),
             ProviderKind::Codex => codex(&process, request),
+            ProviderKind::Gemini => conversation::gemini::prove(&process),
         }
     }
 
@@ -178,7 +179,7 @@ impl Host for Sessions<'_> {
         io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         (id, deadline): (&Value, Instant),
     ) -> io::Result<Enrollment<Self::Session>> {
-        let scope = scope(self.channel.provider);
+        let scope = self.channel.provider.container_scope();
         let Some(binding) = self
             .store
             .binding(&self.workspace.path, scope, conversation)
@@ -249,6 +250,7 @@ impl Sessions<'_> {
                 provider: match channel.provider {
                     ProviderKind::Claude => Provider::Claude,
                     ProviderKind::Codex => Provider::Codex,
+                    ProviderKind::Gemini => Provider::Gemini,
                 },
                 generation: recipient.generation,
             };
@@ -301,13 +303,6 @@ fn stager(
             eprintln!("checklist-container-host: no file staging: {error}");
             None
         }
-    }
-}
-
-fn scope(provider: ProviderKind) -> &'static str {
-    match provider {
-        ProviderKind::Claude => "claude_container",
-        ProviderKind::Codex => "codex_container",
     }
 }
 
