@@ -160,7 +160,7 @@ impl Registration {
 
     async fn publish(&self, db: &mut PgConnection) -> Result<Value, ReadError> {
         let target = &self.target;
-        let binding = self.publication_binding(db).await?;
+        let (binding, acceptance_revision) = self.publication_binding(db).await?;
         let object = self.publication_object(db).await?;
         let capture_id = target.object.to_string();
         let archive_attachment_id = capture_id.as_str();
@@ -173,7 +173,12 @@ impl Registration {
         if existing {
             return Err(rule("CONFLICT"));
         }
-        let record = self.publication_record(&binding, &object, archive_attachment_id)?;
+        let record = self.publication_record(
+            &binding,
+            &object,
+            archive_attachment_id,
+            acceptance_revision,
+        )?;
         sqlx::query(
             "INSERT INTO checklist.workflow_records
              (id,project_id,task_id,family,revision,parent_id,state,actor,created_at,details)
@@ -205,10 +210,14 @@ impl Registration {
             "archive_sha256":target.archive_sha}))
     }
 
-    async fn publication_binding(&self, db: &mut PgConnection) -> Result<Binding, ReadError> {
+    async fn publication_binding(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<(Binding, i64), ReadError> {
         let target = &self.target;
-        let revision: Option<i64> = sqlx::query_scalar(
-            "SELECT revision::bigint FROM checklist.tickets WHERE project_id=$1 AND id=$2
+        let revisions: Option<(i64, i64)> = sqlx::query_as(
+            "SELECT revision::bigint, COALESCE((details->>'acceptance_revision')::bigint,1)
+             FROM checklist.tickets WHERE project_id=$1 AND id=$2
              AND NOT purged AND NOT trashed AND active_attempt_id=$3 FOR SHARE",
         )
         .bind(&self.project)
@@ -216,9 +225,11 @@ impl Registration {
         .bind(&target.attempt)
         .fetch_optional(&mut *db)
         .await?;
-        if revision != Some(target.ticket_revision) {
+        let Some((_, acceptance)) =
+            revisions.filter(|(revision, _)| *revision == target.ticket_revision)
+        else {
             return Err(rule("STALE_CLAIM"));
-        }
+        };
         let binding: Binding = sqlx::query_as(include_str!("binding.sql"))
             .bind(&self.project)
             .bind(&self.session)
@@ -232,7 +243,7 @@ impl Registration {
             .await?
             .ok_or_else(|| rule("STALE_CLAIM"))?;
         self.verify(&binding)?;
-        Ok(binding)
+        Ok((binding, acceptance))
     }
     async fn publication_object(&self, db: &mut PgConnection) -> Result<Uploaded, ReadError> {
         let target = &self.target;
@@ -274,10 +285,12 @@ impl Registration {
         binding: &Binding,
         object: &Uploaded,
         archive_attachment_id: &str,
+        acceptance_revision: i64,
     ) -> Result<Value, ReadError> {
         let target = &self.target;
         let mut record = target.capture.clone();
         record["format"] = json!(FORMAT);
+        record["acceptance_revision"] = json!(acceptance_revision);
         record["archive_object_id"] = json!(target.object);
         record["archive_attachment_id"] = json!(archive_attachment_id);
         record["archive_object_version"] = json!(object.version);

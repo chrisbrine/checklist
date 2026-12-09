@@ -231,6 +231,12 @@ fn source_capture_excludes_broker_downloads_unless_selected() {
     let (_, automatic) = catalog(&automatic);
     assert!(automatic["files"].get(&download).is_none());
     assert_eq!(automatic["files"][&unrelated]["kind"], "file");
+    fixture.git(&["add", "-A"]);
+    let mut staged = Vec::new();
+    capture(&workspace, &[], &mut staged, || Ok(()), Git::select).unwrap();
+    let (_, staged) = catalog(&staged);
+    assert!(staged["files"].get(&download).is_none());
+    assert_eq!(staged["files"][&unrelated]["kind"], "file");
     let mut explicit = Vec::new();
     capture(
         &workspace,

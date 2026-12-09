@@ -288,6 +288,9 @@ fn tracked(paths: &mut BTreeMap<String, bool>, output: &[u8], stage: bool) -> io
         let (meta, path) = entry
             .split_once('\t')
             .ok_or_else(|| refused("SOURCE_GIT_FAILED"))?;
+        if is_workspace_attachment(path) {
+            continue;
+        }
         let mode = meta.split_ascii_whitespace().next();
         if mode == Some("160000") || !matches!(mode, Some("100644" | "100755" | "120000")) {
             return Err(refused("SOURCE_UNSUPPORTED_ENTRY"));

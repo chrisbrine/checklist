@@ -63,21 +63,26 @@ async fn bind_acceptance_to_capture(
     evidence: &Value,
     acceptance: i64,
 ) -> Result<()> {
-    if args.get("acceptance_revision").is_some() {
-        return Ok(());
-    }
+    let explicit = args.get("acceptance_revision").is_some();
     let capture = &evidence["source_capture"];
     if capture["format"] != checklist_store_native::source_capture::FORMAT {
-        return Err(acceptance_revision_changed(acceptance, None));
+        return if explicit {
+            Ok(())
+        } else {
+            Err(acceptance_revision_changed(acceptance, None))
+        };
     }
     let current = work.revision()?;
-    revision(args, current)?;
+    if !explicit {
+        revision(args, current)?;
+    }
     checklist_store_native::source_capture::bind_capture_revision(
         db,
         work.project,
         work.task,
         capture,
-        current,
+        (current, acceptance),
+        explicit,
     )
     .await
 }

@@ -18,7 +18,7 @@ use checklist_object_operations::{
     backend::Maintenance,
     reads::Read,
     uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
-    versions::{Issuer, Objects, attachment_changes::Update},
+    versions::{Issuer, MAX_RANGE_BYTES, Objects, attachment_changes::Update},
 };
 use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
 use checklist_store_core::Error;
@@ -148,6 +148,18 @@ impl AttachmentCommand {
             intent: Intent::Lease(request),
             args,
         })
+    }
+
+    /// Limit a new broker lease while keeping the digest of the original whole-read arguments.
+    pub fn bounded_initial_read(mut self) -> Self {
+        if let Intent::Lease(read) = &mut self.intent
+            && self.args.get("offset").is_none()
+            && self.args.get("length").is_none()
+        {
+            read.offset = Some(0);
+            read.length = Some(MAX_RANGE_BYTES);
+        }
+        self
     }
 
     pub fn release(args: Value) -> Result<Self, AttachmentCommandFailure> {

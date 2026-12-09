@@ -148,7 +148,7 @@ impl Registry {
         &self,
         access: &str,
         name: &str,
-        input: (&Option<String>, Value),
+        input: (&Option<String>, Value, bool),
         mutation: Mutation<'_>,
         output: &mut ToolOutput,
     ) -> Value {
@@ -161,7 +161,13 @@ impl Registry {
         };
         let args = input.1;
         let command = match name {
-            "attachment_read" => AttachmentCommand::read(args),
+            "attachment_read" => AttachmentCommand::read(args).map(|command| {
+                if input.2 {
+                    command.bounded_initial_read()
+                } else {
+                    command
+                }
+            }),
             "attachment_read_release" => AttachmentCommand::release(args),
             "attachment_add" => {
                 let Ok(id) = Uuid::parse_str(mutation.command_id) else {
@@ -264,7 +270,11 @@ impl Registry {
                 .attachment_tool(
                     access,
                     tool.name,
-                    (&input.project, input.args),
+                    (
+                        &input.project,
+                        input.args,
+                        params["_meta"]["checklist/bounded-attachment-read"] == true,
+                    ),
                     mutation,
                     output,
                 )

@@ -1,5 +1,9 @@
 use super::*;
-use crate::{identity_fixture::native_binding, objects::Gateway};
+use crate::{
+    identity_fixture::{native_binding, sign_command},
+    objects::Gateway,
+};
+use checklist_api::object_routes::{AttachmentCommand, ObjectCommands};
 
 pub(crate) async fn source_backed_submit_recaptures_after_takeover() {
     let mut fixture = Fixture::new().await;
@@ -21,9 +25,58 @@ pub(crate) async fn source_backed_submit_recaptures_after_takeover() {
     let current_revision =
         check_stale_source_submission(&context, &task, &fresh, &new_capture).await;
     fresh["task"]["revision"] = json!(current_revision);
+    fresh["task"]["revision"] =
+        check_edited_acceptance(&context, &task, &fresh, &new_capture).await;
     let current_capture = capture(&context, &gateway, &task, &fresh, &archive).await;
+    check_whole_read_replay(&context, &gateway, &current_capture).await;
     success(submit(&context, &task, &fresh, &current_capture).await);
     assert_submitted(&fixture, &task, &fresh).await;
+}
+
+async fn check_whole_read_replay(
+    context: &RegistrationContext<'_>,
+    gateway: &Gateway,
+    capture: &Value,
+) {
+    let fixture = context.fixture;
+    let token = &context.worker.access_token;
+    let objects = ObjectCommands::new(
+        fixture.service.clone(),
+        fixture.pool.clone(),
+        gateway.objects.clone(),
+    );
+    let args =
+        json!({"attachment_id":capture["archive_attachment_id"],"representation":"original"});
+    let admission = fixture.service.mint(token, Audience::Agent).await.unwrap();
+    let command_id = admission.command_id.to_string();
+    let original = AttachmentCommand::read(args.clone()).ok().unwrap();
+    let old = objects
+        .attachment(token, PROJECT, original, mutation(&admission, &command_id))
+        .await
+        .ok()
+        .expect("legacy whole-read receipt");
+    let broker = AttachmentCommand::read(args)
+        .ok()
+        .unwrap()
+        .bounded_initial_read();
+    let replay = objects
+        .attachment(
+            token,
+            PROJECT,
+            broker,
+            Mutation {
+                command_id: &command_id,
+                admission: None,
+                signature: None,
+            },
+        )
+        .await
+        .ok()
+        .expect("retained whole-read receipt replays under the original command ID");
+    for field in ["read_hold_id", "object_id", "object_version", "length"] {
+        assert_eq!(replay["data"][field], old["data"][field]);
+        assert!(!old["data"][field].is_null());
+    }
 }
 
 async fn recapture_after_takeover(
@@ -45,7 +98,8 @@ async fn recapture_after_takeover(
 async fn seed_with_acceptance(fixture: &Fixture) -> String {
     let task = seed(fixture).await;
     sqlx::query(
-        "UPDATE checklist.tickets SET details=jsonb_set(details,'{acceptance}','[\"Synthetic check\"]')
+        "UPDATE checklist.tickets SET brief='Verify synthetic capture', priority='normal',
+            details=jsonb_set(details,'{acceptance}','[\"Synthetic check\"]')
          WHERE project_id=$1 AND id=$2",
     )
     .bind(PROJECT)
@@ -214,6 +268,44 @@ async fn check_changed_capture_revision(
     current_revision
 }
 
+async fn check_edited_acceptance(
+    context: &RegistrationContext<'_>,
+    task: &str,
+    claim: &Value,
+    captured: &Value,
+) -> Value {
+    let fixture = context.fixture;
+    let args = json!({"task_id":task,"expected_revision":claim["task"]["revision"],
+        "patch":{"acceptance":["Edited synthetic check"]}});
+    let signed = sign_command(fixture, "task_edit", Some(PROJECT), &args).await;
+    let edited = success(
+        fixture
+            .service
+            .write_project_resource(
+                &fixture.owner.access_token,
+                "task_edit",
+                Some(PROJECT),
+                &args,
+                signed.mutation(),
+            )
+            .await
+            .map_err(ReadError::from),
+    );
+    assert_eq!(edited["active_attempt_id"], claim["id"]);
+    for explicit in [None, Some(json!(2))] {
+        let mut args = submission(context, task, claim, captured).await;
+        if let Some(revision) = explicit {
+            args["acceptance_revision"] = revision;
+        }
+        let result = workflow(fixture, context.worker, "work_submit", args).await;
+        let details = stale_details(result, "acceptance_changed");
+        assert_eq!(details["expected"]["acceptance_revision"], 2);
+        assert_eq!(details["actual"]["acceptance_revision"], 1);
+        assert_eq!(details["next_step"], "Take a fresh capture.");
+    }
+    edited["revision"].clone()
+}
+
 async fn recover_claim(
     context: &RegistrationContext<'_>,
     task: &str,
@@ -230,7 +322,10 @@ async fn recover_claim(
     assert_ne!(fresh["id"], first["id"]);
     let retry = submit(context, task, &fresh, old_capture).await;
     let details = stale_details(retry, "capture_attempt_mismatch");
-    assert_eq!(details["actual"]["attempt_id"], first["id"]);
+    assert_eq!(
+        details["actual"],
+        json!({"state":"capture belongs to an earlier attempt"})
+    );
     assert_eq!(details["expected"]["attempt_id"], fresh["id"]);
     fresh
 }

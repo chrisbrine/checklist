@@ -418,7 +418,7 @@ If the replacement attempt has `pending_policy_revision`, use `work_checkpoint` 
 
 `work_submit.acceptance_evidence` is an array with exactly one entry per acceptance item at the submitted `acceptance_revision`. You can omit `acceptance_revision` when the verified native source upload and the `expected_revision` you read from `task_context` both match the current ticket revision. Supply the current `acceptance_revision` from `task_context` when the ticket revision has advanced. The service always checks an explicit revision. `batch_submit.members` accepts the same field for every member; an uncovered item refuses the complete batch before any source copy or member submission. Each entry uses `item` (0-based index), optional `evidence_refs`, optional nonblank `limitation`, and optional `observation` (`installed`, `native` or `owner`). Duplicate or out-of-range indices are `INVALID_INPUT`. A plain item needs at least one valid reference or a stated limitation. An `owner` item keeps its trusted-app check without references. A ticket without acceptance items needs no map. Trusted human-app submissions keep their existing behavior.
 
-New `EVIDENCE_STALE` refusals give `details.reason`, `details.expected`, `details.actual` and `details.next_step`. A source capture from a previous claim gives `capture_attempt_mismatch`. Run `work_source_capture` on the current claim and use the returned capture ID and digest.
+New `EVIDENCE_STALE` refusals give `details.reason`, `details.expected`, `details.actual` and `details.next_step`. A source capture from a previous claim gives `capture_attempt_mismatch`. A source capture from before an acceptance edit gives `acceptance_changed` whether or not the caller supplies `acceptance_revision`. Run `work_source_capture` on the current claim and use the returned capture ID and digest.
 
 Reference kinds are `{kind:"attachment",attachment_id,sha256}`, `{kind:"check",name}`, `{kind:"carried",producer,target,sha256}` and `{kind:"check_runner_report",attachment_id,sha256,build_id}`. Attachment references name an available same-ticket managed original with the exact lowercase SHA-256. Check names match one `evidence_manifest.checks` entry (`name` or `label`) with a recorded `passed`, `failed` or `not_run` result. Carried results retain nonblank original producer and target plus a 64-character lowercase hexadecimal hash; they are attributed carried evidence, not new execution.
 
@@ -515,8 +515,11 @@ the selected bytes and their SHA-256 in `data.content`. Replies up to 64 KiB use
 Larger replies use `encoding: "file"` with an absolute path in the enrolled
 workspace. The file has mode 0600. The broker publishes it after verification and
 hold release. The path remains in the workspace for later reads. Automatic Git
-capture skips untracked broker downloads. Explicit capture paths still apply. A replay
-uses the same object version. A fresh call without a command ID reads the current
+capture skips broker downloads in the workspace, Git index and committed tree.
+Explicit capture paths still apply. A whole-read replay keeps the original
+arguments and uses the same object version. The broker requests a bounded first
+lease through MCP transport metadata. Additional leases use new command IDs.
+A fresh call without a command ID reads the current
 version unless you select a retained version. After a disconnect, the broker tries
 to close known holds with the original session. If the service cannot close a hold,
 its existing expiry applies.

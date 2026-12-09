@@ -8,7 +8,7 @@ mod lease;
 use crate::{Error, frames::attachment_byte_call, mcp::tool_error};
 use bytes::Output;
 use hold::Hold;
-use lease::{Lease, RANGE_BYTES};
+use lease::Lease;
 use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use std::{io, ops::Range, time::Duration};
@@ -70,7 +70,7 @@ pub trait HoldRelease: Send + 'static {
     ) -> impl Future<Output = std::result::Result<Value, Error>> + Send;
 }
 
-/// Convert a whole managed byte request to the first bounded lease.
+/// Request a bounded first lease without changing the caller's command intent.
 pub fn prepare(request: &mut Value) -> Option<Download> {
     if !attachment_byte_call(request) {
         return None;
@@ -84,10 +84,8 @@ pub fn prepare(request: &mut Value) -> Option<Download> {
         version: args["object_version"].as_i64(),
         whole: args.get("offset").is_none() && args.get("length").is_none(),
     };
-    if call.whole {
-        let args = &mut request["params"]["arguments"];
-        args["offset"] = json!(0);
-        args["length"] = json!(RANGE_BYTES);
+    if call.whole && request["params"].get("_meta").is_none_or(Value::is_object) {
+        request["params"]["_meta"]["checklist/bounded-attachment-read"] = json!(true);
     }
     Some(call)
 }

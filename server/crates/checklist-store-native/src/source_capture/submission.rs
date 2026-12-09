@@ -3,14 +3,15 @@ use checklist_store_projects::{Fault, ReadError};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 
-/// Registration matched the published upload's ticket revision to the locked
-/// ticket. Require that revision when a caller omits the acceptance revision.
+/// Registration records the locked ticket's acceptance revision. The upload's
+/// ticket revision also binds submissions that omit the acceptance revision.
 pub async fn bind_capture_revision(
     db: &mut PgConnection,
     project: &str,
     task: &str,
     capture: &Value,
-    current: i64,
+    (current, acceptance): (i64, i64),
+    explicit: bool,
 ) -> Result<(), Fault> {
     let captured: Option<i64> = sqlx::query_scalar(
         "SELECT u.ticket_revision FROM checklist.uploads u JOIN checklist.objects o ON o.id=u.object_id
@@ -24,7 +25,19 @@ pub async fn bind_capture_revision(
     .fetch_optional(db)
     .await?
     .flatten();
-    if captured != Some(current) {
+    let recorded = capture["acceptance_revision"].as_i64();
+    // Older captures can prove the revision through an unchanged ticket or through
+    // the initial acceptance revision, which means acceptance was never edited.
+    let legacy_current = recorded.is_none() && (captured == Some(current) || acceptance == 1);
+    if recorded != Some(acceptance) && !legacy_current {
+        return Err(Fault::stale_evidence(
+            "acceptance_changed",
+            json!({"acceptance_revision":acceptance}),
+            json!({"acceptance_revision":recorded,"capture_id":capture["capture_id"]}),
+            "Take a fresh capture.",
+        ));
+    }
+    if !explicit && captured != Some(current) {
         return Err(Fault::stale_evidence(
             "capture_ticket_revision_changed",
             json!({"ticket_revision":current}),

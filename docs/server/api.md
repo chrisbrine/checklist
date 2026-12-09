@@ -1406,9 +1406,11 @@ Submit with `evidence_manifest: {kind:"source",source_capture:{capture_id,sha256
 You can omit `acceptance_revision` when you supply the current
 `expected_revision` from `task_context` and the verified source upload records
 that same ticket revision. If the ticket revision has changed, read
-`task_context` and supply its current `acceptance_revision` with evidence for
-those acceptance items. New `EVIDENCE_STALE` responses include a reason, scoped
-expected and actual values, and the next step.
+`task_context` and supply its current `acceptance_revision`. The source capture
+must match that acceptance revision in either form. If acceptance has changed
+since capture, the service returns `EVIDENCE_STALE` with reason
+`acceptance_changed`. Take a fresh capture. New `EVIDENCE_STALE` responses
+include a reason, scoped expected and actual values, and the next step.
 The service resolves the capture on the submitting attempt and includes the
 verified record in the immutable target manifest. Review context gives the
 same source fingerprint, the exact archive attachment/version and captured

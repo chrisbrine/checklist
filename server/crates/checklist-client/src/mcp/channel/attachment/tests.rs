@@ -223,7 +223,7 @@ fn binding(scope: &str) -> BrokerBinding {
 }
 
 #[tokio::test]
-async fn container_attachment_replay_reacquires_the_same_version() {
+async fn container_attachment_replays_legacy_whole_read_and_reacquires_same_version() {
     let (old, fresh, object) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut initial = Value::Null;
     let (session, requests) = scripted_server_with(|origin| {
@@ -242,9 +242,14 @@ async fn container_attachment_replay_reacquires_the_same_version() {
     let mut supervisor = async |_| Ok(None);
     let mut check = LiveBinding::new(None, &mut supervisor);
     let mut request = request("original");
+    request["params"]["arguments"]["command_id"] = json!(Uuid::new_v4());
+    let legacy_args = request["params"]["arguments"].clone();
     let download = call(&binding("claude_container"), &check, &mut request).unwrap();
-    assert_eq!(request["params"]["arguments"]["offset"], 0);
-    assert_eq!(request["params"]["arguments"]["length"], RANGE_BYTES);
+    assert_eq!(request["params"]["arguments"], legacy_args);
+    assert_eq!(
+        request["params"]["_meta"]["checklist/bounded-attachment-read"],
+        true
+    );
     let result = download
         .deliver(&mut BoundObjects(&session, &mut check), initial, deadline())
         .await;
@@ -254,6 +259,7 @@ async fn container_attachment_replay_reacquires_the_same_version() {
     );
     let requests = requests.await.unwrap();
     assert_eq!(requests[3].body["object_version"], 3);
+    assert_ne!(requests[3].body["command_id"], legacy_args["command_id"]);
     assert_eq!(requests[6].body["read_hold_id"], json!(fresh));
 }
 

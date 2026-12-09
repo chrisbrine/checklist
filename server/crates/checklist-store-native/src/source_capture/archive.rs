@@ -323,7 +323,7 @@ async fn stored_record(
         return Err(stale(
             "capture_attempt_mismatch",
             json!({"capture_id":capture,"attempt_id":attempt}),
-            json!({"attempt_id":parent}),
+            json!({"state":"capture belongs to an earlier attempt"}),
         ));
     }
     sha(&record["sha256"]).map_err(|_| {
