@@ -16,7 +16,14 @@ pub(super) async fn bind_session(
         return Err(checklist_store_triage::retry_discovery(db).await);
     }
     let result = if let Some(session) = existing {
-        reenroll_session(db, machine, binding, workspace, session).await?
+        reenroll_session(
+            db,
+            (machine, machine_generation),
+            binding,
+            workspace,
+            session,
+        )
+        .await?
     } else {
         create_session(db, machine, binding, &native_key).await?
     };
@@ -67,19 +74,30 @@ async fn lock_native_scope(
 
 async fn reenroll_session(
     db: &mut PgConnection,
-    machine: &str,
+    (machine, machine_generation): (&str, i64),
     binding: &BrokerBinding,
     workspace: &Workspace,
     session: String,
 ) -> Result<BoundSession, Error> {
     let issuer = live_issuer(db, &session, true).await?;
     let prior = prior_broker_binding(db, &session, issuer.generation).await?;
-    // A changed grant or requested roles fence outstanding tickets. The
-    // same canonical conversation may enroll again against its original root.
+    // The same canonical conversation may enroll again against its original root.
     if prior.machine_id != machine || !same_native_scope(&prior, binding) {
         return Err(Error::Unauthorized);
     }
     let generation = issuer.generation.checked_add(1).ok_or(Error::Conflict)?;
+    let same_authority = prior.binding == *binding
+        && prior.workspace_revision == workspace.workspace_revision
+        && prior.machine_grant_generation == workspace.machine_grant_generation;
+    if same_authority && prior.machine_generation == machine_generation {
+        sqlx::query(include_str!("carry_attempts.sql"))
+            .bind(&session)
+            .bind(issuer.generation)
+            .bind(generation)
+            .bind(&workspace.project_id)
+            .execute(&mut *db)
+            .await?;
+    }
     sqlx::query!(
         "UPDATE checklist.issuer_bindings SET generation=$2 WHERE id=$1",
         &session,
@@ -102,10 +120,7 @@ async fn reenroll_session(
     let change = checklist_store_triage::SessionAuthorityChange::Reenrolled {
         prior_generation: issuer.generation,
         new_generation: generation,
-        preserve_binding: prior.binding == *binding
-            && binding.roles.contains("orchestrator")
-            && prior.workspace_revision == workspace.workspace_revision
-            && prior.machine_grant_generation == workspace.machine_grant_generation,
+        preserve_binding: same_authority && binding.roles.contains("orchestrator"),
     };
     Ok((session, generation, Some(change)))
 }

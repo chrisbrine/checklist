@@ -141,6 +141,7 @@ async fn broker_record(
 
 pub struct BrokerBindingSnapshot {
     pub machine_id: String,
+    pub machine_generation: i64,
     pub workspace_revision: i64,
     pub machine_grant_generation: i64,
     pub binding: BrokerBinding,
@@ -154,6 +155,7 @@ pub async fn prior_broker_binding(
     let record = broker_record(db, session, generation).await?;
     Ok(BrokerBindingSnapshot {
         machine_id: record.machine_id,
+        machine_generation: record.machine_generation,
         workspace_revision: record.workspace_revision,
         machine_grant_generation: record.machine_grant_generation,
         binding: stored(record.attestation)?,

@@ -4,11 +4,11 @@ use checklist_store_identity_service::assembly::compatibility::CompatibilityWrit
 use checklist_store_projects::Actor;
 use checklist_store_runtime::review;
 
-const TASK: &str = "stale-claim";
+pub(super) const TASK: &str = "stale-claim";
 
 pub(crate) async fn restarted_holder_recovers_and_submits() {
     let mut c = Case::new().await;
-    question(&c).await;
+    question(&c, TASK).await;
     let first = c
         .command(
             0, PROJECT, "work_claim",
@@ -17,73 +17,92 @@ pub(crate) async fn restarted_holder_recovers_and_submits() {
         )
         .await
         .unwrap();
-    restart(&mut c).await;
+    reenroll_with_changed_role(&mut c).await;
     seed_plan(&c).await;
-    assert_recovery_required(submit(&c, &first).await, &first);
-    let claim_again = json!({"task_id":TASK,"expected_revision":first["task"]["revision"]});
-    assert_recovery_required(
-        c.command(0, PROJECT, "work_claim", claim_again, None).await,
-        &first,
-    );
+    assert_stale_claim_needs_recovery(&c, &first).await;
 
     let fresh = takeover(&c, &first["task"]["revision"]).await;
-    assert_ne!(id(&first), id(&fresh));
-    assert!(first["claim_token"] != fresh["claim_token"]);
-    assert_eq!(fresh["session_id"], first["session_id"]);
-    assert_eq!(fresh["file_scopes"], first["file_scopes"]);
-    assert_eq!(fresh["lane_scopes"], first["lane_scopes"]);
-    assert_eq!(c.history(&first).await["state"], "taken_over");
-    assert_eq!(fresh["takeover_from_attempt_id"], id(&first));
-    assert_eq!(denied(submit(&c, &first).await), "STALE_CLAIM");
+    assert_replacement_claim(&c, &first, &fresh).await;
     assert_eq!(membership(&c).await, "member");
     submit(&c, &fresh).await.unwrap();
     assert_eq!(c.history(&fresh).await["state"], "submitted");
 }
 
+async fn assert_stale_claim_needs_recovery(c: &Case, first: &Value) {
+    assert_recovery_required(submit(c, first).await, first);
+    let claim_again = json!({"task_id":TASK,"expected_revision":first["task"]["revision"]});
+    assert_recovery_required(
+        c.command(0, PROJECT, "work_claim", claim_again, None).await,
+        first,
+    );
+}
+
+async fn assert_replacement_claim(c: &Case, first: &Value, fresh: &Value) {
+    assert_ne!(id(first), id(fresh));
+    assert!(first["claim_token"] != fresh["claim_token"]);
+    assert_eq!(fresh["session_id"], first["session_id"]);
+    assert_eq!(fresh["file_scopes"], first["file_scopes"]);
+    assert_eq!(fresh["lane_scopes"], first["lane_scopes"]);
+    assert_eq!(c.history(first).await["state"], "taken_over");
+    assert_eq!(fresh["takeover_from_attempt_id"], id(first));
+    assert_eq!(denied(submit(c, first).await), "STALE_CLAIM");
+}
+
 pub(crate) async fn pending_policy_survives_recovery() {
     let mut c = Case::new().await;
-    question(&c).await;
-    let prior = c.claim(0, PROJECT, TASK, None).await.unwrap();
-    checkpoint(&c, &prior).await;
-    require_acknowledgment(&c, &prior).await;
-    restart(&mut c).await;
-    assert_recovery_required(submit(&c, &prior).await, &prior);
-    assert_eq!(denied(acknowledge(&c, &prior).await), "STALE_CLAIM");
-
+    let prior = fence_claim_with_pending_policy(&mut c).await;
     let fresh = takeover(&c, &json!(3)).await;
     assert_eq!(fresh["pending_policy_revision"], 2);
     assert_eq!(c.history(&prior).await["state"], "taken_over");
-    assert_eq!(denied(acknowledge(&c, &fresh).await), "CHECKPOINT_REQUIRED");
-    let Err(ReadError::Rule("POLICY_ACK_REQUIRED", details)) = submit(&c, &fresh).await else {
+    assert_policy_needs_checkpoint(&c, &fresh).await;
+    assert_policy_needs_acknowledgment(&c, &fresh).await;
+    submit(&c, &fresh).await.unwrap();
+    assert_eq!(c.history(&fresh).await["state"], "submitted");
+}
+
+async fn fence_claim_with_pending_policy(c: &mut Case) -> Value {
+    question(c, TASK).await;
+    let prior = c.claim(0, PROJECT, TASK, None).await.unwrap();
+    checkpoint(c, &prior).await;
+    require_acknowledgment(c, &prior).await;
+    reenroll_with_changed_role(c).await;
+    assert_recovery_required(submit(c, &prior).await, &prior);
+    assert_eq!(denied(acknowledge(c, &prior).await), "STALE_CLAIM");
+    prior
+}
+
+async fn assert_policy_needs_checkpoint(c: &Case, fresh: &Value) {
+    assert_eq!(denied(acknowledge(c, fresh).await), "CHECKPOINT_REQUIRED");
+    let Err(ReadError::Rule("POLICY_ACK_REQUIRED", details)) = submit(c, fresh).await else {
         panic!("the replacement claim must still require policy acknowledgment");
     };
     assert_eq!(details["next_tool"], "work_checkpoint");
     assert_eq!(details["acknowledgment_tool"], "policy_acknowledge");
     assert_eq!(details["policy_revision"], 2);
+}
 
-    checkpoint(&c, &fresh).await;
-    let Err(ReadError::Rule("POLICY_ACK_REQUIRED", details)) = submit(&c, &fresh).await else {
+async fn assert_policy_needs_acknowledgment(c: &Case, fresh: &Value) {
+    checkpoint(c, fresh).await;
+    let Err(ReadError::Rule("POLICY_ACK_REQUIRED", details)) = submit(c, fresh).await else {
         panic!("a checkpoint alone cannot satisfy policy acknowledgment");
     };
     assert_eq!(details["next_tool"], "policy_acknowledge");
-    let acknowledged = acknowledge(&c, &fresh).await.unwrap();
+    let acknowledged = acknowledge(c, fresh).await.unwrap();
     assert_eq!(acknowledged["attempt"]["policy_revision"], 2);
     assert_eq!(acknowledged["task"]["pending_policy_revision"], Value::Null);
-    submit(&c, &fresh).await.unwrap();
-    assert_eq!(c.history(&fresh).await["state"], "submitted");
 }
 
-async fn question(c: &Case) {
-    c.ticket(PROJECT, TASK, false, false).await;
+pub(super) async fn question(c: &Case, task: &str) {
+    c.ticket(PROJECT, task, false, false).await;
     sqlx::query("UPDATE checklist.tickets SET kind='question' WHERE project_id=$1 AND id=$2")
         .bind(PROJECT)
-        .bind(TASK)
+        .bind(task)
         .execute(&c.fixture.pool)
         .await
         .unwrap();
 }
 
-async fn checkpoint(c: &Case, claim: &Value) {
+pub(super) async fn checkpoint(c: &Case, claim: &Value) {
     let mut args = holder(claim);
     args["progress"] = json!("Saved the current work");
     c.command(0, PROJECT, "work_checkpoint", args, None)
@@ -91,7 +110,7 @@ async fn checkpoint(c: &Case, claim: &Value) {
         .unwrap();
 }
 
-async fn require_acknowledgment(c: &Case, claim: &Value) {
+pub(super) async fn require_acknowledgment(c: &Case, claim: &Value) {
     let mut db = c.fixture.pool.begin().await.unwrap();
     let policy = json!({"pending_policy_revision":2,"pending_policy_snapshot":{}});
     sqlx::query(
@@ -118,7 +137,7 @@ async fn require_acknowledgment(c: &Case, claim: &Value) {
     db.commit().await.unwrap();
 }
 
-async fn acknowledge(c: &Case, claim: &Value) -> Result<Value, ReadError> {
+pub(super) async fn acknowledge(c: &Case, claim: &Value) -> Result<Value, ReadError> {
     let mut db = c.fixture.pool.begin().await.unwrap();
     let agent = &c.agents[0].session;
     let mut args = holder(claim);
@@ -160,12 +179,17 @@ async fn takeover(c: &Case, revision: &Value) -> Value {
         .unwrap()
 }
 
-async fn restart(c: &mut Case) {
-    let agent = &mut c.agents[0];
+pub(super) async fn reenroll(c: &mut Case, index: usize) {
+    let agent = &mut c.agents[index];
     let refreshed = c.fixture.agent(&c.key, &c.machine, &agent.binding).await;
     assert_eq!(refreshed.issuer_id, agent.session.issuer_id);
     assert_ne!(refreshed.issuer_generation, agent.session.issuer_generation);
     agent.session = refreshed;
+}
+
+pub(super) async fn reenroll_with_changed_role(c: &mut Case) {
+    assert!(c.agents[0].binding.roles.remove("reviewer"));
+    reenroll(c, 0).await;
 }
 
 async fn seed_plan(c: &Case) {
@@ -207,15 +231,24 @@ fn assert_recovery_required(result: Result<Value, ReadError>, first: &Value) {
 }
 
 async fn submit(c: &Case, claim: &Value) -> Result<Value, ReadError> {
+    submit_as(c, 0, TASK, claim).await
+}
+
+pub(super) async fn submit_as(
+    c: &Case,
+    index: usize,
+    task: &str,
+    claim: &Value,
+) -> Result<Value, ReadError> {
     let mut db = c.fixture.pool.begin().await.unwrap();
-    let agent = &c.agents[0].session;
+    let agent = &c.agents[index].session;
     let subject = Subject::Agent {
         session: &agent.issuer_id,
         principal: &agent.issuer_id,
         generation: agent.issuer_generation.parse().unwrap(),
     };
     let mut args = holder(claim);
-    args["task_id"] = json!(TASK);
+    args["task_id"] = json!(task);
     args["acceptance_revision"] = json!(1);
     args["evidence_manifest"] = json!({"kind":"decision","decision":{"text":"Recovered work"}});
     let prepared = review::prepare(&mut db, PROJECT, "work_submit", &args).await?;

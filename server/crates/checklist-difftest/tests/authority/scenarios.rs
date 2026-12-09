@@ -55,6 +55,19 @@ fn approval() -> MachineApproval {
     approval
 }
 
+fn authority_binding(n: usize, installation: String) -> BrokerBinding {
+    let mut binding = native_binding();
+    binding.roles.insert("reviewer".into());
+    binding.capabilities.insert("session_inbox".into());
+    binding.conversation = format!("authority-conversation-{n}");
+    binding.native_installation = installation;
+    if n == 4 {
+        binding.workspace_id = "secondary-root".into();
+        binding.root_ref = "secondary-root-ref".into();
+    }
+    binding
+}
+
 impl Case {
     async fn new() -> Self {
         Self::build(|n| format!("authority-installation-{n}")).await
@@ -74,15 +87,7 @@ impl Case {
             .await;
         let mut agents = Vec::new();
         for n in 0..5 {
-            let mut binding = native_binding();
-            binding.roles.insert("reviewer".into());
-            binding.capabilities.insert("session_inbox".into());
-            binding.conversation = format!("authority-conversation-{n}");
-            binding.native_installation = installation(n);
-            if n == 4 {
-                binding.workspace_id = "secondary-root".into();
-                binding.root_ref = "secondary-root-ref".into();
-            }
+            let binding = authority_binding(n, installation(n));
             let session = fixture.agent(&key, &machine, &binding).await;
             agents.push(Agent { session, binding });
         }
@@ -309,6 +314,8 @@ pub(crate) use transfer_notices::{
     self_takeover_moves_to_holders_triage, transfer_notices,
 };
 
+#[path = "reenrollment.rs"]
+mod reenrollment;
 #[path = "stale_claim.rs"]
 mod stale_claim;
 pub(crate) use stale_claim::{

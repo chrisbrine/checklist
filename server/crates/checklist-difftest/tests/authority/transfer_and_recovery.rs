@@ -21,15 +21,7 @@ pub(crate) async fn recovery() -> Value {
     let mut c = Case::new().await;
     c.ticket(PROJECT, "recovery", false, false).await;
     let first = c.claim(0, PROJECT, "recovery", None).await.unwrap();
-    let refreshed = c
-        .fixture
-        .agent(&c.key, &c.machine, &c.agents[0].binding)
-        .await;
-    assert_ne!(
-        refreshed.issuer_generation,
-        c.agents[0].session.issuer_generation
-    );
-    c.agents[0].session = refreshed;
+    super::stale_claim::reenroll_with_changed_role(&mut c).await;
     let mut check = holder(&first);
     check["progress"] = json!("Old token");
     let stale = denied(c.command(0, PROJECT, "work_checkpoint", check, None).await);

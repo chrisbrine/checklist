@@ -17,17 +17,7 @@ pub(crate) async fn source_backed_submit_recaptures_after_takeover() {
     let task = seed(&fixture).await;
     let first = claim_task(&fixture, &worker, &task).await;
     let old_capture = capture(&context, &gateway, &task, &first, &archive).await;
-
-    let mut stale = first.clone();
-    stale["claim_token"] = json!("0".repeat(64));
-    expect_recovery(submit(&context, &task, &stale, &old_capture).await);
-
-    let takeover = json!({"task_id":task,"expected_revision":first["task"]["revision"],
-        "reason":"Recover a lost claim token"});
-    let fresh = success(workflow(&fixture, &worker, "work_takeover", takeover).await);
-    assert_ne!(fresh["id"], first["id"]);
-    let retry = submit(&context, &task, &fresh, &old_capture).await;
-    assert_failure(retry, "EVIDENCE_STALE");
+    let fresh = recover_claim(&context, &task, &first, &old_capture).await;
 
     let new_capture = capture(&context, &gateway, &task, &fresh, &archive).await;
     assert_ne!(new_capture["capture_id"], old_capture["capture_id"]);
@@ -42,6 +32,25 @@ pub(crate) async fn source_backed_submit_recaptures_after_takeover() {
     .await
     .unwrap();
     assert_eq!(attempt, fresh["id"].as_str().unwrap());
+}
+
+async fn recover_claim(
+    context: &RegistrationContext<'_>,
+    task: &str,
+    first: &Value,
+    old_capture: &Value,
+) -> Value {
+    let mut stale = first.clone();
+    stale["claim_token"] = json!("0".repeat(64));
+    expect_recovery(submit(context, task, &stale, old_capture).await);
+
+    let takeover = json!({"task_id":task,"expected_revision":first["task"]["revision"],
+        "reason":"Recover a lost claim token"});
+    let fresh = success(workflow(context.fixture, context.worker, "work_takeover", takeover).await);
+    assert_ne!(fresh["id"], first["id"]);
+    let retry = submit(context, task, &fresh, old_capture).await;
+    assert_failure(retry, "EVIDENCE_STALE");
+    fresh
 }
 
 async fn capture(

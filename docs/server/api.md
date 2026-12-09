@@ -1414,6 +1414,15 @@ rules apply. The server evaluates the preserved target and has no access to
 current files on the machine.
 
 
+Verified broker re-enrollment carries a conversation's active attempts for its
+enrolled workspace into the new authorization generation when the machine
+generation, signed binding, workspace revision and machine grant generation
+match. The same attempt ID and claim token work with the new connection
+credential. Reservations and pending policy belong to that attempt. Each
+command still checks the current grant, session, store and claim. A qualified
+closure, revocation, takeover, handoff or store change fences the affected
+authority. Command replay keeps its existing receipt and token rotation rules.
+
 For an agent's active top-level claim, `CLAIM_RECOVERY_REQUIRED` includes
 `current_attempt_id`, `holder_is_caller: true`, `recovery_tool: "work_takeover"`,
 and `source_recapture_tool: "work_source_capture"` for a source-backed retry.
