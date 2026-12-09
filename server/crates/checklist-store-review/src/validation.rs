@@ -78,64 +78,146 @@ pub fn distinct<'a>(rows: &'a [Value], key: &str) -> Result<BTreeSet<&'a str>, &
     Ok(keys)
 }
 
+/// An input refusal that names the field path and the expected form.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Invalid {
+    pub field: String,
+    pub expected: String,
+}
+
+impl Invalid {
+    pub fn new(field: impl Into<String>, expected: impl Into<String>) -> Self {
+        Self {
+            field: field.into(),
+            expected: expected.into(),
+        }
+    }
+
+    pub fn details(&self) -> Value {
+        json!({"field":self.field,"expected":self.expected})
+    }
+}
+
+pub fn text_at<'a>(value: &'a Value, field: &str, limit: usize) -> Result<&'a str, Invalid> {
+    text(value, limit)
+        .map_err(|_| Invalid::new(field, format!("non-empty string of at most {limit} bytes")))
+}
+
+pub fn array_at<'a>(
+    value: &'a Value,
+    key: &str,
+    field: &str,
+    limit: usize,
+) -> Result<&'a [Value], Invalid> {
+    array(value, key, limit)
+        .map_err(|_| Invalid::new(field, format!("array of at most {limit} entries")))
+}
+
+pub fn sha_at<'a>(value: &'a Value, field: &str) -> Result<&'a str, Invalid> {
+    exact_sha(value).map_err(|_| Invalid::new(field, "SHA-256 as 64 lowercase hex characters"))
+}
+
+/// One validated `acceptance_evidence` entry.
+struct Entry<'a> {
+    refs: &'a [Value],
+    limitation: Option<&'a str>,
+    observation: Option<&'a str>,
+}
+
 /// Normalize basic coverage before work or manifest writes. Scoped attachment
-/// and reviewer provenance is checked by the store.
+/// and reviewer provenance is checked by the store. Refusals name the input
+/// path; `uncovered` keeps the recorded 1-based `item` numbering.
 pub fn coverage(
     items: &[Value],
     input: &[Value],
     checks: &[Value],
-) -> Result<(Vec<Value>, Vec<Value>), &'static str> {
-    let mut ordered = vec![None; items.len()];
-    for row in input {
+) -> Result<(Vec<Value>, Vec<Value>), Invalid> {
+    let mut ordered: Vec<Option<Entry>> = items.iter().map(|_| None).collect();
+    for (position, row) in input.iter().enumerate() {
+        let field = format!("acceptance_evidence[{position}]");
         let index = row["item"]
             .as_u64()
             .and_then(|i| usize::try_from(i).ok())
             .filter(|i| *i < items.len())
-            .ok_or("INVALID_INPUT")?;
-        if ordered[index].replace(row).is_some() {
-            return Err("INVALID_INPUT");
+            .ok_or_else(|| {
+                Invalid::new(
+                    format!("{field}.item"),
+                    format!("0-based acceptance item index below {}", items.len()),
+                )
+            })?;
+        if ordered[index]
+            .replace(entry(row, &field, checks)?)
+            .is_some()
+        {
+            return Err(Invalid::new(
+                format!("{field}.item"),
+                "an item index that no other entry uses",
+            ));
         }
     }
     let mut evidence = Vec::with_capacity(items.len());
     let mut uncovered = Vec::new();
-    for (index, item) in items.iter().enumerate() {
-        let row = ordered[index].unwrap_or(&Value::Null);
-        let refs = array(row, "evidence_refs", 100)?;
-        let limitation = row.get("limitation").map(|v| text(v, 8_000)).transpose()?;
-        let observation = row.get("observation").map(|v| text(v, 30)).transpose()?;
-        if !matches!(observation, None | Some("owner" | "installed" | "native")) {
-            return Err("INVALID_INPUT");
-        }
-        for entry in refs {
-            coverage_reference(entry, checks)?;
-        }
-        let item = text(item, 16_000)?;
-        let reason = if row.is_null()
-            || (refs.is_empty() && limitation.is_none() && observation != Some("owner"))
-        {
-            Some("no evidence or limitation")
-        } else if matches!(observation, Some("installed" | "native"))
-            && !refs.iter().any(|r| r["kind"] == "check_runner_report")
-        {
-            Some("a check-runner report is required")
-        } else {
-            None
-        };
+    for (index, (item, row)) in items.iter().zip(&ordered).enumerate() {
+        let item = text_at(item, &format!("acceptance[{index}]"), 16_000)?;
+        let reason = row.as_ref().map_or(Some("no evidence or limitation"), gap);
         if let Some(reason) = reason {
             let excerpt: String = item.chars().take(80).collect();
             uncovered.push(json!({"item":index+1,"text":excerpt,"reason":reason}));
-        } else {
-            evidence.push(json!({"item":index,"text":item,"evidence_refs":refs,
-                "limitation":limitation,"observation":observation,"coverage":"covered"}));
+        } else if let Some(row) = row {
+            evidence.push(json!({"item":index,"text":item,"evidence_refs":row.refs,
+                "limitation":row.limitation,"observation":row.observation,"coverage":"covered"}));
         }
     }
     Ok((evidence, uncovered))
 }
 
-fn coverage_reference(entry: &Value, checks: &[Value]) -> Result<(), &'static str> {
+fn entry<'a>(row: &'a Value, field: &str, checks: &[Value]) -> Result<Entry<'a>, Invalid> {
+    let refs = array_at(row, "evidence_refs", &format!("{field}.evidence_refs"), 100)?;
+    let limitation = row
+        .get("limitation")
+        .map(|v| text_at(v, &format!("{field}.limitation"), 8_000))
+        .transpose()?;
+    let observation = row.get("observation").map(|v| text(v, 30)).transpose();
+    let observation = match observation {
+        Ok(value @ (None | Some("owner" | "installed" | "native"))) => value,
+        _ => {
+            return Err(Invalid::new(
+                format!("{field}.observation"),
+                "one of owner, installed, native",
+            ));
+        }
+    };
+    for (index, reference) in refs.iter().enumerate() {
+        coverage_reference(
+            reference,
+            &format!("{field}.evidence_refs[{index}]"),
+            checks,
+        )?;
+    }
+    Ok(Entry {
+        refs,
+        limitation,
+        observation,
+    })
+}
+
+fn gap(row: &Entry) -> Option<&'static str> {
+    if row.refs.is_empty() && row.limitation.is_none() && row.observation != Some("owner") {
+        Some("no evidence or limitation")
+    } else if matches!(row.observation, Some("installed" | "native"))
+        && !row.refs.iter().any(|r| r["kind"] == "check_runner_report")
+    {
+        Some("a check-runner report is required")
+    } else {
+        None
+    }
+}
+
+fn coverage_reference(entry: &Value, field: &str, checks: &[Value]) -> Result<(), Invalid> {
+    let at = |key: &str| format!("{field}.{key}");
     match entry["kind"].as_str() {
         Some("check") => {
-            let name = text(&entry["name"], 200)?;
+            let name = text_at(&entry["name"], &at("name"), 200)?;
             if !checks.iter().any(|check| {
                 (check["name"] == name || check["label"] == name)
                     && matches!(
@@ -143,22 +225,33 @@ fn coverage_reference(entry: &Value, checks: &[Value]) -> Result<(), &'static st
                         Some("passed" | "failed" | "not_run")
                     )
             }) {
-                return Err("INVALID_INPUT");
+                return Err(Invalid::new(
+                    at("name"),
+                    "name or label of an evidence_manifest.checks entry with result passed, failed or not_run",
+                ));
             }
         }
         Some("carried") => {
-            text(&entry["producer"], 1_000)?;
-            text(&entry["target"], 1_000)?;
-            exact_sha(&entry["sha256"])?;
+            text_at(&entry["producer"], &at("producer"), 1_000)?;
+            text_at(&entry["target"], &at("target"), 1_000)?;
+            sha_at(&entry["sha256"], &at("sha256"))?;
         }
         Some("attachment" | "check_runner_report") => {
-            text(&entry["attachment_id"], 512)?;
-            exact_sha(&entry["sha256"])?;
+            text_at(&entry["attachment_id"], &at("attachment_id"), 512)?;
+            sha_at(&entry["sha256"], &at("sha256"))?;
             if entry["kind"] == "check_runner_report" {
-                text(&entry["build_id"], 512)?;
+                text_at(&entry["build_id"], &at("build_id"), 512)?;
             }
         }
-        _ => return Err("INVALID_INPUT"),
+        _ => {
+            return Err(Invalid::new(
+                at("kind"),
+                "one of attachment, check, carried, check_runner_report",
+            ));
+        }
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

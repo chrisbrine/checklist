@@ -6,7 +6,10 @@ cd "$(dirname "$0")/.."
 # Keep the Rust candidate digest stable. The quality sidecar travels separately
 # because the Swift reference driver can supply its captured Rust archive.
 source_snapshot() {
-    git -C .. ls-files -z --cached --others --exclude-standard |
+    # The media-inspection fixtures are git-ignored, but tests read them at compile time.
+    { git -C .. ls-files -z --cached --others --exclude-standard
+      git -C .. ls-files -z --others --ignored --exclude-standard -- \
+          server/crates/checklist-store-media-inspection/fixtures; } |
         python3 -B -c '
 from hashlib import file_digest, sha256
 import io

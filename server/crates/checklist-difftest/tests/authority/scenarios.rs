@@ -43,6 +43,15 @@ fn denied(result: Result<Value, ReadError>) -> &'static str {
 
 impl Case {
     async fn new() -> Self {
+        Self::build(|n| format!("authority-installation-{n}")).await
+    }
+
+    /// Every agent is a separate conversation of one issuer app.
+    async fn shared_installation() -> Self {
+        Self::build(|_| "authority-installation".into()).await
+    }
+
+    async fn build(installation: fn(usize) -> String) -> Self {
         let fixture = Fixture::new().await;
         let key = Key::new();
         let mut approval = machine_approval(Permission::Write);
@@ -58,7 +67,7 @@ impl Case {
             let mut binding = native_binding();
             binding.roles.insert("reviewer".into());
             binding.conversation = format!("authority-conversation-{n}");
-            binding.native_installation = format!("authority-installation-{n}");
+            binding.native_installation = installation(n);
             if n == 4 {
                 binding.workspace_id = "secondary-root".into();
                 binding.root_ref = "secondary-root-ref".into();
@@ -281,6 +290,10 @@ pub(crate) use claims_and_reservations::{children, claim_and_owner, reservation}
 #[path = "transfer_and_recovery.rs"]
 mod transfer_and_recovery;
 pub(crate) use transfer_and_recovery::{closure, recovery, target_and_prerequisites, transfer};
+
+#[path = "independence.rs"]
+mod independence;
+pub(crate) use independence::independence;
 
 #[path = "frozen_and_fenced.rs"]
 mod frozen_and_fenced;

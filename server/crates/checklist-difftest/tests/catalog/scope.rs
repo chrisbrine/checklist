@@ -163,7 +163,8 @@ async fn full_worker_grant_calls_new_catalog_tools_without_owner_authority() {
     let catalog = direct_catalog(&server, &worker.access_token).await;
     assert_public_catalog_shape(&catalog);
     assert!(catalog.contains_key("attachment_missing_list"));
-    assert!(!catalog.contains_key("review_record"));
+    assert!(catalog.contains_key("review_record"));
+    assert!(catalog.contains_key("triage_orchestrate"));
     let reply = catalog_tool(
         &server,
         &worker,

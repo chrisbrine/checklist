@@ -52,9 +52,15 @@ async fn lookup(
     lock: bool,
 ) -> Result<Option<Binding>> {
     let mut query = String::from(
-        "SELECT s.principal::text,s.authorization_generation::bigint AS generation,s.provider,
+        r#"SELECT s.principal::text,s.authorization_generation::bigint AS generation,s.provider,
             s.native_installation::text AS installation,w.binding_scope::text AS domain,w.id::text AS workspace,
-            w.revision::bigint AS workspace_revision,b.attestation->'roles' AS roles
+            w.revision::bigint AS workspace_revision,
+            -- Owner decision, 6 December 2026: a full worker session holds every agent role.
+            CASE WHEN b.attestation->'roles' ? 'worker'
+              AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
+              AND g.capabilities='["full"]'::jsonb AND wc.capabilities='["full"]'::jsonb
+            THEN (b.attestation->'roles')||'["reviewer","orchestrator"]'::jsonb
+            ELSE b.attestation->'roles' END AS roles
          FROM checklist.sessions s
          JOIN checklist.issuer_bindings i ON i.id=s.id
          JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1
@@ -62,6 +68,7 @@ async fn lookup(
          JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
          JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id
             AND w.id=b.workspace_id AND w.project_id=sp.project_id
+         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
          JOIN checklist.issuer_bindings machine ON machine.id=s.machine_id AND machine.id=w.machine_id
          JOIN checklist.project_grants mg ON mg.project_id=w.project_id AND mg.issuer_id=machine.id
          WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL
@@ -71,10 +78,10 @@ async fn lookup(
             AND machine.generation=b.machine_generation AND w.revision=b.workspace_revision
             AND mg.generation=b.machine_grant_generation
             AND i.revoked_at IS NULL AND machine.revoked_at IS NULL AND g.revoked_at IS NULL
-            AND mg.revoked_at IS NULL AND w.revoked_at IS NULL AND w.permission='write'",
+            AND mg.revoked_at IS NULL AND w.revoked_at IS NULL AND w.permission='write'"#,
     );
     if lock {
-        query.push_str(" FOR SHARE OF s,i,sp,g,w,b,machine,mg");
+        query.push_str(" FOR SHARE OF s,i,sp,g,w,wc,b,machine,mg");
     }
     Ok(sqlx::query_as(sqlx::AssertSqlSafe(query))
         .bind(p)
@@ -281,47 +288,31 @@ pub async fn independent(
     p: &str,
     manifest: &str,
     actor: &Actor,
-    installation: &str,
 ) -> Result<()> {
-    if contributor(
-        db,
-        p,
-        manifest,
-        &actor.principal,
-        Some(&actor.issuer),
-        Some(installation),
-    )
-    .await?
-    {
+    let session = Some(actor.issuer.as_str());
+    if contributor(db, p, Some(manifest), &actor.principal, session, &json!([])).await? {
         return Err(Fault::code("REVIEW_INDEPENDENCE"));
     }
     Ok(())
 }
 
+/// True when the reviewer shares a principal, a session or a native conversation
+/// with a recorded implementation identity of `manifest` or of `recorded`.
+/// The shared installation label of one issuer app is not an identity.
 pub async fn contributor(
     db: &mut PgConnection,
     p: &str,
-    manifest: &str,
+    manifest: Option<&str>,
     principal: &str,
     session: Option<&str>,
-    installation: Option<&str>,
+    recorded: &Value,
 ) -> Result<bool> {
-    Ok(sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM checklist.manifest_contributors c
-         WHERE c.project_id=$1 AND c.manifest_id=$2
-           AND (c.principal=$3 OR c.session_id=$4 OR c.snapshot->>'installation'=$5))
-         OR EXISTS(SELECT 1 FROM checklist.manifests m LEFT JOIN checklist.attempts a
-           ON a.project_id=m.project_id AND a.task_id=m.task_id AND a.id=m.attempt_id
-         WHERE m.project_id=$1 AND m.id=$2
-           AND (a.principal=$3 OR a.session_id=$4 OR a.details->>'installation'=$5
-             OR m.details->>'author_principal'=$3 OR m.details->>'author_session_id'=$4
-             OR m.details->>'author_installation'=$5))",
-    )
-    .bind(p)
-    .bind(manifest)
-    .bind(principal)
-    .bind(session)
-    .bind(installation)
-    .fetch_one(db)
-    .await?)
+    Ok(sqlx::query_scalar(include_str!("independence.sql"))
+        .bind(p)
+        .bind(manifest)
+        .bind(principal)
+        .bind(session)
+        .bind(recorded)
+        .fetch_one(db)
+        .await?)
 }

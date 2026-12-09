@@ -6,12 +6,22 @@ The owner can approve the canonical singleton `["full"]` for an enrolled agent
 workspace. Full is exclusive. An explicit set may contain any number of unique,
 known capability names and retains its existing scope.
 
-Each call resolves a full grant against the current worker catalog. A new worker
-tool becomes available within that grant's existing project, workspace, role,
-permission and native session boundaries. A narrower attestation, delegation or
-saved grant continues to limit the call. Re-enrollment cannot expand a narrowed
-grant or reinstate a revoked one. Only the trusted owner channel can answer or
-approve for the owner, use owner-only routes, or change `agent_rule_changes`.
+Full gives the agent every agent capability, current and future (owner, 6 December
+2026). Each call resolves a full grant against the current catalog. A worker
+session whose attestation (or owner replacement), session grant and workspace
+grant are all exactly `["full"]` also holds the reviewer and orchestrator roles.
+It can record reviews and orchestrate Triages without a new enrollment. The
+service applies this rule at each call, so existing sessions get it at their next
+call. The machine ceiling still limits every action. An explicit set keeps its
+exact attested roles and names.
+
+Each call keeps its other checks: project and workspace scope, write permission,
+session generation, revocation, native binding, reviewer independence, claim
+rules and the coordinator policy for Triage orchestration. A narrower
+attestation, delegation or saved grant continues to limit the call.
+Re-enrollment cannot expand a narrowed grant or reinstate a revoked one. Only the
+trusted owner channel can answer or approve for the owner, use owner-only
+routes, or change `agent_rule_changes`.
 
 ## Checklist orchestrator (CL-532)
 
@@ -35,7 +45,7 @@ A healthy handoff is offer/accept. `work_handoff_offer` retains the old claim an
 
 Owner recovery, or enrolled-worker recovery while `agent_rule_changes=allowed`, records `action:"confirm_stopped_revoke"`, a reason, `observation_refs` for verified process stop and `file_state_refs` for inspected file state. An optional attempt ID selects a descendant of the ticket for recovery before the root. Token invalidation follows these explicit observations; timeout/session end alone is insufficient. Restores and changed native authorization generations cannot resurrect authority. Lost-response command replay rotates only a still-live matching claim; semantic outcomes remain inspectable after authority ends.
 
-Implementation contributors, including accepted child sessions and earlier implementation/handoff attempts on the task, are captured in review manifests. Review independence excludes recorded contributor principals, installations and native sessions. A genuinely separate non-contributor reviewer subagent can review on the same verified host/provider. Reused display names or changed contributor roles/model parameters do not clear contribution history; never fabricate an exported thread identity to obtain reviewer authority. Host execution domains remain connection authentication boundaries, not a blanket rejection of every worker in the host. Native child identity/communication qualification remains separate from these service authority tests.
+Implementation contributors, including accepted child sessions and earlier implementation/handoff attempts on the task, are captured in review manifests. Review independence excludes recorded contributor principals, native sessions and native conversations. One native conversation keeps its identity across session generations and re-enrollments and includes its native subagents: the implementer's subagents and the parent of an implementing subagent are excluded. Only a different subagent of the same conversation counts as separate. An imported contributor label of the old service (`<installation>/<conversation>`) names one conversation. The native installation label names the issuer app, which many conversations on one host share, so it does not exclude a reviewer alone. A genuinely separate non-contributor reviewer subagent can review on the same verified host/provider. Reused display names or changed contributor roles/model parameters do not clear contribution history; never fabricate an exported thread identity to obtain reviewer authority. Host execution domains remain connection authentication boundaries, not a blanket rejection of every worker in the host. Native child identity/communication qualification remains separate from these service authority tests.
 
 ## Review returns to implementation (CL-216)
 

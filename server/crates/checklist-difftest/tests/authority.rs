@@ -48,6 +48,11 @@ async fn review_target_and_prerequisites() {
 }
 
 #[tokio::test]
+async fn review_independence_by_native_conversation() {
+    scenarios::independence().await;
+}
+
+#[tokio::test]
 async fn frozen_batch_overlap() {
     scenarios::frozen().await;
 }

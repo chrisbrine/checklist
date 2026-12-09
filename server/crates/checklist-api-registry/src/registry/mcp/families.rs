@@ -97,6 +97,12 @@ impl Tool {
     }
 
     pub(super) fn definition(&self) -> Value {
+        let mut definition = self.source_definition();
+        checklist_domain::catalog_rules::lift_top_level_combinators(self.name, &mut definition);
+        definition
+    }
+
+    fn source_definition(&self) -> Value {
         let Some(wire) = wire_definition(self.name) else {
             return json!({
                 "name": self.name,
@@ -168,4 +174,59 @@ pub(in crate::registry) fn registered_command_actions(name: &str) -> Option<Vec<
     find_tool(name)
         .filter(|tool| !tool.read_only)
         .map(|tool| tool.actions.clone())
+}
+
+#[cfg(test)]
+mod lifted_tests {
+    use super::tools;
+    use checklist_domain::catalog_rules::{LIFTED_RULES, TOP_LEVEL_COMBINATORS};
+    use serde_json::Value;
+    use std::collections::BTreeSet;
+
+    fn has_top_level_combinator(schema: &Value) -> bool {
+        TOP_LEVEL_COMBINATORS
+            .iter()
+            .any(|key| schema.get(key).is_some())
+    }
+
+    fn rule(name: &str) -> &'static str {
+        let found = LIFTED_RULES.iter().find(|(tool, _)| *tool == name);
+        found
+            .unwrap_or_else(|| panic!("{name} has no lifted rule sentence"))
+            .1
+    }
+
+    /// Checks one tool and returns whether its source schema had a combinator.
+    fn check(name: &str, source: &Value, published: &Value) -> bool {
+        let (from, to) = (&source["inputSchema"], &published["inputSchema"]);
+        assert!(
+            !has_top_level_combinator(to),
+            "{name} publishes a top-level combinator"
+        );
+        for key in ["type", "properties", "required", "additionalProperties"] {
+            assert_eq!(to.get(key), from.get(key), "{name} changed {key}");
+        }
+        if !has_top_level_combinator(from) {
+            assert_eq!(published, source, "{name} changed without a combinator");
+            return false;
+        }
+        let expected = format!("{} {}", source["description"].as_str().unwrap(), rule(name));
+        assert_eq!(published["description"], expected.as_str(), "{name}");
+        true
+    }
+
+    #[test]
+    fn published_catalog_has_no_top_level_combinator() {
+        let combined: BTreeSet<_> = tools()
+            .iter()
+            .filter(|tool| check(tool.name, &tool.source_definition(), &tool.definition()))
+            .map(|tool| tool.name)
+            .collect();
+        let rules: BTreeSet<_> = LIFTED_RULES.iter().map(|(name, _)| *name).collect();
+        assert_eq!(
+            rules, combined,
+            "lifted rule table must match the combined tools"
+        );
+        assert_eq!(rules.len(), LIFTED_RULES.len(), "duplicate lifted rule");
+    }
 }

@@ -37,7 +37,7 @@ To start worker handling from a ticket, **Use in Codex** or **Use in Claude** ca
 
 Ordinary Claude Code and Codex sessions in the Nalgrove Fleet containers `t3code`, `agent-claude-1` and `agent-codex-1` connect with `checklist mcp --container`. The shim passes its standard input and output to the root host service `checklist container-host` and holds no credential. The host admits the channel from kernel facts and enrolls the conversation with the issuer of that container and provider (`binding_scope` `claude_container` or `codex_container`). The roster shows the proof level `container_host` as ` · Container proof`.
 
-One container is one trust domain (owner decision, 8 Dec 2026). The proof names the container, the provider process and its conversation ID. It cannot tell two sessions in the same container apart against a hostile process in that container. It does not isolate workspaces, because all three containers write the same `/workspaces` tree. See [MCP contract](mcp-contract.md#container-host-proof-level) and [server auth](server/auth.md).
+One container is one trust domain (owner decision, 8 Dec 2026). The proof names the container, the provider process and its conversation ID. It cannot tell two sessions in the same container apart against a hostile process in that container. It does not isolate workspaces, because all three containers write the same `/workspaces` tree. `attachment_add` and `project_icon_import` accept a `path` inside the session's workspace: the host stages the file as the container user, never as root. Git source capture is not available in a container. See [MCP contract](mcp-contract.md#container-host-proof-level) and [server auth](server/auth.md).
 
 ## Contact by name
 

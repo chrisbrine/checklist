@@ -1,3 +1,4 @@
+use super::live_actions::implied_by_full;
 use super::*;
 use checklist_store_admission::Scope;
 use checklist_store_admission::authority::{
@@ -118,14 +119,16 @@ pub async fn check_agent_project(
         None,
     )
     .await?;
-    let worker = action.role == "worker";
-    if !binding.roles.contains(action.role) {
+    let attested = binding.roles.contains(action.role);
+    // A full worker session acts with its worker grants in every role.
+    let full_role = implied_by_full(action.role) && binding.roles.contains("worker");
+    if !attested && !full_role {
         return Err(Error::Unauthorized);
     }
     // The machine ceiling covers all approved workspaces. The session's own
     // attestation and grants enforce the requested role.
     let permission = sqlx::query_scalar::<_, String>(
-        "SELECT w.permission
+        r#"SELECT w.permission
          FROM checklist.project_grants g
          JOIN checklist.workspace_grants w ON w.id=g.workspace_id AND w.project_id=g.project_id
          JOIN checklist.identity_workspace_capabilities a ON a.workspace_id=w.id
@@ -133,18 +136,23 @@ pub async fn check_agent_project(
          JOIN checklist.identity_broker_sessions b ON b.session_id=g.issuer_id AND b.workspace_id=w.id
          WHERE g.project_id=$1 AND g.issuer_id=$2 AND g.generation=$3 AND g.workspace_id=$4
            AND g.revoked_at IS NULL AND w.revoked_at IS NULL AND m.revoked_at IS NULL
-           AND checklist.broker_capability_allows(b.attestation->'capabilities',b.owner_capabilities,$5,$6)
-           AND checklist.capability_allows(g.capabilities,$5,$6)
-           AND checklist.capability_allows(a.capabilities,$5,$6)
+           AND (($7 AND checklist.broker_capability_allows(b.attestation->'capabilities',b.owner_capabilities,$5,$6)
+                AND checklist.capability_allows(g.capabilities,$5,$6)
+                AND checklist.capability_allows(a.capabilities,$5,$6))
+             OR ($8 AND $5<>'full'
+                AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
+                AND g.capabilities='["full"]'::jsonb AND a.capabilities='["full"]'::jsonb))
            AND checklist.capability_allows(m.capabilities,$5,true)
-         FOR SHARE OF g,w,a,m,b",
+         FOR SHARE OF g,w,a,m,b"#,
     )
     .bind(id)
     .bind(&subject.id)
     .bind(grant_generation)
     .bind(&binding.workspace_id)
     .bind(action.capability)
-    .bind(worker)
+    .bind(action.role == "worker")
+    .bind(attested)
+    .bind(full_role)
     .fetch_optional(db)
     .await?
     .ok_or(Error::Unauthorized)?;

@@ -87,10 +87,15 @@ struct Binding {
 async fn binding(db: &mut PgConnection, project: &str, session: &str) -> Result<Binding> {
     // Pin the enrolled issuer, session, scoped grant and broker workspace.
     sqlx::query_as(
-        "SELECT s.id::text AS session, s.principal::text, s.authorization_generation::bigint AS generation,
+        r#"SELECT s.id::text AS session, s.principal::text, s.authorization_generation::bigint AS generation,
          s.provider, s.native_installation::text AS installation, w.binding_scope::text AS domain,
          w.id::text AS workspace, w.revision::bigint AS workspace_revision, w.root_fingerprint::bytea,
-         b.attestation->'roles' AS roles
+         -- Owner decision, 6 December 2026: a full worker session holds every agent role.
+         CASE WHEN b.attestation->'roles' ? 'worker'
+           AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
+           AND g.capabilities='["full"]'::jsonb AND wc.capabilities='["full"]'::jsonb
+           THEN (b.attestation->'roles')||'["reviewer","orchestrator"]'::jsonb
+           ELSE b.attestation->'roles' END AS roles
          FROM checklist.sessions s
          JOIN checklist.issuer_bindings i ON i.id=s.id
          JOIN checklist.session_projects sp ON sp.session_id=s.id AND sp.project_id=$1
@@ -98,6 +103,7 @@ async fn binding(db: &mut PgConnection, project: &str, session: &str) -> Result<
          JOIN checklist.identity_broker_sessions b ON b.session_id=s.id
          JOIN checklist.workspace_grants w ON w.id=sp.workspace_id AND w.id=g.workspace_id
            AND w.id=b.workspace_id AND w.project_id=sp.project_id
+         JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=w.id
          JOIN checklist.issuer_bindings m ON m.id=s.machine_id AND m.id=w.machine_id
          JOIN checklist.project_grants mg ON mg.project_id=w.project_id AND mg.issuer_id=m.id
          WHERE s.id=$2 AND s.state IN ('active','connected') AND s.ended_at IS NULL
@@ -108,7 +114,7 @@ async fn binding(db: &mut PgConnection, project: &str, session: &str) -> Result<
            AND mg.generation=b.machine_grant_generation
            AND i.revoked_at IS NULL AND m.revoked_at IS NULL AND g.revoked_at IS NULL
            AND w.revoked_at IS NULL AND mg.revoked_at IS NULL AND w.permission='write'
-         FOR SHARE OF s,i,sp,g,w,b,m,mg",
+         FOR SHARE OF s,i,sp,g,w,wc,b,m,mg"#,
     )
     .bind(project).bind(session).fetch_optional(db).await?
     .ok_or_else(|| Fault::code("UNVERIFIED_SESSION"))

@@ -199,3 +199,54 @@ pub(super) fn publication_selection(value: &Value) -> Result<PublicationSelectio
         _ => Err(INVALID),
     }
 }
+
+#[cfg(test)]
+mod exclusive_choice_tests {
+    use super::{Method, validate};
+    use serde_json::{Value, json};
+
+    const ROUND: &str = "0b5f1f9e-3a0c-4f43-9d3b-6c1b8f7e2a10";
+
+    fn with(method: Method, base: Value, choices: &[(&str, Value)]) -> bool {
+        let mut args = base;
+        for (key, value) in choices {
+            args[*key] = value.clone();
+        }
+        validate(method, &args).is_ok()
+    }
+
+    #[test]
+    fn preview_takes_exactly_one_of_sources_text_or_tsv() {
+        let base = json!({"round_id": ROUND});
+        let text = ("text", json!("one"));
+        let tsv = ("tsv", json!("name\none"));
+        assert!(with(
+            Method::Preview,
+            base.clone(),
+            std::slice::from_ref(&text)
+        ));
+        assert!(!with(Method::Preview, base.clone(), &[]));
+        assert!(!with(
+            Method::Preview,
+            base.clone(),
+            &[text.clone(), tsv.clone()]
+        ));
+        let sources = ("sources", json!([{"object_id": ROUND}]));
+        assert!(!with(Method::Preview, base, &[text, sources]));
+    }
+
+    #[test]
+    fn publish_takes_exactly_one_of_items_or_selection() {
+        let base =
+            json!({"round_id": ROUND, "expected_revision": 1, "observed_context_token": "t"});
+        let selection = ("selection", json!({"staged": "s"}));
+        let items = ("items", json!([]));
+        assert!(with(
+            Method::Publish,
+            base.clone(),
+            std::slice::from_ref(&selection)
+        ));
+        assert!(!with(Method::Publish, base.clone(), &[]));
+        assert!(!with(Method::Publish, base, &[selection, items]));
+    }
+}

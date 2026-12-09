@@ -35,16 +35,34 @@ fn allows(values: &Value, name: &str, worker: bool) -> bool {
     items.iter().any(|item| item == name)
 }
 
+/// Owner decision, 6 December 2026: a `full` grant covers every agent role.
+/// A worker session whose own grant layers are all exactly `full` therefore
+/// also acts as a reviewer and an orchestrator, with the worker's grants.
+pub(crate) fn implied_by_full(role: &str) -> bool {
+    matches!(role, "reviewer" | "orchestrator")
+}
+
+fn is_full(values: &Value) -> bool {
+    values
+        .as_array()
+        .is_some_and(|items| items.len() == 1 && items[0].as_str() == Some(FULL_AGENT_CAPABILITY))
+}
+
 impl LiveAgentActions {
     pub fn permits(&self, action: AgentAction) -> bool {
-        let worker = action.role == "worker";
         let [attested, agent, workspace, machine] = &self.capabilities;
-        let attested = self
+        let worker_attested = self
             .owner_capabilities
             .as_ref()
-            .filter(|_| worker && action.capability != CODEX_HANDOFF_REPORT_CAPABILITY)
+            .filter(|_| action.capability != CODEX_HANDOFF_REPORT_CAPABILITY)
             .unwrap_or(attested);
-        contains_capability(&self.roles, action.role)
+        // A full worker session acts with its worker grants in every role.
+        let full = implied_by_full(action.role)
+            && contains_capability(&self.roles, "worker")
+            && [worker_attested, agent, workspace].into_iter().all(is_full);
+        let worker = action.role == "worker" || full;
+        let attested = if worker { worker_attested } else { attested };
+        (full || contains_capability(&self.roles, action.role))
             && workspace_permits(&self.permission, action.permission)
             && [attested, agent, workspace]
                 .into_iter()
@@ -313,5 +331,95 @@ mod tests {
             role: "reviewer",
             ..action
         }));
+    }
+
+    fn write_action(method: &'static str, role: &'static str) -> AgentAction {
+        AgentAction {
+            role,
+            permission: Permission::Write,
+            ..read_action(method)
+        }
+    }
+
+    fn full_worker(permission: &str) -> LiveAgentActions {
+        LiveAgentActions {
+            permission: permission.into(),
+            capabilities: std::array::from_fn(|_| json!([FULL_AGENT_CAPABILITY])),
+            ..live("worker", "unused")
+        }
+    }
+
+    const FULL_ROLE_ACTIONS: [(&str, &str); 5] = [
+        ("review_record", "reviewer"),
+        ("batch_review_record", "reviewer"),
+        ("review_draft_save", "reviewer"),
+        ("review_evidence_add", "reviewer"),
+        ("triage_orchestrate", "orchestrator"),
+    ];
+
+    #[test]
+    fn full_worker_session_holds_reviewer_and_orchestrator_actions() {
+        let grants = full_worker("write");
+        for (method, role) in FULL_ROLE_ACTIONS {
+            assert!(grants.permits(write_action(method, role)), "{method}");
+        }
+        assert!(grants.permits(write_action("work_claim", "worker")));
+        assert!(!grants.permits(write_action(FULL_AGENT_CAPABILITY, "reviewer")));
+        assert!(!grants.permits(write_action("review_record", "assistant")));
+    }
+
+    #[test]
+    fn full_roles_keep_workspace_permission_and_machine_ceiling() {
+        let read_only = full_worker("read");
+        for (method, role) in FULL_ROLE_ACTIONS {
+            assert!(!read_only.permits(write_action(method, role)), "{method}");
+        }
+        assert!(read_only.permits(AgentAction {
+            role: "reviewer",
+            ..read_action("review_context")
+        }));
+        let mut ceiling = full_worker("write");
+        ceiling.capabilities[3] = json!(["work_claim"]);
+        assert!(!ceiling.permits(write_action("review_record", "reviewer")));
+        ceiling.capabilities[3] = json!(["review_record"]);
+        assert!(ceiling.permits(write_action("review_record", "reviewer")));
+    }
+
+    #[test]
+    fn explicit_grants_keep_their_exact_roles() {
+        let action = write_action("review_record", "reviewer");
+        let mut worker = live("worker", "review_record");
+        worker.permission = "write".into();
+        assert!(!worker.permits(action));
+        for layer in 0..3 {
+            let mut partial = full_worker("write");
+            partial.capabilities[layer] = json!(["review_record"]);
+            assert!(!partial.permits(action), "{layer}");
+        }
+        let mut reviewer = live("reviewer", "review_record");
+        reviewer.permission = "write".into();
+        assert!(reviewer.permits(action));
+        assert!(!reviewer.permits(write_action("review_record", "orchestrator")));
+        let mut no_worker = full_worker("write");
+        no_worker.roles = json!(["reviewer"]);
+        assert!(!no_worker.permits(write_action("triage_orchestrate", "orchestrator")));
+    }
+
+    #[test]
+    fn full_session_with_an_attested_reviewer_role_records_reviews() {
+        let mut grants = full_worker("write");
+        grants.roles = json!(["reviewer", "worker"]);
+        assert!(grants.permits(write_action("review_record", "reviewer")));
+        assert!(grants.permits(write_action("triage_orchestrate", "orchestrator")));
+    }
+
+    #[test]
+    fn owner_full_replacement_supplies_the_full_roles() {
+        let mut grants = full_worker("write");
+        grants.capabilities[0] = json!(["work_claim"]);
+        let action = write_action("review_record", "reviewer");
+        assert!(!grants.permits(action));
+        grants.owner_capabilities = Some(json!([FULL_AGENT_CAPABILITY]));
+        assert!(grants.permits(action));
     }
 }

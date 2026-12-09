@@ -63,12 +63,17 @@ the signed payload. An explicit set accepts unique names known to the assembled
 service and has no separate count limit. The reserved set `["full"]` is signed and
 stored in the same form. Any set with `full` and another name is invalid.
 
-The assembled service resolves `full` against the worker action declared by each
-route at call time. Worker capabilities added in later releases become available
-through an existing full grant. Workspace, project, permission, role, session
-generation and revocation checks still apply. Owner-only routes, owner answers and
-approvals, and changes to `agent_rule_changes` still require the trusted owner
-channel. A full grant alone supplies neither reviewer-only nor private host authority.
+The assembled service resolves `full` against the action declared by each route at
+call time. Capabilities added in later releases become available through an
+existing full grant. A worker session whose attestation (or owner replacement),
+session grant and workspace grant are all exactly `["full"]` also holds the
+reviewer and orchestrator roles, so `tools/list` and calls include the review and
+Triage orchestration tools (owner, 6 December 2026). The machine ceiling, workspace,
+project, permission, session generation, revocation, native binding, reviewer
+independence and claim checks still apply. An explicit set keeps its exact roles.
+Owner-only routes, owner answers and approvals, changes to `agent_rule_changes`
+and private host authority (`codex_handoff_report`) still require their own
+channel.
 
 Strong ETags include the decimal revision and an opaque digest of installation ID, store
 incarnation, authority epoch, issuer/scope and generation, representation parameters and
@@ -1631,3 +1636,26 @@ Production promotion follows the explicit procedure in [migration](migration.md)
 Historical assistant artifacts, storage families,
 host exchange frames and status payload fields in the old MCP documentation are data,
 not additional public tools.
+
+## Top-level schema rules in the published catalog
+
+Claude Code skips every MCP tool whose `inputSchema` has `oneOf`, `anyOf`, `allOf`,
+`not`, `if`, `then` or `else` at its top level. Codex shows these tools.
+The server publishes one catalog that both hosts can use.
+`Tool::definition` removes each top-level combinator from the published `inputSchema`.
+It keeps `type`, `properties`, `required`, `additionalProperties` and nested combinators.
+It appends one rule sentence to the tool's description from a fixed table:
+
+| Tool | Rule sentence |
+| --- | --- |
+| `epic_list` | Give at most one of epic_id, key or cursor. |
+| `media_follow_up_record` | Give exactly one of task_id or reason. |
+| `media_intake_preview` | Give exactly one of sources, text or tsv. |
+| `media_round_publish` | Give exactly one of items or selection. |
+| `triage_transition` | Give exactly one of triage_id or group_id, and exactly one of action or target_status_id. |
+
+The handlers still refuse every excluded combination with `INVALID_INPUT`.
+A registry test fails on a published top-level combinator, on a lifted tool with no
+sentence and on a sentence for a tool with no top-level combinator.
+The catalog difftest accepts the removed combinator and the appended sentence for these
+tools only.

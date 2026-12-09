@@ -155,14 +155,7 @@ pub(super) async fn review_target(
         return Err(Fault::code("POLICY_DENIED"));
     }
     let manifest = load_manifest(db, work, &request.manifest).await?;
-    attempts::independent(
-        db,
-        work.project,
-        &manifest.id,
-        &work.actor,
-        &binding.installation,
-    )
-    .await?;
+    attempts::independent(db, work.project, &manifest.id, &work.actor).await?;
     Ok((request, manifest))
 }
 

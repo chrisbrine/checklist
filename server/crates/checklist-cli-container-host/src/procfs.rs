@@ -40,12 +40,21 @@ impl Process {
 
     /// The real user ID from `status`.
     pub fn uid(&self) -> io::Result<u32> {
+        self.real_id("Uid:")
+    }
+
+    /// The real group ID from `status`.
+    pub fn gid(&self) -> io::Result<u32> {
+        self.real_id("Gid:")
+    }
+
+    fn real_id(&self, field: &str) -> io::Result<u32> {
         let status = fs::read_to_string(self.dir.join("status"))?;
         status
             .lines()
-            .find_map(|line| line.strip_prefix("Uid:"))
+            .find_map(|line| line.strip_prefix(field))
             .and_then(|ids| ids.split_whitespace().next())
-            .and_then(|uid| uid.parse().ok())
+            .and_then(|id| id.parse().ok())
             .ok_or_else(malformed)
     }
 

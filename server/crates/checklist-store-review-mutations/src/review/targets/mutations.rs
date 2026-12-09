@@ -209,10 +209,10 @@ async fn designate_reviewer(
             || attempts::contributor(
                 db,
                 work.project,
-                &manifest.id,
+                Some(&manifest.id),
                 &binding.principal,
                 Some(session),
-                Some(&binding.installation),
+                &json!([]),
             )
             .await?
         {

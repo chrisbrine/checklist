@@ -12,17 +12,18 @@ use crate::{
     contained, conversation,
     machine::{Issuers, MachineStore},
     procfs::Process,
+    staging::Stager,
 };
 use checklist_cli_host::shim::{self, container::run_on};
 use checklist_client::commands::{
     Machine,
     mcp::{
-        channel::{BrokerIo, BrokerReply, SharedEnrollment},
+        channel::{BrokerIo, BrokerReply, SharedEnrollment, SourceCapture},
         host_thread,
     },
 };
 use serde_json::Value;
-use std::{io, path::Path, time::Duration};
+use std::{io, path::Path, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite, BufReader},
     net::UnixStream,
@@ -134,7 +135,9 @@ impl Host for Sessions<'_> {
         let machine = self.store.machine().await?;
         let channel = self.channel;
         let mut verify = async |reenroll| current(channel, reenroll);
-        let Ok(mut session) = SharedEnrollment::enroll(&machine, &binding, &mut verify).await
+        let source = stager(channel);
+        let Ok(mut session) =
+            SharedEnrollment::enroll(&machine, &binding, &mut verify, source).await
         else {
             return Ok(None);
         };
@@ -171,6 +174,20 @@ fn current(channel: &Channel, reenroll: bool) -> io::Result<Option<Value>> {
         .recheck()
         .map_err(|refusal| io::Error::other(refusal.code()))?;
     Ok(None)
+}
+
+/// The file stager for `attachment_add` and `project_icon_import` with a `path`. Without
+/// it (the provider ended or runs as root) such a call returns `FILE_ACCESS_REQUIRED`.
+fn stager(channel: &Channel) -> Option<Arc<dyn SourceCapture>> {
+    let workspace = (channel.workspace.as_str(), channel.workspace_id);
+    let stager = Stager::new(channel.proc.clone(), channel.parent, workspace);
+    match stager {
+        Ok(stager) => Some(Arc::new(stager)),
+        Err(error) => {
+            eprintln!("checklist-container-host: no file staging: {error}");
+            None
+        }
+    }
 }
 
 fn scope(provider: ProviderKind) -> &'static str {

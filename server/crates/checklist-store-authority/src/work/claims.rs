@@ -129,25 +129,15 @@ pub(super) async fn review_target(
     if a.gate.as_deref() == Some("human_approval") {
         return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
     }
-    let installation = work.binding.as_ref().map(|b| b.installation.as_str());
     let session = work.binding.as_ref().map(|b| b.session.as_str());
-    let conflict: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM checklist.manifest_contributors c
-         WHERE c.project_id=$1 AND c.manifest_id=$2
-           AND (c.principal=$3 OR c.session_id=$4 OR c.snapshot->>'installation'=$5))
-         OR EXISTS(SELECT 1 FROM checklist.manifests m LEFT JOIN checklist.attempts a
-           ON a.project_id=m.project_id AND a.id=m.attempt_id
-         WHERE m.project_id=$1 AND m.id=$2
-           AND (a.principal=$3 OR a.session_id=$4 OR a.details->>'installation'=$5
-             OR m.details->>'author_principal'=$3 OR m.details->>'author_session_id'=$4
-             OR m.details->>'author_installation'=$5))",
+    let conflict = checklist_store_review::claim::contributor(
+        db,
+        work.project,
+        a.manifest.as_deref(),
+        &work.actor.principal,
+        session,
+        &serde_json::json!([]),
     )
-    .bind(work.project)
-    .bind(&a.manifest)
-    .bind(&work.actor.principal)
-    .bind(session)
-    .bind(installation)
-    .fetch_one(db)
     .await?;
     if conflict {
         return Err(Fault::code("REVIEW_INDEPENDENCE"));

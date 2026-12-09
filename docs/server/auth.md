@@ -151,8 +151,10 @@ owner answer under the existing rules and record their own agent origin.
   explicit capability names before signing. `["full"]` is the sole
   reserved expansion value. An empty list removes capabilities. The
   operation replaces caps on existing live scopes and keeps the original
-  host attestation, issuer generation and session. Interactive worker
-  authorization uses the new ceiling at the next call. Child, role,
+  host attestation, issuer generation and session. Interactive agent
+  authorization uses the new ceiling at the next call. A replacement to
+  `["full"]` on a worker session with full session and workspace grants
+  also gives the reviewer and orchestrator roles. Child, role,
   workspace permission and protected native-report checks still apply.
   Replacing a grant fences separately signed evidence that bound its old
   generation, including an owner workspace proof.

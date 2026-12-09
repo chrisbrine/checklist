@@ -41,6 +41,8 @@ pub(crate) async fn run(
             let stores = serving::Stores::open(std::path::Path::new(serving::STATE_ROOT), issuers);
             service::run(config, move |channel| stores.serve(channel))?;
         }
+        #[cfg(target_os = "linux")]
+        Command::ContainerWorkspaceStage => checklist_cli_container_host::staging::run()?,
         #[cfg(target_os = "macos")]
         Command::MacSupervisor(mode) => {
             checklist_cli_native::mac_supervisor::run(server, mode).await?

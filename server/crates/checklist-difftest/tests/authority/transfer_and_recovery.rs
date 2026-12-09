@@ -267,7 +267,7 @@ async fn assert_recovered_file_history(c: &Case, first: &Value) {
     );
 }
 
-async fn seed_review_targets(c: &Case) {
+pub(super) async fn seed_review_targets(c: &Case) {
     for (task, m, r) in [
         ("review-item", "target", "request"),
         ("wrong", "other-target", "other-request"),

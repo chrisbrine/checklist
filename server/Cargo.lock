@@ -1329,6 +1329,7 @@ dependencies = [
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-projects",
+ "checklist-store-review",
  "checklist-store-tickets",
  "checklist-store-triage",
  "ring",

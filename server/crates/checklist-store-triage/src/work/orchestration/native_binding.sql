@@ -9,4 +9,11 @@ WHERE s.id=$1 AND s.state='active' AND s.ended_at IS NULL AND s.principal=$4
  AND b.attestation->>'provider'=s.provider AND b.attestation->>'native_installation'=s.native_installation
  AND b.attestation->>'conversation'=s.native_conversation_id
  AND b.attestation->>'subagent' IS NOT DISTINCT FROM s.native_subagent_id
- AND b.attestation->'roles' ? 'orchestrator' AND NULLIF(b.attestation->>'binding_scope','') IS NOT NULL
+ -- Owner decision, 6 December 2026: a full worker session holds every agent role.
+ AND (b.attestation->'roles' ? 'orchestrator' OR (b.attestation->'roles' ? 'worker'
+  AND COALESCE(b.owner_capabilities,b.attestation->'capabilities')='["full"]'::jsonb
+  AND EXISTS(SELECT 1 FROM checklist.project_grants g
+   JOIN checklist.identity_workspace_capabilities wc ON wc.workspace_id=g.workspace_id
+   WHERE g.issuer_id=s.id AND g.project_id=$2 AND g.workspace_id=b.workspace_id
+    AND g.revoked_at IS NULL AND g.capabilities='["full"]'::jsonb AND wc.capabilities='["full"]'::jsonb)))
+ AND NULLIF(b.attestation->>'binding_scope','') IS NOT NULL

@@ -68,6 +68,8 @@ pub struct Channel {
     ends: [peer::End; 2],
     net: OwnedFd,
     proc: PathBuf,
+    /// The device and inode of the workspace root that admission matched.
+    workspace_id: (u64, u64),
 }
 
 impl Channel {
@@ -253,9 +255,11 @@ impl Host {
             ends,
             net,
             proc: self.proc.clone(),
+            workspace_id: (0, 0),
         };
         channel.recheck()?;
-        channel.workspace = workspace(&self.proc, admission.parent.0, issuer)?;
+        (channel.workspace, channel.workspace_id) =
+            workspace(&self.proc, admission.parent.0, issuer)?;
         admission.recheck(&self.proc)?;
         Ok(channel)
     }
@@ -295,8 +299,9 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// The provider's working directory must be exactly one approved workspace root.
-fn workspace(proc: &Path, provider: i32, issuer: &Issuer) -> Result<String, Refusal> {
+/// The provider's working directory must be exactly one approved workspace root. The
+/// result is that root and its device and inode.
+fn workspace(proc: &Path, provider: i32, issuer: &Issuer) -> Result<(String, (u64, u64)), Refusal> {
     let process = Process::new(proc, provider);
     let cwd = std::fs::metadata(proc.join(provider.to_string()).join("cwd"))?;
     let root = process.root();
@@ -309,7 +314,7 @@ fn workspace(proc: &Path, provider: i32, issuer: &Issuer) -> Result<String, Refu
     };
     let mut matches = issuer.workspaces.iter().filter(same);
     match (matches.next(), matches.next()) {
-        (Some(path), None) => Ok(path.clone()),
+        (Some(path), None) => Ok((path.clone(), (cwd.dev(), cwd.ino()))),
         _ => Err(Refusal::NoWorkspace),
     }
 }

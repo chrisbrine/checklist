@@ -1,8 +1,10 @@
 use super::CatalogDifference;
+use checklist_domain::catalog_rules::{LIFTED_RULES, TOP_LEVEL_COMBINATORS};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
 const ADMISSION: &str = "docs/server/api.md:175–181, 194–216";
+const EVIDENCE_MANIFEST: &str = "docs/mcp-contract.md:417";
 pub(super) const BROKER_COMMAND_ID: &str = "Omit for a new command so the broker can obtain a server-issued ID. Reuse the original ID with the same input to recover a prior command.";
 const LEGACY_COMMAND_ID: &str = "A new random UUID for each distinct command. Reuse the same UUID only to retry the same command with the same input.";
 const LEGACY_MEDIA_COMMAND_ID: &str = "Use a new random UUID for a distinct command; retry the identical input with its original UUID.";
@@ -37,11 +39,8 @@ pub(super) fn reason(
     {
         return Some(ADMISSION);
     }
-    if field == "/inputSchema/oneOf"
-        && *tool == "media_intake_preview"
-        && same_intake_choices(*swift, *rust)
-    {
-        return Some("docs/server/difftest.md:97–105");
+    if let Some(contract) = lifted(&(*tool, field.clone(), *swift, *rust)) {
+        return Some(contract);
     }
     WIRE.iter().find_map(|rule| {
         (rule
@@ -175,14 +174,14 @@ fn required_keys(array: &Value) -> Option<BTreeSet<&str>> {
     (keys.len() == values.len()).then_some(keys)
 }
 
-fn same_intake_choices(swift: Option<&Value>, rust: Option<&Value>) -> bool {
-    let choices = ["text", "tsv", "sources"].map(|key| json!({"required":[key]}));
-    [swift, rust].into_iter().all(|schema| {
-        schema.and_then(Value::as_array).is_some_and(|branches| {
-            branches.len() == choices.len()
-                && choices.iter().all(|choice| branches.contains(choice))
-        })
-    })
+fn lifted((tool, field, swift, rust): &CatalogDifference<'_>) -> Option<&'static str> {
+    let (_, rule) = LIFTED_RULES.iter().find(|(name, _)| name == tool)?;
+    let key = field.strip_prefix("/inputSchema/").unwrap_or_default();
+    let removed = rust.is_none() && swift.is_some() && TOP_LEVEL_COMBINATORS.contains(&key);
+    let text = |value: &Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+    let added = text(swift).map(|old| format!("{old} {rule}"));
+    (removed || field == "/description" && text(rust) == added && added.is_some())
+        .then_some("docs/server/api.md:1635–1656")
 }
 
 // docs/mcp-contract.md:169–175, 346–351, 435–436.
@@ -339,6 +338,14 @@ impl WireException {
 // remains a present value when it occurs.
 #[rustfmt::skip]
 const WIRE: &[WireException] = &[
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/description", r####""Immutable source, artifact or decision evidence. Optional measures record named upper budgets; they are advisory. Playtest tickets can include a hashed playtest_bundle; its files join artifact_refs and bind to the exact build.""####, r####""Required. Immutable artifact, source or decision evidence. kind defaults to source when source_capture is present, otherwise artifact. artifact needs at least one artifact_refs entry {artifact_id, sha256}; artifact_id is the same-ticket attachment ID (acceptance_evidence references name it attachment_id). source needs source_capture.capture_id from this attempt and no decision. decision needs decision.text and no artifact_refs or source_capture; only a question ticket, or an owner-assigned ticket whose policy allows human decision evidence, accepts it. installed_build_id is required when acceptance_evidence has an installed or native observation or a check_runner_report. Optional measures record named upper budgets; they are advisory. Playtest tickets can include a hashed playtest_bundle; its files join artifact_refs and bind to the exact build. An INVALID_INPUT refusal names details.field and details.expected.""####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/properties/artifact_refs", r####""####, r####"{"items":{"properties":{"artifact_id":{"maxLength":512,"minLength":1,"pattern":"\\S","type":"string"},"sha256":{"pattern":"^[a-f0-9]{64}$","type":"string"}},"required":["artifact_id","sha256"],"type":"object"},"maxItems":1000,"type":"array"}"####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/properties/checks", r####""####, r####"{"description":"Recorded checks. An acceptance_evidence check reference cites one by name or label; its result must be passed, failed or not_run.","items":{"properties":{"label":{"type":"string"},"name":{"type":"string"},"result":{"type":"string"}},"type":"object"},"maxItems":100,"type":"array"}"####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/properties/decision", r####""####, r####"{"properties":{"text":{"maxLength":64000,"minLength":1,"pattern":"\\S","type":"string"}},"required":["text"],"type":"object"}"####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/properties/installed_build_id/maxLength", r####"4000"####, r####"512"####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/properties/kind", r####""####, r####"{"enum":["artifact","source","decision"],"type":"string"}"####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/properties/evidence_manifest/properties/source_capture", r####""####, r####"{"description":"The source capture of this attempt; the service stores its recorded capture.","properties":{"capture_id":{"maxLength":512,"minLength":1,"pattern":"\\S","type":"string"}},"required":["capture_id"],"type":"object"}"####, EVIDENCE_MANIFEST),
+    WireException::new(None, "work_submit", "/inputSchema/required", r####"["command_id","project_id"]"####, r####"["project_id","evidence_manifest","command_id"]"####, EVIDENCE_MANIFEST),
     WireException::new(None, "attachment_add", "/inputSchema/properties/staged_upload", "",
         r#"{"format":"uuid","type":"string"}"#,
         "docs/server/api.md:43, 675 and docs/server/objects.md:41–56"),
@@ -357,10 +364,6 @@ const WIRE: &[WireException] = &[
         r####""Read this caller's durable long operation (queued/running/succeeded/failed), or original backup-queued write (queued/applied/failed/unknown). Finished states include the original result envelope or actual error. Supply the original command_id and project_id. Queue acceptance is not completion; never replace the original command UUID while waiting.""####,
         r####""Read this caller's durable command receipt by its original command_id in the original project. Read its current state and any original result or error. Queue acceptance does not establish completion. Use exact same-intent replay for claim recovery.""####,
         "docs/server/api.md:309–316"),
-    WireException::new(None, "epic_list", "/inputSchema/allOf",
-        " ",
-        r####"[{"not": {"required": ["epic_id", "key"]}}, {"not": {"required": ["epic_id", "cursor"]}}, {"not": {"required": ["key", "cursor"]}}]"####,
-        "docs/server/api.md:1025"),
     WireException::new(None, "epic_list", "/inputSchema/properties/limit",
         " ", r####"{"minimum": 0, "type": "integer"}"####,
         "docs/mcp-contract.md:426"),
@@ -381,12 +384,12 @@ const WIRE: &[WireException] = &[
         "docs/server/api.md:705–706 and docs/server/objects.md:261–266"),
     WireException::new(None, "media_intake_preview", "/description",
         r####""Prepare a frozen intake for a Draft round from explicit workspace files, literal text or TSV and finite type-defined metadata mapping. Files are copied and hash-checked during capture; preview publishes and decides nothing. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
-        r####""Prepare a frozen intake for a Draft round using exactly one of scoped source objects, literal text or TSV. Supply a finite type-defined metadata mapping where needed. Preview publishes and decides nothing. Read the accepted operation for its final plan. Reuse the original command ID for replay.""####,
-        "docs/server/api.md:1095, 1144–1149 and docs/mcp-contract.md:772–774"),
+        r####""Prepare a frozen intake for a Draft round using exactly one of scoped source objects, literal text or TSV. Supply a finite type-defined metadata mapping where needed. Preview publishes and decides nothing. Read the accepted operation for its final plan. Reuse the original command ID for replay. Give exactly one of sources, text or tsv.""####,
+        "docs/server/api.md:1095, 1144–1149, 1635–1656 and docs/mcp-contract.md:772–774"),
     WireException::new(None, "media_round_publish", "/description",
         r####""Publish exact Draft targets of a round with the round's expected_revision, observed_context_token and, per item, the item revision, Draft target and its publication preview review_basis_signature from media_round_get. The same frozen preview, intake and target checks as the owner's Publish apply; the first publication needs approved project context. Agent callers require allowed agent_rule_changes; owner_only refuses with HUMAN_CHANNEL_REQUIRED. Recorded as an agent action. Potentially long work returns command_outcome=accepted with operation_id and state immediately; call operation_wait with that ID and project_id for the final reply (checklist call --wait on the command line), or read operation_get. Reuse the original command_id for replay.""####,
-        r####""Publish exact Draft targets of a round with its expected_revision and observed_context_token. Supply either explicit items with their revisions, exact target IDs and review basis signatures or the exact ready-set selection from publication preview. The frozen preview, intake, project context and target checks stay in force. Agent callers require allowed agent_rule_changes. Read the accepted operation for its final receipt. Reuse the original command ID for replay.""####,
-        "docs/server/api.md:1119, 1133–1142"),
+        r####""Publish exact Draft targets of a round with its expected_revision and observed_context_token. Supply either explicit items with their revisions, exact target IDs and review basis signatures or the exact ready-set selection from publication preview. The frozen preview, intake, project context and target checks stay in force. Agent callers require allowed agent_rule_changes. Read the accepted operation for its final receipt. Reuse the original command ID for replay. Give exactly one of items or selection.""####,
+        "docs/server/api.md:1119, 1133–1142 and docs/server/api.md:1635–1656"),
     WireException::new(None, "operation_get", "/description",
         r####""Read this caller's durable long operation by operation_id and project_id. Returns queued, running, succeeded with the original result envelope, or failed with its error. Acceptance is not completion. Replay only the exact original method, parameters and command_id to reconcile an interrupted operation. Each read of a succeeded work_claim, batch_claim or work_takeover operation issues a fresh claim token and invalidates the token from any earlier read or replay; use the token from the latest read.""####,
         r####""Read this caller's durable operation by operation_id. If you supply a project_id, use the original scoped project. Returns queued, running, succeeded with the original result, or failed with its error. Use exact same-intent replay through the original command for claim recovery.""####,
@@ -465,9 +468,6 @@ const WIRE: &[WireException] = &[
     WireException::new(None, "media_intake_preview", "/inputSchema/properties/sources/items/required",
         r#"["path"]"#, r#"["object_id"]"#,
         "docs/server/api.md:574–577, 1076, 1125–1130"),
-    WireException::new(None, "media_round_publish", "/inputSchema/oneOf",
-        " ", r#"[{"required":["items"]},{"required":["selection"]}]"#,
-        "docs/server/api.md:1100, 1114–1123 and docs/server/ui.md:251–256"),
     WireException::new(None, "media_round_publish", "/inputSchema/properties/selection",
         " ",
         r#"{"oneOf":[{"additionalProperties":false,"properties":{"digest":{"pattern":"^[0-9a-f]{64}$","type":"string"},"item_count":{"minimum":1,"type":"integer"},"window":{"maxLength":1024,"type":"string"}},"required":["item_count","digest"],"type":"object"},{"additionalProperties":false,"properties":{"staged":{"maxLength":1024,"type":"string"}},"required":["staged"],"type":"object"}]}"#,

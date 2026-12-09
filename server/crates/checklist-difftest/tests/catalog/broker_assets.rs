@@ -7,8 +7,8 @@ use crate::{
     identity_fixture::{Key, PROJECT, machine_approval},
 };
 use checklist_client::commands::{
-    Attestor, Installation, Machine,
-    mcp::channel::{self, ChannelOptions, SourceCapture},
+    Attestor, BrokerBinding, Installation, Machine,
+    mcp::channel::{self, BrokerIo, ChannelOptions, SharedEnrollment, SourceCapture},
 };
 use checklist_domain::identity::{Digest, Permission};
 use ring::{
@@ -70,23 +70,66 @@ async fn revoked_binding_after_dispatch_ack_refuses_the_final_command() {
         .unwrap();
 }
 
-async fn exercise(scope: &str, revoke_after_ack: bool) {
+#[tokio::test]
+#[cfg_attr(
+    not(feature = "assembled-3i"),
+    ignore = "needs L2: container shared enrollment and scoped uploads"
+)]
+async fn container_scope_shared_enrollment_stages_local_assets() {
+    timeout(Duration::from_secs(90), exercise_shared("codex_container"))
+        .await
+        .unwrap();
+}
+
+struct Setup {
+    server: Assembly,
+    ticket: String,
+    source: Arc<Files>,
+    native: BrokerBinding,
+    machine: Machine,
+}
+
+async fn setup(scope: &str) -> Setup {
     let server = Assembly::start().await;
     seed_project(&server).await;
-    allow_agent_icon_import(&server).await;
+    // The shared fixture starts owner-only. These brokers exercise allowed agent edits.
+    sqlx::query("UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1")
+        .bind(PROJECT)
+        .execute(&server.db.pool)
+        .await
+        .unwrap();
     let ticket = queued_ticket(&server, "W3c broker attachments").await;
     let source = Arc::new(Files::new(&server));
     let mut native = binding("worker", &Uuid::new_v4().to_string(), CAPS);
     native.binding_scope = scope.to_owned();
-    let mut machine = machine(&server, scope).await;
+    let machine = machine(&server, scope).await;
+    Setup {
+        server,
+        ticket,
+        source,
+        native,
+        machine,
+    }
+}
+
+fn current(source: &Files) -> io::Result<Option<Value>> {
+    source
+        .current
+        .load(Ordering::Acquire)
+        .then_some(None)
+        .ok_or_else(|| io::Error::other("synthetic supervisor lost the binding"))
+}
+
+async fn exercise(scope: &str, revoke_after_ack: bool) {
+    let Setup {
+        server,
+        ticket,
+        source,
+        native,
+        mut machine,
+    } = setup(scope).await;
     let (broker, peer) = tokio::io::duplex(64 * 1024);
-    let verify = async |_| {
-        source
-            .current
-            .load(Ordering::Acquire)
-            .then_some(None)
-            .ok_or_else(|| io::Error::other("synthetic supervisor lost the binding"))
-    };
+    let verify = async |_| current(&source);
     let run = async {
         let (read, mut write) = tokio::io::split(broker);
         let mut read = BufReader::new(read);
@@ -108,18 +151,82 @@ async fn exercise(scope: &str, revoke_after_ack: bool) {
         Ok(())
     };
     tokio::try_join!(run, requests).expect("broker asset exchange");
+    assert_assets(&server, &ticket, 3 + i64::from(revoke_after_ack)).await;
+}
+
+/// The container host path: one `SharedEnrollment` with the host's file stager.
+async fn exercise_shared(scope: &str) {
+    let mut setup = setup(scope).await;
+    let (broker, peer) = tokio::io::duplex(64 * 1024);
+    let run = async {
+        let (read, mut write) = tokio::io::split(broker);
+        let mut read = BufReader::new(read);
+        let source: Arc<dyn SourceCapture> = setup.source.clone();
+        shared_broker(
+            &mut setup.machine,
+            &setup.native,
+            source,
+            &setup.source,
+            (&mut read, &mut write),
+        )
+        .await
+    };
+    let requests = async {
+        peer_commands(peer, &setup.ticket, &setup.source, false).await;
+        Ok(())
+    };
+    tokio::try_join!(run, requests).expect("shared broker asset exchange");
+    assert_assets(&setup.server, &setup.ticket, 3).await;
+}
+
+async fn shared_broker(
+    machine: &mut Machine,
+    native: &BrokerBinding,
+    source: Arc<dyn SourceCapture>,
+    files: &Files,
+    (read, write): (
+        &mut (impl AsyncBufRead + Unpin),
+        &mut (impl AsyncWrite + Unpin),
+    ),
+) -> io::Result<()> {
+    let mut verify = async |_| current(files);
+    let mut session = SharedEnrollment::enroll(machine, native, &mut verify, Some(source))
+        .await
+        .map_err(|error| io::Error::other(error.to_string()))?;
+    session
+        .discover(&mut verify)
+        .await
+        .ok_or_else(|| io::Error::other("shared tool discovery"))?;
+    let mut io = BrokerIo::new(read, write);
+    io.reply(&json!({"ready":true})).await?;
+    while let Some(request) = io.next_request().await? {
+        let deadline = channel::broker_deadline(&request)
+            .ok_or_else(|| io::Error::other("request without a deadline"))?;
+        let verify = async |_| current(files);
+        let Some((reply, _)) = session
+            .exchange(machine, &mut io, verify, request, deadline)
+            .await?
+        else {
+            return Ok(());
+        };
+        io.reply(&reply).await?;
+    }
+    Ok(())
+}
+
+async fn assert_assets(server: &Assembly, ticket: &str, expected_objects: i64) {
     let objects: i64 =
         sqlx::query_scalar("SELECT count(*) FROM checklist.objects WHERE project_id=$1")
             .bind(PROJECT)
             .fetch_one(&server.db.pool)
             .await
             .unwrap();
-    assert_eq!(objects, 3 + i64::from(revoke_after_ack));
+    assert_eq!(objects, expected_objects);
     let attachments: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM checklist.attachments WHERE project_id=$1 AND task_id=$2",
     )
     .bind(PROJECT)
-    .bind(&ticket)
+    .bind(ticket)
     .fetch_one(&server.db.pool)
     .await
     .unwrap();
@@ -127,15 +234,6 @@ async fn exercise(scope: &str, revoke_after_ack: bool) {
         attachments, 2,
         "the refused selector must never add an attachment"
     );
-}
-
-async fn allow_agent_icon_import(server: &Assembly) {
-    // The shared fixture starts owner-only. These brokers exercise allowed agent edits.
-    sqlx::query("UPDATE checklist.projects SET agent_rule_changes='allowed' WHERE id=$1")
-        .bind(PROJECT)
-        .execute(&server.db.pool)
-        .await
-        .unwrap();
 }
 
 async fn machine(server: &Assembly, scope: &str) -> Machine {

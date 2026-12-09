@@ -22,14 +22,17 @@ impl SharedEnrollment {
     }
 
     /// Enroll `binding` for a host that serves several conversations on one channel.
+    /// `source` stages local files for `attachment_add` and `project_icon_import`;
+    /// without it, a call with a `path` returns `FILE_ACCESS_REQUIRED`.
     pub async fn enroll(
         machine: &Machine,
         binding: &BrokerBinding,
         verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+        source: Option<Arc<dyn SourceCapture>>,
     ) -> Result<Self, Error> {
-        let mut check = LiveBinding::new(None, verify);
+        let mut check = LiveBinding::new(source.as_ref(), verify);
         let enrolled = machine.enroll(binding, &mut check).await?;
-        Ok(Self::new(enrolled, None))
+        Ok(Self::new(enrolled, source))
     }
 
     pub fn expired(&self) -> bool {

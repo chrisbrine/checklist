@@ -99,16 +99,16 @@ impl Issuer<'_> {
 
     async fn role(&self, db: &mut PgConnection) -> Result<&'static str, Error> {
         let roles = self.roles();
-        if self.owner || roles.len() == 1 {
+        if self.owner {
             return Ok(roles[0]);
         }
-        let attested: serde_json::Value = sqlx::query_scalar(
-            "SELECT attestation->'roles' FROM checklist.identity_broker_sessions WHERE session_id=$1",
-        )
-        .bind(self.id)
-        .fetch_optional(db)
-        .await?
-        .ok_or(Error::Forbidden)?;
+        let query = sqlx::query_as(include_str!("full_roles.sql")).bind(self.id);
+        let (attested, full): (serde_json::Value, bool) =
+            query.fetch_optional(db).await?.ok_or(Error::Forbidden)?;
+        if full {
+            // Every listed role is an agent role; see full_roles.sql.
+            return Ok("worker");
+        }
         roles
             .iter()
             .copied()

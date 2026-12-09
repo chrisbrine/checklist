@@ -40,6 +40,8 @@ pub(crate) enum Command {
     ContainerHost {
         config: std::path::PathBuf,
     },
+    #[cfg(target_os = "linux")]
+    ContainerWorkspaceStage,
     #[cfg(target_os = "macos")]
     MacSupervisor(checklist_cli_native::mac_supervisor::Mode),
     #[cfg(target_os = "macos")]
@@ -102,7 +104,9 @@ impl Command {
                     .about("Run a provisioned machine host under its trusted supervisor"),
             );
         #[cfg(target_os = "linux")]
-        let cli = cli.subcommand(container_host());
+        let cli = cli
+            .subcommand(container_host())
+            .subcommand(Parser::new(checklist_cli_container_host::staging::SUBCOMMAND).hide(true));
         #[cfg(target_os = "macos")]
         let cli = cli
             .subcommand(mac_supervisor())
@@ -158,6 +162,8 @@ impl Command {
             #[cfg(target_os = "macos")]
             "mac-workspace-stage" => Self::MacWorkspaceStage,
             "host" => Self::Host,
+            #[cfg(target_os = "linux")]
+            checklist_cli_container_host::staging::SUBCOMMAND => Self::ContainerWorkspaceStage,
             #[cfg(target_os = "linux")]
             "container-host" => Self::ContainerHost {
                 config: args
@@ -332,6 +338,10 @@ mod tests {
             config,
             std::path::Path::new("/etc/checklist-container-host/config.json")
         );
+        assert!(matches!(
+            parse(vec!["checklist", "container-workspace-stage"]),
+            Command::ContainerWorkspaceStage
+        ));
     }
 
     #[cfg(target_os = "macos")]

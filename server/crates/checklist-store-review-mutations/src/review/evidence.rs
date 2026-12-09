@@ -1,11 +1,12 @@
 //! Immutable evidence normalization and scoped managed-original checks.
 mod kind;
 
-use super::validation::{array, coverage, exact_sha};
+use super::validation::{Invalid, array, array_at, coverage, exact_sha, text_at};
 use super::{Result, Review, attempts, input, targets, text};
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::{Fault, new_id};
+use checklist_store_review::manifest;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
@@ -14,6 +15,14 @@ use uuid::Uuid;
 #[derive(sqlx::FromRow)]
 pub(super) struct Attachment {
     pub details: Value,
+}
+
+fn invalid(error: Invalid) -> Fault {
+    Fault::Rule("INVALID_INPUT", error.details())
+}
+
+fn bad(field: &str, expected: &str) -> Fault {
+    invalid(Invalid::new(field, expected))
 }
 
 pub(super) async fn attachment(
@@ -92,20 +101,17 @@ pub(super) async fn submission(
     contributors: &[Value],
     policy: &Value,
 ) -> Result<Value> {
-    let mut evidence = args["evidence_manifest"]
-        .as_object()
-        .cloned()
-        .map(Value::Object)
-        .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    let mut evidence = manifest::object(args).map_err(invalid)?;
     evidence
         .as_object_mut()
         .ok_or(Error::Conflict)?
         .remove("acceptance_evidence");
-    let checks = input(array(&evidence, "checks", 100))?;
+    let checks = array_at(&evidence, "checks", "evidence_manifest.checks", 100).map_err(invalid)?;
     let items = input(array(&work.ticket, "acceptance", 1_000))?;
-    let map = input(array(args, "acceptance_evidence", 1_000))?;
+    let map =
+        array_at(args, "acceptance_evidence", "acceptance_evidence", 1_000).map_err(invalid)?;
     if work.actor.proof.is_none() || args.get("acceptance_evidence").is_some() {
-        let (normalized, uncovered) = input(coverage(items, map, checks))?;
+        let (normalized, uncovered) = coverage(items, map, checks).map_err(invalid)?;
         if !uncovered.is_empty() {
             return Err(Fault::Rule(
                 "ACCEPTANCE_EVIDENCE_MISSING",
@@ -115,21 +121,23 @@ pub(super) async fn submission(
         verify_coverage(db, work, &evidence, &normalized, contributors).await?;
         evidence["acceptance_evidence"] = json!(normalized);
     }
-    normalize_measures(&mut evidence)?;
+    manifest::measures(&evidence).map_err(invalid)?;
     kind::normalize(db, work, &mut evidence, attempt, policy).await?;
     if evidence.get("playtest_bundle").is_some() {
         normalize_playtest(db, work, &mut evidence).await?;
     }
-    let artifacts = input(array(&evidence, "artifact_refs", 1_000))?;
+    let field = "evidence_manifest.artifact_refs";
+    let artifacts = array_at(&evidence, "artifact_refs", field, 1_000).map_err(invalid)?;
     if evidence["kind"] == "artifact" && artifacts.is_empty() {
         return Err(Fault::code("EVIDENCE_STALE"));
     }
     if evidence["kind"] == "decision" && !artifacts.is_empty() {
-        return Err(Fault::code("INVALID_INPUT"));
+        return Err(bad(field, "empty array for kind decision"));
     }
+    manifest::artifact_refs(field, artifacts).map_err(invalid)?;
     refs(db, work, artifacts).await?;
     if evidence.to_string().len() > 180_000 {
-        return Err(Fault::code("INVALID_INPUT"));
+        return Err(bad("evidence_manifest", "at most 180000 bytes as JSON"));
     }
     Ok(evidence)
 }
@@ -149,55 +157,23 @@ async fn verify_coverage(
     Ok(())
 }
 
-fn normalize_measures(evidence: &mut Value) -> Result<()> {
-    let rows = input(array(evidence, "measures", 100))?;
-    input(super::validation::distinct(rows, "name"))?;
-    for row in rows {
-        for (key, limit) in [("name", 200), ("unit", 80)] {
-            if text(row, key, limit)?.contains(['\n', '\r']) {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-        }
-        for key in ["limit", "before", "after"] {
-            let value = &row[key];
-            if value.as_f64().is_none_or(|v| !v.is_finite())
-                || value.as_u64().is_some_and(|v| v > 9_007_199_254_740_992)
-                || value.as_i64().is_some_and(|v| v < -9_007_199_254_740_992)
-            {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-        }
-    }
-    Ok(())
-}
-
 async fn normalize_playtest(
     db: &mut PgConnection,
     work: &Review<'_>,
     evidence: &mut Value,
 ) -> Result<()> {
     if work.ticket["kind"] != "playtest" {
-        return Err(Fault::code("INVALID_INPUT"));
+        return Err(bad(
+            "evidence_manifest.playtest_bundle",
+            "absent unless the ticket kind is playtest",
+        ));
     }
     let bundle = &evidence["playtest_bundle"];
-    if bundle.get("id").is_some() {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    for key in ["build_id", "version", "platform"] {
-        text(&bundle["build"], key, 512)?;
-    }
-    text(bundle, "scenario", 16_000)?;
-    let states = input(array(bundle, "state_files", 100))?;
-    let screenshots = input(array(bundle, "screenshots", 100))?;
-    let files: Vec<Value> = [bundle["build"].clone(), bundle["log"].clone()]
-        .into_iter()
-        .chain(states.iter().chain(screenshots).cloned())
-        .collect();
-    if states.is_empty() || screenshots.is_empty() || files.len() > 100 {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    input(super::validation::distinct(&files, "artifact_id"))?;
-    let mut artifact_refs = input(array(evidence, "artifact_refs", 1_000))?.to_vec();
+    let files = manifest::playtest_files(bundle).map_err(invalid)?;
+    let field = "evidence_manifest.artifact_refs";
+    let mut artifact_refs = array_at(evidence, "artifact_refs", field, 1_000)
+        .map_err(invalid)?
+        .to_vec();
     for file in &files {
         if !artifact_refs
             .iter()
@@ -216,7 +192,8 @@ async fn normalize_playtest(
     .fetch_all(db)
     .await?;
     verify_playtest_reuse(bundle, &files, prior)?;
-    let digest = Digest::canonical(bundle).map_err(|_| Fault::code("INVALID_INPUT"))?;
+    let digest = Digest::canonical(bundle)
+        .map_err(|_| bad("evidence_manifest.playtest_bundle", "canonical JSON"))?;
     evidence["playtest_bundle"]["id"] = new_id().into();
     evidence["playtest_bundle"]["digest"] = json!(digest);
     evidence["playtest_bundle"]["bundle_version"] = 1.into();
@@ -398,7 +375,12 @@ async fn verify_reference(
     let id = text(reference, "attachment_id", 512)?;
     let entry = attachment(db, work, id, &reference["sha256"]).await?;
     if reference["kind"] == "check_runner_report" {
-        let build = text(evidence, "installed_build_id", 512)?;
+        let build = text_at(
+            &evidence["installed_build_id"],
+            "evidence_manifest.installed_build_id",
+            512,
+        )
+        .map_err(invalid)?;
         let Some(session) = entry.details["author_session_id"].as_str() else {
             return Err(Fault::code("EVIDENCE_STALE"));
         };
@@ -410,11 +392,15 @@ async fn verify_reference(
             || !entry.details["description"]
                 .as_str()
                 .is_some_and(|d| d.contains(build))
-            || contributors.iter().any(|c| {
-                c["session_id"] == session
-                    || c["principal"] == binding.principal
-                    || c["installation"] == binding.installation
-            })
+            || attempts::contributor(
+                db,
+                work.project,
+                None,
+                &binding.principal,
+                Some(session),
+                &json!(contributors),
+            )
+            .await?
         {
             return Err(Fault::code("EVIDENCE_STALE"));
         }
@@ -460,7 +446,7 @@ fn verify_playtest_reuse(bundle: &Value, files: &[Value], prior: Vec<Value>) -> 
                 .any(|r| {
                     files
                         .iter()
-                        .skip(1)
+                        .skip(2) // scenario and build are not run files
                         .any(|new| new["artifact_id"] == r["artifact_id"])
                 });
             if reused {
@@ -471,3 +457,7 @@ fn verify_playtest_reuse(bundle: &Value, files: &[Value], prior: Vec<Value>) -> 
 
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "evidence/tests.rs"]
+mod tests;

@@ -10,6 +10,7 @@ checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-events = { path = "../checklist-store-events" }
 checklist-store-projects = { path = "../checklist-store-projects" }
+checklist-store-review = { path = "../checklist-store-review" }
 checklist-store-tickets = { path = "../checklist-store-tickets" }
 checklist-store-triage = { path = "../checklist-store-triage" }
 ring.workspace = true

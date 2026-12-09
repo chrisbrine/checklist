@@ -1,5 +1,6 @@
 //! Checklist domain rules and types.
 
+pub mod catalog_rules;
 pub mod identity;
 pub mod json_input;
 pub mod owner_settings_slice;

@@ -24,6 +24,8 @@ pub mod procfs;
 #[cfg(target_os = "linux")]
 pub mod service;
 pub mod shim;
+#[cfg(any(target_os = "linux", test))]
+pub mod staging;
 pub mod stdio;
 
 /// Why the host refuses a channel. The code goes to the shim; no path or value does.

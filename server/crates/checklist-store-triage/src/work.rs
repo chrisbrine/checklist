@@ -173,3 +173,13 @@ pub fn etag(binding: &Value, project: &str, args: &Value, data: &Value) -> Resul
         None,
     )
 }
+
+#[cfg(test)]
+#[test]
+fn group_id_takes_exactly_one_of_triage_id_or_group_id() {
+    let id = "0b5f1f9e-3a0c-4f43-9d3b-6c1b8f7e2a10";
+    assert_eq!(group_id(&json!({"triage_id": id})).ok(), Some(id));
+    assert_eq!(group_id(&json!({"group_id": id})).ok(), Some(id));
+    assert!(group_id(&json!({})).is_err());
+    assert!(group_id(&json!({"triage_id": id, "group_id": id})).is_err());
+}
