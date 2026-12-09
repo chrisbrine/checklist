@@ -42,6 +42,23 @@ impl Cleanup {
         recheck: Option<RecheckExact>,
     ) -> Result<Step, Error> {
         let mut db = exclusive_effect(&self.pool, permit.job_id).await?;
+        let result = self.drive_locked(&mut db, permit, recheck).await;
+        // Wait for the server to unlock before the next step can use another connection.
+        // If this caller is cancelled during release, the unlock still runs.
+        let release = tokio::spawn(async move { db.release_now().await })
+            .await
+            .map_err(|_| Error::Unproved);
+        let step = result?;
+        release??;
+        Ok(step)
+    }
+
+    async fn drive_locked(
+        &self,
+        db: &mut PgConnection,
+        permit: WorkerPermit,
+        recheck: Option<RecheckExact>,
+    ) -> Result<Step, Error> {
         let mut tx = db.begin().await?;
         primary(&mut tx, self.incarnation).await?;
         let (work, authorized) = Work::open(&mut tx, permit, recheck, self.incarnation).await?;
@@ -53,7 +70,7 @@ impl Cleanup {
         let existing = intent_for(&mut tx, entry.item.id()).await?;
         if let Some(intent) = work.lock_reconciliation(&mut tx, existing.as_ref()).await? {
             tx.commit().await?;
-            self.reconcile(&mut db, &work, &entry, intent).await?;
+            self.reconcile(db, &work, &entry, intent).await?;
             return Ok(Step::Recorded);
         }
         let copy = self
@@ -63,7 +80,7 @@ impl Cleanup {
         let Some(copy) = copy else {
             return Ok(Step::Recorded);
         };
-        self.finish_copy(&mut db, &work, &entry, copy).await
+        self.finish_copy(db, &work, &entry, copy).await
     }
 
     async fn finish_copy(

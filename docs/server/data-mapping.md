@@ -254,6 +254,22 @@ session history above and apply [the destination migration](../../server/crates/
 The expected target graph includes the session fields, empty challenge relations,
 derived roster rows, schema definitions and deployment ACLs.
 
+### Destination workspace and roster records
+
+The Swift source has no typed rows for these PostgreSQL families. Verify that
+each table is empty before cutover. Preserve legacy attachments and fenced work
+history through their existing mappings.
+
+| Destination tables | Source of new rows after cutover |
+| --- | --- |
+| `owner_workspaces`, `owner_file_references` | Fresh owner approvals bound to the destination workspace and installation. |
+| `roster_session_roles`, `roster_attempt_roles`, `roster_orchestration_roles` | Role statements from enrolled workers on the destination. |
+| `roster_physical_hosts`, `roster_host_history`, `roster_machine_host_history` | Destination machine reports and owner host updates. |
+| `machine_capability_history` | Owner-approved capability changes on the destination. |
+
+Verify that `roster_machine_host_history_id_seq` is at its initial value of 1
+with `is_called=false`. Its definition and ownership are part of the schema audit.
+
 ### Registered families absent from the measured snapshot
 
 These rows complete the 64-family Swift registry. Preserve original IDs, project

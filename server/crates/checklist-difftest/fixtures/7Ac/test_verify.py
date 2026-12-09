@@ -617,6 +617,8 @@ def migrated_schema(*later_migrations):
         ):
             fields = (token.strip().split()[0] for token in re.split(r",(?![^()]*\))", body) if token.strip())
             actual[name][2].update(field for field in fields if re.fullmatch(r"[a-z][a-z_0-9]*", field))
+            for column in re.findall(r"(?im)^\s*(\w+) [^\n]*\bGENERATED (?:ALWAYS|BY DEFAULT) AS IDENTITY\b", body):
+                actual[f"{name}_{column}_seq"] = ["S", None, {"last_value", "log_cnt", "is_called"}]
         for name, body in re.findall(r"(?ims)^ALTER TABLE (?:checklist\.)?(\w+)\s+(.*?);", source):
             actual[name][2].update(re.findall(r"(?i)ADD COLUMN (\w+)", body))
     actual["events"][0] = "p"

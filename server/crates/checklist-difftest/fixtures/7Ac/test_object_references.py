@@ -7,7 +7,7 @@ import subprocess
 from evidence import Refusal, canonical, decode, sha
 from garage import verify_references
 from projections import Ledger
-from target_checks import EMPTY_RELATIONS, verify_empty_state
+from target_checks import EMPTY_RELATIONS, FRESH_SEQUENCES, verify_empty_state
 from test_verify import Fixture, HEX
 
 
@@ -138,15 +138,17 @@ class ObjectReferences(Fixture):
         tables = sorted(EMPTY_RELATIONS)
         observed = []
         empty = [False] * len(tables)
-        def db(values, allocator=None):
+        def db(values, changed=None, allocator=None):
             return SimpleNamespace(one=lambda query: observed.append(query) or
-                                   (allocator if "last_value" in query else values))
-        verify_empty_state(db(empty, ["1", False]))
+                                   ((allocator if query.endswith(f".{changed}") else ["1", False])
+                                    if "last_value" in query else values))
+        verify_empty_state(db(empty))
         for index, table in enumerate(tables):
             counts = [i == index for i in range(len(tables))]
             with self.subTest(table=table), self.assertRaisesRegex(Refusal, table):
                 self.assertIn(f"checklist.{table})", observed[0])
                 verify_empty_state(db(counts))
-        for allocator in (["2", False], ["1", True]):
-            with self.assertRaisesRegex(Refusal, "allocator is not pristine"):
-                verify_empty_state(db(empty, allocator))
+        for name in FRESH_SEQUENCES:
+            for allocator in (["2", False], ["1", True]):
+                with self.subTest(sequence=name, state=allocator), self.assertRaisesRegex(Refusal, name):
+                    verify_empty_state(db(empty, name, allocator))

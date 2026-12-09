@@ -80,9 +80,9 @@ def verify_empty_state(db, *, except_tables=()):
     require(len(observed) == len(tables), "empty target comparison is missing relations")
     present = [table for table, found in zip(tables, observed) if found is not False]
     require(not present, "unexpected destination-only rows: " + ", ".join(present))
-    require(db.one("SELECT json_build_array(last_value::text,is_called) "
-                   "FROM checklist.cleanup_backup_proof_order") == ["1", False],
-            "cleanup proof allocator is not pristine")
+    for name in FRESH_SEQUENCES:
+        state = db.one(f"SELECT json_build_array(last_value::text,is_called) FROM {relation(name)}")
+        require(exact(state, ["1", False]), f"destination allocator is not pristine: {name}")
 
 
 def verify_no_measurement_checkpoints(db):
@@ -302,9 +302,9 @@ workflow_records actor created_at details family id parent_id payload_id project
 """.strip().splitlines())}
 
 
-RELATION_EXCLUSIONS = {
+FRESH_SEQUENCES = {
     "cleanup_backup_proof_order": "Destination-only allocator for fresh cleanup proofs.",
-
+    "roster_machine_host_history_id_seq": "Destination-only allocator for machine host reports.",
 }
 
 EMPTY_RELATIONS = {
@@ -318,6 +318,12 @@ for reason, names in (
         identity_machines identity_owner_recoveries identity_owner_state identity_token_families
         identity_workspace_capabilities issuer_bindings issuer_keys legacy_principal_bindings
         native_conversations orchestrator_designations owner_proofs project_grants workspace_grants"""),
+    ("Owner-approved workspace and local file references are bound to the destination.", """
+        owner_file_references owner_workspaces"""),
+    ("Destination workers supply roster role statements after enrollment.", """
+        roster_attempt_roles roster_orchestration_roles roster_session_roles"""),
+    ("Destination machine enrollment supplies host records and capability history.", """
+        machine_capability_history roster_host_history roster_machine_host_history roster_physical_hosts"""),
     ("Operational state starts empty. Retained semantics use the typed history tables.", """
         backup_capture_barriers backup_capture_locators backup_object_pins backup_objects
         backup_retention_confirmations clear_schedule_items clear_schedules
@@ -326,11 +332,13 @@ for reason, names in (
         reservation_path_prefixes reservation_storage reservations transfer_admissions transfer_grants uploads worker_jobs"""),
 ):
     EMPTY_RELATIONS.update(dict.fromkeys(names.split(), reason))
-RELATION_EXCLUSIONS.update(EMPTY_RELATIONS)
+RELATION_EXCLUSIONS = FRESH_SEQUENCES | EMPTY_RELATIONS
 
 SPECIAL_RELATIONS = {"events_default": "Default event partition is required empty.",
                      "record_storage_order": "Storage frontier checked against source ordinals."}
-SPECIAL_KINDS = dict.fromkeys(VIEW_READS, "v") | {"events": "p", "record_storage_order": "S", "cleanup_backup_proof_order": "S"}
+SPECIAL_KINDS = dict.fromkeys(VIEW_READS, "v") | dict.fromkeys(FRESH_SEQUENCES, "S") | {
+    "events": "p", "record_storage_order": "S",
+}
 
 NON_LEDGER_ROUTES = {
     "verify_derived": set(DERIVED_READS),

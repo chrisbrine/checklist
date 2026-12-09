@@ -20,7 +20,7 @@ def generate(image):
     """
     probes = "\n".join(f"SELECT count(*) FROM ({query}) expected;" for query in VIEW_READS.values())
     result = subprocess.run(
-        ["docker", "run", "--rm", "--pull=never", "--network", "none", "--user", "postgres",
+        ["docker", "run", "--rm", "--label", "org.checklist.test=1", "--pull=never", "--network", "none", "--user", "postgres",
          "--entrypoint", "sh", "-i", image, "-eu", "-c", inside],
         input=sql + "\nSET search_path=pg_catalog;\n" + probes + "\n" + CATALOG_SQL + ";\n",
         stdout=subprocess.PIPE, text=True, check=True, timeout=100,

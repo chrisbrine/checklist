@@ -78,6 +78,24 @@ class Destination(unittest.TestCase):
             original = "NULL" if title is None else literal(title)
             self.mutate(f"UPDATE checklist.tickets SET title={original} WHERE {where}")
 
+        host = literal(str(uuid4()))
+        sequence = "checklist.roster_machine_host_history_id_seq"
+        for change, undo, refusal in (
+            (f"INSERT INTO checklist.roster_physical_hosts VALUES ({host},'Fixture','linux')",
+             f"DELETE FROM checklist.roster_physical_hosts WHERE computer_id={host}",
+             "unexpected destination-only rows: roster_physical_hosts"),
+            (f"SELECT nextval('{sequence}')", f"SELECT setval('{sequence}',1,false)",
+             "destination allocator is not pristine: roster_machine_host_history_id_seq"),
+        ):
+            with self.subTest(refusal=refusal):
+                self.mutate(change)
+                try:
+                    with self.assertRaisesRegex(Refusal, refusal):
+                        self.check()
+                finally:
+                    self.mutate(undo)
+        self.check()
+
     def test_pre_promotion_graph_reads_actual_rows_and_grants(self):
         with self.postgres() as db:
             grants = acl_digest(db)
@@ -264,10 +282,11 @@ class Destination(unittest.TestCase):
         where = " AND ".join(f"{field} IS NOT DISTINCT FROM {value}" for field, value in zip(columns, parameters))
         try:
             self.mutate("DELETE FROM checklist.epic_incoming_refs WHERE " + where)
-            with self.assertRaisesRegex(Refusal, "destination is missing projected rows"):
+            with self.assertRaisesRegex(Refusal, "destination Epic reference set differs"):
                 self.check()
         finally:
             self.mutate("INSERT INTO checklist.epic_incoming_refs VALUES (" + ",".join(parameters) + ")")
+        self.check()
 
     def test_agents_received_exact_receipts(self):
         from received import verify_received
