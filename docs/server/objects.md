@@ -101,6 +101,15 @@ object fences, then verify the backend stream outside the database transaction.
 The workflow rechecks the held locator and availability before accepting the target.
 Each capture is bounded by the `source_capture` object limit of 1 GiB and 50,000 paths. Every other object kind keeps 500 MiB (project icons 5 MiB).
 
+When the edge returns an unsuccessful PUT status, the broker reports
+`ASSET_UPLOAD_REFUSED` or `SOURCE_UPLOAD_REFUSED` with the HTTP status. After a
+successful PUT, the broker retries `OBJECT_TRANSFER_IN_FLIGHT` on attachment
+and source publication with the original command ID and admission proof.
+Retries stop before the broker deadline. If the transfer is still in flight,
+the broker returns the code, command ID and unknown outcome. In the same
+broker, replay with the original arguments and the returned command ID in
+`_meta["checklist/command-id"]` to reuse the uploaded data.
+
 ### Serving path
 
 Require a dedicated object transfer edge behind Caddy. It is separate from the

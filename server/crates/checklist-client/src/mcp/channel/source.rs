@@ -3,9 +3,9 @@ use super::{
     StagedFile,
     local_asset::Asset,
     requested_write_id, setup_result,
-    source_upload::{StagedCapture, upload_source},
+    source_upload::{SourceObject, StagedCapture, UploadedSource, upload_source},
 };
-use crate::commands::{BrokerBinding, Error, Session};
+use crate::commands::{Admission, BrokerBinding, Error, Session};
 use checklist_domain::identity::{capability_allows, identifier_valid};
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -140,7 +140,7 @@ fn remote_denial(reply: &Value) -> bool {
 }
 
 async fn source_exchange(
-    mcp: &Mcp,
+    mcp: &mut Mcp,
     binding: &BrokerBinding,
     source: &Arc<dyn SourceCapture>,
     request: &Value,
@@ -151,36 +151,17 @@ async fn source_exchange(
     ),
 ) -> Value {
     let id = request["id"].clone();
-    let selection = match parse_selection(request, &id) {
-        Ok(selection) => selection,
+    let capture = match parse_selection(request, &id) {
+        Ok(capture) => capture,
         Err(error) => return error,
     };
-    match capture_source(
-        &mcp.session,
-        binding,
-        source,
-        selection,
-        deadline,
-        (dispatch, verify),
-    )
-    .await
-    {
+    match capture_source(mcp, binding, source, capture, deadline, (dispatch, verify)).await {
         Ok(reply) => json!({"jsonrpc":"2.0","id":id,"result":setup_result(reply)}),
-        Err(CaptureFailure::Upstream(Error::Unknown(command))) => unknown_outcome(id, command),
-        Err(failure) => {
-            let code = match &failure {
-                CaptureFailure::Refused(code) => code,
-                CaptureFailure::Upstream(Error::Http(
-                    StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN,
-                )) => "NOT_AUTHORIZED",
-                CaptureFailure::Upstream(_) => "CHECKLIST_UNAVAILABLE",
-            };
-            tool_error(id, code, code, None)
-        }
+        Err(failure) => failure_reply(id, failure),
     }
 }
 
-fn parse_selection(request: &Value, id: &Value) -> Result<SourceSelection, Value> {
+fn parse_selection(request: &Value, id: &Value) -> Result<(SourceSelection, Option<Uuid>), Value> {
     let params = &request["params"];
     let invalid_input = |message| tool_error(id.clone(), "INVALID_INPUT", message, None);
     if request["jsonrpc"] != "2.0" || !(id.is_string() || id.is_i64() || id.is_u64()) {
@@ -193,19 +174,18 @@ fn parse_selection(request: &Value, id: &Value) -> Result<SourceSelection, Value
     if meta.get(super::super::COMMAND_ADMISSION).is_some() {
         return Err(invalid_input("The broker supplies admission."));
     }
-    if let Some(command) = requested_write_id(request) {
-        return Err(unknown_outcome(id.clone(), command));
-    }
-    if meta.get(super::super::COMMAND_ID).is_some() {
+    let replay = requested_write_id(request);
+    if replay.is_none() && meta.get(super::super::COMMAND_ID).is_some() {
         return Err(invalid_input("Invalid command ID."));
     }
     serde_json::from_value::<SourceSelection>(params["arguments"].clone())
         .ok()
         .filter(SourceSelection::valid)
+        .map(|selection| (selection, replay))
         .ok_or_else(|| invalid_input("Invalid source selection."))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct SourceSelection {
     project_id: String,
@@ -229,6 +209,8 @@ impl SourceSelection {
 
 pub(super) enum CaptureFailure {
     Refused(String),
+    PutRefused(&'static str, StatusCode),
+    InFlight(Uuid),
     Upstream(Error),
 }
 
@@ -242,6 +224,41 @@ pub(super) fn refusal(code: &str) -> CaptureFailure {
     CaptureFailure::Refused(code.into())
 }
 
+pub(super) fn failure_reply(id: Value, failure: CaptureFailure) -> Value {
+    match failure {
+        CaptureFailure::Refused(code) => {
+            let message = match code.as_str() {
+                "ICON_DIMENSIONS" => "Choose an image with 1 to 4,096 pixels per edge.",
+                "ICON_ANIMATED" => "Choose a still image.",
+                "ICON_FORMAT_UNSUPPORTED" => "Choose a PNG, JPEG or WebP image.",
+                "ICON_INVALID_IMAGE" => "The image is incomplete or cannot be decoded.",
+                _ => &code,
+            };
+            tool_error(id, &code, message, None)
+        }
+        CaptureFailure::PutRefused(code, status) => {
+            let status = status.as_u16();
+            let message = format!("{code}. The object transfer returned HTTP {status}.");
+            let mut reply = tool_error(id, code, &message, None);
+            reply["result"]["structuredContent"]["error"]["http_status"] = json!(status);
+            reply
+        }
+        CaptureFailure::InFlight(command) => tool_error(
+            id,
+            super::super::transfer_commit::IN_FLIGHT,
+            "The object transfer is still active. Replay this command ID with the original source selection.",
+            Some(command),
+        ),
+        CaptureFailure::Upstream(Error::Unknown(command)) => unknown_outcome(id, command),
+        CaptureFailure::Upstream(Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)) => {
+            tool_error(id, "NOT_AUTHORIZED", "NOT_AUTHORIZED", None)
+        }
+        CaptureFailure::Upstream(_) => {
+            tool_error(id, "CHECKLIST_UNAVAILABLE", "CHECKLIST_UNAVAILABLE", None)
+        }
+    }
+}
+
 pub(super) fn stage_failure(error: io::Error) -> CaptureFailure {
     let code = error.to_string();
     refusal(if short_code(&code) {
@@ -252,10 +269,10 @@ pub(super) fn stage_failure(error: io::Error) -> CaptureFailure {
 }
 
 async fn capture_source(
-    session: &Session,
+    mcp: &mut Mcp,
     binding: &BrokerBinding,
     source: &Arc<dyn SourceCapture>,
-    selection: SourceSelection,
+    (selection, replay): (SourceSelection, Option<Uuid>),
     deadline: Instant,
     (dispatch, check): (
         impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
@@ -263,8 +280,72 @@ async fn capture_source(
     ),
 ) -> Result<Value, CaptureFailure> {
     check.verify().await?;
+    let session = &mcp.session;
+    let command = if let Some(command) = replay {
+        let pending = mcp
+            .source_stages
+            .get(&command)
+            .ok_or(Error::Unknown(command))?;
+        if pending.selection != selection {
+            return Err(refusal("INVALID_INPUT"));
+        }
+        dispatch(Some(pending.registration.command_id)).await?;
+        command
+    } else {
+        if mcp.source_stages.len() >= super::super::MAX_PENDING {
+            return Err(refusal("SOURCE_CAPTURE_REPLAY_REQUIRED"));
+        }
+        let pending = stage_source(session, source, selection, deadline, (dispatch, check)).await?;
+        let command = pending.upload.commit.id();
+        mcp.source_stages.insert(command, pending);
+        command
+    };
+    let pending = &mcp.source_stages[&command];
+    let published = match pending
+        .upload
+        .publish(session, &pending.selection.project_id, deadline, check)
+        .await
+    {
+        Err(
+            failure @ (CaptureFailure::InFlight(_) | CaptureFailure::Upstream(Error::Unknown(_))),
+        ) => {
+            return Err(failure);
+        }
+        result => result,
+    };
+    let pending = mcp
+        .source_stages
+        .remove(&command)
+        .expect("pending source capture");
+    register_source(
+        session,
+        binding,
+        source.as_ref(),
+        pending,
+        published?,
+        check,
+    )
+    .await
+}
+
+pub(in crate::commands::mcp) struct PendingCapture {
+    selection: SourceSelection,
+    registration: Admission,
+    upload: UploadedSource,
+}
+
+async fn stage_source(
+    session: &Session,
+    source: &Arc<dyn SourceCapture>,
+    selection: SourceSelection,
+    deadline: Instant,
+    (dispatch, check): (
+        impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
+        &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+    ),
+) -> Result<PendingCapture, CaptureFailure> {
     let capture = Arc::clone(source);
-    let paths = selection.additional_paths;
+    let paths = selection.additional_paths.clone();
     let staged = tokio::task::spawn_blocking(move || {
         let (file, details) = capture.stage(&paths, deadline).map_err(stage_failure)?;
         StagedCapture::from_file(file, details)
@@ -272,34 +353,53 @@ async fn capture_source(
     .await
     .map_err(|_| refusal("SOURCE_CAPTURE_FAILED"))??;
 
-    let admission = check.send(session.admit()).await?;
-    let command = admission.command_id;
+    let registration = check.send(session.admit()).await?;
     // Announce the receipt ID before the first write.
-    dispatch(Some(command)).await?;
-    let project = &selection.project_id;
-    let (object, details) = upload_source(
+    dispatch(Some(registration.command_id)).await?;
+    let upload = upload_source(
         session,
-        project,
+        &selection.project_id,
         &selection.task_id,
         staged,
-        deadline,
         check,
     )
     .await?;
+    Ok(PendingCapture {
+        selection,
+        registration,
+        upload,
+    })
+}
+
+async fn register_source(
+    session: &Session,
+    binding: &BrokerBinding,
+    source: &dyn SourceCapture,
+    pending: PendingCapture,
+    object: SourceObject,
+    check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
+) -> Result<Value, CaptureFailure> {
     check.verify().await?;
+    let PendingCapture {
+        selection,
+        registration,
+        upload,
+    } = pending;
+    let command = registration.command_id;
+    let project = &selection.project_id;
     let report = json!({
         "task_id":selection.task_id,"attempt_id":selection.attempt_id,
         "ticket_revision":selection.ticket_revision,"attempt_revision":selection.attempt_revision,
         "workspace_id":binding.workspace_id,"root_fingerprint":binding.root_fingerprint,
-        "object_id":object.id,"object_version":object.version,"capture":details
+        "object_id":object.id,"object_version":object.version,"capture":upload.details
     });
     let mut args = source
-        .sign(project, command, admission.proof(), report)
+        .sign(project, command, registration.proof(), report)
         .map_err(|_| refusal("SOURCE_ATTESTATION_REFUSED"))?;
     args["project_id"] = json!(project);
     let pending = crate::commands::PendingCommand {
         session,
-        admission,
+        admission: registration,
         name: "source_capture_register".into(),
         args,
         id_in_body: false,

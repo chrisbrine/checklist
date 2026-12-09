@@ -32,6 +32,7 @@ pub use frames::{decode_frame, read_frame, read_frame_into, read_value, write_fr
 pub(crate) use liveness::LiveBinding;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
+pub(super) use source::PendingCapture;
 pub use source::{ChannelOptions, SourceCapture};
 pub use staged_file::StagedFile;
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);

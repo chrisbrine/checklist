@@ -11,6 +11,77 @@ use tokio::{
 const FIXTURE: &[u8] = include_bytes!("archive.fixture");
 
 #[tokio::test]
+async fn source_publication_retries_with_the_same_admitted_commit() {
+    use crate::commands::mcp::tests::upload_retry::{PROOF, fake_server};
+    use tokio::time::Instant;
+    use uuid::Uuid;
+
+    let command = Uuid::new_v4();
+    let upload = Uuid::new_v4().to_string();
+    let published = json!({"state":"published","upload_id":upload});
+    let (session, requests) = fake_server(vec![
+        (
+            "200 OK",
+            json!({"command_id":command,"command_admission":PROOF}),
+        ),
+        (
+            "409 Conflict",
+            json!({"error":{"code":"OBJECT_TRANSFER_IN_FLIGHT"}}),
+        ),
+        (
+            "200 OK",
+            json!({"command_id":command,"command_outcome":"succeeded","data":published}),
+        ),
+    ])
+    .await;
+    let mut live = async |_| Ok(None);
+    let mut binding = super::super::LiveBinding::new(None, &mut live);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let commit = super::UploadCommit::prepare(&session, &upload, &mut binding)
+        .await
+        .unwrap();
+    let result = commit
+        .publish(&session, "project", deadline, &mut binding)
+        .await
+        .unwrap_or_else(|_| panic!("source publication failed"));
+    assert_eq!(result, published);
+    let requests = requests.await.unwrap();
+    assert_eq!(requests[0].path, "/v1/command-admissions");
+    let path = format!("/v1/projects/project/uploads/{upload}/commit");
+    for request in &requests[1..] {
+        assert_eq!(request.path, path);
+        assert_eq!(request.body, json!({}));
+        assert!(
+            request
+                .headers
+                .contains(&format!("checklist-command-id: {command}\r\n"))
+        );
+        assert!(
+            request
+                .headers
+                .contains(&format!("checklist-command-admission: {PROOF}\r\n"))
+        );
+    }
+}
+
+#[tokio::test]
+async fn put_refusal_reports_status_without_a_command_id() {
+    let mut live = |_| std::future::ready(Ok(None));
+    let mut binding = super::super::LiveBinding::new(None, &mut live);
+    let (request, server) = refusal_response("429 Too Many Requests", "FIXTURE").await;
+    let failure = super::send_put(request, "ASSET_UPLOAD_REFUSED", &mut binding)
+        .await
+        .err()
+        .unwrap();
+    server.await.unwrap();
+    let reply = super::super::source::failure_reply(json!(1), failure);
+    let data = &reply["result"]["structuredContent"];
+    assert_eq!(data["error"]["code"], "ASSET_UPLOAD_REFUSED");
+    assert_eq!(data["error"]["http_status"], 429);
+    assert!(data.get("command_outcome").is_none());
+}
+
+#[tokio::test]
 async fn upload_session_refusal_fences_the_broker_but_project_refusal_does_not() {
     use crate::commands::{Error, read_issuer_reply};
     use reqwest::StatusCode;

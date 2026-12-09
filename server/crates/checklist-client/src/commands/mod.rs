@@ -22,18 +22,16 @@ pub use projection::Projection;
 use checklist_domain::identity::Origin;
 use http::read_command_reply;
 pub(crate) use http::{
-    check_encoding, media_type, read_issuer_reply, read_json, read_reply, read_success, send,
-    with_json,
+    media_type, read_issuer_reply, read_json, read_reply, read_success, send, with_json,
 };
 use reqwest::{
-    Certificate, Client, Method, RequestBuilder, StatusCode, Url,
+    Certificate, Client, Method, RequestBuilder, Url,
     header::{self, HeaderValue},
     redirect::Policy,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::{
-    fmt,
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
@@ -42,38 +40,9 @@ use uuid::Uuid;
 use crate::transport::Trust;
 
 pub const DEFAULT_ORIGIN: &str = "https://checklist.nalgrove.home.arpa:8443";
-pub const FRAME_BYTES: usize = 8 * 1024 * 1024;
+pub(crate) use checklist_client_transport::REQUEST_TIME;
+pub use checklist_client_transport::{Error, FRAME_BYTES};
 pub(crate) const MAX_COMMAND_ADMISSION_BYTES: usize = 512;
-pub(crate) const REQUEST_TIME: Duration = Duration::from_secs(55);
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Error {
-    Invalid(&'static str),
-    Network,
-    Http(StatusCode),
-    Protocol(&'static str),
-    Unknown(Uuid),
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Invalid(message) | Self::Protocol(message) => f.write_str(message),
-            Self::Network => f.write_str("Checklist HTTPS connection failed"),
-            Self::Http(status) => write!(f, "Checklist returned HTTP {status}"),
-            Self::Unknown(id) => write!(f, "command {id} outcome unknown"),
-        }
-    }
-}
-
-impl std::error::Error for Error {}
-
-impl Error {
-    pub(crate) fn uncertain(&self) -> bool {
-        matches!(self, Self::Network | Self::Protocol(_))
-            || matches!(self, Self::Http(status) if status.is_server_error())
-    }
-}
 
 /// One canonical HTTPS origin, one trust configuration and one connection pool.
 #[derive(Clone)]

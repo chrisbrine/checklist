@@ -1,9 +1,6 @@
-use super::super::{
-    Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size, tool_error,
-    unknown_outcome,
-};
-use super::source::{CaptureFailure, receipt_failure, refusal, stage_failure};
-use super::source_upload::{complete_upload, transfer_request, upload_command};
+use super::super::{Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size};
+use super::source::{CaptureFailure, failure_reply, receipt_failure, refusal, stage_failure};
+use super::source_upload::{complete_upload, send_put, transfer_request, upload_command};
 use super::{SourceCapture, StagedFile};
 use crate::commands::{BrokerBinding, Digest, Error, Session, canonical_id};
 use checklist_domain::identity::{capability_allows as allows, identifier_valid};
@@ -74,16 +71,16 @@ impl Asset {
         }
         let intent = match ToolIntent::parse(&mut request["params"]) {
             Ok(intent) => intent,
-            Err(_) => return reply(id, refusal("INVALID_INPUT")),
+            Err(_) => return failure_reply(id, refusal("INVALID_INPUT")),
         };
         if !binding.roles.contains("worker") || !allows(&binding.capabilities, self.name(), true) {
-            return reply(id, refusal("FORBIDDEN"));
+            return failure_reply(id, refusal("FORBIDDEN"));
         }
         let Some(source) = check.source else {
-            return reply(id, refusal("FILE_ACCESS_REQUIRED"));
+            return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
         };
         let Ok(basis) = intent_digest(self.name(), &intent.logical_args) else {
-            return reply(id, refusal("INVALID_INPUT"));
+            return failure_reply(id, refusal("INVALID_INPUT"));
         };
         let stages = mcp.stages.clone();
         let normalized = match staged_args(
@@ -98,12 +95,12 @@ impl Asset {
         {
             Ok(value) => value,
             Err(CaptureFailure::Upstream(Error::Http(StatusCode::FORBIDDEN))) if check.lost => {
-                return reply(id, refusal("FILE_ACCESS_REQUIRED"));
+                return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
             }
-            Err(error) => return reply(id, error),
+            Err(error) => return failure_reply(id, error),
         };
         if check.verify().await.is_err() {
-            return reply(id, refusal("FILE_ACCESS_REQUIRED"));
+            return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
         }
         request["params"]["arguments"] = normalized.clone();
         let announce = async |command| {
@@ -117,7 +114,7 @@ impl Asset {
         if check.lost
             && response["result"]["structuredContent"]["error"]["code"] == "NOT_AUTHORIZED"
         {
-            return reply(id, refusal("FILE_ACCESS_REQUIRED"));
+            return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
         }
         response
     }
@@ -338,25 +335,15 @@ impl LocalInput {
         {
             return Err(receipt_failure(&reserved, "ASSET_UPLOAD_REFUSED"));
         }
-        let upload = data["upload_id"]
-            .as_str()
-            .filter(|id| canonical_id(id).is_ok())
-            .ok_or_else(|| refusal("ASSET_UPLOAD_REFUSED"))?;
-        let object = data["object_id"]
-            .as_str()
-            .filter(|id| canonical_id(id).is_ok())
-            .ok_or_else(|| refusal("ASSET_UPLOAD_REFUSED"))?;
+        let [Some(upload), Some(object)] = ["upload_id", "object_id"]
+            .map(|key| data[key].as_str().filter(|id| canonical_id(id).is_ok()))
+        else {
+            return Err(refusal("ASSET_UPLOAD_REFUSED"));
+        };
         let request = transfer_request(session, &data["transfer"], size, digest)?
             .header(header::CONTENT_LENGTH, size)
             .body(file.into_body());
-        if !check
-            .send(crate::commands::send(request))
-            .await?
-            .status()
-            .is_success()
-        {
-            return Err(refusal("ASSET_UPLOAD_REFUSED"));
-        }
+        send_put(request, "ASSET_UPLOAD_REFUSED", check).await?;
         Ok((upload.into(), object.into()))
     }
 }
@@ -448,28 +435,6 @@ fn take_path(asset: Asset, args: &mut Map<String, Value>) -> Result<String, Capt
         return Err(refusal("INVALID_INPUT"));
     }
     Ok(path)
-}
-
-fn reply(id: Value, failure: CaptureFailure) -> Value {
-    match failure {
-        CaptureFailure::Refused(code) => {
-            let message = match code.as_str() {
-                "ICON_DIMENSIONS" => "Choose an image with 1 to 4,096 pixels per edge.",
-                "ICON_ANIMATED" => "Choose a still image.",
-                "ICON_FORMAT_UNSUPPORTED" => "Choose a PNG, JPEG or WebP image.",
-                "ICON_INVALID_IMAGE" => "The image is incomplete or cannot be decoded.",
-                _ => &code,
-            };
-            tool_error(id, &code, message, None)
-        }
-        CaptureFailure::Upstream(Error::Unknown(command)) => unknown_outcome(id, command),
-        CaptureFailure::Upstream(Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)) => {
-            tool_error(id, "NOT_AUTHORIZED", "NOT_AUTHORIZED", None)
-        }
-        CaptureFailure::Upstream(_) => {
-            tool_error(id, "CHECKLIST_UNAVAILABLE", "CHECKLIST_UNAVAILABLE", None)
-        }
-    }
 }
 
 #[cfg(test)]

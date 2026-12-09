@@ -10,6 +10,7 @@ mod http;
 mod request_limits;
 #[cfg(test)]
 mod tests;
+mod transfer_commit;
 pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 
 use crate::commands::{
@@ -113,6 +114,7 @@ pub struct Mcp {
     catalog: HashMap<String, Tool>,
     pending: HashMap<Uuid, Pending>,
     stages: channel::StageReceipts,
+    source_stages: HashMap<Uuid, channel::PendingCapture>,
 }
 
 impl Mcp {
@@ -122,6 +124,7 @@ impl Mcp {
             catalog: HashMap::new(),
             pending: HashMap::new(),
             stages: channel::StageReceipts::default(),
+            source_stages: HashMap::new(),
         }
     }
 
@@ -340,21 +343,23 @@ impl Mcp {
         } else {
             first
         };
-        let reply = if lost || replay {
-            proven_reply(reply, command, false)
+        let reply = if let Some(deadline) = deadline
+            && params["name"] == "attachment_add"
+            && params["arguments"]["staged_upload"].is_string()
+        {
+            self.retry_attachment(reply, id, params, (command, deadline), check)
+                .await
         } else {
-            match reply {
-                Ok(value)
-                    if value["result"]["structuredContent"]["command_outcome"] == "unknown" =>
-                {
-                    Err(Error::Unknown(command))
-                }
-                reply => reply,
-            }
+            reply
         };
+        let reply = write_reply(reply, command, lost || replay);
         match &reply {
             Err(Error::Unknown(_)) => {}
-            Ok(value) if value["result"]["structuredContent"]["command_outcome"] == "accepted" => {}
+            Ok(value)
+                if matches!(
+                    value["result"]["structuredContent"]["command_outcome"].as_str(),
+                    Some("accepted" | "unknown")
+                ) => {}
             _ => {
                 self.pending.remove(&command);
             }
@@ -432,6 +437,23 @@ fn proven_reply(reply: Result<Value, Error>, command: Uuid, recover: bool) -> Re
             Ok(tool_error(value["id"].clone(), code, &text, Some(command)))
         }
         _ => Err(Error::Unknown(command)),
+    }
+}
+
+fn write_reply(reply: Result<Value, Error>, command: Uuid, recover: bool) -> Result<Value, Error> {
+    if let Ok(value) = &reply
+        && transfer_commit::in_flight(&value["result"]["structuredContent"], command)
+    {
+        return reply;
+    }
+    if recover {
+        return proven_reply(reply, command, false);
+    }
+    match reply {
+        Ok(value) if value["result"]["structuredContent"]["command_outcome"] == "unknown" => {
+            Err(Error::Unknown(command))
+        }
+        reply => reply,
     }
 }
 

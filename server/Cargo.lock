@@ -1089,6 +1089,7 @@ name = "checklist-client"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "checklist-client-transport",
  "checklist-domain",
  "futures-util",
  "reqwest",
@@ -1096,6 +1097,17 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-client-transport"
+version = "0.1.0"
+dependencies = [
+ "checklist-domain",
+ "reqwest",
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

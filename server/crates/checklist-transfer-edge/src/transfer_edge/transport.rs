@@ -1,15 +1,19 @@
 use super::{CHUNK_BYTES, Error};
 use rustls::{ServerConfig, ServerConnection};
 use std::{
-    io::{self, Cursor, Read, Write},
+    io::{self, Read, Write},
+    ops::Range,
     os::fd::{AsRawFd, RawFd},
     sync::Arc,
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, ReadBuf},
+    io::{AsyncRead, AsyncReadExt, ReadBuf},
     net::TcpStream,
 };
+
+#[cfg(test)]
+mod tests;
 
 const SOCKET_BYTES: usize = 10 * 1024;
 #[cfg(test)]
@@ -17,6 +21,15 @@ pub(super) static PEAK_OUTPUT: std::sync::atomic::AtomicUsize =
     std::sync::atomic::AtomicUsize::new(0);
 
 const TLS_BYTES: usize = CHUNK_BYTES + 64;
+// Linux include/net/tcp_states.h.
+const TCP_CLOSE: u8 = 7;
+const TCP_CLOSE_WAIT: u8 = 8;
+
+#[derive(Clone, Copy)]
+pub(super) enum Drain {
+    Application,
+    CloseNotify,
+}
 
 pub(super) struct Socket {
     stream: TcpStream,
@@ -65,13 +78,9 @@ impl Socket {
         self.stream.writable().await.map_err(|_| Error::Closed)
     }
 
-    pub(super) async fn wait_drained(&self) -> Result<(), Error> {
+    pub(super) async fn wait_drained(&self, drain: Drain) -> Result<(), Error> {
         while self.pending()? != 0 {
-            // On a peer reset Linux can retain the last send sequence in TIOCOUTQ.
-            // A closed TCP state cannot drain, so abort and release on socket drop.
-            if tcp_closed(self.fd())? {
-                return Err(Error::Closed);
-            }
+            require_drain(tcp_state(self.fd())?, drain)?;
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
         Ok(())
@@ -147,9 +156,7 @@ fn pending(_: RawFd) -> Result<usize, Error> {
 }
 
 #[cfg(target_os = "linux")]
-fn tcp_closed(fd: RawFd) -> Result<bool, Error> {
-    // The constant follows Linux include/net/tcp_states.h.
-    const TCP_CLOSE: u8 = 7;
+fn tcp_state(fd: RawFd) -> Result<u8, Error> {
     let mut info = std::mem::MaybeUninit::<libc::tcp_info>::zeroed();
     let mut size = std::mem::size_of::<libc::tcp_info>() as libc::socklen_t;
     // SAFETY: TCP_INFO writes at most size bytes to the aligned, zeroed struct.
@@ -166,12 +173,21 @@ fn tcp_closed(fd: RawFd) -> Result<bool, Error> {
         return Err(Error::Unavailable);
     }
     // SAFETY: the allocation began initialized to zero and Linux wrote tcpi_state.
-    Ok(unsafe { info.assume_init() }.tcpi_state == TCP_CLOSE)
+    Ok(unsafe { info.assume_init() }.tcpi_state)
 }
 
 #[cfg(not(target_os = "linux"))]
-fn tcp_closed(_: RawFd) -> Result<bool, Error> {
+fn tcp_state(_: RawFd) -> Result<u8, Error> {
     Err(Error::Unavailable)
+}
+
+fn require_drain(state: u8, drain: Drain) -> Result<(), Error> {
+    // A local client can close before its kernel acknowledges the TLS alert.
+    // Once application output is drained, abort the lingering alert on peer FIN.
+    if state == TCP_CLOSE || (state == TCP_CLOSE_WAIT && matches!(drain, Drain::CloseNotify)) {
+        return Err(Error::Closed);
+    }
+    Ok(())
 }
 
 struct SocketWriter<'a>(&'a Socket);
@@ -193,23 +209,31 @@ impl Write for SocketWriter<'_> {
 pub(super) struct Client {
     pub(super) socket: Socket,
     tls: ServerConnection,
+    encrypted: [u8; CHUNK_BYTES],
+    unread: Range<usize>,
     plaintext: usize,
     peer_closed: bool,
 }
 
 impl Client {
+    fn new(socket: Socket, tls: ServerConnection) -> Self {
+        Self {
+            socket,
+            tls,
+            encrypted: [0; CHUNK_BYTES],
+            unread: 0..0,
+            plaintext: 0,
+            peer_closed: false,
+        }
+    }
+
     pub(super) async fn handshake(
         socket: TcpStream,
         tls: Arc<ServerConfig>,
     ) -> Result<Self, Error> {
         let mut tls = ServerConnection::new(tls).map_err(|_| Error::Unavailable)?;
         tls.set_buffer_limit(Some(TLS_BYTES));
-        let mut client = Self {
-            socket: Socket::new(socket)?,
-            tls,
-            plaintext: 0,
-            peer_closed: false,
-        };
+        let mut client = Self::new(Socket::new(socket)?, tls);
         while client.tls.is_handshaking() {
             client.flush().await?;
             if !client.poll_record().await? {
@@ -223,8 +247,13 @@ impl Client {
     pub(super) fn server_name(&self) -> Option<&str> {
         self.tls.server_name()
     }
-    pub(super) fn pending_plaintext(&self) -> usize {
-        self.plaintext
+    pub(super) fn has_buffered_plaintext(&mut self) -> Result<bool, Error> {
+        while self.plaintext == 0 && !self.unread.is_empty() && !self.peer_closed {
+            if !self.process_ciphertext()? {
+                break;
+            }
+        }
+        Ok(self.plaintext != 0)
     }
     pub(super) fn wants_write(&self) -> bool {
         self.tls.wants_write()
@@ -248,35 +277,40 @@ impl Client {
     }
 
     async fn poll_record(&mut self) -> Result<bool, Error> {
-        let mut data = [0u8; CHUNK_BYTES];
-        let bytes = loop {
-            self.socket
-                .stream
-                .readable()
+        if self.unread.is_empty() {
+            let count = self
+                .socket
+                .read(&mut self.encrypted)
                 .await
                 .map_err(|_| Error::Closed)?;
-            match self.socket.stream.try_read(&mut data) {
-                Ok(n) => break n,
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                Err(_) => return Err(Error::Closed),
-            }
-        };
-        if bytes == 0 {
+            self.unread = 0..count;
+        }
+        if self.unread.is_empty() {
             return Ok(false);
         }
-        let mut data = Cursor::new(&data[..bytes]);
-        while data.position() < bytes as u64 {
-            self.tls.read_tls(&mut data).map_err(|_| Error::Closed)?;
-            let ready = self
-                .tls
-                .process_new_packets()
-                .map_err(|_| Error::BadRequest)?;
-            self.plaintext = ready.plaintext_bytes_to_read();
-            if self.plaintext > 20 * 1024 {
-                return Err(Error::BadRequest);
-            }
-            self.peer_closed = ready.peer_has_closed();
+        self.process_ciphertext()
+    }
+
+    fn process_ciphertext(&mut self) -> Result<bool, Error> {
+        // Rustls can take only part of a socket read. Drain its plaintext
+        // before feeding the unread ciphertext back into the deframer.
+        let count = self
+            .tls
+            .read_tls(&mut &self.encrypted[self.unread.clone()])
+            .map_err(|_| Error::Closed)?;
+        if count == 0 {
+            return Ok(false);
         }
+        self.unread.start += count;
+        let ready = self
+            .tls
+            .process_new_packets()
+            .map_err(|_| Error::BadRequest)?;
+        self.plaintext = ready.plaintext_bytes_to_read();
+        if self.plaintext > 20 * 1024 {
+            return Err(Error::BadRequest);
+        }
+        self.peer_closed = ready.peer_has_closed();
         Ok(true)
     }
 
@@ -319,7 +353,7 @@ impl Client {
         self.queue(response)?;
         self.close_notify();
         self.flush().await?;
-        self.socket.wait_drained().await?;
+        self.socket.wait_drained(Drain::Application).await?;
         self.clean_close();
         Ok(())
     }

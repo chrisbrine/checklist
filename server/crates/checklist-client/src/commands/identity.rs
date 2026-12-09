@@ -10,10 +10,8 @@ use super::{
     Error, MachineHost, Server, Session, bearer, mcp::channel::LiveBinding, read_reply,
     read_success, safe_segment, with_json,
 };
-use checklist_domain::identity::{
-    AttestationError, Audience, Envelope, decode_secret, encode_secret,
-};
 pub use checklist_domain::identity::{Attestor, BrokerBinding, Installation};
+use checklist_domain::identity::{Audience, Envelope, decode_secret, encode_secret};
 use reqwest::{Method, RequestBuilder, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -445,13 +443,4 @@ fn check_challenge(
         return Err(Error::Protocol("authentication challenge binding mismatch"));
     }
     Ok(())
-}
-
-impl From<AttestationError> for Error {
-    fn from(error: AttestationError) -> Self {
-        match error {
-            AttestationError::Invalid(message) => Self::Invalid(message),
-            AttestationError::Protocol(message) => Self::Protocol(message),
-        }
-    }
 }

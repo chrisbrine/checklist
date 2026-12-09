@@ -6,6 +6,7 @@ rust-version.workspace = true
 
 [dependencies]
 base64.workspace = true
+checklist-client-transport = { path = "../checklist-client-transport" }
 checklist-domain = { path = "../checklist-domain" }
 futures-util.workspace = true
 reqwest = { workspace = true, features = ["stream"] }

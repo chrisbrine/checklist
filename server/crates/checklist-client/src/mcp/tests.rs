@@ -1,5 +1,28 @@
 use super::*;
 
+pub(super) mod upload_retry;
+
+#[test]
+fn transfer_in_flight_keeps_the_code_and_command_outcome_on_replay() {
+    let command = Uuid::from_u128(42);
+    let refusal = tool_error(
+        json!(1),
+        "OBJECT_TRANSFER_IN_FLIGHT",
+        "The object transfer is still active.",
+        Some(command),
+    );
+    for replay in [false, true] {
+        assert_eq!(
+            write_reply(Ok(refusal.clone()), command, replay),
+            Ok(refusal.clone())
+        );
+        assert_eq!(
+            write_reply(Ok(refusal.clone()), Uuid::from_u128(43), replay),
+            Err(Error::Unknown(Uuid::from_u128(43)))
+        );
+    }
+}
+
 #[test]
 fn local_asset_replay_keeps_the_command_id_when_access_is_lost() {
     let command = Uuid::from_u128(42);

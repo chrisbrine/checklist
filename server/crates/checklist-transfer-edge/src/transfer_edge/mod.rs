@@ -28,7 +28,7 @@ use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, timeout_at},
 };
-use transport::{Client, Socket};
+use transport::{Client, Drain, Socket};
 
 pub const CHUNK_BYTES: usize = 4 * 1024;
 const PREFLIGHT_CONNECTIONS: usize = 40;
@@ -208,7 +208,7 @@ impl Edge {
                 }
                 Err(err) => return Err(err),
             }
-        } else if !initial.is_empty() || client.pending_plaintext() != 0 {
+        } else if !initial.is_empty() || client.has_buffered_plaintext()? {
             return Err(Error::BadRequest);
         }
 
@@ -301,6 +301,8 @@ impl Pipe<'_> {
     }
 
     async fn finish_client(&self, client: &mut Client) -> Result<(), Error> {
+        self.wait(client.socket.wait_drained(Drain::Application))
+            .await?;
         self.authority
             .recheck(self.admission, || {
                 client.close_notify();
@@ -308,7 +310,8 @@ impl Pipe<'_> {
             })
             .await?;
         self.flush_client(client).await?;
-        self.wait(client.socket.wait_drained()).await
+        self.wait(client.socket.wait_drained(Drain::CloseNotify))
+            .await
     }
 
     async fn upload(
@@ -346,8 +349,8 @@ impl Pipe<'_> {
         }
     }
 
-    fn check_upload_end(&self, client: &Client, hash: digest::Context) -> Result<(), Error> {
-        if client.pending_plaintext() != 0 || hash.finish().as_ref() != self.admission.grant.sha256
+    fn check_upload_end(&self, client: &mut Client, hash: digest::Context) -> Result<(), Error> {
+        if client.has_buffered_plaintext()? || hash.finish().as_ref() != self.admission.grant.sha256
         {
             return Err(Error::Integrity);
         }

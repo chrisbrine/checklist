@@ -13,8 +13,10 @@ between them under the primary's shared authority fence. The receiver rechecks
 authority immediately before its nonblocking send. TLS uses a third check
 immediately before the ciphertext enters the client socket. No transport
 readiness wait runs under the fence. Both sockets abort on drop on failed
-checks and deadline. A successful client close first drains application output.
-The primary records both ends only after the sockets and pending frames are gone.
+checks and deadline. The edge waits for acknowledgment of all application output
+before sending the TLS close alert. If the peer has sent a TCP FIN and the alert
+cannot drain, the edge aborts the socket and discards the alert. The primary
+records both ends only after the edge closes the sockets and drops pending frames.
 An uncertain end proof retains capacity through the deadline.
 
 ## Capacity and byte accounting
@@ -31,7 +33,7 @@ during a primary or network stall.
 The edge allocates up to 20 KiB of the per-transfer charge to the Garage hop.
 That includes one 4 KiB head/tail, one 4 KiB working slice, and a 10 KiB cap on
 the TCP output queue. The client-facing hop has the remaining 44 KiB. It
-reserves up to 20 KiB of decrypted input, a 4 KiB head/tail, a 4 KiB read chunk,
+reserves up to 20 KiB of decrypted input, a 4 KiB head/tail, a 4 KiB ciphertext buffer,
 a single 4 KiB plaintext-equivalent TLS record, and a 10 KiB TCP output cap.
 Rustls also reserves at most 64 bytes of overhead for the outbound record.
 The hops share one borrowed transfer chunk and have no inter-hop byte queue.

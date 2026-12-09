@@ -1,4 +1,7 @@
-use super::{Mcp, PROTOCOL, channel, existing_id, known_outcome};
+use super::{
+    Mcp, PROTOCOL, channel, existing_id, known_outcome,
+    transfer_commit::{CommitRetry, in_flight},
+};
 use crate::commands::{
     Error, FRAME_BYTES, Session, events::Sse, media_type, read_json, send, with_json,
 };
@@ -6,13 +9,52 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Method, Response, StatusCode};
 use serde_json::{Value, json};
 use std::{pin::pin, time::Duration};
-use tokio::time::{Instant, timeout};
+use tokio::time::{Instant, timeout, timeout_at};
 use uuid::Uuid;
 
 const WRITE_ATTEMPT: Duration = Duration::from_secs(22);
 const LIVE_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
 impl Mcp {
+    pub(super) async fn retry_attachment(
+        &self,
+        reply: Result<Value, Error>,
+        id: &Value,
+        params: &Value,
+        (command, deadline): (Uuid, Instant),
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
+    ) -> Result<Value, Error> {
+        let mut reply = reply?;
+        let mut retry = CommitRetry::new(deadline);
+        while in_flight(&reply["result"]["structuredContent"], command) && retry.ready().await {
+            let attempt = self.replay_attachment(id, params, (command, deadline), check);
+            match timeout_at(retry.cutoff, attempt).await {
+                Ok(result) => reply = result?,
+                Err(_) => break,
+            }
+        }
+        Ok(reply)
+    }
+
+    async fn replay_attachment(
+        &self,
+        id: &Value,
+        params: &Value,
+        (command, deadline): (Uuid, Instant),
+        check: &mut channel::LiveBinding<
+            '_,
+            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
+        >,
+    ) -> Result<Value, Error> {
+        check.verify().await.map_err(|_| Error::Unknown(command))?;
+        self.pending_reply(id, params, command, Some(deadline), check)
+            .await
+            .map_err(|_| Error::Unknown(command))
+    }
+
     pub(super) async fn pending_reply(
         &self,
         id: &Value,
