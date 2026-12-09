@@ -8,9 +8,14 @@
 //! before it reads any container file, so the kernel checks every read as that user and
 //! never as root. The helper opens the selector beneath the workspace descriptor
 //! (`RESOLVE_BENEATH`, no symlink or magic link) and copies one regular file with one link.
+//!
+//! For `work_source_capture` the helper gets the workspace's host path instead (see
+//! `host_path`), runs in an empty network namespace and captures it with host Git.
 
 #[cfg(target_os = "linux")]
 mod helper;
+#[cfg(target_os = "linux")]
+mod host_path;
 #[cfg(target_os = "linux")]
 mod stager;
 

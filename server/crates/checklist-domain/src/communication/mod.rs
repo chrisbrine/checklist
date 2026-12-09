@@ -1,6 +1,10 @@
 //! Closed routing inputs and receipt rules shared by communication adapters.
 
+pub mod container_relay;
 pub mod mentions;
+mod transfer;
+
+pub use transfer::{TRANSFER_NOTICE_KEY, TransferKind, TransferNotice, TransferRecipient};
 
 use serde::Deserialize;
 

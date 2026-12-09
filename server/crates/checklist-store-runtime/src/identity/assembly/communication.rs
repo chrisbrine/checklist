@@ -19,10 +19,16 @@ impl IdentityService {
     ) -> Result<CommunicationProjection, ReadError> {
         use crate::communication as comm;
         let audience = audience(access)?;
-        let (mut tx, subject) = self.scoped_snapshot(access, audience).await?;
+        let (mut tx, subject, carry_deferred) = if matches!(&query, CommunicationRead::Inbox(_)) {
+            let inbox = self.inbox_snapshot(access, audience).await?;
+            (inbox.tx, inbox.caller, inbox.carry_deferred)
+        } else {
+            let (tx, subject) = self.scoped_snapshot(access, audience).await?;
+            (tx, subject, false)
+        };
         let projection = match query {
             CommunicationRead::Inbox(project) => {
-                self.inbox_projection(&mut tx, &subject, audience, project, inbox_budget)
+                self.inbox_projection(&mut tx, &subject, project, inbox_budget, carry_deferred)
                     .await?
             }
             CommunicationRead::Deliveries {
@@ -77,13 +83,13 @@ impl IdentityService {
         &self,
         db: &mut PgConnection,
         subject: &Subject,
-        audience: Audience,
         project: Option<&str>,
         inbox_budget: Option<crate::communication::InboxBudget>,
+        carry_deferred: bool,
     ) -> Result<CommunicationProjection, ReadError> {
         use crate::communication as comm;
 
-        if audience != Audience::Agent {
+        if subject.audience() != Audience::Agent {
             return Err(Error::Unauthorized.into());
         }
         let eligible: Vec<_> = live_agent_actions(db, subject, None)
@@ -102,22 +108,19 @@ impl IdentityService {
             None
         };
         let designated = current.is_some_and(|current| eligible.contains(&current.home_project));
-        let result = if let Some(budget) = inbox_budget {
-            comm::bounded_inbox(
-                db,
-                subject,
-                comm::InboxSelection {
-                    explicit_project: project,
-                    eligible_projects: &eligible,
-                    designated,
-                    native_recovery: Vec::new(),
-                },
-                budget,
-            )
-            .await?
-        } else {
-            comm::inbox(db, subject, project, &eligible, designated, Vec::new()).await?
-        };
+        let result = comm::bounded_inbox(
+            db,
+            subject,
+            comm::InboxSelection {
+                explicit_project: project,
+                eligible_projects: &eligible,
+                designated,
+                native_recovery: Vec::new(),
+                carry_deferred,
+            },
+            inbox_budget.unwrap_or_default(),
+        )
+        .await?;
         Ok(CommunicationProjection::Raw(result))
     }
 }

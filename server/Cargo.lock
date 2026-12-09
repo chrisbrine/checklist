@@ -952,16 +952,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "checklist-cli-codex-rollout"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "uuid",
+]
+
+[[package]]
 name = "checklist-cli-container-host"
 version = "0.1.0"
 dependencies = [
+ "checklist-cli-capture",
+ "checklist-cli-codex-rollout",
+ "checklist-cli-container-relay",
  "checklist-cli-host",
  "checklist-cli-native-proof",
  "checklist-client",
+ "checklist-domain",
  "libc",
  "ring",
  "serde",
  "serde_json",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-cli-container-relay"
+version = "0.1.0"
+dependencies = [
+ "checklist-client",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "time",
  "tokio",
  "uuid",
 ]
@@ -1064,6 +1090,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "checklist-domain",
+ "futures-util",
  "reqwest",
  "ring",
  "serde",
@@ -1448,6 +1475,8 @@ dependencies = [
  "checklist-domain",
  "checklist-store-admission",
  "checklist-store-agent-service",
+ "checklist-store-communication",
+ "checklist-store-communication-service",
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-identity",

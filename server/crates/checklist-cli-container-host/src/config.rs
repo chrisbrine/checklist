@@ -70,6 +70,9 @@ pub struct Issuer {
     pub provider: ProviderKind,
     /// Approved workspace roots as container paths under `/workspaces`.
     pub workspaces: Vec<String>,
+    /// Permit shim-root binding for a shared Codex app-server.
+    #[serde(default)]
+    pub(crate) codex_shared_app_server: bool,
 }
 
 impl Config {
@@ -146,6 +149,7 @@ impl Issuer {
     fn valid(&self) -> bool {
         path_component(&self.name)
             && !self.container.is_empty()
+            && (!self.codex_shared_app_server || self.provider == ProviderKind::Codex)
             && (1..=MAX_WORKSPACES).contains(&self.workspaces.len())
             && self.workspaces.iter().all(|path| workspace_path(path))
     }

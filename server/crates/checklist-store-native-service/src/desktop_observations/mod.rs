@@ -10,8 +10,10 @@ pub use checklist_store_native::desktop::{
     Observation, ObservationFailureReceipt, OpenOutcome, ProcessProof, RegistryProof, RelayResult,
     Target,
 };
-pub use delivery::{desktop_lease, desktop_result};
-pub use hints::{DeliveryHint, HintAuthority, HintPage, hint_page, hint_target, inactive_hint};
+pub use delivery::{container_result, desktop_lease, desktop_result};
+pub use hints::{
+    DeliveryHint, HintAuthority, HintFor, HintPage, hint_page, hint_target, inactive_hint,
+};
 pub use observations::desktop_observation;
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
@@ -64,6 +66,23 @@ pub(crate) async fn require_target(
     target: &Target,
     allow_ended: bool,
 ) -> Result<Recipient, Error> {
+    let scopes = [target.provider.scope().to_owned()];
+    require_scoped_target(db, (machine, authority_epoch), target, allow_ended, &scopes).await
+}
+
+/// The provider's container scope that a container host's issuer serves.
+pub(crate) fn container_scope(provider: DesktopProvider) -> String {
+    format!("{}_container", provider.name())
+}
+
+/// `require_target` for a binding in any of `scopes`.
+pub(crate) async fn require_scoped_target(
+    db: &mut PgConnection,
+    (machine, authority_epoch): (&CallerSnapshot, i64),
+    target: &Target,
+    allow_ended: bool,
+    scopes: &[String],
+) -> Result<Recipient, Error> {
     let machine_grant = require_machine_grant(db, machine, authority_epoch, target).await?;
     let (principal, grant_generation): (String, i64) = sqlx::query_as(
         "SELECT i.principal::text,g.generation::bigint
@@ -80,7 +99,7 @@ pub(crate) async fn require_target(
             AND b.machine_grant_generation=$5 AND s.provider=$6
             AND s.native_installation=$7 AND s.native_conversation_id=$8
             AND s.native_subagent_id IS NULL AND s.parent_session_id IS NULL
-            AND w.binding_scope=$9 AND b.attestation->>'binding_scope'=$9
+            AND w.binding_scope=ANY($9) AND b.attestation->>'binding_scope'=w.binding_scope
             AND w.revision=b.workspace_revision AND w.revoked_at IS NULL
             AND g.revoked_at IS NULL AND checklist.capability_allows(g.capabilities, 'session_inbox', true)
             AND b.attestation->'roles' ? 'worker' AND m.providers ? $6
@@ -99,7 +118,7 @@ pub(crate) async fn require_target(
     .bind(target.provider.name())
     .bind(&target.installation)
     .bind(target.conversation.to_string())
-    .bind(target.provider.scope())
+    .bind(scopes)
     .bind(target.recipient_generation)
     .bind(allow_ended)
     .fetch_optional(db)

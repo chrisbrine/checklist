@@ -60,7 +60,7 @@ impl FakeProc {
         fs::write(dir.join("stat"), stat).unwrap();
         fs::write(
             dir.join("status"),
-            format!("Name:\tp\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n"),
+            format!("Name:\tp\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\nGid:\t1000\t1000\t1000\t1000\n"),
         )
         .unwrap();
         let scope = format!("0::/system.slice/docker-{}.scope\n", "c".repeat(64));
@@ -77,6 +77,7 @@ impl FakeProc {
     fn admit(&self, pid: i32) -> Result<Admission<'_>, Refusal> {
         let policy = Policy {
             uid: 1000,
+            gid: 1000,
             shims: &self.shims,
             providers: PROVIDERS,
         };
@@ -103,6 +104,20 @@ fn admits_a_shim_whose_parent_is_a_provider_in_the_same_container() {
 }
 
 #[test]
+fn refuses_unapproved_real_or_effective_provider_ids() {
+    let fake = FakeProc::new();
+    assert!(fake.admit(41).is_ok());
+    for changed in 0..4 {
+        let mut ids = [1000; 4];
+        ids[changed] = 1001;
+        let [uid, euid, gid, egid] = ids;
+        let status = format!("Uid:\t{uid}\t{euid}\t1000\t1000\nGid:\t{gid}\t{egid}\t1000\t1000\n");
+        fs::write(fake.root.join("40/status"), status).unwrap();
+        assert_eq!(fake.admit(41), Err(Refusal::UnknownProcess));
+    }
+}
+
+#[test]
 fn refuses_an_unknown_container_and_other_namespaces() {
     let fake = FakeProc::new();
     fs::write(
@@ -115,6 +130,35 @@ fn refuses_an_unknown_container_and_other_namespaces() {
     fs::remove_file(fake.root.join("41/ns/pid")).unwrap();
     symlink("pid:[999]", fake.root.join("41/ns/pid")).unwrap();
     assert_eq!(fake.admit(41), Err(Refusal::WrongContainer));
+}
+
+#[test]
+fn refuses_a_same_uid_provider_in_a_different_admitted_container() {
+    let mut fake = FakeProc::new();
+    let mut other = fake.live[0].clone();
+    other.name = "agent-claude-2".into();
+    other.id = "d".repeat(64);
+    other.pid_namespace = "pid:[800]".into();
+    other.mount_namespace = "mnt:[801]".into();
+    for (kind, namespace) in [
+        ("pid", &other.pid_namespace),
+        ("mnt", &other.mount_namespace),
+    ] {
+        let link = fake.root.join(format!("40/ns/{kind}"));
+        fs::remove_file(&link).unwrap();
+        symlink(namespace, link).unwrap();
+    }
+    fs::write(
+        fake.root.join("40/cgroup"),
+        format!("0::/system.slice/docker-{}.scope\n", other.id),
+    )
+    .unwrap();
+    fake.live.push(other.clone());
+    assert_eq!(
+        resolve(&Process::new(&fake.root, 40), &fake.live),
+        Ok(&other)
+    );
+    assert_eq!(fake.admit(41), Err(Refusal::UnknownProcess));
 }
 
 #[test]

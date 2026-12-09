@@ -1,5 +1,6 @@
 use super::super::{Mcp, rpc_error, tool_error, unknown_outcome};
 use super::{
+    StagedFile,
     local_asset::Asset,
     requested_write_id, setup_result,
     source_upload::{StagedCapture, upload_source},
@@ -10,19 +11,18 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::{
-    fs::File,
     io,
     sync::{Arc, atomic::AtomicBool},
 };
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// The native broker supplies a proved local workspace. Linux also supports Git capture.
+/// File and Git capture from the broker's proved local workspace.
 pub trait SourceCapture: Send + Sync + 'static {
     fn git_capture_available(&self) -> bool {
         true
     }
-    fn stage(&self, _paths: &[String], _deadline: Instant) -> io::Result<(File, Value)> {
+    fn stage(&self, _paths: &[String], _deadline: Instant) -> io::Result<(StagedFile, Value)> {
         Err(io::Error::other("FILE_ACCESS_REQUIRED"))
     }
     /// Additional local workspace check when the supervisor callback cannot
@@ -48,7 +48,7 @@ pub trait SourceCapture: Send + Sync + 'static {
         _path: &str,
         _limit: u64,
         _deadline: Instant,
-    ) -> io::Result<(File, u64, String)> {
+    ) -> io::Result<(StagedFile, u64, String)> {
         Err(io::Error::other("FILE_ACCESS_REQUIRED"))
     }
 }
@@ -60,7 +60,7 @@ pub struct ChannelOptions<'a> {
 
 const SOURCE_TOOL: &str = "work_source_capture";
 
-pub(super) fn source_enabled(binding: &BrokerBinding) -> bool {
+pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture) -> bool {
     binding.subagent.is_none()
         && binding.parent_session.is_none()
         && binding.roles.contains("worker")
@@ -68,8 +68,10 @@ pub(super) fn source_enabled(binding: &BrokerBinding) -> bool {
         && capability_allows(&binding.capabilities, "attachment_add", true)
         && matches!(
             (binding.provider.as_str(), binding.binding_scope.as_str()),
-            ("codex", "codex_cli") | ("claude", "claude_cli")
+            ("codex", "codex_cli" | "codex_container")
+                | ("claude", "claude_cli" | "claude_container")
         )
+        && source.git_capture_available()
 }
 
 pub(super) async fn broker_exchange(
@@ -89,10 +91,9 @@ pub(super) async fn broker_exchange(
             .await;
         return super::super::asset_replay_reply(reply, replay);
     }
-    let git = source.filter(|source| source.git_capture_available() && source_enabled(binding));
-    if let Some(source) = git
-        && request["method"] == "tools/call"
+    if request["method"] == "tools/call"
         && params["name"] == SOURCE_TOOL
+        && let Some(source) = source.filter(|source| source_enabled(binding, source.as_ref()))
     {
         return source_exchange(mcp, binding, source, &request, deadline, (dispatch, check)).await;
     }
@@ -101,16 +102,16 @@ pub(super) async fn broker_exchange(
         .exchange_with_dispatch(request, Some(deadline), dispatch, check)
         .await;
     check.lost |= remote_denial(&reply);
-    if git.is_some()
-        && first_tool_page
+    if first_tool_page
         && let Some(tools) = reply["result"]["tools"].as_array_mut()
+        && source.is_some_and(|source| source_enabled(binding, source.as_ref()))
     {
         tools.push(source_tool());
     }
     reply
 }
 
-fn source_tool() -> Value {
+pub(super) fn source_tool() -> Value {
     json!({
             "name":SOURCE_TOOL,
             "description":"Capture the enrolled Git workspace for the current implementation attempt.",
@@ -243,11 +244,11 @@ pub(super) fn refusal(code: &str) -> CaptureFailure {
 
 pub(super) fn stage_failure(error: io::Error) -> CaptureFailure {
     let code = error.to_string();
-    if code.len() <= 64 && code.bytes().all(|b| b.is_ascii_uppercase() || b == b'_') {
-        refusal(&code)
+    refusal(if short_code(&code) {
+        &code
     } else {
-        refusal("SOURCE_CAPTURE_FAILED")
-    }
+        "SOURCE_CAPTURE_FAILED"
+    })
 }
 
 async fn capture_source(
@@ -273,8 +274,7 @@ async fn capture_source(
 
     let admission = check.send(session.admit()).await?;
     let command = admission.command_id;
-    // Announce the registration admission before the first write. If the
-    // connection drops later, this ID is safe to use for receipt lookup.
+    // Announce the receipt ID before the first write.
     dispatch(Some(command)).await?;
     let project = &selection.project_id;
     let (object, details) = upload_source(
@@ -313,12 +313,16 @@ async fn capture_source(
 }
 
 pub(super) fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {
-    let code = reply["error"]["code"].as_str().filter(|code| {
-        !code.is_empty()
-            && code.len() <= 64
-            && code
-                .bytes()
-                .all(|byte| byte.is_ascii_uppercase() || byte == b'_')
-    });
+    let code = reply["error"]["code"]
+        .as_str()
+        .filter(|code| !code.is_empty() && short_code(code));
     refusal(code.unwrap_or(fallback))
 }
+
+fn short_code(code: &str) -> bool {
+    let valid = |byte: u8| byte.is_ascii_uppercase() || byte == b'_';
+    code.len() <= 64 && code.bytes().all(valid)
+}
+
+#[cfg(test)]
+mod tests;

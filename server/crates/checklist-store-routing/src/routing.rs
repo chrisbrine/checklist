@@ -144,7 +144,7 @@ struct Orchestrator {
 }
 
 mod handlers;
-pub use handlers::handlers;
+pub use handlers::{handlers, transfer_orchestrator};
 
 pub async fn recipient(
     db: &mut PgConnection,

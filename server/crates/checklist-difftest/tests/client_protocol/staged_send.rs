@@ -1,6 +1,6 @@
 use super::*;
 use checklist_client::commands::mcp::channel::{
-    ChannelOptions, SourceCapture, dispatch_acknowledgment, read_frame, read_value,
+    ChannelOptions, SourceCapture, StagedFile, dispatch_acknowledgment, read_frame, read_value,
     serve_with_workspace_and_source, stamp_deadline, write_frame,
 };
 use std::{fs::File, io, sync::atomic::AtomicBool};
@@ -150,9 +150,9 @@ impl StageRun {
 }
 
 impl SourceCapture for StageRun {
-    fn stage(&self, _: &[String], _: tokio::time::Instant) -> io::Result<(File, Value)> {
+    fn stage(&self, _: &[String], _: tokio::time::Instant) -> io::Result<(StagedFile, Value)> {
         let details = json!({"bytes":BYTES.len(),"archive_sha256":Digest::hash(BYTES)});
-        Ok((File::open(INPUT)?, details))
+        Ok((File::open(INPUT)?.into(), details))
     }
 
     fn stage_file(
@@ -160,10 +160,10 @@ impl SourceCapture for StageRun {
         path: &str,
         _: u64,
         _: tokio::time::Instant,
-    ) -> io::Result<(File, u64, String)> {
+    ) -> io::Result<(StagedFile, u64, String)> {
         assert_eq!(path, "fixture");
         Ok((
-            File::open(INPUT)?,
+            File::open(INPUT)?.into(),
             BYTES.len() as u64,
             Digest::hash(BYTES).to_string(),
         ))

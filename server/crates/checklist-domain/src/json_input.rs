@@ -6,6 +6,8 @@ use serde::{
 };
 use std::{borrow::Cow, fmt};
 
+pub mod mcp;
+
 const NUMBER_MARKER: &str = "$serde_json::private::Number";
 const RAW_VALUE_MARKER: &str = "$serde_json::private::RawValue";
 

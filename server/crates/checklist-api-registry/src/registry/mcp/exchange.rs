@@ -243,18 +243,18 @@ impl Exchange<'_> {
                 .saturating_sub(rpc_result(id, &raw_tool_result(""), only_sse).len()),
             include_text_copy: true,
         };
-        Ok(registry
-            .call_tool(
-                access,
-                ToolCall {
-                    name,
-                    params,
-                    raw,
-                    inbox_budget,
-                    transport: ext.get(),
-                },
-                output,
-            )
+        let call = ToolCall {
+            name,
+            params,
+            raw,
+            inbox_budget,
+            transport: ext.get(),
+        };
+        let result = registry.call_tool(access, call, output).await;
+        // CL-410 refreshes structured replies on replay. Raw handlers pass null here.
+        let identity = registry.0.config.identity.access_handle();
+        Ok(identity
+            .with_pending_notes(access, &params["arguments"], result)
             .await)
     }
 

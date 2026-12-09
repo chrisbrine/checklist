@@ -115,6 +115,17 @@ pub(super) fn raw_tool_result(data: &str) -> String {
 }
 
 #[cfg(test)]
+#[test]
+fn raw_reply_keeps_the_source_encoding_in_both_copies() {
+    let source = r#"{"deliveries":[{"message":{"content":{"amount":1.2300e+03}}}]}"#;
+    let result = raw_tool_result(source);
+    let wire: BTreeMap<String, &RawValue> = serde_json::from_str(&result).unwrap();
+    assert_eq!(wire["structuredContent"].get(), source);
+    let content: Value = serde_json::from_str(wire["content"].get()).unwrap();
+    assert_eq!(content, json!([{"type":"text","text":source}]));
+}
+
+#[cfg(test)]
 #[tokio::test]
 async fn composed_egress_checks_every_captured_authority() {
     for (outer, inner) in [(true, true), (true, false), (false, true)] {

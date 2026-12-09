@@ -2,7 +2,7 @@
 
 pub mod cli;
 pub mod descriptor_holders;
-#[cfg(any(target_os = "macos", all(target_os = "linux", debug_assertions)))]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub mod desktop;
 #[cfg(target_os = "macos")]
 pub mod macos;

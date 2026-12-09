@@ -1,5 +1,6 @@
 mod inbox_page;
 mod inbox_projects;
+mod pending_notes;
 mod phases;
 mod received;
 use super::{routing, *};
@@ -14,6 +15,9 @@ use checklist_store_communication::records::{
 use checklist_store_identity::CredentialIdentity as Subject;
 use checklist_store_projects::{ReadError, ResourceView};
 use futures_util::TryStreamExt;
+pub use pending_notes::{
+    PendingSelection, attach_pending_notes, pending_notes, pending_notes_unavailable,
+};
 pub use received::{ReceivedPage, ReceivedQuery, received, received_body};
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -27,13 +31,14 @@ pub async fn delivery_list(
     triage: Option<&str>,
     caller: &Subject,
 ) -> Result<Value, ReadError> {
-    let (message_task, message_triage, conversation, created_at): (
+    let (message_task, message_triage, conversation, created_at, pickup_pending): (
         Option<String>,
         Option<String>,
         Option<String>,
         Value,
+        bool,
     ) = sqlx::query_as(
-        "SELECT m.task_id::text,m.triage_id::text,m.conversation_id::text,to_jsonb(m.created_at)
+        "SELECT m.task_id::text,m.triage_id::text,m.conversation_id::text,to_jsonb(m.created_at),m.pickup_pending
          FROM checklist.messages m LEFT JOIN checklist.tickets t
            ON t.project_id=m.project_id AND t.id=m.task_id
          WHERE m.project_id=$1 AND m.id=$2 AND NOT COALESCE(t.purged,false)",
@@ -70,7 +75,11 @@ pub async fn delivery_list(
     let mut data = json!({"message_id":id,"deliveries":deliveries});
     data[subject] = json!(selected);
     if deliveries.is_empty() {
-        data["delivery_status"] = json!("saved_for_pickup");
+        data["delivery_status"] = json!(if pickup_pending {
+            "saved_for_pickup"
+        } else {
+            "history_only"
+        });
         data["created_at"] = created_at;
     }
     Ok(data)
@@ -103,6 +112,10 @@ pub struct InboxBudget {
     pub include_text_copy: bool,
 }
 
+// d and m are the delivery/message, t is the optional ticket. Both
+// projections bind project, session, generation, direct, designation and grant.
+const INBOX_RECIPIENT: &str = include_str!("reads/inbox_recipient.sql");
+
 const DEFAULT_INBOX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INBOX_ROWS: i64 = 10_000;
 
@@ -110,21 +123,31 @@ fn inbox_too_large() -> ReadError {
     ReadError::Rule("RESULT_TOO_LARGE", json!({}))
 }
 
+impl Default for InboxBudget {
+    fn default() -> Self {
+        Self {
+            bytes: DEFAULT_INBOX_BYTES,
+            include_text_copy: false,
+        }
+    }
+}
+
 impl InboxBudget {
     fn charge(&mut self, part: &str) -> Result<(), ReadError> {
         let mut cost = part.len();
         if self.include_text_copy {
-            cost += part.len();
-            for byte in part.bytes() {
-                cost += match byte {
-                    b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
-                    0..=31 => 5,
-                    _ => 0,
-                };
-            }
+            cost += part.len() + part.bytes().map(json_escape_overhead).sum::<usize>();
         }
         self.bytes = self.bytes.checked_sub(cost).ok_or_else(inbox_too_large)?;
         Ok(())
+    }
+}
+
+fn json_escape_overhead(byte: u8) -> usize {
+    match byte {
+        b'"' | b'\\' | 8 | 9 | 10 | 12 | 13 => 1,
+        0..=31 => 5,
+        _ => 0,
     }
 }
 
@@ -144,11 +167,9 @@ pub async fn inbox(
             eligible_projects,
             designated,
             native_recovery,
+            carry_deferred: false,
         },
-        InboxBudget {
-            bytes: DEFAULT_INBOX_BYTES,
-            include_text_copy: false,
-        },
+        InboxBudget::default(),
     )
     .await
 }
@@ -165,6 +186,7 @@ pub async fn bounded_inbox(
         eligible_projects,
         designated,
         native_recovery,
+        carry_deferred,
     } = selection;
     if caller.audience != Audience::Agent {
         return Err(Error::Unauthorized.into());
@@ -181,7 +203,7 @@ pub async fn bounded_inbox(
     .await?;
     projects.dedup();
 
-    let mut inbox = inbox_page::Inbox::new(budget, native_recovery)?;
+    let mut inbox = inbox_page::Inbox::new(budget, native_recovery, carry_deferred)?;
     inbox
         .scan(db, caller, projects, eligible_projects, designation)
         .await?;
@@ -206,4 +228,5 @@ pub struct InboxSelection<'a> {
     pub eligible_projects: &'a [String],
     pub designated: bool,
     pub native_recovery: Vec<Value>,
+    pub carry_deferred: bool,
 }

@@ -10,6 +10,9 @@ const B: &str = "66666666-7777-4888-8999-aaaaaaaaaaaa";
 #[derive(Default)]
 struct Fake {
     refuse: bool,
+    hide_catalog: bool,
+    cancel_enroll: bool,
+    git: bool,
     stored: Vec<Value>,
     enrolls: Vec<Uuid>,
     exchanges: usize,
@@ -33,13 +36,36 @@ impl Host for Fake {
         }
     }
 
+    fn discovery_current(&self) -> bool {
+        !self.hide_catalog
+    }
+
     fn stored_catalog(&self) -> Vec<Value> {
         self.stored.clone()
     }
 
-    async fn enroll(&mut self, conversation: Uuid) -> io::Result<Option<(Uuid, Vec<Value>)>> {
+    fn git_capture_available(&self) -> bool {
+        self.git
+    }
+
+    async fn enroll(
+        &mut self,
+        conversation: Uuid,
+        _io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+        _window: (&Value, Instant),
+    ) -> io::Result<Enrollment<Uuid>> {
+        if self.cancel_enroll {
+            return Ok(BeforeDispatch::Cancelled);
+        }
         self.enrolls.push(conversation);
-        Ok(Some((conversation, vec![json!({"name":"ticket_get"})])))
+        let mut tools = vec![json!({"name":"ticket_get"})];
+        tools.extend(
+            self.stored
+                .iter()
+                .filter(|tool| tool["name"] == "work_source_capture")
+                .cloned(),
+        );
+        Ok(BeforeDispatch::Finished(Some((conversation, tools))))
     }
 
     async fn exchange(
@@ -53,6 +79,28 @@ impl Host for Fake {
         let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session}});
         Ok(Some((reply, Disposition::Continue)))
     }
+}
+
+#[tokio::test]
+async fn cancelled_enrollment_cannot_exchange_and_unbound_discovery_hides_cached_tools() {
+    let mut host = Fake {
+        hide_catalog: true,
+        cancel_enroll: true,
+        stored: vec![json!({"name":"ticket_get"})],
+        ..Fake::default()
+    };
+    let replies = drive(
+        &mut host,
+        vec![
+            request(1, "tools/list", None),
+            request(2, "tools/call", Some(A)),
+        ],
+    )
+    .await;
+    assert_eq!(names(&replies[0]), ["service_info"]);
+    assert_eq!(replies[1]["error"]["code"], -32800);
+    assert!(host.enrolls.is_empty());
+    assert_eq!(host.exchanges, 0);
 }
 
 fn request(id: u64, method: &str, conversation: Option<&str>) -> Value {
@@ -178,4 +226,26 @@ async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
     assert_eq!(names(&replies[0]), ["service_info", "ticket_list"]);
     assert_eq!(names(&replies[2]), ["service_info", "ticket_get"]);
     assert!(host.enrolls.len() == 1 && host.exchanges == 1);
+}
+
+#[tokio::test]
+async fn both_container_catalogs_follow_host_git_availability() {
+    for git in [false, true] {
+        let mut host = Fake {
+            git,
+            stored: vec![json!({"name":"work_source_capture"})],
+            ..Fake::default()
+        };
+        let replies = drive(
+            &mut host,
+            vec![
+                request(1, "tools/list", None),
+                request(2, "tools/call", Some(A)),
+                request(3, "tools/list", None),
+            ],
+        )
+        .await;
+        assert_eq!(names(&replies[0]).contains(&"work_source_capture"), git);
+        assert_eq!(names(&replies[2]).contains(&"work_source_capture"), git);
+    }
 }

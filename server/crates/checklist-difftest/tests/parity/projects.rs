@@ -183,7 +183,7 @@ async fn global_owner_reads_and_cursors_follow_current_project_grants() {
     not(feature = "assembled-3i"),
     ignore = "requires assembled project responses"
 )]
-async fn cursor_pages_never_reuse_conditional_responses() {
+async fn ticket_cursor_pages_revalidate_scoped_responses() {
     let server = Assembly::start().await;
     super::tickets::seed_project(&server).await;
     super::tickets::queued_ticket(&server, "First").await;
@@ -192,14 +192,24 @@ async fn cursor_pages_never_reuse_conditional_responses() {
     let path = format!("/v1/projects/{PROJECT}/tickets?limit=1");
     let (headers, page) = json_response(server.get(&path, owner), StatusCode::OK).await;
     assert!(page["data"]["next_cursor"].is_string());
-    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
-    assert!(!headers.contains_key(header::ETAG));
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
+    let etag = headers[header::ETAG].clone();
+    assert_eq!(
+        send(
+            server
+                .get(&path, owner)
+                .header(header::IF_NONE_MATCH, &etag)
+        )
+        .await
+        .status(),
+        StatusCode::NOT_MODIFIED
+    );
     let (headers, _) = json_response(
         server.get(&path, owner).header(header::IF_NONE_MATCH, "*"),
         StatusCode::OK,
     )
     .await;
-    assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-cache");
 
     let caps = ["settings_read"];
     let (key, machine) = server.machine(&caps).await;

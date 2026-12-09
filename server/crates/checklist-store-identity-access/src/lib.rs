@@ -4,8 +4,10 @@ pub mod broker;
 mod compatibility;
 mod credential_routes;
 pub mod desktop_observations;
+mod inbox_snapshot;
 pub mod native_handoff;
 pub mod owner;
+mod pending_notes;
 mod projections;
 pub mod source_capture;
 

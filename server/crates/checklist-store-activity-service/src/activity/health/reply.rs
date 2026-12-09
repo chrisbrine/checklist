@@ -294,8 +294,15 @@ async fn record_response(
         ..
     } = input;
     let mut events = Vec::new();
-    let outcome_note =
-        record_outcome(db, project, task, &answer.request_id, request, &mut events).await?;
+    let outcome_note = record_outcome(
+        db,
+        (project, task),
+        &answer.request_id,
+        request,
+        Some(subject.issuer_id()),
+        &mut events,
+    )
+    .await?;
     events.push(EventDraft {
         id: Uuid::new_v4(), project_id: Some(project.into()), entity_id: Some(task.into()),
         actor: subject.principal().to_owned(), kind: "work_health_responded".into(),

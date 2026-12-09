@@ -83,7 +83,7 @@ impl Case {
             binding.capabilities.remove("message_send");
         }
         customize(&mut binding);
-        let machine = approve_machine(&fixture, &key, &binding, name).await;
+        let machine = approve_machine(&fixture, "synthetic-mac", &key, &binding).await;
         let agent = fixture.agent(&key, &machine, &binding).await;
         let target = Target {
             project_id: PROJECT.into(),
@@ -156,9 +156,16 @@ impl Case {
     }
 
     pub(super) async fn note(&self, expects_reply: bool) -> Value {
-        let args = json!({"task_id":TASK,"body":"Synthetic ordinary note","kind":"note",
+        self.note_on(Some(TASK), expects_reply).await
+    }
+
+    pub(super) async fn note_on(&self, task: Option<&str>, expects_reply: bool) -> Value {
+        let mut args = json!({"body":"Synthetic ordinary note","kind":"note",
             "recipient":{"kind":"session","session_id":self.target.session_id},
             "expected_recipient_generation":"1","expects_reply":expects_reply});
+        if let Some(task) = task {
+            args["task_id"] = json!(task);
+        }
         let args =
             communication::decode_command_args("message_send", &serde_json::to_vec(&args).unwrap())
                 .unwrap();
@@ -295,15 +302,15 @@ async fn seed_ticket(fixture: &Fixture) {
         .bind(PROJECT).bind(TASK).execute(&fixture.pool).await.unwrap();
 }
 
-async fn approve_machine(
+pub(super) async fn approve_machine(
     fixture: &Fixture,
+    id: &str,
     key: &Key,
     binding: &BrokerBinding,
-    name: &str,
 ) -> Credentials {
     let approval = MachineApproval {
         host: None,
-        providers: [name.to_owned()].into(),
+        providers: [binding.provider.clone()].into(),
         workspaces: vec![WorkspaceApproval {
             id: binding.workspace_id.clone(),
             project_id: PROJECT.to_owned(),
@@ -314,7 +321,5 @@ async fn approve_machine(
             capabilities: binding.capabilities.clone(),
         }],
     };
-    fixture
-        .enroll_approved_machine("synthetic-mac", key, approval)
-        .await
+    fixture.enroll_approved_machine(id, key, approval).await
 }

@@ -42,17 +42,6 @@ impl<'a> Subject<'a> {
     }
 }
 
-pub async fn apply_frozen_claim(
-    db: &mut PgConnection,
-    prepared: &Prepared,
-    args: &Value,
-    subject: Subject<'_>,
-    proof: Option<&VerifiedFiles>,
-    frozen: &FrozenClaim<'_>,
-) -> Result<TransactionWork<Value>, ReadError> {
-    work::apply_frozen_claim(db, prepared, args, subject.attribution(), proof, frozen).await
-}
-
 pub async fn apply(
     db: &mut PgConnection,
     prepared: &Prepared,
@@ -61,7 +50,8 @@ pub async fn apply(
     subject: Subject<'_>,
     proof: Option<&VerifiedFiles>,
 ) -> Result<TransactionWork<Value>, ReadError> {
-    work::apply(db, prepared, method, args, subject.attribution(), proof).await
+    let work = work::apply(db, prepared, method, args, subject.attribution(), proof).await?;
+    checklist_store_communication::messages::deliver_transfer_notice(db, work).await
 }
 
 pub async fn rotate_replayed_claim(

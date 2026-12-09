@@ -4,6 +4,7 @@
 //! Codex: the one rollout file that the provider process holds open.
 
 use crate::Refusal;
+use checklist_cli_codex_rollout::rollout_thread;
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -14,6 +15,17 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 use uuid::Uuid;
+
+#[cfg(target_os = "linux")]
+pub(crate) mod codex_workspace;
+
+#[cfg(target_os = "linux")]
+pub(crate) fn process_home(process: &crate::procfs::Process) -> Result<String, Refusal> {
+    process
+        .environment("HOME")?
+        .filter(|home| home.starts_with('/'))
+        .ok_or(Refusal::NoSessionId)
+}
 
 const RECENT: Duration = Duration::from_secs(600);
 const TAIL: u64 = 4 * 1024 * 1024;
@@ -105,13 +117,6 @@ pub fn codex_rollout(
         (None, [_, _, ..]) => Err(Refusal::AmbiguousSession),
         _ => Err(Refusal::NoSessionId),
     }
-}
-
-fn rollout_thread(relative: &str) -> Option<Uuid> {
-    let name = relative.rsplit('/').next()?;
-    let stem = name.strip_prefix("rollout-")?.strip_suffix(".jsonl")?;
-    let id = stem.get(stem.len().checked_sub(36)?..)?;
-    Uuid::parse_str(id).ok().filter(|id| !id.is_nil())
 }
 
 fn transcript_session(name: &str) -> Option<Uuid> {

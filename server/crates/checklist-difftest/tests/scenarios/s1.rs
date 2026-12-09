@@ -10,8 +10,8 @@ use crate::{
 use checklist_client::commands::{
     Attestor, Installation, Machine,
     mcp::channel::{
-        ChannelOptions, SourceCapture, dispatch_acknowledgment, dispatched_command, read_value,
-        serve_with_workspace_and_source, stamp_deadline, write_frame,
+        ChannelOptions, SourceCapture, StagedFile, dispatch_acknowledgment, dispatched_command,
+        read_value, serve_with_workspace_and_source, stamp_deadline, write_frame,
     },
 };
 use checklist_domain::identity::{BrokerBinding, Digest, Envelope};
@@ -477,10 +477,10 @@ struct Capture {
 }
 
 impl SourceCapture for Capture {
-    fn stage(&self, paths: &[String], _: Instant) -> io::Result<(File, Value)> {
+    fn stage(&self, paths: &[String], _: Instant) -> io::Result<(StagedFile, Value)> {
         assert!(paths.is_empty());
         Ok((
-            File::open(capture_root().join("6d-source.archive"))?,
+            File::open(capture_root().join("6d-source.archive"))?.into(),
             self.details.clone(),
         ))
     }

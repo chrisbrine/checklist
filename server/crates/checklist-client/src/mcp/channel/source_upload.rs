@@ -1,24 +1,27 @@
-use super::source::{CaptureFailure, receipt_failure, refusal, stage_failure};
+use super::{
+    StagedFile,
+    source::{CaptureFailure, receipt_failure, refusal, stage_failure},
+};
 use crate::commands::{Digest, Error, Session};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use reqwest::{Method, RequestBuilder, Url, header};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{fs::File, io};
+use std::io;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-const SOURCE_LIMIT: u64 = 500 * 1024 * 1024;
+const SOURCE_LIMIT: u64 = 1024 * 1024 * 1024; // The server's `source_capture` object limit.
 
 pub(super) struct StagedCapture {
     pub(super) size: u64,
     pub(super) digest: Digest,
-    file: File,
+    file: StagedFile,
     details: Value,
 }
 
 impl StagedCapture {
-    pub(super) fn from_file(file: File, details: Value) -> Result<Self, CaptureFailure> {
+    pub(super) fn from_file(file: StagedFile, details: Value) -> Result<Self, CaptureFailure> {
         let size = details["bytes"]
             .as_u64()
             .filter(|size| (1..=SOURCE_LIMIT).contains(size))
@@ -39,7 +42,7 @@ impl StagedCapture {
     pub(super) fn into_upload(self, request: RequestBuilder) -> (RequestBuilder, Value) {
         let request = request
             .header(header::CONTENT_LENGTH, self.size)
-            .body(tokio::fs::File::from_std(self.file));
+            .body(self.file.into_body());
         (request, self.details)
     }
 }

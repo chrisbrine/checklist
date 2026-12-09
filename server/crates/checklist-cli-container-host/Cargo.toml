@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+checklist-cli-codex-rollout = { path = "../checklist-cli-codex-rollout" }
 checklist-cli-host = { path = "../checklist-cli-host" }
 checklist-cli-native-proof = { path = "../checklist-cli-native-proof" }
 checklist-client = { path = "../checklist-client" }
@@ -15,7 +16,12 @@ tokio.workspace = true
 uuid.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
+checklist-cli-capture = { path = "../checklist-cli-capture" }
+checklist-cli-container-relay = { path = "../checklist-cli-container-relay" }
 ring.workspace = true
+
+[dev-dependencies]
+checklist-domain = { path = "../checklist-domain" }
 
 [lints]
 workspace = true

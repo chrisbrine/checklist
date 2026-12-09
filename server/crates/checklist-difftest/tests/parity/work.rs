@@ -276,10 +276,11 @@ async fn fenced_claim_cannot_checkpoint_or_recover_without_current_evidence() {
     let revision = ticket_revision(&server, &ticket).await;
     let response = server.owner_command("work_recover", Some(PROJECT), &json!({
         "task_id":ticket,"attempt_id":attempt["id"],"expected_revision":revision,
+        "expected_attempt_revision":attempt["revision"],
         "reason":"Recovery needs exact protected evidence","action":"confirm_stopped_revoke",
     })).await;
     let (_, refused) = wire(response).await;
-    assert_eq!(refused["error"]["code"], baseline["recovery"]["no_stop"]);
+    assert_eq!(refused["error"]["code"], "NATIVE_CLOSURE_UNPROVEN");
     assert_eq!(ticket_revision(&server, &ticket).await, revision);
     let state: String = sqlx::query_scalar(
         "SELECT state FROM checklist.attempts

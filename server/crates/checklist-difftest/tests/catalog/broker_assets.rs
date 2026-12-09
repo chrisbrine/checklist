@@ -8,7 +8,7 @@ use crate::{
 };
 use checklist_client::commands::{
     Attestor, BrokerBinding, Installation, Machine,
-    mcp::channel::{self, BrokerIo, ChannelOptions, SharedEnrollment, SourceCapture},
+    mcp::channel::{self, BrokerIo, ChannelOptions, SharedEnrollment, SourceCapture, StagedFile},
 };
 use checklist_domain::identity::{Digest, Permission};
 use ring::{
@@ -428,7 +428,12 @@ impl SourceCapture for Files {
         Ok(())
     }
 
-    fn stage_file(&self, path: &str, limit: u64, _: Instant) -> io::Result<(File, u64, String)> {
+    fn stage_file(
+        &self,
+        path: &str,
+        limit: u64,
+        _: Instant,
+    ) -> io::Result<(StagedFile, u64, String)> {
         let bytes = match path {
             "notes.txt" | "revoked.txt" => NOTES,
             "finder.png" => FINDER,
@@ -444,7 +449,8 @@ impl SourceCapture for Files {
                 "notes.txt"
             } else {
                 path
-            }))?,
+            }))?
+            .into(),
             size,
             Digest::hash(bytes).to_string(),
         ))

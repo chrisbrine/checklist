@@ -1,0 +1,20 @@
+[package]
+name = "checklist-cli-container-relay"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+checklist-client = { path = "../checklist-client" }
+serde.workspace = true
+serde_json.workspace = true
+time = { workspace = true, features = ["parsing"] }
+tokio = { workspace = true, features = ["process"] }
+uuid.workspace = true
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+time = { workspace = true, features = ["formatting"] }
+reqwest.workspace = true

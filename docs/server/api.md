@@ -565,9 +565,11 @@ ordinal. Apply current recipient/generation and message visibility, and accumula
 the source's malformed-row count. Return
 `{deliveries,messages,skipped_malformed,native_recovery}` without external pagination
 on the compatibility surface. Scan keyset chunks by project position and ordinal
-in one coherent scope snapshot. Fail explicitly if a
-negotiated transport cannot carry the complete reply. A separate paged endpoint needs
-its own version and cannot silently replace the existing tool.
+in one coherent scope snapshot. If a carry lock times out, include
+`carry_pending=true` and return the authorized current-generation records.
+More carried records can appear on a later read. Fail explicitly if a negotiated
+transport cannot carry the complete reply. A separate paged endpoint needs its
+own version and cannot silently replace the existing tool.
 
 ### Agents roster
 
@@ -1024,12 +1026,16 @@ Verified sessions use the existing MCP tool catalog, claim and submit routes.
 Native hosting adds no public observation, hook or model launch endpoint.
 See the [isolated broker contract](auth.md#isolated-linux-cli-broker).
 
-### Mac desktop delivery and closure
+### Native delivery hints and results
 
 `GET /v1/host/deliveries/hints` is a machine-bearer SSE stream. The initial
 `ready` event contains an opaque cursor. Only committed delivery events
-for a current recipient on that machine can emit a `delivery` frame. Its JSON
-contains only `recipient_session_id` and `message_id`. Send the last processed
+for a current recipient on that machine can emit a `delivery` frame. Desktop
+frames contain `recipient_session_id` and `message_id`. Frames for
+`claude_container` and `codex_container` also contain a `wake` object with
+`delivery_id` (UUID), `recipient_generation` (integer), `created_at` (the note's
+RFC 3339 UTC timestamp) and `ticket_key` (the ticket's display key or `null`).
+The stream keeps the one-hour note filter. Send the last processed
 event ID as `Last-Event-ID` on reconnect. Invalid or stale cursors return 409.
 Start at the current event head when no cursor is supplied. Earlier deliveries
 remain available through pickup. Transport keepalives carry no delivery data.
@@ -1039,6 +1045,23 @@ find a live local registration. Recheck the recipient's exact delivery grant
 under the project work lock. The copy remains queued and unacknowledged.
 An eligible agent sender gets the existing one-per-message pickup notice.
 An empty 204 response records no provider effect.
+
+Post a container outcome to `POST /v1/host/deliveries/{delivery_id}/result`
+with `recipient_session_id`, `recipient_generation` and `container_result`.
+Use `{"kind":"relayed"}` when T3 accepts the pointer or
+`{"kind":"refused","reason":"no_host_route"}` for a refusal. `reason` is a
+fixed code. `t3_command` and `t3_timeout` mean the host did not confirm acceptance.
+`already_picked_up` means a read or acknowledgment arrived during preflight
+and the host sent no pointer.
+The machine bearer must own the delivery's current container enrollment and
+its project and workspace grants. Claude container hosts can record `relayed`.
+If accepted, the response has `data.recorded=true` and `data.route_receipt`.
+Replaying the current result adds no event. A refusal cannot replace a recorded
+`relayed` result. `message_delivery_list` shows the route receipt as
+`route=t3_thread_send` and `result=relayed` or `result=refused` with a reason.
+Recording the route receipt leaves the delivery state and acknowledgment intact.
+
+### Mac desktop delivery and closure
 
 For a native hint, `lease.action=claim_hint` also takes the exact `message_id`.
 All ordinary lease and effect checks still apply. An enrolled loaded Codex host
@@ -1304,7 +1327,7 @@ siblings can complete independently under the batch policy.
 
 The native broker captures the whole enrolled Git root for a live, top-level
 implementation claim. It uses the normal ticket-scoped upload reservation and
-commit with `kind=source_capture` and a new object series. The archive bytes
+commit with `kind=source_capture` and a new object series. A `source_capture` object may be up to 1 GiB (1,073,741,824 bytes) and the capture up to 50,000 files; every other object kind keeps its own limit (500 MiB, project icons 5 MiB). A larger capture gives `SOURCE_LIMIT_EXCEEDED` before upload; a larger reservation or registration is refused. The archive bytes
 move only through the object transfer edge. The broker then sends
 `POST /v1/commands/source_capture_register` with an agent bearer, command
 admission and the machine's signature. This command uses the worker's
@@ -1324,6 +1347,23 @@ receipt. A different attempt, changed revisions, missing publication,
 wrong version or digest, or invalid machine proof cannot publish evidence.
 Registration takes the project work fence before authority and command locks.
 It checks the active attempt and ticket revisions again under that fence.
+
+The session's workspace grant must have scope `codex_cli` or `codex_container`
+for provider `codex`, or `claude_cli` or `claude_container` for provider
+`claude`. Any other scope or a provider mismatch gives `STALE_CLAIM`. The
+machine signature is checked the same way for each scope. The stored capture
+record adds `binding_scope` (the grant's scope) and `proof_level` from
+`checklist.native_proof_level`: `isolated` for a `_cli` scope and
+`container_host` for a `_container` scope. Both fields travel into the
+submitted manifest's `evidence.source_capture` and review context. The native
+Linux broker and the container host can offer `work_source_capture`. The host
+requires its unit capabilities, Landlock ABI 3 or later, and trusted `/usr/bin/git`.
+The container host holds one source archive slot and two staged file slots at
+a time across all channels. Each slot lasts until its file closes. Attachment
+files are capped at 500 MiB and project icons at 5 MiB. A full set of slots
+returns `SOURCE_CAPTURE_IN_PROGRESS`. A source helper that aborts without a
+report returns `SOURCE_CAPTURE_HELPER_ABORTED`. Git reports its own failure
+through the existing capture error codes.
 
 Submit with `evidence_manifest: {kind:"source",source_capture:{capture_id,sha256}}`.
 The service resolves the capture on the submitting attempt and includes the

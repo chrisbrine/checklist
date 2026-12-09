@@ -4,7 +4,7 @@ use super::{
     workspace::{BoundWorkspace, unnamed_stage},
 };
 use ring::digest::{Context, SHA256, digest};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -15,8 +15,10 @@ use std::{
 mod instructions;
 use instructions::instructions;
 
-const MAX_FILES: usize = 20_000;
-const MAX_BYTES: u64 = 500 * 1024 * 1024;
+// Owner limits for the source capture (8 Dec 2026). The client upload limit
+// and the server `source_capture` object limit must accept MAX_BYTES too.
+const MAX_FILES: usize = 50_000;
+const MAX_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_LINKS: usize = 32;
 const MAGIC: &[u8] = b"checklist-source/1\n";
 
@@ -33,14 +35,33 @@ pub fn stage(
         additional_paths,
         &mut archive,
         verify_conversation,
+        Git::select,
     )?;
     archive.rewind()?;
     Ok((archive, metadata))
 }
 
+/// Capture with the trusted host Git into the helper's empty output. The caller
+/// rewinds it and discards it on error. The report gives the length and digest.
+pub fn stage_into(
+    workspace: &BoundWorkspace,
+    additional_paths: &[String],
+    output: &mut File,
+    verify_conversation: impl Fn() -> io::Result<()>,
+) -> io::Result<CapturedSource> {
+    capture(
+        workspace,
+        additional_paths,
+        output,
+        verify_conversation,
+        Git::host,
+    )
+}
+
 /// Object proof and signed metadata. The upload must use this exact length and
 /// SHA-256 and the broker must discard the stage on any error.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct CapturedSource {
     bytes: u64,
     archive_sha256: String,
@@ -84,6 +105,7 @@ fn capture(
     additional_paths: &[String],
     destination: impl Write,
     verify_conversation: impl Fn() -> io::Result<()>,
+    select_git: impl FnOnce() -> io::Result<Git>,
 ) -> io::Result<CapturedSource> {
     if additional_paths.len() > MAX_FILES {
         return Err(refused("SOURCE_LIMIT_EXCEEDED"));
@@ -93,7 +115,7 @@ fn capture(
     }
     verify_conversation()?;
     workspace.verify()?;
-    let git = Git::select()?;
+    let git = select_git()?;
     let root = &workspace.descriptor;
     let version = git.run(root, &["--version"])?;
     let git_version = std::str::from_utf8(&version)
@@ -107,6 +129,7 @@ fn capture(
         destination,
         hash: Some(Context::new(&SHA256)),
         bytes: 0,
+        limit: MAX_BYTES,
     };
     archive.write_all(MAGIC)?;
     let catalog = scan(root, &git, additional_paths, &mut archive)?;
@@ -116,7 +139,7 @@ fn capture(
     archive.write_all(&(encoded.len() as u64).to_be_bytes())?;
     archive.flush()?;
 
-    let mut replay = replay_writer();
+    let mut replay = replay_writer(MAX_BYTES);
     if scan(root, &git, additional_paths, &mut replay)? != catalog {
         return Err(refused("SOURCE_CHANGED"));
     }
@@ -298,7 +321,7 @@ fn capture_entry(
     match stat.kind() {
         libc::S_IFREG if stat.links == 1 => {
             let offset = destination.bytes;
-            if stat.size > MAX_BYTES - offset {
+            if stat.size > destination.limit - offset {
                 return Err(refused("SOURCE_LIMIT_EXCEEDED"));
             }
             let sha256 = hash_file(&leaf, &stat, destination)?;
@@ -359,23 +382,26 @@ fn hash_file(leaf: &Leaf<'_>, stat: &Observation, mut writer: impl Write) -> io:
     Ok(hex(hash.finish().as_ref()))
 }
 
+/// Counts every archive byte (magic, file bytes, catalog and trailer) against `limit`.
 struct ArchiveWriter<W> {
     destination: W,
     hash: Option<Context>,
     bytes: u64,
+    limit: u64,
 }
 
-fn replay_writer() -> ArchiveWriter<io::Sink> {
+fn replay_writer(limit: u64) -> ArchiveWriter<io::Sink> {
     ArchiveWriter {
         destination: io::sink(),
         hash: None,
         bytes: MAGIC.len() as u64,
+        limit,
     }
 }
 
 impl<W: Write> Write for ArchiveWriter<W> {
     fn write(&mut self, buffer: &[u8]) -> io::Result<usize> {
-        if buffer.len() as u64 > MAX_BYTES - self.bytes {
+        if buffer.len() as u64 > self.limit - self.bytes {
             return Err(refused("SOURCE_LIMIT_EXCEEDED"));
         }
         let count = self.destination.write(buffer)?;

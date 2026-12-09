@@ -14,9 +14,15 @@ mod snapshot;
 mod workspace;
 
 #[cfg(target_os = "linux")]
-pub use snapshot::{CapturedSource, stage};
+pub use snapshot::{CapturedSource, stage, stage_into};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 pub use workspace::BoundWorkspace;
+
+/// Check the container capture's Landlock ABI and pin its trusted host Git.
+#[cfg(target_os = "linux")]
+pub fn probe_host_git() -> std::io::Result<()> {
+    git::Git::host().map(|_| ())
+}
 
 #[cfg(any(target_os = "linux", test))]
 pub use registration::{MachineProof, SourceSigner};

@@ -1,4 +1,5 @@
 //! Read projections for persistent messages and delivery receipts.
+use checklist_domain::communication::container_relay::{self, Outcome, Reason};
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use serde::Serialize;
@@ -93,6 +94,16 @@ pub fn raw_message(mut fields: Value, content: Option<&str>) -> Result<Box<RawVa
 }
 
 pub fn route_receipt(receipt: &Value) -> Option<Value> {
+    if receipt["route"] == container_relay::ROUTE {
+        let outcome = match receipt["result"].as_str()? {
+            "relayed" => Outcome::Relayed,
+            "refused" => Outcome::Refused {
+                reason: serde_json::from_value::<Reason>(receipt["reason"].clone()).ok()?,
+            },
+            _ => return None,
+        };
+        return Some(outcome.receipt());
+    }
     if receipt["route"] != "codex_app_queue" {
         return None;
     }

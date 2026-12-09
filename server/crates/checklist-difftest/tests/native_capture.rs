@@ -42,3 +42,17 @@ async fn mixed_source_artifact_approval() {
     .await
     .expect("bounded mixed-evidence approval");
 }
+
+#[tokio::test]
+async fn container_scope_source_capture() {
+    let Some(root) = std::env::var_os("CHECKLIST_6D_SCRATCH") else {
+        eprintln!("container_scope_source_capture skipped: run the disposable service gate");
+        return;
+    };
+    tokio::time::timeout(
+        std::time::Duration::from_secs(90),
+        service::exercise_container(std::path::Path::new(&root)),
+    )
+    .await
+    .expect("bounded container source capture");
+}

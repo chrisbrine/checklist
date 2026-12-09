@@ -24,6 +24,7 @@ mod shared;
 pub use shared::{BeforeDispatch, SharedEnrollment};
 mod source;
 mod source_upload;
+mod staged_file;
 #[cfg(test)]
 use frames::refresh_frame;
 use frames::{RefreshRead, refresh_while_reading};
@@ -32,6 +33,7 @@ pub(crate) use liveness::LiveBinding;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
 pub use source::{ChannelOptions, SourceCapture};
+pub use staged_file::StagedFile;
 const REFRESH_BUDGET: Duration = Duration::from_secs(4);
 pub(super) const FRAME_WRITE_BUDGET: Duration = Duration::from_secs(2);
 pub use frames::{broker_deadline, stamp_deadline};

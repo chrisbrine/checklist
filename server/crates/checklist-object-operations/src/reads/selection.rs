@@ -1,7 +1,7 @@
 use super::{Attachment, Lease, Read, Representation};
 use crate::{
     backend::Locator,
-    versions::{Error, hash_text},
+    versions::{Error, Kind, MAX_OBJECT_BYTES, hash_text},
 };
 use sqlx::{PgConnection, Row};
 use uuid::Uuid;
@@ -11,6 +11,7 @@ pub(super) struct Object {
     pub(super) version: i64,
     pub(super) locator: Locator,
     pub(super) size: u64,
+    pub(super) limit: u64,
     pub(super) digest: String,
 }
 
@@ -142,7 +143,7 @@ async fn lock_object(
     id: Uuid,
 ) -> Result<Option<Object>, Error> {
     let row = sqlx::query(
-        "SELECT object_version::bigint,bucket,object_key,size::bigint,sha256::bytea
+        "SELECT object_version::bigint,bucket,object_key,size::bigint,sha256::bytea,kind
          FROM checklist.objects WHERE id=$1 AND project_id=$2 AND ticket_id=$3
            AND state='available' AND bucket_role='managed' AND provider_version IS NULL FOR SHARE",
     )
@@ -157,6 +158,8 @@ async fn lock_object(
             version: row.try_get("object_version")?,
             locator: Locator::new(row.try_get("bucket")?, row.try_get("object_key")?)?,
             size: row.try_get::<i64, _>("size")? as u64,
+            limit: serde_json::from_value(row.try_get::<String, _>("kind")?.into())
+                .map_or(MAX_OBJECT_BYTES, Kind::max_bytes),
             digest: hash_text(row.try_get::<&[u8], _>("sha256")?),
         })
     })

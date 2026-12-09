@@ -40,22 +40,18 @@ impl Process {
 
     /// The real user ID from `status`.
     pub fn uid(&self) -> io::Result<u32> {
-        self.real_id("Uid:")
+        let status = self.status()?;
+        Ok(ids(&status, "Uid:")?[0])
     }
 
-    /// The real group ID from `status`.
-    pub fn gid(&self) -> io::Result<u32> {
-        self.real_id("Gid:")
+    /// The real and effective user and group IDs must match host policy.
+    pub(crate) fn has_user(&self, (uid, gid): (u32, u32)) -> io::Result<bool> {
+        let status = self.status()?;
+        Ok(ids(&status, "Uid:")? == [uid; 2] && ids(&status, "Gid:")? == [gid; 2])
     }
 
-    fn real_id(&self, field: &str) -> io::Result<u32> {
-        let status = fs::read_to_string(self.dir.join("status"))?;
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix(field))
-            .and_then(|ids| ids.split_whitespace().next())
-            .and_then(|id| id.parse().ok())
-            .ok_or_else(malformed)
+    fn status(&self) -> io::Result<String> {
+        fs::read_to_string(self.dir.join("status"))
     }
 
     /// The unified (cgroup v2) path, for example `/system.slice/docker-<id>.scope`.
@@ -106,6 +102,41 @@ impl Process {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn descriptors(&self) -> io::Result<fs::ReadDir> {
+        fs::read_dir(self.dir.join("fd"))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn cwd_identity(&self) -> io::Result<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        let cwd = fs::metadata(self.dir.join("cwd"))?;
+        Ok((cwd.dev(), cwd.ino()))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn codex_shared_parent(&self) -> io::Result<bool> {
+        use std::io::Read;
+        const LIMIT: usize = 4096;
+        let mut args = Vec::new();
+        fs::File::open(self.dir.join("cmdline"))?
+            .take((LIMIT + 1) as u64)
+            .read_to_end(&mut args)?;
+        let fields = args
+            .split_inclusive(|byte| *byte == 0)
+            .skip(1)
+            .filter_map(|arg| arg.strip_suffix(b"\0"));
+        if direct_codex_command(fields) {
+            return Ok(false);
+        }
+        if args.len() > LIMIT || !args.ends_with(b"\0") {
+            return Err(malformed());
+        }
+        // Every other Codex launch can use only the shared proof. Even the
+        // interactive CLI can open the Agents overview in its embedded server.
+        Ok(true)
+    }
+
     /// One variable from `environ`. The caller asks only for variables it needs.
     pub fn environment(&self, name: &str) -> io::Result<Option<String>> {
         let environ = fs::read(self.dir.join("environ"))?;
@@ -115,6 +146,56 @@ impl Process {
             .find_map(|entry| entry.strip_prefix(prefix.as_bytes()))
             .map(|value| String::from_utf8_lossy(value).into_owned()))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn direct_codex_command<'a>(mut args: impl Iterator<Item = &'a [u8]>) -> bool {
+    while let Some(arg) = args.next() {
+        let name = if arg.starts_with(b"--") {
+            arg.split(|byte| *byte == b'=').next().unwrap_or(arg)
+        } else {
+            arg.get(..2)
+                .filter(|name| name.starts_with(b"-"))
+                .unwrap_or(arg)
+        };
+        let takes_value = match name {
+            b"exec" | b"e" | b"review" => return true,
+            b"-c"
+            | b"--config"
+            | b"--enable"
+            | b"--disable"
+            | b"-m"
+            | b"--model"
+            | b"-p"
+            | b"--profile"
+            | b"-s"
+            | b"--sandbox"
+            | b"-C"
+            | b"--cd"
+            | b"-a"
+            | b"--ask-for-approval"
+            | b"--add-dir"
+            | b"--env"
+            | b"--remote"
+            | b"--remote-auth-token-env"
+            | b"--local-provider" => true,
+            b"--strict-config"
+            | b"--oss"
+            | b"--cloud"
+            | b"--search"
+            | b"--no-alt-screen"
+            | b"--no-daemon"
+            | b"--approve-for-me"
+            | b"--dangerously-bypass-approvals-and-sandbox"
+            | b"--dangerously-bypass-hook-trust"
+            | b"--worktree" => false,
+            _ => return false,
+        };
+        if takes_value && name == arg {
+            args.next();
+        }
+    }
+    false
 }
 
 /// Parse the fields after the command name, which can hold spaces and parentheses.
@@ -142,6 +223,21 @@ fn link_text(path: &Path) -> io::Result<String> {
         .into_os_string()
         .into_string()
         .map_err(|_| malformed())
+}
+
+fn ids(status: &str, field: &str) -> io::Result<[u32; 2]> {
+    let mut values = status
+        .lines()
+        .find_map(|line| line.strip_prefix(field))
+        .ok_or_else(malformed)?
+        .split_whitespace();
+    let mut next = || {
+        values
+            .next()
+            .and_then(|id| id.parse().ok())
+            .ok_or_else(malformed)
+    };
+    Ok([next()?, next()?])
 }
 
 fn malformed() -> io::Error {

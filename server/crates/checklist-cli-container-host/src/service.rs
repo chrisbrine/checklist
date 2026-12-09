@@ -8,12 +8,12 @@
 
 mod peer;
 pub mod serving;
+mod workspace;
 
 use crate::{
     Refusal,
     admission::{Admission, Policy, ProviderKind, admit},
     config::{Config, Issuer},
-    contained,
     container::{LiveContainer, docker_id, inspect_all, members},
     gate::{Gate, Permit},
     passing::receive_stdio,
@@ -25,9 +25,9 @@ use std::{
     collections::BTreeMap,
     io,
     os::{
-        fd::{AsFd, AsRawFd, OwnedFd},
+        fd::{AsFd, OwnedFd},
         unix::{
-            fs::{FileTypeExt, MetadataExt, PermissionsExt},
+            fs::{FileTypeExt, PermissionsExt},
             net::{UnixListener, UnixStream},
         },
     },
@@ -57,19 +57,17 @@ pub struct Channel {
     pub provider: ProviderKind,
     /// The issuer name for this container and provider.
     pub issuer: String,
-    /// The approved workspace root that is the provider's working directory.
-    pub workspace: String,
+    workspace: Option<workspace::Workspace>,
     /// The shim's stdin, which carries the provider's MCP requests.
     pub requests: Stdio,
     /// The shim's stdout, which carries replies to the provider.
     pub replies: Stdio,
     shim: (i32, Stat),
     parent: (i32, Stat),
+    user: (u32, u32),
     ends: [peer::End; 2],
     net: OwnedFd,
     proc: PathBuf,
-    /// The device and inode of the workspace root that admission matched.
-    workspace_id: (u64, u64),
 }
 
 impl Channel {
@@ -216,6 +214,7 @@ impl Host {
         let providers = self.config.provider_paths();
         let policy = Policy {
             uid: self.config.uid,
+            gid: self.config.gid,
             shims: &self.shims,
             providers: &providers,
         };
@@ -247,19 +246,18 @@ impl Host {
             container: admission.container.clone(),
             provider: admission.provider,
             issuer: issuer.name.clone(),
-            workspace: String::new(),
+            workspace: None,
             requests,
             replies,
             shim: admission.shim,
             parent: admission.parent,
+            user: (self.config.uid, self.config.gid),
             ends,
             net,
             proc: self.proc.clone(),
-            workspace_id: (0, 0),
         };
         channel.recheck()?;
-        (channel.workspace, channel.workspace_id) =
-            workspace(&self.proc, admission.parent.0, issuer)?;
+        channel.workspace = workspace::select(&self.proc, admission, issuer)?;
         admission.recheck(&self.proc)?;
         Ok(channel)
     }
@@ -296,26 +294,6 @@ impl Drop for Slot<'_> {
         {
             *count = count.saturating_sub(1);
         }
-    }
-}
-
-/// The provider's working directory must be exactly one approved workspace root. The
-/// result is that root and its device and inode.
-fn workspace(proc: &Path, provider: i32, issuer: &Issuer) -> Result<(String, (u64, u64)), Refusal> {
-    let process = Process::new(proc, provider);
-    let cwd = std::fs::metadata(proc.join(provider.to_string()).join("cwd"))?;
-    let root = process.root();
-    let same = |path: &&String| match contained::open_dir(&root, path) {
-        Ok(dir) => peer::identity(dir.as_raw_fd()).is_ok_and(|id| id == (cwd.dev(), cwd.ino())),
-        Err(error) => {
-            eprintln!("checklist-container-host: workspace {path} does not open: {error}");
-            false
-        }
-    };
-    let mut matches = issuer.workspaces.iter().filter(same);
-    match (matches.next(), matches.next()) {
-        (Some(path), None) => Ok((path.clone(), (cwd.dev(), cwd.ino()))),
-        _ => Err(Refusal::NoWorkspace),
     }
 }
 

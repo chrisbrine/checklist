@@ -235,11 +235,12 @@ async fn icon_lease_revocation_and_clear_fence_existing_capabilities() {
     let agent = reader(&server).await;
     let agent_lease = authorized_lease(&server, &agent, &icon).await;
     server.revoke(&agent, Some(PROJECT)).await;
-    json_response(
+    let (_, refused) = json_response(
         request(&server, &agent, PROJECT, &icon),
-        StatusCode::FORBIDDEN,
+        StatusCode::UNAUTHORIZED,
     )
     .await;
+    assert_eq!(refused["error"]["code"], "UNAUTHENTICATED");
     assert_transfer_refused(&server, &agent_lease).await;
 
     let owner_lease = authorized_lease(&server, owner, &icon).await;

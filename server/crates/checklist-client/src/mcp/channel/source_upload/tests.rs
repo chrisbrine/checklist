@@ -1,9 +1,10 @@
-use super::{Digest, File, StagedCapture};
+use super::{CaptureFailure, Digest, SOURCE_LIMIT, StagedCapture, StagedFile};
 use serde_json::json;
-use std::{io::Seek, time::Duration};
+use std::{fs::File, io::Seek, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     net::TcpListener,
+    sync::Semaphore,
     time::timeout,
 };
 
@@ -70,11 +71,14 @@ async fn staged_upload_streams_exact_bytes_and_length() {
     let mut offset_probe = file.try_clone().unwrap();
     let digest = Digest::hash(FIXTURE);
     let details = json!({"bytes": FIXTURE.len(), "archive_sha256": digest});
+    let capacity = Arc::new(Semaphore::new(1));
+    let file = StagedFile::new(file, Arc::clone(&capacity).try_acquire_owned().unwrap());
     let staged = StagedCapture::from_file(file, details)
         .unwrap_or_else(|_| panic!("fixture did not match its staging metadata"));
     let client = reqwest::Client::builder().no_proxy().build().unwrap();
     let (put, _) = staged.into_upload(client.put(url));
     let request = put.build().unwrap();
+    assert!(capacity.try_acquire().is_err());
     let offset_before_send = offset_probe.stream_position().unwrap();
     let streamed = request.body().is_some_and(|body| body.as_bytes().is_none());
 
@@ -85,6 +89,11 @@ async fn staged_upload_streams_exact_bytes_and_length() {
     .expect("loopback upload timed out");
 
     assert_eq!(response.unwrap().status(), reqwest::StatusCode::NO_CONTENT);
+    assert!(
+        timeout(Duration::from_secs(5), capacity.acquire())
+            .await
+            .is_ok()
+    );
     assert_eq!(offset_before_send, 0, "archive was read before sending");
     assert!(streamed, "PUT body was buffered");
 }
@@ -118,4 +127,39 @@ async fn receive_upload(listener: TcpListener) {
         .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
         .await
         .unwrap();
+}
+
+/// A sparse archive of `size` bytes. The path is removed at once; the handle
+/// keeps the file, so the test writes no real data to the disk.
+fn sparse_archive(size: u64) -> File {
+    let path =
+        std::env::temp_dir().join(format!("checklist-source-limit-{}", uuid::Uuid::new_v4()));
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .unwrap();
+    std::fs::remove_file(&path).unwrap();
+    file.set_len(size).unwrap();
+    file
+}
+
+fn stage_sparse(size: u64) -> Result<StagedCapture, CaptureFailure> {
+    let details = json!({"bytes": size, "archive_sha256": Digest::hash(b"fixture")});
+    let permit = Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap();
+    StagedCapture::from_file(StagedFile::new(sparse_archive(size), permit), details)
+}
+
+#[test]
+fn source_limit_is_one_gibibyte() {
+    assert_eq!(SOURCE_LIMIT, 1_073_741_824);
+    for size in [600 * 1024 * 1024, SOURCE_LIMIT] {
+        let staged = stage_sparse(size).unwrap_or_else(|_| panic!("{size} bytes refused"));
+        assert_eq!(staged.size, size);
+    }
+    assert!(matches!(
+        stage_sparse(SOURCE_LIMIT + 1),
+        Err(CaptureFailure::Refused(code)) if code == "SOURCE_LIMIT_EXCEEDED"
+    ));
 }

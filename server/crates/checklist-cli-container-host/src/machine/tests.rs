@@ -7,6 +7,8 @@ use std::{
 };
 use uuid::Uuid;
 
+pub(crate) mod signing;
+
 const WORKSPACE: &str = "/workspaces/project";
 const SCOPE: &str = "codex_container";
 
@@ -42,7 +44,7 @@ fn one_workspace() -> Value {
 }
 
 /// An owned scratch state directory, removed when the test ends.
-struct State(PathBuf);
+pub(crate) struct State(PathBuf);
 
 impl State {
     fn new(record: &Value) -> Self {
@@ -61,6 +63,10 @@ impl State {
 
     fn raw(&self) -> Value {
         serde_json::from_slice(&fs::read(self.0.join(FILE)).unwrap()).unwrap()
+    }
+
+    pub(crate) fn open(&self) -> MachineStore {
+        MachineStore::open(&self.0).unwrap()
     }
 }
 

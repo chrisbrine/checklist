@@ -99,7 +99,7 @@ Both the archive digest and source catalog digest survive in the review target.
 Submit and review take a short exact-version reader hold under the ticket and
 object fences, then verify the backend stream outside the database transaction.
 The workflow rechecks the held locator and availability before accepting the target.
-Each capture is bounded by the existing 500 MiB object limit and 20,000 paths.
+Each capture is bounded by the `source_capture` object limit of 1 GiB and 50,000 paths. Every other object kind keeps 500 MiB (project icons 5 MiB).
 
 ### Serving path
 

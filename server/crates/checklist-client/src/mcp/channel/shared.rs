@@ -1,9 +1,9 @@
 use super::*;
 
-/// MCP state for one proven thread. The host selects this entry for the
-/// current call before entering the normal broker dispatch path.
+/// MCP state for one proven thread, selected by the host before dispatch.
 pub struct SharedEnrollment {
-    enrolled: Enrollment,
+    /// The enrollment that this entry serves: its session and generation. Read only.
+    pub enrolled: Enrollment,
     source: Option<Arc<dyn SourceCapture>>,
     mcp: Mcp,
     refresh_at: Instant,
@@ -21,9 +21,7 @@ impl SharedEnrollment {
         }
     }
 
-    /// Enroll `binding` for a host that serves several conversations on one channel.
-    /// `source` stages local files for `attachment_add` and `project_icon_import`;
-    /// without it, a call with a `path` returns `FILE_ACCESS_REQUIRED`.
+    /// Enroll one conversation on a shared channel with optional local file staging.
     pub async fn enroll(
         machine: &Machine,
         binding: &BrokerBinding,
@@ -45,13 +43,14 @@ impl SharedEnrollment {
     ) -> Option<Vec<Value>> {
         let deadline = Instant::now() + REFRESH_BUDGET;
         let mut check = LiveBinding::new(self.source.as_ref(), verify);
-        timeout_at(
-            deadline,
-            super::super::catalog::tool_definitions(&mut self.mcp, deadline, &mut check),
-        )
-        .await
-        .ok()?
-        .ok()
+        let discover = super::super::catalog::tool_definitions(&mut self.mcp, deadline, &mut check);
+        let mut tools = timeout_at(deadline, discover).await.ok()?.ok()?;
+        if let Some(source) = &self.source
+            && source::source_enabled(&self.enrolled.binding, source.as_ref())
+        {
+            tools.push(source::source_tool());
+        }
+        Some(tools)
     }
 
     pub async fn exchange(

@@ -1,3 +1,4 @@
+mod container;
 mod result;
 use super::{
     AuthError, DeliveryResult, DesktopProvider, LeaseAction, Recipient, RelayResult, Target,
@@ -11,6 +12,7 @@ use checklist_store_core::{Error, mark_external};
 use checklist_store_events::{EventDraft, finish_transaction};
 use checklist_store_queues::{Job, enqueue_job};
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
+pub use container::container_result;
 pub(super) use result::delivery_event;
 use result::record_result;
 use serde_json::{Value, json};

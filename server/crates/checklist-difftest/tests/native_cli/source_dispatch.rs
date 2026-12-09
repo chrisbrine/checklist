@@ -15,7 +15,7 @@ use ring::{
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
 };
 use serde_json::{Value, json};
-use std::{fs::File, io, net::TcpListener, sync::Arc, time::Duration};
+use std::{io, net::TcpListener, sync::Arc, time::Duration};
 use tokio::{
     io::{BufReader, duplex, split},
     time::{Instant, timeout},
@@ -27,7 +27,7 @@ use uuid::Uuid;
 struct NoSourceProduction;
 
 impl channel::SourceCapture for NoSourceProduction {
-    fn stage(&self, _: &[String], _: Instant) -> io::Result<(File, Value)> {
+    fn stage(&self, _: &[String], _: Instant) -> io::Result<(channel::StagedFile, Value)> {
         panic!("an invalid selection must not reach staging");
     }
 

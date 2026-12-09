@@ -11,7 +11,8 @@ use checklist_client::{
     commands::{
         Attestor, BrokerBinding, Installation, Machine, MachineHost, Server,
         mcp::channel::{
-            ChannelOptions, SourceCapture, read_frame, read_value, serve_with_workspace_and_source,
+            ChannelOptions, SourceCapture, StagedFile, read_frame, read_value,
+            serve_with_workspace_and_source,
         },
         validate_origin,
     },
@@ -117,7 +118,7 @@ impl BrokerSource {
 }
 
 impl SourceCapture for BrokerSource {
-    fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(std::fs::File, Value)> {
+    fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
         // A timed-out blocking task may still be unwinding a Git scan.
         let _staging = self
             .staging
@@ -133,7 +134,7 @@ impl SourceCapture for BrokerSource {
             self.verify_staging()
         })?;
         Ok((
-            file,
+            file.into(),
             serde_json::to_value(capture).map_err(io::Error::other)?,
         ))
     }
@@ -143,7 +144,7 @@ impl SourceCapture for BrokerSource {
         path: &str,
         limit: u64,
         deadline: Instant,
-    ) -> io::Result<(std::fs::File, u64, String)> {
+    ) -> io::Result<(StagedFile, u64, String)> {
         let _staging = self
             .staging
             .try_lock()
@@ -160,7 +161,8 @@ impl SourceCapture for BrokerSource {
                 .map_err(|_| io::Error::other("FILE_ACCESS_REQUIRED"))?
         })?;
         self.verify_staging()?;
-        Ok(staged)
+        let (file, size, sha256) = staged;
+        Ok((file.into(), size, sha256))
     }
 
     fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value> {

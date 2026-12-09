@@ -268,9 +268,7 @@ impl Source {
         match hint {
             Some(hint) => frame
                 .event("delivery")
-                .json_data(serde_json::json!({
-                    "recipient_session_id":hint.recipient_session_id, "message_id":hint.message_id,
-                }))
+                .json_data(hint.payload())
                 .map_err(io::Error::other),
             None => Ok(frame.event("ready").data("{}")),
         }

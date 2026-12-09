@@ -1,8 +1,12 @@
 use super::{AuthError, IdentityService};
+use checklist_domain::communication::container_relay::Outcome;
 use checklist_domain::identity::{Audience, MachineHost};
 use checklist_store_core::{Error, Lane};
 use checklist_store_identity::host_report::report_machine_host;
-use checklist_store_native_service::desktop_observations::{hint_page, hint_target, inactive_hint};
+use checklist_store_native_service::desktop_observations::{
+    HintFor, container_result, hint_page, hint_target, inactive_hint,
+};
+use serde_json::Value;
 use uuid::Uuid;
 
 pub use checklist_store_native_service::desktop_observations::{
@@ -93,10 +97,44 @@ impl IdentityService {
         let (mut tx, subject) = self
             .authenticate_transaction(bearer, Audience::Machine)
             .await?;
-        let target = hint_target(&mut tx, subject.issuer_id(), (session, message)).await?;
+        let target = hint_target(
+            &mut tx,
+            subject.issuer_id(),
+            session,
+            HintFor::Message(message),
+        )
+        .await?;
         tx.commit().await.map_err(Error::from)?;
         let (context, policy) = self.desktop_context(bearer, &target, true).await?;
         inactive_hint(context, &target, message, &policy).await
+    }
+
+    pub(super) async fn container_delivery_result(
+        &self,
+        bearer: &str,
+        delivery: Uuid,
+        (session, generation): (Uuid, i64),
+        outcome: Outcome,
+    ) -> Result<Value, AuthError> {
+        if session.is_nil() || generation < 1 {
+            return Err(Error::InvalidInput.into());
+        }
+        let (mut tx, subject) = self
+            .authenticate_transaction(bearer, Audience::Machine)
+            .await?;
+        let target = hint_target(
+            &mut tx,
+            subject.issuer_id(),
+            session,
+            HintFor::Delivery(delivery),
+        )
+        .await?;
+        if target.recipient_generation != generation {
+            return Err(Error::Unauthorized.into());
+        }
+        tx.commit().await.map_err(Error::from)?;
+        let (context, policy) = self.desktop_context(bearer, &target, true).await?;
+        container_result(context, &target, delivery, outcome, &policy).await
     }
 }
 

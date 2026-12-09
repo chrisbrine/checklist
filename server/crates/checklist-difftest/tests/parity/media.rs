@@ -17,14 +17,12 @@ const CAPS: &[&str] = &[
     "media_type_create",
     "media_round_create",
     "media_round_get",
-    "media_item_create",
     "media_intake_preview",
     "media_intake_get",
     "media_intake_revise",
     "media_intake_confirm",
     "media_intake_capture",
     "media_round_publish",
-    "media_decide",
 ];
 
 mod authoring;

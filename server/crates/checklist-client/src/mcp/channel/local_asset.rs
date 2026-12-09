@@ -2,16 +2,15 @@ use super::super::{
     Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size, tool_error,
     unknown_outcome,
 };
-use super::SourceCapture;
 use super::source::{CaptureFailure, receipt_failure, refusal, stage_failure};
 use super::source_upload::{complete_upload, transfer_request, upload_command};
+use super::{SourceCapture, StagedFile};
 use crate::commands::{BrokerBinding, Digest, Error, Session, canonical_id};
 use checklist_domain::identity::{capability_allows as allows, identifier_valid};
 use reqwest::{StatusCode, header};
 use serde_json::{Map, Value, json};
 use std::{
     collections::VecDeque,
-    fs::File,
     io::{self, Read, Seek},
     sync::{Arc, Mutex},
 };
@@ -313,7 +312,7 @@ impl LocalInput {
         &self,
         asset: Asset,
         session: &Session,
-        (file, size, digest): (File, u64, Digest),
+        (file, size, digest): (StagedFile, u64, Digest),
         check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
     ) -> Result<(String, String), CaptureFailure> {
         let kind = match asset {
@@ -349,7 +348,7 @@ impl LocalInput {
             .ok_or_else(|| refusal("ASSET_UPLOAD_REFUSED"))?;
         let request = transfer_request(session, &data["transfer"], size, digest)?
             .header(header::CONTENT_LENGTH, size)
-            .body(tokio::fs::File::from_std(file));
+            .body(file.into_body());
         if !check
             .send(crate::commands::send(request))
             .await?
@@ -377,7 +376,7 @@ fn staged_arguments(
     Value::Object(args)
 }
 
-fn check_icon_header(file: &mut File) -> Result<(), CaptureFailure> {
+fn check_icon_header(file: &mut StagedFile) -> Result<(), CaptureFailure> {
     let mut header = [0; 12];
     file.read_exact(&mut header)
         .map_err(|_| refusal("ICON_INVALID_IMAGE"))?;

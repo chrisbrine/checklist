@@ -174,6 +174,8 @@ impl SourceCase<'_> {
         let record = load_under_fence(&self.fixture, task, attempt, capture_id, &verified)
             .await
             .unwrap();
+        assert_eq!(record["binding_scope"], "codex_cli");
+        assert_eq!(record["proof_level"], "isolated");
         let (submitted, missing) = self
             .submit_verified(target, claim, registration, &record, upload_id)
             .await;

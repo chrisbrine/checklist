@@ -17,10 +17,15 @@ use tokio::io::{AsyncRead, AsyncWrite};
 
 impl Channel {
     /// A channel to the container broker over a stream that the host made itself.
-    pub fn from_container_stream(socket: tokio::net::UnixStream, origin: &str) -> Self {
+    pub fn from_container_stream(
+        socket: tokio::net::UnixStream,
+        origin: &str,
+        shared_codex: bool,
+    ) -> Self {
         let mut channel = Self::from_verified_stream(socket, origin);
         channel.resources = false;
         channel.refresh_on_call = true;
+        channel.shared_proof = shared_codex;
         channel
     }
 
@@ -31,6 +36,21 @@ impl Channel {
         let refresh = std::mem::take(&mut self.refresh_catalog);
         refresh || first
     }
+}
+
+/// Complete threadless discovery with only the local connection diagnostic.
+pub async fn run_diagnostics_on(
+    input: impl AsyncRead + Unpin + Send + 'static,
+    output: impl AsyncWrite + Unpin,
+) -> io::Result<()> {
+    serve_on(
+        None,
+        super::DEFAULT_TIMEOUT,
+        Reconnect::disabled(),
+        (input, output),
+        true,
+    )
+    .await
 }
 
 /// Serve MCP on `input` and `output` in place of the process's own stdin and stdout.

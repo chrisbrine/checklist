@@ -13,7 +13,7 @@ use checklist_domain::{
     identity::{Audience, identifier_valid},
 };
 use checklist_store_admission::TransactionWork;
-use checklist_store_communication::messages::{ProtectedMessage, append_protected};
+use checklist_store_communication::messages::{ProtectedMessage, append_protected, health_outcome};
 use checklist_store_core::{Error, Lane, Primary, lock_project_work};
 use checklist_store_events::{EventDraft, finish_transaction};
 use checklist_store_projects::{ReadError, ResourceView, resource_etag};
@@ -297,22 +297,29 @@ async fn close_request(
         return Ok(());
     }
     request.outcome = Some(outcome.into());
-    record_outcome(db, input.project, input.task, id, &request, events).await?;
+    record_outcome(db, (input.project, input.task), id, &request, None, events).await?;
     Ok(())
 }
 
 async fn record_outcome(
     db: &mut PgConnection,
-    project: &str,
-    task: &str,
+    target: (&str, &str),
     id: &str,
     request: &Request,
+    replier: Option<&str>,
     events: &mut Vec<EventDraft>,
 ) -> Result<String, ReadError> {
+    let (project, task) = target;
     let outcome = request.outcome.as_deref().ok_or(Error::Conflict)?;
     write_request(db, project, id, request, events).await?;
     let body = format!("Work health check {id} ended with outcome {outcome}.");
-    notice(db, project, task, &body, events).await
+    match replier {
+        Some(replier) => {
+            let work = health_outcome::append(db, project, task, &body, replier).await?;
+            notice_id(work, events)
+        }
+        None => notice(db, project, task, &body, events).await,
+    }
 }
 
 async fn save(
@@ -410,6 +417,13 @@ async fn notice(
         },
     )
     .await?;
+    notice_id(work, events)
+}
+
+fn notice_id(
+    work: TransactionWork<Value>,
+    events: &mut Vec<EventDraft>,
+) -> Result<String, ReadError> {
     events.extend(work.events);
     Ok(work.outcome["id"]
         .as_str()

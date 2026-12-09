@@ -10,6 +10,12 @@ pub(super) async fn attachment_conditionals(fixture: &Fixture, owner: &Owner, up
         fixture.service.clone(),
         |_, body| Json(body.clone()).into_response(),
         CURSOR_KEY,
+        |_, bytes| {
+            let permits = u32::try_from(bytes.max(1)).ok()?;
+            std::sync::Arc::new(tokio::sync::Semaphore::new(permits as usize))
+                .try_acquire_many_owned(permits)
+                .ok()
+        },
     );
     let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
         .await

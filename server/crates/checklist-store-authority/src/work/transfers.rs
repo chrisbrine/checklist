@@ -9,12 +9,13 @@ use super::{
 use crate::projects::{Fault, id, new_id};
 use checklist_domain::{
     authority::{Scopes, VerifiedFiles},
+    communication::{TRANSFER_NOTICE_KEY, TransferKind, TransferNotice, TransferRecipient},
     triages::WorkEvent,
 };
 use checklist_store_core::Error;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use uuid::Uuid;
 
 #[derive(sqlx::FromRow)]
@@ -112,7 +113,30 @@ pub(super) async fn create_offer(
     details["project_id"] = json!(work.project);
     details["target_session_id"] = json!(target.session);
     details["state"] = json!("offered");
+    if !child {
+        details[TRANSFER_NOTICE_KEY] = offer_notice(db, work, &target, &details).await?;
+    }
     Ok(details)
+}
+
+async fn offer_notice(
+    db: &mut PgConnection,
+    work: &Work<'_>,
+    target: &Binding,
+    offer: &Value,
+) -> Result<Value> {
+    let label = work.actor.display(db, work.project).await?;
+    let body = format!(
+        "{label} offered you the handoff of this ticket's implementation claim (offer {}). Summary: {}\nAccept it with work_handoff_accept to take over the claim.",
+        offer["id"].as_str().unwrap_or_default(),
+        offer["summary"].as_str().unwrap_or_default()
+    );
+    let recipient = TransferRecipient {
+        session_id: target.session.clone(),
+        generation: target.generation,
+        attempt_id: None,
+    };
+    notice(work, TransferKind::HandoffOffer, vec![recipient], body)
 }
 
 async fn require_child_capacity(
@@ -184,13 +208,13 @@ pub(super) async fn accept(
     );
     let mut value = claims::claim_view(work, &attempt, &scopes, token);
     if !child {
-        value["handoff_notices"] = notice(
-            db,
+        let recipients = holders(work, &[source]);
+        value[TRANSFER_NOTICE_KEY] = notice(
             work,
-            &[source],
-            "Handoff accepted. Your earlier implementation claim ended.",
-        )
-        .await?;
+            TransferKind::HandoffAccept,
+            recipients,
+            "Handoff accepted. Your earlier implementation claim ended.".into(),
+        )?;
     }
     Ok(value)
 }
@@ -256,63 +280,39 @@ async fn set_agent_preference(
     Ok(())
 }
 
-async fn notice(
-    db: &mut PgConnection,
+/// Record the notice in the reply. The runtime delivers it through the
+/// protected communication writer in the same transaction.
+fn notice(
     work: &Work<'_>,
-    prior: &[Attempt],
-    body: &str,
+    kind: TransferKind,
+    recipients: Vec<TransferRecipient>,
+    body: String,
 ) -> Result<Value> {
-    let mut recipients = BTreeMap::<String, (i64, &str, Option<&str>)>::new();
-    for old in prior {
-        if let (Some(session), Some(generation)) = (&old.session, old.generation)
-            && session != &work.actor.issuer
-        {
-            recipients.insert(session.clone(), (generation, "holder", Some(&old.id)));
-        }
-    }
-    let orchestrator: Option<(String, i64)> = sqlx::query_as(
-        "SELECT o.session_id::text,o.authorization_generation::bigint
-         FROM checklist.triage_memberships m JOIN checklist.triage_orchestrations o
-           ON o.project_id=m.project_id AND o.triage_id=m.triage_id
-         WHERE m.project_id=$1 AND m.task_id=$2 AND m.exited_at IS NULL AND o.ended_at IS NULL AND o.state='active'",
-    ).bind(work.project).bind(work.task).fetch_optional(&mut *db).await?;
-    if let Some((session, generation)) =
-        orchestrator.filter(|(session, _)| session != &work.actor.issuer)
-    {
-        recipients
-            .entry(session)
-            .or_insert((generation, "triage_orchestrator", None));
-    }
-    let message = new_id();
-    let mut eligible = Vec::new();
-    for (session, (generation, role, attempt)) in &recipients {
-        match super::binding(db, work.project, session).await {
-            Ok(binding) if binding.generation == *generation => {
-                eligible.push((session, generation, role, attempt))
-            }
-            Ok(_) | Err(Fault::Rule(..)) => {}
-            Err(error) => return Err(error),
-        }
-    }
-    checklist_store_core::lock_record_order(db).await?;
-    sqlx::query(
-        "INSERT INTO checklist.messages(project_id,id,revision,task_id,author,author_session_id,
-          author_kind,origin,kind,effective_audience,body,created_at,details)
-         VALUES ($1,$2,1,$3,$4,$5,'worker','agent','note','all',$6,statement_timestamp(),'{\"work_role_change\":true}')",
-    ).bind(work.project).bind(&message).bind(work.task).bind(&work.actor.principal)
-      .bind(&work.actor.issuer).bind(body).execute(&mut *db).await?;
-    let mut deliveries = Vec::new();
-    for (session, generation, role, attempt) in eligible {
-        let id = new_id();
-        sqlx::query(
-            "INSERT INTO checklist.deliveries(project_id,id,revision,message_id,recipient_session_id,
-             recipient_generation,recipient_attempt_id,recipient_role,state,created_at,external_outcome)
-             VALUES ($1,$2,1,$3,$4,$5,$6,$7,'queued',statement_timestamp(),'never_dispatched')",
-        ).bind(work.project).bind(&id).bind(&message).bind(session).bind(*generation)
-          .bind(*attempt).bind(*role).execute(&mut *db).await?;
-        deliveries.push(json!({"delivery_id":id,"recipient_session_id":session,"recipient_generation":generation,"state":"queued"}));
-    }
-    Ok(json!([{"message_id":message,"deliveries":deliveries}]))
+    let notice = TransferNotice {
+        kind,
+        project_id: work.project.to_owned(),
+        task_id: work.task.to_owned(),
+        body,
+        author: work.actor.principal.clone(),
+        author_session_id: work.actor.issuer.clone(),
+        author_generation: work.actor.generation,
+        recipients,
+    };
+    Ok(serde_json::to_value(notice).map_err(|_| Error::InvalidInput)?)
+}
+
+fn holders(work: &Work<'_>, prior: &[Attempt]) -> Vec<TransferRecipient> {
+    prior
+        .iter()
+        .filter(|old| old.session.as_deref() != Some(work.actor.issuer.as_str()))
+        .filter_map(|old| {
+            Some(TransferRecipient {
+                session_id: old.session.clone()?,
+                generation: old.generation?,
+                attempt_id: Some(old.id.clone()),
+            })
+        })
+        .collect()
 }
 
 async fn encode_delegation(

@@ -1,5 +1,8 @@
 use super::*;
 
+#[path = "health_reply_delivery.rs"]
+mod health_reply_delivery;
+
 pub(crate) async fn pickup_response_and_wait() {
     let case = Case::new().await;
     let agent = case.agent().await;

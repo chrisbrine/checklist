@@ -1,4 +1,5 @@
 //! Exact enrolled desktop targets and native observation wire records.
+use checklist_domain::communication::container_relay::Outcome;
 use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use serde::{Deserialize, Serialize};
@@ -132,6 +133,20 @@ pub struct DeliveryResult {
     pub lease: Uuid,
     pub intent: Uuid,
     pub result: RelayResult,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum HostDeliveryResult {
+    Desktop {
+        target: Target,
+        effect: DeliveryResult,
+    },
+    Container {
+        recipient_session_id: Uuid,
+        recipient_generation: i64,
+        container_result: Outcome,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]

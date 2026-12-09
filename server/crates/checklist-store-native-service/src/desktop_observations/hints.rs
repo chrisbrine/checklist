@@ -1,7 +1,7 @@
 mod inactive;
 use checklist_store_core::Error;
 use checklist_store_routing::routing::{ReplyGrant, check_delivery_recipient};
-pub use inactive::{hint_target, inactive_hint};
+pub use inactive::{HintFor, hint_target, inactive_hint};
 use sqlx::PgConnection;
 
 const PAGE_SIZE: i64 = 1;
@@ -10,6 +10,20 @@ pub struct DeliveryHint {
     pub recipient_session_id: String,
     pub message_id: String,
     pub authority: HintAuthority,
+    wake: Option<serde_json::Value>,
+}
+
+impl DeliveryHint {
+    pub fn payload(&self) -> serde_json::Value {
+        let mut payload = serde_json::json!({
+            "recipient_session_id": self.recipient_session_id,
+            "message_id": self.message_id,
+        });
+        if let Some(wake) = &self.wake {
+            payload["wake"] = wake.clone();
+        }
+        payload
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -47,6 +61,7 @@ struct HintRow {
     project: String,
     generation: i64,
     grant: Option<serde_json::Value>,
+    wake: Option<serde_json::Value>,
 }
 
 /// Use the same post-commit event order as the application activity stream.
@@ -93,6 +108,7 @@ pub async fn hint_page(
                 recipient_session_id: row.recipient_session_id,
                 message_id: row.message_id,
                 authority,
+                wake: row.wake,
             },
         ));
     }

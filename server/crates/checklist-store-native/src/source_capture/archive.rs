@@ -2,7 +2,7 @@ use super::{FORMAT, id, object_error, positive, rule, sha, uuid};
 use checklist_domain::identity::Digest;
 use checklist_object_operations::{
     backend::{Locator, Maintenance, ObjectProof},
-    versions::{MAX_OBJECT_BYTES, lock_ticket, removing},
+    versions::{Kind, lock_ticket, removing},
 };
 use checklist_store_projects::ReadError;
 use serde_json::Value;
@@ -22,7 +22,7 @@ impl Archive {
     fn from_record(record: &Value) -> Result<Self, ReadError> {
         let stale = |_| rule("EVIDENCE_STALE");
         let bytes = positive(&record["bytes"]).map_err(stale)?;
-        if bytes as u64 > MAX_OBJECT_BYTES {
+        if bytes as u64 > Kind::SourceCapture.max_bytes() {
             return Err(rule("EVIDENCE_STALE"));
         }
         Ok(Self {

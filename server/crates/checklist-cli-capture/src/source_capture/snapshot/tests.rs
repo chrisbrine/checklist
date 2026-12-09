@@ -10,6 +10,8 @@ use std::{
 };
 use uuid::Uuid;
 
+mod pinned;
+
 struct Fixture {
     base: PathBuf,
     repo: PathBuf,
@@ -183,7 +185,7 @@ fn captures_dirty_file_and_staged_directory_replacements() {
 
     let workspace = BoundWorkspace::from_observed_root(&fixture.repo, &fixture.binding()).unwrap();
     let mut archive = Vec::new();
-    capture(&workspace, &[], &mut archive, || Ok(())).unwrap();
+    capture(&workspace, &[], &mut archive, || Ok(()), Git::select).unwrap();
     let (_, index) = catalog(&archive);
     let files = &index["files"];
     for path in ["file-to-dir", "dir-to-file/deep/child"] {
@@ -206,7 +208,7 @@ fn captures_dirty_file_and_staged_directory_replacements() {
     .unwrap();
     symlink("file-to-dir", fixture.repo.join("dir-to-file")).unwrap();
     assert_eq!(
-        capture(&workspace, &[], io::sink(), || Ok(()))
+        capture(&workspace, &[], io::sink(), || Ok(()), Git::select)
             .err()
             .unwrap()
             .to_string(),
@@ -223,7 +225,7 @@ fn replay_counts_offsets_and_hashes_equal_length_file_changes() {
     let root = open_root(&fixture.repo).unwrap();
     let git = Git::select().unwrap();
     let replay = || {
-        let mut writer = replay_writer();
+        let mut writer = replay_writer(MAX_BYTES);
         let index = scan(&root, &git, &[], &mut writer).unwrap();
         assert!(writer.hash.is_none());
         assert_eq!(writer.bytes, MAGIC.len() as u64 + 12);
@@ -346,7 +348,7 @@ fn refuses_escaped_paths_links_and_replaced_roots() {
         outside.join("outside.txt").display().to_string(),
     ] {
         assert_eq!(
-            capture(&workspace, &[path], io::sink(), || Ok(()))
+            capture(&workspace, &[path], io::sink(), || Ok(()), Git::select)
                 .err()
                 .unwrap()
                 .to_string(),
@@ -364,12 +366,13 @@ fn refuses_escaped_paths_links_and_replaced_roots() {
             &workspace,
             &["ancestor/outside.txt".into()],
             io::sink(),
-            || Ok(())
+            || Ok(()),
+            Git::select,
         )
         .is_err()
     );
     assert_eq!(
-        capture(&workspace, &[], io::sink(), || Ok(()))
+        capture(&workspace, &[], io::sink(), || Ok(()), Git::select)
             .err()
             .unwrap()
             .to_string(),
@@ -379,10 +382,56 @@ fn refuses_escaped_paths_links_and_replaced_roots() {
     fs::create_dir(&fixture.repo).unwrap();
     assert!(BoundWorkspace::from_observed_root(&fixture.repo, &binding).is_err());
     assert_eq!(
-        capture(&workspace, &[], io::sink(), || Ok(()))
+        capture(&workspace, &[], io::sink(), || Ok(()), Git::select)
             .err()
             .unwrap()
             .to_string(),
         "ROOT_MISMATCH"
     );
+}
+
+#[test]
+fn source_limits_match_the_owner_values() {
+    assert_eq!(MAX_BYTES, 1_073_741_824);
+    assert_eq!(MAX_FILES, 50_000);
+}
+
+#[test]
+fn archive_limit_counts_every_byte_at_the_boundary() {
+    let mut writer = ArchiveWriter {
+        destination: Vec::new(),
+        hash: None,
+        bytes: 0,
+        limit: 8,
+    };
+    writer.write_all(b"12345678").unwrap();
+    let over = writer.write(b"9").unwrap_err();
+    assert_eq!(over.to_string(), "SOURCE_LIMIT_EXCEEDED");
+    assert_eq!(writer.destination, b"12345678");
+
+    // A file that fills the remaining space fits. One byte more is refused before it is read.
+    let fixture = Fixture::new();
+    fixture.put("exact", b"abcd");
+    fixture.put("over", b"abcde");
+    let root = open_root(&fixture.repo).unwrap();
+    let limit = MAGIC.len() as u64 + 4;
+    let mut writer = replay_writer(limit);
+    let entry = capture_entry(&root, "exact", false, &mut writer).unwrap();
+    assert!(matches!(entry, Entry::File { size: 4, .. }));
+    assert_eq!(writer.bytes, limit);
+    let mut writer = replay_writer(limit);
+    let over = capture_entry(&root, "over", false, &mut writer)
+        .err()
+        .unwrap();
+    assert_eq!(over.to_string(), "SOURCE_LIMIT_EXCEEDED");
+    assert_eq!(writer.bytes, MAGIC.len() as u64);
+}
+
+#[test]
+fn file_limit_refuses_one_record_past_the_boundary() {
+    let at_limit = "a\0".repeat(MAX_FILES);
+    assert_eq!(records(at_limit.as_bytes()).unwrap().count(), MAX_FILES);
+    let over = format!("{at_limit}a\0");
+    let refused = records(over.as_bytes()).err().unwrap();
+    assert_eq!(refused.to_string(), "SOURCE_LIMIT_EXCEEDED");
 }

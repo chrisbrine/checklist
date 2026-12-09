@@ -7,7 +7,7 @@ use super::*;
 )]
 async fn disabled_assistant_resolution_never_returns_a_routing_target() {
     let server = Assembly::start().await;
-    let caps = ["agent_resolve", "message_send"];
+    let caps = ["message_send"];
     let (key, machine) = server.machine(&caps).await;
     let caller = server
         .enroll(

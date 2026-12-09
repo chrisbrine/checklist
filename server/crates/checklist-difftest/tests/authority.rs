@@ -33,6 +33,11 @@ async fn takeover_and_handoff() {
 }
 
 #[tokio::test]
+async fn takeover_and_handoff_notices_use_the_protected_writer() {
+    scenarios::transfer_notices().await;
+}
+
+#[tokio::test]
 async fn exact_generation_and_recovery() {
     check("recovery", scenarios::recovery().await);
 }
@@ -65,4 +70,9 @@ async fn exact_replay_and_fenced_history() {
 #[tokio::test]
 async fn remap_rechecks_before_claim_and_signed_owner_can_claim() {
     scenarios::remap_and_owner().await;
+}
+
+#[tokio::test]
+async fn handoff_offer_from_child_notifies_the_root_orchestrator_once() {
+    scenarios::child_offer_notifies_root_orchestrator().await;
 }

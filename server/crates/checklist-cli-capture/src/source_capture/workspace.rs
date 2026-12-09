@@ -49,6 +49,25 @@ impl BoundWorkspace {
         })
     }
 
+    /// Call in an unprivileged staging helper after its trusted parent proved
+    /// that `path` is the admitted workspace with this (device, inode) pin.
+    /// The parent owns the binding check; this checks only the path and pin.
+    #[cfg(target_os = "linux")]
+    pub fn from_pinned_root(path: &Path, pin: (u64, u64)) -> io::Result<Self> {
+        if path.parent().is_none() {
+            return Err(refused("ROOT_MISMATCH"));
+        }
+        let descriptor = super::paths::open_git_root(path)?;
+        if identity(&descriptor)? != pin {
+            return Err(refused("ROOT_MISMATCH"));
+        }
+        Ok(Self {
+            path: path.into(),
+            descriptor,
+            pin,
+        })
+    }
+
     /// Confirm that the observed path still resolves to the pinned workspace root.
     pub fn verify(&self) -> io::Result<()> {
         if identity(&open_root(&self.path)?)? != self.pin {

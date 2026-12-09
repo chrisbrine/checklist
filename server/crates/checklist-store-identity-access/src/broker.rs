@@ -8,6 +8,7 @@ use super::{AuthError, Challenge, Credentials, IdentityService};
 use checklist_domain::identity::{
     Audience, BrokerBinding, ConversationProofTarget, Digest, MachineHost, decode_secret,
 };
+use checklist_store_communication::messages::carry_generation;
 use checklist_store_core::{Error, Lane, mark_semantic};
 use checklist_store_events::{EventDraft, finish_transaction};
 pub use checklist_store_identity::broker::{AgentEnroll, SetupChallenge, SetupFinish};
@@ -350,7 +351,11 @@ async fn reconcile_enrollment(
 ) -> Result<Vec<EventDraft>, Error> {
     match (fences, authority_change) {
         (Some(fences), Some(change)) => {
-            checklist_store_triage::reconcile_session_authority(
+            let rotated = matches!(
+                change,
+                checklist_store_triage::SessionAuthorityChange::Reenrolled { .. }
+            );
+            let mut events = checklist_store_triage::reconcile_session_authority(
                 db,
                 &fences,
                 checklist_store_triage::WorkAttribution {
@@ -360,7 +365,13 @@ async fn reconcile_enrollment(
                 },
                 change,
             )
-            .await
+            .await?;
+            if rotated {
+                // Same native conversation, new generation: queued notes follow it.
+                let (id, generation) = session;
+                events.extend(carry_generation(db, id, generation).await?);
+            }
+            Ok(events)
         }
         (None, None) => Ok(Vec::new()),
         _ => Err(Error::Conflict),

@@ -2,7 +2,10 @@
 //! provider: its root is `/`, so the workspace is a host path.
 
 use super::*;
+use crate::machine::tests::signing::issuer;
 use std::fs;
+
+mod root;
 
 fn own() -> (i32, Stat) {
     let pid = i32::try_from(std::process::id()).unwrap();
@@ -23,8 +26,29 @@ fn stager(identity: impl FnOnce(&fs::Metadata) -> (u64, u64)) -> Option<(Stager,
     fs::create_dir_all(root.join("workspace")).unwrap();
     let pinned = identity(&fs::metadata(root.join("workspace")).unwrap());
     let path = root.join("workspace").to_str().unwrap().to_owned();
-    let stager = Stager::new(PathBuf::from("/proc"), own(), (&path, pinned)).unwrap();
+    let (state, _) = issuer();
+    let store = Arc::new(state.open());
+    // SAFETY: getuid and getgid have no preconditions.
+    let user = unsafe { (libc::getuid(), libc::getgid()) };
+    let stager = Stager::new(
+        PathBuf::from("/proc"),
+        own(),
+        "none",
+        (&path, pinned),
+        user,
+        store,
+    )
+    .unwrap();
     Some((stager, root))
+}
+
+#[test]
+fn the_pinned_workspace_must_belong_to_the_provider() {
+    let root = File::open(std::env::temp_dir()).unwrap();
+    let owner = root.metadata().unwrap().uid();
+    assert!(check_owner(&root, owner).is_ok());
+    let refusal = check_owner(&root, owner ^ 1).unwrap_err();
+    assert_eq!(refusal.to_string(), "SOURCE_PATH_OUTSIDE_SCOPE");
 }
 
 #[test]
@@ -66,5 +90,44 @@ fn stager_refuses_a_workspace_replaced_after_admission() {
         stager.open_workspace().unwrap_err().to_string(),
         "ROOT_MISMATCH"
     );
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn staging_refuses_a_changed_provider_group_before_opening_the_workspace() {
+    let root = std::env::temp_dir().join(format!("cl-stager-ids-{}", Uuid::new_v4()));
+    let (pid, stat) = own();
+    let provider = root.join(pid.to_string());
+    fs::create_dir_all(&provider).unwrap();
+    fs::copy(format!("/proc/{pid}/stat"), provider.join("stat")).unwrap();
+    let status = provider.join("status");
+    let write_group = |real, effective| {
+        fs::write(
+            &status,
+            format!("Uid: 1000 1000 1000 1000\nGid: {real} {effective} 1000 1000\n"),
+        )
+        .unwrap();
+    };
+    write_group(1000, 1000);
+    let (state, _) = issuer();
+    let stager = Stager::new(
+        root.clone(),
+        (pid, stat),
+        "none",
+        ("/missing", (0, 0)),
+        (1000, 1000),
+        Arc::new(state.open()),
+    )
+    .unwrap();
+    for (real, effective) in [(1001, 1000), (1000, 1001)] {
+        write_group(real, effective);
+        let deadline = Instant::now();
+        let file = stager.stage_file("a.txt", 1024, deadline).unwrap_err();
+        assert_eq!(file.to_string(), "FILE_ACCESS_REQUIRED");
+        assert_eq!(
+            stager.stage(&[], deadline).unwrap_err().to_string(),
+            "FILE_ACCESS_REQUIRED"
+        );
+    }
     fs::remove_dir_all(root).unwrap();
 }

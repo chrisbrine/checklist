@@ -1,16 +1,21 @@
 //! Message writes under the caller's admitted command transaction.
+mod carry_over;
 mod disposition;
+pub mod health_outcome;
 mod persist;
 mod reply;
 mod send;
 pub mod terminal_notes;
+mod transfer;
 
+pub use carry_over::{carry_generation, carry_pending};
 pub use disposition::{ack, pickup, waive};
 pub use persist::{
     ProtectedMessage, ProtectedNote, append_protected, append_verdict, protected_note, rich_receipt,
 };
 pub(crate) use reply::ordinary_reply_scope;
 pub use send::{NativeRefusalNotice, native_refusal_notice, send, ticket};
+pub use transfer::deliver_transfer_notice;
 
 use crate::{
     input::*,

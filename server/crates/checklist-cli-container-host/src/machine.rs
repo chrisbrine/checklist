@@ -6,6 +6,7 @@
 //! machine access itself and writes each rotation back before it uses the result.
 
 use crate::catalog::Catalogs;
+use checklist_cli_capture::{MachineProof, SourceSigner};
 use checklist_client::{
     commands::{Attestor, BrokerBinding, Installation, Machine, MachineHost, Server},
     transport::Trust,
@@ -28,7 +29,7 @@ const ROTATE_AFTER: Duration = Duration::from_secs(240);
 const MAX_WORKSPACES: usize = 32;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -130,6 +131,24 @@ impl MachineStore {
 
     pub(crate) fn origin(&self) -> &str {
         &self.record.origin
+    }
+
+    /// Use the current issuer credential. If rotation is in flight, refuse the proof.
+    pub(crate) fn source_signer(&self) -> io::Result<SourceSigner> {
+        let refused = || io::Error::other("SOURCE_ATTESTATION_REFUSED");
+        let rotation = self.rotation.try_lock().map_err(|_| refused())?;
+        let credentials = &rotation.credentials;
+        SourceSigner::new(
+            MachineProof {
+                origin: &self.record.origin,
+                installation: self.record.installation,
+                machine_id: credentials["issuer_id"].as_str().ok_or_else(refused)?,
+                machine_generation: credentials["issuer_generation"]
+                    .as_str()
+                    .ok_or_else(refused)?,
+            },
+            &self.record.attestor_pkcs8,
+        )
     }
 
     /// A machine with the current credential. Rotate first when the last rotation is old.

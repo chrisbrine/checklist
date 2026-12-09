@@ -1,13 +1,10 @@
 use super::paths::{Observation, refused, trusted_node};
 use std::{
-    fs::{self, File, OpenOptions},
+    fs::{self, File},
     io::{self, Read},
     os::{
-        fd::{AsRawFd, FromRawFd},
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
+        fd::AsRawFd,
+        unix::{fs::MetadataExt, process::CommandExt},
     },
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
@@ -15,11 +12,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CANDIDATES: &[&str] = &[
-    "/opt/homebrew/bin/git",
-    "/usr/local/bin/git",
-    "/usr/bin/git",
-];
+mod sandbox;
+use sandbox::{Sandbox, bind_to_parent};
+
+const CANDIDATES: &[&str] = &["/opt/homebrew/bin/git", "/usr/local/bin/git", HOST_GIT];
+const HOST_GIT: &str = "/usr/bin/git";
 const GIT_TIME: Duration = Duration::from_secs(60);
 const MAX_OUTPUT: usize = 24 * 1024 * 1024;
 
@@ -34,15 +31,25 @@ impl Git {
         // SAFETY: geteuid has no preconditions.
         let owner = unsafe { libc::geteuid() };
         for candidate in CANDIDATES {
-            if let Ok((path, file)) = trusted(Path::new(candidate), owner) {
-                return Ok(Self {
-                    path,
-                    owner,
-                    observation: Observation::from(&file.metadata()?),
-                });
+            if let Ok(git) = Self::pin(candidate, owner) {
+                return Ok(git);
             }
         }
         Err(refused("SOURCE_GIT_UNAVAILABLE"))
+    }
+
+    pub(super) fn host() -> io::Result<Self> {
+        sandbox::abi().map_err(|_| refused("SOURCE_GIT_CONFINEMENT_UNAVAILABLE"))?;
+        Self::pin(HOST_GIT, 0).map_err(|_| refused("SOURCE_GIT_UNAVAILABLE"))
+    }
+
+    fn pin(candidate: &str, owner: u32) -> io::Result<Self> {
+        let (path, file) = trusted(Path::new(candidate), owner)?;
+        Ok(Self {
+            path,
+            owner,
+            observation: Observation::from(&file.metadata()?),
+        })
     }
 
     pub(super) fn path(&self) -> &Path {
@@ -101,7 +108,7 @@ impl Git {
             return Err(refused("SOURCE_GIT_UNTRUSTED"));
         }
 
-        let sandbox = Filesystem::new(root, &executable)?;
+        let sandbox = Sandbox::new(root, &executable)?;
         let child = self
             .command(root, args, sandbox)
             .spawn()
@@ -113,8 +120,10 @@ impl Git {
         Ok(output)
     }
 
-    fn command(&self, root: &File, args: &[&str], sandbox: Filesystem) -> Command {
+    fn command(&self, root: &File, args: &[&str], sandbox: Sandbox) -> Command {
         let root_fd = root.as_raw_fd();
+        // SAFETY: getpid has no preconditions.
+        let parent = unsafe { libc::getpid() };
         let mut command = Command::new(&self.path);
         command
             .env_clear()
@@ -136,9 +145,10 @@ impl Git {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        // SAFETY: the callback only invokes fchdir, prctl and the Landlock syscall.
+        // SAFETY: the callback only invokes prctl, getppid, fchdir and the Landlock syscall.
         unsafe {
             command.pre_exec(move || {
+                bind_to_parent(parent)?;
                 if libc::fchdir(root_fd) < 0 {
                     return Err(io::Error::last_os_error());
                 }
@@ -280,139 +290,4 @@ fn normalize_absolute(path: &Path) -> io::Result<PathBuf> {
         }
     }
     Ok(result)
-}
-
-const EXECUTE: u64 = 1 << 0;
-const WRITE_FILE: u64 = 1 << 1;
-const READ_FILE: u64 = 1 << 2;
-const READ_DIR: u64 = 1 << 3;
-// Landlock ABI 1 filesystem rights, including all write and removal rights then defined.
-const V1_ACCESS: u64 = (1 << 13) - 1;
-const REFER: u64 = 1 << 13;
-const TRUNCATE: u64 = 1 << 14;
-
-#[repr(C, packed)]
-struct Rule {
-    access: u64,
-    parent_fd: i32,
-}
-
-struct Filesystem(File);
-
-impl Filesystem {
-    fn new(root: &File, executable: &File) -> io::Result<Self> {
-        // SAFETY: version query takes a null attribute and a zero size.
-        let version = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, 0, 0, 1) };
-        if version < 0 {
-            return Err(confinement("ABI probe", io::Error::last_os_error()));
-        }
-        if version < 3 {
-            return Err(confinement(
-                "ABI below 3",
-                io::ErrorKind::Unsupported.into(),
-            ));
-        }
-        let access = V1_ACCESS | REFER | TRUNCATE;
-        // SAFETY: ABI 1–3 rulesets use the leading u64 for filesystem rights.
-        let fd = unsafe {
-            libc::syscall(
-                libc::SYS_landlock_create_ruleset,
-                &access,
-                size_of::<u64>(),
-                0,
-            )
-        };
-        if fd < 0 {
-            return Err(confinement("ruleset", io::Error::last_os_error()));
-        }
-        // SAFETY: the kernel returned an owned ruleset descriptor.
-        let sandbox = Self(unsafe { File::from_raw_fd(fd as i32) });
-        sandbox.allow(root, READ_FILE | READ_DIR)?;
-        sandbox.allow(executable, EXECUTE | READ_FILE)?;
-        sandbox.allow_runtime()?;
-        sandbox.allow_discard()?;
-        Ok(sandbox)
-    }
-
-    fn allow_runtime(&self) -> io::Result<()> {
-        // execve also opens Git's ELF interpreter for execution. Keep that
-        // permission on trusted loader files, never on a library directory.
-        let loaders: &[&str] = match std::env::consts::ARCH {
-            "x86_64" => &["/lib64/ld-linux-x86-64.so.2", "/lib/ld-musl-x86_64.so.1"],
-            "aarch64" => &["/lib/ld-linux-aarch64.so.1", "/lib/ld-musl-aarch64.so.1"],
-            _ => &[],
-        };
-        for path in loaders {
-            if let Ok((_, loader)) = trusted(Path::new(path), 0) {
-                self.allow(&loader, EXECUTE | READ_FILE)?;
-            }
-        }
-        for path in [
-            "/usr/lib",
-            "/usr/lib64",
-            "/lib",
-            "/lib64",
-            "/etc/ld.so.cache",
-        ] {
-            self.allow_library(path)?;
-        }
-        Ok(())
-    }
-
-    fn allow_library(&self, path: &str) -> io::Result<()> {
-        let file = match File::open(path) {
-            Ok(file) => file,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error),
-        };
-        let access = if file.metadata()?.is_dir() {
-            READ_FILE | READ_DIR
-        } else {
-            READ_FILE
-        };
-        self.allow(&file, access)
-    }
-
-    fn allow_discard(&self) -> io::Result<()> {
-        // Git even opens the null device read/write when it already has stdio.
-        // Give that permission only to the kernel's exact discard device.
-        let discard = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-            .open("/dev/null")?;
-        let device = discard.metadata()?;
-        if device.mode() & libc::S_IFMT != libc::S_IFCHR || device.rdev() != libc::makedev(1, 3) {
-            return Err(confinement(
-                "null device",
-                io::ErrorKind::InvalidData.into(),
-            ));
-        }
-        self.allow(&discard, READ_FILE | WRITE_FILE)
-    }
-
-    fn allow(&self, file: &File, access: u64) -> io::Result<()> {
-        let rule = Rule {
-            access,
-            parent_fd: file.as_raw_fd(),
-        };
-        // SAFETY: the layout and descriptor ownership match LANDLOCK_RULE_PATH_BENEATH.
-        let result =
-            unsafe { libc::syscall(libc::SYS_landlock_add_rule, self.0.as_raw_fd(), 1, &rule, 0) };
-        if result < 0 {
-            return Err(confinement("rule", io::Error::last_os_error()));
-        }
-        Ok(())
-    }
-
-    fn restrict(&self) -> io::Result<()> {
-        // SAFETY: both calls act on the forked child and use a live ruleset descriptor.
-        let result = unsafe {
-            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) == 0
-                && libc::syscall(libc::SYS_landlock_restrict_self, self.0.as_raw_fd(), 0) == 0
-        };
-        if !result {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(())
-    }
 }

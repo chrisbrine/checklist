@@ -1,51 +1,83 @@
 //! The root side: pin the provider, open its workspace and run the helper.
 
-use super::{helper, refused, selector};
+use super::{helper, host_path, refused, selector};
 use crate::{
     contained,
+    conversation::codex_workspace::SharedHost,
+    machine::MachineStore,
     procfs::{Process, Stat},
 };
-use checklist_client::commands::mcp::channel::SourceCapture;
+use checklist_client::commands::mcp::channel::{SourceCapture, StagedFile};
+use serde_json::Value;
 use std::{
     fs::File,
     io,
     os::{fd::OwnedFd, unix::fs::MetadataExt},
     path::PathBuf,
-    sync::Mutex,
+    sync::{Arc, Mutex, MutexGuard},
 };
 use tokio::time::Instant;
+use uuid::Uuid;
+
+mod availability;
+use availability::check_host;
 
 /// Stages files from the approved workspace of one admitted provider process.
 pub(crate) struct Stager {
     proc: PathBuf,
     provider: (i32, Stat),
+    container: String,
     workspace: String,
     identity: (u64, u64),
     user: (u32, u32),
     staging: Mutex<()>,
+    store: Arc<MachineStore>,
+    thread: Option<(SharedHost, Uuid)>,
 }
 
 impl Stager {
-    /// `provider` is the admitted provider PID and its pinned `stat`; `workspace` is its
-    /// approved workspace root (a path inside the container) and the device and inode that
-    /// admission matched. Each stage opens that path again and refuses another directory.
-    /// The provider's real user and group at this moment become the only identity that
-    /// the helper reads as.
+    /// `provider` is the admitted provider PID and its pinned `stat`; `container` is its
+    /// live container's name; `workspace` is its approved workspace root (a path inside
+    /// the container) and the device and inode that admission matched. Each stage opens that path again and refuses another directory.
+    /// `user` is the host-approved UID and GID from configuration.
     pub(crate) fn new(
         proc: PathBuf,
         provider: (i32, Stat),
+        container: &str,
         (workspace, identity): (&str, (u64, u64)),
+        user: (u32, u32),
+        store: Arc<MachineStore>,
     ) -> io::Result<Self> {
-        let mut stager = Self {
+        let stager = Self {
             proc,
             provider,
+            container: container.to_owned(),
             workspace: workspace.to_owned(),
             identity,
-            user: (0, 0),
+            user,
             staging: Mutex::new(()),
+            store,
+            thread: None,
         };
-        stager.user = stager.live_user()?;
+        stager.check_user()?;
         Ok(stager)
+    }
+
+    pub(crate) fn host_can_capture() -> bool {
+        check_host().is_ok()
+    }
+
+    pub(crate) fn with_thread(mut self, host: Option<SharedHost>, thread: Uuid) -> Self {
+        self.thread = host.map(|host| (host, thread));
+        self
+    }
+
+    fn check_thread(&self) -> io::Result<()> {
+        if let Some((host, thread)) = &self.thread {
+            host.check(*thread, &self.workspace, self.identity)
+                .map_err(|refusal| refused(refusal.code()))?;
+        }
+        Ok(())
     }
 
     /// The provider process, if it still has the admitted start time (no PID reuse).
@@ -57,14 +89,12 @@ impl Stager {
         Ok(process)
     }
 
-    fn live_user(&self) -> io::Result<(u32, u32)> {
+    fn check_user(&self) -> io::Result<()> {
         let process = self.process()?;
-        let user = (process.uid()?, process.gid()?);
-        self.process()?;
-        if user.0 == 0 || user.1 == 0 {
+        if self.user.0 == 0 || self.user.1 == 0 || !process.has_user(self.user)? {
             return Err(refused("FILE_ACCESS_REQUIRED"));
         }
-        Ok(user)
+        self.process().map(|_| ())
     }
 
     /// The workspace directory inside the provider's root. The start time is the same
@@ -83,11 +113,62 @@ impl Stager {
         }
         Ok(workspace.into())
     }
+
+    /// One stage at a time on this channel, for the same live provider user.
+    fn begin(&self) -> io::Result<MutexGuard<'_, ()>> {
+        let staging = self
+            .staging
+            .try_lock()
+            .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
+        self.check_user()?;
+        self.check_thread()?;
+        Ok(staging)
+    }
+}
+
+fn budget_ms(deadline: Instant) -> u64 {
+    let budget = deadline.saturating_duration_since(Instant::now());
+    u64::try_from(budget.as_millis()).unwrap_or(u64::MAX)
 }
 
 impl SourceCapture for Stager {
     fn git_capture_available(&self) -> bool {
-        false
+        Self::host_can_capture()
+    }
+
+    /// Capture the workspace through its host path. The helper does all Git work and
+    /// all reads as the provider's user; root checks the workspace identity again after.
+    fn stage(&self, paths: &[String], deadline: Instant) -> io::Result<(StagedFile, Value)> {
+        let reservation = helper::reserve_source()?;
+        let _staging = self.begin()?;
+        check_host()?;
+        let contained = self.open_workspace()?;
+        let (path, host) =
+            host_path::resolve(&self.container, &self.workspace, &contained, self.identity)?;
+        check_owner(&host, self.user.0)?;
+        let request = helper::SourceRequest {
+            user: self.user,
+            workspace_path: path,
+            pin: self.identity,
+            additional_paths: paths.to_vec(),
+            budget_ms: budget_ms(deadline),
+        };
+        let (file, capture) = helper::invoke_source(request, reservation)?;
+        self.check_user()?;
+        self.open_workspace()?;
+        check_owner(&host, self.user.0)?;
+        self.check_thread()?;
+        Ok((
+            file,
+            serde_json::to_value(capture).map_err(io::Error::other)?,
+        ))
+    }
+
+    fn sign(&self, project: &str, command: Uuid, proof: &str, report: Value) -> io::Result<Value> {
+        self.check_thread()?;
+        self.store
+            .source_signer()?
+            .registration(project, command, proof, report)
     }
 
     fn stage_file(
@@ -95,27 +176,28 @@ impl SourceCapture for Stager {
         path: &str,
         limit: u64,
         deadline: Instant,
-    ) -> io::Result<(File, u64, String)> {
-        let _staging = self
-            .staging
-            .try_lock()
-            .map_err(|_| io::Error::other("SOURCE_CAPTURE_IN_PROGRESS"))?;
+    ) -> io::Result<(StagedFile, u64, String)> {
+        let _staging = self.begin()?;
         let relative = selector(&self.workspace, path)?;
-        if self.live_user()? != self.user {
-            return Err(refused("FILE_ACCESS_REQUIRED"));
-        }
         let workspace = self.open_workspace()?;
-        let budget = deadline.saturating_duration_since(Instant::now());
         let request = helper::Request {
             user: self.user,
             path: relative,
-            limit,
-            budget_ms: u64::try_from(budget.as_millis()).unwrap_or(u64::MAX),
+            limit: limit.min(helper::FILE_LIMIT),
+            budget_ms: budget_ms(deadline),
         };
         let staged = helper::invoke(&request, &workspace)?;
-        self.process()?;
+        self.check_user()?;
+        self.check_thread()?;
         Ok(staged)
     }
+}
+
+fn check_owner(root: &File, provider_uid: u32) -> io::Result<()> {
+    if root.metadata()?.uid() != provider_uid {
+        return Err(refused("SOURCE_PATH_OUTSIDE_SCOPE"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

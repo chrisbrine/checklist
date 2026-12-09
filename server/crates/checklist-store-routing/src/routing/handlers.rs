@@ -26,13 +26,30 @@ pub async fn handlers(
             db,
             project,
             o,
-            (holder_label.as_deref(), audience),
+            Some((holder_label.as_deref(), audience)),
             &mut route,
         )
         .await?;
     }
     Ok(route)
 }
+/// Resolve the orchestrator independently of any matching handler. The
+/// transfer writer merges this copy with its own explicit recipients.
+pub async fn transfer_orchestrator(
+    db: &mut PgConnection,
+    project: &str,
+    task: &str,
+    sender: &str,
+) -> Result<Route, Fault> {
+    let mut route = Route::default();
+    if let Some(o) = orchestrator(db, project, Some(task), None).await?
+        && o.session_id != sender
+    {
+        resolve_orchestrator(db, project, o, None, &mut route).await?;
+    }
+    Ok(route)
+}
+
 async fn task_handlers(
     db: &mut PgConnection,
     project: &str,
@@ -69,16 +86,15 @@ async fn task_handlers(
         if holder_label.is_none() {
             holder_label = Some(session.label.clone());
         }
-        if audience != Audience::Orchestrator && sender != Some(h.session_id.as_str()) {
-            route.add(session.target(
-                if h.child {
-                    "registered_child"
-                } else {
-                    "handler"
-                },
-                Some(h.id),
-            ));
+        if audience == Audience::Orchestrator || sender == Some(h.session_id.as_str()) {
+            continue;
         }
+        let role = if h.child {
+            "registered_child"
+        } else {
+            "handler"
+        };
+        route.add(session.target(role, Some(h.id)));
     }
     Ok(holder_label)
 }
@@ -109,14 +125,13 @@ async fn resolve_orchestrator(
     db: &mut PgConnection,
     project: &str,
     o: Orchestrator,
-    presentation: (Option<&str>, Audience),
+    presentation: Option<(Option<&str>, Audience)>,
     route: &mut Route,
 ) -> Result<(), Fault> {
-    let (holder_label, audience) = presentation;
     let session = recipient(db, project, &o.session_id).await?;
     if let Some(session) = session.filter(|s| s.generation == o.generation && o.state == "active") {
-        add_orchestrator(route, o, session, holder_label, audience);
-    } else if audience == Audience::Orchestrator {
+        add_orchestrator(route, o, session, presentation);
+    } else if presentation.is_some_and(|(_, audience)| audience == Audience::Orchestrator) {
         return Err(Fault::code("RECIPIENT_CHANGED"));
     } else if !route.targets.contains_key(&o.session_id) {
         route.stale = Some(json!({
@@ -133,14 +148,14 @@ fn add_orchestrator(
     route: &mut Route,
     o: Orchestrator,
     session: LiveSession,
-    holder_label: Option<&str>,
-    audience: Audience,
+    presentation: Option<(Option<&str>, Audience)>,
 ) {
     if route.targets.contains_key(&o.session_id) {
         return;
     }
 
-    let copy_label = if let Some(key) = o.task_key {
+    let copy_label = if let (Some(key), Some((holder_label, audience))) = (o.task_key, presentation)
+    {
         let label = match (holder_label, route.targets.is_empty(), audience) {
             (Some(holder), false, _) => {
                 format!("Also sent to {holder}, which holds {key}.")

@@ -25,6 +25,8 @@ pub enum ProviderKind {
 pub struct Policy<'a> {
     /// The container user ID (1000 on Nalgrove).
     pub uid: u32,
+    /// The container group ID (1000 on Nalgrove).
+    pub gid: u32,
     /// Device and inode of each pinned root-owned shim file: the current release and
     /// at most one previous release.
     pub shims: &'a [(u64, u64)],
@@ -63,7 +65,7 @@ pub fn admit<'a>(
     let shim_stat = shim.stat()?;
     let parent = Process::new(proc, shim_stat.ppid);
     let parent_stat = parent.stat()?;
-    if resolve(&parent, live)? != container || parent.uid()? != policy.uid {
+    if resolve(&parent, live)? != container || !parent.has_user((policy.uid, policy.gid))? {
         return Err(Refusal::UnknownProcess);
     }
     let exe = parent.exe()?;

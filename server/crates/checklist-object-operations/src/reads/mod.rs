@@ -9,8 +9,8 @@ use selection::{exact, initial_selection};
 use crate::{
     backend::{ReadRange, SignedTransfer, Transfer},
     versions::{
-        Authority, Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, MAX_OBJECT_BYTES,
-        MAX_RANGE_BYTES, Objects, hash_text, lock_ticket, removing, timestamp,
+        Authority, Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, MAX_RANGE_BYTES, Objects,
+        hash_text, lock_ticket, removing, timestamp,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -189,8 +189,8 @@ impl Objects {
         if removing(db, object.id).await? {
             return Err(Error::OriginalUnavailable(attachment.availability));
         }
-        let (offset, length, range) =
-            range(issuer.owner, object.size, args.offset.zip(args.length))?;
+        let limit = issuer.owner.then_some(object.limit);
+        let (offset, length, range) = range(limit, object.size, args.offset.zip(args.length))?;
         if length > 0 || issuer.owner {
             self.require_signer()?;
         }
@@ -424,20 +424,16 @@ async fn attachment(db: &mut PgConnection, project: &str, id: &str) -> Result<At
 }
 
 fn range(
-    owner: bool,
+    owner_limit: Option<u64>,
     size: u64,
     requested: Option<(u64, u64)>,
 ) -> Result<(u64, u64, Option<ReadRange>), Error> {
     let Some((offset, length)) = requested else {
-        let limit = if owner {
-            MAX_OBJECT_BYTES
-        } else {
-            MAX_RANGE_BYTES
-        };
+        let limit = owner_limit.unwrap_or(MAX_RANGE_BYTES);
         if size > limit {
             return Err(Error::TooLarge { size, limit });
         }
-        let range = if owner || size == 0 {
+        let range = if owner_limit.is_some() || size == 0 {
             None
         } else {
             Some(ReadRange::new(0, size - 1)?)

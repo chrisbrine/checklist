@@ -46,10 +46,11 @@ def data_plane():
         ("AWS_ACCESS_KEY_ID", "CHECKLIST_3I_S3_ACCESS_FILE", "CHECKLIST_7AB_S3_ACCESS"),
         ("AWS_SECRET_ACCESS_KEY", "CHECKLIST_3I_S3_SECRET_FILE", "CHECKLIST_7AB_S3_SECRET"),
     ):
-        if file_var in os.environ:
-            os.environ[name] = Path(os.environ[file_var]).read_text().strip()
-        else:
+        # A mixed gate also exports root-only assembled fixture paths.
+        if value_var in os.environ:
             os.environ[name] = os.environ[value_var]
+        else:
+            os.environ[name] = Path(os.environ[file_var]).read_text().strip()
 
 
 def allow_bucket(bucket_id):

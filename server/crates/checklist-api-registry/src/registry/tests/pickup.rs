@@ -34,15 +34,7 @@ async fn check_role(fixture: &Fixture, sender: &str, session: &str, role: &str) 
             "{role} {name}"
         );
     }
-    let pickup = fixture
-        .call(
-            &token,
-            "session_inbox",
-            json!({"project_id":PROJECT}),
-            JSON,
-            "",
-        )
-        .await;
+    let pickup = check_raw_pickup(fixture, &token).await;
     let delivery = &pickup["deliveries"][0];
     assert_eq!(delivery["recipient_session_id"], session);
     assert_eq!(delivery["message_id"], sent["data"]["id"]);
@@ -56,6 +48,30 @@ async fn check_role(fixture: &Fixture, sender: &str, session: &str, role: &str) 
     assert_eq!(result["data"]["state"], "acknowledged");
 
     check_revocation(fixture, &token, session).await;
+}
+
+async fn check_raw_pickup(fixture: &Fixture, token: &str) -> Value {
+    let structured = fixture
+        .call(token, "service_info", json!({}), JSON, "")
+        .await;
+    assert_eq!(
+        structured["_checklist"]["pending_notes"]["status"],
+        "pending_pickup"
+    );
+    let raw = fixture
+        .rpc(
+            token,
+            "tools/call",
+            Some("session_inbox"),
+            json!({"project_id":PROJECT}),
+            (JSON, ""),
+        )
+        .await;
+    let result = &raw["result"];
+    assert_eq!(result["isError"], false);
+    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+    assert!(result["structuredContent"].get("_checklist").is_none());
+    result["structuredContent"].clone()
 }
 
 async fn check_revocation(fixture: &Fixture, token: &str, session: &str) {

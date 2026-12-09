@@ -1,4 +1,4 @@
-//! The existing host HTTPS surface for a trusted Mac broker.
+//! The HTTPS surface for trusted native host brokers.
 
 pub const HINTS_PATH: &str = "/v1/host/deliveries/hints";
 
@@ -37,13 +37,6 @@ struct Routes {
 struct LeaseRequest {
     target: Target,
     lease: LeaseAction,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ResultRequest {
-    target: Target,
-    effect: DeliveryResult,
 }
 
 #[derive(Deserialize)]
@@ -130,13 +123,8 @@ async fn dispatch(
                 .await
         }
         Route::Result(id) => {
-            let request: ResultRequest = typed(body)?;
-            let delivery = Uuid::parse_str(&id).map_err(|_| Error::InvalidInput)?;
-            if delivery.is_nil() || delivery.to_string() != id {
-                return Err(Error::InvalidInput.into());
-            }
             service
-                .desktop_result(bearer, &request.target, delivery, &request.effect)
+                .host_delivery_result(bearer, &id, typed(body)?)
                 .await
         }
         Route::Observation => {

@@ -93,7 +93,7 @@ async fn change_rule_switch(server: &Assembly, settings_revision: i64, switch: &
 pub(super) async fn owner_switch_current_proof_etag_and_exact_receipt() {
     let server = Assembly::start().await;
     server.db.store.prepare_event_window().await.unwrap();
-    let caps = ["settings_read", "settings_write"];
+    let caps = ["settings_read", "project_settings_save"];
     let (key, machine) = server.machine(&caps).await;
     let worker = server
         .enroll(

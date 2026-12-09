@@ -1,4 +1,7 @@
-use super::{Channel, container::run_on};
+use super::{
+    Channel,
+    container::{run_diagnostics_on, run_on},
+};
 use checklist_client::commands::mcp::channel::{read_value, write_frame};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex};
@@ -59,7 +62,7 @@ async fn serve(requests: &[(u64, &str)], lines: usize, calls: usize) -> Vec<Valu
     let (front, back) = tokio::net::UnixStream::pair().unwrap();
     let (provider_in, shim_in) = duplex(64 * 1024);
     let (shim_out, provider_out) = duplex(64 * 1024);
-    let channel = Channel::from_container_stream(front, ORIGIN);
+    let channel = Channel::from_container_stream(front, ORIGIN, false);
     let requests = provider(provider_in, provider_out, requests, lines);
     let shim = run_on(channel, 30, shim_in, shim_out);
     let (seen, served, ()) = tokio::join!(requests, shim, fake_broker(back, calls));
@@ -91,4 +94,35 @@ async fn container_channel_serves_a_client_that_initialized_earlier() {
     assert_eq!(seen[1]["id"], 8);
     assert!(seen[1].get("result").is_some(), "{}", seen[1]);
     assert_eq!(seen[2]["method"], "notifications/tools/list_changed");
+}
+
+#[tokio::test]
+async fn threadless_container_discovers_only_local_diagnostics() {
+    let (provider_in, shim_in) = duplex(4096);
+    let (shim_out, provider_out) = duplex(4096);
+    let requests = [(1, "initialize"), (2, "tools/list"), (3, "tools/call")];
+    let client = provider(provider_in, provider_out, &requests, 3);
+    let (seen, served) = tokio::join!(client, run_diagnostics_on(shim_in, shim_out));
+    served.unwrap();
+    assert!(seen[0]["result"]["protocolVersion"].is_string());
+    let tools = seen[1]["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["name"], "service_info");
+    assert_eq!(seen[2]["result"]["structuredContent"]["connected"], false);
+}
+
+#[tokio::test]
+async fn shared_container_rejects_duplicate_thread_metadata_before_the_broker() {
+    let (front, _back) = tokio::net::UnixStream::pair().unwrap();
+    let (mut provider_in, shim_in) = duplex(4096);
+    let (shim_out, provider_out) = duplex(4096);
+    let channel = Channel::from_container_stream(front, ORIGIN, true);
+    let client = async move {
+        provider_in.write_all(br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"_meta":{"threadId":"11111111-2222-4333-8444-555555555555","threadId":"66666666-7777-4888-8999-aaaaaaaaaaaa"}}}"#).await.unwrap();
+        provider_in.write_all(b"\n").await.unwrap();
+        let reply = read_value(&mut BufReader::new(provider_out)).await.unwrap();
+        assert_eq!(reply["error"]["code"], -32700);
+    };
+    let ((), served) = tokio::join!(client, run_on(channel, 30, shim_in, shim_out));
+    served.unwrap();
 }

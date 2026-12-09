@@ -22,6 +22,8 @@ mod machine;
 pub mod passing;
 pub mod procfs;
 #[cfg(target_os = "linux")]
+mod relay;
+#[cfg(target_os = "linux")]
 pub mod service;
 pub mod shim;
 #[cfg(any(target_os = "linux", test))]
@@ -43,7 +45,7 @@ pub enum Refusal {
     UnknownProcess,
     /// A process other than the provider, the shim and the host holds a stdio pipe.
     ExtraHolder,
-    /// The provider's working directory is not exactly one approved workspace of its issuer.
+    /// The working directory does not identify exactly one approved workspace of the issuer.
     NoWorkspace,
     /// The container has the maximum number of live channels.
     Busy,
@@ -53,6 +55,16 @@ pub enum Refusal {
     NoSessionId,
     /// More than one transcript or rollout matches.
     AmbiguousSession,
+    /// The issuer does not permit the shared Codex app-server route.
+    CodexSharedModeDisabled,
+    /// A shared Codex call lacks a canonical native thread selector.
+    CodexThreadRequired,
+    /// The app-server has no live rollout for the selected thread.
+    CodexRolloutMissing,
+    /// The held rollout is stale, changed, unreadable or outside the proof bounds.
+    CodexRolloutUnproven,
+    /// The shim or rollout workspace differs from the admitted root.
+    CodexWorkspaceMismatch,
     /// The kernel or Docker state is not readable.
     Unavailable,
 }
@@ -72,6 +84,11 @@ impl Refusal {
             Self::DiagnosticsOnly => "DIAGNOSTICS_ONLY",
             Self::NoSessionId => "NO_SESSION_ID",
             Self::AmbiguousSession => "AMBIGUOUS_SESSION",
+            Self::CodexSharedModeDisabled => "CODEX_SHARED_MODE_DISABLED",
+            Self::CodexThreadRequired => "CODEX_THREAD_REQUIRED",
+            Self::CodexRolloutMissing => "CODEX_ROLLOUT_MISSING",
+            Self::CodexRolloutUnproven => "CODEX_ROLLOUT_UNPROVEN",
+            Self::CodexWorkspaceMismatch => "CODEX_WORKSPACE_MISMATCH",
             Self::Unavailable => "HOST_UNAVAILABLE",
         }
     }

@@ -3,7 +3,7 @@ use crate::identity_fixture::{
 };
 use checklist_domain::{
     authority::{Access, FileScope, VerifiedFiles, VerifiedHostFiles},
-    identity::{Audience, BrokerBinding, KeyPurpose, Permission},
+    identity::{Audience, BrokerBinding, KeyPurpose, MachineApproval, Permission},
 };
 use checklist_store_authority::{ClosureBasis, FrozenClaim, NativeClosure};
 use checklist_store_authority::{attempt_history, prepare, prepare_closure, reconcile_closure};
@@ -41,6 +41,20 @@ fn denied(result: Result<Value, ReadError>) -> &'static str {
     }
 }
 
+fn approval() -> MachineApproval {
+    let mut approval = machine_approval(Permission::Write);
+    // Transfer notices reach only sessions that can read their inbox.
+    approval.workspaces[0]
+        .capabilities
+        .insert("session_inbox".into());
+    let mut secondary = approval.workspaces[0].clone();
+    secondary.project_id = OTHER_PROJECT.into();
+    secondary.id = "secondary-root".into();
+    secondary.root_ref = "secondary-root-ref".into();
+    approval.workspaces.push(secondary);
+    approval
+}
+
 impl Case {
     async fn new() -> Self {
         Self::build(|n| format!("authority-installation-{n}")).await
@@ -54,18 +68,15 @@ impl Case {
     async fn build(installation: fn(usize) -> String) -> Self {
         let fixture = Fixture::new().await;
         let key = Key::new();
-        let mut approval = machine_approval(Permission::Write);
-        let mut secondary = approval.workspaces[0].clone();
-        secondary.project_id = OTHER_PROJECT.into();
-        secondary.id = "secondary-root".into();
-        secondary.root_ref = "secondary-root-ref".into();
-        approval.workspaces.push(secondary);
         let target = key.target("authority-machine", KeyPurpose::MachineAttestation);
-        let machine = fixture.enroll_machine_target(&key, target, approval).await;
+        let machine = fixture
+            .enroll_machine_target(&key, target, approval())
+            .await;
         let mut agents = Vec::new();
         for n in 0..5 {
             let mut binding = native_binding();
             binding.roles.insert("reviewer".into());
+            binding.capabilities.insert("session_inbox".into());
             binding.conversation = format!("authority-conversation-{n}");
             binding.native_installation = installation(n);
             if n == 4 {
@@ -290,6 +301,10 @@ pub(crate) use claims_and_reservations::{children, claim_and_owner, reservation}
 #[path = "transfer_and_recovery.rs"]
 mod transfer_and_recovery;
 pub(crate) use transfer_and_recovery::{closure, recovery, target_and_prerequisites, transfer};
+
+#[path = "transfer_notices.rs"]
+mod transfer_notices;
+pub(crate) use transfer_notices::{child_offer_notifies_root_orchestrator, transfer_notices};
 
 #[path = "independence.rs"]
 mod independence;

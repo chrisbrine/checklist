@@ -34,12 +34,22 @@ fn a_complete_configuration_loads_and_finds_its_issuer() {
         .issuer("agent-claude-1", ProviderKind::Claude)
         .unwrap();
     assert_eq!(issuer.name, "agent-claude-1-claude");
+    assert!(!issuer.codex_shared_app_server);
     assert!(
         config
             .issuer("agent-claude-1", ProviderKind::Codex)
             .is_none()
     );
     assert_eq!(config.provider_paths()[0].1, ProviderKind::Claude);
+}
+
+#[test]
+fn shared_app_server_requires_a_codex_issuer() {
+    let mut config = sample();
+    config["issuers"][0]["codex_shared_app_server"] = true.into();
+    assert!(parse(config.clone()).is_err());
+    config["issuers"][0]["provider"] = "codex".into();
+    assert!(parse(config).unwrap().issuers[0].codex_shared_app_server);
 }
 
 #[test]

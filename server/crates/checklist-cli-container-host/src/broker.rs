@@ -10,13 +10,13 @@
 use crate::Refusal;
 use checklist_client::commands::mcp::{
     channel::{
-        BrokerIo, BrokerReply, CONVERSATION_PROOF_TOOL, Disposition, broker_deadline,
-        cancel_request, read_value,
+        BeforeDispatch, BrokerIo, BrokerReply, CONVERSATION_PROOF_TOOL, Disposition,
+        broker_deadline, cancel_request, read_value,
     },
     rpc_error, tool_error,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io};
+use std::{collections::BTreeMap, io, ops::ControlFlow};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
     time::Instant,
@@ -25,6 +25,8 @@ use uuid::Uuid;
 
 /// The most conversations that one channel enrolls.
 const CONVERSATION_LIMIT: usize = 16;
+
+pub(crate) type Enrollment<S> = BeforeDispatch<Option<(S, Vec<Value>)>>;
 
 /// The host side of one admitted channel.
 pub(crate) trait Host {
@@ -37,14 +39,22 @@ pub(crate) trait Host {
     /// The shim, the provider and the pipe holders are unchanged.
     fn recheck(&self) -> Result<(), Refusal>;
 
+    fn discovery_current(&self) -> bool {
+        true
+    }
+
     /// The tools that the last enrollment in this workspace read; empty before any.
     fn stored_catalog(&self) -> Vec<Value>;
+
+    fn git_capture_available(&self) -> bool;
 
     /// Enroll the conversation and read its tool catalog. `None` refuses it.
     async fn enroll(
         &mut self,
         conversation: Uuid,
-    ) -> io::Result<Option<(Self::Session, Vec<Value>)>>;
+        io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+        window: (&Value, Instant),
+    ) -> io::Result<Enrollment<Self::Session>>;
 
     /// Send one call on an enrolled session. `None` ends the channel.
     async fn exchange(
@@ -126,10 +136,11 @@ async fn call<H: Host>(
         Ok(conversation) => conversation,
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
-    if !enrolled.contains_key(&conversation)
-        && let Some(entry) = enroll(host, enrolled.len(), conversation).await?
-    {
-        enrolled.insert(conversation, entry);
+    if !enrolled.contains_key(&conversation) && enrolled.len() < CONVERSATION_LIMIT {
+        let outcome = host.enroll(conversation, io, (&id, deadline)).await?;
+        if let ControlFlow::Break(reply) = retain_enrollment(enrolled, conversation, outcome, &id) {
+            return Ok(reply);
+        }
     }
     let Some(entry) = enrolled.get_mut(&conversation) else {
         return respond(reject(
@@ -150,35 +161,51 @@ async fn call<H: Host>(
     Ok(reply)
 }
 
-async fn enroll<H: Host>(
-    host: &mut H,
-    count: usize,
+fn retain_enrollment<S>(
+    enrolled: &mut BTreeMap<Uuid, Enrolled<S>>,
     conversation: Uuid,
-) -> io::Result<Option<Enrolled<H::Session>>> {
-    if count >= CONVERSATION_LIMIT {
-        return Ok(None);
-    }
-    let enrolled = host.enroll(conversation).await?;
-    Ok(enrolled.map(|(session, schemas)| Enrolled { session, schemas }))
+    outcome: Enrollment<S>,
+    id: &Value,
+) -> ControlFlow<Option<BrokerReply>> {
+    let reply = match outcome {
+        BeforeDispatch::Finished(entry) => {
+            if let Some((session, schemas)) = entry {
+                enrolled.insert(conversation, Enrolled { session, schemas });
+            }
+            return ControlFlow::Continue(());
+        }
+        BeforeDispatch::Closed => return ControlFlow::Break(None),
+        BeforeDispatch::Cancelled => rpc_error(id.clone(), -32800, "Checklist request cancelled."),
+        BeforeDispatch::Expired => reject(
+            id.clone(),
+            "CHECKLIST_UNAVAILABLE",
+            "Checklist request expired.",
+        ),
+    };
+    ControlFlow::Break(Some((reply, Disposition::Continue)))
 }
 
 /// The enrolled conversations' tools, or the host's stored catalog before the first enrollment.
 fn list<H: Host>(host: &H, id: Value, enrolled: &BTreeMap<Uuid, Enrolled<H::Session>>) -> Value {
+    if !host.discovery_current() {
+        return catalog(id, std::iter::empty(), false);
+    }
     let stored = if enrolled.is_empty() {
         host.stored_catalog()
     } else {
         Vec::new()
     };
     let schemas = enrolled.values().map(|entry| &entry.schemas);
-    catalog(id, schemas.chain([&stored]))
+    catalog(id, schemas.chain([&stored]), host.git_capture_available())
 }
 
 /// `service_info` and each tool of `schemas`, each name once.
-fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>) -> Value {
+fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>, git: bool) -> Value {
     let mut tools = BTreeMap::new();
     for tool in schemas.flatten() {
         if let Some(name) = tool["name"].as_str()
             && !matches!(name, "service_info" | CONVERSATION_PROOF_TOOL)
+            && (git || name != "work_source_capture")
         {
             tools.entry(name).or_insert(tool);
         }
@@ -194,11 +221,16 @@ fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>) -> Valu
 }
 
 fn unidentified(id: Value, refusal: Refusal) -> Value {
-    reject(
-        id,
-        refusal.code(),
-        "Checklist could not identify the conversation of this call.",
-    )
+    let message = match refusal {
+        Refusal::CodexThreadRequired => "A shared Codex call needs a native thread ID.",
+        Refusal::CodexRolloutMissing => {
+            "Codex has no live rollout for this thread. Retry after the first turn."
+        }
+        Refusal::CodexRolloutUnproven => "Checklist could not verify the held Codex rollout.",
+        Refusal::CodexWorkspaceMismatch => "The Codex workspace no longer matches this channel.",
+        _ => "Checklist could not identify the conversation of this call.",
+    };
+    reject(id, refusal.code(), message)
 }
 
 fn reject(id: Value, code: &str, message: &str) -> Value {

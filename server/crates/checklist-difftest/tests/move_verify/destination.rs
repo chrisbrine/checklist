@@ -26,16 +26,7 @@ pub(crate) async fn run_destination(case: &str, source: &str) {
     let id = Uuid::new_v4().simple().to_string();
     let name = format!("move_{id}");
     let garage = super::transport::GarageFixture::from_gate(format!("move-{id}"));
-    let created = garage_fixture()
-        .args(["create", &garage.bucket])
-        .output()
-        .unwrap();
-    assert!(
-        created.status.success(),
-        "create an empty verification fixture bucket"
-    );
-    let bucket_id = std::str::from_utf8(&created.stdout).unwrap().trim();
-    assert!(bucket_id.len() == 64 && bucket_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    let bucket_id = create_bucket(&garage.bucket);
     let pool = create_database(base, &name).await;
     let root = workspace();
     let identity = Identity {
@@ -67,7 +58,7 @@ pub(crate) async fn run_destination(case: &str, source: &str) {
         .status()
         .unwrap();
     checked(
-        garage_fixture().args(["delete", bucket_id, &garage.endpoint, &garage.bucket]),
+        garage_fixture().args(["delete", &bucket_id, &garage.endpoint, &garage.bucket]),
         "discard disposable verification bucket",
     );
     assert!(
@@ -107,6 +98,19 @@ fn garage_fixture() -> Command {
         .arg(root.join("fixtures/7Ac/fixture_garage.py"))
         .env("PYTHONPATH", root.join("src/move_verify"));
     command
+}
+
+fn create_bucket(bucket: &str) -> String {
+    let created = garage_fixture().args(["create", bucket]).output().unwrap();
+    assert!(
+        created.status.success(),
+        "create an empty verification fixture bucket ({}): {}",
+        created.status,
+        String::from_utf8_lossy(&created.stderr)
+    );
+    let bucket_id = std::str::from_utf8(&created.stdout).unwrap().trim();
+    assert!(bucket_id.len() == 64 && bucket_id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    bucket_id.to_owned()
 }
 
 async fn create_database(base: PgConnectOptions, name: &str) -> PgPool {

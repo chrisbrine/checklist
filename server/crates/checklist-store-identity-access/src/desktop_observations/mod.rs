@@ -6,6 +6,7 @@ use checklist_domain::identity::{Audience, Permission};
 use checklist_store_admission::Scope;
 use checklist_store_core::lock_project_work;
 use checklist_store_core::{Error, Lane};
+use checklist_store_native::desktop::HostDeliveryResult;
 use checklist_store_native_service::desktop_observations::{
     self as service, CallerSnapshot, DesktopTransaction, NativePolicy, Recipient,
 };
@@ -66,6 +67,37 @@ impl IdentityService {
     ) -> Result<Value, AuthError> {
         let (context, policy) = self.desktop_context(bearer, target, true).await?;
         service::desktop_result(context, target, id, result, &policy).await
+    }
+
+    pub async fn host_delivery_result(
+        &self,
+        bearer: &str,
+        id: &str,
+        request: HostDeliveryResult,
+    ) -> Result<Value, AuthError> {
+        let delivery = Uuid::parse_str(id).map_err(|_| Error::InvalidInput)?;
+        if delivery.is_nil() || delivery.to_string() != id {
+            return Err(Error::InvalidInput.into());
+        }
+        match request {
+            HostDeliveryResult::Desktop { target, effect } => {
+                self.desktop_result(bearer, &target, delivery, &effect)
+                    .await
+            }
+            HostDeliveryResult::Container {
+                recipient_session_id,
+                recipient_generation,
+                container_result,
+            } => {
+                self.container_delivery_result(
+                    bearer,
+                    delivery,
+                    (recipient_session_id, recipient_generation),
+                    container_result,
+                )
+                .await
+            }
+        }
     }
     pub async fn desktop_observation(
         &self,

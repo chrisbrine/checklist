@@ -54,7 +54,7 @@ impl Target {
         let mut capture = capture.clone();
         capture["instruction_refs"] = refs;
         let bytes = positive(&capture["bytes"])?;
-        if bytes as u64 > checklist_object_operations::versions::MAX_OBJECT_BYTES {
+        if bytes as u64 > checklist_object_operations::versions::Kind::SourceCapture.max_bytes() {
             return Err(Error::InvalidInput);
         }
         Ok(Self {
@@ -277,6 +277,8 @@ impl Registration {
         record["machine_id"] = json!(binding.machine);
         record["machine_generation"] = json!(binding.machine_generation);
         record["workspace_revision"] = json!(binding.workspace_revision);
+        record["binding_scope"] = json!(binding.binding_scope);
+        record["proof_level"] = json!(binding.proof_level);
         record["session_id"] = json!(self.session);
         record["authorization_generation"] = json!(self.generation);
         record["attestation_command_id"] = json!(self.proof.command);
@@ -326,6 +328,8 @@ struct Binding {
     machine_generation: i64,
     workspace_revision: i64,
     key: Vec<u8>,
+    binding_scope: String,
+    proof_level: String,
 }
 
 #[derive(sqlx::FromRow)]

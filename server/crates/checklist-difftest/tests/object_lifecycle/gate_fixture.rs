@@ -1,6 +1,6 @@
 use super::*;
 use checklist_object_operations::backend::MaintenanceEndpoint;
-use checklist_store_core::{Identity, InitialMode, initialize};
+use checklist_store_core::{Identity, InitialMode, initialize, migrate};
 
 pub(super) struct Fixture {
     database: String,
@@ -364,17 +364,9 @@ async fn initialize_fixture_schema(pool: &PgPool) -> (Uuid, Uuid) {
         .await
         .unwrap();
     assert!(postgres.starts_with("19"), "fixture requires PostgreSQL 19");
-    for migration in [
-        BASELINE,
-        BASELINE_RESERVATIONS,
-        BASELINE_TRANSFERS,
-        IDENTITY,
-        LIFECYCLE,
-    ] {
-        let mut tx = pool.begin().await.unwrap();
-        sqlx::raw_sql(migration).execute(&mut *tx).await.unwrap();
-        tx.commit().await.unwrap();
-    }
+    migrate(pool)
+        .await
+        .expect("apply the store migration ledger");
     let server = Uuid::new_v4();
     let incarnation = Uuid::new_v4();
     initialize(

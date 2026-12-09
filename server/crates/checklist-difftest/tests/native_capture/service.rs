@@ -37,9 +37,12 @@ const CAPABILITIES: &[&str] = &[
 
 #[path = "approval.rs"]
 mod approval;
+#[path = "container.rs"]
+mod container;
 #[path = "journey.rs"]
 mod journey;
 pub(super) use approval::exercise_mixed_approval;
+pub(super) use container::exercise_container;
 pub(super) use journey::exercise;
 
 async fn load_under_fence(

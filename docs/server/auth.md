@@ -569,9 +569,115 @@ permission and capability checks are those of `--approve-machine`. The app refus
 mixed providers, mixed scopes and `_cli` or `_desktop` scopes. `--approve-machine`
 and `--approve-mac-machine` refuse a container scope. The host reads the Claude session ID
 from the transcript that holds the exact `_meta["claudecode/toolUseId"]` of the
-current call, and the Codex thread ID from the one rollout that the provider holds
-open. A call without one exact match is refused. All container paths open beneath
-the provider's root directory with no symlink resolution.
+current call. Direct `codex exec` and `codex review` use the provider's held
+rollout. These direct routes use the provider's kernel working directory.
+All container paths open beneath the process root with no symlink resolution.
+
+A Codex issuer may opt in with `codex_shared_app_server: true`. The default is
+false. The host classifies the Codex parent before looking up a workspace.
+Only `codex exec`, its `e` alias, and `codex review` use the direct route.
+Other Codex modes require the shared route. This includes the interactive
+CLI, which can open the Agents overview on its embedded app-server. With the
+switch off, the host refuses these modes with `CODEX_SHARED_MODE_DISABLED`.
+When the switch is on, the host matches the verified shim's kernel working
+directory to one approved root by device and inode, regardless of the parent's
+working directory. A shim outside the approved roots can complete MCP discovery
+and read a local connection diagnostic. It gets no enrollment or workspace data.
+
+Each executing call on this route requires a canonical `_meta.threadId`. One
+regular rollout in the app-server's open descriptor table must match that thread.
+The contained path and held descriptor must have the same device and inode.
+The session record must name the thread. The latest `turn_context.cwd` must
+match the shim's approved workspace. If the rollout has no turn context, the
+check uses `session_meta.cwd`. The check allows up to 4,096 descriptors, a 128 KiB
+header, a 4 MiB tail and a 250 ms scan budget. If a partial tail has no turn
+context, the call fails because the check cannot prove that none exists. An
+unreadable held rollout can also block proof for another thread on the same
+app-server, because the host cannot rule out a second matching session record.
+The caller's session and turn metadata give no authority.
+
+The container UID can write rollout records, as it can write Claude transcripts.
+One container is one trust domain, so that UID can alter records used for another
+session in the same container. The host checks only the admitted parent's held
+rollout and opens its path beneath that container's root. A rollout held only
+by a process in another container supplies no proof.
+
+On a pooled channel, the host uses one enrollment per thread in that channel's
+root. It repeats the proof before enrollment, refresh, staging, and each server
+send or retry. A fresh thread with no held rollout gets `CODEX_ROLLOUT_MISSING`
+and a prompt to retry after the first turn. Other refusals include
+`CODEX_THREAD_REQUIRED`, `AMBIGUOUS_SESSION`, `CODEX_WORKSPACE_MISMATCH` and
+`CODEX_ROLLOUT_UNPROVEN`.
+
+#### T3 wake
+
+Owner direction, 8 December 2026: “yes, build the T3 wake route”. The root
+container host can wake an existing enrolled Claude thread in `t3code`. It
+checks the admitted parent's start time, UID and full Docker ID before and
+after reading `T3CODE_THREAD_ID`. It checks the live registration and process
+again after `t3 thread show --json --messages 0`. The show result must match the
+ID and the default Claude provider. An archived, settled or snoozed thread
+refuses. A Codex app-server serves multiple threads and is out of scope.
+
+The host runs `/usr/local/bin/t3` inside the pinned container as UID 1000. It
+uses a 20-second Docker deadline and an inner timeout. T3 gets the pointer on
+stdin. Its only variable text is a validated ticket key from the server. The
+host logs IDs and outcome codes. It keeps container output and note text out of
+the log. The process and T3 checks are separate from the send. A thread or
+provider can change between them. The admitted process can name another eligible
+T3 thread in the same container. The host checks the process's full Docker ID
+and runs T3 inside that pinned container, so the selector cannot target a
+different container.
+
+The container hint needs a `wake` object with `delivery_id`,
+`recipient_generation`, `created_at` (RFC 3339) and an optional `ticket_key`.
+The current two-ID hint still supports inbox pickup and inactive-target
+notices. It supplies no wake authority on its own. The host rejects notes
+created at or before host startup, older than one hour or dated in the future.
+It checks age again just before send. It allows one attempt per thread every
+300 seconds and keeps one outstanding wake per thread. An inbox read or
+acknowledgment of the original delivery or a carried copy clears it, even if
+pickup arrives during send. A new generation for the recipient session also
+clears it. The host keeps the limits in memory. A restart clears them and sets
+a new activation cutoff. Notes created at or before the cutoff never wake.
+An earlier T3 queue item may remain. The host logs the T3 outcome and leaves
+the delivery's acknowledgment state intact. T3 command success proves CLI
+acceptance only.
+
+Source capture registration: the server accepts `source_capture_register` from a
+`claude_container` or `codex_container` session whose provider matches the scope.
+The signature must come from the container issuer's current machine attestation
+key, as for a native machine. The capture record stores `binding_scope` and
+`proof_level` `container_host`, and review shows that level. The accepted trust
+domain is the same: the capture attests repository state that any process with
+the container's UID could write.
+
+The host offers `work_source_capture` to eligible container workers when the unit
+capabilities, Landlock ABI 3 or later, and trusted `/usr/bin/git` are available.
+The host finds the workspace's bind mount through Docker and checks that the
+pinned host directory and the admitted container directory have the same device
+and inode. The provider UID must own the pinned host directory. A mismatch in
+ownership gives `SOURCE_PATH_OUTSIDE_SCOPE`. Git runs with explicit `--git-dir`,
+which can bypass Git's usual ownership check. The host makes its own check
+before it starts the helper.
+
+The host checks the provider's real and effective UID and GID at admission and
+at staging. All four IDs must match the UID and GID in the host configuration.
+The helper drops to those configured IDs and keeps only the configured GID as
+its supplementary group. It runs host Git in an empty network namespace under
+Landlock. At ABI 4 or later Landlock also denies TCP
+bind and connect. At ABI 6 or later it scopes signals and abstract Unix sockets.
+`ProtectHome=yes` hides the host's home and user runtime directories.
+The host bounds the helper's runtime and kills its process group at the deadline.
+The source helper and each Git child inherit a 2 GiB hard address-space limit.
+Source capture streams file contents and holds the path catalog and Git output
+in memory. The host reserves one archive slot through file close, including
+upload. It separately reserves two staged file slots through file close.
+Root signs the report with the issuer's attestation key and binds the proof to the
+issuer identity and generation from the current credentials. The helper does
+not receive the key. A flaw in host Git could still let
+repository input execute code with the restricted provider UID inside the Git
+sandbox.
 
 The host keeps the machine state of each issuer in
 `/var/lib/checklist-container-host/<issuer>/machine.json`. It skips an issuer

@@ -19,13 +19,14 @@ pub use designation::{current_designation, set_owner};
 pub use messages::{NativeRefusalNotice, native_refusal_notice};
 
 pub use reads::{
-    InboxBudget, InboxSelection, ReceivedPage, ReceivedQuery, bounded_inbox, delivery_list, inbox,
-    received, received_body, request_get,
+    InboxBudget, InboxSelection, PendingSelection, ReceivedPage, ReceivedQuery,
+    attach_pending_notes, bounded_inbox, delivery_list, inbox, pending_notes,
+    pending_notes_unavailable, received, received_body, request_get,
 };
 pub use requests::ApprovalContext;
 pub use requests::InspectedAttachment;
 pub use rich_content::canonical_content;
-pub use routing::{ReplyGrant, check_delivery_recipient};
+pub use routing::{PICKUP_ROLES, ReplyGrant, check_delivery_recipient};
 
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_core::Error;

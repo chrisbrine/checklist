@@ -25,8 +25,10 @@ const OTHER: usize = 2;
 
 struct Case {
     fixture: Fixture,
+    key: Key,
     machine: Credentials,
     agents: Vec<Credentials>,
+    bindings: Vec<checklist_domain::identity::BrokerBinding>,
 }
 
 impl Case {
@@ -47,6 +49,7 @@ impl Case {
             .enroll_machine_target(&key, target, approval.clone())
             .await;
         let mut agents = Vec::new();
+        let mut bindings = Vec::new();
         for n in 0..3 {
             let mut binding = native_binding();
             binding.conversation = format!("communication-{n}");
@@ -54,12 +57,15 @@ impl Case {
                 .capabilities
                 .clone_from(&approval.workspaces[0].capabilities);
             agents.push(fixture.agent(&key, &machine, &binding).await);
+            bindings.push(binding);
         }
         seed_routing(&fixture, &agents).await;
         Self {
             fixture,
+            key,
             machine,
             agents,
+            bindings,
         }
     }
 
@@ -280,6 +286,17 @@ async fn decoded_inbox(
 #[path = "routing_and_delivery.rs"]
 mod routing_and_delivery;
 pub(crate) use routing_and_delivery::{receipts, requests, routing};
+
+#[path = "generation_carry.rs"]
+mod generation_carry;
+pub(crate) use generation_carry::{
+    carry_lock_timeout_keeps_the_current_inbox, carry_preserves_grant_fence, generation_carry,
+    generation_carry_bound,
+};
+
+#[path = "request_answer.rs"]
+mod request_answer;
+pub(crate) use request_answer::requester_answer;
 
 #[path = "inbox_and_designation.rs"]
 mod inbox_and_designation;

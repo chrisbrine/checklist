@@ -10,6 +10,7 @@ const PREFIX: &str = r#"{"deliveries":["#;
 const BETWEEN: &str = r#"],"messages":["#;
 const COUNTS: &str = r#"],"skipped_malformed":"#;
 const RECOVERY: &str = r#","native_recovery":"#;
+const CARRY_DEFERRED: &str = r#","carry_pending":true"#;
 pub(super) struct Inbox {
     budget: InboxBudget,
     deliveries: String,
@@ -17,6 +18,7 @@ pub(super) struct Inbox {
     skipped: i64,
     remaining: i64,
     recovery: String,
+    carry: &'static str,
     query: String,
 }
 struct Scan<'a> {
@@ -28,9 +30,13 @@ impl Inbox {
     pub(super) fn new(
         mut budget: InboxBudget,
         native_recovery: Vec<Value>,
+        carry_deferred: bool,
     ) -> Result<Self, ReadError> {
         let recovery = serde_json::to_string(&native_recovery).map_err(|_| Error::Conflict)?;
-        for part in [PREFIX, BETWEEN, COUNTS, "0", RECOVERY, &recovery, "}"] {
+        let carry = if carry_deferred { CARRY_DEFERRED } else { "" };
+        for part in [
+            PREFIX, BETWEEN, COUNTS, "0", RECOVERY, &recovery, carry, "}",
+        ] {
             budget.charge(part)?;
         }
 
@@ -48,19 +54,9 @@ impl Inbox {
                 octet_length(m.body)::bigint + COALESCE(octet_length(m.content_source),0) > $9 AS oversized
          ) AS flags
          WHERE d.project_id=$1 AND d.recipient_session_id=$2 AND d.recipient_generation=$3
-           AND d.storage_order>$4 AND d.state IN ('queued','acknowledged','addressed') AND NOT COALESCE(t.purged,false)
-           AND (($7 AND NOT (d.details ? 'recipient_designation_id'))
-                OR d.details->>'recipient_designation_id'=$5::uuid::text)
-           AND (NOT(d.details ? 'recipient_grant')
-                OR d.details->'recipient_grant'->>'project_grant_generation'= CASE
-                    WHEN d.details ? 'recipient_designation_id' THEN $8::bigint::text
-                    ELSE (SELECT g.generation::text FROM checklist.project_grants g
-                        WHERE g.project_id=$1 AND g.issuer_id=$2 AND g.revoked_at IS NULL)
-                END)
-           AND (m.conversation_id IS NULL OR EXISTS (
-             SELECT 1 FROM checklist.conversation_participants cp WHERE cp.project_id=m.project_id
-               AND cp.conversation_id=m.conversation_id AND cp.session_id=$2 AND cp.generation=$3))
-         ORDER BY d.storage_order LIMIT $6");
+           AND d.storage_order>$7 AND d.state IN ('queued','acknowledged','addressed')
+           AND ({INBOX_RECIPIENT})
+         ORDER BY d.storage_order LIMIT $8");
         Ok(Self {
             budget,
             deliveries: String::new(),
@@ -68,6 +64,7 @@ impl Inbox {
             skipped: 0,
             remaining: MAX_INBOX_ROWS,
             recovery,
+            carry,
             query,
         })
     }
@@ -97,10 +94,9 @@ impl Inbox {
             .bind(direct)
             .fetch_one(&mut *db)
             .await?;
-            self.remaining -= malformed;
-            if self.remaining < 0 {
-                return Err(inbox_too_large());
-            }
+            self.remaining = Some(self.remaining - malformed)
+                .filter(|&remaining| remaining >= 0)
+                .ok_or_else(inbox_too_large)?;
             self.skipped += malformed;
             self.scan_project(db, &project, direct, &scan).await?;
         }
@@ -114,45 +110,55 @@ impl Inbox {
         scan: &Scan<'_>,
     ) -> Result<(), ReadError> {
         let mut after = 0;
-        loop {
-            let limit = 16i64.min(self.remaining + 1);
-            // Both arrays contain the body. MCP encodes the whole reply twice.
-            let copies = if self.budget.include_text_copy { 4 } else { 2 };
-            let body_limit = i64::try_from(self.budget.bytes / copies).unwrap_or(i64::MAX);
-            let mut page = sqlx::query_as::<
-                _,
-                (
-                    i64,
-                    Option<Value>,
-                    Option<Value>,
-                    Option<String>,
-                    bool,
-                    bool,
-                ),
-            >(sqlx::AssertSqlSafe(scan.query))
-            .bind(project)
-            .bind(scan.caller.id.as_str())
-            .bind(scan.caller.generation)
-            .bind(after)
-            .bind(scan.designation.map(|d| d.0))
-            .bind(limit)
-            .bind(direct)
-            .bind(scan.designation.map(|d| d.1))
-            .bind(body_limit)
-            .fetch(&mut *db);
-            let mut rows = 0;
-            while let Some((order, delivery, message, content, malformed, oversized)) =
-                page.try_next().await?
-            {
-                after = order;
-                rows += 1;
-                self.append(delivery, message, content, malformed, oversized)?;
-            }
-            if rows < limit {
-                break;
-            }
-        }
+        while self
+            .scan_page(db, project, direct, scan, &mut after)
+            .await?
+        {}
         Ok(())
+    }
+
+    async fn scan_page(
+        &mut self,
+        db: &mut PgConnection,
+        project: &str,
+        direct: bool,
+        scan: &Scan<'_>,
+        after: &mut i64,
+    ) -> Result<bool, ReadError> {
+        let limit = 16i64.min(self.remaining + 1);
+        // Both arrays contain the body. MCP encodes the whole reply twice.
+        let copies = if self.budget.include_text_copy { 4 } else { 2 };
+        let body_limit = i64::try_from(self.budget.bytes / copies).unwrap_or(i64::MAX);
+        let mut page = sqlx::query_as::<
+            _,
+            (
+                i64,
+                Option<Value>,
+                Option<Value>,
+                Option<String>,
+                bool,
+                bool,
+            ),
+        >(sqlx::AssertSqlSafe(scan.query))
+        .bind(project)
+        .bind(scan.caller.id.as_str())
+        .bind(scan.caller.generation)
+        .bind(direct)
+        .bind(scan.designation.map(|d| d.0))
+        .bind(scan.designation.map(|d| d.1))
+        .bind(*after)
+        .bind(limit)
+        .bind(body_limit)
+        .fetch(&mut *db);
+        let mut rows = 0;
+        while let Some((order, delivery, message, content, malformed, oversized)) =
+            page.try_next().await?
+        {
+            *after = order;
+            rows += 1;
+            self.append(delivery, message, content, malformed, oversized)?;
+        }
+        Ok(rows == limit)
     }
     fn append(
         &mut self,
@@ -199,8 +205,9 @@ impl Inbox {
         let deliveries = self.deliveries;
         let messages = self.messages;
         let recovery = self.recovery;
+        let carry = self.carry;
         RawValue::from_string(format!(
-            "{PREFIX}{deliveries}{BETWEEN}{messages}{COUNTS}{skipped}{RECOVERY}{recovery}}}"
+            "{PREFIX}{deliveries}{BETWEEN}{messages}{COUNTS}{skipped}{RECOVERY}{recovery}{carry}}}"
         ))
         .map_err(|_| Error::Conflict.into())
     }

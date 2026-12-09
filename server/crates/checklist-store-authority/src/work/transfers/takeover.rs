@@ -113,6 +113,7 @@ pub(super) async fn publish(
         old.phase
     );
     let mut value = claims::claim_view(work, next, scopes, token);
-    value["takeover_notices"] = notice(db, work, prior, &body).await?;
+    let recipients = holders(work, prior);
+    value[TRANSFER_NOTICE_KEY] = notice(work, TransferKind::Takeover, recipients, body)?;
     Ok(value)
 }

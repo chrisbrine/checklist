@@ -2,9 +2,11 @@ mod stage;
 
 use checklist_cli_capture::BoundWorkspace;
 use checklist_cli_host::shim::supervised::verify_host_thread;
-use checklist_client::commands::{BrokerBinding, mcp::channel::SourceCapture};
+use checklist_client::commands::{
+    BrokerBinding,
+    mcp::channel::{SourceCapture, StagedFile},
+};
 use std::{
-    fs::File,
     io,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -66,7 +68,7 @@ impl SourceCapture for Workspace {
         path: &str,
         limit: u64,
         deadline: Instant,
-    ) -> io::Result<(File, u64, String)> {
+    ) -> io::Result<(StagedFile, u64, String)> {
         let _staging = self
             .staging
             .try_lock()
@@ -83,6 +85,6 @@ impl SourceCapture for Workspace {
         };
         let result = stage::invoke(&request);
         self.verify_launch()?;
-        result
+        result.map(|(file, size, sha256)| (file.into(), size, sha256))
     }
 }

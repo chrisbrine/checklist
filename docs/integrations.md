@@ -11,6 +11,7 @@ The CL-128 source refactor now resolves existing behavior through the [versioned
 | Codex desktop work sessions | Bundled MCP tools provide authenticated task context, pickup/inbox/ack/reply from an actual automatically bootstrapped provider thread | Prove current host/session/workspace binding. The CL-413 app-thread queue relay is on. On build 273 (`471f195164b0981b`) in a test slot, on 2 November 2026, with the app's Codex 0.166.0-alpha.5.1: a real app thread got a Checklist note through the service relay with no owner action, and its log holds the exact marker, 27 s after the send. The same run refused a harmful request in a note, and held at most 1 queue item through 3 notes in a long turn. The unloaded-thread open case passed on build 289 and again on build 291 on 4 November 2026 (CL-417), and the CL-416 later-note recovery case passed on build 291. The route is not qualified: the loaded-thread case has no recheck on the build 291 Codex version, and no case recorded a recipient acknowledgment bound to the current enrollment after the app restart (CL-434). See [CL-417 observations](#cl-417-observations-and-remaining-gaps-4-november-2026). An app thread also gets notes through replies and the inbox. Exec and native child push are excluded; MCP pickup is not native wakeup. [Queue source](https://github.com/openai/codex/blob/rust-v0.159.0/codex-rs/tui/src/session_queue_commands.rs) |
 | Codex managed app-server | Documented lifecycle, queue/steer and transports | A separately chosen runtime mode, deferred from default native desktop integration. [Official app-server](https://learn.chatgpt.com/docs/app-server) |
 | Claude Desktop Code / local inbox | Attributed peer messages and a per-session Unix inbox; actual sender permission class matters | Pin/verify serializer, enrollment and native identity. Prove busy/idle/held/refused behavior and exact recipient acknowledgment. [Cross-session messaging](https://code.claude.com/docs/en/cross-session-messaging) |
+| T3 Code container wake | A bounded pointer to the Checklist inbox of an existing enrolled Claude thread | The server supplies wake metadata and accepts a scoped route receipt. Host acceptance on a live thread still needs qualification. [Host API](server/api.md#native-delivery-hints-and-results) |
 | Native children | Host-native child IDs/types and parent messaging vary by host | Direct route only if qualified; otherwise an enrolled parent relay with every hop and exact child acknowledgment. Never target by reused display name. [Claude subagents](https://code.claude.com/docs/en/sub-agents), [Codex hooks](https://learn.chatgpt.com/docs/hooks) |
 | Codex Dot personal assistant (cancelled) | Historical source/package only; not planned development or release work | Cancelled qualification requirements: automatic discovery/bootstrap of the existing host-owned assistant identity, scoped reads/requested writes and named messaging independently of ordinary work sessions; no manually created profile substitutes for a Dot. [Dot apps/computers](https://learn.chatgpt.com/docs/dots/computers-and-apps) |
 | Dot notifications (cancelled) | Historical MCP Events proposal; not planned qualification or a release gate | The cancelled proposal required the actual local plugin, maintained SDK/protocol and callback-to-assistant report. A resource-change hint does not establish wakeup. [MCP Events](https://developers.openai.com/plugins/build/mcp-events#before-you-start) |
@@ -21,6 +22,41 @@ Local development observed Codex CLI 0.159.0 and a Claude Desktop Code engine 2.
 On 19 October 2026, with codex-cli 0.159.0 and installed build 47, a thread that a Claude orchestrator started with `codex exec` did not get the Checklist MCP tools: Codex starts stdio MCP servers without `CODEX_THREAD_ID`, so bootstrap finds no native thread and no error is shown. A shell command in that thread (`checklist call service_info '{}'`) bootstrapped the thread as its own session, but only under `danger-full-access`; `read-only` and `workspace-write` blocked the support folder or the service connection. A later `codex exec resume` of a connected thread runs in a new process and was refused with `NATIVE_SESSION_MISMATCH`, because only a verified Claude session can resume after its process closes; each Codex thread can use Checklist only inside the run that connected it. The optional [driven sessions](../skills/checklist/references/driven-sessions.md) reference records this route. It does not qualify the MCP route for `codex exec`, native wake or other hosts.
 
 On 17 October 2026, a local observation with engine 2.1.299 in Claude Desktop found that the Checklist relay truthfully sent `from-mode="prompting"`. Claude held delivery to a bypass-mode recipient for permission-mode parity; the desktop showed no approval control while busy or idle. Native delivery in that observed configuration stays held, and the note remains available at the agent’s next Checklist check. The relay never claims a more permissive class to pass parity. Claude records this hold as `mode-mismatch`; its recipient-side `crossSessionInbound` setting is the user's own control for releasing such messages. Unset uses permission-class parity; the observed mismatch held. Managed/session/user choose the trusted value in that order, and repository/local settings can only tighten it. This observation does not qualify other recipient configurations or versions.
+
+## T3 Codex container MCP
+
+T3 runs a shared Codex app-server across project roots. Its Checklist shim starts
+in the thread's workspace. Global discovery can start a shim outside the approved
+roots and gets only the local connection diagnostic. On a root-bound shim, each
+call must carry the native thread ID and match the app-server's live held rollout.
+The latest `turn_context.cwd` must match the shim's approved workspace. The
+check uses `session_meta.cwd` when the rollout has no turn context. The root
+and thread checks also apply to pooled connections. The route requires explicit
+configuration on the Codex issuer, even when the app-server starts in an
+approved root. The interactive CLI and `codex remote-control` also require
+the shared route. The container UID can change rollout records within that
+container. The host uses the admitted parent's descriptors and container root
+for the proof. A rollout held only in another container supplies no proof.
+[Container host](server/auth.md#container-host)
+
+Codex CLI 0.174.0 can launch MCP before it creates the first rollout. A call in
+that window must retry after the first turn. Live T3 qualification must still
+measure first-turn record visibility, startup discovery, reconnect and reload.
+
+## T3 Code container wake
+
+On 8 December 2026 the owner said, “yes, build the T3 wake route”. The approval covers one send per thread every 300 seconds, one outstanding wake per thread, and notes at most one hour old that were created after activation. A wake contains a fixed inbox pointer and may include the ticket key. It sends no note body or author text.
+
+The root host rechecks the process that serves the live Claude channel and reads its T3 thread ID. The host runs the T3 check and send as UID 1000 in the pinned Docker container. T3 can queue the pointer behind a busy turn. Pickup and acknowledgment still happen through Checklist. The host refuses Codex, absent T3 IDs, and archived, settled or snoozed threads. The route has no schedule and creates no threads.
+
+One container is one trust domain. The admitted Claude process can name a
+different eligible T3 thread in that container. The host checks the full Docker
+ID and invokes T3 inside the pinned container, so the selector cannot target
+another container.
+
+The service sends the delivery ID, recipient generation, note time and optional ticket key in container hints. The host posts a `relayed` receipt when T3 accepts the pointer, or a `refused` receipt with a reason code. The delivery stays queued until the agent acknowledges it. If the service write fails, the host reports the error to its local log and advances the stream. [Host API](server/api.md#native-delivery-hints-and-results)
+
+The host keeps the cooldown and outstanding state in memory. A restart clears both and sets a new activation cutoff. Notes created at or before that cutoff never wake. An earlier T3 queue item can survive. A timeout can leave the send outcome unknown. An inbox read or acknowledgment during preflight cancels the send and starts no cooldown. Pickup of the original delivery or a carried copy clears the wake, even if it arrives during send. A new generation for the recipient session also clears it.
 
 ## Claude relay reply listener
 

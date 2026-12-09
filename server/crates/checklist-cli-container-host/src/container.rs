@@ -30,7 +30,7 @@ pub struct LiveContainer {
 /// A stopped or missing container is absent, and so is a container without a PID
 /// namespace of its own.
 pub fn inspect_all(proc: &Path, names: &[&str]) -> Result<Vec<LiveContainer>, Refusal> {
-    let output = docker_inspect(names)?;
+    let output = docker_inspect("{{.Name}} {{.Id}} {{.State.Pid}} {{.State.Running}}", names)?;
     // Docker prints the containers it found even when it exits 1 for a missing one.
     let text = String::from_utf8_lossy(&output);
     let mut live = Vec::new();
@@ -54,12 +54,12 @@ pub fn inspect_all(proc: &Path, names: &[&str]) -> Result<Vec<LiveContainer>, Re
     Ok(private_namespaces(&host, live))
 }
 
-/// Run `docker inspect` for `names` and return its output. A call that takes longer
-/// than `INSPECT_LIMIT` is ended and refuses.
-fn docker_inspect(names: &[&str]) -> io::Result<Vec<u8>> {
+/// Run `docker inspect` with `format` for `names` and return its output. A call that
+/// takes longer than `INSPECT_LIMIT` is ended and refuses.
+pub(crate) fn docker_inspect(format: &str, names: &[&str]) -> io::Result<Vec<u8>> {
     let mut child = Command::new("docker")
         .args(["inspect", "--type", "container", "--format"])
-        .arg("{{.Name}} {{.Id}} {{.State.Pid}} {{.State.Running}}")
+        .arg(format)
         .args(names)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

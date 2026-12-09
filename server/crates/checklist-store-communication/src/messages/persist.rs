@@ -148,6 +148,8 @@ pub async fn protected_note(
             route.stale = None;
         }
         route.add(target.target("requester", None));
+        // The live requester has its copy, so a later claimant gets none.
+        route.pickup = false;
     }
     let mut details = details;
     details["protected_notice"] = json!(kind.wire());
@@ -212,10 +214,10 @@ pub(super) async fn append(
         }
     }
     let mut result = reads::message(db, work.project, &message).await?;
-    result["delivery_status"] = json!(if deliveries.is_empty() {
-        "saved_for_pickup"
-    } else {
-        "queued"
+    result["delivery_status"] = json!(match (deliveries.is_empty(), route.pickup) {
+        (false, _) => "queued",
+        (true, true) => "saved_for_pickup",
+        (true, false) => "history_only",
     });
     result["deliveries"] = json!(deliveries);
     result["native_push"] = json!(false);

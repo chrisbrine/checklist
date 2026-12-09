@@ -28,6 +28,31 @@ async fn partial_verified_owner_answer_and_supersession() {
 }
 
 #[tokio::test]
+async fn human_request_answer_reaches_the_requester_once() {
+    scenarios::requester_answer().await;
+}
+
+#[tokio::test]
+async fn queued_notes_follow_the_same_conversation_to_its_new_generation() {
+    scenarios::generation_carry().await;
+}
+
+#[tokio::test]
+async fn authenticated_reads_continue_carry_in_batches() {
+    scenarios::generation_carry_bound().await;
+}
+
+#[tokio::test]
+async fn carry_lock_timeout_keeps_the_current_inbox() {
+    scenarios::carry_lock_timeout_keeps_the_current_inbox().await;
+}
+
+#[tokio::test]
+async fn re_enrollment_does_not_revive_a_receipt_fenced_by_a_capability_edit() {
+    scenarios::carry_preserves_grant_fence().await;
+}
+
+#[tokio::test]
 async fn received_page_requires_actual_copies_and_follows_ticket_status() {
     scenarios::received().await;
 }

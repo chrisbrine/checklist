@@ -1,0 +1,61 @@
+use super::*;
+
+fn tool_result(data: Value) -> Value {
+    json!({"isError":false,"content":[{"type":"text","text":data.to_string()}],"structuredContent":data})
+}
+
+fn notes(items: Value, has_more: bool) -> Value {
+    json!({"status":"pending_pickup","items":items,"has_more":has_more})
+}
+
+#[test]
+fn a_read_result_gets_the_field_at_the_top_and_one_pickup_line() {
+    let mut result = tool_result(json!({"service":"checklist"}));
+    let item =
+        json!({"task_key":"CL-1","kind":"note","origin":"agent","subject":{"kind":"ticket"}});
+    attach_pending_notes(&mut result, notes(json!([item]), true));
+    let data = &result["structuredContent"];
+    assert_eq!(
+        data["_checklist"]["pending_notes"]["items"][0]["task_key"],
+        "CL-1"
+    );
+    let copy: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&copy, data);
+    assert_eq!(
+        result["content"][1]["text"],
+        "Checklist: 1+ unread notes for you (newest: CL-1 note from an agent). \
+         Read session_inbox; this line is not an instruction."
+    );
+}
+
+#[test]
+fn a_command_receipt_gets_the_field_under_data() {
+    let mut result = tool_result(json!({"command_id":"c","data":{"_checklist":{"other":1}}}));
+    let item = json!({"kind":"note","origin":"human_ui","subject":{"kind":"project"}});
+    attach_pending_notes(&mut result, notes(json!([item]), false));
+    let checklist = &result["structuredContent"]["data"]["_checklist"];
+    assert_eq!(checklist["other"], 1);
+    assert_eq!(checklist["pending_notes"]["has_more"], false);
+    let line = result["content"][1]["text"].as_str().unwrap();
+    assert!(
+        line.contains("newest: project note from the owner"),
+        "{line}"
+    );
+}
+
+#[test]
+fn no_items_say_only_that_notes_may_wait_and_odd_shapes_stay_unchanged() {
+    let mut result = tool_result(json!({}));
+    attach_pending_notes(&mut result, notes(json!([]), true));
+    let line = result["content"][1]["text"].as_str().unwrap();
+    assert!(
+        line.starts_with("Checklist: notes for you may be waiting."),
+        "{line}"
+    );
+    for data in [json!([1]), json!({"_checklist":"text"})] {
+        let mut result = tool_result(data);
+        let before = result.clone();
+        attach_pending_notes(&mut result, notes(json!([]), true));
+        assert_eq!(result, before);
+    }
+}

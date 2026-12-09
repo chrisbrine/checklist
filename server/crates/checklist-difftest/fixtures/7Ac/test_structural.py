@@ -50,9 +50,9 @@ class ExactValues(base.Fixture):
             with self.assertRaises(Refusal):
                 wire_integer(spelling)
         self.assertTrue(flag({"archived": True}, "archived"))
-        self.assertFalse(flag({"archived": None}, "archived"))
+        self.assertFalse(flag({"archived": False}, "archived"))
         self.assertFalse(flag({}, "archived"))
-        for spelling in (1, "true", [], {}):
+        for spelling in (None, 1, "true", [], {}):
             with self.assertRaises(Refusal):
                 flag({"archived": spelling}, "archived")
         ident = "00000000-0000-4000-8000-0000000000af"

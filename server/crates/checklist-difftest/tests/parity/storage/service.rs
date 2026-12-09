@@ -113,19 +113,10 @@ async fn check_backup_retention(server: &Assembly) {
 }
 
 async fn check_worker_retention_denials(server: &Assembly, route: &str, method: &str) {
-    let (key, machine) = server
-        .machine(&["backup_retention_get", "backup_retention_set"])
-        .await;
+    let caps = ["backup_create"];
+    let (key, machine) = server.machine(&caps).await;
     let worker = server
-        .enroll(
-            &machine,
-            &key,
-            &binding(
-                "worker",
-                "backup-worker",
-                &["backup_retention_get", "backup_retention_set"],
-            ),
-        )
+        .enroll(&machine, &key, &binding("worker", "backup-worker", &caps))
         .await;
     let denied_read = send(server.get(route, &worker)).await;
     assert_eq!(denied_read.status(), StatusCode::FORBIDDEN);

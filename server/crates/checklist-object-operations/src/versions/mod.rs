@@ -10,7 +10,7 @@ use std::time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-pub const MAX_OBJECT_BYTES: u64 = 500 * 1024 * 1024;
+pub(crate) const MAX_OBJECT_BYTES: u64 = 500 * 1024 * 1024;
 pub const MAX_RANGE_BYTES: u64 = 8 * 1024 * 1024;
 pub const GRANT_SECONDS: i64 = 300;
 // Leave one second of clock/rounding margin beyond the latest possible admission.
@@ -171,9 +171,10 @@ impl Kind {
         }
     }
 
-    pub(crate) fn max_bytes(self) -> u64 {
+    pub fn max_bytes(self) -> u64 {
         match self {
             Self::ProjectIcon => 5 * 1024 * 1024,
+            Self::SourceCapture => 1024 * 1024 * 1024,
             _ => MAX_OBJECT_BYTES,
         }
     }

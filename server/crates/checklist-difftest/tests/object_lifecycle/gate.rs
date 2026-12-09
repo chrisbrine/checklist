@@ -31,20 +31,14 @@ use uuid::Uuid;
 const HOST: &str = "objects.test";
 const ORIGIN: &str = "https://objects.test";
 const CURSOR_KEY: &[u8; 32] = &[61; 32];
-const BASELINE: &str = include_str!("../../../checklist-store-core/migrations/020000_baseline.sql");
-const BASELINE_RESERVATIONS: &str =
-    include_str!("../../../checklist-store-core/migrations/020001_baseline_reservations.sql");
-const BASELINE_TRANSFERS: &str =
-    include_str!("../../../checklist-store-core/migrations/020002_baseline_transfers.sql");
-const IDENTITY: &str = include_str!("../../../checklist-store-core/migrations/020100_identity.sql");
-const LIFECYCLE: &str =
-    include_str!("../../../checklist-store-core/migrations/040100_object_lifecycle.sql");
 const FIXTURE: &str = include_str!("../../fixtures/4A/managed-range.json");
 
 #[path = "gate_cases.rs"]
 mod cases;
 #[path = "gate_fixture.rs"]
 mod fixture;
+#[path = "gate_limits.rs"]
+mod limits;
 
 use cases::*;
 use fixture::{Fixture, Gateway, issuer};

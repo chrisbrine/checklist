@@ -90,13 +90,15 @@ async fn claim_frozen_batch(c: &Case, digest: &str, root: &VerifiedFiles) -> Vec
         .zip(prepared.iter())
         .zip(["first-original", "second-original"])
     {
-        let actor = Subject::Agent {
+        // The runtime has no frozen-claim entry; review batches call the
+        // authority crate directly.
+        let actor = checklist_store_authority::Subject::Agent {
             session: c.session(0),
             principal: c.session(0),
             generation: c.agents[0].session.issuer_generation.parse().unwrap(),
         };
         attempts.push(
-            authority::apply_frozen_claim(
+            checklist_store_authority::apply_frozen_claim(
                 &mut db,
                 prepared,
                 args,

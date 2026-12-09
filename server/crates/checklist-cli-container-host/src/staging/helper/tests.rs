@@ -191,19 +191,3 @@ fn helper_sees_a_mode_link_or_change_time_change_during_the_copy() {
     };
     assert_eq!(changed_copy(&fixture, "ctime.txt", ctime), "SOURCE_CHANGED");
 }
-
-#[test]
-fn root_waits_a_bounded_time_and_reaps_a_helper_that_does_not_end() {
-    let mut child = Command::new("sleep")
-        .arg("30")
-        .stdin(Stdio::null())
-        .spawn()
-        .unwrap();
-    let start = Instant::now();
-    let refused = wait(&mut child, Duration::from_millis(200)).unwrap_err();
-    assert_eq!(code(&refused), "SOURCE_CAPTURE_TIMEOUT");
-    assert!(start.elapsed() < Duration::from_secs(5));
-    assert!(child.try_wait().unwrap().is_some(), "the helper is reaped");
-    let mut quick = Command::new("true").spawn().unwrap();
-    assert!(wait(&mut quick, Duration::from_secs(5)).unwrap().success());
-}

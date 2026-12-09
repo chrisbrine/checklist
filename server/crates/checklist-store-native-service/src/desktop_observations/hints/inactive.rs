@@ -1,5 +1,8 @@
 use super::super::delivery::delivery_event;
-use super::super::{DesktopProvider, DesktopTransaction, NativePolicy, Target, require_target};
+use super::super::{
+    DesktopProvider, DesktopTransaction, NativePolicy, Target, container_scope,
+    require_scoped_target,
+};
 use checklist_store_communication_service::communication::{
     NativeRefusalNotice, native_refusal_notice,
 };
@@ -18,20 +21,31 @@ struct Address {
     provider: String,
 }
 
+pub enum HintFor {
+    Message(Uuid),
+    Delivery(Uuid),
+}
+
 pub async fn hint_target(
     db: &mut PgConnection,
     issuer: &str,
-    (session, message): (Uuid, Uuid),
+    session: Uuid,
+    key: HintFor,
 ) -> Result<Target, Error> {
+    let (message, delivery) = match key {
+        HintFor::Message(id) => (Some(id.to_string()), None),
+        HintFor::Delivery(id) => (None, Some(id.to_string())),
+    };
     let rows: Vec<Address> = sqlx::query_as(
         "SELECT d.project_id::text,s.authorization_generation::bigint AS generation,
                 s.native_installation::text AS installation,s.native_conversation_id::text AS conversation,s.provider
          FROM checklist.deliveries d JOIN checklist.sessions s ON s.id=d.recipient_session_id
-         WHERE d.recipient_session_id=$1 AND d.message_id=$2 AND s.machine_id=$3
+         WHERE d.recipient_session_id=$1 AND s.machine_id=$2
+           AND (d.message_id=$3 OR d.id=$4)
            AND s.native_installation IS NOT NULL AND s.native_conversation_id IS NOT NULL
            AND d.recipient_generation=s.authorization_generation LIMIT 2",
     )
-    .bind(session.to_string()).bind(message.to_string()).bind(issuer)
+    .bind(session.to_string()).bind(issuer).bind(message).bind(delivery)
     .fetch_all(db).await?;
     let [address] = rows.as_slice() else {
         return Err(Error::Unauthorized);
@@ -61,7 +75,13 @@ pub async fn inactive_hint(
 ) -> Result<(), AuthError> {
     let DesktopTransaction { mut tx, epoch } = context;
     let machine = policy.require_machine_access(&mut tx, epoch).await?;
-    let recipient = require_target(&mut tx, &machine, epoch, target, false).await?;
+    // A container host's issuer serves the container scope; a Mac host the desktop scope.
+    let scopes = [
+        target.provider.scope().to_owned(),
+        container_scope(target.provider),
+    ];
+    let recipient =
+        require_scoped_target(&mut tx, (&machine, epoch), target, false, &scopes).await?;
     let delivery = inactive_delivery(&mut tx, target, message, recipient.grant_generation).await?;
     let Some(delivery) = delivery else {
         return Ok(());
