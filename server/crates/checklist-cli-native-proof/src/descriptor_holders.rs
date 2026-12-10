@@ -145,8 +145,8 @@ fn table_holds(
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
         };
-        if let Some(index) = links.iter().position(|link| target == Path::new(link)) {
-            held[index] = true;
+        for (slot, link) in held.iter_mut().zip(links) {
+            *slot |= target == Path::new(link);
         }
     }
     Ok(())
@@ -247,6 +247,34 @@ mod tests {
         assert!(outside_read.is_err(), "a holder inside the scope is found");
         assert!(required_unread.is_err());
         assert!(all.is_err());
+    }
+
+    #[test]
+    fn duplicate_links_mark_every_matching_rule_held() {
+        let root = std::env::temp_dir().join(format!("cl-holders-{}", uuid::Uuid::new_v4()));
+        for path in ["10/task/10/fd", "20/task/20/fd"] {
+            fs::create_dir_all(root.join(path)).unwrap();
+        }
+        symlink("socket:[7]", root.join("10/task/10/fd/3")).unwrap();
+        let rules = [
+            HolderRule {
+                link: "socket:[7]",
+                allowed: &[10, 20],
+                required: 10,
+            },
+            HolderRule {
+                link: "socket:[7]",
+                allowed: &[10],
+                required: 10,
+            },
+        ];
+        let budget = Duration::from_millis(750);
+        let ok = verify_rules(&root, &Scope::Only(&[10, 20]), &rules, budget);
+        symlink("socket:[7]", root.join("20/task/20/fd/4")).unwrap();
+        let refused = verify_rules(&root, &Scope::Only(&[10, 20]), &rules, budget);
+        fs::remove_dir_all(&root).unwrap();
+        assert!(ok.is_ok());
+        assert!(refused.is_err());
     }
 
     /// Run as root on the target host: `--ignored --nocapture measure_full_proc_scan`.

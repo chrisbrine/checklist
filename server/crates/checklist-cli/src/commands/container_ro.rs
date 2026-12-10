@@ -1,7 +1,7 @@
 //! Read-only container CLI transport over `/shared/run/checklist-host-ro.sock`.
 //!
-//! Sends a private Unix socket pair as stdio to the container host's read-only listener,
-//! exchanges MCP JSON-RPC frames on the client end and reports host refusal codes cleanly.
+//! Sends two private Unix socket pairs as stdio to the container host's read-only listener,
+//! exchanges MCP JSON-RPC frames on the client ends and reports host refusal codes cleanly.
 
 use super::{
     Command,
@@ -20,14 +20,7 @@ use std::{
     thread::JoinHandle,
     time::Duration,
 };
-use tokio::{
-    io::BufReader,
-    net::{
-        UnixStream,
-        unix::{OwnedReadHalf, OwnedWriteHalf},
-    },
-    sync::oneshot,
-};
+use tokio::{io::BufReader, net::UnixStream, sync::oneshot};
 
 const HOST_REPLY_WAIT: Duration = Duration::from_secs(2);
 
@@ -43,8 +36,8 @@ pub(super) async fn run(command: Command) -> io::Result<Value> {
 }
 
 struct Session {
-    reader: Option<BufReader<OwnedReadHalf>>,
-    writer: Option<OwnedWriteHalf>,
+    reader: Option<BufReader<UnixStream>>,
+    writer: Option<UnixStream>,
     reply: Option<oneshot::Receiver<io::Result<Reply>>>,
     control: Option<JoinHandle<()>>,
 }
@@ -58,8 +51,13 @@ impl Session {
                 format!("Checklist read-only container host is not available at {host}: {error}"),
             )
         })?;
-        let (client_end, host_end) = StdUnixStream::pair()?;
-        if let Err(send_err) = send_stdio(&control, host_end.as_fd(), host_end.as_fd()) {
+        let (req_client, req_host) = StdUnixStream::pair()?;
+        let (rep_client, rep_host) = StdUnixStream::pair()?;
+        req_client.set_nonblocking(true)?;
+        rep_client.set_nonblocking(true)?;
+        let writer = UnixStream::from_std(req_client)?;
+        let reader = BufReader::new(UnixStream::from_std(rep_client)?);
+        if let Err(send_err) = send_stdio(&control, req_host.as_fd(), rep_host.as_fd()) {
             return Err(refusal_or(shim::wait(&control), send_err));
         }
         let (tx, rx) = oneshot::channel();
@@ -67,14 +65,12 @@ impl Session {
             .name("checklist-ro-control".into())
             .spawn(move || {
                 let outcome = shim::wait(&control);
-                drop(host_end);
+                drop((req_host, rep_host));
                 let _ = tx.send(outcome);
             })?;
-        client_end.set_nonblocking(true)?;
-        let (read_half, write_half) = UnixStream::from_std(client_end)?.into_split();
         Ok(Self {
-            reader: Some(BufReader::new(read_half)),
-            writer: Some(write_half),
+            reader: Some(reader),
+            writer: Some(writer),
             reply: Some(rx),
             control: Some(handle),
         })
@@ -86,12 +82,11 @@ impl Session {
         if let Err(error) = write_frame(writer, &request).await {
             return Err(self.host_error(error).await);
         }
-        loop {
-            let reply = self.read_frame().await?;
-            if reply["id"] == json!(id) {
-                return extract_result(reply);
-            }
+        let mut reply = self.read_frame().await?;
+        while reply["id"] != json!(id) {
+            reply = self.read_frame().await?;
         }
+        extract_result(reply)
     }
 
     async fn read_frame(&mut self) -> io::Result<Value> {
@@ -108,21 +103,28 @@ impl Session {
     }
 
     async fn host_error(&mut self, fallback: io::Error) -> io::Error {
-        // Close client_end first so the host sees EOF and finishes `serve()` before we
+        // Close client ends first so the host sees EOF and finishes `serve()` before we
         // wait for the control reply line; bound the wait so a wedged host cannot hang.
         self.reader.take();
         self.writer.take();
-        if let Some(rx) = self.reply.take()
-            && let Ok(Ok(outcome)) = tokio::time::timeout(HOST_REPLY_WAIT, rx).await
-        {
+        let Some(rx) = self.reply.take() else {
+            return fallback;
+        };
+        if let Ok(Ok(outcome)) = tokio::time::timeout(HOST_REPLY_WAIT, rx).await {
             return refusal_or(outcome, fallback);
         }
+        self.control.take();
         fallback
     }
 
     async fn close(mut self) {
         self.reader.take();
         self.writer.take();
+        if let Some(rx) = self.reply.take()
+            && tokio::time::timeout(HOST_REPLY_WAIT, rx).await.is_err()
+        {
+            self.control.take();
+        }
         if let Some(handle) = self.control.take() {
             let _ = tokio::task::spawn_blocking(move || handle.join()).await;
         }
