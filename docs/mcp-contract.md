@@ -1141,6 +1141,14 @@ Except for the pre-enrollment own-workspace creation flow, enrolled workers may 
 | `human_request_snooze` | `request_id,snoozed`, request revision; changes inbox visibility only, with attributed event, never answers or unblocks it. |
 | `diagnostics_summary` | Project-scoped aggregates only; no file destination or global receipt counts. An agent can save the returned JSON using its own workspace file tools. The native diagnostics exporter is app presentation, not a service file-export command. |
 
+A managed `attachment_add` can supply a `check_runner_report` for `work_submit`.
+The service resolves the independent author from the published upload for the
+exact current original and checks the build against the original successful
+`attachment_add` operation's description. A later description edit leaves this
+evidence unchanged. Retained reports with that publication record can qualify
+after their replay receipts expire. An exact reviewer-bound report uses its
+stored report title or the original successful review-evidence receipt.
+
 `project_create(name,key_prefix?,root_path?,icon?,accent?,command_id)` is also available to a verified native Codex/Claude conversation in an unregistered workspace. The service uses the caller's actual verified existing directory as the canonical root; an omitted `root_path` uses it, and a supplied path must resolve to exactly it. Service cwd, app selection and caller labels cannot supply a workspace. Existing registration is refused; canonical overlap with any existing project root, including ancestors, descendants and physical aliases, returns `ROOT_OVERLAP`. The service commits project creation with the ordinary default statuses, settings and normalized policy, native worker session registration and the exact project enrollment/grant in one transaction. History records agent provenance. A failure leaves neither a project nor partial authority. The ordinary durable `command_id` receipt returns the original result on replay. The initial `agent_rule_changes=allowed` is the same normalized policy default used for owner-created projects; it is not a caller-selected permission override.
 
 The new worker can finish setup through `project_edit` and `project_settings_save` without `root_path` (name, future-key prefix, icon/accent, brief, pinned decisions and defaults), `policy_apply`, status/tag commands and ticket commands. An Epic is a container for actual tickets: use `epic_create` only when real tickets exist to go into it. Never pre-create Epics or Triages as setup assumptions or at any other time; see [project setup](project-setup.md). The usual project/revision and rule-change checks apply after creation. Only the owner can move an existing `project_edit.root_path`, change `agent_rule_changes`, or supply owner answers/approvals. Workspace-less assistants cannot create projects or gain worker authority.

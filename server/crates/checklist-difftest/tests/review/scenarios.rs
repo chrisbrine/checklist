@@ -20,14 +20,14 @@ use uuid::Uuid;
 
 pub(super) struct Case {
     pub(super) fixture: Fixture,
-    agents: Vec<Credentials>,
+    pub(super) agents: Vec<Credentials>,
 }
 
-fn id(value: &Value) -> &str {
+pub(super) fn id(value: &Value) -> &str {
     value["id"].as_str().expect("record id")
 }
 
-fn denied(result: Result<Value, ReadError>) -> &'static str {
+pub(super) fn denied(result: Result<Value, ReadError>) -> &'static str {
     match result {
         Err(ReadError::Rule(code, _)) => code,
         Err(ReadError::Auth(error)) => panic!("storage error: {error:?}"),
@@ -35,7 +35,7 @@ fn denied(result: Result<Value, ReadError>) -> &'static str {
     }
 }
 
-fn auth(claim: &Value) -> Value {
+pub(super) fn auth(claim: &Value) -> Value {
     json!({"attempt_id":id(claim),"claim_token":claim["claim_token"]})
 }
 
@@ -218,7 +218,7 @@ impl Case {
         Ok(result)
     }
 
-    async fn claim(&self, task: &Value, agent: usize) -> Value {
+    pub(super) async fn claim(&self, task: &Value, agent: usize) -> Value {
         let ticket = self.ticket(id(task)).await;
         self.command(
             agent,

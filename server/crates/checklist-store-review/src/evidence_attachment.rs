@@ -16,6 +16,31 @@ pub struct Attachment {
     pub details: Value,
 }
 
+#[derive(sqlx::FromRow)]
+pub struct Publication {
+    pub session: String,
+    pub principal: String,
+    pub description: Option<String>,
+}
+
+pub async fn original_publication(
+    db: &mut PgConnection,
+    scope: AttachmentScope<'_>,
+    id: &str,
+    sha: &Value,
+) -> Result<Option<Publication>, Fault> {
+    let hash = exact_sha(sha).map_err(Fault::code)?;
+    Ok(
+        sqlx::query_as(include_str!("original_attachment_publication.sql"))
+            .bind(scope.project)
+            .bind(scope.task)
+            .bind(id)
+            .bind(hash)
+            .fetch_optional(db)
+            .await?,
+    )
+}
+
 pub async fn attachment(
     db: &mut PgConnection,
     scope: AttachmentScope<'_>,

@@ -1,5 +1,6 @@
 //! Immutable evidence normalization and scoped managed-original checks.
 mod kind;
+mod runner;
 mod target;
 
 pub(super) use target::check_target;
@@ -254,7 +255,7 @@ pub(super) async fn add_report(
     if before["review_attempt_id"].is_null() {
         let details = json!({"author_session_id":work.actor.issuer,"author_installation":binding.installation,
             "review_attempt_id":attempt.id,"review_request_id":request.id,"target_manifest_id":manifest.id,
-            "evidence_class":"reviewer_report","review_object_id":object,"description":title});
+            "evidence_class":"reviewer_report","review_object_id":object,"review_report_title":title,"description":title});
         sqlx::query(
             "UPDATE checklist.attachments SET revision=revision+1,details=details || $4::jsonb
              WHERE project_id=$1 AND task_id=$2 AND id=$3",
@@ -284,54 +285,11 @@ async fn verify_reference(
         return Ok(());
     }
     let id = text(reference, "attachment_id", 512)?;
-    let entry = attachment(db, work, id, &reference["sha256"]).await?;
+    attachment(db, work, id, &reference["sha256"]).await?;
     if reference["kind"] == "check_runner_report" {
-        let build = text_at(
-            &evidence["installed_build_id"],
-            "evidence_manifest.installed_build_id",
-            512,
-        )
-        .map_err(invalid)?;
-        let unavailable = || report_mismatch(id, build, reference, "reporter_binding_unavailable");
-        let session = entry.details["author_session_id"]
-            .as_str()
-            .ok_or_else(unavailable)?;
-        let binding = attempts::binding(db, work.project, session)
-            .await?
-            .ok_or_else(unavailable)?;
-        if reference["build_id"] != build
-            || entry.details["author"] != binding.principal
-            || !entry.details["description"]
-                .as_str()
-                .is_some_and(|d| d.contains(build))
-            || attempts::contributor(
-                db,
-                work.project,
-                None,
-                &binding.principal,
-                Some(session),
-                &json!(contributors),
-            )
-            .await?
-        {
-            return Err(report_mismatch(
-                id,
-                build,
-                reference,
-                "build_or_provenance_not_matched",
-            ));
-        }
+        runner::verify(db, work, evidence, id, reference, contributors).await?;
     }
     Ok(())
-}
-
-fn report_mismatch(id: &str, build: &str, reference: &Value, state: &str) -> Fault {
-    Fault::stale_evidence(
-        "check_runner_report_mismatch",
-        json!({"build_id":build,"provenance":"independent_check_runner"}),
-        json!({"attachment_id":id,"build_id":reference["build_id"].as_str(),"state":state}),
-        "Use an independent check-runner report for the exact installed build.",
-    )
 }
 
 async fn acceptance_attachments(

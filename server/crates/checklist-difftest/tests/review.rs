@@ -6,6 +6,8 @@ mod batches;
 pub mod identity_fixture;
 #[path = "review/scenarios.rs"]
 mod scenarios;
+#[path = "review/runner_publication.rs"]
+mod runner_publication;
 
 const EXPECTED: &str = include_str!("../fixtures/3D/scenarios.json");
 
@@ -88,6 +90,16 @@ async fn direction_cursor_is_bound_to_context_and_caller() {
 #[tokio::test]
 async fn immutable_acceptance_evidence_and_carried_results() {
     scenarios::exact_acceptance_map().await;
+}
+
+#[tokio::test]
+async fn retained_runner_report_matches_its_managed_publication() {
+    runner_publication::retained_runner_report().await;
+}
+
+#[tokio::test]
+async fn retained_reviewer_report_keeps_exact_publication_eligibility() {
+    runner_publication::retained_reviewer_report().await;
 }
 
 #[tokio::test]
