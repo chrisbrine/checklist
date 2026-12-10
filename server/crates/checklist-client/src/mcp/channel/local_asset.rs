@@ -1,10 +1,10 @@
 use super::super::{Mcp, ToolIntent, intent_digest, request_limits::check_asset_forward_size};
-use super::source::{CaptureFailure, failure_reply, receipt_failure, refusal, stage_failure};
-use super::source_upload::{complete_upload, object_command, send_put, transfer_request};
+use super::source::{CaptureFailure, failure_reply, refusal, stage_failure};
+use super::source_upload::complete_upload;
 use super::{SourceCapture, StagedFile};
-use crate::commands::{BrokerBinding, Digest, Error, Session, canonical_id};
+use crate::commands::{BrokerBinding, Digest, Error, Session};
 use checklist_domain::identity::{capability_allows as allows, identifier_valid};
-use reqwest::{StatusCode, header};
+use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
     collections::VecDeque,
@@ -13,6 +13,8 @@ use std::{
 };
 use tokio::time::Instant;
 use uuid::Uuid;
+
+mod transfer;
 
 const RECEIPTS: usize = 64;
 
@@ -303,48 +305,6 @@ impl LocalInput {
             &Uuid::nil().to_string(),
         );
         check_asset_forward_size(request, projected).map_err(|_| refusal("INVALID_INPUT"))
-    }
-
-    async fn put(
-        &self,
-        asset: Asset,
-        session: &Session,
-        (file, size, digest): (StagedFile, u64, Digest),
-        check: &mut super::LiveBinding<'_, impl AsyncFnMut(bool) -> io::Result<Option<Value>>>,
-    ) -> Result<(String, String), CaptureFailure> {
-        let kind = match asset {
-            Asset::Attachment => "attachment",
-            Asset::Icon => "project_icon",
-        };
-        let path = ["v1", "projects", &self.project, "uploads"];
-        let reserved = object_command(
-            session,
-            &path,
-            json!({
-                "task_id":self.task,"kind":kind,"name":self.name,"size":size,"sha256":digest,
-            }),
-            check,
-        )
-        .await?;
-        let data = &reserved["data"];
-        if reserved["command_outcome"] != "succeeded"
-            || data["sha256"] != json!(digest)
-            || data["size"] != size
-            || data["object_version"] != 1
-            || data["state"] != "reserved"
-        {
-            return Err(receipt_failure(&reserved, "ASSET_UPLOAD_REFUSED"));
-        }
-        let [Some(upload), Some(object)] = ["upload_id", "object_id"]
-            .map(|key| data[key].as_str().filter(|id| canonical_id(id).is_ok()))
-        else {
-            return Err(refusal("ASSET_UPLOAD_REFUSED"));
-        };
-        let request = transfer_request(session, &data["transfer"], size, digest, None)?
-            .header(header::CONTENT_LENGTH, size)
-            .body(file.into_body());
-        send_put(request, "ASSET_UPLOAD_REFUSED", check).await?;
-        Ok((upload.into(), object.into()))
     }
 }
 

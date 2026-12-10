@@ -1,4 +1,6 @@
 //! Explicit continuation of the exact reservation across an HTTP reconnect.
+#[path = "upload_reissue_parity/grant.rs"]
+mod grant;
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 #[path = "upload_reissue_parity/quota.rs"]
@@ -172,15 +174,6 @@ async fn upload_reissue_refuses_changed_or_trashed_ticket_reservations() {
         .await;
     h.edit_ticket(true).await;
     h.refused_without_new_grant(&reservation, StatusCode::NOT_FOUND, "NOT_FOUND")
-        .await;
-}
-
-#[tokio::test]
-async fn upload_reissue_refuses_exact_expired_reservation() {
-    let h = Harness::start().await;
-    let reservation = h.reserve_owner().await;
-    h.expire_original_deadline(&reservation).await;
-    h.refused_without_new_grant(&reservation, StatusCode::CONFLICT, "UPLOAD_REISSUE_REFUSED")
         .await;
 }
 

@@ -1,3 +1,5 @@
+pub mod failure;
+
 use crate::StagedFile;
 use checklist_domain::authority::{FileScopeBinding, RequestedFile, SignedFileScopes};
 use serde_json::{Map, Value};

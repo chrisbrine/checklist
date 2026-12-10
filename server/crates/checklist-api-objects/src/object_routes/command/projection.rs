@@ -10,6 +10,8 @@ use checklist_store_core::Error;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+mod upload_grant;
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct MetadataRead {
@@ -142,7 +144,7 @@ async fn project_transfer(
         Intent::Reserve(_) => {
             let upload: Upload =
                 serde_json::from_value(data.clone()).map_err(|_| Error::Conflict)?;
-            let mut db = routes.begin(caller, issuer, project).await?;
+            let mut db = routes.begin_upload_grant(caller, issuer, project).await?;
             let grant = routes
                 .objects
                 .upload_handle(&mut db, project, issuer, upload.upload_id)
@@ -151,7 +153,8 @@ async fn project_transfer(
             append_transfer(&mut data, grant);
         }
         Intent::Lease(args) => {
-            data = project_lease(routes, caller, issuer, project, args.representation, data).await?;
+            data =
+                project_lease(routes, caller, issuer, project, args.representation, data).await?;
         }
         Intent::Commit(..) if data["state"] != "published" => {
             return Err(Error::Conflict.into());

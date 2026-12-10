@@ -9,7 +9,7 @@ use crate::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 use checklist_domain::identity::Digest;
 use reqwest::{Client, RequestBuilder, Url, header};
-use serde_json::Value;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub fn signed_url(value: &Value, fixture_url: impl FnOnce(&Url) -> bool) -> Option<Url> {
@@ -73,10 +73,30 @@ pub fn command_request(
 pub fn command_result(reply: Value, id: Uuid) -> Result<Value, Error> {
     if known_outcome(&reply, id).is_some()
         || in_flight(&reply, id)
+        || unavailable_receipt_id(&reply) == Some(id)
         || reply.get("command_id").is_none() && reply["error"].is_object()
     {
         Ok(reply)
     } else {
         Err(Error::Protocol("invalid object command receipt"))
+    }
+}
+
+pub fn unavailable_receipt_id(reply: &Value) -> Option<Uuid> {
+    let id = canonical_id(reply["command_id"].as_str()?).ok()?;
+    (reply == &json!({"command_id":id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}}))
+        .then_some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_receipt_is_returned_only_for_the_requested_command() {
+        let id = Uuid::new_v4();
+        let reply = json!({"command_id":id,"error":{"code":"RECEIPT_UNAVAILABLE","details":{}}});
+        assert_eq!(command_result(reply.clone(), id), Ok(reply.clone()));
+        assert!(command_result(reply, Uuid::new_v4()).is_err());
     }
 }

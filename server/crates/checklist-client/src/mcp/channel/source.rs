@@ -1,4 +1,4 @@
-use super::super::{Mcp, rpc_error, tool_error, unknown_outcome};
+use super::super::{Mcp, rpc_error, tool_error};
 use super::{
     local_asset::Asset,
     requested_write_id,
@@ -16,12 +16,15 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) mod execution;
+use checklist_client_transport::source::failure::RESTART_REQUIRED;
+pub(super) use checklist_client_transport::source::failure::{
+    CaptureFailure, failure_reply, receipt_failure, refusal, stage_failure,
+};
 pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, SourceCapture};
 
 use checklist_client_transport::mcp::SOURCE_TOOL;
 pub(super) use checklist_client_transport::mcp::source_tool;
 pub(super) const REPLAY_WINDOW: Duration = Duration::from_secs(5 * 60);
-const RESTART_REQUIRED: &str = "SOURCE_CAPTURE_RESTART_REQUIRED";
 
 pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture) -> bool {
     binding.subagent.is_none()
@@ -33,7 +36,8 @@ pub(super) fn source_enabled(binding: &BrokerBinding, source: &dyn SourceCapture
         && matches!(
             (binding.provider.as_str(), binding.binding_scope.as_str()),
             ("codex", "codex_cli" | "codex_container")
-                | ("claude", "claude_cli" | "claude_container") | ("gemini", "gemini_container")
+                | ("claude", "claude_cli" | "claude_container")
+                | ("gemini", "gemini_container")
         )
         && source.git_capture_available()
 }
@@ -204,70 +208,6 @@ impl SourceSelection {
                 .into_iter()
                 .all(|id| identifier_valid(id))
     }
-}
-
-pub(super) enum CaptureFailure {
-    Refused(String),
-    PutRefused(&'static str, StatusCode),
-    InFlight(Uuid),
-    Upstream(Error),
-}
-
-impl From<Error> for CaptureFailure {
-    fn from(error: Error) -> Self {
-        Self::Upstream(error)
-    }
-}
-
-pub(super) fn refusal(code: &str) -> CaptureFailure {
-    CaptureFailure::Refused(code.into())
-}
-
-pub(super) fn failure_reply(id: Value, failure: CaptureFailure) -> Value {
-    match failure {
-        CaptureFailure::Refused(code) => {
-            let message = match code.as_str() {
-                "ICON_DIMENSIONS" => "Choose an image with 1 to 4,096 pixels per edge.",
-                "ICON_ANIMATED" => "Choose a still image.",
-                "ICON_FORMAT_UNSUPPORTED" => "Choose a PNG, JPEG or WebP image.",
-                "ICON_INVALID_IMAGE" => "The image is incomplete or cannot be decoded.",
-                RESTART_REQUIRED => {
-                    "The server refused the source proof. Run a fresh capture without the old command ID."
-                }
-                _ => &code,
-            };
-            tool_error(id, &code, message, None)
-        }
-        CaptureFailure::PutRefused(code, status) => {
-            let status = status.as_u16();
-            let message = format!("{code}. The object transfer returned HTTP {status}.");
-            let mut reply = tool_error(id, code, &message, None);
-            reply["result"]["structuredContent"]["error"]["http_status"] = json!(status);
-            reply
-        }
-        CaptureFailure::InFlight(command) => tool_error(
-            id,
-            super::super::transfer_commit::IN_FLIGHT,
-            "The object transfer is still active. Replay this command ID with the original source selection.",
-            Some(command),
-        ),
-        CaptureFailure::Upstream(Error::Unknown(command)) => unknown_outcome(id, command),
-        CaptureFailure::Upstream(Error::Http(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN)) => {
-            tool_error(id, "NOT_AUTHORIZED", "NOT_AUTHORIZED", None)
-        }
-        CaptureFailure::Upstream(_) => {
-            tool_error(id, "CHECKLIST_UNAVAILABLE", "CHECKLIST_UNAVAILABLE", None)
-        }
-    }
-}
-
-pub(super) fn stage_failure(error: io::Error) -> CaptureFailure {
-    let code = error.to_string();
-    refusal(if short_code(&code) {
-        &code
-    } else {
-        "SOURCE_CAPTURE_FAILED"
-    })
 }
 
 async fn replay_source(
@@ -467,18 +407,6 @@ fn sign_registration(
         .map_err(|_| refusal("SOURCE_ATTESTATION_REFUSED"))?;
     args["project_id"] = json!(project);
     Ok(CommandRequest::new(args, false))
-}
-
-pub(super) fn receipt_failure(reply: &Value, fallback: &str) -> CaptureFailure {
-    let code = reply["error"]["code"]
-        .as_str()
-        .filter(|code| !code.is_empty() && short_code(code));
-    refusal(code.unwrap_or(fallback))
-}
-
-fn short_code(code: &str) -> bool {
-    let valid = |byte: u8| byte.is_ascii_uppercase() || byte == b'_';
-    code.len() <= 64 && code.bytes().all(valid)
 }
 
 #[cfg(test)]

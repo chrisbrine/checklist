@@ -96,7 +96,7 @@ impl ObjectCommands {
                 "UPLOAD_RESERVATION_CHANGED",
             ));
         }
-        let mut db = self.begin(caller, &issuer, project).await?;
+        let mut db = self.begin_upload_grant(caller, &issuer, project).await?;
         lock_original(&mut db, project, &issuer, &original).await?;
         let signed = self
             .objects

@@ -1017,6 +1017,17 @@ reservation must belong to this caller and address this project and upload.
 The transfer uses the same managed object version, digest, staging key and
 reservation deadline. The upload must still be reserved, unused and within
 its grant and ticket fences. The fresh PUT handle is transient.
+
+For an initial or reissued PUT handle, the service waits for the shared
+reference fence before locking the ticket or object. A retention lock timeout
+allows another wait for the same reservation, up to five 1.5-second lock
+waits. The eight-second setup budget includes pool checkout and the current
+authority check after the fence is acquired.
+If the initial reservation receipt still cannot be projected, the broker
+returns `RECEIPT_UNAVAILABLE` with the original server envelope in
+`error.details.reservation_receipt`. Its command ID identifies the upload
+reservation. The enclosing attachment command has yet to be sent.
+
 | `ticket_cleanup_preview` | Drop. Retired lifecycle command. Use ticket_cleanup_receipts for pass history and the clear schedule resource. |  |
 | `ticket_cleanup_receipts` | `GET /v1/queries/ticket_cleanup_receipts` | Catalog, App |
 
