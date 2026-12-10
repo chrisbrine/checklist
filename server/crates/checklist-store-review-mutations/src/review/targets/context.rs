@@ -198,7 +198,7 @@ async fn context_for_actor(
         {
             return Err(Fault::code("STALE_CLAIM"));
         }
-        let refs = input(array(args, "evidence_refs", 100))?;
+        let refs = super::super::array_field(args, "evidence_refs", 100)?;
         requirement_state =
             super::super::verdicts::assess_rubric(db, &work, &manifest, attempt, &contract, refs)
                 .await?;

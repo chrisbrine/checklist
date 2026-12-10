@@ -32,10 +32,26 @@ pub(super) async fn resume_returned(
     if self_held && live.same_store(work.generation) && frozen.is_none() {
         return Err(Fault::claim_recovery_required(&live.id));
     }
+    let (recovery, next_step) = if self_held {
+        (
+            "work_recover",
+            "Call work_recover with project_id, task_id, expected_revision, action=\"confirm_stopped_revoke\", observation_refs, file_state_refs, and reason.",
+        )
+    } else {
+        (
+            "work_takeover",
+            "Call work_takeover with project_id, task_id, current expected_revision, and a reason.",
+        )
+    };
     Err(Fault::Rule(
         "CLAIM_CONFLICT",
-        json!({"current_attempt_id":live.id,"holder_is_caller":self_held,
-            "recovery_tool":if self_held { "work_recover" } else { "work_takeover" }}),
+        json!({
+            "current_attempt_id": live.id,
+            "holder_is_caller": self_held,
+            "holder_session_id": live.session,
+            "recovery_tool": recovery,
+            "next_step": next_step,
+        }),
     ))
 }
 pub(super) async fn review_attempt(

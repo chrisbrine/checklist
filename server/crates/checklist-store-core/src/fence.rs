@@ -66,7 +66,7 @@ async fn begin_bounded(
     sqlx::query!("SET LOCAL DateStyle = 'ISO, YMD'")
         .execute(&mut *tx)
         .await?;
-    sqlx::query!("SET LOCAL lock_timeout = '500ms'")
+    sqlx::query("SET LOCAL lock_timeout = '1500ms'")
         .execute(&mut *tx)
         .await?;
     sqlx::query!("SET LOCAL statement_timeout = '5s'")

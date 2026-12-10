@@ -113,13 +113,12 @@ fn validate_artifact_reference(reference: &Value, artifacts: &[Value]) -> Result
     Ok(())
 }
 
-fn severity(value: Option<&Value>) -> Result<&str> {
+fn severity<'a>(value: Option<&'a Value>, field: &str) -> Result<&'a str> {
     match value {
         None => Ok("blocking"),
-        Some(value) => value
-            .as_str()
-            .filter(|s| matches!(*s, "blocking" | "advice"))
-            .ok_or_else(|| Fault::code("INVALID_INPUT")),
+        Some(value) => value.as_str().filter(|s| matches!(*s, "blocking" | "advice")).ok_or_else(|| {
+            Fault::Rule("INVALID_INPUT", json!({"field":field,"expected":"blocking or advice"}))
+        }),
     }
 }
 
@@ -141,10 +140,10 @@ pub(super) async fn apply(
         gate,
         review,
     } = target;
-    let proposed = input(array(args, "findings", 100))?;
-    let resolutions = input(array(args, "finding_resolutions", 100))?;
-    input(distinct(proposed, "client_ref"))?;
-    input(distinct(resolutions, "finding_id"))?;
+    let proposed = super::array_field(args, "findings", 100)?;
+    let resolutions = super::array_field(args, "finding_resolutions", 100)?;
+    distinct(proposed, "client_ref").map_err(|_| Fault::Rule("INVALID_INPUT", json!({"field":"findings[].client_ref","expected":"distinct non-empty strings"})))?;
+    distinct(resolutions, "finding_id").map_err(|_| Fault::Rule("INVALID_INPUT", json!({"field":"finding_resolutions[].finding_id","expected":"distinct finding IDs"})))?;
     let mut resolved = Vec::with_capacity(resolutions.len());
     for row in resolutions {
         let finding = load(db, work.project, id(&row["finding_id"])?).await?;
@@ -155,7 +154,7 @@ pub(super) async fn apply(
         if !matches!(disposition, "resolved" | "rejected") {
             return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
         }
-        let refs = input(array(row, "evidence_refs", 100))?;
+        let refs = super::array_field(row, "evidence_refs", 100)?;
         evidence(manifest, refs)?;
         let detail = json!({"review_id":review,"manifest_id":manifest.id,"reason":text(row, "reason", 8_000)?,
             "evidence_refs":refs,"actor":work.actor.principal,"session_id":work.actor.issuer,"origin":"agent"});
@@ -163,11 +162,11 @@ pub(super) async fn apply(
     }
     let mut created = Vec::with_capacity(proposed.len());
     for row in proposed {
-        let severity = severity(row.get("severity"))?;
+        let severity = severity(row.get("severity"), "findings[].severity")?;
         if verdict == Verdict::Pass && severity != "advice" {
             return Err(Fault::code("FINDINGS_UNRESOLVED"));
         }
-        let refs = input(array(row, "evidence_refs", 100))?;
+        let refs = super::array_field(row, "evidence_refs", 100)?;
         if !refs.is_empty() {
             evidence(manifest, refs)?;
         }
@@ -278,7 +277,7 @@ pub(super) async fn change(
             return Err(Fault::code("FORBIDDEN"));
         }
     }
-    let severity = severity(Some(&args["severity"]))?;
+    let severity = severity(Some(&args["severity"]), "severity")?;
     if severity == finding.severity {
         return Ok(finding.view());
     }

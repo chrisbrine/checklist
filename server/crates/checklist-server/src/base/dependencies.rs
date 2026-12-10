@@ -72,11 +72,11 @@ pub(super) async fn database_at(settings: &Settings, url: Url) -> Result<PgPool,
     }
     Ok(PgPoolOptions::new()
         .max_connections(if settings.identity_key_file.is_some() {
-            12
+            32
         } else {
-            4
+            8
         })
-        .acquire_timeout(Duration::from_secs(2))
+        .acquire_timeout(Duration::from_secs(5))
         .connect_lazy_with(options))
 }
 

@@ -277,7 +277,7 @@ impl ObjectCommands {
             .begin()
             .await
             .map_err(checklist_store_core::Error::from)?;
-        sqlx::query("SET LOCAL lock_timeout='500ms';")
+        sqlx::query("SET LOCAL lock_timeout='1500ms';")
             .execute(&mut *db)
             .await
             .map_err(checklist_store_core::Error::from)?;

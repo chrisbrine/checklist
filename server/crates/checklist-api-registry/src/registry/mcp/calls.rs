@@ -41,9 +41,9 @@ impl Registry {
             .get("arguments")
             .cloned()
             .unwrap_or_else(|| json!({}));
-        if name != "review_context" && !valid_tool_arguments(tool, &args) {
-            return tool_failure(Error::InvalidInput.into());
-        }
+        if name != "review_context"
+            && let Err(details) = check_tool_arguments(tool, &args)
+        { return tool_failure(ReadError::Rule("INVALID_INPUT", details)); }
         if name == "attachment_read" && metadata_representation(&args) {
             return self.attachment_metadata_tool(access, args).await;
         }
@@ -302,14 +302,15 @@ impl Registry {
     }
 }
 
-fn valid_tool_arguments(tool: &Tool, args: &Value) -> bool {
-    args.as_object().is_some_and(|args| {
-        args.keys()
-            .all(|key| tool.schema["properties"].get(key).is_some())
-            && args
-                .get("project_id")
-                .is_none_or(|value| value.as_str().is_some_and(identifier_valid))
-    })
+fn check_tool_arguments(tool: &Tool, args: &Value) -> Result<(), Value> {
+    let Some(map) = args.as_object() else { return Err(json!({"field":"arguments","expected":"JSON object"})); };
+    if let Some(unknown) = map.keys().find(|k| tool.schema["properties"].get(k).is_none()) {
+        return Err(json!({"field":unknown,"expected":"declared parameter of this tool"}));
+    }
+    if map.get("project_id").is_some_and(|v| !v.as_str().is_some_and(identifier_valid)) {
+        return Err(json!({"field":"project_id","expected":"valid project identifier"}));
+    }
+    Ok(())
 }
 
 fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
@@ -383,11 +384,11 @@ fn every_scoped_tool_rejects_present_invalid_projects() {
         .iter()
         .filter(|tool| tool.schema["properties"].get("project_id").is_some())
     {
-        assert!(valid_tool_arguments(
+        assert!(check_tool_arguments(
             tool,
             &json!({"project_id":"old-project-id"})
-        ));
-        assert!(valid_tool_arguments(tool, &json!({})));
+        ).is_ok());
+        assert!(check_tool_arguments(tool, &json!({})).is_ok());
         for project in [
             Value::Null,
             json!(7),
@@ -398,11 +399,8 @@ fn every_scoped_tool_rejects_present_invalid_projects() {
             json!("a\n"),
             json!("p".repeat(513)),
         ] {
-            assert!(
-                !valid_tool_arguments(tool, &json!({"project_id":project})),
-                "{}",
-                tool.name
-            );
+            let err = check_tool_arguments(tool, &json!({"project_id":project})).unwrap_err();
+            assert_eq!(err["field"], "project_id", "{}", tool.name);
         }
     }
 }

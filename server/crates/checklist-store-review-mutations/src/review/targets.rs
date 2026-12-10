@@ -194,17 +194,31 @@ pub async fn validate_claim_target_with_archives(
     work.write = true;
     work.archives = archives.clone();
     let request = load_request(db, p, id(&args["review_request_id"])?).await?;
-    if request.task != task
-        || request.manifest != args["target_manifest_id"]
-        || request.gate != args["gate"]
-        || request.state != "queued"
-    {
+    check_claim_request(db, p, task, &request, args, subject).await?;
+    load_manifest(db, &work, &request.manifest).await?;
+    Ok(())
+}
+
+async fn check_claim_request(
+    db: &mut PgConnection,
+    p: &str,
+    task: &str,
+    request: &Request,
+    args: &Value,
+    subject: &Subject<'_>,
+) -> std::result::Result<(), ReadError> {
+    if request.task != task || request.manifest != args["target_manifest_id"] || request.gate != args["gate"] {
         return Err(Fault::code("REVIEW_TARGET_MISMATCH").into());
+    }
+    if request.state == "active" {
+        return Err(checklist_store_review::helpers::active_review_conflict(db, p, task, &request.id, &actor(subject).issuer).await?);
+    }
+    if request.state != "queued" {
+        return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"review_request_id":request.id,"request_state":request.state,"expected_state":"queued"})).into());
     }
     if request.gate == "human_approval" {
         return Err(Fault::code("HUMAN_CHANNEL_REQUIRED").into());
     }
-    load_manifest(db, &work, &request.manifest).await?;
     Ok(())
 }
 

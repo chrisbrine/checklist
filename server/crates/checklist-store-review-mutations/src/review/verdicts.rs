@@ -53,7 +53,10 @@ fn release_hold(
         return Ok(work.ticket["release_hold"].clone());
     }
     if verdict != Verdict::Pass || args.get("release_set").is_none() {
-        return Err(Fault::code("INVALID_INPUT"));
+        return Err(Fault::Rule(
+            "INVALID_INPUT",
+            json!({"field":"release_set","expected":"non-empty release_set on a pass verdict"}),
+        ));
     }
     if policy["release_set_holds"] != true {
         return Err(Fault::code("POLICY_DENIED"));

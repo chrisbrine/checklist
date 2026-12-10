@@ -13,8 +13,8 @@ pub fn connect_lazy(database_url: &str) -> Result<Pool, &'static str> {
         .parse::<PgConnectOptions>()
         .map_err(|_| "invalid CHECKLIST_DATABASE_URL")?;
     Ok(PgPoolOptions::new()
-        .max_connections(4)
-        .acquire_timeout(Duration::from_secs(2))
+        .max_connections(12)
+        .acquire_timeout(Duration::from_secs(5))
         .connect_lazy_with(options))
 }
 

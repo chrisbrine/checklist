@@ -19,13 +19,13 @@ impl KeyKind {
     fn single_sql(self) -> &'static str {
         match self {
             Self::Task => {
-                "SELECT id FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
+                "SELECT id::text FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
             }
             Self::Epic => {
-                "SELECT id FROM checklist.epics WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
+                "SELECT id::text FROM checklist.epics WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
             }
             Self::Triage => {
-                "SELECT id FROM checklist.triages WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
+                "SELECT id::text FROM checklist.triages WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
             }
         }
     }
@@ -33,13 +33,13 @@ impl KeyKind {
     fn multi_sql(self) -> &'static str {
         match self {
             Self::Task => {
-                "SELECT id FROM checklist.tickets WHERE project_id=ANY($1::text[]) AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
+                "SELECT id::text FROM checklist.tickets WHERE project_id=ANY($1::text[]) AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
             }
             Self::Epic => {
-                "SELECT id FROM checklist.epics WHERE project_id=ANY($1::text[]) AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
+                "SELECT id::text FROM checklist.epics WHERE project_id=ANY($1::text[]) AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
             }
             Self::Triage => {
-                "SELECT id FROM checklist.triages WHERE project_id=ANY($1::text[]) AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
+                "SELECT id::text FROM checklist.triages WHERE project_id=ANY($1::text[]) AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2"
             }
         }
     }

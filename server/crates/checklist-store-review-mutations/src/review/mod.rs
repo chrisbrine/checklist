@@ -274,9 +274,7 @@ fn input<T>(value: std::result::Result<T, &'static str>) -> Result<T> {
     value.map_err(Fault::code)
 }
 
-fn text<'a>(args: &'a Value, key: &str, limit: usize) -> Result<&'a str> {
-    input(validation::text(&args[key], limit))
-}
+use checklist_store_review::helpers::{array_field, text_field as text};
 
 pub async fn prepare(
     db: &mut PgConnection,

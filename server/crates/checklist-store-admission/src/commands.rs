@@ -151,19 +151,23 @@ impl AdmissionStore {
         {
             return Err(Error::InvalidInput);
         }
-        let result = self
-            .submit_once(command, scope, id, policy, &mut apply)
-            .await;
-        if let Err(error @ Error::Database(_)) = &result
-            && matches!(error.sqlstate(), Some("40001" | "40P01"))
-        {
-            let jitter = 5 + u64::from(Uuid::new_v4().as_bytes()[0] % 21);
-            tokio::time::sleep(Duration::from_millis(jitter)).await;
-            return self
+        for attempt in 0..3u64 {
+            let result = self
                 .submit_once(command, scope, id, policy, &mut apply)
                 .await;
+            let retryable = matches!(
+                &result,
+                Err(error @ Error::Database(_))
+                    if matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
+            );
+            if !retryable || attempt == 2 {
+                return result;
+            }
+            let base = 20 * (attempt + 1);
+            let jitter = base + u64::from(Uuid::new_v4().as_bytes()[0] % 45);
+            tokio::time::sleep(Duration::from_millis(jitter)).await;
         }
-        result
+        unreachable!()
     }
 
     pub async fn command_status(

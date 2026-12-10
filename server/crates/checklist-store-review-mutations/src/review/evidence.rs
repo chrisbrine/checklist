@@ -41,8 +41,8 @@ pub(super) async fn attachment(
 pub(super) async fn refs(db: &mut PgConnection, work: &Review<'_>, rows: &[Value]) -> Result<bool> {
     let mut owned = false;
     for row in rows {
-        let id = text(row, "artifact_id", 512)?;
-        let entry = attachment(db, work, id, &row["sha256"]).await?;
+        checklist_store_review::helpers::check_ref_object(row)?;
+        let entry = attachment(db, work, text(row, "artifact_id", 512)?, &row["sha256"]).await?;
         owned |= entry.details["author"] == work.actor.principal
             && entry.details["author_session_id"] == work.actor.issuer;
     }
@@ -57,18 +57,17 @@ pub(super) async fn selected_refs(
 ) -> Result<bool> {
     let mut owned = false;
     for row in rows {
-        if row.get("source_capture_id").is_some() {
-            check_source_ref(manifest, row)?;
-        } else {
-            owned |= refs(db, work, std::slice::from_ref(row)).await?;
-        }
+        checklist_store_review::helpers::check_ref_object(row)?;
+        if row.get("source_capture_id").is_some() { check_source_ref(manifest, row)?; }
+        else { owned |= refs(db, work, std::slice::from_ref(row)).await?; }
     }
     Ok(owned)
 }
 
 pub(super) fn check_source_ref(manifest: &targets::Manifest, row: &Value) -> Result<()> {
     let id = text(row, "source_capture_id", 512)?;
-    let hash = input(exact_sha(&row["sha256"]))?;
+    let hash = exact_sha(&row["sha256"])
+        .map_err(|_| bad("evidence_refs[].sha256", "64-character lowercase hex sha256"))?;
     let target = &manifest.details["evidence"]["source_capture"];
     if target["capture_id"] != id || target["sha256"] != hash || row.get("artifact_id").is_some() {
         return Err(Fault::code("REVIEW_TARGET_MISMATCH"));

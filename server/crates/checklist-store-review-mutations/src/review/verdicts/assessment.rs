@@ -188,26 +188,7 @@ pub(in crate::review) async fn inspect_images(
 }
 
 fn cause_task<'a>(check: &'a Value, task: &str) -> Result<Option<&'a str>> {
-    let Some(cause) = check.get("failure_cause") else {
-        if check.get("cause_task_id").is_some() {
-            return Err(Fault::code("INVALID_INPUT"));
-        }
-        return Ok(None);
-    };
-    if !matches!(check["result"].as_str(), Some("fail" | "failed")) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-    match cause.as_str() {
-        Some("defect" | "environment") if check.get("cause_task_id").is_none() => Ok(None),
-        Some("other_ticket") => {
-            let id = id(&check["cause_task_id"])?;
-            if id == task {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
-            Ok(Some(id))
-        }
-        _ => Err(Fault::code("INVALID_INPUT")),
-    }
+    checklist_store_review::helpers::validate_cause_task(check, task)
 }
 
 pub(in crate::review) struct AssessmentInput<'a> {
@@ -216,33 +197,8 @@ pub(in crate::review) struct AssessmentInput<'a> {
     pub verdict: Verdict,
     pub checks: &'a [Value],
 }
-fn validate_shape(
-    assessment: &Value,
-    manifest: &targets::Manifest,
-    contract: &Value,
-) -> Result<()> {
-    if assessment["target_manifest_id"] != manifest.id
-        || assessment["contract_sha256"] != contract["sha256"]
-    {
-        return Err(Fault::code("REVIEW_ASSESSMENT_REQUIRED"));
-    }
-    let fields = [
-        "target_manifest_id",
-        "contract_sha256",
-        "acceptance",
-        "project_requirements",
-        "evidence_refs",
-        "instruction_coverage",
-        "all_applicable_project_requirements_assessed",
-        "additional_requirements",
-    ];
-    if assessment.as_object().is_none_or(|input| {
-        input.len() != fields.len() || !fields.iter().all(|key| input.contains_key(*key))
-    }) {
-        return Err(Fault::code("INVALID_INPUT"));
-    }
-
-    Ok(())
+fn validate_shape(assessment: &Value, manifest: &targets::Manifest, contract: &Value) -> Result<()> {
+    checklist_store_review::helpers::validate_assessment_shape(assessment, &manifest.id, &contract["sha256"])
 }
 async fn references<'a>(
     db: &mut PgConnection,

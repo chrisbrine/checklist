@@ -11,7 +11,7 @@ pub(crate) async fn resolve_ticket_id(
         return Ok(Err(("INVALID_INPUT", 400)));
     }
     let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
+        "SELECT id::text FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
     )
     .bind(project)
     .bind(raw)
