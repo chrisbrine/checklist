@@ -1,6 +1,7 @@
 import contextlib
 import hashlib
 import io
+import os
 from pathlib import Path
 import plistlib
 import shutil
@@ -121,6 +122,24 @@ class StageTests(unittest.TestCase):
             self.assertEqual(error.exception.code, 2)
             assemble.assert_not_called()
 
+    def competing_runner(self, fixture):
+        runner = fixture / "scripts" / "bounded.py"
+        runner.parent.mkdir()
+        shutil.copy2(Path(stage.__file__).with_name("bounded.py"), runner)
+        writer = fixture / "swift"
+        writer.write_text('#!/bin/sh\nprintf "competing build" > "$2"\n')
+        writer.chmod(0o700)
+
+        fixture_env = os.environ.copy()
+        fixture_env.pop("FLEET_CHECKLIST_MAC_LEASE_FD", None)
+
+        def bounded(*command):
+            return subprocess.run(
+                [sys.executable, "-B", runner, "5", *command], capture_output=True, timeout=10,
+                env=fixture_env,
+            )
+        return runner, writer, bounded
+
     def test_competing_swift_writer_cannot_replace_product_during_capture(self):
         stage.LANE.mkdir(exist_ok=True)
         fixture = Path(tempfile.mkdtemp(prefix="stage-test-", dir=stage.LANE))
@@ -131,18 +150,7 @@ class StageTests(unittest.TestCase):
         product = products / "ChecklistApp"
         built = b"stage build"
         product.write_bytes(built)
-
-        runner = fixture / "scripts" / "bounded.py"
-        runner.parent.mkdir()
-        shutil.copy2(Path(stage.__file__).with_name("bounded.py"), runner)
-        writer = fixture / "swift"
-        writer.write_text('#!/bin/sh\nprintf "competing build" > "$2"\n')
-        writer.chmod(0o700)
-
-        def bounded(*command):
-            return subprocess.run(
-                [sys.executable, "-B", runner, "5", *command], capture_output=True, timeout=10,
-            )
+        runner, writer, bounded = self.competing_runner(fixture)
 
         prefixes = [(), ("/usr/bin/nice", "-n", "15"), ("/usr/bin/nice", "-15"), ("/usr/bin/env",)]
 
