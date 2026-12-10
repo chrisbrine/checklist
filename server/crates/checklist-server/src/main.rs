@@ -1,5 +1,10 @@
 #[cfg(not(test))]
-use std::{error::Error, ffi::OsString, os::fd::OwnedFd, path::PathBuf};
+use std::{
+    error::Error,
+    ffi::{OsStr, OsString},
+    os::fd::OwnedFd,
+    path::PathBuf,
+};
 
 #[cfg(all(not(test), target_os = "linux"))]
 #[global_allocator]
@@ -8,6 +13,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[cfg(not(test))]
 enum Mode {
     Http,
+    Version,
     MigrateOnly,
     PrivateWorker(Option<OwnedFd>),
     MoveOperator,
@@ -15,33 +21,68 @@ enum Mode {
     OwnerProjectGrants(PathBuf, OsString),
 }
 
+fn format_version(version: &str, commit: Option<&str>) -> String {
+    match commit.map(str::trim).filter(|value| !value.is_empty()) {
+        Some(value) => format!("checklist-server {version} ({value})"),
+        None => format!("checklist-server {version}"),
+    }
+}
+
+#[cfg(not(test))]
+fn parse_flag(mode: &OsStr) -> Option<Result<Mode, Box<dyn Error>>> {
+    match mode.to_str()? {
+        "--version" => Some(Ok(Mode::Version)),
+        "--migrate-only" => Some(Ok(Mode::MigrateOnly)),
+        "--private-backup-worker" => Some(Ok(Mode::PrivateWorker(None))),
+        "--private-backup-worker-btrfs-fd" => Some(take_btrfs_worker()),
+        _ => None,
+    }
+}
+
+#[cfg(not(test))]
+fn take_btrfs_worker() -> Result<Mode, Box<dyn Error>> {
+    // SAFETY: Fleet transfers fd 3 to this process. No runtime, thread,
+    // connection or child has started, and this is the only adoption.
+    let root = unsafe { checklist_object_operations::backups::take_recovery_root() }
+        .map_err(|_| "private backup root descriptor unavailable")?;
+    Ok(Mode::PrivateWorker(Some(root)))
+}
+
+#[cfg(not(test))]
+fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
+    match args {
+        [] => Ok(Mode::Http),
+        [mode] => parse_flag(mode).unwrap_or_else(invalid_args),
+        [mode, plan, digest] if mode == "--post-promotion-owner-grant" => {
+            Ok(Mode::CutoverOwnerGrant(PathBuf::from(plan), digest.clone()))
+        }
+        [mode, plan, digest] if mode == "--owner-project-grants" => {
+            Ok(Mode::OwnerProjectGrants(PathBuf::from(plan), digest.clone()))
+        }
+        [mode, ..] if mode == "move-import" || mode == "move-restore" => Ok(Mode::MoveOperator),
+        _ => invalid_args(),
+    }
+}
+
+#[cfg(not(test))]
+fn invalid_args() -> Result<Mode, Box<dyn Error>> {
+    Err("expected no arguments, --version, --migrate-only or another supported server mode, including --owner-project-grants PLAN SHA256".into())
+}
+
 #[cfg(not(test))]
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let mode = match args.as_slice() {
-        [] => Mode::Http,
-        [mode] if mode == "--migrate-only" => Mode::MigrateOnly,
-        [mode] if mode == "--private-backup-worker" => Mode::PrivateWorker(None),
-        [mode, plan, digest] if mode == "--post-promotion-owner-grant" => {
-            Mode::CutoverOwnerGrant(PathBuf::from(plan), digest.clone())
-        }
-        [mode, plan, digest] if mode == "--owner-project-grants" => {
-            Mode::OwnerProjectGrants(PathBuf::from(plan), digest.clone())
-        }
-        [mode, ..] if mode == "move-import" || mode == "move-restore" => Mode::MoveOperator,
-        [mode] if mode == "--private-backup-worker-btrfs-fd" => {
-            // SAFETY: Fleet transfers fd 3 to this process. No runtime, thread,
-            // connection or child has started, and this is the only adoption.
-            let root = unsafe { checklist_object_operations::backups::take_recovery_root() }
-                .map_err(|_| "private backup root descriptor unavailable")?;
-            Mode::PrivateWorker(Some(root))
-        }
-        _ => {
-            return Err(
-                "expected no arguments, --migrate-only or another supported server mode, including --owner-project-grants PLAN SHA256".into(),
-            );
-        }
-    };
+    let mode = parse_mode(&args)?;
+    if matches!(mode, Mode::Version) {
+        println!(
+            "{}",
+            format_version(
+                env!("CARGO_PKG_VERSION"),
+                option_env!("CHECKLIST_BUILD_COMMIT"),
+            )
+        );
+        return Ok(());
+    }
     let mut builder = if matches!(mode, Mode::MigrateOnly) {
         tokio::runtime::Builder::new_current_thread()
     } else {
@@ -50,6 +91,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let runtime = builder.enable_all().build()?;
     match mode {
         Mode::Http => runtime.block_on(checklist_server::base::run()),
+        Mode::Version => unreachable!(),
         Mode::MigrateOnly => runtime.block_on(checklist_server::base::migrate_only()),
         Mode::PrivateWorker(root) => {
             runtime.block_on(checklist_server::base::run_private_backup_worker(root))
@@ -66,5 +108,20 @@ fn main() -> Result<(), Box<dyn Error>> {
             ))?;
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_version;
+
+    #[test]
+    fn format_version_handles_optional_commit() {
+        assert_eq!(format_version("0.1.0", None), "checklist-server 0.1.0");
+        assert_eq!(format_version("0.1.0", Some("  ")), "checklist-server 0.1.0");
+        assert_eq!(
+            format_version("0.1.0", Some("6cd17b5e")),
+            "checklist-server 0.1.0 (6cd17b5e)"
+        );
     }
 }

@@ -27,10 +27,12 @@ COPY Cargo.toml Cargo.lock rust-toolchain.toml /build-input/
 COPY crates/ /build-input/crates/
 COPY .sqlx/ /build-input/.sqlx/
 COPY scripts/sync-linux-build-input.sh /usr/local/bin/sync-linux-build-input
+ARG CHECKLIST_BUILD_COMMIT=""
 # Keep source timestamps and Cargo artifacts together at a fixed path.
 RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=checklist-release-workspace-${TARGETARCH},target=/workspace,sharing=locked \
     set -eu; \
+    export CHECKLIST_BUILD_COMMIT; \
     sh /usr/local/bin/sync-linux-build-input; \
     target="$(cat /rust-target)"; \
     cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
