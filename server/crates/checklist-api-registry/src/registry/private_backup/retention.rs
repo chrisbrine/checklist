@@ -1,5 +1,5 @@
 use super::*;
-use checklist_object_recovery::cleanup::WorkerPermit;
+use checklist_object_recovery::cleanup::{Error as CleanupError, WorkerPermit};
 
 impl BackupWorker {
     pub(super) async fn manual_prune(
@@ -130,10 +130,7 @@ impl BackupWorker {
                     return Ok(true);
                 }
                 Ok(Step::Recorded | Step::Admitted) => (),
-                Err(
-                    checklist_object_recovery::cleanup::Error::Busy
-                    | checklist_object_recovery::cleanup::Error::CaptureBlocked,
-                ) => break,
+                Err(CleanupError::Busy | CleanupError::CaptureBlocked) => break,
                 Err(error) => {
                     store
                         .fail_job(&lease, error.code(), FailureDisposition::SafeRetry)
@@ -145,11 +142,7 @@ impl BackupWorker {
         store.defer_job(&lease).await?;
         Ok(true)
     }
-    async fn cleanup_step(
-        &self,
-        kind: &str,
-        permit: WorkerPermit,
-    ) -> Result<Step, checklist_object_recovery::cleanup::Error> {
+    async fn cleanup_step(&self, kind: &str, permit: WorkerPermit) -> Result<Step, CleanupError> {
         if kind == "retention_bytes" {
             self.cleanup
                 .step_exact(
