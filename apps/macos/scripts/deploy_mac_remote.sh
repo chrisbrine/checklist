@@ -35,7 +35,9 @@ export FLEET_CHECKLIST_MAC_LEASE_FD=9
 sync_options=(-rlc --delete --exclude='/apps/macos/.build/' --exclude='/.local/')
 if [[ "$mode" == install ]]; then
     [[ "$(cat "$incoming/checked-source")" == "$sha" ]]
-    difference="$(rsync "${sync_options[@]}" --dry-run --itemize-changes "$incoming/source/" "$repo/")"
+    # Apple's openrsync itemizes a timestamp without reporting a content change.
+    difference="$(rsync "${sync_options[@]}" --dry-run --itemize-changes "$incoming/source/" "$repo/" |
+        awk '$1 != ".f..T...."')"
     if [[ -n "$difference" ]]; then
         echo 'Mac source changed after the unsigned checks; retry from the same commit' >&2
         exit 1
