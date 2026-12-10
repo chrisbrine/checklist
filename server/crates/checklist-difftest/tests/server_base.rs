@@ -1,13 +1,11 @@
 use axum::{
     Router,
     body::Bytes,
-    extract::Extension,
     http::{StatusCode, header},
-    response::{IntoResponse, Redirect, Response},
+    response::Redirect,
     routing::{get, post},
 };
-use checklist_api::base::limits::{DOCUMENT_FRAME_BYTES, KIB, ORDINARY_OUTPUT_BYTES};
-use checklist_server::base::framing::FrameBudget;
+use checklist_api::base::limits::{DOCUMENT_FRAME_BYTES, KIB};
 use futures_util::{StreamExt, stream};
 use std::{convert::Infallible, net::SocketAddr, process, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -29,7 +27,6 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 const CHUNK: usize = 16 * KIB;
 static BLOCK: [u8; CHUNK] = [b'x'; CHUNK];
-static OVERLONG_OUTPUT: [u8; ORDINARY_OUTPUT_BYTES + 1] = [b'x'; ORDINARY_OUTPUT_BYTES + 1];
 
 #[tokio::test]
 async fn client_requires_the_configured_ca_and_endpoint_name_and_refuses_redirects() {
@@ -379,34 +376,11 @@ async fn server_entry() {
         }
         return;
     }
-    let application = Router::new()
-        .route(
-            "/fixture/project",
-            post(fixture_projection::<ORDINARY_OUTPUT_BYTES>),
-        )
-        .route(
-            "/fixture/unbudgeted",
-            post(|| async { Bytes::from_static(&OVERLONG_OUTPUT) }),
-        )
-        .route(
-            "/fixture/overflow",
-            post(fixture_projection::<{ ORDINARY_OUTPUT_BYTES + 1 }>),
-        )
-        .route("/fixture/empty", post(|| async { StatusCode::NO_CONTENT }));
     let documents =
         Router::new().route("/fixture/frame", post(|| async { StatusCode::NO_CONTENT }));
-    checklist_server::base::run_with_routes(application, documents)
+    checklist_server::base::run_with_routes(plaintext_output::fixture_routes(), documents)
         .await
         .unwrap();
-}
-
-async fn fixture_projection<const SIZE: usize>(
-    Extension(budget): Extension<FrameBudget>,
-) -> Response {
-    match budget.project(|output| output.write_all(&OVERLONG_OUTPUT[..SIZE])) {
-        Ok(output) => output.into_response(),
-        Err(error) => error.status().into_response(),
-    }
 }
 
 struct ServerTestChild(process::Child);

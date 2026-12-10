@@ -1,4 +1,4 @@
-use super::{BLOCK, CHUNK, ServerTestChild};
+use super::{BLOCK, CHUNK, ServerTestChild, plaintext_output::OVERLONG_OUTPUT};
 use axum::{
     body::{Body, Bytes},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -6,7 +6,7 @@ use axum::{
 };
 use checklist_api::base::limits::{
     DOCUMENT_FRAME_BYTES, JSON_DEPTH, ORDINARY_FRAME_BYTES, ORDINARY_OUTPUT_BYTES, PART_BYTES,
-    STORED_ENVELOPE_BYTES, STORED_ENVELOPE_PARTS,
+    STORED_ENVELOPE_BYTES, STORED_ENVELOPE_PARTS, TRANSIENT_BYTES,
 };
 use checklist_server::base::{
     framing::{FrameBudget, FrameError, FrameKind},
@@ -30,7 +30,10 @@ pub(super) async fn rejects_encoding_and_declared_length_before_reading() {
         header::CONTENT_ENCODING,
         HeaderValue::from_static("identity"),
     );
-    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("1048577"));
+    headers.insert(
+        header::CONTENT_LENGTH,
+        HeaderValue::from(ORDINARY_FRAME_BYTES + 1),
+    );
     assert_eq!(
         budget
             .receive(&headers, unreadable_body(), FrameKind::Ordinary)
@@ -307,22 +310,10 @@ pub(super) async fn production_router_bounds_projection_and_retains_queued_bytes
 
 async fn check_queued_output_budget() {
     let budget = FrameBudget::default();
-    let document = HeaderMap::from_iter([(
-        header::CONTENT_LENGTH,
-        HeaderValue::from(DOCUMENT_FRAME_BYTES),
-    )]);
-    let _frame = budget
-        .receive(
-            &document,
-            string_frame(DOCUMENT_FRAME_BYTES),
-            FrameKind::Document,
-        )
-        .await
-        .unwrap();
-    let held: Vec<_> = (0..31)
+    let held: Vec<_> = (0..TRANSIENT_BYTES / ORDINARY_OUTPUT_BYTES)
         .map(|_| {
             budget
-                .project(|output| output.write_all(b"null"))
+                .project(|output| output.write_all(&OVERLONG_OUTPUT[..ORDINARY_OUTPUT_BYTES]))
                 .unwrap()
                 .into_response()
         })
