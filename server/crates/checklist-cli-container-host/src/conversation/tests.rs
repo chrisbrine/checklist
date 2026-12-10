@@ -103,3 +103,57 @@ fn claude_skips_a_fifo_without_waiting_for_a_writer() {
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(found, Ok(Uuid::parse_str(A).unwrap()));
 }
+
+#[test]
+fn claude_pinned_recovers_late_flush_and_refuses_sibling_subagent_or_stale() {
+    let dir = std::env::temp_dir().join(format!("cl-pinned-{}", Uuid::new_v4()));
+    fs::create_dir_all(&dir).unwrap();
+    let a = Uuid::parse_str(A).unwrap();
+    let b = Uuid::parse_str(B).unwrap();
+    let budget = Duration::from_millis(60);
+    // Only transcript A exists and is freshly written -> pinned fallback recovers.
+    fs::write(
+        dir.join(format!("{A}.jsonl")),
+        line("toolu_01", "mcp__checklist__task_list"),
+    )
+    .unwrap();
+    assert_eq!(claude_session_settled(&dir, "toolu_late", budget, Some(a)), Ok(a));
+    // Malformed tool_use_id is refused even when pinned.
+    assert_eq!(
+        claude_session_settled(&dir, "../bad", budget, Some(a)),
+        Err(Refusal::NoSessionId)
+    );
+    // Stale beyond PINNED_RECENT (60s) is refused.
+    assert_eq!(
+        pinned_fallback(&dir, "toolu_late", Some(a), SystemTime::now() + Duration::from_secs(90)),
+        Err(Refusal::NoSessionId)
+    );
+    // Subagent transcript holding the tool_use_id refuses parent fallback.
+    let sub = dir.join(format!("{A}/subagents"));
+    fs::create_dir_all(&sub).unwrap();
+    fs::write(
+        sub.join("agent-1.jsonl"),
+        line("toolu_sub", "mcp__checklist__task_list"),
+    )
+    .unwrap();
+    assert_eq!(
+        claude_session_settled(&dir, "toolu_sub", budget, Some(a)),
+        Err(Refusal::NoSessionId)
+    );
+    fs::remove_dir_all(dir.join(A)).unwrap();
+    // A newer sibling transcript (e.g. after /clear) blocks fallback to A.
+    thread::sleep(Duration::from_millis(15));
+    fs::write(dir.join(format!("{B}.jsonl")), line("toolu_other", "Bash")).unwrap();
+    assert_eq!(
+        claude_session_settled(&dir, "toolu_late", budget, Some(a)),
+        Err(Refusal::NoSessionId)
+    );
+    // Exact match in B switches cleanly to B.
+    fs::write(
+        dir.join(format!("{B}.jsonl")),
+        line("toolu_next", "mcp__checklist__task_list"),
+    )
+    .unwrap();
+    assert_eq!(claude_session_settled(&dir, "toolu_next", budget, Some(a)), Ok(b));
+    fs::remove_dir_all(&dir).unwrap();
+}

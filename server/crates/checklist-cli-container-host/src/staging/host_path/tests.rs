@@ -5,14 +5,6 @@ use super::*;
 use crate::staging::helper::code;
 use std::{fs, path::PathBuf};
 
-fn mount(kind: &str, source: &str, destination: &str) -> Mount {
-    Mount {
-        kind: kind.into(),
-        source: source.into(),
-        destination: destination.into(),
-    }
-}
-
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -38,8 +30,16 @@ impl Fixture {
         (seen.dev(), seen.ino())
     }
 
+    fn bind_mount(&self, source: &str) -> Mount {
+        Mount {
+            kind: "bind".into(),
+            source: self.path(source),
+            destination: "/workspaces".into(),
+        }
+    }
+
     fn locate(&self, source: &str, workspace: &str, contained: &str) -> io::Result<String> {
-        let mounts = [mount("bind", &self.path(source), "/workspaces")];
+        let mounts = [self.bind_mount(source)];
         let identity = self.identity("source/game");
         locate(&mounts, workspace, &self.open(contained), identity).map(|(path, _)| path)
     }
@@ -52,48 +52,6 @@ impl Drop for Fixture {
 }
 
 #[test]
-fn the_longest_bind_prefix_is_chosen() {
-    let mounts = [
-        mount("bind", "/srv/ai", "/"),
-        mount("bind", "/srv/ai/workspaces", "/workspaces"),
-        mount("bind", "/srv/other", "/workspacesX"),
-    ];
-    let chosen = choose(&mounts, "/workspaces/game").unwrap();
-    assert_eq!(chosen, ("/srv/ai/workspaces", "game"));
-    assert_eq!(choose(&mounts, "/workspaces").unwrap().1, "");
-    assert_eq!(choose(&mounts, "/workspacesX/a").unwrap().0, "/srv/other");
-    assert_eq!(choose(&mounts, "/home/x").unwrap(), ("/srv/ai", "home/x"));
-}
-
-#[test]
-fn a_shadowing_volume_or_a_non_canonical_path_is_refused() {
-    let mounts = [
-        mount("bind", "/srv/ai/workspaces", "/workspaces"),
-        mount(
-            "volume",
-            "/var/lib/docker/volumes/x/_data",
-            "/workspaces/game",
-        ),
-        mount("bind", "/srv/ai/../etc", "/etc"),
-    ];
-    for workspace in ["/workspaces/game", "/workspaces/game/sub", "/etc/x"] {
-        let refused = choose(&mounts, workspace).unwrap_err();
-        assert_eq!(code(&refused), "ROOT_MISMATCH", "{workspace}");
-    }
-    for workspace in [
-        "/workspaces/../etc",
-        "/workspaces//game",
-        "workspaces/game",
-        "/nowhere",
-    ] {
-        assert_eq!(
-            code(&choose(&mounts, workspace).unwrap_err()),
-            "ROOT_MISMATCH"
-        );
-    }
-}
-
-#[test]
 fn the_host_path_has_the_admitted_identity_from_both_sides() {
     let fixture = Fixture::new();
     let found = fixture.locate("source", "/workspaces/game", "source/game");
@@ -101,7 +59,7 @@ fn the_host_path_has_the_admitted_identity_from_both_sides() {
     // Another directory through the container root, or another admitted identity.
     let other = fixture.locate("source", "/workspaces/game", "other");
     assert_eq!(code(&other.unwrap_err()), "ROOT_MISMATCH");
-    let mounts = [mount("bind", &fixture.path("source"), "/workspaces")];
+    let mounts = [fixture.bind_mount("source")];
     let contained = fixture.open("source/game");
     let wrong = locate(
         &mounts,

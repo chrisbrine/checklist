@@ -9,7 +9,7 @@
 
 use super::refused;
 use crate::{contained::open_at, container::docker_inspect};
-use serde::Deserialize;
+use checklist_cli_container_relay::mount_path::{Mount, choose};
 use std::{
     fs::File,
     io,
@@ -18,17 +18,6 @@ use std::{
         unix::fs::MetadataExt,
     },
 };
-
-/// One entry of `docker inspect` `.Mounts`.
-#[derive(Deserialize)]
-pub(super) struct Mount {
-    #[serde(rename = "Type")]
-    kind: String,
-    #[serde(rename = "Source")]
-    source: String,
-    #[serde(rename = "Destination")]
-    destination: String,
-}
 
 /// The host path of `workspace` (a container path) in the container `name`. `contained`
 /// is that directory opened through the container root.
@@ -51,7 +40,7 @@ pub(super) fn locate(
     contained: &OwnedFd,
     identity: (u64, u64),
 ) -> io::Result<(String, File)> {
-    let (source, rest) = choose(mounts, workspace)?;
+    let (source, rest) = choose(mounts, workspace).ok_or_else(mismatch)?;
     let resolve = libc::RESOLVE_NO_SYMLINKS | libc::RESOLVE_NO_MAGICLINKS;
     let flags = libc::O_PATH | libc::O_DIRECTORY;
     let root = File::open("/")?;
@@ -69,38 +58,6 @@ pub(super) fn locate(
         format!("{}/{rest}", source.trim_end_matches('/'))
     };
     Ok((path, host.into()))
-}
-
-/// The bind mount whose destination is the longest component prefix of `workspace`, and
-/// the rest of the path beneath it. A longer mount of another type shadows a bind, so
-/// it refuses rather than falls back.
-fn choose<'a>(mounts: &'a [Mount], workspace: &'a str) -> io::Result<(&'a str, &'a str)> {
-    if !canonical(workspace) {
-        return Err(mismatch());
-    }
-    let beneath = |mount: &'a Mount| {
-        let destination = mount.destination.trim_end_matches('/');
-        let rest = workspace.strip_prefix(destination)?;
-        (rest.is_empty() || rest.starts_with('/')).then(|| (mount, rest.trim_start_matches('/')))
-    };
-    let (mount, rest) = mounts
-        .iter()
-        .filter(|mount| canonical(&mount.destination))
-        .filter_map(beneath)
-        .max_by_key(|(mount, _)| mount.destination.len())
-        .ok_or_else(mismatch)?;
-    if mount.kind != "bind" || !canonical(&mount.source) || mount.source == "/" {
-        return Err(mismatch());
-    }
-    Ok((&mount.source, rest))
-}
-
-/// An absolute path with no empty, `.` or `..` part and no trailing slash, or `/`.
-fn canonical(path: &str) -> bool {
-    path == "/"
-        || path.strip_prefix('/').is_some_and(|rest| {
-            !rest.contains('\0') && rest.split('/').all(|part| !matches!(part, "" | "." | ".."))
-        })
 }
 
 fn pin(directory: &OwnedFd) -> io::Result<(u64, u64)> {

@@ -14,6 +14,7 @@ struct Fake {
     cancel_enroll: bool,
     revoke_exchange: bool,
     git: bool,
+    ro: bool,
     stored: Vec<Value>,
     enrolls: Vec<Uuid>,
     revoked: Vec<Uuid>,
@@ -50,6 +51,10 @@ impl Host for Fake {
         self.git
     }
 
+    fn read_only(&self) -> bool {
+        self.ro
+    }
+
     async fn enroll(
         &mut self,
         conversation: Uuid,
@@ -60,7 +65,10 @@ impl Host for Fake {
             return Ok(BeforeDispatch::Cancelled);
         }
         self.enrolls.push(conversation);
-        let mut tools = vec![json!({"name":"ticket_get"})];
+        let mut tools = vec![
+            json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
+            json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
+        ];
         tools.extend(
             self.stored
                 .iter()
@@ -200,7 +208,7 @@ async fn each_conversation_enrolls_once_and_the_catalog_grows_after_the_first_ca
     assert_eq!(names(&replies[0]), ["service_info"]);
     assert_eq!(replies[1]["result"]["conversation"], A);
     assert_eq!(replies[3]["result"]["conversation"], B);
-    assert_eq!(names(&replies[4]), ["service_info", "ticket_get"]);
+    assert_eq!(names(&replies[4]), ["service_info", "task_create", "ticket_get"]);
     assert!(replies[5].to_string().contains("NO_SESSION_ID"));
     let expected = [A, B].map(|id| Uuid::parse_str(id).unwrap());
     assert_eq!(host.enrolls, expected);
@@ -246,7 +254,7 @@ async fn the_stored_catalog_lists_before_the_first_enrollment_only() {
     )
     .await;
     assert_eq!(names(&replies[0]), ["service_info", "ticket_list"]);
-    assert_eq!(names(&replies[2]), ["service_info", "ticket_get"]);
+    assert_eq!(names(&replies[2]), ["service_info", "task_create", "ticket_get"]);
     assert!(host.enrolls.len() == 1 && host.exchanges == 1);
 }
 
@@ -270,4 +278,40 @@ async fn both_container_catalogs_follow_host_git_availability() {
         assert_eq!(names(&replies[0]).contains(&"work_source_capture"), git);
         assert_eq!(names(&replies[2]).contains(&"work_source_capture"), git);
     }
+}
+
+#[tokio::test]
+async fn read_only_channel_filters_catalog_and_refuses_mutations() {
+    let mut host = Fake {
+        ro: true,
+        stored: vec![
+            json!({"name":"task_list","annotations":{"readOnlyHint":true}}),
+            json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
+        ],
+        ..Fake::default()
+    };
+    let call_tool = |id, name| {
+        let mut req = json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+            "name":name,"arguments":{},"_meta":{"conversation":A}
+        }});
+        stamp_deadline(&mut req, Instant::now() + Duration::from_secs(10)).unwrap();
+        req
+    };
+    let replies = drive(
+        &mut host,
+        vec![
+            request(1, "tools/list", None),
+            call_tool(2, "ticket_get"),
+            call_tool(3, "task_create"),
+            call_tool(4, "unknown_tool"),
+            request(5, "tools/list", None),
+        ],
+    )
+    .await;
+    assert_eq!(names(&replies[0]), ["service_info", "task_list"]);
+    assert_eq!(replies[1]["result"]["conversation"], A);
+    assert!(replies[2].to_string().contains("READ_ONLY_CLI_CHANNEL"));
+    assert!(replies[3].to_string().contains("READ_ONLY_CLI_CHANNEL"));
+    assert_eq!(names(&replies[4]), ["service_info", "ticket_get"]);
+    assert_eq!(host.exchanges, 1);
 }

@@ -5,9 +5,8 @@
 //! approved workspace. The host is the only user of the credential. It rotates the
 //! machine access itself and writes each rotation back before it uses the result.
 
-use crate::catalog::Catalogs;
 use checklist_cli_capture::{MachineProof, SourceSigner};
-use checklist_cli_container_relay::SessionCache;
+use checklist_cli_container_relay::{Catalogs, SessionCache, write_private};
 use checklist_client::{
     commands::{Attestor, BrokerBinding, Installation, Machine, MachineHost, Server},
     transport::Trust,
@@ -16,9 +15,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
-    fs::{self, File, OpenOptions, Permissions},
-    io::{self, Write},
-    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+    fs, io,
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -103,7 +101,7 @@ pub(crate) struct MachineStore {
     /// The last tool catalog of each workspace, listed before a conversation enrolls.
     pub(crate) catalogs: Catalogs,
     /// Verified conversation enrollments retained across channel reconnects.
-    pub(crate) sessions: SessionCache,
+    pub(crate) sessions: Arc<SessionCache>,
 }
 
 impl MachineStore {
@@ -128,8 +126,9 @@ impl MachineStore {
             record,
             pairing,
             rotation: tokio::sync::Mutex::new(rotation),
-            catalogs: Catalogs::open(dir),
-            sessions: SessionCache::default(),
+            // SAFETY: geteuid takes no arguments and has no error case.
+            catalogs: Catalogs::open(dir, unsafe { libc::geteuid() }),
+            sessions: Arc::new(SessionCache::default()),
         })
     }
 
@@ -244,23 +243,6 @@ impl MachineStore {
         raw["machine_credentials"] = credentials.clone();
         write_private(&self.dir, FILE, &serde_json::to_vec(&raw).map_err(invalid)?)
     }
-}
-
-/// Replace `<dir>/<name>` with `bytes` atomically; the file is mode 0600.
-pub(crate) fn write_private(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
-    let next = dir.join(format!("{name}.next"));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(&next)?;
-    // A stale file keeps its own mode on open; the result must stay private.
-    file.set_permissions(Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&next, dir.join(name))?;
-    File::open(dir)?.sync_all()
 }
 
 fn pairing(mut raw: Value) -> Value {

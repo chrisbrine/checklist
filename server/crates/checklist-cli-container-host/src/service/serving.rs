@@ -4,21 +4,21 @@
 //! the other end of a socket pair. An issuer without stored machine state stays in
 //! diagnostics mode.
 
-mod reuse;
-use reuse::{ActiveSession, resume_or_enroll};
+mod proof;
+use proof::{claude, codex, register_live, required_thread};
 
 use super::{Channel, diagnostics, workspace::Workspace};
 use crate::{
     Refusal,
     admission::ProviderKind,
     broker::{self, Enrollment, Host},
-    contained, conversation,
+    conversation,
     machine::{Issuers, MachineStore},
     procfs::Process,
     relay,
     staging::Stager,
 };
-use checklist_cli_container_relay::Registry;
+use checklist_cli_container_relay::{ActiveSession, Registry, ReuseTarget, resume_or_enroll};
 use checklist_cli_host::shim::{
     self,
     container::{run_diagnostics_on, run_on},
@@ -26,23 +26,15 @@ use checklist_cli_host::shim::{
 use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{
     BrokerBinding, Machine,
-    mcp::{
-        channel::{BeforeDispatch, BrokerIo, BrokerReply, SourceCapture},
-        host_thread,
-    },
+    mcp::channel::{BeforeDispatch, BrokerIo, BrokerReply, SourceCapture},
 };
 use serde_json::Value;
-use std::{io, path::Path, sync::Arc, time::Duration};
-use tokio::{
-    io::{AsyncBufRead, AsyncWrite, BufReader},
-    net::UnixStream,
-    time::Instant,
-};
+use std::{cell::Cell, io, path::Path, sync::Arc};
+use tokio::{io::{AsyncBufRead, AsyncWrite, BufReader}, net::UnixStream, time::Instant};
 use uuid::Uuid;
 
 /// The directory that holds one machine state directory for each issuer.
 pub const STATE_ROOT: &str = "/var/lib/checklist-container-host";
-const SETTLE: Duration = Duration::from_secs(3);
 
 /// The machine state of each provisioned issuer, and the sessions of the live channels.
 pub struct Stores(Arc<Issuers>, Registry);
@@ -120,6 +112,7 @@ async fn serve(
         workspace,
         store,
         registry,
+        pinned_claude: Cell::new(None),
     };
     let back_end = broker::serve(&mut host, store.origin(), &mut reader, &mut writer);
     tokio::select! {
@@ -133,6 +126,7 @@ struct Sessions<'a> {
     workspace: &'a Workspace,
     store: &'a Arc<MachineStore>,
     registry: &'a Registry,
+    pinned_claude: Cell<Option<Uuid>>,
 }
 
 impl Host for Sessions<'_> {
@@ -140,6 +134,12 @@ impl Host for Sessions<'_> {
     type Session = ActiveSession;
 
     fn conversation(&self, request: &Value) -> Result<Uuid, Refusal> {
+        if self.channel.read_only {
+            return Ok(super::read_only::conversation_id(
+                &self.channel.container.name,
+                &self.workspace.path,
+            ));
+        }
         if let Some(shared) = &self.workspace.shared {
             let thread = required_thread(request)?;
             shared.check(thread, &self.workspace.path, self.workspace.identity)?;
@@ -147,7 +147,11 @@ impl Host for Sessions<'_> {
         }
         let process = Process::new(&self.channel.proc, self.channel.parent.0);
         match self.channel.provider {
-            ProviderKind::Claude => claude(&process, request),
+            ProviderKind::Claude => {
+                let id = claude(&process, request, self.pinned_claude.get())?;
+                self.pinned_claude.set(Some(id));
+                Ok(id)
+            }
             ProviderKind::Codex => codex(&process, request),
             ProviderKind::Gemini => conversation::gemini::prove(&process),
         }
@@ -160,9 +164,7 @@ impl Host for Sessions<'_> {
     fn discovery_current(&self) -> bool {
         self.workspace.shared.as_ref().is_none_or(|shared| {
             self.channel.recheck().is_ok()
-                && shared
-                    .current(&self.workspace.path, self.workspace.identity)
-                    .is_ok()
+                && shared.current(&self.workspace.path, self.workspace.identity).is_ok()
         })
     }
 
@@ -171,7 +173,11 @@ impl Host for Sessions<'_> {
     }
 
     fn git_capture_available(&self) -> bool {
-        Stager::host_can_capture()
+        !self.channel.read_only && Stager::host_can_capture()
+    }
+
+    fn read_only(&self) -> bool {
+        self.channel.read_only
     }
 
     async fn enroll(
@@ -236,8 +242,32 @@ impl Sessions<'_> {
         binding: &BrokerBinding,
         conversation: Uuid,
     ) -> Option<(ActiveSession, Vec<Value>)> {
+        let scope = if self.channel.read_only {
+            format!("{}:ro", self.channel.provider.container_scope())
+        } else {
+            self.channel.provider.container_scope().to_owned()
+        };
+        let key = (self.workspace.path.clone(), scope, conversation);
         let verify = async |reenroll| self.current(conversation, reenroll);
-        resume_or_enroll(self, machine, binding, conversation, verify).await
+        let make_source = || {
+            (!self.channel.read_only)
+                .then(|| stager(self.channel, self.workspace, self.store, conversation))
+                .flatten()
+        };
+        let target = ReuseTarget {
+            sessions: Arc::clone(&self.store.sessions),
+            catalogs: &self.store.catalogs,
+            key,
+        };
+        resume_or_enroll(
+            target,
+            machine,
+            binding,
+            verify,
+            make_source,
+            |session| register_live(self.channel, self.registry, session),
+        )
+        .await
     }
 
     /// Recheck the same thread and root before each server request and dispatch.
@@ -285,40 +315,6 @@ fn stager(
             None
         }
     }
-}
-
-/// The Claude session whose transcript holds this call's `tool_use` ID.
-fn claude(process: &Process, request: &Value) -> Result<Uuid, Refusal> {
-    let tool_use = request["params"]["_meta"]["claudecode/toolUseId"]
-        .as_str()
-        .ok_or(Refusal::NoSessionId)?;
-    let config = match process.environment("CLAUDE_CONFIG_DIR")? {
-        Some(dir) => dir,
-        None => format!("{}/.claude", conversation::process_home(process)?),
-    };
-    let slug = conversation::claude_slug(&process.cwd()?);
-    let projects = format!("{}/projects/{slug}", config.trim_end_matches('/'));
-    let dir = contained::open_dir(&process.root(), &projects).map_err(|_| Refusal::NoSessionId)?;
-    conversation::claude_session_settled(&contained::descriptor_path(&dir), tool_use, SETTLE)
-}
-
-/// The Codex thread whose rollout file the provider holds open.
-fn codex(process: &Process, request: &Value) -> Result<Uuid, Refusal> {
-    if process.codex_shared_parent()? {
-        return Err(Refusal::UnknownProcess);
-    }
-    let thread = request_thread(request, Refusal::NoSessionId)?;
-    let codex_home = conversation::codex_workspace::codex_home(process)?;
-    conversation::codex_rollout(&process.descriptor_targets()?, &codex_home, thread)
-}
-
-fn request_thread(request: &Value, refusal: Refusal) -> Result<Option<Uuid>, Refusal> {
-    let bytes = serde_json::to_vec(request).map_err(|_| refusal)?;
-    host_thread(&bytes).map_err(|_| refusal)
-}
-
-fn required_thread(request: &Value) -> Result<Uuid, Refusal> {
-    request_thread(request, Refusal::CodexThreadRequired)?.ok_or(Refusal::CodexThreadRequired)
 }
 
 #[cfg(test)]

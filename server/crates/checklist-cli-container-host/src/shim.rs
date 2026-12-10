@@ -19,6 +19,8 @@ use std::{
 
 /// The host socket as the containers see it.
 pub const SOCKET: &str = "/shared/run/checklist-host.sock";
+/// The read-only CLI host socket as the containers see it.
+pub const READ_ONLY_SOCKET: &str = "/shared/run/checklist-host-ro.sock";
 const REPLY_LIMIT: u64 = 4096;
 /// The most bytes that the host reads from a shim after its reply.
 const DRAIN_LIMIT: usize = 64 * 1024;

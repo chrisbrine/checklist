@@ -67,15 +67,7 @@ pub fn admit<'a>(
     live: &'a [LiveContainer],
     pid: i32,
 ) -> Result<Admission<'a>, Refusal> {
-    let shim = Process::new(proc, pid);
-    let container = resolve(&shim, live)?;
-    if shim.uid()? != policy.uid {
-        return Err(Refusal::WrongUser);
-    }
-    if !policy.shims.contains(&shim.exe_identity()?) {
-        return Err(Refusal::UnknownShim);
-    }
-    let shim_stat = shim.stat()?;
+    let (container, shim_stat) = admit_shim(proc, policy, live, pid, false)?;
     let parent = Process::new(proc, shim_stat.ppid);
     let parent_stat = parent.stat()?;
     if resolve(&parent, live)? != container || !parent.has_user((policy.uid, policy.gid))? {
@@ -95,6 +87,50 @@ pub fn admit<'a>(
     };
     admission.recheck(proc)?;
     Ok(admission)
+}
+
+/// Admit a read-only CLI shim process in a configured container without requiring a
+/// provider parent process. Container, real+effective user/group, pinned shim executable
+/// and stdio holder checks remain enforced; the shim itself is the sole peer end of its
+/// stdio socket pair.
+pub fn admit_read_only<'a>(
+    proc: &Path,
+    policy: &Policy<'_>,
+    live: &'a [LiveContainer],
+    pid: i32,
+) -> Result<Admission<'a>, Refusal> {
+    let (container, shim_stat) = admit_shim(proc, policy, live, pid, true)?;
+    let admission = Admission {
+        container,
+        provider: ProviderKind::Claude,
+        shim: (pid, shim_stat),
+        parent: (pid, shim_stat),
+    };
+    admission.recheck(proc)?;
+    Ok(admission)
+}
+
+fn admit_shim<'a>(
+    proc: &Path,
+    policy: &Policy<'_>,
+    live: &'a [LiveContainer],
+    pid: i32,
+    check_group: bool,
+) -> Result<(&'a LiveContainer, Stat), Refusal> {
+    let shim = Process::new(proc, pid);
+    let container = resolve(&shim, live)?;
+    let user_ok = if check_group {
+        shim.has_user((policy.uid, policy.gid))?
+    } else {
+        shim.uid()? == policy.uid
+    };
+    if !user_ok {
+        return Err(Refusal::WrongUser);
+    }
+    if !policy.shims.contains(&shim.exe_identity()?) {
+        return Err(Refusal::UnknownShim);
+    }
+    Ok((container, shim.stat()?))
 }
 
 impl Admission<'_> {

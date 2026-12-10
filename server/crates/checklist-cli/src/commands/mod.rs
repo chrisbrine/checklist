@@ -1,3 +1,5 @@
+#[cfg(all(target_os = "linux", not(test)))]
+mod container_ro;
 mod run;
 
 use checklist_cli_host::shim;

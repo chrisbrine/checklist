@@ -48,6 +48,11 @@ pub(crate) trait Host {
 
     fn git_capture_available(&self) -> bool;
 
+    /// True when this channel only admits read-only tool calls.
+    fn read_only(&self) -> bool {
+        false
+    }
+
     /// Enroll the conversation and read its tool catalog. `None` refuses it.
     async fn enroll(
         &mut self,
@@ -145,24 +150,37 @@ async fn call<H: Host>(
             return Ok(reply);
         }
     }
+    execute_enrolled(host, io, enrolled, conversation, request, deadline).await
+}
+
+async fn execute_enrolled<H: Host>(
+    host: &mut H,
+    io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
+    enrolled: &mut BTreeMap<Uuid, Enrolled<H::Session>>,
+    conversation: Uuid,
+    request: Value,
+    deadline: Instant,
+) -> io::Result<Option<BrokerReply>> {
+    let id = request["id"].clone();
     let Some(entry) = enrolled.get_mut(&conversation) else {
-        return respond(reject(
-            id,
-            "CHECKLIST_UNAVAILABLE",
-            "Checklist could not enroll this conversation.",
-        ));
+        let reply = reject(id, "CHECKLIST_UNAVAILABLE", "Checklist could not enroll this conversation.");
+        return Ok(Some((reply, Disposition::Continue)));
     };
-    let reply = host
-        .exchange(&mut entry.session, io, request, deadline)
-        .await?;
-    if reply
-        .as_ref()
-        .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked)
-    {
+    if let Some(reply) = read_only_refusal(host.read_only(), &id, &request, &entry.schemas) {
+        return Ok(Some((reply, Disposition::Continue)));
+    }
+    let reply = host.exchange(&mut entry.session, io, request, deadline).await?;
+    if reply.as_ref().is_some_and(|(_, disposition)| *disposition == Disposition::Revoked) {
         host.revoke(&mut entry.session);
         enrolled.remove(&conversation);
     }
     Ok(reply)
+}
+
+fn read_only_refusal(read_only: bool, id: &Value, request: &Value, schemas: &[Value]) -> Option<Value> {
+    (read_only && !is_allowed_read_only_call(request, schemas)).then(|| {
+        reject(id.clone(), "READ_ONLY_CLI_CHANNEL", "This container CLI channel is read-only. Run mutating tools from an active agent MCP session.")
+    })
 }
 
 fn retain_enrollment<S>(
@@ -192,7 +210,7 @@ fn retain_enrollment<S>(
 /// The enrolled conversations' tools, or the host's stored catalog before the first enrollment.
 fn list<H: Host>(host: &H, id: Value, enrolled: &BTreeMap<Uuid, Enrolled<H::Session>>) -> Value {
     if !host.discovery_current() {
-        return catalog(id, std::iter::empty(), false);
+        return catalog(id, std::iter::empty(), false, host.read_only());
     }
     let stored = if enrolled.is_empty() {
         host.stored_catalog()
@@ -200,16 +218,27 @@ fn list<H: Host>(host: &H, id: Value, enrolled: &BTreeMap<Uuid, Enrolled<H::Sess
         Vec::new()
     };
     let schemas = enrolled.values().map(|entry| &entry.schemas);
-    catalog(id, schemas.chain([&stored]), host.git_capture_available())
+    catalog(
+        id,
+        schemas.chain([&stored]),
+        host.git_capture_available(),
+        host.read_only(),
+    )
 }
 
 /// `service_info` and each tool of `schemas`, each name once.
-fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>, git: bool) -> Value {
+fn catalog<'a>(
+    id: Value,
+    schemas: impl Iterator<Item = &'a Vec<Value>>,
+    git: bool,
+    read_only: bool,
+) -> Value {
     let mut tools = BTreeMap::new();
     for tool in schemas.flatten() {
         if let Some(name) = tool["name"].as_str()
             && !matches!(name, "service_info" | CONVERSATION_PROOF_TOOL)
             && (git || name != "work_source_capture")
+            && (!read_only || is_read_only_tool(tool))
         {
             tools.entry(name).or_insert(tool);
         }
@@ -222,6 +251,17 @@ fn catalog<'a>(id: Value, schemas: impl Iterator<Item = &'a Vec<Value>>, git: bo
     })];
     list.extend(tools.into_values().cloned());
     json!({"jsonrpc":"2.0","id":id,"result":{"tools":list}})
+}
+
+fn is_read_only_tool(tool: &Value) -> bool {
+    tool["annotations"]["readOnlyHint"].as_bool() == Some(true)
+        && tool["name"].as_str() != Some("work_source_capture")
+}
+
+fn is_allowed_read_only_call(request: &Value, schemas: &[Value]) -> bool {
+    let Some(name) = request["params"]["name"].as_str() else { return false; };
+    name == "service_info"
+        || schemas.iter().any(|t| t["name"].as_str() == Some(name) && is_read_only_tool(t))
 }
 
 fn unidentified(id: Value, refusal: Refusal) -> Value {

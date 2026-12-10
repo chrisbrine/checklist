@@ -9,14 +9,24 @@
 //! - A hint for a session with no live channel goes back to the server as the
 //!   inactive-target notice, and the server tells the sender.
 
+mod catalog;
 mod consumer;
+mod gate;
+pub mod gemini_paths;
 mod hint;
+pub mod mount_path;
 mod pickup;
 mod registry;
 mod session_cache;
+mod session_reuse;
 mod t3;
 
+pub use catalog::{Catalogs, write_private};
 pub use consumer::{MachineSource, spawn};
+pub use gate::{Gate, Permit};
 pub use registry::{Provider, Registration, Registry, Serving};
 pub use session_cache::{SessionCache, SessionKey};
+pub use session_reuse::{
+    ActiveSession, ReuseTarget, accept_loop, read_only_socket_path, resume_or_enroll, spawn_accept,
+};
 pub use t3::ProcessProbe;

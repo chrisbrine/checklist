@@ -331,6 +331,49 @@ fn contained_path_and_held_descriptor_must_agree() {
     );
 }
 
+#[test]
+fn read_only_ancestor_matching_verifies_subdir_and_rejects_deleted_or_symlink() {
+    let mut fixture = Fixture::new();
+    let subdir = fixture.dir.join("workspaces/a/tools/sub");
+    fs::create_dir_all(&subdir).unwrap();
+    point(&fixture.dir.join("41/cwd"), &subdir);
+    let shim = Process::new(&fixture.dir, 41);
+    let matched = super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+        .unwrap()
+        .unwrap();
+    assert_eq!(matched.path, fixture.issuer.workspaces[0]);
+    // Symlinked leaf subdirectory inside the workspace is refused by RESOLVE_NO_SYMLINKS.
+    let link_sub = fixture.dir.join("workspaces/a/linked-sub");
+    symlink(&subdir, &link_sub).unwrap();
+    point(&fixture.dir.join("41/cwd"), &link_sub);
+    assert!(
+        super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+            .unwrap()
+            .is_none()
+    );
+    // Deleted directory path text (simulated) cannot pass open_at + identity match.
+    let deleted = fixture.dir.join("workspaces/a/tools/gone (deleted)");
+    point(&fixture.dir.join("41/cwd"), &deleted);
+    assert!(super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer).is_err());
+    // Outside directory is rejected.
+    point(&fixture.dir.join("41/cwd"), &fixture.dir.join("codex"));
+    assert!(
+        super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+            .unwrap()
+            .is_none()
+    );
+    // Symlinked workspace root is rejected.
+    let alias = fixture.dir.join("workspaces/alias");
+    symlink(fixture.dir.join("workspaces/a"), &alias).unwrap();
+    fixture.issuer.workspaces = vec![alias.to_str().unwrap().to_owned()];
+    point(&fixture.dir.join("41/cwd"), &subdir);
+    assert!(
+        super::super::read_only::workspace_by_prefix(&shim, &fixture.issuer)
+            .unwrap()
+            .is_none()
+    );
+}
+
 fn point(link: &Path, path: &Path) {
     fs::remove_file(link).unwrap();
     symlink(path, link).unwrap();

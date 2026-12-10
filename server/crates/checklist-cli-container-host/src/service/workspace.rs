@@ -41,7 +41,7 @@ pub(super) fn select(
     Ok(Some(workspace))
 }
 
-fn matching(process: &Process, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
+pub(super) fn matching(process: &Process, issuer: &Issuer) -> Result<Option<Workspace>, Refusal> {
     let identity = process.cwd_identity()?;
     let root = process.root();
     let mut matches = issuer.workspaces.iter().filter(|path| {

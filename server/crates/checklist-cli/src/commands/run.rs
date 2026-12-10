@@ -50,21 +50,40 @@ pub(crate) async fn run(
         #[cfg(target_os = "macos")]
         Command::MacWorkspaceStage => checklist_cli_native::mac_supervisor::stage_workspace()?,
         Command::Host => checklist_cli_native::run_machine_host(server).await?,
-        command => {
-            let mut channel = Channel::discover(server)?.ok_or_else(|| {
-                io::Error::other(
-                    "Checklist needs a verified conversation channel from its trusted machine host",
-                )
-            })?;
-            let result = authorized(&mut channel, command).await?;
-            let output = result.get("structuredContent").unwrap_or(&result);
-            write_frame(&mut tokio::io::stdout(), output).await?;
-            if result["isError"] == true {
-                return Ok(ExitCode::FAILURE);
-            }
-        }
+        command => return run_channel_command(server, command).await,
     }
     Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(test))]
+async fn run_channel_command(
+    server: &str,
+    command: Command,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let result = if let Some(mut channel) = Channel::discover(server)? {
+        authorized(&mut channel, command).await?
+    } else {
+        fallback_command(command).await?
+    };
+    let output = result.get("structuredContent").unwrap_or(&result);
+    write_frame(&mut tokio::io::stdout(), output).await?;
+    Ok(if result["isError"] == true {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+#[cfg(not(test))]
+async fn fallback_command(command: Command) -> io::Result<Value> {
+    #[cfg(target_os = "linux")]
+    if super::container_ro::available() {
+        return super::container_ro::run(command).await;
+    }
+    let _ = command;
+    Err(io::Error::other(
+        "Checklist needs a verified conversation channel from its trusted machine host",
+    ))
 }
 
 #[cfg(not(test))]
@@ -131,11 +150,7 @@ async fn authorized(channel: &mut Channel, command: Command) -> io::Result<Value
             arguments,
             wait,
         } => {
-            let args: Value = serde_json::from_str(&arguments)
-                .ok()
-                .filter(Value::is_object)
-                .ok_or_else(|| io::Error::other("expected a JSON arguments object"))?;
-            let wait = check_wait(wait)?;
+            let (args, wait) = parse_call_args(&arguments, wait)?;
             let result = call(channel, 1, &name, args.clone()).await?;
             let reply = &result["structuredContent"];
             if let (Some(seconds), Some(operation_id)) = (wait, reply["operation_id"].as_str())
@@ -157,7 +172,16 @@ async fn authorized(channel: &mut Channel, command: Command) -> io::Result<Value
     }
 }
 
-fn check_wait(seconds: Option<f64>) -> io::Result<Option<f64>> {
+#[cfg(not(test))]
+pub(super) fn parse_call_args(arguments: &str, wait: Option<f64>) -> io::Result<(Value, Option<f64>)> {
+    let args: Value = serde_json::from_str(arguments)
+        .ok()
+        .filter(Value::is_object)
+        .ok_or_else(|| io::Error::other("expected a JSON arguments object"))?;
+    Ok((args, check_wait(wait)?))
+}
+
+pub(super) fn check_wait(seconds: Option<f64>) -> io::Result<Option<f64>> {
     if seconds.is_some_and(|seconds| !seconds.is_finite() || seconds < 0.0) {
         return Err(io::Error::other(
             "wait must be a finite nonnegative number of seconds",
@@ -178,7 +202,7 @@ async fn operation(
     call(channel, id, name, args).await
 }
 
-fn operation_request(
+pub(super) fn operation_request(
     operation: &str,
     project: Option<&str>,
     wait: Option<f64>,
@@ -194,7 +218,7 @@ fn operation_request(
     (name, args)
 }
 
-fn add_project(args: &mut Value, project: Option<&str>) {
+pub(super) fn add_project(args: &mut Value, project: Option<&str>) {
     if let Some(project) = project {
         args["project_id"] = json!(project);
     }

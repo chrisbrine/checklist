@@ -7,29 +7,23 @@
 //! the channel to `serve`.
 
 mod peer;
+mod read_only;
 pub mod serving;
 mod workspace;
 
 use crate::{
-    Refusal,
-    admission::{Admission, Policy, ProviderKind, admit},
-    config::{Config, Issuer},
-    container::{LiveContainer, docker_id, inspect_all, members},
-    gate::{Gate, Permit},
-    passing::receive_stdio,
-    procfs::{Process, Stat},
-    shim::answer,
-    stdio::Stdio,
+    Refusal, admission::{Admission, Policy, ProviderKind, admit, admit_read_only},
+    config::{Config, Issuer}, container::{LiveContainer, docker_id, inspect_all, members},
+    passing::receive_stdio, procfs::{Process, Stat}, shim::answer, stdio::Stdio,
+};
+use checklist_cli_container_relay::{
+    Gate, Permit, accept_loop, read_only_socket_path, spawn_accept,
 };
 use std::{
-    collections::BTreeMap,
-    io,
+    collections::BTreeMap, io,
     os::{
         fd::{AsFd, OwnedFd},
-        unix::{
-            fs::{FileTypeExt, PermissionsExt},
-            net::{UnixListener, UnixStream},
-        },
+        unix::{fs::FileTypeExt, fs::PermissionsExt, net::{UnixListener, UnixStream}},
     },
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -57,6 +51,8 @@ pub struct Channel {
     pub provider: ProviderKind,
     /// The issuer name for this container and provider.
     pub issuer: String,
+    /// True when admitted over the read-only CLI socket.
+    pub read_only: bool,
     workspace: Option<workspace::Workspace>,
     /// The shim's stdin, which carries the provider's MCP requests.
     pub requests: Stdio,
@@ -104,6 +100,7 @@ pub fn run(
 ) -> io::Result<()> {
     let shims = peer::pinned_shims(&config)?;
     let listener = bind(&config.socket)?;
+    let ro_listener = bind(&read_only_socket_path(&config.socket)?)?;
     let host = Arc::new(Host {
         config,
         proc: PathBuf::from("/proc"),
@@ -117,38 +114,28 @@ pub fn run(
         ),
         Err(refusal) => eprintln!("checklist-container-host: containers {}", refusal.code()),
     }
-    let (serve, gate) = (
-        Arc::new(serve),
-        Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT),
-    );
-    for stream in listener.incoming() {
-        match stream {
-            Ok(stream) => start(&host, &serve, &gate, stream),
-            Err(error) => {
-                eprintln!("checklist-container-host: accept failed: {error}");
-                std::thread::sleep(ACCEPT_PAUSE);
-            }
-        }
-    }
+    let (serve, gate) = (Arc::new(serve), Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT));
+    let (rh, rs, rg) = (Arc::clone(&host), Arc::clone(&serve), Arc::clone(&gate));
+    spawn_accept("checklist-ro-accept", ro_listener, ACCEPT_PAUSE, move |s| start(&rh, &rs, &rg, s, true))?;
+    accept_loop(&listener, ACCEPT_PAUSE, &|s| start(&host, &serve, &gate, s, false));
     Ok(())
 }
 
 /// Start a connection thread under an admission permit. Refuse at once when none is free.
-fn start<S>(host: &Arc<Host>, serve: &Arc<S>, gate: &Arc<Gate>, stream: UnixStream)
+fn start<S>(host: &Arc<Host>, serve: &Arc<S>, gate: &Arc<Gate>, stream: UnixStream, read_only: bool)
 where
     S: Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
 {
     let Some(permit) = gate.try_acquire(&admission_key(&host.proc, &stream)) else {
-        // The reply line fits in an empty socket buffer; a full buffer drops the answer.
         let _ = stream.set_nonblocking(true);
         let _ = answer(&stream, Err(Refusal::Busy));
         return;
     };
     let (host, serve) = (Arc::clone(host), Arc::clone(serve));
-    let spawned = std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("checklist-channel".into())
-        .spawn(move || host.connection(&stream, permit, &*serve));
-    if let Err(error) = spawned {
+        .spawn(move || host.connection(&stream, permit, read_only, &*serve))
+    {
         eprintln!("checklist-container-host: no connection thread: {error}");
     }
 }
@@ -177,6 +164,7 @@ impl Host {
         &self,
         stream: &UnixStream,
         permit: Permit,
+        read_only: bool,
         serve: &impl Fn(&Arc<Channel>) -> Result<(), Refusal>,
     ) {
         let timeouts = stream
@@ -184,16 +172,14 @@ impl Host {
             .and_then(|()| stream.set_write_timeout(Some(IO_TIMEOUT)));
         let admitted = timeouts
             .map_err(Refusal::from)
-            .and_then(|()| self.admit(stream));
-        // A refusal keeps the permit until `answer` returns, so a slow peer stays inside
-        // the admission gate. An admitted channel frees it once it holds a slot.
+            .and_then(|()| self.admit(stream, read_only));
         let mut permit = Some(permit);
         let outcome = admitted.and_then(|channel| {
             let _slot = self.slot(&channel.container.name)?;
             drop(permit.take());
             eprintln!(
-                "checklist-container-host: admitted container={} provider={:?} issuer={}",
-                channel.container.name, channel.provider, channel.issuer
+                "checklist-container-host: admitted container={} provider={:?} issuer={} ro={}",
+                channel.container.name, channel.provider, channel.issuer, channel.read_only
             );
             serve(&Arc::new(channel))
         });
@@ -204,60 +190,49 @@ impl Host {
         drop(permit);
     }
 
-    fn admit(&self, stream: &UnixStream) -> Result<Channel, Refusal> {
+    fn admit(&self, stream: &UnixStream, read_only: bool) -> Result<Channel, Refusal> {
         let cred = peer::credentials(stream)?;
         if (cred.uid, cred.gid) != (self.config.uid, self.config.gid) {
             return Err(Refusal::WrongUser);
         }
         let pidfd = peer::pidfd(stream)?;
-        let live = self.live_containers()?;
-        let providers = self.config.provider_paths();
+        let (live, providers) = (self.live_containers()?, self.config.provider_paths());
         let policy = Policy {
-            uid: self.config.uid,
-            gid: self.config.gid,
-            shims: &self.shims,
-            providers: &providers,
+            uid: self.config.uid, gid: self.config.gid, shims: &self.shims, providers: &providers,
         };
-        let admission = admit(&self.proc, &policy, &live, cred.pid)?;
+        let mut admission = self.admit_peer(&policy, &live, cred.pid, read_only)?;
         if peer::pidfd_pid(&pidfd)? != cred.pid {
             return Err(Refusal::UnknownProcess);
         }
-        let issuer = self
-            .config
-            .issuer(&admission.container.name, admission.provider)
-            .ok_or(Refusal::UnknownProcess)?;
-        self.channel(stream, &admission, issuer)
+        let (issuer, preset) = self.resolve_issuer(&mut admission, cred.pid, read_only)?;
+        self.channel(stream, &admission, issuer, preset, read_only)
     }
 
-    fn channel(
-        &self,
-        stream: &UnixStream,
-        admission: &Admission<'_>,
-        issuer: &Issuer,
-    ) -> Result<Channel, Refusal> {
+    fn admit_peer<'a>(&self, policy: &Policy<'_>, live: &'a [LiveContainer], pid: i32, read_only: bool) -> Result<Admission<'a>, Refusal> {
+        if read_only { admit_read_only(&self.proc, policy, live, pid) } else { admit(&self.proc, policy, live, pid) }
+    }
+
+    fn resolve_issuer<'a>(&'a self, admission: &mut Admission<'_>, pid: i32, read_only: bool) -> Result<(&'a Issuer, Option<workspace::Workspace>), Refusal> {
+        if read_only {
+            let (iss, ws) = read_only::select_issuer_workspace(&self.proc, &self.config, pid, &admission.container.name)?;
+            admission.provider = iss.provider;
+            return Ok((iss, Some(ws)));
+        }
+        Ok((self.config.issuer(&admission.container.name, admission.provider).ok_or(Refusal::UnknownProcess)?, None))
+    }
+
+    fn channel(&self, stream: &UnixStream, admission: &Admission<'_>, issuer: &Issuer, preset: Option<workspace::Workspace>, read_only: bool) -> Result<Channel, Refusal> {
         let (requests, replies) = receive_stdio(stream)?;
-        let pids = (admission.shim.0, admission.parent.0);
-        let net = peer::network(&self.proc, pids, admission.container)?;
-        let ends = [
-            peer::End::of(&requests, net.as_fd())?,
-            peer::End::of(&replies, net.as_fd())?,
-        ];
+        let net = peer::network(&self.proc, (admission.shim.0, admission.parent.0), admission.container)?;
+        let ends = [peer::End::of(&requests, net.as_fd())?, peer::End::of(&replies, net.as_fd())?];
         let mut channel = Channel {
-            container: admission.container.clone(),
-            provider: admission.provider,
-            issuer: issuer.name.clone(),
-            workspace: None,
-            requests,
-            replies,
-            shim: admission.shim,
-            parent: admission.parent,
-            user: (self.config.uid, self.config.gid),
-            ends,
-            net,
-            proc: self.proc.clone(),
+            container: admission.container.clone(), provider: admission.provider,
+            issuer: issuer.name.clone(), read_only, workspace: preset, requests, replies,
+            shim: admission.shim, parent: admission.parent, user: (self.config.uid, self.config.gid),
+            ends, net, proc: self.proc.clone(),
         };
         channel.recheck()?;
-        channel.workspace = workspace::select(&self.proc, admission, issuer)?;
+        if !read_only { channel.workspace = workspace::select(&self.proc, admission, issuer)?; }
         admission.recheck(&self.proc)?;
         Ok(channel)
     }
