@@ -1330,7 +1330,6 @@ name = "checklist-store-admission"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
- "checklist-object-recovery",
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-queues",

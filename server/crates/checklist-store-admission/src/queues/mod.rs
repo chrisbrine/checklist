@@ -43,12 +43,8 @@ impl Lease {
         self.epoch
     }
 
-    pub fn worker_permit(&self) -> checklist_object_recovery::cleanup::WorkerPermit {
-        checklist_object_recovery::cleanup::WorkerPermit {
-            job_id: self.id,
-            owner: self.owner,
-            epoch: self.epoch,
-        }
+    pub fn owner(&self) -> Uuid {
+        self.owner
     }
 }
 

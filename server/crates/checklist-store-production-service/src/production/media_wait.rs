@@ -27,7 +27,15 @@ pub async fn park_media_import(
     {
         return Err(Error::LeaseLost);
     }
-    park_waiting_operation(&mut tx, operation, project, &blocker, lease.worker_permit()).await?;
+    park_waiting_operation(
+        &mut tx,
+        operation,
+        project,
+        &blocker,
+        lease.id(),
+        lease.epoch(),
+    )
+    .await?;
     tx.commit().await?;
     Ok(true)
 }

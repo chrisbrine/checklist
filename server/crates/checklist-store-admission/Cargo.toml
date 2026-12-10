@@ -8,7 +8,6 @@ rust-version.workspace = true
 difftest-fixture = ["checklist-store-core/difftest-fixture"]
 
 [dependencies]
-checklist-object-recovery = { path = "../checklist-object-recovery" }
 checklist-store-queues = { path = "../checklist-store-queues" }
 checklist-store-routing = { path = "../checklist-store-routing" }
 checklist-store-events = { path = "../checklist-store-events" }

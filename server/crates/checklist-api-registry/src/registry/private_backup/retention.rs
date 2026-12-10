@@ -1,4 +1,5 @@
 use super::*;
+use checklist_object_recovery::cleanup::WorkerPermit;
 
 impl BackupWorker {
     pub(super) async fn manual_prune(
@@ -59,7 +60,7 @@ impl BackupWorker {
             return Ok(false);
         };
         let trigger = Uuid::parse_str(&lease.target_id).map_err(|_| Error::Conflict)?;
-        let key = lease.worker_permit().job_id;
+        let key = lease.id();
         let status = store
             .backup_retention_step(&lease, async |db| {
                 prune_refusal(stage_prune_batch(db, key, Selection::Automatic(trigger), None).await)
@@ -116,7 +117,11 @@ impl BackupWorker {
         };
         for _ in 0..4 {
             store.renew_job(&mut lease).await?;
-            let permit = lease.worker_permit();
+            let permit = WorkerPermit {
+                job_id: lease.id(),
+                owner: lease.owner(),
+                epoch: lease.epoch(),
+            };
             let step = self.cleanup_step(kind, permit);
             let result = renew_during(step, async || store.renew_job(&mut lease).await).await?;
             match result {
@@ -143,7 +148,7 @@ impl BackupWorker {
     async fn cleanup_step(
         &self,
         kind: &str,
-        permit: checklist_object_recovery::cleanup::WorkerPermit,
+        permit: WorkerPermit,
     ) -> Result<Step, checklist_object_recovery::cleanup::Error> {
         if kind == "retention_bytes" {
             self.cleanup

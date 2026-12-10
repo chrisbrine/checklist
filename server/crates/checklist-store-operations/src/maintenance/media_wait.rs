@@ -1,4 +1,3 @@
-use checklist_object_recovery::cleanup::WorkerPermit;
 use checklist_store_core::Error;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -24,7 +23,8 @@ pub async fn park_waiting_operation(
     operation: Uuid,
     project: &str,
     blocker: &str,
-    permit: WorkerPermit,
+    job_id: Uuid,
+    lease_epoch: i64,
 ) -> Result<(), Error> {
     let changed = sqlx::query(
             "INSERT INTO checklist.internal_receipts(id,project_id,family,revision,subject_id,state,created_at,details)
@@ -41,6 +41,6 @@ pub async fn park_waiting_operation(
             "UPDATE checklist.worker_jobs SET state='ready',lease_owner=NULL,lease_until=NULL,
                 available_at='infinity',last_error_code='media_import_recovery',attempt_count=greatest(attempt_count-1,0)
              WHERE id=$1 AND lease_epoch=$2",
-        ).bind(permit.job_id).bind(permit.epoch).execute(&mut *db).await?;
+        ).bind(job_id).bind(lease_epoch).execute(&mut *db).await?;
     Ok(())
 }
