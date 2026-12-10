@@ -30,12 +30,14 @@ use std::{
     time::Duration,
 };
 
-const CONTAINER_LIMIT: usize = 32;
-const TOTAL_LIMIT: usize = 64;
+const CONTAINER_LIMIT: usize = 256;
+const TOTAL_LIMIT: usize = 512;
+const RO_CONTAINER_LIMIT: usize = 64;
+const RO_TOTAL_LIMIT: usize = 128;
 /// Connection threads that may be in admission at one time.
-const ADMISSION_LIMIT: usize = 16;
+const ADMISSION_LIMIT: usize = 32;
 /// Connection threads of one container (or of all peers outside a container) in admission.
-const CONTAINER_ADMISSION_LIMIT: usize = 4;
+const CONTAINER_ADMISSION_LIMIT: usize = 16;
 /// The longest time one read or write on a shim socket may take.
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 /// The cgroup v2 tree that lists each container's processes.
@@ -90,6 +92,7 @@ struct Host {
     proc: PathBuf,
     shims: Vec<(u64, u64)>,
     live: Mutex<BTreeMap<String, usize>>,
+    live_ro: Mutex<BTreeMap<String, usize>>,
 }
 
 /// Run the host until the listener fails. `serve` owns each admitted channel and
@@ -99,41 +102,35 @@ pub fn run(
     serve: impl Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
 ) -> io::Result<()> {
     let shims = peer::pinned_shims(&config)?;
-    let listener = bind(&config.socket)?;
-    let ro_listener = bind(&read_only_socket_path(&config.socket)?)?;
+    let (listener, ro_listener) = (bind(&config.socket)?, bind(&read_only_socket_path(&config.socket)?)?);
     let host = Arc::new(Host {
-        config,
-        proc: PathBuf::from("/proc"),
-        shims,
-        live: Mutex::new(BTreeMap::new()),
+        config, proc: PathBuf::from("/proc"), shims,
+        live: Mutex::new(BTreeMap::new()), live_ro: Mutex::new(BTreeMap::new()),
     });
     match host.live_containers() {
-        Ok(live) => eprintln!(
-            "checklist-container-host: {} configured containers live with a private PID namespace",
-            live.len()
-        ),
+        Ok(live) => eprintln!("checklist-container-host: {} configured containers live with a private PID namespace", live.len()),
         Err(refusal) => eprintln!("checklist-container-host: containers {}", refusal.code()),
     }
-    let (serve, gate) = (Arc::new(serve), Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT));
-    let (rh, rs, rg) = (Arc::clone(&host), Arc::clone(&serve), Arc::clone(&gate));
-    spawn_accept("checklist-ro-accept", ro_listener, ACCEPT_PAUSE, move |s| start(&rh, &rs, &rg, s, true))?;
+    let (serve, gate, ro_gate) = (
+        Arc::new(serve), Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT),
+        Gate::new(ADMISSION_LIMIT, CONTAINER_ADMISSION_LIMIT),
+    );
+    let (rh, rs) = (Arc::clone(&host), Arc::clone(&serve));
+    spawn_accept("checklist-ro-accept", ro_listener, ACCEPT_PAUSE, move |s| start(&rh, &rs, &ro_gate, s, true))?;
     accept_loop(&listener, ACCEPT_PAUSE, &|s| start(&host, &serve, &gate, s, false));
     Ok(())
 }
 
 /// Start a connection thread under an admission permit. Refuse at once when none is free.
 fn start<S>(host: &Arc<Host>, serve: &Arc<S>, gate: &Arc<Gate>, stream: UnixStream, read_only: bool)
-where
-    S: Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static,
-{
+where S: Fn(&Arc<Channel>) -> Result<(), Refusal> + Send + Sync + 'static {
     let Some(permit) = gate.try_acquire(&admission_key(&host.proc, &stream)) else {
         let _ = stream.set_nonblocking(true);
         let _ = answer(&stream, Err(Refusal::Busy));
         return;
     };
     let (host, serve) = (Arc::clone(host), Arc::clone(serve));
-    if let Err(error) = std::thread::Builder::new()
-        .name("checklist-channel".into())
+    if let Err(error) = std::thread::Builder::new().name("checklist-channel".into())
         .spawn(move || host.connection(&stream, permit, read_only, &*serve))
     {
         eprintln!("checklist-container-host: no connection thread: {error}");
@@ -175,7 +172,7 @@ impl Host {
             .and_then(|()| self.admit(stream, read_only));
         let mut permit = Some(permit);
         let outcome = admitted.and_then(|channel| {
-            let _slot = self.slot(&channel.container.name)?;
+            let _slot = self.slot(&channel.container.name, channel.read_only)?;
             drop(permit.take());
             eprintln!(
                 "checklist-container-host: admitted container={} provider={:?} issuer={} ro={}",
@@ -242,29 +239,31 @@ impl Host {
         inspect_all(&self.proc, &names)
     }
 
-    fn slot(&self, container: &str) -> Result<Slot<'_>, Refusal> {
-        let mut live = self.live.lock().map_err(|_| Refusal::Unavailable)?;
+    fn slot(&self, container: &str, read_only: bool) -> Result<Slot<'_>, Refusal> {
+        let (pool, per_container, total_cap) = if read_only {
+            (&self.live_ro, RO_CONTAINER_LIMIT, RO_TOTAL_LIMIT)
+        } else {
+            (&self.live, CONTAINER_LIMIT, TOTAL_LIMIT)
+        };
+        let mut live = pool.lock().map_err(|_| Refusal::Unavailable)?;
         let total: usize = live.values().sum();
         let count = live.entry(container.to_owned()).or_default();
-        if *count >= CONTAINER_LIMIT || total >= TOTAL_LIMIT {
+        if *count >= per_container || total >= total_cap {
             return Err(Refusal::Busy);
         }
         *count += 1;
-        Ok(Slot {
-            host: self,
-            container: container.to_owned(),
-        })
+        Ok(Slot { pool, container: container.to_owned() })
     }
 }
 
 struct Slot<'a> {
-    host: &'a Host,
+    pool: &'a Mutex<BTreeMap<String, usize>>,
     container: String,
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        if let Ok(mut live) = self.host.live.lock()
+        if let Ok(mut live) = self.pool.lock()
             && let Some(count) = live.get_mut(&self.container)
         {
             *count = count.saturating_sub(1);
