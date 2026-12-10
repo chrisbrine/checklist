@@ -92,7 +92,7 @@ impl Job {
         match self {
             Self::File(request) => (request.user, request.budget_ms.min(FILE_BUDGET_MS)),
             Self::Source(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
-            Self::Receive(request) => (request.user, request.budget_ms.min(SOURCE_BUDGET_MS)),
+            Self::Receive(request) => (request.user, request.budget_ms.min(900_000)),
         }
     }
 }

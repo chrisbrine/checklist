@@ -76,6 +76,21 @@ impl Output {
             sha256,
         })
     }
+
+    pub(super) fn verify_chunk(self, expected: Digest) -> Result<VerifiedOutput> {
+        if self.saved != self.wanted.end - self.wanted.start {
+            return Err("ATTACHMENT_HASH_MISMATCH");
+        }
+        let sha256 = Digest::from_slice(self.selected.finish().as_ref()).expect("SHA-256 length");
+        if sha256 != expected {
+            return Err("ATTACHMENT_HASH_MISMATCH");
+        }
+        Ok(VerifiedOutput {
+            sink: self.sink,
+            length: self.saved,
+            sha256,
+        })
+    }
 }
 
 pub(super) struct VerifiedOutput {

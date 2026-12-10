@@ -148,7 +148,7 @@ impl Registry {
         &self,
         access: &str,
         name: &str,
-        input: (&Option<String>, Value, bool),
+        input: (&Option<String>, Value, (bool, bool)),
         mutation: Mutation<'_>,
         output: &mut ToolOutput,
     ) -> Value {
@@ -160,14 +160,10 @@ impl Registry {
             Err(error) => return tool_failure(error),
         };
         let args = input.1;
+        let (bounded, stream_whole) = input.2;
         let command = match name {
-            "attachment_read" => AttachmentCommand::read(args).map(|command| {
-                if input.2 {
-                    command.bounded_initial_read()
-                } else {
-                    command
-                }
-            }),
+            "attachment_read" => AttachmentCommand::read(args)
+                .map(|command| command.apply_read_mode(bounded, stream_whole)),
             "attachment_read_release" => AttachmentCommand::release(args),
             "attachment_add" => {
                 let Ok(id) = Uuid::parse_str(mutation.command_id) else {
@@ -266,19 +262,11 @@ impl Registry {
             signature: None,
         };
         if object_mutation(tool.name) {
-            return self
-                .attachment_tool(
-                    access,
-                    tool.name,
-                    (
-                        &input.project,
-                        input.args,
-                        params["_meta"]["checklist/bounded-attachment-read"] == true,
-                    ),
-                    mutation,
-                    output,
-                )
-                .await;
+            let modes = (
+                params["_meta"]["checklist/bounded-attachment-read"] == true,
+                params["_meta"]["checklist/stream-attachment-read"] == true,
+            );
+            return self.attachment_tool(access, tool.name, (&input.project, input.args, modes), mutation, output).await;
         }
         let receipt = match self
             .dispatch_command(access, tool.name, &input, mutation)

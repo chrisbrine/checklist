@@ -162,7 +162,7 @@ async fn assert_lease(fixture: &Fixture, prior: &Value) {
         representation: Representation::Original,
         object_version: prior["object_version"].as_i64(),
         offset: None,
-        length: None,
+        length: None, stream_whole: false,
     };
     let mut db = fixture.pool.begin().await.unwrap();
     let lease = objects

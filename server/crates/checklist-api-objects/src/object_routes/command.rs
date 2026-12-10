@@ -150,14 +150,13 @@ impl AttachmentCommand {
         })
     }
 
-    /// Limit a new broker lease while keeping the digest of the original whole-read arguments.
-    pub fn bounded_initial_read(mut self) -> Self {
+    /// Apply broker read mode (whole-object streaming or bounded initial range) without changing the arguments digest.
+    pub fn apply_read_mode(mut self, bounded: bool, stream_whole: bool) -> Self {
         if let Intent::Lease(read) = &mut self.intent
-            && self.args.get("offset").is_none()
-            && self.args.get("length").is_none()
+            && self.args.get("offset").is_none() && self.args.get("length").is_none()
         {
-            read.offset = Some(0);
-            read.length = Some(MAX_RANGE_BYTES);
+            if stream_whole { read.stream_whole = true; }
+            else if bounded { (read.offset, read.length) = (Some(0), Some(MAX_RANGE_BYTES)); }
         }
         self
     }

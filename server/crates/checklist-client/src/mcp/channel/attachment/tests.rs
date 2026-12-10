@@ -1,7 +1,7 @@
 use super::*;
 use serde_json::json;
 use std::{ops::Range, time::Duration};
-const RANGE_BYTES: u64 = 8 * 1024 * 1024;
+pub(super) const RANGE_BYTES: u64 = 8 * 1024 * 1024;
 use crate::commands::{
     Digest,
     mcp::{
@@ -137,9 +137,9 @@ async fn container_attachment_large_download_pins_ranges_and_publishes_after_rel
     assert_eq!(requests[5].body["read_hold_id"], json!(hold2));
 }
 
-struct WorkspaceSink {
-    digest: Digest,
-    published: Arc<AtomicBool>,
+pub(super) struct WorkspaceSink {
+    pub(super) digest: Digest,
+    pub(super) published: Arc<AtomicBool>,
 }
 
 impl SourceCapture for WorkspaceSink {
@@ -166,21 +166,21 @@ impl SourceCapture for WorkspaceSink {
     }
 }
 
-fn deadline() -> Instant {
+pub(super) fn deadline() -> Instant {
     Instant::now() + Duration::from_secs(15)
 }
 
-fn success(data: Value) -> Value {
+pub(super) fn success(data: Value) -> Value {
     json!({"id":1,"result":{"structuredContent":{"command_outcome":"succeeded","data":data}}})
 }
 
-fn request(representation: &str) -> Value {
+pub(super) fn request(representation: &str) -> Value {
     json!({"method":"tools/call","params":{"name":"attachment_read","arguments":{
         "project_id":"project","attachment_id":"attachment","representation":representation
     }}})
 }
 
-fn lease(
+pub(super) fn lease(
     origin: &str,
     (object, hold): (Uuid, Uuid),
     range: Range<u64>,
@@ -197,7 +197,7 @@ fn lease(
     })
 }
 
-fn release_replies(hold: Uuid) -> [Reply; 2] {
+pub(super) fn release_replies(hold: Uuid) -> [Reply; 2] {
     admission_and_success(json!({"read_hold_id":hold,"state":"released"}))
 }
 
@@ -212,7 +212,7 @@ fn admission_and_success(data: Value) -> [Reply; 2] {
     ]
 }
 
-fn binding(scope: &str) -> BrokerBinding {
+pub(super) fn binding(scope: &str) -> BrokerBinding {
     serde_json::from_value(json!({
         "provider":"claude","binding_scope":scope,"native_installation":"fixture-machine",
         "conversation":"fixture-conversation","workspace_id":"fixture-workspace",

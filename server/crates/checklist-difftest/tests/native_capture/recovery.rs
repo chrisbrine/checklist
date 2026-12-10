@@ -58,7 +58,7 @@ async fn check_whole_read_replay(
     let broker = AttachmentCommand::read(args)
         .ok()
         .unwrap()
-        .bounded_initial_read();
+        .apply_read_mode(true, false);
     let replay = objects
         .attachment(
             token,

@@ -19,32 +19,49 @@ pub(super) struct Lease {
     object_version: i64,
     pub(super) size: u64,
     pub(super) offset: u64,
-    length: u64,
+    pub(super) length: u64,
     pub(super) sha256: Digest,
+    #[serde(default)]
+    pub(super) chunk_sha256: Option<Digest>,
 }
 
 impl Lease {
     pub(super) fn parse(data: &Value, call: &Download) -> Result<Self> {
         let lease: Self = serde_json::from_value(data.clone()).map_err(|_| LEASE_MISMATCH)?;
-        let representation = lease.representation == call.representation
-            || (call.representation == "preview" && lease.representation == "original");
-        if !representation
-            || lease.id != call.attachment
-            || lease.project_id != call.project
-            || lease.object_id.is_nil()
-            || lease.object_version <= 0
-            || call
-                .version
-                .is_some_and(|version| lease.object_version != version)
-            || lease.size > OBJECT_LIMIT
-            || lease.offset > lease.size
-            || lease.length > RANGE_BYTES
-            || lease.length > lease.size - lease.offset
-            || (lease.length == 0 && lease.size != 0)
-        {
+        let whole_stream = lease.is_whole_stream(data);
+        if !lease.matches_call(call) || !lease.bounds_valid(whole_stream) {
             return Err(LEASE_MISMATCH);
         }
         Ok(lease)
+    }
+
+    fn is_whole_stream(&self, data: &Value) -> bool {
+        self.offset == 0
+            && self.length == self.size
+            && data["transfer"]["headers"]
+                .as_object()
+                .is_none_or(|fields| !fields.contains_key("range"))
+    }
+
+    fn matches_call(&self, call: &Download) -> bool {
+        let representation = self.representation == call.representation
+            || (call.representation == "preview" && self.representation == "original");
+        representation
+            && self.id == call.attachment
+            && self.project_id == call.project
+            && !self.object_id.is_nil()
+            && self.object_version > 0
+            && call
+                .version
+                .is_none_or(|version| self.object_version == version)
+    }
+
+    fn bounds_valid(&self, whole_stream: bool) -> bool {
+        self.size <= OBJECT_LIMIT
+            && self.offset <= self.size
+            && (whole_stream || self.length <= RANGE_BYTES)
+            && self.length <= self.size - self.offset
+            && (self.length != 0 || self.size == 0)
     }
 
     pub(super) fn end(&self) -> u64 {
@@ -88,33 +105,65 @@ impl Lease {
     async fn get(&self, broker: &impl Broker, transfer: &Value) -> Result<Response> {
         let url = signed_url(&transfer["url"], |url| broker.permits_fixture_url(url))
             .ok_or(LEASE_MISMATCH)?;
-        let headers = &transfer["headers"];
-        let range = format!("bytes={}-{}", self.offset, self.end() - 1);
-        let token = headers["x-checklist-grant"]
-            .as_str()
+        let fields = transfer["headers"].as_object().ok_or(LEASE_MISMATCH)?;
+        let token = fields
+            .get("x-checklist-grant")
+            .and_then(Value::as_str)
             .filter(|token| canonical_id(token).is_ok())
             .ok_or(LEASE_MISMATCH)?;
-        if headers.as_object().is_none_or(|fields| fields.len() != 2) || headers["range"] != range {
+        let ranged = fields.contains_key("range");
+        let range = format!("bytes={}-{}", self.offset, self.end() - 1);
+        if !self.headers_valid(fields, ranged, &range) {
             return Err(LEASE_MISMATCH);
         }
         let mut grant = header::HeaderValue::from_str(token).map_err(|_| LEASE_MISMATCH)?;
         grant.set_sensitive(true);
         // The object client trusts the configured roots, forbids redirects and sends
-        // no API bearer. Only the exact signed range and grant cross to the object edge.
-        let request = broker
+        // no API bearer. Only the exact signed range (if any) and grant cross to the object edge.
+        let mut request = broker
             .object_client()
             .get(url)
-            .header(header::RANGE, range)
             .header(header::ACCEPT_ENCODING, "identity")
             .header("x-checklist-grant", grant);
+        if ranged {
+            request = request.header(header::RANGE, range);
+        }
         let response = send(request).await.map_err(|_| TRANSFER_FAILED)?;
-        let expected_range = format!("bytes {}-{}/{}", self.offset, self.end() - 1, self.size);
-        if response.status() != StatusCode::PARTIAL_CONTENT
-            || response.content_length() != Some(self.length)
-            || response
+        self.check_response(&response, ranged)?;
+        Ok(response)
+    }
+
+    fn headers_valid(
+        &self,
+        fields: &serde_json::Map<String, Value>,
+        ranged: bool,
+        range: &str,
+    ) -> bool {
+        if ranged {
+            fields.len() == 2 && fields.get("range").and_then(Value::as_str) == Some(range)
+        } else {
+            fields.len() == 1 && self.offset == 0 && self.length == self.size
+        }
+    }
+
+    fn check_response(&self, response: &Response, ranged: bool) -> Result<()> {
+        let expected_status = if ranged {
+            StatusCode::PARTIAL_CONTENT
+        } else {
+            StatusCode::OK
+        };
+        let expected_range = ranged
+            .then(|| format!("bytes {}-{}/{}", self.offset, self.end() - 1, self.size));
+        let range_ok = match expected_range {
+            Some(expected) => response
                 .headers()
                 .get(header::CONTENT_RANGE)
-                .is_none_or(|v| v != expected_range.as_str())
+                .is_some_and(|v| v == expected.as_str()),
+            None => response.headers().get(header::CONTENT_RANGE).is_none(),
+        };
+        if response.status() != expected_status
+            || response.content_length() != Some(self.length)
+            || !range_ok
             || response
                 .headers()
                 .get_all(header::CONTENT_ENCODING)
@@ -123,7 +172,7 @@ impl Lease {
         {
             return Err(TRANSFER_FAILED);
         }
-        Ok(response)
+        Ok(())
     }
 }
 
@@ -132,11 +181,12 @@ impl Download {
         &self,
         broker: &mut impl Broker,
         offset: u64,
+        length: u64,
         exact: &Lease,
     ) -> Result<Value> {
         let args = json!({
             "project_id":self.project, "attachment_id":self.attachment,
-            "representation":exact.representation, "offset":offset, "length":RANGE_BYTES,
+            "representation":exact.representation, "offset":offset, "length":length,
             "object_version":exact.object_version
         });
         let mut reply = broker

@@ -10,6 +10,8 @@ use std::io;
 use tokio::{net::UnixStream, time::Instant};
 
 #[cfg(test)]
+mod stream_tests;
+#[cfg(test)]
 mod tests;
 
 pub(super) fn call(

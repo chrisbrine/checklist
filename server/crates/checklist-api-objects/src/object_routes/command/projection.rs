@@ -151,19 +151,7 @@ async fn project_transfer(
             append_transfer(&mut data, grant);
         }
         Intent::Lease(args) => {
-            let mut lease: Lease = serde_json::from_value(data).map_err(|_| Error::Conflict)?;
-            let mut db = routes.begin(caller, issuer, project).await?;
-            routes
-                .objects
-                .label_legacy_lease(&mut db, project, args.representation, &mut lease)
-                .await?;
-            let grant = routes
-                .objects
-                .read_handle(&mut db, project, issuer, &lease)
-                .await?;
-            db.commit().await.map_err(Error::from)?;
-            data = lease_data(lease)?;
-            append_transfer(&mut data, grant);
+            data = project_lease(routes, caller, issuer, project, args.representation, data).await?;
         }
         Intent::Commit(..) if data["state"] != "published" => {
             return Err(Error::Conflict.into());
@@ -175,6 +163,60 @@ async fn project_transfer(
         | Intent::Settle(..) => (),
     }
     Ok(data)
+}
+
+async fn project_lease(
+    routes: &ObjectCommands,
+    caller: &Caller<'_>,
+    issuer: &Issuer<'_>,
+    project: &str,
+    representation: Representation,
+    data: Value,
+) -> Result<Value, Failure> {
+    let mut lease: Lease = serde_json::from_value(data).map_err(|_| Error::Conflict)?;
+    let mut db = routes.begin(caller, issuer, project).await?;
+    routes
+        .objects
+        .label_legacy_lease(&mut db, project, representation, &mut lease)
+        .await?;
+    let grant = routes
+        .objects
+        .read_handle(&mut db, project, issuer, &lease)
+        .await?;
+    db.commit().await.map_err(Error::from)?;
+    let transfer = match grant {
+        Some((signed, expires, locator)) => {
+            attach_chunk_sha256(routes, &locator, &mut lease).await?;
+            Some((signed, expires))
+        }
+        None => None,
+    };
+    let mut out = lease_data(lease)?;
+    append_transfer(&mut out, transfer);
+    Ok(out)
+}
+
+async fn attach_chunk_sha256(
+    routes: &ObjectCommands,
+    locator: &checklist_object_operations::backend::Locator,
+    lease: &mut Lease,
+) -> Result<(), Failure> {
+    if lease.chunk_sha256.is_some() || lease.length == 0 || lease.length >= lease.size {
+        return Ok(());
+    }
+    let range = checklist_object_operations::backend::ReadRange::new(
+        lease.offset,
+        lease.offset + lease.length - 1,
+    )
+    .map_err(checklist_object_operations::versions::Error::from)?;
+    let digest = routes
+        .objects
+        .maintenance()
+        .range_sha256(locator, range, lease.size)
+        .await
+        .map_err(checklist_object_operations::versions::Error::from)?;
+    lease.chunk_sha256 = Some(digest);
+    Ok(())
 }
 
 fn lease_data(lease: Lease) -> Result<Value, Failure> {

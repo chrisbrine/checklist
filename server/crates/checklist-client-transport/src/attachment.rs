@@ -18,6 +18,8 @@ use tokio::{
 };
 
 const RELEASE_BUDGET: Duration = Duration::from_secs(5);
+const BASE_DOWNLOAD_BUDGET: Duration = Duration::from_secs(60);
+const BYTES_PER_EXTRA_SECOND: u64 = 1024 * 1024;
 const OBJECT_LIMIT: u64 = 1024 * 1024 * 1024;
 pub const WORKSPACE_ATTACHMENT_PREFIX: &str = ".checklist-attachment-";
 type Result<T> = std::result::Result<T, &'static str>;
@@ -86,6 +88,7 @@ pub fn prepare(request: &mut Value) -> Option<Download> {
     };
     if call.whole && request["params"].get("_meta").is_none_or(Value::is_object) {
         request["params"]["_meta"]["checklist/bounded-attachment-read"] = json!(true);
+        request["params"]["_meta"]["checklist/stream-attachment-read"] = json!(true);
     }
     Some(call)
 }
@@ -135,8 +138,14 @@ impl Download {
             lease.offset..lease.end()
         };
         let length = selection.end - selection.start;
+        let transfer_bytes = if !self.whole && lease.chunk_sha256.is_some() {
+            length
+        } else {
+            lease.size
+        };
+        let effective = size_matched_deadline(transfer_bytes, deadline);
         let content = self
-            .verified_content(broker, (&data, &lease, hold), selection, deadline)
+            .verified_content(broker, (&data, &lease, hold), selection, effective)
             .await?;
         project_content(&mut data, self.whole, &lease, length, content);
         envelope["data"] = data;
@@ -156,14 +165,21 @@ impl Download {
         let replay;
         let anchor = if lease.size != 0 && !data["transfer"].is_object() {
             hold.close(broker).await?;
-            replay = self.acquire_before(broker, lease, 0, transfer_by).await?;
+            let (replay_offset, replay_length) = if !self.whole {
+                (lease.offset, lease.length)
+            } else {
+                (0, lease::RANGE_BYTES)
+            };
+            replay = self
+                .acquire_before(broker, lease, replay_offset, replay_length, transfer_by)
+                .await?;
             hold = Hold::new(broker.cleanup(), &self.project, &replay)?;
             &replay
         } else {
             data
         };
         let result = self
-            .collect(broker, (anchor, lease), selection, transfer_by)
+            .collect(broker, (anchor, lease), selection, (transfer_by, deadline))
             .await;
         hold.close(broker).await?;
         broker.verify().await.map_err(binding_error)?;
@@ -175,29 +191,46 @@ impl Download {
         broker: &mut impl Broker,
         (anchor, first): (&Value, &Lease),
         selection: Range<u64>,
-        transfer_by: Instant,
+        (transfer_by, deadline): (Instant, Instant),
     ) -> Result<bytes::VerifiedOutput> {
-        let mut output = Output::new(broker, selection, transfer_by)?;
+        let mut output = Output::new(broker, selection, deadline)?;
         let anchor_lease = Lease::parse(anchor, self)?;
         if !first.same_object(&anchor_lease) {
             return Err("ATTACHMENT_LEASE_MISMATCH");
+        }
+        if let Some(expected_chunk) = direct_chunk(self.whole, first, &anchor_lease) {
+            copy_before(broker, (anchor, &anchor_lease), &mut output, transfer_by).await?;
+            return output.verify_chunk(expected_chunk);
         }
         let mut offset = 0;
         if anchor_lease.offset == 0 {
             offset = copy_before(broker, (anchor, &anchor_lease), &mut output, transfer_by).await?;
         }
+        self.collect_remaining(broker, first, offset, &mut output, transfer_by)
+            .await?;
+        output.verify(first)
+    }
+
+    async fn collect_remaining(
+        &self,
+        broker: &mut impl Broker,
+        first: &Lease,
+        mut offset: u64,
+        output: &mut Output,
+        transfer_by: Instant,
+    ) -> Result<()> {
         while offset < first.size {
             let data = self
-                .acquire_before(broker, first, offset, transfer_by)
+                .acquire_before(broker, first, offset, lease::RANGE_BYTES, transfer_by)
                 .await?;
             let hold = Hold::new(broker.cleanup(), &self.project, &data)?;
             let result = self
-                .copy_range(broker, (&data, first, offset), &mut output, transfer_by)
+                .copy_range(broker, (&data, first, offset), output, transfer_by)
                 .await;
             hold.close(broker).await?;
             offset = result?;
         }
-        output.verify(first)
+        Ok(())
     }
 
     async fn copy_range(
@@ -219,9 +252,10 @@ impl Download {
         broker: &mut impl Broker,
         first: &Lease,
         offset: u64,
+        length: u64,
         deadline: Instant,
     ) -> Result<Value> {
-        timeout_at(deadline, self.acquire(broker, offset, first))
+        timeout_at(deadline, self.acquire(broker, offset, length, first))
             .await
             .map_err(|_| "ATTACHMENT_DOWNLOAD_TIMEOUT")?
     }
@@ -254,6 +288,23 @@ fn project_content(data: &mut Value, whole: bool, lease: &Lease, length: u64, co
     data["next_offset"] = json!(offset + length);
     data["eof"] = json!(offset + length == lease.size);
     data["content"] = content;
+}
+
+fn direct_chunk(
+    whole: bool,
+    first: &Lease,
+    anchor: &Lease,
+) -> Option<checklist_domain::identity::Digest> {
+    if whole || anchor.offset != first.offset || anchor.length != first.length {
+        return None;
+    }
+    anchor.chunk_sha256
+}
+
+fn size_matched_deadline(length: u64, outer: Instant) -> Instant {
+    let extra = Duration::from_secs(length / BYTES_PER_EXTRA_SECOND);
+    let scaled = Instant::now() + BASE_DOWNLOAD_BUDGET + extra;
+    outer.min(scaled)
 }
 
 fn binding_error(_: Error) -> &'static str {

@@ -185,18 +185,19 @@ impl Grant {
             {
                 return Err(Error::Forbidden);
             }
-        } else if self.binding.locator.key() != key
-            || match self.range {
-                Some(range) => {
-                    range.end() >= self.object_bytes
-                        || range.end() - range.start() + 1 != self.bytes
-                }
-                None => !issuer_is_owner || self.bytes != self.object_bytes,
-            }
-        {
+        } else if self.binding.locator.key() != key || !self.valid_get_range(issuer_is_owner) {
             return Err(Error::Forbidden);
         }
         Ok(())
+    }
+
+    fn valid_get_range(&self, issuer_is_owner: bool) -> bool {
+        match self.range {
+            Some(range) => {
+                range.end() < self.object_bytes && range.end() - range.start() + 1 == self.bytes
+            }
+            None => (self.bytes > 0 || issuer_is_owner) && self.bytes == self.object_bytes,
+        }
     }
 
     pub(super) fn matches(&self, req: &Request, buckets: &BucketNames) -> bool {

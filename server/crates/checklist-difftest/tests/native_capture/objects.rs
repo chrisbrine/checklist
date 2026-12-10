@@ -307,12 +307,12 @@ impl Gateway {
                     representation: Representation::Original,
                     object_version: source["archive_object_version"].as_i64(),
                     offset: Some(0),
-                    length: source["bytes"].as_u64(),
+                    length: source["bytes"].as_u64(), stream_whole: false,
                 },
             )
             .await
             .unwrap();
-        let (grant, _) = self
+        let (grant, _, _) = self
             .objects
             .read_handle(&mut db, PROJECT, &issuer, &lease)
             .await

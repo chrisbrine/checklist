@@ -316,10 +316,13 @@ pub(super) async fn broker_revocation(fx: &Fixture) {
     let edge = fx.edge(fx.garage, Duration::from_secs(30)).await;
     for revoke_machine in [false, true] {
         let (machine, session) = broker_session(fx).await;
-        let grant = broker_range(fx, &session, &object).await;
-        verify_broker_range(fx, &edge, &grant).await;
+        let ranged = broker_read(fx, &session, &object, Some(ReadRange::new(1, 3).unwrap())).await;
+        let whole = broker_read(fx, &session, &object, None).await;
+        verify_broker_range(fx, &edge, &ranged, StatusCode::PARTIAL_CONTENT, &[13; 3]).await;
+        verify_broker_range(fx, &edge, &whole, StatusCode::OK, &[13; 2048]).await;
         revoke_machine_access(fx, &machine, revoke_machine).await;
-        assert_eq!(edge.get(&grant).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(edge.get(&ranged).await.status(), StatusCode::FORBIDDEN);
+        assert_eq!(edge.get(&whole).await.status(), StatusCode::FORBIDDEN);
     }
     println!(
         "2C agent range and refusal after machine issuer or machine project grant revocation: pass"
@@ -383,32 +386,19 @@ async fn broker_session(fx: &Fixture) -> (String, String) {
     (machine, session)
 }
 
-async fn broker_range(fx: &Fixture, session: &str, object: &Object) -> SignedTransfer {
-    let mut grant = fx
-        .read(
-            session,
-            object,
-            Some(ReadRange::new(1, 3).unwrap()),
-            Duration::from_secs(60),
-        )
-        .await;
-    grant.binding.agent_scope = Some(AgentScope {
-        role: "worker".into(),
-        capability: "fixture.read".into(),
-    });
+async fn broker_read(fx: &Fixture, session: &str, object: &Object, range: Option<ReadRange>) -> SignedTransfer {
+    let mut grant = fx.read(session, object, range, Duration::from_secs(60)).await;
+    grant.binding.agent_scope = Some(AgentScope { role: "worker".into(), capability: "fixture.read".into() });
     sqlx::query("UPDATE checklist.transfer_grants SET locator=$2 WHERE id=$1")
-        .bind(id(&grant))
-        .bind(serde_json::to_value(&grant.binding).unwrap())
-        .execute(&fx.pool)
-        .await
-        .unwrap();
+        .bind(id(&grant)).bind(serde_json::to_value(&grant.binding).unwrap())
+        .execute(&fx.pool).await.unwrap();
     grant
 }
 
-async fn verify_broker_range(fx: &Fixture, edge: &Gateway, grant: &SignedTransfer) {
+async fn verify_broker_range(fx: &Fixture, edge: &Gateway, grant: &SignedTransfer, status: StatusCode, expected: &[u8]) {
     let response = edge.get(grant).await;
-    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
-    assert_eq!(&response.bytes().await.unwrap()[..], &[13; 3]);
+    assert_eq!(response.status(), status);
+    assert_eq!(&response.bytes().await.unwrap()[..], expected);
     fx.wait_admissions(0).await;
 }
 

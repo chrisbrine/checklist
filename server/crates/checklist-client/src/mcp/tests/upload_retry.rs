@@ -85,6 +85,7 @@ pub(in crate::commands::mcp) enum Reply {
     Drop,
     CapturePut(tokio::sync::oneshot::Receiver<()>, bool),
     Range(u64, u64, Vec<u8>),
+    Whole(Vec<u8>),
 }
 
 pub(in crate::commands::mcp) async fn scripted_server(
@@ -160,6 +161,16 @@ async fn handle_reply(
             assert!(request.headers.contains("x-checklist-grant:"));
             let head = format!(
                 "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {offset}-{end}/{size}\r\nConnection: close\r\n\r\n",
+                bytes.len()
+            );
+            stream.get_mut().write_all(head.as_bytes()).await.unwrap();
+            stream.get_mut().write_all(&bytes).await.unwrap();
+        }
+        Reply::Whole(bytes) => {
+            assert!(request.headers.contains("x-checklist-grant:"));
+            assert!(!request.headers.contains("range:"));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                 bytes.len()
             );
             stream.get_mut().write_all(head.as_bytes()).await.unwrap();

@@ -7,7 +7,7 @@ pub const LOCK_PROJECT_ICON_REFERENCE: &str = include_str!("lock_project_icon_re
 use selection::{exact, initial_selection};
 
 use crate::{
-    backend::{ReadRange, SignedTransfer, Transfer},
+    backend::{Locator, ReadRange, SignedTransfer, Transfer},
     versions::{
         Authority, Error, GRANT_SECONDS, Grant, HOLD_SECONDS, Issuer, MAX_RANGE_BYTES, Objects,
         hash_text, lock_ticket, removing, timestamp,
@@ -47,6 +47,8 @@ pub struct Read {
     pub object_version: Option<i64>,
     pub offset: Option<u64>,
     pub length: Option<u64>,
+    #[serde(skip)]
+    pub stream_whole: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -85,7 +87,7 @@ pub struct Lease {
     pub next_offset: u64,
     pub eof: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    chunk_sha256: Option<String>,
+    pub chunk_sha256: Option<String>,
     pub read_hold_id: String,
     read_hold_expires_at: String,
 }
@@ -188,7 +190,7 @@ impl Objects {
         if removing(db, object.id).await? {
             return Err(Error::OriginalUnavailable(attachment.availability));
         }
-        let limit = issuer.owner.then_some(object.limit);
+        let limit = whole_limit(issuer.owner, args.stream_whole, object.limit);
         let (offset, length, range) = range(limit, object.size, args.offset.zip(args.length))?;
         if length > 0 || issuer.owner {
             self.require_signer()?;
@@ -259,12 +261,8 @@ impl Objects {
     /// Mint only the leased range and version. Calls after release, expiry
     /// or loss of the retained attachment link keep the safe lease receipt.
     pub async fn read_handle(
-        &self,
-        db: &mut PgConnection,
-        project: &str,
-        issuer: &Issuer<'_>,
-        lease: &Lease,
-    ) -> Result<Option<(SignedTransfer, String)>, Error> {
+        &self, db: &mut PgConnection, project: &str, issuer: &Issuer<'_>, lease: &Lease,
+    ) -> Result<Option<(SignedTransfer, String, Locator)>, Error> {
         let authority = issuer.lock(db, project).await?;
         match lock_ticket(db, project, Some(&lease.attachment.task_id)).await {
             Err(Error::Missing) => return Ok(None),
@@ -294,34 +292,18 @@ impl Objects {
         {
             return Ok(None);
         }
-        let range = basis
-            .range
-            .map(|(start, end)| ReadRange::new(start, end))
-            .transpose()?;
-        let bytes = range.map_or(object.size, |range| range.end() - range.start() + 1);
-        if (bytes == 0 && !issuer.owner)
-            || lease.length != bytes
-            || lease.offset != range.map_or(0, ReadRange::start)
-            || lease.sha256 != object.digest
-        {
+        let range = basis.range.map(|(start, end)| ReadRange::new(start, end)).transpose()?;
+        let Some(bytes) = leased_bytes(issuer.owner, range, &object, lease) else {
             return Ok(None);
-        }
+        };
         let hold_expiry: OffsetDateTime = row.try_get("expires_at")?;
-        self.sign(
-            db,
-            Grant {
-                issuer,
-                authority: &authority,
-                object: object.id,
-                hold: Some(&lease.read_hold_id),
-                upload: None,
-                locator: object.locator,
-                transfer: Transfer::Get { range },
-                bytes,
-                latest: hold_expiry - time::Duration::seconds(HOLD_SECONDS - GRANT_SECONDS),
-            },
-        )
-        .await
+        let locator = object.locator.clone();
+        let signed = self.sign(db, Grant {
+            issuer, authority: &authority, object: object.id, hold: Some(&lease.read_hold_id),
+            upload: None, locator: object.locator, transfer: Transfer::Get { range },
+            bytes, latest: hold_expiry - time::Duration::seconds(HOLD_SECONDS - GRANT_SECONDS),
+        }).await?;
+        Ok(signed.map(|(transfer, expires)| (transfer, expires, locator)))
     }
 
     /// Close admission now. Maintain cleanup protection while any admitted
@@ -420,6 +402,24 @@ async fn attachment(db: &mut PgConnection, project: &str, id: &str) -> Result<At
         keep_original: row.try_get("keep_original")?,
         unlinked: row.try_get("unlinked")?,
     })
+}
+
+fn whole_limit(owner: bool, stream_whole: bool, limit: u64) -> Option<u64> {
+    (owner || stream_whole).then_some(limit)
+}
+
+fn leased_bytes(
+    owner: bool,
+    range: Option<ReadRange>,
+    object: &selection::Object,
+    lease: &Lease,
+) -> Option<u64> {
+    let bytes = range.map_or(object.size, |r| r.end() - r.start() + 1);
+    let ok = (bytes > 0 || owner)
+        && lease.length == bytes
+        && lease.offset == range.map_or(0, ReadRange::start)
+        && lease.sha256 == object.digest;
+    ok.then_some(bytes)
 }
 
 fn range(

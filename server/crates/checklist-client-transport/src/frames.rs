@@ -180,8 +180,8 @@ pub async fn write_frame(output: &mut (impl AsyncWrite + Unpin), value: &Value) 
 }
 
 const REQUEST_BUDGET: Duration = Duration::from_secs(46);
-/// The total budget for sequential object leases and streamed workspace output.
-pub const ATTACHMENT_BUDGET: Duration = Duration::from_secs(240);
+/// The maximum budget for streamed attachment transfers and workspace output.
+pub const ATTACHMENT_BUDGET: Duration = Duration::from_secs(900);
 const DEADLINE: &str = "broker_deadline_ms";
 
 pub fn attachment_byte_call(request: &Value) -> bool {
