@@ -32,7 +32,7 @@ const REVIEWER: &str = "core-a-reviewer";
 const ORCHESTRATOR: &str = "core-a-orchestrator";
 
 static OUTPUT: LazyLock<Arc<Semaphore>> =
-    LazyLock::new(|| Arc::new(Semaphore::new(8 * 1024 * 1024)));
+    LazyLock::new(|| Arc::new(Semaphore::new(16 * 1024 * 1024)));
 
 #[derive(Clone, Copy)]
 struct RefuseOutput(StatusCode);

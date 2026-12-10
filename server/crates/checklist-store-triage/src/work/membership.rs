@@ -1,4 +1,5 @@
 mod changes;
+pub use changes::add_new_task;
 use super::{TriageWrite, group_id, orchestration, projection, row_revision, touch};
 use checklist_domain::triages::{Membership, MembershipChange, WorkEvent, membership_change};
 use checklist_store_core::Error;

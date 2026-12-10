@@ -22,7 +22,28 @@ pub(crate) async fn write(
         events,
         terminal: TERMINAL,
     };
-    checklist_store_tickets::mutations::write(db, project, method, args, &mut effects).await
+    let mut data =
+        checklist_store_tickets::mutations::write(db, project, method, args, &mut effects).await?;
+    if method == "task_create"
+        && let Some(triage_arg) = args.get("triage_id").filter(|value| !value.is_null())
+    {
+        let task_id = data["id"]
+            .as_str()
+            .ok_or(checklist_store_core::Error::Conflict)?
+            .to_owned();
+        let membership = checklist_store_triage::add_new_task(
+            db,
+            project,
+            actor,
+            effects.events,
+            triage_arg,
+            &task_id,
+        )
+        .await?;
+        data = get(db, project, &task_id).await?;
+        data["triage_membership"] = membership;
+    }
+    Ok(data)
 }
 
 pub(crate) async fn finish_terminal_transition(

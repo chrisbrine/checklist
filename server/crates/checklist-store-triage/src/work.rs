@@ -4,7 +4,7 @@ mod membership;
 mod orchestration;
 pub mod projection;
 
-pub use membership::{WorkAttribution, reconcile_work};
+pub use membership::{WorkAttribution, add_new_task, reconcile_work};
 pub use orchestration::{
     SessionAuthorityChange, SessionWorkFences, lock_session_work, reconcile_session_authority,
 };

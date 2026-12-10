@@ -90,8 +90,11 @@ async fn required_epic<'a>(
             .fetch_optional(&mut *db)
             .await?
             .ok_or(Error::NotFound)?;
-    if archived || args.get("triage_id").is_some() {
-        return Err(Fault::code("INVALID_INPUT"));
+    if archived {
+        return Err(Fault::Rule(
+            "INVALID_INPUT",
+            json!({"field":"epic_id","expected":"non-archived epic"}),
+        ));
     }
 
     Ok(epic)

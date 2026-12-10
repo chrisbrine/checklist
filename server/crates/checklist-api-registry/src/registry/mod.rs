@@ -73,7 +73,7 @@ pub struct Routers {
 
 type ProjectRaw = fn(&Extensions, &str) -> Response;
 
-pub const BOUNDED_RAW_BYTES: usize = 2 * checklist_api::base::limits::MIB;
+pub const BOUNDED_RAW_BYTES: usize = 8 * checklist_api::base::limits::MIB;
 
 #[derive(Clone)]
 pub struct Registry(Arc<Services>);

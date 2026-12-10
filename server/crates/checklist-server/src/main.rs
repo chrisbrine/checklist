@@ -66,7 +66,7 @@ fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
 
 #[cfg(not(test))]
 fn invalid_args() -> Result<Mode, Box<dyn Error>> {
-    Err("expected no arguments, --version, --migrate-only or another supported server mode, including --owner-project-grants PLAN SHA256".into())
+    Err("expected no arguments, --migrate-only, --version or another supported server mode, including --owner-project-grants PLAN SHA256".into())
 }
 
 #[cfg(not(test))]

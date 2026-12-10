@@ -15,7 +15,7 @@ pub(super) async fn bind_session(
     if existing.as_deref() != discovered {
         return Err(checklist_store_triage::retry_discovery(db).await);
     }
-    let result = if let Some(session) = existing {
+    let mut result = if let Some(session) = existing {
         reenroll_session(
             db,
             (machine, machine_generation),
@@ -27,7 +27,16 @@ pub(super) async fn bind_session(
     } else {
         create_session(db, machine, binding, &native_key).await?
     };
-    persist_binding(db, machine_generation, binding, workspace, &result.0).await?;
+    let full_worker =
+        persist_binding(db, machine_generation, binding, workspace, &result.0).await?;
+    if let Some(SessionAuthorityChange::Reenrolled {
+        preserve_binding, ..
+    }) = &mut result.2
+    {
+        let can_orchestrate =
+            binding.roles.contains("orchestrator") || (binding.roles.contains("worker") && full_worker);
+        *preserve_binding = *preserve_binding && can_orchestrate;
+    }
     Ok(result)
 }
 
@@ -120,7 +129,7 @@ async fn reenroll_session(
     let change = checklist_store_triage::SessionAuthorityChange::Reenrolled {
         prior_generation: issuer.generation,
         new_generation: generation,
-        preserve_binding: same_authority && binding.roles.contains("orchestrator"),
+        preserve_binding: same_authority,
     };
     Ok((session, generation, Some(change)))
 }
@@ -158,7 +167,7 @@ async fn persist_binding(
     binding: &BrokerBinding,
     workspace: &Workspace,
     session: &str,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let project = &workspace.project_id;
     let effective: Option<Value> = sqlx::query_scalar(
         "INSERT INTO checklist.identity_broker_sessions
@@ -183,14 +192,16 @@ async fn persist_binding(
     .fetch_one(&mut *db)
     .await?;
     let capabilities = effective.map_or_else(|| json(&binding.capabilities), Ok)?;
-    persist_project_grant(db, binding, workspace, session, capabilities).await?;
+    let full = serde_json::json!(["full"]);
+    let session_full = capabilities == full && workspace.capabilities == full;
+    let grant_full = persist_project_grant(db, binding, workspace, session, capabilities).await?;
     sqlx::query!(
         "INSERT INTO checklist.session_projects(project_id,session_id,workspace_id,generation,status,inbox_ordinal)
          VALUES ($1,$2,$3,1,'active',0) ON CONFLICT(project_id,session_id) DO UPDATE
             SET generation=checklist.session_projects.generation+1, status='active'",
         project, &session, &binding.workspace_id,
     ).execute(db).await?;
-    Ok(())
+    Ok(session_full && grant_full)
 }
 
 async fn insert_native_conversation(
@@ -221,27 +232,24 @@ async fn persist_project_grant(
     workspace: &Workspace,
     session: &str,
     capabilities: Value,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     // A native re-enrollment cannot reinstate a signed project-grant revocation
     // or replace an existing grant with one carrying extra capabilities.
-    let affected = sqlx::query(
+    let full: Option<bool> = sqlx::query_scalar(
         "INSERT INTO checklist.project_grants(project_id,issuer_id,generation,workspace_id,capabilities)
          VALUES ($1,$2,1,$3,checklist.capability_intersection($4,$5))
          ON CONFLICT (project_id,issuer_id) DO UPDATE
            SET generation=checklist.project_grants.generation+1,
                capabilities=checklist.capability_intersection(checklist.project_grants.capabilities,excluded.capabilities)
-           WHERE checklist.project_grants.revoked_at IS NULL AND checklist.project_grants.workspace_id=$3",
+           WHERE checklist.project_grants.revoked_at IS NULL AND checklist.project_grants.workspace_id=$3
+         RETURNING capabilities = '[\"full\"]'::jsonb",
     )
     .bind(&workspace.project_id)
     .bind(session)
     .bind(&binding.workspace_id)
     .bind(&workspace.capabilities)
     .bind(capabilities)
-    .execute(db)
-    .await?
-    .rows_affected();
-    if affected != 1 {
-        return Err(Error::Unauthorized);
-    }
-    Ok(())
+    .fetch_optional(db)
+    .await?;
+    full.ok_or(Error::Unauthorized)
 }

@@ -71,7 +71,8 @@ pub(super) async fn for_actor(
          JOIN checklist.sessions s ON s.id=o.session_id
          JOIN checklist.triages t ON t.project_id=o.project_id AND t.id=o.triage_id
          WHERE o.project_id=$1 AND o.session_id=$2 AND o.ended_at IS NULL AND NOT t.archived
-         AND o.authorization_generation=$3 AND s.authorization_generation=$3 AND s.state='active'
+         AND o.authorization_generation=$3 AND s.authorization_generation=$3
+         AND s.state IN ('active','connected') AND s.ended_at IS NULL
          AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation)",
     )
     .bind(p)

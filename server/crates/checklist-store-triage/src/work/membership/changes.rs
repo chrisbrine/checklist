@@ -176,3 +176,35 @@ impl TriageWrite<'_> {
         }
     }
 }
+
+/// Add a newly created ticket to a Triage under the `group_membership` add guards.
+pub async fn add_new_task(
+    db: &mut PgConnection,
+    project: &str,
+    actor: &Actor,
+    events: &mut Vec<EventDraft>,
+    triage_arg: &Value,
+    task_id: &str,
+) -> Result<Value, Fault> {
+    let triage = id(triage_arg)?;
+    let task = tickets::raw(db, project, task_id).await?;
+    let mut write = TriageWrite {
+        project,
+        actor,
+        events: Vec::new(),
+    };
+    write.member_destination(db, triage, &task).await?;
+    write.join(db, task_id, triage, "explicit_add", None).await?;
+    events.extend(write.events);
+    let group = projection::group(db, project, triage).await?;
+    let task_key = task["key"].as_str().ok_or(Error::Conflict)?;
+    let triage_key = group["key"].as_str().ok_or(Error::Conflict)?;
+    let triage_name = group["name"].as_str().ok_or(Error::Conflict)?;
+    Ok(json!({
+        "state": "member",
+        "triage_id": triage,
+        "triage_key": triage_key,
+        "triage_name": triage_name,
+        "text": format!("{task_key} is in {triage_key} \"{triage_name}\".")
+    }))
+}

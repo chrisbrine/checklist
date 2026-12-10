@@ -194,20 +194,18 @@ impl FrameBudget {
         &self,
         encode: impl FnOnce(&mut dyn io::Write) -> io::Result<()>,
     ) -> Result<Projection, FrameError> {
-        let permit = self.reserve(ORDINARY_OUTPUT_BYTES)?;
+        let mut permit = self.reserve(ORDINARY_OUTPUT_BYTES)?;
         let mut writer = ProjectionWriter {
             bytes: Vec::new(),
             overflow: false,
         };
-        writer
-            .bytes
-            .try_reserve_exact(ORDINARY_OUTPUT_BYTES)
-            .map_err(|_| FrameError::Busy)?;
         let encoded = encode(&mut writer);
         if writer.overflow {
             return Err(FrameError::TooLarge);
         }
         encoded.map_err(|_| FrameError::Interrupted)?;
+        let actual = writer.bytes.len().max(1).min(ORDINARY_OUTPUT_BYTES);
+        let permit = permit.split(actual).unwrap_or(permit);
         Ok(Projection {
             bytes: writer.bytes,
             _permit: permit,

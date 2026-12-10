@@ -266,6 +266,6 @@ mod review_size_tests {
             assert!(body.len() < command_body_limit(method));
             assert!(Input::decode(method, &body, &HeaderMap::new()).is_ok());
         }
-        assert_eq!(command_body_limit("work_submit"), 256 * 1024);
+        assert_eq!(command_body_limit("work_submit"), 1024 * 1024);
     }
 }

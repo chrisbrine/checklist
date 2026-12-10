@@ -12,7 +12,7 @@ use axum::{
 };
 use checklist_api::{
     activity::StreamAuthority,
-    base::limits::{MAX_REQUEST_TARGET, ORDINARY_OUTPUT_BYTES},
+    base::limits::{MAX_REQUEST_TARGET, ORDINARY_OUTPUT_BYTES, STREAM_OUTPUT_BYTES},
 };
 use checklist_api_registry::registry::Registry;
 use std::{future::poll_fn, pin::Pin, sync::Arc};
@@ -53,7 +53,7 @@ async fn admit_stream(mut request: Request, next: Next, budget: FrameBudget) -> 
     if !stream {
         return next.run(request).await;
     }
-    let Ok(permit) = budget.reserve(ORDINARY_OUTPUT_BYTES) else {
+    let Ok(permit) = budget.reserve(STREAM_OUTPUT_BYTES) else {
         return StatusCode::TOO_MANY_REQUESTS.into_response();
     };
     let response = next.run(request).await;

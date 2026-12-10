@@ -2,8 +2,10 @@ use serde::de::Error;
 use serde_json::Value;
 
 const KIB: usize = 1024;
-pub const MAX_MCP_REQUEST_BYTES: usize = 1024 * KIB;
-const ORDINARY_DECODE_BYTES: usize = 2 * MAX_MCP_REQUEST_BYTES;
+const MIB: usize = 1024 * KIB;
+pub const MAX_MCP_REQUEST_BYTES: usize = 4 * MIB;
+const ORDINARY_DECODE_BYTES: usize = 8 * MIB;
+const MESSAGE_DECODE_BYTES: usize = 16 * MIB;
 const MAX_DECODE_BYTES: usize = 8 * MAX_MCP_REQUEST_BYTES;
 const MAX_DEPTH: usize = 64;
 const NODE_BYTES: usize = 256;
@@ -20,11 +22,11 @@ pub fn decode_mcp_request(frame: &[u8]) -> Result<Value, serde_json::Error> {
         .as_str()
         .filter(|_| request["method"] == "tools/call");
     let (limit, budget) = match tool {
-        Some("message_send") => (516 * KIB, ORDINARY_DECODE_BYTES),
+        Some("message_send") => (2 * MIB + 4 * KIB, MESSAGE_DECODE_BYTES),
         Some("review_record" | "review_draft_save" | "batch_review_record") => {
             (MAX_MCP_REQUEST_BYTES, MAX_DECODE_BYTES)
         }
-        _ => (256 * KIB, ORDINARY_DECODE_BYTES),
+        _ => (MIB, ORDINARY_DECODE_BYTES),
     };
     if frame.len() > limit || charge > budget {
         return Err(limit_error());

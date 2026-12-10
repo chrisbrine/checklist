@@ -75,9 +75,7 @@ pub async fn send(
     } else {
         None
     };
-    let bounded_reply = reply.as_ref().is_some_and(|r| {
-        r.details["reply_allowed"] == true || r.conversation.is_some() || r.task.is_none()
-    });
+    let bounded_reply = is_bounded_reply(reply.as_ref());
     validation::attach_reply(&mut note, reply.as_ref(), bounded_reply)?;
     deliver(
         db,
@@ -92,6 +90,14 @@ pub async fn send(
         },
     )
     .await
+}
+
+fn is_bounded_reply(reply: Option<&Original>) -> bool {
+    reply.is_some_and(|r| {
+        r.details["reply_allowed"] == true
+            || r.conversation.is_some()
+            || (r.task.is_none() && r.triage.is_none())
+    })
 }
 
 pub async fn ticket(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Fault> {

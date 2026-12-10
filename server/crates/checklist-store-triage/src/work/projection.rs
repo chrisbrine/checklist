@@ -126,41 +126,62 @@ async fn project_group(
     Ok(result)
 }
 
+fn requested_fields(args: &Value) -> Result<BTreeSet<&'static str>, Fault> {
+    let mut fields = BTreeSet::new();
+    let Some(value) = args.get("fields") else {
+        return Ok(fields);
+    };
+    let requested = value
+        .as_array()
+        .filter(|f| f.len() <= 200)
+        .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+    for field in requested {
+        let &name = field
+            .as_str()
+            .and_then(|name| FIELDS.iter().find(|&&candidate| candidate == name))
+            .ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"valid_fields":FIELDS})))?;
+        fields.insert(name);
+    }
+    if !fields.is_empty() {
+        fields.extend(["id", "key", "revision"]);
+    }
+    Ok(fields)
+}
+
+fn parse_include_archived(args: &Value) -> Result<bool, Fault> {
+    match args.get("include_archived") {
+        None => Ok(true),
+        Some(value) => value.as_bool().ok_or_else(|| {
+            Fault::Rule(
+                "INVALID_INPUT",
+                json!({"field":"include_archived","expected":"boolean"}),
+            )
+        }),
+    }
+}
+
 pub async fn list(db: &mut PgConnection, p: &str, args: &Value) -> CommandResult {
     let triage = args.get("triage_id").map(id).transpose()?;
     let key = args
         .get("key")
         .map(|v| string(v, 4000, false))
         .transpose()?;
-    let mut fields = BTreeSet::new();
-    if let Some(value) = args.get("fields") {
-        let requested = value
-            .as_array()
-            .filter(|f| f.len() <= 200)
-            .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
-        for field in requested {
-            let field = field
-                .as_str()
-                .filter(|name| FIELDS.contains(name))
-                .ok_or_else(|| Fault::Rule("INVALID_INPUT", json!({"valid_fields":FIELDS})))?;
-            fields.insert(field);
-        }
-        if !fields.is_empty() {
-            fields.extend(["id", "key", "revision"]);
-        }
-    }
+    let fields = requested_fields(args)?;
+    let include_archived = parse_include_archived(args)?;
     if let Some(triage) = triage {
         group(db, p, triage).await?;
     }
     let query = format!(
         "SELECT {GROUP_FIELDS} FROM checklist.triages g WHERE project_id=$1
         AND ($2::text IS NULL OR id=$2) AND ($3::text IS NULL OR lower(key)=lower($3))
+        AND ($4 OR NOT archived)
         ORDER BY storage_order"
     );
     let rows: Vec<Value> = sqlx::query_scalar(sqlx::AssertSqlSafe(query))
         .bind(p)
         .bind(triage)
         .bind(key)
+        .bind(include_archived || triage.is_some() || key.is_some())
         .fetch_all(&mut *db)
         .await?;
     if key.is_some() && rows.len() > 1 {

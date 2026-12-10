@@ -339,15 +339,15 @@ mod review_size_tests {
         for name in ["review_record", "review_draft_save", "batch_review_record"] {
             assert_eq!(mcp_tool_body_limit(name), ORDINARY_FRAME_BYTES);
         }
-        assert_eq!(mcp_tool_body_limit("work_submit"), 256 * 1024);
-        assert_eq!(mcp_tool_body_limit("message_send"), 516 * 1024);
+        assert_eq!(mcp_tool_body_limit("work_submit"), 1024 * 1024);
+        assert_eq!(mcp_tool_body_limit("message_send"), 2 * 1024 * 1024 + 4 * 1024);
     }
 
     #[test]
     fn small_structured_reviews_get_the_same_budget_as_large_reviews() {
         let check = serde_json::json!({"result": "pass", "observations": vec![0; 100]});
-        let bytes = serde_json::to_vec(&vec![check; 100]).unwrap();
-        assert!(bytes.len() < 256 * 1024);
+        let bytes = serde_json::to_vec(&vec![check; 400]).unwrap();
+        assert!(bytes.len() < 1024 * 1024);
         assert!(
             decoded_json_charge(
                 &bytes,

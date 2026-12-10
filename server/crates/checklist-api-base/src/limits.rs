@@ -2,12 +2,13 @@ pub const KIB: usize = 1024;
 pub const MIB: usize = 1024 * KIB;
 
 pub const MAX_REQUEST_TARGET: usize = 16 * KIB;
-pub const ORDINARY_FRAME_BYTES: usize = MIB;
+pub const ORDINARY_FRAME_BYTES: usize = 4 * MIB;
 pub const DOCUMENT_FRAME_BYTES: usize = 8 * MIB;
 pub const ORDINARY_REQUESTS: usize = 64;
 pub const DOCUMENT_REQUESTS: usize = 4;
-pub const TRANSIENT_BYTES: usize = 48 * MIB;
-pub const ORDINARY_OUTPUT_BYTES: usize = 256 * KIB;
+pub const TRANSIENT_BYTES: usize = 128 * MIB;
+pub const ORDINARY_OUTPUT_BYTES: usize = 4 * MIB;
+pub const STREAM_OUTPUT_BYTES: usize = 256 * KIB;
 pub const JSON_DEPTH: usize = 64;
 pub const PART_BYTES: usize = 256 * KIB;
 #[cfg(feature = "difftest-fixture")]
@@ -28,18 +29,14 @@ pub enum LimitError {
 /// Count the authenticated review route against the existing ordinary frame.
 pub fn command_body_limit(method: &str) -> usize {
     match method {
-        "message_send" => 512 * KIB,
+        "message_send" => 2 * MIB,
         "review_record" | "review_draft_save" | "batch_review_record" => ORDINARY_FRAME_BYTES,
-        _ => 256 * KIB,
+        _ => MIB,
     }
 }
 
 pub fn command_decode_budget(limit: usize) -> usize {
-    if limit == ORDINARY_FRAME_BYTES {
-        8 * MIB
-    } else {
-        2 * MIB
-    }
+    limit.saturating_mul(8)
 }
 
 pub fn check_review_input(bytes: &[u8], limit: usize) -> Result<(), LimitError> {
@@ -51,7 +48,7 @@ pub fn check_review_input(bytes: &[u8], limit: usize) -> Result<(), LimitError> 
 
 pub fn mcp_tool_body_limit(name: &str) -> usize {
     if name == "message_send" {
-        516 * KIB
+        2 * MIB + 4 * KIB
     } else {
         command_body_limit(name)
     }

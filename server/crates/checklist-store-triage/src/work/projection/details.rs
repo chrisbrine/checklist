@@ -10,7 +10,7 @@ pub(super) async fn orchestration(
                 'id',o.id,'session_id',o.session_id,'revision',o.revision,'started_at',o.started_at,
                 'finished_at',o.ended_at,'previous_orchestration_id',o.prior_id,'state',o.state,
                 'session_authorization_generation',COALESCE(o.details->>'binding_generation',o.authorization_generation::text),
-                'provider',s.provider)), COALESCE(o.ended_at IS NULL AND o.state='active' AND s.state='active'
+                'provider',s.provider)), COALESCE(o.ended_at IS NULL AND o.state='active' AND s.state IN ('active','connected') AND s.ended_at IS NULL
                 AND s.authorization_generation=o.authorization_generation AND sp.status='active'
                 AND COALESCE(o.details->'binding_generation',to_jsonb(o.authorization_generation))=to_jsonb(o.authorization_generation)
                 AND g.revoked_at IS NULL AND g.issuer_id IS NOT NULL,false)
