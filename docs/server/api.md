@@ -402,6 +402,11 @@ current credentials for the same active attempt. A rotated claim token changes
 the request digest. A running or uncertain operation still requires
 reconciliation against its original receipt.
 
+If the holder uses `work_takeover` to recover its own review, the service
+records a successor attempt. Recheck the reviewer, gate, request, manifest and
+bound evidence after that transition. Attribute the fresh report to the
+successor and retain the earlier attempt and command IDs in the incident record.
+
 Only identical original-ID replay can readmit a recoverable operation. Recheck current
 authority, exact digest, same incarnation and original scope. Under the
 receipt/operation fence check that the current error projection is readable.
