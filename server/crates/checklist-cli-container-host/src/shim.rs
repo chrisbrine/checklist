@@ -8,10 +8,11 @@
 mod reconnect;
 
 use crate::{Refusal, passing::send_stdio};
+use checklist_cli_host::shim::container::control;
+pub use control::{Reply, wait};
 use reconnect::{BACKOFF, Stdio};
-use serde_json::{Value, json};
 use std::{
-    io::{self, Read, Write},
+    io::{self, Read},
     os::{fd::AsFd, unix::net::UnixStream},
     path::Path,
     time::{Duration, Instant},
@@ -21,22 +22,12 @@ use std::{
 pub const SOCKET: &str = "/shared/run/checklist-host.sock";
 /// The read-only CLI host socket as the containers see it.
 pub const READ_ONLY_SOCKET: &str = "/shared/run/checklist-host-ro.sock";
-const REPLY_LIMIT: u64 = 4096;
 /// The most bytes that the host reads from a shim after its reply.
 const DRAIN_LIMIT: usize = 64 * 1024;
 /// The longest time that the host reads from a shim after its reply, in total.
 const DRAIN_TIME: Duration = Duration::from_secs(1);
 /// The longest wait for one read of that drain.
 const DRAIN_READ: Duration = Duration::from_millis(200);
-
-/// The host's answer to one shim connection.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Reply {
-    /// The host admitted the channel and served it until the reply ended.
-    Admitted,
-    /// The host refused the channel with this stable code.
-    Refused(String),
-}
 
 /// Connect to `socket`, pass this process's stdin and stdout and wait for the host.
 /// After a host loss, connect again while the parent process (the provider) is the same.
@@ -78,54 +69,17 @@ fn after_send(stream: &UnixStream, sent: io::Result<()>) -> io::Result<Reply> {
     }
 }
 
-fn is_closed(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
-    )
-}
-
-/// Read the host's single reply line, then wait until the host closes the socket.
-pub fn wait(stream: &UnixStream) -> io::Result<Reply> {
-    let mut text = Vec::new();
-    let read = stream.take(REPLY_LIMIT).read_to_end(&mut text);
-    // A host that closes with a late shim message unread resets the connection after
-    // the queued reply line. The complete line is still the answer.
-    if let Err(error) = read
-        && !(is_closed(&error) && text.contains(&b'\n'))
-    {
-        return Err(error);
-    }
-    if text.is_empty() {
-        let message = "Checklist container host closed without a reply";
-        return Err(io::Error::new(io::ErrorKind::UnexpectedEof, message));
-    }
-    let line = text.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    let value: Value = serde_json::from_slice(line)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "malformed host reply"))?;
-    if value == json!({"admitted":true}) {
-        return Ok(Reply::Admitted);
-    }
-    match value["refused"].as_str() {
-        Some(code) if value.as_object().is_some_and(|reply| reply.len() == 1) => {
-            Ok(Reply::Refused(code.to_owned()))
-        }
-        _ => Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "malformed host reply",
-        )),
-    }
-}
-
 /// Write the host's reply line for one connection.
-pub fn answer(mut stream: &UnixStream, outcome: Result<(), Refusal>) -> io::Result<()> {
-    let reply = match outcome {
-        Ok(()) => json!({"admitted":true}),
-        Err(refusal) => json!({"refused":refusal.code()}),
-    };
-    let mut line = serde_json::to_vec(&reply)?;
-    line.push(b'\n');
-    stream.write_all(&line)?;
+pub fn answer(stream: &UnixStream, outcome: Result<(), Refusal>) -> io::Result<()> {
+    answer_with_pin(stream, outcome, None)
+}
+
+pub(crate) fn answer_with_pin(
+    stream: &UnixStream,
+    outcome: Result<(), Refusal>,
+    pin: Option<&str>,
+) -> io::Result<()> {
+    control::send(stream, outcome.err().map(Refusal::code), pin)?;
     // Read what the shim sent before the host closes: a close with unread data (for
     // example the stdio of a shim refused before `receive_stdio`) resets the connection.
     stream.shutdown(std::net::Shutdown::Write)?;
@@ -155,6 +109,7 @@ fn drain(mut stream: &UnixStream) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     #[test]
     fn the_shim_reads_an_admission_and_a_refusal_code() {
@@ -236,5 +191,18 @@ mod tests {
             .unwrap();
         drop(host);
         assert!(wait(&shim).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_peer_inside_the_pid_namespace_cannot_authorize_an_upgrade() {
+        let (shim, host) = UnixStream::pair().unwrap();
+        let pin = "a".repeat(64);
+        let host = std::thread::spawn(move || {
+            answer_with_pin(&host, Err(Refusal::UnknownShim), Some(&pin)).unwrap();
+        });
+        assert_eq!(wait(&shim).unwrap(), Reply::Refused("UNKNOWN_SHIM".into()));
+        drop(shim);
+        host.join().unwrap();
     }
 }

@@ -10,6 +10,8 @@
 //! earlier host. The kernel admission of each connection is the proof, not the MCP
 //! handshake, so a new and a reconnected shim get the same service.
 
+pub mod control;
+
 use super::{Channel, Reconnect, Request, serve_on};
 use checklist_client::commands::mcp::channel::{ATTACHMENT_BUDGET, attachment_byte_call};
 use serde_json::Value;

@@ -625,6 +625,13 @@ refusal and includes a failed cached attempt when the fresh attempt also fails.
 The shim requests a tool catalog reload after the first successful call, including
 when a prior call failed during enrollment.
 
+The Linux container host can include its configured current shim SHA-256 after an
+`UNKNOWN_SHIM` refusal. The CLI accepts that pin from the kernel-identified root
+peer outside the container PID namespace. It verifies the different protected
+installed executable against the pin and executes that open file with the same
+process, parent and stdio. The replacement goes through normal host admission.
+An already closed provider MCP client needs its native runtime to reopen it.
+
 #### T3 wake
 
 Owner direction, 8 December 2026: “yes, build the T3 wake route”. The root

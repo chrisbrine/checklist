@@ -32,7 +32,7 @@ pub(crate) async fn run(
             )
             .await?;
         }
-        Command::ContainerMcp => return container_mcp(),
+        Command::ContainerMcp => return super::container_mcp::run(),
         #[cfg(target_os = "linux")]
         Command::ContainerHost { config } => {
             use checklist_cli_container_host::{config::Config, service, service::serving};
@@ -84,18 +84,6 @@ async fn fallback_command(command: Command) -> io::Result<Value> {
     Err(io::Error::other(
         "Checklist needs a verified conversation channel from its trusted machine host",
     ))
-}
-
-#[cfg(not(test))]
-fn container_mcp() -> Result<ExitCode, Box<dyn std::error::Error>> {
-    use checklist_cli_container_host::shim::{self as container, Reply};
-    match container::run(std::path::Path::new(container::SOCKET))? {
-        Reply::Admitted => Ok(ExitCode::SUCCESS),
-        Reply::Refused(code) => {
-            eprintln!("Checklist container host refused this channel: {code}");
-            Ok(ExitCode::FAILURE)
-        }
-    }
 }
 
 #[cfg(not(test))]

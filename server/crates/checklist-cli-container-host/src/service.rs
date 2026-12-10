@@ -14,8 +14,9 @@ mod workspace;
 use crate::{
     Refusal, admission::{Admission, Policy, ProviderKind, admit, admit_read_only},
     config::{Config, Issuer}, container::{LiveContainer, docker_id, inspect_all, members},
-    passing::receive_stdio, procfs::{Process, Stat}, shim::answer, stdio::Stdio,
+    passing::receive_stdio, procfs::{Process, Stat}, stdio::Stdio,
 };
+use crate::shim::{answer, answer_with_pin};
 use checklist_cli_container_relay::{
     Gate, Permit, accept_loop, read_only_socket_path, spawn_accept,
 };
@@ -184,7 +185,8 @@ impl Host {
         if let Err(refusal) = outcome {
             eprintln!("checklist-container-host: refused {}", refusal.code());
         }
-        let _ = answer(stream, outcome);
+        let pin = (!read_only).then_some(self.config.shim_sha256.as_str());
+        let _ = answer_with_pin(stream, outcome, pin);
         drop(permit);
     }
 

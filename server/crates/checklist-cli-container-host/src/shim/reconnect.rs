@@ -75,7 +75,7 @@ pub(super) fn run(
 fn again(reply: &io::Result<Reply>, reconnecting: bool) -> bool {
     match reply {
         Ok(Reply::Refused(code)) => reconnecting && code == BUSY,
-        Ok(Reply::Admitted) => false,
+        Ok(Reply::Admitted | Reply::Upgrade(_)) => false,
         Err(error) => is_lost(error),
     }
 }

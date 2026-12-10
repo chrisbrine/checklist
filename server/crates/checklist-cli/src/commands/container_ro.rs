@@ -146,6 +146,7 @@ fn refusal_or(outcome: io::Result<Reply>, fallback: io::Error) -> io::Error {
         Ok(Reply::Refused(code)) => io::Error::other(format!(
             "Checklist container host refused this read-only CLI channel: {code}"
         )),
+        Ok(Reply::Upgrade(_)) => io::Error::other("unexpected shim upgrade on a read-only channel"),
         Err(error) => error,
         Ok(Reply::Admitted) => fallback,
     }

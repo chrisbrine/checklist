@@ -18,5 +18,9 @@ clap.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+ring.workspace = true
+
 [lints]
 workspace = true

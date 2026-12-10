@@ -1,3 +1,5 @@
+#[cfg(any(target_os = "linux", not(test)))]
+mod container_mcp;
 #[cfg(all(target_os = "linux", not(test)))]
 mod container_ro;
 mod run;
