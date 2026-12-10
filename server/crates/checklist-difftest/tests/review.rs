@@ -103,6 +103,11 @@ async fn retained_reviewer_report_keeps_exact_publication_eligibility() {
 }
 
 #[tokio::test]
+async fn runner_report_refuses_unproved_publications() {
+    runner_publication::rejects_unproved_publications().await;
+}
+
+#[tokio::test]
 async fn blocked_return_keeps_the_current_physical_reservation() {
     scenarios::return_never_reacquires_a_conflicting_file().await;
 }

@@ -36,7 +36,7 @@ pub(super) async fn verify(
         || !publication
             .description
             .as_deref()
-            .is_some_and(|description| description.contains(build))
+            .is_some_and(|description| names_build(description, build))
         || attempts::contributor(
             db,
             work.project,
@@ -57,6 +57,27 @@ pub(super) async fn verify(
     Ok(())
 }
 
+fn names_build(description: &str, build: &str) -> bool {
+    description.match_indices(build).any(|(start, named)| {
+        identifier_boundary(description[..start].chars().rev())
+            && identifier_boundary(description[start + named.len()..].chars())
+    })
+}
+
+fn identifier_boundary(mut adjacent: impl Iterator<Item = char>) -> bool {
+    match adjacent.next() {
+        Some(character) if identifier_character(character) => false,
+        Some('.' | ':' | '/') => adjacent
+            .find(|character| !matches!(character, '.' | ':' | '/'))
+            .is_none_or(|character| !identifier_character(character)),
+        _ => true,
+    }
+}
+
+fn identifier_character(character: char) -> bool {
+    character.is_alphanumeric() || matches!(character, '-' | '_' | '+')
+}
+
 fn report_mismatch(id: &str, build: &str, reference: &Value, state: &str) -> Fault {
     Fault::stale_evidence(
         "check_runner_report_mismatch",
@@ -64,4 +85,34 @@ fn report_mismatch(id: &str, build: &str, reference: &Value, state: &str) -> Fau
         json!({"attachment_id":id,"build_id":reference["build_id"].as_str(),"state":state}),
         "Use an independent check-runner report for the exact installed build.",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::names_build;
+
+    #[test]
+    fn only_complete_build_identifiers_qualify() {
+        for description in [
+            "Build v1.2. Verified.",
+            "[v1.2]",
+            "v1.2",
+            "Build: v1.2, passed",
+            "v1.2... passed",
+        ] {
+            assert!(names_build(description, "v1.2"), "{description}");
+        }
+        for description in [
+            "Build v1.20",
+            "Build v1.2.3",
+            "pre-v1.2",
+            "v1.2_release",
+            "v1.2/other",
+            "v1.2+build.4",
+            "v1.2..next",
+            "prefix::v1.2",
+        ] {
+            assert!(!names_build(description, "v1.2"), "{description}");
+        }
+    }
 }

@@ -15,7 +15,7 @@ pub(crate) async fn retained_runner_report() {
     let add = "attachment_add";
     let report = publish(&case, &task, 1, BUILD, add).await;
     let contributor = publish(&case, &task, 0, BUILD, add).await;
-    let other_build = publish(&case, &task, 2, "checklist-fixture-build-16", add).await;
+    let other_build = publish(&case, &task, 2, "checklist-fixture-build-170", add).await;
     let revoked = publish(&case, &task, 3, BUILD, add).await;
     sqlx::query("UPDATE checklist.issuer_bindings SET revoked_at=clock_timestamp() WHERE id=$1")
         .bind(&case.agents[3].issuer_id)
@@ -67,6 +67,47 @@ pub(crate) async fn retained_reviewer_report() {
     );
     let report = publish(&case, &task, 1, BUILD, "review_evidence_add").await;
     assert_submission(&case, &task, &claim, &report).await;
+}
+
+pub(crate) async fn rejects_unproved_publications() {
+    let case = Case::new().await;
+    let task = installed_task(&case).await;
+    let claim = case.claim(&task, 0).await;
+    let detached = publish(&case, &task, 1, BUILD, "attachment_add").await;
+    let replacement = publish(&case, &task, 1, BUILD, "attachment_add").await;
+    let unbound = publish(&case, &task, 2, BUILD, "attachment_add").await;
+    let no_attachment_operation = publish(&case, &task, 3, BUILD, "upload_commit").await;
+    change_publication_state(&case, &detached, &replacement).await;
+    sqlx::query("DELETE FROM checklist.identity_broker_sessions WHERE session_id=$1")
+        .bind(&case.agents[2].issuer_id)
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
+    for invalid in [&detached, &replacement, &unbound, &no_attachment_operation] {
+        let result = case
+            .command(0, "work_submit", submission(&claim, invalid))
+            .await;
+        assert_eq!(denied(result), "EVIDENCE_STALE");
+        assert_eq!(case.status(&task).await, "active");
+    }
+}
+
+async fn change_publication_state(case: &Case, detached: &Value, replacement: &Value) {
+    let detached_id = detached["attachment_id"].as_str().unwrap();
+    sqlx::query(
+        "UPDATE checklist.object_references SET active=false WHERE project_id=$1 AND ref_id=$2",
+    )
+    .bind(PROJECT)
+    .bind(detached_id)
+    .execute(&case.fixture.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE checklist.uploads SET previous_object_id=$1::text::uuid WHERE object_id=$2::text::uuid")
+        .bind(detached_id)
+        .bind(replacement["attachment_id"].as_str().unwrap())
+        .execute(&case.fixture.pool)
+        .await
+        .unwrap();
 }
 
 async fn installed_task(case: &Case) -> Value {
