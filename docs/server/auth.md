@@ -615,6 +615,17 @@ and a prompt to retry after the first turn. Other refusals include
 `CODEX_THREAD_REQUIRED`, `AMBIGUOUS_SESSION`, `CODEX_WORKSPACE_MISMATCH` and
 `CODEX_ROLLOUT_UNPROVEN`.
 
+A pooled channel holds up to 16 conversation enrollments. When an identified
+new caller reaches that limit, the host takes one bounded inventory of rollout
+names still held by the pinned provider. The channel returns detached entries
+without channel-local operations or replay receipts to the existing issuer
+cache for authenticated resume. This leaves server claims, grants and history
+intact. Held rollouts, including deleted targets still open, keep their slots.
+Detached entries also keep their slots while they retain retryable writes,
+local attachment receipts or source-capture state. If no slot can be reclaimed
+or the inventory is unavailable, the broker refuses before dispatch. The
+inventory supplies no authority for enrollment or dispatch.
+
 When channel capacity or a workspace binding, enrollment or catalog failure
 prevents dispatch for an identified caller, the broker returns
 `CHECKLIST_UNAVAILABLE` with a `details.diagnostic_id`. The operator can use

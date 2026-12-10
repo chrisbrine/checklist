@@ -84,6 +84,64 @@ fn on_second_open(
 }
 
 #[test]
+fn held_inventory_keeps_deleted_names_and_ignores_unheld_and_unrelated_paths() {
+    let fixture = Fixture::new();
+    let held = Uuid::new_v4();
+    let deleted = Uuid::new_v4();
+    let detached = Uuid::new_v4();
+    let unrelated = Uuid::new_v4();
+    fixture.attach("12", &fixture.rollout_path(held));
+    let deleted_path = format!("{} (deleted)", fixture.rollout_path(deleted).display());
+    fixture.attach("13", Path::new(&deleted_path));
+    fs::write(
+        fixture.rollout_path(detached),
+        meta_line(detached, "/workspaces/test"),
+    )
+    .unwrap();
+    let unrelated_path = fixture
+        .root
+        .join(format!("rollout-2026-12-09T12-00-00-{unrelated}.jsonl"));
+    fixture.attach("14", &unrelated_path);
+
+    let inventory = |deadline| {
+        held_threads(
+            fs::read_dir(&fixture.fds).unwrap(),
+            fixture.home.to_str().unwrap(),
+            deadline,
+        )
+    };
+    assert_eq!(
+        inventory(Instant::now() + BUDGET),
+        Ok([held, deleted].into())
+    );
+    assert_eq!(inventory(Instant::now()), Err(Refusal::Unproven));
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn held_inventory_releases_a_closed_rollout_and_recognizes_it_on_reopen() {
+    let fixture = Fixture::new();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    let first_path = fixture.rollout_path(first);
+    let first_rollout = File::create(&first_path).unwrap();
+    let _second_rollout = File::create(fixture.rollout_path(second)).unwrap();
+    let inventory = || {
+        held_threads(
+            fs::read_dir("/proc/self/fd").unwrap(),
+            fixture.home.to_str().unwrap(),
+            Instant::now() + BUDGET,
+        )
+        .unwrap()
+    };
+    assert_eq!(inventory(), [first, second].into());
+    drop(first_rollout);
+    assert_eq!(inventory(), [second].into());
+    let _resumed = File::open(first_path).unwrap();
+    assert_eq!(inventory(), [first, second].into());
+}
+
+#[test]
 fn proves_large_rollout_past_old_four_mib_tail_limit() {
     let fixture = Fixture::new();
     let thread = Uuid::new_v4();

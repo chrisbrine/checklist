@@ -8,9 +8,11 @@ use crate::{
 };
 use checklist_cli_codex_rollout as rollout;
 use std::{
+    collections::BTreeSet,
     fs::File,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
+    time::Instant,
 };
 use uuid::Uuid;
 
@@ -44,6 +46,19 @@ impl SharedHost {
         let proof = prove(&parent, thread, workspace);
         self.current(workspace, identity)?;
         proof
+    }
+
+    pub(crate) fn held_threads(
+        &self,
+        workspace: &str,
+        identity: (u64, u64),
+        deadline: Instant,
+    ) -> Option<BTreeSet<Uuid>> {
+        let parent = self.current(workspace, identity).ok()?;
+        let home = codex_home(&parent).ok()?;
+        let held = rollout::held_threads(parent.descriptors().ok()?, &home, deadline).ok()?;
+        self.current(workspace, identity).ok()?;
+        Some(held)
     }
 
     pub(crate) fn current(

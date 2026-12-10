@@ -1,6 +1,6 @@
 use super::*;
 use checklist_client::commands::mcp::channel::{stamp_deadline, write_frame};
-use std::time::Duration;
+use std::{cell::RefCell, collections::VecDeque, time::Duration};
 use tokio::io::{BufReader, DuplexStream, duplex};
 
 const ORIGIN: &str = "https://checklist.example.test";
@@ -17,6 +17,8 @@ struct Fake {
     git: bool,
     ro: bool,
     stored: Vec<Value>,
+    inventories: RefCell<VecDeque<BTreeSet<Uuid>>>,
+    replay: BTreeSet<Uuid>,
     enrolls: Vec<Uuid>,
     revoked: Vec<Uuid>,
     exchanges: usize,
@@ -54,6 +56,14 @@ impl Host for Fake {
 
     fn read_only(&self) -> bool {
         self.ro
+    }
+
+    fn held_conversations(&self, _deadline: Instant) -> Option<BTreeSet<Uuid>> {
+        self.inventories.borrow_mut().pop_front()
+    }
+
+    fn can_release_checkout(&self, session: &mut Uuid) -> bool {
+        !self.replay.contains(session)
     }
 
     async fn enroll(
@@ -221,15 +231,8 @@ async fn each_conversation_enrolls_once_and_the_catalog_grows_after_the_first_ca
 
 #[tokio::test]
 async fn full_channel_reports_an_enrollment_diagnostic_and_keeps_serving_existing_threads() {
-    let conversations: Vec<_> = (1..=CONVERSATION_LIMIT + 1)
-        .map(|n| Uuid::from_u128(n as u128).to_string())
-        .collect();
-    let mut requests: Vec<_> = conversations
-        .iter()
-        .enumerate()
-        .map(|(n, conversation)| request(n as u64, "tools/call", Some(conversation)))
-        .collect();
-    requests.push(request(99, "tools/call", Some(&conversations[0])));
+    let mut requests = full_channel_requests();
+    requests.push(conversation_call(99, 1));
     let mut host = Fake::default();
     let replies = drive(&mut host, requests).await;
 
@@ -237,6 +240,56 @@ async fn full_channel_reports_an_enrollment_diagnostic_and_keeps_serving_existin
     assert_enrollment_diagnostic(refused);
     assert_eq!(host.enrolls.len(), CONVERSATION_LIMIT);
     assert_eq!(host.exchanges, CONVERSATION_LIMIT + 1);
+}
+
+#[tokio::test]
+async fn full_shared_channel_preserves_live_and_replay_entries_and_allows_resume() {
+    let last = CONVERSATION_LIMIT + 1;
+    let mut requests = full_channel_requests();
+    requests.extend([
+        conversation_call(101, last),
+        conversation_call(102, last),
+        conversation_call(103, 3),
+        conversation_call(104, 1),
+        conversation_call(105, 2),
+    ]);
+    let held = |detached: &[usize]| {
+        (1..=last)
+            .filter(|n| !detached.contains(n))
+            .map(|n| Uuid::from_u128(n as u128))
+            .collect()
+    };
+    let mut host = Fake {
+        inventories: RefCell::new([held(&[]), held(&[1]), held(&[1, 2]), held(&[3])].into()),
+        replay: [Uuid::from_u128(1)].into(),
+        ..Fake::default()
+    };
+    let replies = drive(&mut host, requests).await;
+    assert_eq!(replies.len(), last + 5);
+    assert_enrollment_diagnostic(&replies[CONVERSATION_LIMIT]);
+    assert_enrollment_diagnostic(&replies[last]);
+    let resumed = [last, 3, 1, 2].map(|n| Uuid::from_u128(n as u128));
+    for (reply, thread) in replies[last + 1..].iter().zip(resumed) {
+        assert_eq!(reply["result"]["conversation"], thread.to_string());
+    }
+    assert_eq!(
+        &host.enrolls[CONVERSATION_LIMIT..],
+        &[resumed[0], resumed[3]]
+    );
+    assert!(host.revoked.is_empty());
+    assert!(host.inventories.borrow().is_empty());
+    assert_eq!(host.exchanges, CONVERSATION_LIMIT + 4);
+}
+
+fn full_channel_requests() -> Vec<Value> {
+    (1..=CONVERSATION_LIMIT + 1)
+        .map(|n| conversation_call(n as u64, n))
+        .collect()
+}
+
+fn conversation_call(id: u64, number: usize) -> Value {
+    let thread = Uuid::from_u128(number as u128).to_string();
+    request(id, "tools/call", Some(&thread))
 }
 
 #[tokio::test]

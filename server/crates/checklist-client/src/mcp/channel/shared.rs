@@ -35,6 +35,12 @@ impl SharedEnrollment {
         Instant::from_std(self.enrolled.expires_at) <= Instant::now()
     }
 
+    /// A cache handoff can release this checkout only after its channel-local
+    /// operations and replay receipts no longer need it.
+    pub fn can_release_checkout(&mut self) -> bool {
+        self.mcp.can_release_checkout()
+    }
+
     pub(crate) fn refresh_due(&self) -> bool {
         Instant::now() >= self.refresh_at
     }
@@ -124,6 +130,16 @@ impl SharedEnrollment {
         };
         let auth = (self.source.as_ref(), &mut verify);
         io.exchange(&mut self.mcp, &binding, auth, request, window).await
+    }
+}
+
+impl Mcp {
+    pub(in crate::commands::mcp) fn can_release_checkout(&mut self) -> bool {
+        self.source_operations.prune(&mut self.source_stages);
+        self.pending.is_empty()
+            && self.stages.is_empty()
+            && self.source_stages.is_empty()
+            && self.source_operations.is_empty()
     }
 }
 

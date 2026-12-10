@@ -42,15 +42,14 @@ impl Authorize for ReservationPolicy<'_> {
         if subject.id != id || subject.principal != principal || subject.generation != generation {
             return Err(Error::Unauthorized);
         }
-        match access {
-            Access::Command { method } | Access::Receipt { method } if method == METHOD => {
-                if let Some(preparation) = self.preparation {
-                    preparation.check_role(db, ACTION.role).await?;
-                }
-                check_agent_project(db, &subject, scope, ACTION).await
-            }
-            _ => Err(Error::Unauthorized),
+        if !matches!(access, Access::Command { method } | Access::Receipt { method } if method == METHOD)
+        {
+            return Err(Error::Unauthorized);
         }
+        if let Some(preparation) = self.preparation {
+            preparation.check_role(db, ACTION.role).await?;
+        }
+        check_agent_project(db, &subject, scope, ACTION).await
     }
 }
 
@@ -63,8 +62,9 @@ impl ReportService<'_> {
                 .admission
                 .claim_exact_operation_job(operation, METHOD)
                 .await;
-            if !matches!(&result, Err(error) if error.sqlstate() == Some("55P03")) {
-                return result;
+            match &result {
+                Err(error) if error.sqlstate() == Some("55P03") => continue,
+                _ => return result,
             }
         }
         self.admission

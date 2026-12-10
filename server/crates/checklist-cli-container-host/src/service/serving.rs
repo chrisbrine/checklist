@@ -31,7 +31,7 @@ use checklist_client::commands::{
     mcp::channel::{BeforeDispatch, BrokerIo, BrokerReply, SourceCapture},
 };
 use serde_json::Value;
-use std::{cell::Cell, io, path::Path, sync::Arc};
+use std::{cell::Cell, collections::BTreeSet, io, path::Path, sync::Arc};
 use tokio::{io::{AsyncBufRead, AsyncWrite, BufReader}, net::UnixStream, time::Instant};
 use uuid::Uuid;
 
@@ -180,6 +180,18 @@ impl Host for Sessions<'_> {
 
     fn read_only(&self) -> bool {
         self.channel.read_only
+    }
+
+    fn held_conversations(&self, deadline: Instant) -> Option<BTreeSet<Uuid>> {
+        self.workspace.shared.as_ref()?.held_threads(
+            &self.workspace.path,
+            self.workspace.identity,
+            deadline.into_std(),
+        )
+    }
+
+    fn can_release_checkout(&self, session: &mut Self::Session) -> bool {
+        session.parts().is_some_and(|(_, _, session)| session.can_release_checkout())
     }
 
     async fn enroll(

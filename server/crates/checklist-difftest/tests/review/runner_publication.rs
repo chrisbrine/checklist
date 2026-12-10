@@ -24,24 +24,12 @@ pub(crate) async fn retained_runner_report() {
         .unwrap();
 
     for unusable in [&contributor, &other_build, &revoked] {
-        assert_eq!(
-            denied(
-                case.command(0, "work_submit", submission(&claim, unusable))
-                    .await
-            ),
-            "EVIDENCE_STALE"
-        );
+        assert_evidence_stale(&case, &claim, unusable).await;
         assert_eq!(case.status(&task).await, "active");
     }
     let mut changed_digest = report.clone();
     changed_digest["sha256"] = json!(Digest::hash(b"different bytes"));
-    assert_eq!(
-        denied(
-            case.command(0, "work_submit", submission(&claim, &changed_digest))
-                .await
-        ),
-        "EVIDENCE_STALE"
-    );
+    assert_evidence_stale(&case, &claim, &changed_digest).await;
 
     assert_submission(&case, &task, &claim, &report).await;
 }
@@ -58,13 +46,7 @@ pub(crate) async fn retained_reviewer_report() {
         "review_evidence_add",
     )
     .await;
-    assert_eq!(
-        denied(
-            case.command(0, "work_submit", submission(&claim, &renamed))
-                .await
-        ),
-        "EVIDENCE_STALE"
-    );
+    assert_evidence_stale(&case, &claim, &renamed).await;
     let report = publish(&case, &task, 1, BUILD, "review_evidence_add").await;
     assert_submission(&case, &task, &claim, &report).await;
 }
@@ -84,10 +66,7 @@ pub(crate) async fn rejects_unproved_publications() {
         .await
         .unwrap();
     for invalid in [&detached, &replacement, &unbound, &no_attachment_operation] {
-        let result = case
-            .command(0, "work_submit", submission(&claim, invalid))
-            .await;
-        assert_eq!(denied(result), "EVIDENCE_STALE");
+        assert_evidence_stale(&case, &claim, invalid).await;
         assert_eq!(case.status(&task).await, "active");
     }
 }
@@ -131,6 +110,13 @@ async fn assert_submission(case: &Case, task: &Value, claim: &Value, report: &Va
         .unwrap();
     assert_eq!(value["task"]["id"], task["id"]);
     assert_eq!(case.status(task).await, "review");
+}
+
+async fn assert_evidence_stale(case: &Case, claim: &Value, report: &Value) {
+    let result = case
+        .command(0, "work_submit", submission(claim, report))
+        .await;
+    assert_eq!(denied(result), "EVIDENCE_STALE");
 }
 
 fn submission(claim: &Value, report: &Value) -> Value {

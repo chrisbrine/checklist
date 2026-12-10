@@ -16,14 +16,14 @@ use checklist_client::commands::mcp::{
     rpc_error, tool_error, tool_error_details,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, io, ops::ControlFlow};
+use std::{collections::{BTreeMap, BTreeSet}, io, ops::ControlFlow};
 use tokio::{
     io::{AsyncBufRead, AsyncWrite},
     time::Instant,
 };
 use uuid::Uuid;
 
-/// The most conversations that one channel enrolls.
+/// The most conversation enrollments one channel holds at once.
 const CONVERSATION_LIMIT: usize = 16;
 
 pub(crate) type Enrollment<S> = BeforeDispatch<Result<(S, Vec<Value>), Box<dyn std::fmt::Display>>>;
@@ -52,6 +52,10 @@ pub(crate) trait Host {
     fn read_only(&self) -> bool {
         false
     }
+
+    /// Native conversations whose rollouts are still held on a shared channel.
+    fn held_conversations(&self, deadline: Instant) -> Option<BTreeSet<Uuid>>;
+    fn can_release_checkout(&self, session: &mut Self::Session) -> bool;
 
     /// Enroll the conversation and read its tool catalog.
     async fn enroll(
@@ -141,8 +145,8 @@ async fn call<H: Host>(
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
     if !enrolled.contains_key(&conversation) {
-        if enrolled.len() >= CONVERSATION_LIMIT {
-            let reason = format!("channel_capacity: {} enrolled", enrolled.len());
+        if let Some(status) = capacity_failure(host, enrolled, deadline) {
+            let reason = format!("channel_capacity: {} enrolled ({status})", enrolled.len());
             return respond(enrollment_refusal(id, reason));
         }
         let outcome = host.enroll(conversation, io, (&id, deadline)).await?;
@@ -151,6 +155,24 @@ async fn call<H: Host>(
         }
     }
     execute_enrolled(host, io, enrolled, conversation, request, deadline).await
+}
+
+fn capacity_failure<H: Host>(
+    host: &H,
+    enrolled: &mut BTreeMap<Uuid, Enrolled<H::Session>>,
+    deadline: Instant,
+) -> Option<&'static str> {
+    if enrolled.len() < CONVERSATION_LIMIT {
+        return None;
+    }
+    let Some(held) = host.held_conversations(deadline) else {
+        return Some("rollout inventory unavailable");
+    };
+    // Normal drop saves the enrollment for authenticated resume.
+    enrolled.retain(|thread, entry| {
+        held.contains(thread) || !host.can_release_checkout(&mut entry.session)
+    });
+    (enrolled.len() >= CONVERSATION_LIMIT).then_some("held rollouts or local replay state")
 }
 
 async fn execute_enrolled<H: Host>(

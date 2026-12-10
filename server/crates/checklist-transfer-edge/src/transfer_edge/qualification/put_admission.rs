@@ -87,25 +87,31 @@ async fn hold_corpus(fx: &Fixture) -> (Transaction<'static, Postgres>, i32) {
 }
 
 async fn waiting_insert(fx: &Fixture, pid: i32, after: Option<OffsetDateTime>) -> OffsetDateTime {
-    tokio::time::timeout(Duration::from_secs(4), async {
-        loop {
-            let started = sqlx::query_scalar(
-                "SELECT query_start FROM pg_stat_activity
+    tokio::time::timeout(Duration::from_secs(4), observe_insert_wait(fx, pid, after))
+        .await
+        .expect("PUT INSERT must wait on the retention fence")
+}
+
+async fn observe_insert_wait(
+    fx: &Fixture,
+    pid: i32,
+    after: Option<OffsetDateTime>,
+) -> OffsetDateTime {
+    loop {
+        let started = sqlx::query_scalar(
+            "SELECT query_start FROM pg_stat_activity
                  WHERE query LIKE 'INSERT INTO checklist.transfer_admissions%'
                    AND $1 = ANY(pg_blocking_pids(pid))
                    AND ($2::timestamptz IS NULL OR query_start > $2)",
-            )
-            .bind(pid)
-            .bind(after)
-            .fetch_optional(&fx.pool)
-            .await
-            .unwrap();
-            if let Some(started) = started {
-                return started;
-            }
-            sleep(Duration::from_millis(20)).await;
+        )
+        .bind(pid)
+        .bind(after)
+        .fetch_optional(&fx.pool)
+        .await
+        .unwrap();
+        if let Some(started) = started {
+            return started;
         }
-    })
-    .await
-    .expect("PUT INSERT must wait on the retention fence")
+        sleep(Duration::from_millis(20)).await;
+    }
 }

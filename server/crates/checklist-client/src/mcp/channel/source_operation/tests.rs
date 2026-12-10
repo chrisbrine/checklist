@@ -33,6 +33,7 @@ async fn assert_revoked(local: Operation, command: Uuid, method: &str) {
     let (session, requests) = scripted_server(vec![revoked_scope()]).await;
     let mut mcp = Mcp::new(session);
     mcp.source_operations.insert(command, local);
+    assert!(!mcp.can_release_checkout());
     let mut verify = |_| std::future::ready(Ok(None));
     let mut check = LiveBinding::new(None, &mut verify);
     let reply = read(
@@ -48,6 +49,18 @@ async fn assert_revoked(local: Operation, command: Uuid, method: &str) {
     assert!(data.get("state").is_none());
     assert!(data.get("operation_id").is_none());
     assert_eq!(requests.await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn expired_source_result_releases_its_checkout() {
+    let (session, requests) = scripted_server(Vec::new()).await;
+    let mut mcp = Mcp::new(session);
+    let (failure, _) = failed();
+    let mut local = operation(State::Finished(failure));
+    local.expires_at = Instant::now();
+    mcp.source_operations.insert(Uuid::new_v4(), local);
+    assert!(mcp.can_release_checkout());
+    assert!(requests.await.unwrap().is_empty());
 }
 
 #[tokio::test]

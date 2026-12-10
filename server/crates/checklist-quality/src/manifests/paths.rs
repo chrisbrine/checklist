@@ -18,19 +18,7 @@ impl PackagePaths {
     pub(super) fn resolve(root: &Path, package: &Package, tree: &Tree) -> Result<Self> {
         let mut paths = Self::default();
         for target in &package.targets {
-            let path = Path::new(&target.src_path);
-            let relative = path
-                .strip_prefix(root)?
-                .to_str()
-                .ok_or("non-UTF-8 target path")?;
-            let entry = join("", relative);
-            if !tree.files.contains_key(&entry)
-                || (relative != entry && !same_target(root, path, &entry)?)
-            {
-                return Err(
-                    format!("missing source for Cargo target {}: {entry}", target.name).into(),
-                );
-            }
+            let entry = target_entry(root, tree, target)?;
             paths.add_target(tree, target, &entry);
         }
         Ok(paths)
@@ -46,12 +34,11 @@ impl PackagePaths {
             }
             "example" | "bench" => self.testing.extend(tree.reachable(entry, true)),
             "test" => self.add_tests(tree, &target.name, entry, "integration"),
-            _ => {
+            _ if target.test => {
                 self.production.extend(normal);
-                if target.test {
-                    self.add_tests(tree, &target.name, entry, kind);
-                }
+                self.add_tests(tree, &target.name, entry, kind);
             }
+            _ => self.production.extend(normal),
         }
     }
 
@@ -85,6 +72,20 @@ impl PackagePaths {
         }));
         findings
     }
+}
+
+fn target_entry(root: &Path, tree: &Tree, target: &Target) -> Result<String> {
+    let path = Path::new(&target.src_path);
+    let relative = path
+        .strip_prefix(root)?
+        .to_str()
+        .ok_or("non-UTF-8 target path")?;
+    let entry = join("", relative);
+    if !tree.files.contains_key(&entry) || (relative != entry && !same_target(root, path, &entry)?)
+    {
+        return Err(format!("missing source for Cargo target {}: {entry}", target.name).into());
+    }
+    Ok(entry)
 }
 
 fn same_target(root: &Path, path: &Path, entry: &str) -> Result<bool> {

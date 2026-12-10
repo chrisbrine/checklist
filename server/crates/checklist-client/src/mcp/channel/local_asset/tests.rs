@@ -84,7 +84,7 @@ async fn unavailable_reservation_reaches_managed_attachment_caller_before_dispat
 }
 
 #[test]
-fn local_asset_only_accepts_owned_path_selectors_and_replays_original_intent() {
+fn local_asset_only_accepts_owned_path_selectors() {
     let input = json!({"project_id":"project","task_id":"task","source":{"kind":"workspace_file","path":"release.txt"}});
     let parsed = LocalInput::new(Asset::Attachment, input.as_object().unwrap().clone())
         .ok()
@@ -105,13 +105,21 @@ fn local_asset_only_accepts_owned_path_selectors_and_replays_original_intent() {
         bad.extend(extra.as_object().unwrap().clone());
         assert!(LocalInput::new(Asset::Attachment, bad).is_err());
     }
-    let history = StageReceipts::default();
+}
+
+#[tokio::test]
+async fn local_asset_replay_receipt_retains_its_checkout() {
+    let (session, requests) = fake_server(Vec::new()).await;
+    let mut mcp = Mcp::new(session);
+    assert!(mcp.can_release_checkout());
     let command = Uuid::new_v4();
     let basis = Digest::hash(b"local-source");
     let args = json!({"staged_upload":"fixture"});
-    history.remember(Some(command), basis, args.clone());
-    assert_eq!(history.restore(command, basis).ok(), Some(args));
-    assert!(history.restore(command, Digest::hash(b"changed")).is_err());
+    mcp.stages.remember(Some(command), basis, args.clone());
+    assert!(!mcp.can_release_checkout());
+    assert_eq!(mcp.stages.restore(command, basis).ok(), Some(args));
+    assert!(mcp.stages.restore(command, Digest::hash(b"changed")).is_err());
+    assert!(requests.await.unwrap().is_empty());
 }
 #[test]
 fn both_brokers_route_each_local_selector_through_the_same_asset_parser() {
@@ -168,7 +176,7 @@ fn local_asset_reserves_envelope_growth_before_upload() {
             .ok()
             .unwrap();
         assert!(input.check_forwarded_size(asset, &request).is_ok());
-        let available = 256 * 1024 - serde_json::to_vec(&request).unwrap().len();
+        let available = 1024 * 1024 - serde_json::to_vec(&request).unwrap().len();
         request["params"]["_meta"]["fixture"] = json!("x".repeat(available));
         assert!(decode_mcp_request(&serde_json::to_vec(&request).unwrap()).is_ok());
         assert!(input.check_forwarded_size(asset, &request).is_err());

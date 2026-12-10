@@ -4,6 +4,7 @@ mod scan;
 
 use serde::Deserialize;
 use std::{
+    collections::BTreeSet,
     fs::{self, File, Metadata},
     io::{BufRead, BufReader, Read},
     os::unix::fs::MetadataExt,
@@ -45,19 +46,10 @@ pub fn prove(
     open: impl Fn(&str) -> std::io::Result<File>,
 ) -> Result<(), Refusal> {
     let deadline = Instant::now() + BUDGET;
-    let home = home.trim_end_matches('/');
-    if !absolute(home) {
-        return Err(UNPROVEN);
-    }
-    let prefix = format!("{home}/sessions/");
     let mut selected: Option<Candidate> = None;
-    for (count, entry) in descriptors.enumerate() {
-        if count >= MAX_FDS || Instant::now() >= deadline {
-            return Err(UNPROVEN);
-        }
-        let held = entry.map_err(|_| UNPROVEN)?.path();
-        let Some(candidate) = candidate(&open, &prefix, held, thread)? else {
-            continue;
+    visit_rollouts(descriptors, home, deadline, |held, path| {
+        let Some(candidate) = candidate(&open, held, path, thread)? else {
+            return Ok(());
         };
         match &selected {
             Some(first) if identity(&first.metadata) != identity(&candidate.metadata) => {
@@ -66,7 +58,8 @@ pub fn prove(
             Some(_) => {}
             None => selected = Some(candidate),
         }
-    }
+        Ok(())
+    })?;
     let mut selected = selected.ok_or(Refusal::Missing)?;
     scan::match_workspace(
         &mut selected.file,
@@ -81,6 +74,61 @@ pub fn prove(
     recheck(&mut selected, &open, workspace, deadline)
 }
 
+/// List threads with rollout names still held by the provider, including deleted
+/// targets. This inventory can retain a checkout. Callers still use `prove` to
+/// establish the identity and workspace of every executing request.
+pub fn held_threads(
+    descriptors: fs::ReadDir,
+    home: &str,
+    deadline: Instant,
+) -> Result<BTreeSet<Uuid>, Refusal> {
+    let deadline = deadline.min(Instant::now() + BUDGET);
+    let mut held = BTreeSet::new();
+    visit_rollouts(descriptors, home, deadline, |_, path| {
+        held.extend(rollout_thread(
+            path.strip_suffix(" (deleted)").unwrap_or(&path),
+        ));
+        Ok(())
+    })?;
+    (Instant::now() < deadline).then_some(held).ok_or(UNPROVEN)
+}
+
+fn visit_rollouts(
+    descriptors: fs::ReadDir,
+    home: &str,
+    deadline: Instant,
+    mut visit: impl FnMut(PathBuf, String) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let home = home.trim_end_matches('/');
+    if !absolute(home) {
+        return Err(UNPROVEN);
+    }
+    let prefix = format!("{home}/sessions/");
+    for (count, entry) in descriptors.enumerate() {
+        if count >= MAX_FDS || Instant::now() >= deadline {
+            return Err(UNPROVEN);
+        }
+        let held = entry.map_err(|_| UNPROVEN)?.path();
+        if let Some(path) = held_rollout_path(&held, &prefix)? {
+            visit(held, path)?;
+        }
+    }
+    Ok(())
+}
+
+fn held_rollout_path(held: &Path, prefix: &str) -> Result<Option<String>, Refusal> {
+    let path = match fs::read_link(held) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(UNPROVEN),
+    };
+    Ok(path
+        .into_os_string()
+        .into_string()
+        .ok()
+        .filter(|path| path.starts_with(prefix)))
+}
+
 struct Candidate {
     held: PathBuf,
     path: String,
@@ -91,27 +139,19 @@ struct Candidate {
 
 fn candidate(
     open: &impl Fn(&str) -> std::io::Result<File>,
-    prefix: &str,
     held: PathBuf,
+    path: String,
     thread: Uuid,
 ) -> Result<Option<Candidate>, Refusal> {
-    let path = match fs::read_link(&held) {
-        Ok(path) => path,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(_) => return Err(UNPROVEN),
-    };
-    let Some(path) = path.to_str().filter(|path| path.starts_with(prefix)) else {
-        return Ok(None);
-    };
-    if rollout_thread(path.strip_suffix(" (deleted)").unwrap_or(path)) == Some(thread)
+    if rollout_thread(path.strip_suffix(" (deleted)").unwrap_or(&path)) == Some(thread)
         && path.ends_with(" (deleted)")
     {
         return Err(UNPROVEN);
     }
-    let Some(named) = rollout_thread(path) else {
+    let Some(named) = rollout_thread(&path) else {
         return Ok(None);
     };
-    let (file, metadata) = open_rollout(open, path, &held)?;
+    let (file, metadata) = open_rollout(open, &path, &held)?;
     let record = header(&file)?;
     if record.id != thread && named != thread {
         return Ok(None);
@@ -121,7 +161,7 @@ fn candidate(
     }
     Ok(Some(Candidate {
         held,
-        path: path.to_owned(),
+        path,
         file,
         metadata,
         cwd: record.cwd,

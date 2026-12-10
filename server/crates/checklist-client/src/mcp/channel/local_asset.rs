@@ -7,16 +7,16 @@ use checklist_domain::identity::{capability_allows as allows, identifier_valid};
 use reqwest::StatusCode;
 use serde_json::{Map, Value, json};
 use std::{
-    collections::VecDeque,
     io::{self, Read, Seek},
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 use tokio::time::Instant;
 use uuid::Uuid;
 
+mod receipts;
 mod transfer;
 
-const RECEIPTS: usize = 64;
+pub(crate) use receipts::StageReceipts;
 
 #[derive(Clone, Copy)]
 pub(super) enum Asset {
@@ -119,50 +119,6 @@ impl Asset {
             return failure_reply(id, refusal("FILE_ACCESS_REQUIRED"));
         }
         response
-    }
-}
-
-#[derive(Clone, Default)]
-pub(crate) struct StageReceipts(Arc<Mutex<VecDeque<StageReceipt>>>);
-
-struct StageReceipt {
-    command: Uuid,
-    basis: Digest,
-    args: Value,
-}
-
-impl StageReceipts {
-    fn remember(&self, command: Option<Uuid>, basis: Digest, mut args: Value) {
-        let Some(command) = command else {
-            return;
-        };
-        args.as_object_mut()
-            .expect("normalized asset arguments")
-            .remove("command_id");
-        let mut queue = self.0.lock().expect("local command stage lock");
-        if queue.iter().any(|stage| stage.command == command) {
-            return;
-        }
-        if queue.len() == RECEIPTS {
-            queue.pop_front();
-        }
-        queue.push_back(StageReceipt {
-            command,
-            basis,
-            args,
-        });
-    }
-
-    fn restore(&self, command: Uuid, basis: Digest) -> Result<Value, CaptureFailure> {
-        let queue = self.0.lock().expect("local command stage lock");
-        let record = queue
-            .iter()
-            .find(|stage| stage.command == command)
-            .ok_or(Error::Unknown(command))?;
-        if record.basis != basis {
-            return Err(refusal("INVALID_INPUT"));
-        }
-        Ok(record.args.clone())
     }
 }
 
