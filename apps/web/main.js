@@ -16,6 +16,7 @@ let decodeProjects;
 let decodeTickets;
 let AccessRequired;
 let CursorReset;
+let TemporaryReadFailure;
 let readPage;
 let readEvents;
 
@@ -58,7 +59,12 @@ function start(operation, frontier = null) {
     }
   }).catch(error => {
     if (currentRequest !== request) return;
-    if (error instanceof AccessRequired) stopLive();
+    if (error instanceof AccessRequired) {
+      stopLive();
+    } else if (frontier && (error instanceof TemporaryReadFailure || request.signal.aborted)) {
+      status.textContent = "Checklist could not refresh. Retrying…";
+      return;
+    }
     showError(error);
   }).finally(() => {
     clearTimeout(timer);
@@ -266,7 +272,7 @@ try {
   status.textContent = "Loading Checklist…";
   const {binding, transport, events} = await startApp();
   ({decodeProjects, decodeTickets} = binding);
-  ({AccessRequired, CursorReset, readPage} = transport);
+  ({AccessRequired, CursorReset, TemporaryReadFailure, readPage} = transport);
   ({readEvents} = events);
   refresh.disabled = false;
   refresh.addEventListener("click", () => {

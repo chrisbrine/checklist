@@ -119,8 +119,10 @@ Run `bash apps/web/build.sh` with `wasm-bindgen-cli` 0.2.130 to prepare the stat
 assets under `server/target/wasm32-unknown-unknown/web-packages` and print the immutable
 package path. The page uses same-origin project and ticket GETs and a bounded streaming
 read of `/v1/events`. It coalesces invalidations during an active read, reconciles
-the visible project and ticket page before advancing its replay cursor, and stops
-on an explicit authorization refusal. Deployment qualification requires a private
+the visible project and ticket page before advancing its replay cursor, and keeps
+that page visible during a live refresh timeout, overload response or server error.
+An explicit authorization refusal clears the page and stops live updates.
+Deployment qualification requires a private
 HTTPS gateway with scoped browser authority for those reads.
 
 
