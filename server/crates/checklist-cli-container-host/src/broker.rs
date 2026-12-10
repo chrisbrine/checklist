@@ -13,7 +13,7 @@ use checklist_client::commands::mcp::{
         BeforeDispatch, BrokerIo, BrokerReply, CONVERSATION_PROOF_TOOL, Disposition,
         broker_deadline, cancel_request, read_value,
     },
-    rpc_error, tool_error,
+    rpc_error, tool_error, tool_error_details,
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, io, ops::ControlFlow};
@@ -26,7 +26,7 @@ use uuid::Uuid;
 /// The most conversations that one channel enrolls.
 const CONVERSATION_LIMIT: usize = 16;
 
-pub(crate) type Enrollment<S> = BeforeDispatch<Option<(S, Vec<Value>)>>;
+pub(crate) type Enrollment<S> = BeforeDispatch<Result<(S, Vec<Value>), Box<dyn std::fmt::Display>>>;
 
 /// The host side of one admitted channel.
 pub(crate) trait Host {
@@ -53,7 +53,7 @@ pub(crate) trait Host {
         false
     }
 
-    /// Enroll the conversation and read its tool catalog. `None` refuses it.
+    /// Enroll the conversation and read its tool catalog.
     async fn enroll(
         &mut self,
         conversation: Uuid,
@@ -121,11 +121,7 @@ async fn call<H: Host>(
         return respond(rpc_error(id, -32600, "Invalid Request"));
     }
     let Some(deadline) = broker_deadline(&request) else {
-        return respond(reject(
-            id,
-            "CHECKLIST_UNAVAILABLE",
-            "Checklist request expired.",
-        ));
+        return respond(deadline_expired(id));
     };
     match request["method"].as_str() {
         Some("tools/list") => return respond(list(host, id, enrolled)),
@@ -144,7 +140,11 @@ async fn call<H: Host>(
         Ok(conversation) => conversation,
         Err(refusal) => return respond(unidentified(id, refusal)),
     };
-    if !enrolled.contains_key(&conversation) && enrolled.len() < CONVERSATION_LIMIT {
+    if !enrolled.contains_key(&conversation) {
+        if enrolled.len() >= CONVERSATION_LIMIT {
+            let reason = format!("channel_capacity: {} enrolled", enrolled.len());
+            return respond(enrollment_refusal(id, reason));
+        }
         let outcome = host.enroll(conversation, io, (&id, deadline)).await?;
         if let ControlFlow::Break(reply) = retain_enrollment(enrolled, conversation, outcome, &id) {
             return Ok(reply);
@@ -163,8 +163,9 @@ async fn execute_enrolled<H: Host>(
 ) -> io::Result<Option<BrokerReply>> {
     let id = request["id"].clone();
     let Some(entry) = enrolled.get_mut(&conversation) else {
-        let reply = reject(id, "CHECKLIST_UNAVAILABLE", "Checklist could not enroll this conversation.");
-        return Ok(Some((reply, Disposition::Continue)));
+        return Err(io::Error::other(
+            "Checklist broker lost its enrollment before dispatch",
+        ));
     };
     if let Some(reply) = read_only_refusal(host.read_only(), &id, &request, &entry.schemas) {
         return Ok(Some((reply, Disposition::Continue)));
@@ -190,21 +191,34 @@ fn retain_enrollment<S>(
     id: &Value,
 ) -> ControlFlow<Option<BrokerReply>> {
     let reply = match outcome {
-        BeforeDispatch::Finished(entry) => {
-            if let Some((session, schemas)) = entry {
-                enrolled.insert(conversation, Enrolled { session, schemas });
-            }
+        BeforeDispatch::Finished(Ok((session, schemas))) => {
+            enrolled.insert(conversation, Enrolled { session, schemas });
             return ControlFlow::Continue(());
         }
+        BeforeDispatch::Finished(Err(reason)) => enrollment_refusal(id.clone(), reason),
         BeforeDispatch::Closed => return ControlFlow::Break(None),
         BeforeDispatch::Cancelled => rpc_error(id.clone(), -32800, "Checklist request cancelled."),
-        BeforeDispatch::Expired => reject(
-            id.clone(),
-            "CHECKLIST_UNAVAILABLE",
-            "Checklist request expired.",
-        ),
+        BeforeDispatch::Expired => deadline_expired(id.clone()),
     };
     ControlFlow::Break(Some((reply, Disposition::Continue)))
+}
+
+fn deadline_expired(id: Value) -> Value {
+    reject(id, "CHECKLIST_UNAVAILABLE", "Checklist request expired.")
+}
+
+fn enrollment_refusal(id: Value, reason: impl std::fmt::Display) -> Value {
+    let diagnostic_id = Uuid::new_v4();
+    eprintln!(
+        "checklist-container-host: enrollment failed diagnostic_id={diagnostic_id} reason={reason}"
+    );
+    tool_error_details(
+        id,
+        "CHECKLIST_UNAVAILABLE",
+        "Checklist could not enroll this conversation.",
+        json!({"diagnostic_id":diagnostic_id}),
+        None,
+    )
 }
 
 /// The enrolled conversations' tools, or the host's stored catalog before the first enrollment.

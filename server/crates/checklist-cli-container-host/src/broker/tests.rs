@@ -12,6 +12,7 @@ struct Fake {
     refuse: bool,
     hide_catalog: bool,
     cancel_enroll: bool,
+    fail_enroll: bool,
     revoke_exchange: bool,
     git: bool,
     ro: bool,
@@ -65,6 +66,9 @@ impl Host for Fake {
             return Ok(BeforeDispatch::Cancelled);
         }
         self.enrolls.push(conversation);
+        if self.fail_enroll {
+            return Ok(BeforeDispatch::Finished(Err(Box::new("test_enrollment"))));
+        }
         let mut tools = vec![
             json!({"name":"ticket_get","annotations":{"readOnlyHint":true}}),
             json!({"name":"task_create","annotations":{"readOnlyHint":false}}),
@@ -75,7 +79,7 @@ impl Host for Fake {
                 .filter(|tool| tool["name"] == "work_source_capture")
                 .cloned(),
         );
-        Ok(BeforeDispatch::Finished(Some((conversation, tools))))
+        Ok(BeforeDispatch::Finished(Ok((conversation, tools))))
     }
 
     async fn exchange(
@@ -213,6 +217,46 @@ async fn each_conversation_enrolls_once_and_the_catalog_grows_after_the_first_ca
     let expected = [A, B].map(|id| Uuid::parse_str(id).unwrap());
     assert_eq!(host.enrolls, expected);
     assert_eq!(host.exchanges, 3);
+}
+
+#[tokio::test]
+async fn full_channel_reports_an_enrollment_diagnostic_and_keeps_serving_existing_threads() {
+    let conversations: Vec<_> = (1..=CONVERSATION_LIMIT + 1)
+        .map(|n| Uuid::from_u128(n as u128).to_string())
+        .collect();
+    let mut requests: Vec<_> = conversations
+        .iter()
+        .enumerate()
+        .map(|(n, conversation)| request(n as u64, "tools/call", Some(conversation)))
+        .collect();
+    requests.push(request(99, "tools/call", Some(&conversations[0])));
+    let mut host = Fake::default();
+    let replies = drive(&mut host, requests).await;
+
+    let refused = &replies[CONVERSATION_LIMIT];
+    assert_enrollment_diagnostic(refused);
+    assert_eq!(host.enrolls.len(), CONVERSATION_LIMIT);
+    assert_eq!(host.exchanges, CONVERSATION_LIMIT + 1);
+}
+
+#[tokio::test]
+async fn failed_enrollment_reports_a_diagnostic_before_dispatch() {
+    let mut host = Fake {
+        fail_enroll: true,
+        ..Fake::default()
+    };
+    let replies = drive(&mut host, vec![request(1, "tools/call", Some(A))]).await;
+    assert_enrollment_diagnostic(&replies[0]);
+    assert_eq!(host.enrolls.len(), 1);
+    assert_eq!(host.exchanges, 0);
+}
+
+fn assert_enrollment_diagnostic(reply: &Value) {
+    let error = &reply["result"]["structuredContent"]["error"];
+    assert_eq!(error["code"], "CHECKLIST_UNAVAILABLE");
+    let diagnostic_id = error["details"]["diagnostic_id"].as_str().unwrap();
+    assert!(Uuid::parse_str(diagnostic_id).is_ok());
+    assert_eq!(error["details"].as_object().unwrap().len(), 1);
 }
 
 #[tokio::test]

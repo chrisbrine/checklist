@@ -1,18 +1,19 @@
-//! Bound the connection threads that are still in admission.
+//! Bound connections during admission and while serving.
 
 use std::{
     collections::BTreeMap,
+    io,
     sync::{Arc, Mutex},
 };
 
-/// A fixed number of admission permits, and a smaller number for each key.
+/// A fixed number of connection permits, with a separate limit per key.
 pub struct Gate {
     used: Mutex<BTreeMap<String, usize>>,
     limit: usize,
     per_key: usize,
 }
 
-/// One admission permit. Dropping it frees the permit.
+/// One connection permit. Dropping it frees the permit.
 pub struct Permit(Arc<Gate>, String);
 
 impl Gate {
@@ -27,14 +28,22 @@ impl Gate {
 
     /// A permit for `key`, or `None` when all permits or all permits of `key` are in use.
     pub fn try_acquire(self: &Arc<Self>, key: &str) -> Option<Permit> {
-        let mut used = self.used.lock().ok()?;
+        self.acquire(key).ok().flatten()
+    }
+
+    /// As with `try_acquire`, with a separate error if the limit cannot be checked.
+    pub fn acquire(self: &Arc<Self>, key: &str) -> io::Result<Option<Permit>> {
+        let mut used = self
+            .used
+            .lock()
+            .map_err(|_| io::Error::other("Checklist connection limits unavailable"))?;
         let total: usize = used.values().sum();
         let own = used.entry(key.to_owned()).or_default();
         if total >= self.limit || *own >= self.per_key {
-            return None;
+            return Ok(None);
         }
         *own += 1;
-        Some(Permit(Arc::clone(self), key.to_owned()))
+        Ok(Some(Permit(Arc::clone(self), key.to_owned())))
     }
 }
 
@@ -75,6 +84,23 @@ mod tests {
         assert!(gate.try_acquire("b").is_some());
         drop(flood);
         assert!(gate.try_acquire("a").is_some());
+    }
+
+    #[test]
+    fn acquisition_distinguishes_a_full_pool_from_an_unavailable_pool() {
+        let gate = Gate::new(1, 1);
+        let _permit = gate.acquire("a").unwrap().unwrap();
+        assert!(gate.acquire("b").unwrap().is_none());
+
+        let poisoned = Arc::clone(&gate);
+        assert!(std::thread::spawn(move || {
+            let _held = poisoned.used.lock().unwrap();
+            panic!("poison the fixture mutex");
+        })
+        .join()
+        .is_err());
+        assert!(gate.acquire("b").is_err());
+        assert!(gate.try_acquire("b").is_none());
     }
 
     #[test]

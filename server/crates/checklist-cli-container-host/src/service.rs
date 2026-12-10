@@ -20,13 +20,13 @@ use checklist_cli_container_relay::{
     Gate, Permit, accept_loop, read_only_socket_path, spawn_accept,
 };
 use std::{
-    collections::BTreeMap, io,
+    io,
     os::{
         fd::{AsFd, OwnedFd},
         unix::{fs::FileTypeExt, fs::PermissionsExt, net::{UnixListener, UnixStream}},
     },
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::Arc,
     time::Duration,
 };
 
@@ -91,8 +91,8 @@ struct Host {
     config: Config,
     proc: PathBuf,
     shims: Vec<(u64, u64)>,
-    live: Mutex<BTreeMap<String, usize>>,
-    live_ro: Mutex<BTreeMap<String, usize>>,
+    live: Arc<Gate>,
+    live_ro: Arc<Gate>,
 }
 
 /// Run the host until the listener fails. `serve` owns each admitted channel and
@@ -105,7 +105,8 @@ pub fn run(
     let (listener, ro_listener) = (bind(&config.socket)?, bind(&read_only_socket_path(&config.socket)?)?);
     let host = Arc::new(Host {
         config, proc: PathBuf::from("/proc"), shims,
-        live: Mutex::new(BTreeMap::new()), live_ro: Mutex::new(BTreeMap::new()),
+        live: Gate::new(TOTAL_LIMIT, CONTAINER_LIMIT),
+        live_ro: Gate::new(RO_TOTAL_LIMIT, RO_CONTAINER_LIMIT),
     });
     match host.live_containers() {
         Ok(live) => eprintln!("checklist-container-host: {} configured containers live with a private PID namespace", live.len()),
@@ -239,35 +240,11 @@ impl Host {
         inspect_all(&self.proc, &names)
     }
 
-    fn slot(&self, container: &str, read_only: bool) -> Result<Slot<'_>, Refusal> {
-        let (pool, per_container, total_cap) = if read_only {
-            (&self.live_ro, RO_CONTAINER_LIMIT, RO_TOTAL_LIMIT)
-        } else {
-            (&self.live, CONTAINER_LIMIT, TOTAL_LIMIT)
-        };
-        let mut live = pool.lock().map_err(|_| Refusal::Unavailable)?;
-        let total: usize = live.values().sum();
-        let count = live.entry(container.to_owned()).or_default();
-        if *count >= per_container || total >= total_cap {
-            return Err(Refusal::Busy);
-        }
-        *count += 1;
-        Ok(Slot { pool, container: container.to_owned() })
-    }
-}
-
-struct Slot<'a> {
-    pool: &'a Mutex<BTreeMap<String, usize>>,
-    container: String,
-}
-
-impl Drop for Slot<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut live) = self.pool.lock()
-            && let Some(count) = live.get_mut(&self.container)
-        {
-            *count = count.saturating_sub(1);
-        }
+    fn slot(&self, container: &str, read_only: bool) -> Result<Permit, Refusal> {
+        let pool = if read_only { &self.live_ro } else { &self.live };
+        pool.acquire(container)
+            .map_err(|_| Refusal::Unavailable)?
+            .ok_or(Refusal::Busy)
     }
 }
 

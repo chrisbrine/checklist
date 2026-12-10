@@ -2,7 +2,7 @@
 
 use crate::{Catalogs, Registration, SessionCache, SessionKey};
 use checklist_client::commands::{
-    BrokerBinding, Machine,
+    BrokerBinding, Error, Machine,
     mcp::channel::{SharedEnrollment, SourceCapture},
 };
 use serde_json::Value;
@@ -58,6 +58,37 @@ pub struct ReuseTarget<'a> {
     pub key: SessionKey,
 }
 
+enum EnrollmentStep {
+    Enroll(Error),
+    Catalog(Error),
+    Refresh(Error),
+}
+
+impl std::fmt::Display for EnrollmentStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Enroll(error) => write!(f, "agent_enrollment: {error}"),
+            Self::Catalog(error) => write!(f, "tool_catalog: {error}"),
+            Self::Refresh(error) => write!(f, "session_refresh: {error}"),
+        }
+    }
+}
+
+/// A failed fresh enrollment, with the earlier cached enrollment failure if any.
+pub struct EnrollmentFailure {
+    cached: Option<EnrollmentStep>,
+    fresh: EnrollmentStep,
+}
+
+impl std::fmt::Display for EnrollmentFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(cached) = &self.cached {
+            write!(f, "cached {cached}, ")?;
+        }
+        write!(f, "fresh {}", self.fresh)
+    }
+}
+
 /// Resume a cached enrollment for `target.key` (refreshing if due) or enroll a new one,
 /// persist the discovered catalog for `workspace`, and return the live `ActiveSession`.
 pub async fn resume_or_enroll(
@@ -67,7 +98,7 @@ pub async fn resume_or_enroll(
     mut verify: impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     make_source: impl Fn() -> Option<Arc<dyn SourceCapture>>,
     register: impl FnOnce(&SharedEnrollment) -> Option<Registration>,
-) -> Option<(ActiveSession, Vec<Value>)> {
+) -> Result<(ActiveSession, Vec<Value>), EnrollmentFailure> {
     let ReuseTarget {
         sessions,
         catalogs,
@@ -75,18 +106,16 @@ pub async fn resume_or_enroll(
     } = target;
     let ro_lease = sessions.acquire_read_only_lease(&key).await;
     let (workspace, _, conversation) = key.clone();
-    let (session, schemas) =
-        match try_resume(&machine, &sessions, &key, binding, &mut verify, &make_source).await {
-            Some(resumed) => resumed,
-            None => {
-                let mut fresh =
-                    SharedEnrollment::enroll(&machine, binding, &mut verify, make_source())
-                        .await
-                        .ok()?;
-                let schemas = fresh.discover(&mut verify).await?;
-                (fresh, schemas)
-            }
-        };
+    let cached = try_resume(&machine, &sessions, &key, binding, &mut verify, &make_source).await;
+    let (session, schemas) = match cached {
+        Ok(Some(resumed)) => resumed,
+        fallback => enroll_fresh(&machine, binding, &mut verify, make_source())
+            .await
+            .map_err(|fresh| EnrollmentFailure {
+                cached: fallback.err(),
+                fresh,
+            })?,
+    };
     catalogs.remember(&workspace, &schemas);
     let registration = register(&session);
     let active = ActiveSession {
@@ -99,7 +128,23 @@ pub async fn resume_or_enroll(
         revoked: false,
         _ro_lease: ro_lease,
     };
-    Some((active, schemas))
+    Ok((active, schemas))
+}
+
+async fn enroll_fresh(
+    machine: &Machine,
+    binding: &BrokerBinding,
+    verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    source: Option<Arc<dyn SourceCapture>>,
+) -> Result<(SharedEnrollment, Vec<Value>), EnrollmentStep> {
+    let mut session = SharedEnrollment::enroll(machine, binding, verify, source)
+        .await
+        .map_err(EnrollmentStep::Enroll)?;
+    let schemas = session
+        .discover(verify)
+        .await
+        .map_err(EnrollmentStep::Catalog)?;
+    Ok((session, schemas))
 }
 
 /// Derive the sibling read-only CLI socket path next to `main_socket`.
@@ -151,9 +196,18 @@ async fn try_resume(
     binding: &BrokerBinding,
     verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
     make_source: &impl Fn() -> Option<Arc<dyn SourceCapture>>,
-) -> Option<(SharedEnrollment, Vec<Value>)> {
-    let mut session = SharedEnrollment::new(sessions.take(key, binding)?, make_source());
-    session.refresh_if_due(machine, verify).await.ok()?;
-    let schemas = session.discover(verify).await?;
-    Some((session, schemas))
+) -> Result<Option<(SharedEnrollment, Vec<Value>)>, EnrollmentStep> {
+    let Some(enrolled) = sessions.take(key, binding) else {
+        return Ok(None);
+    };
+    let mut session = SharedEnrollment::new(enrolled, make_source());
+    session
+        .refresh_if_due(machine, verify)
+        .await
+        .map_err(EnrollmentStep::Refresh)?;
+    let schemas = session
+        .discover(verify)
+        .await
+        .map_err(EnrollmentStep::Catalog)?;
+    Ok(Some((session, schemas)))
 }

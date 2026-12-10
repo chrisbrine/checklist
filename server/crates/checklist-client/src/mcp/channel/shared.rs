@@ -24,7 +24,11 @@ impl SharedEnrollment {
         source: Option<Arc<dyn SourceCapture>>,
     ) -> Result<Self, Error> {
         let mut check = LiveBinding::new(source.as_ref(), verify);
-        Ok(Self::new(machine.enroll(binding, &mut check).await?, source))
+        let enrolled = machine
+            .enroll(binding, &mut check)
+            .await
+            .map_err(|error| check.bootstrap_error(error))?;
+        Ok(Self::new(enrolled, source))
     }
 
     pub fn expired(&self) -> bool {
@@ -49,7 +53,8 @@ impl SharedEnrollment {
         let refresh = machine.refresh_session(&mut self.enrolled, &binding, &mut check);
         timeout(REFRESH_BUDGET, refresh)
             .await
-            .map_err(|_| Error::Protocol("session refresh timed out"))??;
+            .map_err(|_| Error::Protocol("session refresh timed out"))?
+            .map_err(|error| check.bootstrap_error(error))?;
         update_session(&mut self.mcp, &self.enrolled);
         self.refresh_at = refresh_deadline(&self.enrolled);
         Ok(())
@@ -58,15 +63,18 @@ impl SharedEnrollment {
     pub async fn discover(
         &mut self,
         verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
-    ) -> Option<Vec<Value>> {
+    ) -> Result<Vec<Value>, Error> {
         let deadline = Instant::now() + REFRESH_BUDGET;
         let mut check = LiveBinding::new(self.source.as_ref(), verify);
         let discover = super::super::catalog::tool_definitions(&mut self.mcp, deadline, &mut check);
-        let mut tools = timeout_at(deadline, discover).await.ok()?.ok()?;
+        let mut tools = timeout_at(deadline, discover)
+            .await
+            .map_err(|_| Error::Protocol("tool catalog discovery timed out"))?
+            .map_err(|error| check.bootstrap_error(error))?;
         if self.source.as_ref().is_some_and(|s| source::source_enabled(&self.enrolled.binding, s.as_ref())) {
             tools.push(source::source_tool());
         }
-        Some(tools)
+        Ok(tools)
     }
 
     pub async fn exchange(

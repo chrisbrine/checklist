@@ -30,7 +30,7 @@ use uuid::Uuid;
 pub use checklist_client_transport::mcp::PROTOCOL;
 const MAX_PENDING: usize = 32;
 
-pub use checklist_client_transport::mcp::{rpc_error, tool_error, unknown_outcome};
+pub use checklist_client_transport::mcp::{rpc_error, tool_error, tool_error_details, unknown_outcome};
 
 #[derive(Clone, Copy)]
 struct Tool {

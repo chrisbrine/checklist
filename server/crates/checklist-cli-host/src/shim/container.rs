@@ -3,7 +3,7 @@
 //! The root container host runs this loop on the stdio that it received from the
 //! container shim. The broker enrolls a conversation at its first call, so the
 //! channel offers `service_info` until then and asks the provider to list the tools
-//! again after that call.
+//! again after the first successful call.
 //!
 //! A container channel needs no `initialize`. The shim connects again with the same
 //! stdio after a host restart, and the provider finished its `initialize` with the
@@ -33,10 +33,13 @@ impl Channel {
         channel
     }
 
-    /// A `list_changed` notice is due: the catalog changed, or this is the first
-    /// `tools/call` on a container channel. One notice covers both.
-    pub(super) fn notice_due(&mut self, call: bool) -> bool {
-        let first = call && std::mem::take(&mut self.refresh_on_call);
+    /// A `list_changed` notice follows a catalog change or the first successful call.
+    pub(super) fn notice_due(&mut self, call: bool, reply: Option<&Value>) -> bool {
+        let successful_call = call
+            && reply.is_some_and(|reply| {
+                reply["result"].is_object() && reply["result"]["isError"] != true
+            });
+        let first = successful_call && std::mem::take(&mut self.refresh_on_call);
         let refresh = std::mem::take(&mut self.refresh_catalog);
         refresh || first
     }

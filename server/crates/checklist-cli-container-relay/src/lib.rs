@@ -27,6 +27,7 @@ pub use gate::{Gate, Permit};
 pub use registry::{Provider, Registration, Registry, Serving};
 pub use session_cache::{SessionCache, SessionKey};
 pub use session_reuse::{
-    ActiveSession, ReuseTarget, accept_loop, read_only_socket_path, resume_or_enroll, spawn_accept,
+    ActiveSession, EnrollmentFailure, ReuseTarget, accept_loop, read_only_socket_path,
+    resume_or_enroll, spawn_accept,
 };
 pub use t3::ProcessProbe;

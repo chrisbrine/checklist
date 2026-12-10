@@ -615,6 +615,16 @@ and a prompt to retry after the first turn. Other refusals include
 `CODEX_THREAD_REQUIRED`, `AMBIGUOUS_SESSION`, `CODEX_WORKSPACE_MISMATCH` and
 `CODEX_ROLLOUT_UNPROVEN`.
 
+When channel capacity or a workspace binding, enrollment or catalog failure
+prevents dispatch for an identified caller, the broker returns
+`CHECKLIST_UNAVAILABLE` with a `details.diagnostic_id`. The operator can use
+this ID to find the failed stage in the container-host journal. Deadline
+and machine-store I/O failures retain their existing reply paths.
+The journal distinguishes a failed local proof recheck from an upstream HTTP
+refusal and includes a failed cached attempt when the fresh attempt also fails.
+The shim requests a tool catalog reload after the first successful call, including
+when a prior call failed during enrollment.
+
 #### T3 wake
 
 Owner direction, 8 December 2026: “yes, build the T3 wake route”. The root

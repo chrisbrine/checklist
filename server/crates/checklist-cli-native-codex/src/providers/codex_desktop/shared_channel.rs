@@ -306,7 +306,7 @@ impl Threads {
         };
         let schemas = session.discover(&mut current).await;
         let admitted = match schemas {
-            Some(schemas)
+            Ok(schemas)
                 if confirmed(
                     host(SharedRequest::Admit {
                         thread,

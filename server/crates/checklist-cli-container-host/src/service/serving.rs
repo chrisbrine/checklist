@@ -18,7 +18,9 @@ use crate::{
     relay,
     staging::Stager,
 };
-use checklist_cli_container_relay::{ActiveSession, Registry, ReuseTarget, resume_or_enroll};
+use checklist_cli_container_relay::{
+    ActiveSession, EnrollmentFailure, Registry, ReuseTarget, resume_or_enroll,
+};
 use checklist_cli_host::shim::{
     self,
     container::{run_diagnostics_on, run_on},
@@ -191,11 +193,15 @@ impl Host for Sessions<'_> {
             .store
             .binding(&self.workspace.path, scope, conversation)
         else {
-            return Ok(BeforeDispatch::Finished(None));
+            return Ok(BeforeDispatch::Finished(Err(Box::new("workspace_binding"))));
         };
         // Let the host finish issuer credential rotation before observing call cancellation.
         let machine = self.store.machine().await?;
-        let pending = self.enroll_agent(machine, &binding, conversation);
+        let pending = async {
+            self.enroll_agent(machine, &binding, conversation)
+                .await
+                .map_err(|failure| Box::new(failure) as Box<dyn std::fmt::Display>)
+        };
         if self.workspace.shared.is_some() {
             io.before_dispatch(id, deadline, pending).await
         } else {
@@ -241,7 +247,7 @@ impl Sessions<'_> {
         machine: Machine,
         binding: &BrokerBinding,
         conversation: Uuid,
-    ) -> Option<(ActiveSession, Vec<Value>)> {
+    ) -> Result<(ActiveSession, Vec<Value>), EnrollmentFailure> {
         let scope = if self.channel.read_only {
             format!("{}:ro", self.channel.provider.container_scope())
         } else {

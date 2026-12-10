@@ -196,7 +196,7 @@ async fn shared_broker(
     session
         .discover(&mut verify)
         .await
-        .ok_or_else(|| io::Error::other("shared tool discovery"))?;
+        .map_err(io::Error::other)?;
     let mut io = BrokerIo::new(read, write);
     io.reply(&json!({"ready":true})).await?;
     while let Some(request) = io.next_request().await? {

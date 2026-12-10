@@ -8,7 +8,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex}
 
 const ORIGIN: &str = "https://checklist.example.test";
 
-async fn fake_broker(socket: tokio::net::UnixStream, calls: usize) {
+async fn fake_broker(socket: tokio::net::UnixStream, errors: &[bool]) {
     let (reader, mut writer) = socket.into_split();
     let mut reader = BufReader::new(reader);
     assert_eq!(
@@ -18,9 +18,11 @@ async fn fake_broker(socket: tokio::net::UnixStream, calls: usize) {
     write_frame(&mut writer, &json!({"ready":true}))
         .await
         .unwrap();
-    for _ in 0..calls {
+    for error in errors {
         let request = read_value(&mut reader).await.unwrap();
-        let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"content":[]}});
+        let reply = json!({
+            "jsonrpc":"2.0","id":request["id"],"result":{"content":[],"isError":error}
+        });
         write_frame(&mut writer, &reply).await.unwrap();
     }
 }
@@ -58,14 +60,14 @@ async fn provider(
 }
 
 /// Serve `requests` on a new container channel and return the lines that came back.
-async fn serve(requests: &[(u64, &str)], lines: usize, calls: usize) -> Vec<Value> {
+async fn serve(requests: &[(u64, &str)], lines: usize, errors: &[bool]) -> Vec<Value> {
     let (front, back) = tokio::net::UnixStream::pair().unwrap();
     let (provider_in, shim_in) = duplex(64 * 1024);
     let (shim_out, provider_out) = duplex(64 * 1024);
     let channel = Channel::from_container_stream(front, ORIGIN, false);
     let requests = provider(provider_in, provider_out, requests, lines);
     let shim = run_on(channel, 30, shim_in, shim_out);
-    let (seen, served, ()) = tokio::join!(requests, shim, fake_broker(back, calls));
+    let (seen, served, ()) = tokio::join!(requests, shim, fake_broker(back, errors));
     served.unwrap();
     seen
 }
@@ -73,7 +75,7 @@ async fn serve(requests: &[(u64, &str)], lines: usize, calls: usize) -> Vec<Valu
 #[tokio::test]
 async fn container_channel_asks_for_the_tool_list_once_after_the_first_call() {
     let requests = [(1, "initialize"), (2, "tools/call"), (3, "tools/call")];
-    let seen = serve(&requests, 4, 2).await;
+    let seen = serve(&requests, 4, &[false, false]).await;
     assert_eq!(
         seen[0]["result"]["capabilities"]["tools"],
         json!({"listChanged":true})
@@ -84,11 +86,21 @@ async fn container_channel_asks_for_the_tool_list_once_after_the_first_call() {
     assert_eq!(seen[3]["id"], 3);
 }
 
+#[tokio::test]
+async fn container_channel_refreshes_tools_when_a_later_call_recovers() {
+    let requests = [(1, "tools/call"), (2, "tools/call"), (3, "tools/call")];
+    let seen = serve(&requests, 4, &[true, false, false]).await;
+    assert_eq!(seen[0]["result"]["isError"], true);
+    assert_eq!(seen[1]["id"], 2);
+    assert_eq!(seen[2]["method"], "notifications/tools/list_changed");
+    assert_eq!(seen[3]["id"], 3);
+}
+
 /// A shim that reconnects after a host restart brings a client that finished
 /// `initialize` with the earlier host. The new channel serves it without one.
 #[tokio::test]
 async fn container_channel_serves_a_client_that_initialized_earlier() {
-    let seen = serve(&[(7, "tools/list"), (8, "tools/call")], 3, 2).await;
+    let seen = serve(&[(7, "tools/list"), (8, "tools/call")], 3, &[false, false]).await;
     assert_eq!(seen[0]["id"], 7);
     assert!(seen[0].get("result").is_some(), "{}", seen[0]);
     assert_eq!(seen[1]["id"], 8);

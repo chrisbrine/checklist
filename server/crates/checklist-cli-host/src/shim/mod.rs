@@ -345,11 +345,11 @@ async fn serve_on(
             }
             Err(_) => Some(pending_channel::invalid_request(&mut channel)),
         };
-        if let Some(reply) = reply {
-            timeout_at(deadline, write_frame(&mut output, &reply)).await??;
+        if let Some(reply) = &reply {
+            timeout_at(deadline, write_frame(&mut output, reply)).await??;
         }
         if let Some(channel) = &mut channel
-            && channel.notice_due(call)
+            && channel.notice_due(call, reply.as_ref())
         {
             let notice = json!({"jsonrpc":"2.0","method":"notifications/tools/list_changed"});
             timeout_at(deadline, write_frame(&mut output, &notice)).await??;

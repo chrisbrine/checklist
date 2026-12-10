@@ -9,6 +9,7 @@ pub(crate) struct LiveBinding<'a, V> {
     pub(in crate::commands::mcp) source: Option<&'a Arc<dyn SourceCapture>>,
     pub(super) lost: bool,
     supervisor: &'a mut V,
+    local_failure: Option<&'static str>,
 }
 
 impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
@@ -20,6 +21,7 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
             source,
             lost: false,
             supervisor,
+            local_failure: None,
         }
     }
 
@@ -30,9 +32,15 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
             .is_some_and(|capture| capture.verify_launch().is_err())
         {
             self.lost = true;
+            self.local_failure = Some("local file staging proof failed");
             return Err(Error::Http(StatusCode::FORBIDDEN));
         }
         Ok(())
+    }
+
+    /// Bootstrap diagnostics distinguish local proof failures from upstream status.
+    pub(super) fn bootstrap_error(&self, error: Error) -> Error {
+        self.local_failure.map_or(error, Error::Protocol)
     }
 
     pub(in crate::commands::mcp) fn fence_http(&mut self, error: &Error) {
@@ -71,6 +79,7 @@ impl<'a, V: AsyncFnMut(bool) -> io::Result<Option<Value>>> LiveBinding<'a, V> {
             return Ok(value);
         }
         self.lost = true;
+        self.local_failure = Some("local native proof failed");
         Err(Error::Http(StatusCode::FORBIDDEN))
     }
 }
@@ -80,6 +89,23 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicBool, Ordering};
 
+    #[tokio::test]
+    async fn bootstrap_diagnostic_distinguishes_local_proof_from_upstream_forbidden() {
+        let forbidden = Error::Http(StatusCode::FORBIDDEN);
+        let mut healthy = async |_| Ok(None);
+        let mut binding = LiveBinding::new(None, &mut healthy);
+        binding.verify().await.unwrap();
+        assert_eq!(binding.bootstrap_error(forbidden.clone()), forbidden);
+
+        let mut failed = async |_| Err(io::Error::other("unverified"));
+        let mut binding = LiveBinding::new(None, &mut failed);
+        let error = binding.verify().await.unwrap_err();
+        assert_eq!(error, forbidden);
+        assert_eq!(
+            binding.bootstrap_error(error),
+            Error::Protocol("local native proof failed"),
+        );
+    }
     #[tokio::test]
     async fn staged_writes_check_the_binding_at_send_and_fence_later_effects() {
         let current = AtomicBool::new(true);
