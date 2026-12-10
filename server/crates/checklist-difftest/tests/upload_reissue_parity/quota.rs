@@ -1,6 +1,9 @@
+#[path = "quota_lock_order.rs"]
+mod quota_lock_order;
+
 use super::{Audience, Digest, Harness, PROJECT, StatusCode, Uuid, Value, json, refused, send};
 
-const GIB: u64 = 1 << 30;
+pub(super) const GIB: u64 = 1 << 30;
 
 #[tokio::test]
 async fn aged_capture_reservations_release_project_quota_for_changed_bytes() {
@@ -119,6 +122,21 @@ async fn quota_reclaim_skips_the_commit_fence_and_the_claimed_copy() {
     .await
     .unwrap();
     h.assert_capture_at_quota(&input).await;
+    mark_commit_copying(&mut commit, upload, object).await;
+    commit.commit().await.unwrap();
+
+    h.assert_capture_at_quota(&input).await;
+    assert_eq!(
+        states(&h, &[upload]).await,
+        vec![("copying".into(), "verifying".into())]
+    );
+}
+
+pub(super) async fn mark_commit_copying(
+    commit: &mut sqlx::PgConnection,
+    upload: Uuid,
+    object: Uuid,
+) {
     sqlx::query("UPDATE checklist.objects SET state='verifying' WHERE id=$1")
         .bind(object)
         .execute(&mut *commit)
@@ -130,16 +148,9 @@ async fn quota_reclaim_skips_the_commit_fence_and_the_claimed_copy() {
         .execute(&mut *commit)
         .await
         .unwrap();
-    commit.commit().await.unwrap();
-
-    h.assert_capture_at_quota(&input).await;
-    assert_eq!(
-        states(&h, &[upload]).await,
-        vec![("copying".into(), "verifying".into())]
-    );
 }
 
-fn capture(size: u64) -> Value {
+pub(super) fn capture(size: u64) -> Value {
     json!({"kind":"source_capture","name":"source.archive","task_id":"upload-ticket",
            "size":size,"sha256":Digest::hash(b"capture")})
 }
@@ -152,7 +163,7 @@ fn reserved() -> (String, String) {
     ("reserved".into(), "reserved".into())
 }
 
-async fn states(h: &Harness, uploads: &[Uuid]) -> Vec<(String, String)> {
+pub(super) async fn states(h: &Harness, uploads: &[Uuid]) -> Vec<(String, String)> {
     sqlx::query_as(
         "SELECT u.state,o.state FROM checklist.uploads u
          JOIN checklist.objects o ON o.id=u.object_id WHERE u.id=ANY($1)",

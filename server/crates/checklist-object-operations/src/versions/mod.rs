@@ -353,36 +353,32 @@ pub(crate) fn timestamp(value: OffsetDateTime) -> String {
 
 pub fn hash_text(digest: &[u8]) -> String {
     use std::fmt::Write;
-    digest
-        .iter()
-        .fold(String::with_capacity(digest.len() * 2), |mut text, byte| {
-            write!(text, "{byte:02x}").expect("write to string");
-            text
-        })
+    digest.iter().fold(String::with_capacity(digest.len() * 2), |mut text, byte| {
+        write!(text, "{byte:02x}").expect("write to string");
+        text
+    })
 }
 
 pub fn hash_bytes(digest: &str) -> Result<[u8; 32], Error> {
-    if digest.len() != 64
-        || !digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
+    if digest.len() != 64 || !digest.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
         return Err(Error::InvalidInput);
     }
     let mut bytes = [0; 32];
     for (i, value) in bytes.iter_mut().enumerate() {
-        *value =
-            u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).map_err(|_| Error::InvalidInput)?;
+        *value = u8::from_str_radix(&digest[i * 2..i * 2 + 2], 16).map_err(|_| Error::InvalidInput)?;
     }
     Ok(bytes)
 }
 
 pub async fn lock_series(db: &mut PgConnection, series: Uuid) -> Result<(), Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 43404))")
-        .bind(series.to_string())
-        .execute(db)
-        .await?;
+        .bind(series.to_string()).execute(db).await?;
     Ok(())
+}
+
+pub async fn try_lock_series(db: &mut PgConnection, series: Uuid) -> Result<bool, Error> {
+    Ok(sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 43404))")
+        .bind(series.to_string()).fetch_one(db).await?)
 }
 
 /// Acquire the ticket side of the cleanup/read/publication fence first.
@@ -391,18 +387,12 @@ pub async fn lock_ticket(
     project: &str,
     ticket: Option<&str>,
 ) -> Result<Option<i64>, Error> {
-    let Some(ticket) = ticket else {
-        return Ok(None);
-    };
+    let Some(ticket) = ticket else { return Ok(None); };
     let revision = sqlx::query_scalar::<_, i64>(
         "SELECT revision::bigint FROM checklist.tickets
          WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed FOR SHARE",
     )
-    .bind(project)
-    .bind(ticket)
-    .fetch_optional(db)
-    .await?
-    .ok_or(Error::Missing)?;
+    .bind(project).bind(ticket).fetch_optional(db).await?.ok_or(Error::Missing)?;
     Ok(Some(revision))
 }
 
