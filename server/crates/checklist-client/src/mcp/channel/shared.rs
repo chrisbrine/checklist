@@ -13,12 +13,7 @@ impl SharedEnrollment {
     pub fn new(enrolled: Enrollment, source: Option<Arc<dyn SourceCapture>>) -> Self {
         let refresh_at = refresh_deadline(&enrolled);
         let mcp = Mcp::new(enrolled.session.clone());
-        Self {
-            enrolled,
-            source,
-            mcp,
-            refresh_at,
-        }
+        Self { enrolled, source, mcp, refresh_at }
     }
 
     /// Enroll one conversation on a shared channel with optional local file staging.
@@ -29,12 +24,35 @@ impl SharedEnrollment {
         source: Option<Arc<dyn SourceCapture>>,
     ) -> Result<Self, Error> {
         let mut check = LiveBinding::new(source.as_ref(), verify);
-        let enrolled = machine.enroll(binding, &mut check).await?;
-        Ok(Self::new(enrolled, source))
+        Ok(Self::new(machine.enroll(binding, &mut check).await?, source))
     }
 
     pub fn expired(&self) -> bool {
         Instant::from_std(self.enrolled.expires_at) <= Instant::now()
+    }
+
+    pub(crate) fn refresh_due(&self) -> bool {
+        Instant::now() >= self.refresh_at
+    }
+
+    /// Refresh a resumed enrollment when due, keeping its authorization generation.
+    pub async fn refresh_if_due(
+        &mut self,
+        machine: &Machine,
+        verify: &mut impl AsyncFnMut(bool) -> io::Result<Option<Value>>,
+    ) -> Result<(), Error> {
+        if !self.refresh_due() {
+            return Ok(());
+        }
+        let binding = self.enrolled.binding.clone();
+        let mut check = LiveBinding::new(self.source.as_ref(), verify);
+        let refresh = machine.refresh_session(&mut self.enrolled, &binding, &mut check);
+        timeout(REFRESH_BUDGET, refresh)
+            .await
+            .map_err(|_| Error::Protocol("session refresh timed out"))??;
+        update_session(&mut self.mcp, &self.enrolled);
+        self.refresh_at = refresh_deadline(&self.enrolled);
+        Ok(())
     }
 
     pub async fn discover(
@@ -45,9 +63,7 @@ impl SharedEnrollment {
         let mut check = LiveBinding::new(self.source.as_ref(), verify);
         let discover = super::super::catalog::tool_definitions(&mut self.mcp, deadline, &mut check);
         let mut tools = timeout_at(deadline, discover).await.ok()?.ok()?;
-        if let Some(source) = &self.source
-            && source::source_enabled(&self.enrolled.binding, source.as_ref())
-        {
+        if self.source.as_ref().is_some_and(|s| source::source_enabled(&self.enrolled.binding, s.as_ref())) {
             tools.push(source::source_tool());
         }
         Some(tools)
@@ -98,14 +114,8 @@ impl SharedEnrollment {
             replay: requested_write_id(&request),
             deadline,
         };
-        io.exchange(
-            &mut self.mcp,
-            &binding,
-            (self.source.as_ref(), &mut verify),
-            request,
-            window,
-        )
-        .await
+        let auth = (self.source.as_ref(), &mut verify);
+        io.exchange(&mut self.mcp, &binding, auth, request, window).await
     }
 }
 
@@ -119,9 +129,7 @@ impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
         let mut renewal = pin!(renewal);
         match self.before_dispatch(id, deadline, &mut renewal).await? {
             BeforeDispatch::Cancelled => Ok(
-                match checklist_client_transport::frames::while_shim_idle(self.reader, renewal)
-                    .await
-                {
+                match checklist_client_transport::frames::while_shim_idle(self.reader, renewal).await {
                     Some(Ok(())) => BeforeDispatch::Cancelled,
                     Some(error) => BeforeDispatch::Finished(error),
                     None => BeforeDispatch::Closed,
@@ -132,11 +140,7 @@ impl<'a, R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin> BrokerIo<'a, R, W> {
     }
 
     pub fn new(reader: &'a mut R, writer: &'a mut W) -> Self {
-        Self {
-            reader,
-            writer,
-            buffer: Vec::new(),
-        }
+        Self { reader, writer, buffer: Vec::new() }
     }
 
     pub async fn next_request(&mut self) -> io::Result<Option<Value>> {

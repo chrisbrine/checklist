@@ -7,6 +7,7 @@
 
 use crate::catalog::Catalogs;
 use checklist_cli_capture::{MachineProof, SourceSigner};
+use checklist_cli_container_relay::SessionCache;
 use checklist_client::{
     commands::{Attestor, BrokerBinding, Installation, Machine, MachineHost, Server},
     transport::Trust,
@@ -101,6 +102,8 @@ pub(crate) struct MachineStore {
     rotation: tokio::sync::Mutex<Rotation>,
     /// The last tool catalog of each workspace, listed before a conversation enrolls.
     pub(crate) catalogs: Catalogs,
+    /// Verified conversation enrollments retained across channel reconnects.
+    pub(crate) sessions: SessionCache,
 }
 
 impl MachineStore {
@@ -126,6 +129,7 @@ impl MachineStore {
             pairing,
             rotation: tokio::sync::Mutex::new(rotation),
             catalogs: Catalogs::open(dir),
+            sessions: SessionCache::default(),
         })
     }
 

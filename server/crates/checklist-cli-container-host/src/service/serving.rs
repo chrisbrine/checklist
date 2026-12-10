@@ -4,6 +4,9 @@
 //! the other end of a socket pair. An issuer without stored machine state stays in
 //! diagnostics mode.
 
+mod reuse;
+use reuse::{ActiveSession, resume_or_enroll};
+
 use super::{Channel, diagnostics, workspace::Workspace};
 use crate::{
     Refusal,
@@ -15,7 +18,7 @@ use crate::{
     relay,
     staging::Stager,
 };
-use checklist_cli_container_relay::{Provider, Registration, Registry, Serving};
+use checklist_cli_container_relay::Registry;
 use checklist_cli_host::shim::{
     self,
     container::{run_diagnostics_on, run_on},
@@ -24,7 +27,7 @@ use checklist_cli_native_proof::desktop::NativeRecipient;
 use checklist_client::commands::{
     BrokerBinding, Machine,
     mcp::{
-        channel::{BeforeDispatch, BrokerIo, BrokerReply, SharedEnrollment, SourceCapture},
+        channel::{BeforeDispatch, BrokerIo, BrokerReply, SourceCapture},
         host_thread,
     },
 };
@@ -132,11 +135,9 @@ struct Sessions<'a> {
     registry: &'a Registry,
 }
 
-type EnrolledSession = (Uuid, Machine, SharedEnrollment, Option<Registration>);
-
 impl Host for Sessions<'_> {
     /// The registration drops with the session, when the channel ends or revokes it.
-    type Session = EnrolledSession;
+    type Session = ActiveSession;
 
     fn conversation(&self, request: &Value) -> Result<Uuid, Refusal> {
         if let Some(shared) = &self.workspace.shared {
@@ -198,12 +199,14 @@ impl Host for Sessions<'_> {
 
     async fn exchange(
         &mut self,
-        (conversation, machine, session, _): &mut Self::Session,
+        active: &mut Self::Session,
         io: &mut BrokerIo<'_, impl AsyncBufRead + Unpin, impl AsyncWrite + Unpin>,
         request: Value,
         deadline: Instant,
     ) -> io::Result<Option<BrokerReply>> {
-        let thread = *conversation;
+        let Some((thread, machine, session)) = active.parts() else {
+            return Ok(None);
+        };
         let verify = async |reenroll| self.current(thread, reenroll);
         let name = request["params"]["name"]
             .as_str()
@@ -220,6 +223,10 @@ impl Host for Sessions<'_> {
         }
         Ok(reply)
     }
+
+    fn revoke(&mut self, session: &mut Self::Session) {
+        session.revoke();
+    }
 }
 
 impl Sessions<'_> {
@@ -228,35 +235,9 @@ impl Sessions<'_> {
         machine: Machine,
         binding: &BrokerBinding,
         conversation: Uuid,
-    ) -> Option<(EnrolledSession, Vec<Value>)> {
-        let mut verify = async |reenroll| self.current(conversation, reenroll);
-        let source = stager(self.channel, self.workspace, self.store, conversation);
-        let Ok(mut session) =
-            SharedEnrollment::enroll(&machine, binding, &mut verify, source).await
-        else {
-            return None;
-        };
-        let schemas = session.discover(&mut verify).await?;
-        self.store.catalogs.remember(&self.workspace.path, &schemas);
-        let registration = NativeRecipient::enrolled(&session.enrolled).map(|recipient| {
-            let channel = self.channel;
-            let (shim_pid, provider_pid) = (channel.shim.0, channel.parent.0);
-            let serving = Serving {
-                shim_pid,
-                provider_pid,
-                provider_start: channel.parent.1.start,
-                container_id: channel.container.id.clone(),
-                t3_container: channel.container.name == "t3code",
-                provider: match channel.provider {
-                    ProviderKind::Claude => Provider::Claude,
-                    ProviderKind::Codex => Provider::Codex,
-                    ProviderKind::Gemini => Provider::Gemini,
-                },
-                generation: recipient.generation,
-            };
-            self.registry.register(recipient.session, serving)
-        });
-        Some(((conversation, machine, session, registration), schemas))
+    ) -> Option<(ActiveSession, Vec<Value>)> {
+        let verify = async |reenroll| self.current(conversation, reenroll);
+        resume_or_enroll(self, machine, binding, conversation, verify).await
     }
 
     /// Recheck the same thread and root before each server request and dispatch.

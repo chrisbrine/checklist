@@ -64,6 +64,9 @@ pub(crate) trait Host {
         request: Value,
         deadline: Instant,
     ) -> io::Result<Option<BrokerReply>>;
+
+    /// Mark an enrolled session as revoked so it is not reused on later channels.
+    fn revoke(&mut self, _session: &mut Self::Session) {}
 }
 
 struct Enrolled<S> {
@@ -156,6 +159,7 @@ async fn call<H: Host>(
         .as_ref()
         .is_some_and(|(_, disposition)| *disposition == Disposition::Revoked)
     {
+        host.revoke(&mut entry.session);
         enrolled.remove(&conversation);
     }
     Ok(reply)

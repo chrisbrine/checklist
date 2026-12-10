@@ -396,9 +396,7 @@ fn request_timeout(id: Value, command: Option<Uuid>) -> Value {
 }
 
 fn refresh_deadline(enrolled: &Enrollment) -> Instant {
-    let expires = Instant::from_std(enrolled.expires_at);
-    let lead = (expires.saturating_duration_since(Instant::now()) / 2).min(Duration::from_secs(60));
-    expires - lead
+    Instant::from_std(enrolled.refresh_at)
 }
 
 async fn renew(

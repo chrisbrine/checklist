@@ -13,8 +13,10 @@ mod consumer;
 mod hint;
 mod pickup;
 mod registry;
+mod session_cache;
 mod t3;
 
 pub use consumer::{MachineSource, spawn};
 pub use registry::{Provider, Registration, Registry, Serving};
+pub use session_cache::{SessionCache, SessionKey};
 pub use t3::ProcessProbe;

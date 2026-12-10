@@ -12,9 +12,11 @@ struct Fake {
     refuse: bool,
     hide_catalog: bool,
     cancel_enroll: bool,
+    revoke_exchange: bool,
     git: bool,
     stored: Vec<Value>,
     enrolls: Vec<Uuid>,
+    revoked: Vec<Uuid>,
     exchanges: usize,
 }
 
@@ -77,8 +79,28 @@ impl Host for Fake {
     ) -> io::Result<Option<BrokerReply>> {
         self.exchanges += 1;
         let reply = json!({"jsonrpc":"2.0","id":request["id"],"result":{"conversation":session}});
-        Ok(Some((reply, Disposition::Continue)))
+        let disposition = if self.revoke_exchange {
+            Disposition::Revoked
+        } else {
+            Disposition::Continue
+        };
+        Ok(Some((reply, disposition)))
     }
+
+    fn revoke(&mut self, session: &mut Uuid) {
+        self.revoked.push(*session);
+    }
+}
+
+#[tokio::test]
+async fn revoked_exchange_notifies_host_before_dropping_session() {
+    let mut host = Fake {
+        revoke_exchange: true,
+        ..Fake::default()
+    };
+    let replies = drive(&mut host, vec![request(1, "tools/call", Some(A))]).await;
+    assert_eq!(replies.len(), 1);
+    assert_eq!(host.revoked, vec![Uuid::parse_str(A).unwrap()]);
 }
 
 #[tokio::test]

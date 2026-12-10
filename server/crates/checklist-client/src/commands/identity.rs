@@ -15,7 +15,7 @@ use checklist_domain::identity::{Audience, Envelope, decode_secret, encode_secre
 use reqwest::{Method, RequestBuilder, header};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 use uuid::Uuid;
 
 const HOST_HEADER: &str = "checklist-host";
@@ -68,20 +68,8 @@ pub struct Machine {
     host: Option<header::HeaderValue>,
 }
 
-pub struct Enrollment {
-    pub session: Session,
-    pub expires_at: Instant,
-    issuer_id: String,
-    generation: String,
-    refresh: Option<String>,
-    pub(crate) binding: BrokerBinding,
-}
-
-impl Enrollment {
-    pub fn recipient_identity(&self) -> (&str, &str) {
-        (&self.issuer_id, &self.generation)
-    }
-}
+mod enrollment;
+pub use enrollment::Enrollment;
 
 impl Machine {
     /// Pair with a code supplied on the trusted supervisor's private channel.
@@ -99,41 +87,24 @@ impl Machine {
         let approval = super::canonical_id(approval_id)?;
         decode_secret::<32>(code).map_err(|_| Error::Invalid("invalid machine pairing code"))?;
         let payload = json!({"approval_id":approval, "code":code, "public_key":key.public_key()});
-        let start = server.request(
-            Method::POST,
-            &["v1", "auth", "machines", "pair", "challenge"],
-        );
+        let start = server.request(Method::POST, &["v1", "auth", "machines", "pair", "challenge"]);
         let challenge: Challenge = read_success(with_json(start, &payload)?).await?;
-        check_challenge(
-            &server,
-            installation,
-            &challenge,
-            "machine_pair",
-            "POST /v1/auth/machines/pair",
-        )?;
+        check_challenge(&server, installation, &challenge, "machine_pair", "POST /v1/auth/machines/pair")?;
         if challenge.approval_id != Some(approval) {
             return Err(Error::Protocol("machine pairing approval mismatch"));
         }
         let challenge_id = challenge.envelope.challenge_id;
-        let issuer = challenge.envelope.issuer_id.clone();
-        let generation = challenge.envelope.issuer_generation.clone();
+        let (issuer, generation) = (challenge.envelope.issuer_id.clone(), challenge.envelope.issuer_generation.clone());
         let (command_id, signature) = key.sign(challenge.envelope)?;
         let mut payload = payload;
         payload["challenge_id"] = json!(challenge_id);
         payload["command_id"] = json!(command_id);
         payload["signature"] = json!(signature);
-        let finish = server.request(Method::POST, &["v1", "auth", "machines", "pair"]);
-        let finish = with_json(finish, &payload)?;
+        let finish = with_json(server.request(Method::POST, &["v1", "auth", "machines", "pair"]), &payload)?;
         before_finish(command_id)?;
         let credentials: Credentials = read_success(finish).await?;
         credentials.validate(Audience::Machine, Some((&issuer, &generation)))?;
-        Ok(Self {
-            server,
-            installation,
-            key,
-            credentials: Some(credentials),
-            host: None,
-        })
+        Ok(Self { server, installation, key, credentials: Some(credentials), host: None })
     }
 
     /// Resume credentials restored by a trusted supervisor for the same installation.
@@ -148,13 +119,7 @@ impl Machine {
         let credentials: Credentials = serde_json::from_value(credentials)
             .map_err(|_| Error::Invalid("invalid machine enrollment"))?;
         credentials.validate(Audience::Machine, None)?;
-        Ok(Self {
-            server,
-            installation,
-            key,
-            credentials: Some(credentials),
-            host: None,
-        })
+        Ok(Self { server, installation, key, credentials: Some(credentials), host: None })
     }
 
     /// Set display metadata supplied by the trusted machine supervisor.
@@ -252,36 +217,20 @@ impl Machine {
         expected: Option<(&str, &str)>,
     ) -> Result<Enrollment, Error> {
         credentials.validate(Audience::Agent, expected)?;
-        Ok(Enrollment {
-            session: self
-                .server
-                .session(self.origin(), &credentials.access_token)?,
-            expires_at: Instant::now() + Duration::from_secs(credentials.expires_in),
-            issuer_id: credentials.issuer_id,
-            generation: credentials.issuer_generation,
-            refresh: Some(credentials.refresh_token),
-            binding: binding.clone(),
-        })
+        let session = self.server.session(self.origin(), &credentials.access_token)?;
+        let tokens = (credentials.issuer_id, credentials.issuer_generation, credentials.refresh_token);
+        Ok(Enrollment::new(session, credentials.expires_in, tokens, binding.clone()))
     }
 
     /// Single-flight rotation. A failed finish disables reuse of the old refresh token.
     pub async fn refresh(&mut self) -> Result<(), Error> {
-        let credentials = self.credential()?;
+        let c = self.credential()?;
         let (finish, body) = self
-            .refresh_request(
-                "machine",
-                &credentials.issuer_id,
-                &credentials.issuer_generation,
-                &credentials.refresh_token,
-                None,
-            )
+            .refresh_request("machine", &c.issuer_id, &c.issuer_generation, &c.refresh_token, None)
             .await?;
         let previous = self.credentials.take().expect("active credential");
         let next: Credentials = read_success(with_json(self.report_host(finish), &body)?).await?;
-        next.validate(
-            Audience::Machine,
-            Some((&previous.issuer_id, &previous.issuer_generation)),
-        )?;
+        next.validate(Audience::Machine, Some((&previous.issuer_id, &previous.issuer_generation)))?;
         self.credentials = Some(next);
         Ok(())
     }
@@ -437,9 +386,8 @@ fn check_challenge(
     purpose: &str,
     method: &str,
 ) -> Result<(), Error> {
-    let envelope = &challenge.envelope;
-    server.check_origin(&envelope.origin)?;
-    if !installation.accepts_challenge(envelope, purpose, method) {
+    server.check_origin(&challenge.envelope.origin)?;
+    if !installation.accepts_challenge(&challenge.envelope, purpose, method) {
         return Err(Error::Protocol("authentication challenge binding mismatch"));
     }
     Ok(())
