@@ -5,6 +5,8 @@
 mod git;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod paths;
+#[cfg(target_os = "linux")]
+mod provenance;
 #[cfg(any(target_os = "linux", test))]
 mod registration;
 #[cfg(target_os = "linux")]
@@ -13,6 +15,8 @@ mod snapshot;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod workspace;
 
+#[cfg(target_os = "linux")]
+pub use provenance::{is_broker_attachment, mark_broker_attachment};
 #[cfg(target_os = "linux")]
 pub use snapshot::{CapturedSource, stage, stage_into};
 #[cfg(any(target_os = "linux", target_os = "macos"))]

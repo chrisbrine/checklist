@@ -1,9 +1,9 @@
 use super::{
     git::Git,
     paths::{Leaf, Observation, refused, relative},
+    provenance::{insert_untracked, is_broker_attachment},
     workspace::{BoundWorkspace, unnamed_stage},
 };
-use checklist_client::commands::mcp::channel::is_workspace_attachment;
 use ring::digest::{Context, SHA256, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -178,17 +178,12 @@ fn scan(
     let mut paths = BTreeMap::new();
     if let Some(base) = &base_revision {
         let tree = git.run(root, &["ls-tree", "-rz", base])?;
-        tracked(&mut paths, &tree, false)?;
+        tracked(root, &mut paths, &tree, false)?;
     }
     let index = git.run(root, &["ls-files", "--stage", "-z"])?;
-    tracked(&mut paths, &index, true)?;
+    tracked(root, &mut paths, &index, true)?;
     let untracked = git.run(root, &["ls-files", "--others", "--exclude-standard", "-z"])?;
-    for path in records(&untracked)?
-        .into_iter()
-        .filter(|path| !is_workspace_attachment(path))
-    {
-        paths.insert(path, false);
-    }
+    insert_untracked(root, &mut paths, records(&untracked)?)?;
     let mut additional_paths = BTreeSet::new();
     for path in additional {
         paths.insert(path.clone(), false);
@@ -283,14 +278,13 @@ fn records(output: &[u8]) -> io::Result<impl Iterator<Item = String>> {
     Ok(parts.into_iter().map(str::to_owned))
 }
 
-fn tracked(paths: &mut BTreeMap<String, bool>, output: &[u8], stage: bool) -> io::Result<()> {
-    for entry in records(output)? {
+type Paths = BTreeMap<String, bool>;
+
+fn tracked(root: &File, out: &mut Paths, raw: &[u8], stage: bool) -> io::Result<()> {
+    for entry in records(raw)? {
         let (meta, path) = entry
             .split_once('\t')
             .ok_or_else(|| refused("SOURCE_GIT_FAILED"))?;
-        if is_workspace_attachment(path) {
-            continue;
-        }
         let mode = meta.split_ascii_whitespace().next();
         if mode == Some("160000") || !matches!(mode, Some("100644" | "100755" | "120000")) {
             return Err(refused("SOURCE_UNSUPPORTED_ENTRY"));
@@ -299,7 +293,9 @@ fn tracked(paths: &mut BTreeMap<String, bool>, output: &[u8], stage: bool) -> io
             return Err(refused("SOURCE_UNSUPPORTED_ENTRY"));
         }
         relative(path)?;
-        paths.insert(path.to_owned(), true);
+        if !is_broker_attachment(root, path)? {
+            out.insert(path.to_owned(), true);
+        }
     }
     Ok(())
 }

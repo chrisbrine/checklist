@@ -2,6 +2,7 @@
 
 use super::{Job, Report, WORKSPACE_FD, access, spawn, unnamed_output, wait};
 use crate::contained::descriptor_path;
+use checklist_cli_capture::mark_broker_attachment;
 use checklist_client::commands::mcp::channel::WORKSPACE_ATTACHMENT_PREFIX;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -83,6 +84,7 @@ fn receive(workspace: &OwnedFd, request: &Request, socket: &mut impl Read) -> io
         return Err(access());
     }
     file.sync_data()?;
+    mark_broker_attachment(&file, request.id)?;
     publish(workspace, &file, request.id)
 }
 
@@ -129,6 +131,8 @@ mod tests {
         assert!(!path.exists());
         receive(&workspace, &request, &mut b"data\x01".as_slice()).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"data");
+        let root = File::open(&fixture.workspace).unwrap();
+        assert!(checklist_cli_capture::is_broker_attachment(&root, &name(request.id)).unwrap());
         assert_eq!(
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
