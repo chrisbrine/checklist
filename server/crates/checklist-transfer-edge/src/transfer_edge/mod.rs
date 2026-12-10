@@ -1,6 +1,7 @@
 //! Serving edge and dedicated client-facing guard. They share one admission in
 //! one process, have no inter-hop network queue, and fence each handoff separately.
 mod db;
+mod download;
 mod http;
 #[cfg(target_os = "linux")]
 mod listener;
@@ -23,7 +24,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::AsyncReadExt,
     net::TcpStream,
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, timeout_at},
@@ -311,77 +311,5 @@ impl Pipe<'_> {
         self.flush_client(client).await?;
         self.wait(client.socket.wait_drained(Drain::CloseNotify))
             .await
-    }
-
-    async fn send_download(
-        &self,
-        garage: &mut Socket,
-        client: &mut Client,
-        headers: &[u8],
-        trailing: &[u8],
-    ) -> Result<(), Error> {
-        let bytes = self.admission.grant.bytes;
-        if trailing.len() as u64 > bytes {
-            return self
-                .to_client(client, client_response(Error::Backend))
-                .await;
-        }
-        if bytes == 0 {
-            return match self.expect_eof(garage).await {
-                Ok(()) => self.to_client(client, headers).await,
-                Err(Error::Integrity) => {
-                    self.to_client(client, client_response(Error::Backend))
-                        .await
-                }
-                Err(err) => Err(err),
-            };
-        }
-        self.to_client(client, headers).await?;
-        self.download(garage, client, trailing).await
-    }
-
-    async fn download(
-        &self,
-        garage: &mut Socket,
-        client: &mut Client,
-        initial: &[u8],
-    ) -> Result<(), Error> {
-        let mut remaining = self.admission.grant.bytes;
-        if initial.len() as u64 > remaining {
-            return Err(Error::Integrity);
-        }
-        remaining -= initial.len() as u64;
-        if remaining == 0 {
-            self.expect_eof(garage).await?;
-            return self.to_client(client, initial).await;
-        }
-        self.to_client(client, initial).await?;
-        let mut buf = [0u8; CHUNK_BYTES];
-        loop {
-            let n = self
-                .wait(async { garage.read(&mut buf).await.map_err(|_| Error::Backend) })
-                .await?;
-            if n == 0 || n as u64 > remaining {
-                return Err(Error::Integrity);
-            }
-            remaining -= n as u64;
-            if remaining == 0 {
-                self.expect_eof(garage).await?;
-                return self.to_client(client, &buf[..n]).await;
-            }
-            self.to_client(client, &buf[..n]).await?;
-        }
-    }
-
-    async fn expect_eof(&self, garage: &mut Socket) -> Result<(), Error> {
-        let mut extra = [0];
-        let count = self
-            .wait(async { garage.read(&mut extra).await.map_err(|_| Error::Backend) })
-            .await?;
-        if count == 0 {
-            Ok(())
-        } else {
-            Err(Error::Integrity)
-        }
     }
 }

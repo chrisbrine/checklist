@@ -39,30 +39,15 @@ pub(super) struct Socket {
 }
 
 impl Socket {
-    pub(super) fn new(stream: TcpStream) -> Result<Self, Error> {
-        Self::with_output_limit(stream, SOCKET_BYTES)
-    }
-
+    pub(super) fn new(stream: TcpStream) -> Result<Self, Error> { Self::with_output_limit(stream, SOCKET_BYTES) }
     pub(super) fn garage(stream: TcpStream, put: bool) -> Result<Self, Error> {
-        let limit = if put {
-            GARAGE_PUT_PENDING
-        } else {
-            SOCKET_BYTES
-        };
-        Self::with_output_limit(stream, limit)
+        Self::with_output_limit(stream, if put { GARAGE_PUT_PENDING } else { SOCKET_BYTES })
     }
 
     fn with_output_limit(stream: TcpStream, output_limit: usize) -> Result<Self, Error> {
         stream.set_nodelay(true).map_err(|_| Error::Closed)?;
-        let socket = Self {
-            stream,
-            output_limit,
-        };
-        set_socket(
-            socket.fd(),
-            libc::SO_SNDBUF,
-            &((output_limit / 2) as libc::c_int),
-        )?;
+        let socket = Self { stream, output_limit };
+        set_socket(socket.fd(), libc::SO_SNDBUF, &((output_limit / 2) as libc::c_int))?;
         // Arm abortive close before the first possible socket send. An authority
         // failure, timeout or lost task can then discard unsent data on drop.
         socket.linger(true)?;
@@ -85,13 +70,24 @@ impl Socket {
     fn fd(&self) -> RawFd {
         self.stream.as_raw_fd()
     }
-
     fn pending(&self) -> Result<usize, Error> {
         pending(self.fd())
     }
-
     pub(super) async fn wait_output(&self) -> Result<(), Error> {
         self.wait_output_for(TLS_BYTES).await
+    }
+    pub(super) fn has_output_room(&self) -> Result<bool, Error> {
+        Ok(self.pending()? <= self.output_limit.saturating_sub(TLS_BYTES))
+    }
+    pub(super) async fn wait_readable(&self) -> Result<(), Error> {
+        self.stream.readable().await.map_err(|_| Error::Backend)
+    }
+    pub(super) fn try_read(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+        match self.stream.try_read(buf) {
+            Ok(n) => Ok(Some(n)),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(None),
+            Err(_) => Err(Error::Backend),
+        }
     }
 
     pub(super) async fn wait_output_for(&self, bytes: usize) -> Result<(), Error> {
