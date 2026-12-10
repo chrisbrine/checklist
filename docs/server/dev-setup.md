@@ -100,6 +100,14 @@ In the 2E Nalgrove amd64 benchmark, a one-line server edit took 12.88 s with a
 warm target cache and 29.25 s with a fresh target cache seeded with prebuilt
 dependencies. Those figures apply to the previous Dockerfile. The current
 release build keeps Cargo artifacts across manifest and lockfile changes.
+The Linux release build enables incremental compilation, disables link-time
+optimization (`lto = "off"`), and compiles workspace crates at `opt-level = 1`
+while keeping external dependencies at `opt-level = 3`. The Dockerfile defaults to
+16 Cargo jobs on Nalgrove; pass `--build-arg CHECKLIST_RELEASE_JOBS=4` on a
+smaller host. On Nalgrove amd64 with a warm cache, a one-line `checklist-server`
+edit takes about 12 s and a `checklist-store-core` edit rebuilding 38 crates
+takes about 34 s, keeping static linking (`readelf` checks) and `COPY --link`
+export layers.
 
 ## Start the local HTTPS bundle
 
@@ -270,6 +278,8 @@ stable SQLx does not track these files in Cargo's dependency information.
 The `binaries` target builds the server and CLI and exports them stripped to
 `target/linux/<arch>/` through the script. The `fix35-binaries` target exports
 the stripped server and transfer edge at the root of the export directory.
+Each binary uses a `COPY --link` export layer so an unchanged binary reuses its
+export layer.
 Only `fix35-binaries` runs the extra stage that builds the transfer edge. That
 stage uses the same workspace and registry caches. For deploy prep that uses
 `.next.Dockerfile`, copy the reviewed `server/Dockerfile` into the frozen server

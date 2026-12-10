@@ -13,6 +13,16 @@ RUN set -eu; \
     printf '%s\n' "$target" > /rust-target
 
 FROM toolchain AS build
+ARG CHECKLIST_RELEASE_JOBS=16
+COPY <<'TOML' /release-profile.toml
+[profile.release]
+opt-level = 1
+incremental = true
+lto = "off"
+
+[profile.release.package."*"]
+opt-level = 3
+TOML
 COPY Cargo.toml Cargo.lock rust-toolchain.toml /build-input/
 COPY crates/ /build-input/crates/
 COPY .sqlx/ /build-input/.sqlx/
@@ -23,7 +33,7 @@ RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/l
     set -eu; \
     sh /usr/local/bin/sync-linux-build-input; \
     target="$(cat /rust-target)"; \
-    cargo build --locked --release --jobs 4 \
+    cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
         --target "$target" --bin checklist-server --bin checklist; \
     mkdir /artifacts; \
     for binary in checklist-server checklist; do \
@@ -38,16 +48,17 @@ RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/l
     done
 
 FROM scratch AS binaries
-COPY --from=build /artifacts/checklist-server /checklist-server
-COPY --from=build /artifacts/checklist /checklist
+COPY --link --from=build /artifacts/checklist-server /checklist-server
+COPY --link --from=build /artifacts/checklist /checklist
 
 FROM build AS transfer-edge-build
+ARG CHECKLIST_RELEASE_JOBS=16
 RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=checklist-release-workspace-${TARGETARCH},target=/workspace,sharing=locked \
     set -eu; \
     sh /usr/local/bin/sync-linux-build-input; \
     target="$(cat /rust-target)"; \
-    cargo build --locked --release --jobs 4 \
+    cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
         --target "$target" --bin checklist-transfer-edge; \
     source="target/$target/release/checklist-transfer-edge"; \
     program_headers="$(readelf -lW "$source")"; \
@@ -59,8 +70,8 @@ RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/l
     install -s "$source" /artifacts/checklist-transfer-edge
 
 FROM scratch AS fix35-binaries
-COPY --from=build /artifacts/checklist-server /checklist-server
-COPY --from=transfer-edge-build /artifacts/checklist-transfer-edge /checklist-transfer-edge
+COPY --link --from=build /artifacts/checklist-server /checklist-server
+COPY --link --from=transfer-edge-build /artifacts/checklist-transfer-edge /checklist-transfer-edge
 
 FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates

@@ -1,12 +1,13 @@
 
 FROM build AS server-base-test-build
+ARG CHECKLIST_RELEASE_JOBS=16
 RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
     --mount=type=cache,id=checklist-release-workspace-${TARGETARCH},target=/workspace,sharing=locked \
     set -eu; \
     sh /usr/local/bin/sync-linux-build-input; \
     target="$(cat /rust-target)"; \
     messages=/tmp/server-base-test.json; \
-    cargo test --locked --release --jobs 4 \
+    cargo --config /release-profile.toml test --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
         --target "$target" -p checklist-difftest --test server_base --no-run \
         --message-format=json-render-diagnostics > "$messages"; \
     binary="$(awk -F '"executable":"' '/"name":"server_base"/ && NF == 2 {split($2, parts, "\""); print parts[1]}' "$messages")"; \
@@ -20,4 +21,4 @@ RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/l
     install -s "$binary" /artifacts/server_base
 
 FROM binaries AS binaries-with-server-base-test
-COPY --from=server-base-test-build /artifacts/server_base /server_base
+COPY --link --from=server-base-test-build /artifacts/server_base /server_base
