@@ -7,6 +7,7 @@ use checklist_client::commands::{
 };
 use serde_json::Value;
 use std::{io, sync::Arc};
+use tokio::sync::OwnedMutexGuard;
 use uuid::Uuid;
 
 /// Active conversation session on one admitted channel. Returns its verified
@@ -19,6 +20,8 @@ pub struct ActiveSession {
     sessions: Arc<SessionCache>,
     key: SessionKey,
     revoked: bool,
+    // Released AFTER `Drop::drop` returns the enrollment to `SessionCache`.
+    _ro_lease: Option<OwnedMutexGuard<()>>,
 }
 
 impl ActiveSession {
@@ -70,6 +73,7 @@ pub async fn resume_or_enroll(
         catalogs,
         key,
     } = target;
+    let ro_lease = sessions.acquire_read_only_lease(&key).await;
     let (workspace, _, conversation) = key.clone();
     let (session, schemas) =
         match try_resume(&machine, &sessions, &key, binding, &mut verify, &make_source).await {
@@ -93,6 +97,7 @@ pub async fn resume_or_enroll(
         sessions,
         key,
         revoked: false,
+        _ro_lease: ro_lease,
     };
     Some((active, schemas))
 }

@@ -9,7 +9,7 @@ checklist-client = { path = "../checklist-client" }
 serde.workspace = true
 serde_json.workspace = true
 time = { workspace = true, features = ["parsing"] }
-tokio = { workspace = true, features = ["process"] }
+tokio = { workspace = true, features = ["process", "sync"] }
 uuid.workspace = true
 
 [lints]
@@ -17,4 +17,5 @@ workspace = true
 
 [dev-dependencies]
 time = { workspace = true, features = ["formatting"] }
+tokio = { workspace = true, features = ["rt", "macros"] }
 reqwest.workspace = true

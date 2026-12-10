@@ -5,7 +5,11 @@
 //! the latest rotated enrollment; revoked or refresh-interrupted sessions are dropped.
 
 use checklist_client::commands::{BrokerBinding, Enrollment};
-use std::{collections::BTreeMap, sync::Mutex};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex, Weak},
+};
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
 const MAX_CACHED_SESSIONS: usize = 128;
@@ -91,23 +95,49 @@ impl<T: ReusableSession> Cache<T> {
 }
 
 /// Exclusive per-issuer enrollment cache shared across channels.
-pub struct SessionCache(Cache<Enrollment>);
+pub struct SessionCache {
+    cache: Cache<Enrollment>,
+    ro_locks: Mutex<BTreeMap<SessionKey, Weak<AsyncMutex<()>>>>,
+}
 
 impl Default for SessionCache {
     fn default() -> Self {
-        Self(Cache::with_limit(MAX_CACHED_SESSIONS))
+        Self {
+            cache: Cache::with_limit(MAX_CACHED_SESSIONS),
+            ro_locks: Mutex::new(BTreeMap::new()),
+        }
     }
 }
 
 impl SessionCache {
     /// Check out a cached enrollment whose binding matches and refresh token is intact.
     pub fn take(&self, key: &SessionKey, expected: &BrokerBinding) -> Option<Enrollment> {
-        self.0.take(key, expected)
+        self.cache.take(key, expected)
     }
 
     /// Return a valid enrollment when its channel closes normally.
     pub fn put(&self, key: SessionKey, session: Enrollment) {
-        self.0.put(key, session);
+        self.cache.put(key, session);
+    }
+
+    /// Serialize read-only CLI channels sharing the same deterministic `:ro` key so
+    /// concurrent invocations reuse one enrolled session instead of racing on enrollment.
+    pub async fn acquire_read_only_lease(&self, key: &SessionKey) -> Option<OwnedMutexGuard<()>> {
+        if !key.1.ends_with(":ro") {
+            return None;
+        }
+        let lock = {
+            let mut locks = self.ro_locks.lock().ok()?;
+            locks.retain(|_, weak| weak.strong_count() > 0);
+            if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
+                existing
+            } else {
+                let fresh = Arc::new(AsyncMutex::new(()));
+                locks.insert(key.clone(), Arc::downgrade(&fresh));
+                fresh
+            }
+        };
+        Some(lock.lock_owned().await)
     }
 }
 
@@ -211,5 +241,28 @@ mod tests {
         assert!(cache.take(&k1, &binding(c1, "full")).is_none());
         assert!(cache.take(&k2, &binding(c2, "full")).is_some());
         assert!(cache.take(&k3, &binding(c3, "full")).is_some());
+    }
+
+    #[tokio::test]
+    async fn read_only_lease_serializes_same_key_and_skips_persistent_channels() {
+        let cache = Arc::new(SessionCache::default());
+        let conv = Uuid::new_v4();
+        let rw_key = ("/workspaces/app".into(), "claude_container".into(), conv);
+        let ro_key = ("/workspaces/app".into(), "claude_container:ro".into(), conv);
+        assert!(cache.acquire_read_only_lease(&rw_key).await.is_none());
+
+        let first = cache.acquire_read_only_lease(&ro_key).await.unwrap();
+        let second_cache = Arc::clone(&cache);
+        let second_key = ro_key.clone();
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        let waiter = tokio::spawn(async move {
+            let _guard = second_cache.acquire_read_only_lease(&second_key).await.unwrap();
+            let _ = tx.send(());
+        });
+        tokio::task::yield_now().await;
+        assert!(rx.try_recv().is_err(), "second :ro caller must wait for first lease");
+        drop(first);
+        rx.await.unwrap();
+        waiter.await.unwrap();
     }
 }
