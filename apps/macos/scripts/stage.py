@@ -31,8 +31,8 @@ PERMIT_KEYS = {
 PERMIT_FIELDS = {"id", "intent_sha256", "owner_issuer", "authority_epoch"}
 
 
-def run(*args):
-    return subprocess.run(args, check=True, capture_output=True, timeout=30, cwd=PACKAGE)
+def run(*args, lock_fds=()):
+    return subprocess.run(args, check=True, capture_output=True, timeout=30, cwd=PACKAGE, pass_fds=lock_fds)
 
 
 def signing_identity():
@@ -201,14 +201,14 @@ def stage(args):
                   "-Xswiftc", "-warnings-as-errors", "--product", "ChecklistApp"]
     assembly = None
     try:
-        with swift_lane(LANE):
+        with swift_lane(LANE) as lock_fds:
             before = sources()
-            bin_path = run(*invocation, "--show-bin-path")
+            bin_path = run(*invocation, "--show-bin-path", lock_fds=lock_fds)
             products = Path(bin_path.stdout.decode().strip()).resolve()
             if not products.is_relative_to(LANE.resolve()):
                 raise ValueError("SwiftPM's product directory is outside the fixed Swift workspace")
             binary = products / "ChecklistApp"
-            exit_code = run_bounded(300, invocation, cwd=PACKAGE)
+            exit_code = run_bounded(300, invocation, cwd=PACKAGE, lock_fds=lock_fds)
             if exit_code:
                 raise subprocess.CalledProcessError(exit_code, invocation)
             if not stat.S_ISREG(binary.lstat().st_mode):

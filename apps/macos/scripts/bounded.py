@@ -21,12 +21,16 @@ def swift_lane(lane):
             fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise ValueError("Another Swift command owns the build lane; retry after it exits") from None
-        yield
+        # A build in its own process group must keep the lane if its caller dies.
+        descriptors = [lock.fileno()]
+        if deployment := os.environ.get("FLEET_CHECKLIST_MAC_LEASE_FD"):
+            descriptors.append(int(deployment))
+        yield tuple(descriptors)
 
 
-def run_bounded(timeout, command, *, cwd=None):
+def run_bounded(timeout, command, *, cwd=None, lock_fds=()):
     started = time.monotonic()
-    process = subprocess.Popen(command, cwd=cwd, start_new_session=True)
+    process = subprocess.Popen(command, cwd=cwd, start_new_session=True, pass_fds=lock_fds)
     try:
         return process.wait(timeout=timeout)
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
@@ -47,8 +51,8 @@ def main():
     timeout = float(sys.argv[1])
     command = sys.argv[2:]
     try:
-        with swift_lane(LANE):
-            return run_bounded(timeout, command)
+        with swift_lane(LANE) as lock_fds:
+            return run_bounded(timeout, command, lock_fds=lock_fds)
     except ValueError as error:
         print(error, file=sys.stderr)
         return 1

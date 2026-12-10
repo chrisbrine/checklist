@@ -29,15 +29,25 @@ if [[ -n "$permits_local" && ! -f "$permits_local" ]]; then
     exit 1
 fi
 
-# Fixed warm build folder on adama so SwiftPM keeps its incremental build graph warm.
-mac_build_rel='Library/Caches/ChecklistBuild/repo'
+if ((check_only == 0)); then
+    git_dir="$(git -C "$repo_root" rev-parse --path-format=absolute --git-common-dir)"
+    exec {signing_lock}>>"$git_dir/checklist-mac-signing.lock"
+    flock -n "$signing_lock" || { echo 'Another Checklist signed deployment is active' >&2; exit 1; }
+fi
 
 tmp_export="$(mktemp -d /tmp/checklist-mac-export.XXXXXX)"
-mac_permits=""
+remote_export=""
 cleanup() {
-    rm -rf "$tmp_export"
-    if [[ -n "$mac_permits" ]]; then
-        ssh adama "mv $(printf '%q' "$mac_permits") \"\$HOME/.Trash/\" 2>/dev/null || true" || true
+    local result=$?
+    mv -- "$tmp_export" "$repo_root/../.trash/" || printf 'Retained temporary export %s\n' "$tmp_export" >&2
+    if ((result != 0)) && [[ -n "$remote_export" ]]; then
+        local incoming lease
+        incoming="$(printf '%q' "$remote_export")"
+        lease="$(printf '%q' "$remote_export/.lease")"
+        ssh -o ConnectTimeout=5 adama "if [[ -d $incoming ]] &&
+            ! /usr/bin/lockf -s -k -t 3 $lease bash -c '[[ ! -d \"\$1\" ]] || mv \"\$1\" \"\$HOME/.Trash/\"' _ $incoming; then
+            [[ ! -d $incoming ]]; fi" ||
+            printf 'Could not retire Mac deployment inputs at %s\n' "$remote_export" >&2
     fi
 }
 trap cleanup EXIT
@@ -45,47 +55,29 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+mkdir "$tmp_export/source"
 git -C "$repo_root" archive --format=tar "$sha" \
     apps/macos Resources/AppIcon.icns script/retire_old_bundles.py script/publication_lock.py \
     server/crates/checklist-difftest/src/move_verify |
-    tar -xf - -C "$tmp_export"
+    tar -xf - -C "$tmp_export/source"
+driver="$tmp_export/source/apps/macos/scripts/deploy_mac_remote.sh"
+if [[ ! -f "$driver" ]]; then
+    driver="$script_dir/deploy_mac_remote.sh"
+fi
+cp "$driver" "$tmp_export/run.sh"
+printf 'Mac deploy driver SHA-256 %s\n' "$(sha256sum "$tmp_export/run.sh" | cut -d' ' -f1)"
 
-ssh adama "mkdir -p \"\$HOME/$mac_build_rel\""
-
-# Content-based rsync keeps timestamps of unchanged files so SwiftPM does not recompile modules.
-rsync -rlc --delete \
-    --exclude='/apps/macos/.build/' \
-    --exclude='/.local/' \
-    "$tmp_export/" "adama:$mac_build_rel/"
-
-printf 'Synced commit %s to adama:~/%s\n' "$sha" "$mac_build_rel"
-
-# Step 1: Unsigned Swift build, Swift tests, and Python script tests on adama.
-ssh adama bash -s -- "$mac_build_rel" <<'REMOTE'
-set -euo pipefail
-export PATH="/opt/homebrew/bin:$PATH"
-mac_repo="$HOME/$1"
-cd "$mac_repo/apps/macos"
-python3 scripts/bounded.py 900 nice -n 15 \
-    swift build --package-path "$mac_repo/apps/macos" \
-    --scratch-path "$mac_repo/apps/macos/.build" -Xswiftc -warnings-as-errors
-python3 scripts/bounded.py 900 nice -n 15 \
-    swift test --package-path "$mac_repo/apps/macos" \
-    --scratch-path "$mac_repo/apps/macos/.build" -Xswiftc -warnings-as-errors
-(cd "$mac_repo/apps/macos/scripts" && python3 -m unittest test_stage.py test_owner_confirmation.py)
-REMOTE
+upload_started=$SECONDS
+remote_export="$(ssh adama 'cache="$HOME/Library/Caches/ChecklistBuild"; mkdir -p "$cache" && mktemp -d "$cache/incoming.XXXXXX"')"
+rsync -rl "$tmp_export/" "adama:$remote_export/"
+if ((check_only == 0)) && [[ -n "$permits_local" ]]; then
+    ssh adama "umask 077; cat > $(printf '%q' "$remote_export/permits.plist")" < "$permits_local"
+fi
+printf 'Uploaded commit %s inputs in %s s\n' "$sha" "$((SECONDS - upload_started))"
 
 if ((check_only == 1)); then
-    printf 'Check-only run passed for %s\n' "$sha"
-    exit 0
+    ssh adama "bash $(printf '%q ' "$remote_export/run.sh" "$remote_export" "$sha" check)"
+else
+    ssh adama "bash $(printf '%q ' "$remote_export/run.sh" "$remote_export" "$sha" prepare)"
+    /shared/bin/mac-signed bash "$remote_export/run.sh" "$remote_export" "$sha" install
 fi
-
-# Step 2: Signed universal production stage and atomic install via /shared/bin/mac-signed.
-if [[ -n "$permits_local" ]]; then
-    mac_permits="$(ssh adama 'mktemp "$HOME/Library/Caches/ChecklistBuild/permits.plist.XXXXXX"')"
-    ssh adama "chmod 0600 $(printf '%q' "$mac_permits") && cat > $(printf '%q' "$mac_permits")" < "$permits_local"
-fi
-
-mac_repo_abs="$(ssh adama "printf '%s\n' \"\$HOME/$mac_build_rel\"")"
-/shared/bin/mac-signed bash "$mac_repo_abs/apps/macos/scripts/mac_stage_and_install.sh" \
-    "$mac_repo_abs" "/Library/ChecklistMachine/checklist" "$mac_permits"

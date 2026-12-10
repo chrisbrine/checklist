@@ -100,6 +100,7 @@ if [[ -e "$dest" ]]; then
         echo "refusing to replace app signed by unexpected team ($existing_team)" >&2
         exit 1
     }
+    codesign --verify --deep --strict "$dest"
     had_previous=1
 fi
 

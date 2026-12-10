@@ -23,7 +23,7 @@ class StageTests(unittest.TestCase):
         products.mkdir()
         (products / "ChecklistApp").write_bytes(b"app")
 
-        def fake_tool(*args):
+        def fake_tool(*args, lock_fds=()):
             output = str(products).encode() if args[-1] == "--show-bin-path" else b""
             return SimpleNamespace(stdout=output, stderr=b"CodeDirectory flags=0x10000(runtime)")
 
