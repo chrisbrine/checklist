@@ -9,6 +9,7 @@ import shlex
 import subprocess
 
 from affected_inputs import TestInputs
+from affected_store import STORE_FACADE, direct_store_build, routing_dependents
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -50,17 +51,9 @@ IDENTITY_FIXTURE = "crates/checklist-difftest/tests/identity/fixtures.rs"
 SWIFT_REFERENCE = "crates/checklist-difftest/tests/scenario_support/swift_reference.rs"
 IDENTITY_PACKAGES = {"checklist-domain", STORE_RUNTIME}
 API_FIXTURE_PACKAGES = IDENTITY_PACKAGES | {"checklist-api"}
-STORE_FACADE = "checklist-store"
 NATIVE_PACKAGES = {"checklist-cli-native", "checklist-cli-host", "checklist-cli-capture"}
 ASSEMBLED_PACKAGES = API_FIXTURE_PACKAGES | {
     "checklist-api-registry", "checklist-client", "checklist-server", STORE_FACADE,
-}
-# These routes also protect established consumers when the Cargo edge was split.
-ROUTING_DEPENDENCIES = {
-    "checklist-api": {STORE_FACADE},
-    "checklist-api-registry": {STORE_FACADE},
-    "checklist-server": {STORE_FACADE},
-    STORE_FACADE: {"checklist-objects", STORE_RUNTIME},
 }
 REFERENCE_ASSEMBLY = NATIVE_PACKAGES | {
     "checklist-api", "checklist-cli", "checklist-client", "checklist-domain",
@@ -279,15 +272,6 @@ def within(path, prefix):
     return path == prefix or path.startswith(f"{prefix}/")
 
 
-def reverse_dependents(changed, dependencies):
-    affected = set(changed)
-    while True:
-        new = {name for name, deps in dependencies.items() if deps & affected} - affected
-        if not new:
-            return affected
-        affected.update(new)
-
-
 def owns_test_path(path, target, root, test_directory):
     source = PurePosixPath(Path(target["src_path"]).relative_to(root).as_posix())
     if path == source.as_posix():
@@ -356,7 +340,7 @@ class WorkspaceRoutes:
                 gates.update(self.targets)
 
         changed = self.changed_package(path)
-        affected = self.package_dependents(changed)
+        affected = self.package_dependents(changed, direct_store_build(self.root, path, changed, build_only))
         if affected & self.target_difftest_dependencies:
             gates.update(self.targets)
         if not build_only:
@@ -369,12 +353,13 @@ class WorkspaceRoutes:
             affected.add(EDGE_PACKAGE)
         return (affected & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
 
-    def package_dependents(self, changed):
-        if changed not in self.dependents:
-            self.dependents[changed] = routing_dependents(
-                {changed} if changed else set(), self.dependencies,
+    def package_dependents(self, changed, direct):
+        key = (changed, direct)
+        if key not in self.dependents:
+            self.dependents[key] = routing_dependents(
+                {changed} if changed else set(), self.dependencies, direct,
             )
-        return self.dependents[changed].copy()
+        return self.dependents[key].copy()
 
     def changed_package(self, path):
         retired_store = STORE_FACADE not in self.dependencies and within(path, f"crates/{STORE_FACADE}")
@@ -387,19 +372,6 @@ class WorkspaceRoutes:
         manifest = PurePosixPath(path)
         return (manifest.name == "Cargo.toml" and manifest.parent.parent == PurePosixPath("crates")
                 and self.changed_package(path) is None)
-
-
-def routing_dependents(changed, dependencies):
-    store_areas = {name for name in dependencies if name.startswith(f"{STORE_FACADE}-")}
-    origins = changed | ({STORE_FACADE} if changed & store_areas else set())
-    routing = {
-        name: dependencies.get(name, set()) | ROUTING_DEPENDENCIES.get(name, set())
-        for name in dependencies.keys() | ROUTING_DEPENDENCIES.keys()
-    }
-    affected = reverse_dependents(origins, routing)
-    if STORE_FACADE in affected and STORE_FACADE not in dependencies:
-        affected.update(store_areas)
-    return affected
 
 
 def cargo_command(command, flags):
