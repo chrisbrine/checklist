@@ -282,8 +282,9 @@ The `binaries` target builds the server and CLI and exports them stripped to
 the stripped server and transfer edge at the root of the export directory.
 Each binary uses a `COPY --link` export layer so an unchanged binary reuses its
 export layer.
-Only `fix35-binaries` runs the extra stage that builds the transfer edge. That
-stage uses the same workspace and registry caches. For deploy prep that uses
+Both targets share the build of the transfer edge, server and CLI in the same
+workspace and registry caches. The server records the stripped edge digest,
+and both targets export identical server bytes. For deploy prep that uses
 `.next.Dockerfile`, copy the reviewed `server/Dockerfile` into the frozen server
 context under that name. Record its hash in the context manifest and verify the
 manifest before building.

@@ -107,6 +107,13 @@ Workspace metadata and the toolchain pin live under `server/`. Shared domain DTO
 separate modules from persistence and HTTP. Swift needs no Rust library or direct database
 driver. The Swift build stays at repository root until cutover.
 
+The Linux release build binds `checklist-server` to its exact stripped
+`checklist-transfer-edge` artifact. It builds the edge first, records its
+SHA-256 in the server, and checks `checklist-server --transfer-edge-sha256`
+against the edge before exporting either artifact. An edge-only change produces
+a distinct server release identity for the protected forward and rollback
+permits. The `binaries` and `fix35-binaries` targets export the same server bytes.
+
 The WebAssembly build can reuse domain JSON framing through `checklist-domain` with
 default features disabled. Run `cargo check --locked -p checklist-domain --no-default-features
 --target wasm32-unknown-unknown` under `server/`. The default feature set supplies the

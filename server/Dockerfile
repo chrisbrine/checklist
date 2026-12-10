@@ -36,10 +36,9 @@ RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/l
     export CHECKLIST_BUILD_COMMIT; \
     sh /usr/local/bin/sync-linux-build-input; \
     target="$(cat /rust-target)"; \
-    cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
-        --target "$target" --bin checklist-server --bin checklist; \
     mkdir /artifacts; \
-    for binary in checklist-server checklist; do \
+    install_release() { \
+        binary="$1"; \
         source="target/$target/release/$binary"; \
         readelf -lW "$source" > /artifacts/program-headers; \
         readelf -dW "$source" > /artifacts/dynamic-section; \
@@ -48,33 +47,25 @@ RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/l
             exit 1; \
         fi; \
         install -s "$source" "/artifacts/$binary"; \
-    done
+    }; \
+    cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
+        --target "$target" --bin checklist-transfer-edge; \
+    install_release checklist-transfer-edge; \
+    edge_hash="$(sha256sum /artifacts/checklist-transfer-edge)"; \
+    CHECKLIST_TRANSFER_EDGE_SHA256="${edge_hash%% *}" \
+        cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
+        --target "$target" --bin checklist-server --bin checklist; \
+    install_release checklist-server; \
+    install_release checklist; \
+    test "$(/artifacts/checklist-server --transfer-edge-sha256)" = "${edge_hash%% *}"
 
 FROM scratch AS binaries
 COPY --link --from=build /artifacts/checklist-server /checklist-server
 COPY --link --from=build /artifacts/checklist /checklist
 
-FROM build AS transfer-edge-build
-ARG CHECKLIST_RELEASE_JOBS=16
-RUN --mount=type=cache,id=checklist-release-registry-${TARGETARCH},target=/usr/local/cargo/registry,sharing=locked \
-    --mount=type=cache,id=checklist-release-workspace-${TARGETARCH},target=/workspace,sharing=locked \
-    set -eu; \
-    sh /usr/local/bin/sync-linux-build-input; \
-    target="$(cat /rust-target)"; \
-    cargo --config /release-profile.toml build --locked --release --jobs "$CHECKLIST_RELEASE_JOBS" \
-        --target "$target" --bin checklist-transfer-edge; \
-    source="target/$target/release/checklist-transfer-edge"; \
-    program_headers="$(readelf -lW "$source")"; \
-    dynamic_section="$(readelf -dW "$source")"; \
-    if printf '%s\n%s\n' "$program_headers" "$dynamic_section" | grep -Eq 'INTERP|\(NEEDED\)'; then \
-        echo 'checklist-transfer-edge links dynamically' >&2; \
-        exit 1; \
-    fi; \
-    install -s "$source" /artifacts/checklist-transfer-edge
-
 FROM scratch AS fix35-binaries
 COPY --link --from=build /artifacts/checklist-server /checklist-server
-COPY --link --from=transfer-edge-build /artifacts/checklist-transfer-edge /checklist-transfer-edge
+COPY --link --from=build /artifacts/checklist-transfer-edge /checklist-transfer-edge
 
 FROM alpine:3.24 AS runtime
 RUN apk add --no-cache ca-certificates

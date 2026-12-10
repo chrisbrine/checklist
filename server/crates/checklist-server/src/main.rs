@@ -13,7 +13,7 @@ static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 #[cfg(not(test))]
 enum Mode {
     Http,
-    Version,
+    Print(String),
     MigrateOnly,
     PrivateWorker(Option<OwnedFd>),
     MoveOperator,
@@ -31,7 +31,15 @@ fn format_version(version: &str, commit: Option<&str>) -> String {
 #[cfg(not(test))]
 fn parse_flag(mode: &OsStr) -> Option<Result<Mode, Box<dyn Error>>> {
     match mode.to_str()? {
-        "--version" => Some(Ok(Mode::Version)),
+        "--version" => Some(Ok(Mode::Print(format_version(
+            env!("CARGO_PKG_VERSION"),
+            option_env!("CHECKLIST_BUILD_COMMIT"),
+        )))),
+        "--transfer-edge-sha256" => Some(
+            option_env!("CHECKLIST_TRANSFER_EDGE_SHA256")
+                .map(|digest| Mode::Print(digest.to_owned()))
+                .ok_or_else(|| "this build has no bundled transfer edge digest".into()),
+        ),
         "--migrate-only" => Some(Ok(Mode::MigrateOnly)),
         "--private-backup-worker" => Some(Ok(Mode::PrivateWorker(None))),
         "--private-backup-worker-btrfs-fd" => Some(take_btrfs_worker()),
@@ -56,9 +64,10 @@ fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
         [mode, plan, digest] if mode == "--post-promotion-owner-grant" => {
             Ok(Mode::CutoverOwnerGrant(PathBuf::from(plan), digest.clone()))
         }
-        [mode, plan, digest] if mode == "--owner-project-grants" => {
-            Ok(Mode::OwnerProjectGrants(PathBuf::from(plan), digest.clone()))
-        }
+        [mode, plan, digest] if mode == "--owner-project-grants" => Ok(Mode::OwnerProjectGrants(
+            PathBuf::from(plan),
+            digest.clone(),
+        )),
         [mode, ..] if mode == "move-import" || mode == "move-restore" => Ok(Mode::MoveOperator),
         _ => invalid_args(),
     }
@@ -73,14 +82,8 @@ fn invalid_args() -> Result<Mode, Box<dyn Error>> {
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     let mode = parse_mode(&args)?;
-    if matches!(mode, Mode::Version) {
-        println!(
-            "{}",
-            format_version(
-                env!("CARGO_PKG_VERSION"),
-                option_env!("CHECKLIST_BUILD_COMMIT"),
-            )
-        );
+    if let Mode::Print(message) = &mode {
+        println!("{message}");
         return Ok(());
     }
     let mut builder = if matches!(mode, Mode::MigrateOnly) {
@@ -91,7 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let runtime = builder.enable_all().build()?;
     match mode {
         Mode::Http => runtime.block_on(checklist_server::base::run()),
-        Mode::Version => unreachable!(),
+        Mode::Print(_) => unreachable!(),
         Mode::MigrateOnly => runtime.block_on(checklist_server::base::migrate_only()),
         Mode::PrivateWorker(root) => {
             runtime.block_on(checklist_server::base::run_private_backup_worker(root))
@@ -118,7 +121,10 @@ mod tests {
     #[test]
     fn format_version_handles_optional_commit() {
         assert_eq!(format_version("0.1.0", None), "checklist-server 0.1.0");
-        assert_eq!(format_version("0.1.0", Some("  ")), "checklist-server 0.1.0");
+        assert_eq!(
+            format_version("0.1.0", Some("  ")),
+            "checklist-server 0.1.0"
+        );
         assert_eq!(
             format_version("0.1.0", Some("6cd17b5e")),
             "checklist-server 0.1.0 (6cd17b5e)"
