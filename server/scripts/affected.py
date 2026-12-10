@@ -295,7 +295,7 @@ class WorkspaceRoutes:
             return set(), False, local_gates
 
         changed = self.changed_package(path)
-        if self.is_private_edge_fixture(path):
+        if self.is_edge_qualification_source(path):
             return set() if build_only else {EDGE_PACKAGE}, False, gates
         direct = direct_store_source(self.root, path, changed)
         affected = self.package_dependents(changed, direct and build_only)
@@ -312,10 +312,10 @@ class WorkspaceRoutes:
             packages.add(EDGE_PACKAGE)
         return (packages & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
 
-    def is_private_edge_fixture(self, path):
-        # The root module also supplies Garage fixture constants to other runners.
+    def is_edge_qualification_source(self, path, *, include_shared=False):
+        # The root also supplies Garage fixture constants to other runners.
         return (EDGE_PACKAGE in self.dependencies and within(path, TRANSFER_QUALIFICATION) and path.endswith(".rs")
-                and path != f"{TRANSFER_QUALIFICATION}/mod.rs" and (self.root / path).is_file())
+                and (include_shared or path != f"{TRANSFER_QUALIFICATION}/mod.rs") and (self.root / path).is_file())
 
     def difftest_path_gates(self, path, gates):
         if self.diff_root is None:
@@ -395,7 +395,7 @@ class Selection:
 
     def add_paths(self, routes, paths):
         build_only = self.mode == "build"
-        if build_only and any(routes.is_private_edge_fixture(path) for path in paths):
+        if build_only and any(routes.is_edge_qualification_source(path, include_shared=True) for path in paths):
             self.prerequisite_builds.append(cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
         for path in paths:
             self.add(*routes.for_path(path, build_only=build_only))

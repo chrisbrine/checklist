@@ -278,6 +278,11 @@ class ReferencePlannerTests(unittest.TestCase):
     def reference_inputs(self, paths):
         return paths - self.new_test_inputs.keys() - self.edge_fixtures
 
+    def test_shared_edge_qualification_build_includes_the_unit_library(self):
+        path = EDGE_FIXTURES + "mod.rs"
+        selected = self.select_current({path}, "build")
+        self.assertIn(("test", "package", "checklist-transfer-edge", "lib", "--no-run"), selected)
+
     @staticmethod
     def owners(planner, root, targets, path):
         tests = affected.DIFFTEST_INPUTS[0]

@@ -26,9 +26,11 @@ The selector groups a differential test file and the inputs under its named
 test directory, including Markdown fixtures, into one `--test` target.
 Shared differential code and fixtures select every differential gate for
 testing. Build mode compiles edited gates with `cargo test --no-run` and builds
-the affected production packages or an edited harness library. Production
-source edits select their dependent gates in check and test modes. Add the
-owning crate names or source paths in
+the affected production packages or an edited harness library. Edits to the
+Linux transfer-edge qualification source also compile the edge library test
+binary. The shared qualification module keeps its production and wrapper
+builds. Production source edits select their dependent gates in check and test
+modes. Add the owning crate names or source paths in
 `scripts/affected.py` when adding a gate from [the work breakdown](work-breakdown.md).
 Until a gate has a mapping, a change to a workspace dependency of the differential
 harness selects it.
