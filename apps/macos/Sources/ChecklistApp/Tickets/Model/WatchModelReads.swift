@@ -3,17 +3,59 @@ import ChecklistTransport
 import Foundation
 
 extension WatchModel {
-    func reloadList(debounce: Bool = false) {
+    func reloadList(debounce: Bool = false, clearFirst: Bool = false) {
         cancelContinuation()
-        resetEpicPage()
+        if tab == .epics { resetEpicPage(clear: clearFirst || epics.value == nil) }
         pageNotice = nil
-        tickets = .loading
+        if clearFirst || tickets.value == nil { tickets = .loading }
         run(listing: true, debounce: debounce)
     }
 
-    func reloadDetail() {
-        detail = .loading
+    func reloadDetail(keepCurrent: Bool = false) {
+        if !keepCurrent || detail.value == nil { detail = .loading }
         run(detail: navigation.current != nil)
+    }
+
+    func tryPatchSingleTask(
+        _ id: WatchID, reloadDetail: Bool, generation: ReconciliationGeneration, client: ChecklistClient
+    ) async throws -> Bool {
+        guard query.isUnfilteredManualCurrent,
+              let page = tickets.value, let existing = page.tasks.first(where: { $0.id == id }) else {
+            return false
+        }
+        let stamp = selection
+        guard let response = try await readSingleTask(id, client: client) else { return false }
+        let record = response["task"].fields.isEmpty ? response : response["task"]
+        guard let updated = WatchRow(record, project: id.project),
+              Self.canPatchInPlace(updated, over: existing),
+              let patched = page.patching(task: updated) else { return false }
+        try Task.checkCancellation()
+        guard stamp == selection, self.client === client else { return true }
+        try generation.publish { tickets = .loaded(patched) }
+        if reloadDetail {
+            try await load(projects: false, listing: false, detail: true, generation: generation)
+        }
+        return true
+    }
+
+    private func readSingleTask(_ id: WatchID, client: ChecklistClient) async throws -> WatchValue? {
+        let scopeGen = projectGeneration(id.project)
+        do {
+            return try await WatchWindowReads.$windowID.withValue(windowID) {
+                try await client.watchRead(["v1", "projects", id.project, "tickets", id.id],
+                                           project: id.project, generation: scopeGen)
+            }
+        } catch let error as ClientError where error.isUnavailableProjection {
+            return nil
+        }
+    }
+
+    private static func canPatchInPlace(_ updated: WatchRow, over existing: WatchRow) -> Bool {
+        updated.id == existing.id && updated.category == existing.category && updated.status == existing.status
+            && updated.epic == existing.epic
+            && updated.value["triage_id"].string.opaqueID == existing.value["triage_id"].string.opaqueID
+            && updated.value["archived"].bool == existing.value["archived"].bool
+            && updated.value["trashed"].bool == existing.value["trashed"].bool
     }
 
     func run(projects: Bool = false, listing: Bool = false, detail: Bool = false, debounce: Bool = false) {
@@ -114,7 +156,8 @@ extension WatchModel {
         if self.client !== client { detachLocal(); self.client = client; deniedProjects = [] }
         if bootstrap {
             deniedProjects = []
-            clearPages()
+            cancelContinuation()
+            if projects.value == nil && tickets.value == nil { clearPages() }
         }
         if !revoked.isEmpty {
             deniedProjects.formUnion(revoked)
@@ -124,8 +167,8 @@ extension WatchModel {
             selection = UUID()
             action?.cancel()
             cancelContinuation()
-            tickets = .loading
-            resetEpicPage()
+            if tickets.value == nil { tickets = .loading }
+            resetEpicPage(clear: epics.value == nil)
         }
         available = true
     }
@@ -139,12 +182,12 @@ extension WatchModel {
         tickets = .loading
         detail = .loading
         navigation.resetPages()
-        resetEpicPage()
+        resetEpicPage(clear: true)
         pageNotice = nil
     }
 
-    private func resetEpicPage() {
-        epics = .loading
+    private func resetEpicPage(clear: Bool = true) {
+        if clear { epics = .loading }
         epicCursors = []
         epicNext = nil
         epicPreviousAvailable = false
@@ -192,7 +235,11 @@ extension WatchModel {
         }
         cancelContinuation()
         pageNotice = nil
-        tickets = value
+        if case .loaded(let fresh) = value, let existing = tickets.value {
+            tickets = .loaded(fresh.preservingIdentity(from: existing))
+        } else {
+            tickets = value
+        }
     }
 
     package func loadNextTicketPage(_ cursor: String, in pageID: UUID, retry: Bool = false) {

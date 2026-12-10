@@ -11,6 +11,7 @@ package struct TriageCurrentMembers: View {
     let onOpen: ((WatchID) -> Void)?
 
     @State private var members: [CurrentTriageMember]?
+    @State private var loadedID: WatchID?
     @State private var issue: String?
 
     package init(id: WatchID, record: WatchValue, client: ChecklistClient,
@@ -63,7 +64,7 @@ package struct TriageCurrentMembers: View {
     }
 
     private func load() async {
-        members = nil
+        if loadedID != id { members = nil }
         issue = nil
         do {
             let triage = try GroupRecord(kind: .triage, id: id, value: record)
@@ -72,6 +73,7 @@ package struct TriageCurrentMembers: View {
             try Task.checkCancellation()
             let intervals = try triage.value.requireArray("members")
             members = try Self.resolve(tickets, intervals: intervals)
+            loadedID = id
         } catch is CancellationError {
         } catch { issue = GroupOperationError.message(error) }
     }

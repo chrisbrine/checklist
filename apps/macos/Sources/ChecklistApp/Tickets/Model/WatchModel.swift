@@ -73,14 +73,17 @@ package final class WatchModel {
     private func readPrepared(_ events: WatchInvalidations, listing: Bool,
                               generation: ReconciliationGeneration, client: ChecklistClient) async throws {
         let detailAffected = navigation.current.map {
-            events.affected.contains($0.destination.id.project.opaqueID) ||
-                ((events.grantChanged || !events.revoked.isEmpty) && detail.isLoading)
+            events.affectsDetail($0, detailIsLoading: detail.isLoading)
         } ?? false
         guard listing || detailAffected || events.refreshProjects else { return }
         // Revalidate after a foreground read to apply the later snapshot.
         await action?.value
         try Task.checkCancellation()
         guard self.client === client else { return }
+        if !events.refreshProjects, listing, tab == .tickets, let patchID = events.singleTaskPatch,
+           try await tryPatchSingleTask(patchID, reloadDetail: detailAffected, generation: generation, client: client) {
+            return
+        }
         try await load(projects: events.refreshProjects, listing: listing,
                        detail: events.global || detailAffected, generation: generation)
     }
@@ -116,7 +119,6 @@ package final class WatchModel {
             tickets = .failed(.denied)
             available = false
         }
-        if status == .resynchronizing { clearPages() }
     }
 
     package func detach() {
@@ -139,28 +141,29 @@ package final class WatchModel {
 
     package func selectProject(_ id: WatchID?, actualAssignee: String? = nil) {
         guard selectedProject != id || tab != .tickets || actualAssignee != nil else { return }
-        if selectedProject != id { epicCatalog.text = "" }
+        let projectChanged = selectedProject != id
+        if projectChanged { epicCatalog.text = "" }
         selectedProject = id
         tab = .tickets
         expandedTriages = []
         navigation.close(restoreFocus: false)
         var next = WatchQuery(project: id?.project, actualAssignee: actualAssignee)
         next.applyDisplayDefaults(project?.value)
-        if next == query { reloadList() }
-        else { setQuery(next) }
+        if next == query { reloadList(clearFirst: projectChanged) }
+        else { setQuery(next, clearFirst: projectChanged) }
     }
 
     package func selectTab(_ value: WatchTab) {
         guard tab != value, selectedProject != nil else { return }
         tab = value
         navigation.close(restoreFocus: false)
-        reloadList()
+        reloadList(clearFirst: value == .epics && epics.value == nil)
     }
 
-    package func setQuery(_ value: WatchQuery, debounce: Bool = false) {
+    package func setQuery(_ value: WatchQuery, debounce: Bool = false, clearFirst: Bool = false) {
         guard query != value else { return }
         query = value
-        reloadList(debounce: debounce)
+        reloadList(debounce: debounce, clearFirst: clearFirst)
     }
 
     package func toggle(_ triage: WatchID) {
@@ -204,13 +207,13 @@ package final class WatchModel {
     package func setPanel(_ panel: TicketPanel) {
         guard panel != navigation.current?.panel else { return }
         navigation.setPanel(panel)
-        reloadDetail()
+        reloadDetail(keepCurrent: true)
     }
 
     package func setEpicArchived(_ value: Bool) {
         guard value != navigation.current?.archived else { return }
         navigation.setArchived(value)
-        reloadDetail()
+        reloadDetail(keepCurrent: true)
     }
 
     package func pageDetail(forward: Bool) {

@@ -46,15 +46,20 @@ public final class OwnerInboxModel {
         guard bootstrap || !changes.isEmpty else { return false }
         try generation.publish {
             readID = UUID()
-            count = nil
-            next = nil
-            loading = true
-            if bootstrap { clearPage() }
-            revokedProjects.formUnion(changes.filter {
+            let revoked = changes.filter {
                 $0.kind == "grant_revoked" || $0.kind == "scope_revoked"
-            }.compactMap { $0.projectID.opaqueID })
-            entries = entries.filter(allows)
-            mediaHistory = mediaHistory.filter(allows)
+            }.compactMap { $0.projectID.opaqueID }
+            if bootstrap && entries.isEmpty && count == nil { clearPage() }
+            if !revoked.isEmpty {
+                revokedProjects.formUnion(revoked)
+                entries = entries.filter(allows)
+                mediaHistory = mediaHistory.filter(allows)
+                count = nil
+                next = nil
+                loading = true
+            } else if count == nil {
+                loading = true
+            }
         }
         return true
     }

@@ -60,7 +60,7 @@ package struct OverviewView: View {
     private var term: String { search.trimmingCharacters(in: .whitespacesAndNewlines) }
     private var searching: Bool { !term.isEmpty }
     private var groups: OverviewGroups? {
-        guard insightsRead == read, case .loaded(let groups) = insights else { return nil }
+        guard insightsRead?.scope == read.scope, case .loaded(let groups) = insights else { return nil }
         return groups
     }
 
@@ -96,7 +96,7 @@ package struct OverviewView: View {
                 OverviewProjectCards(projects: scope.projects, counts: groups?.pages[.projectCounts], open: openProject,
                                      showAll: { focused = .projectCounts })
             }
-            if summaryRead == read { overviewSummary }
+            if summaryRead?.scope == read.scope && summaryRead?.term == read.term { overviewSummary }
             else { ProgressView("Loading tickets…") }
             if !searching { overviewInsights }
         }
@@ -129,7 +129,7 @@ package struct OverviewView: View {
     }
 
     @ViewBuilder private var overviewInsights: some View {
-        if insightsRead != read {
+        if insightsRead?.scope != read.scope {
             ProgressView("Loading work and review summaries…")
         } else {
             switch insights {
@@ -196,7 +196,7 @@ package struct OverviewView: View {
     }
 
     private func selectRequest(_ id: WatchID) {
-        guard let scope, summaryRead == read, scope.allowed.contains(id.project.opaqueID) else { return }
+        guard let scope, summaryRead?.scope == read.scope, scope.allowed.contains(id.project.opaqueID) else { return }
         request = RequestSelection(id: id)
     }
 
@@ -254,7 +254,7 @@ private extension OverviewView {
         let cursor: OpaqueID?
 
         func sameSearch(as other: Self) -> Bool {
-            scope == other.scope && term == other.term && invalidation == other.invalidation
+            scope == other.scope && term == other.term
         }
 
         func sameEndpoint(as other: Self) -> Bool {

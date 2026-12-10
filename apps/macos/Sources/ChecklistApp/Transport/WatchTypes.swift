@@ -96,7 +96,7 @@ public enum WatchIssue: Error, Equatable {
              ClientError.transferInterrupted: self = .expired
         case ClientError.refused(412, _), ClientError.integrity: self = .changed
         case ClientError.refused(413, _), ClientError.refused(415, _): self = .unsupported
-        case ClientError.stale, ClientError.offline, ClientError.reset,
+        case is CancellationError, ClientError.stale, ClientError.offline, ClientError.reset,
              ClientError.refused(408, _), ClientError.refused(429, _), ClientError.refused(500...599, _),
              ClientError.refused(_, "CURSOR_RESET"): self = .stale
         default: self = .failed

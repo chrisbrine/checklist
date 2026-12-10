@@ -46,9 +46,13 @@ struct WatchInvalidations {
     let refreshProjects: Bool
     let changed: Bool
     let storageChanged: Bool
+    let messageOnly: Bool
+    let singleTaskPatch: WatchID?
+    private let rawChanges: [ResourceInvalidation]
 
     init(_ bootstrap: WorkspaceBootstrap?, _ changes: [ResourceInvalidation]) {
         self.bootstrap = bootstrap != nil
+        rawChanges = changes
         global = bootstrap != nil || changes.contains { $0.projectID == nil && !Self.storageOnlyEvents.contains($0.kind) }
         revoked = Set(changes.filter { ["grant_revoked", "scope_revoked"].contains($0.kind) }
             .compactMap { $0.projectID.opaqueID })
@@ -61,6 +65,30 @@ struct WatchInvalidations {
         storageChanged = bootstrap != nil || grantChanged || !revoked.isEmpty || changes.contains {
             $0.kind == "reconnect" || Self.storageOnlyEvents.contains($0.kind)
         }
+        messageOnly = Self.isMessageOnly(changes, global: global, revoked: revoked, grantChanged: grantChanged)
+        singleTaskPatch = Self.resolveSingleTaskPatch(changes, global: global, revoked: revoked, grantChanged: grantChanged)
+    }
+
+    private static func isScoped(_ changes: [ResourceInvalidation], global: Bool, revoked: Set<OpaqueID>, grantChanged: Bool) -> Bool {
+        !global && revoked.isEmpty && !grantChanged && !changes.isEmpty
+    }
+
+    private static func isMessageOnly(_ changes: [ResourceInvalidation], global: Bool, revoked: Set<OpaqueID>, grantChanged: Bool) -> Bool {
+        isScoped(changes, global: global, revoked: revoked, grantChanged: grantChanged)
+            && changes.allSatisfy { ["message", "delivery"].contains($0.entityKind ?? "") }
+    }
+
+    private static func resolveSingleTaskPatch(_ changes: [ResourceInvalidation], global: Bool, revoked: Set<OpaqueID>, grantChanged: Bool) -> WatchID? {
+        guard isScoped(changes, global: global, revoked: revoked, grantChanged: grantChanged) else { return nil }
+        var target: WatchID?
+        for change in changes {
+            guard ["task", "ticket"].contains(change.entityKind ?? ""),
+                  let project = change.projectID, let entity = change.entityID else { return nil }
+            let id = WatchID(project, entity)
+            if let existing = target, existing != id { return nil }
+            target = id
+        }
+        return target
     }
 
     private static let storageOnlyEvents: Set<String> = [
@@ -71,7 +99,42 @@ struct WatchInvalidations {
     var scopeChanged: Bool { bootstrap || grantChanged || !revoked.isEmpty }
 
     func reloadListing(project: WatchID?) -> Bool {
-        global || !revoked.isEmpty || (project.map { affected.contains($0.project.opaqueID) } ?? !affected.isEmpty)
+        if messageOnly { return false }
+        return global || !revoked.isEmpty || (project.map { affected.contains($0.project.opaqueID) } ?? !affected.isEmpty)
+    }
+
+    func affectsDetail(_ entry: WatchNavigation.Entry, detailIsLoading: Bool) -> Bool {
+        if global || ((grantChanged || !revoked.isEmpty) && detailIsLoading) { return true }
+        let project = entry.destination.id.project.opaqueID
+        guard affected.contains(project) else { return false }
+        let targetID = entry.destination.id.id.opaqueID
+        let projectChanges = rawChanges.filter { $0.projectID.opaqueID == project }
+        switch entry.destination {
+        case .ticket: return Self.affectsTicket(targetID, in: projectChanges)
+        case .triage: return Self.affectsTriage(targetID, in: projectChanges)
+        case .epic: return projectChanges.contains { !["message", "delivery"].contains($0.entityKind ?? "") }
+        default: return true
+        }
+    }
+
+    private static func affectsTicket(_ targetID: OpaqueID, in changes: [ResourceInvalidation]) -> Bool {
+        changes.contains { change in
+            guard let kind = change.entityKind else { return true }
+            if ["task", "ticket"].contains(kind), let entity = change.entityID { return entity.opaqueID == targetID }
+            if kind == "message" { return true }
+            if kind == "delivery" { return change.delivery?.task_id == targetID || change.delivery == nil }
+            return true
+        }
+    }
+
+    private static func affectsTriage(_ targetID: OpaqueID, in changes: [ResourceInvalidation]) -> Bool {
+        changes.contains { change in
+            guard let kind = change.entityKind else { return true }
+            if kind == "triage", let entity = change.entityID { return entity.opaqueID == targetID }
+            if kind == "message" { return true }
+            if kind == "delivery" { return change.delivery == nil }
+            return true
+        }
     }
 }
 

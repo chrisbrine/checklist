@@ -25,9 +25,12 @@ public actor ChecklistClient {
     var deniedProjects: Set<OpaqueID> = []
     var authorityStamp = UUID()
     var reads: [ProjectionKey: ActiveRead] = [:]
+    var savedCoverage: SavedStreamCoverage?
+    var proactiveRefreshTask: Task<Void, Never>?
+    var nextProactiveRefresh: ContinuousClock.Instant?
 
-    private var authenticating = false
-    private var refreshTask: Task<Void, Error>?
+    var authenticating = false
+    var refreshTask: Task<Void, Error>?
 
     public init(origin: ServerOrigin) {
         let bundleID = Bundle.main.bundleIdentifier ?? "org.checklist.app.remote-dev"
@@ -48,9 +51,9 @@ public actor ChecklistClient {
     public func close() {
         closed = true
         refreshTask?.cancel()
-        access = nil
-        resetProjections()
-        http.close()
+        proactiveRefreshTask?.cancel(); proactiveRefreshTask = nil; nextProactiveRefresh = nil
+        access = nil; savedCoverage = nil
+        resetProjections(); http.close()
     }
 
     public func unpairedServiceIdentity() async throws -> ServiceIdentity {
@@ -153,10 +156,7 @@ public actor ChecklistClient {
         } catch ClientError.refused(401, _) {
             if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
             throw ClientError.pairingRequired
-        } catch ClientError.refused(403, _) {
-            fence()
-            throw ClientError.revoked
-        }
+        } catch ClientError.refused(403, _) { savedCoverage = nil; fence(); throw ClientError.revoked }
         let proof = try challenge.message(
             at: origin, service: service, purpose: useRefresh ? "token_refresh" : "owner_reauth",
             method: "POST /" + (path + [finish]).joined(separator: "/"),
@@ -165,21 +165,8 @@ public actor ChecklistClient {
         fields["command_id"] = proof.command
         fields["challenge_id"] = challenge.challenge_id
         fields["signature"] = try await sign(proof.data, installation: installation(service))
-        if useRefresh {
-            // Once the rotation request may leave this process, the old token might be spent.
-            // Persist that fact first so a relaunch cannot replay it and fence the new family.
-            self.binding = try owner.forgetRefresh(binding, installation: installation(service))
-            fence()
-        }
-        let result: OwnerCredentials
-        do {
-            result = try await post(path + [finish], fields: fields, token: token).privateData(OwnerCredentials.self)
-        } catch ClientError.refused(401, _) {
-            throw ClientError.pairingRequired
-        } catch ClientError.refused(403, _) {
-            fence()
-            throw ClientError.revoked
-        }
+        if useRefresh { self.binding = try owner.forgetRefresh(binding, installation: installation(service)) }
+        let result = try await finishRenew(path: path + [finish], fields: fields, token: token, useRefresh: useRefresh)
         try install(result, issuer: binding.scope.issuer, generation: binding.scope.issuerGeneration, service: service)
     }
 
@@ -192,12 +179,13 @@ public actor ChecklistClient {
             origin: origin, serverID: service.serverID, incarnation: service.incarnation,
             authorityEpoch: service.authorityEpoch, issuer: issuer, issuerGeneration: generation
         )
+        let sameScope = binding?.scope == scope
         let updated = OwnerBinding(scope: scope, refresh: credentials.refresh)
         try owner.pin(selected)
         try owner.update(selected) { try $0.authenticate(updated) }
         binding = updated
-        resetProjections()
-        access = credentials.access
+        if !sameScope { savedCoverage = nil; resetProjections() }
+        nextProactiveRefresh = nil; access = credentials.access
         accessExpiry = .now + .seconds(credentials.seconds)
     }
 
@@ -250,6 +238,7 @@ public actor ChecklistClient {
             if self.access != nil { fence() }
             throw ClientError.pairingRequired
         }
+        scheduleProactiveRefreshIfNeeded()
         return access
     }
 
@@ -265,10 +254,9 @@ public actor ChecklistClient {
 
     func noteRefusal(_ status: Int, project: String?) {
         if status == 401 || (status == 403 && project == nil) {
+            if status == 403 { savedCoverage = nil }
             fence()
-        } else if status == 403, let project {
-            deny(project)
-        }
+        } else if status == 403, let project { deny(project) }
     }
 
     func deny(_ project: String) {

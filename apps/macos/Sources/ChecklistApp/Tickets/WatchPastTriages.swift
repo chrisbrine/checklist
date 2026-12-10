@@ -28,15 +28,15 @@ struct WatchPastTriages: View {
     }
 
     private var scope: WatchPastTriageScope? {
-        guard model.status == .current, let id = model.selectedProject ?? chosen, let page = model.tickets.value,
+        guard model.status == .current, let id = model.selectedProject ?? chosen,
               let project = model.projects.value?.first(where: { $0.id == id }) else { return nil }
         return WatchPastTriageScope(id: id, generation: project.value["grant_generation"].display,
-                                    ticketRead: page.readID, retry: retry)
+                                    invalidation: model.invalidationID, retry: retry)
     }
 
     private func resultRows(_ scope: WatchPastTriageScope) -> some View {
         VStack(alignment: .leading, spacing: Spacing.small) {
-            switch loadedScope == scope ? results : .loading {
+            switch loadedScope?.id == scope.id && loadedScope?.generation == scope.generation ? results : .loading {
             case .loading: ProgressView("Loading Past Triages…")
             case .failed(let issue):
                 Label(issue.title, systemImage: "exclamationmark.circle")
@@ -81,7 +81,7 @@ struct WatchPastTriages: View {
 private struct WatchPastTriageScope: Equatable {
     let id: WatchID
     let generation: String?
-    let ticketRead: UUID
+    let invalidation: UUID
     let retry: Int
 
     func read(_ client: ChecklistClient) async throws -> [WatchRow] {

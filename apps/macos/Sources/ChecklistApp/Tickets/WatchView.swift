@@ -29,9 +29,9 @@ struct WatchView: View {
             selection.holdUpdates(active, on: model.tickets.value)
         }
         .onChange(of: model.status) { _, status in
-            if status == .revoked || status == .authenticationRequired || status == .resynchronizing { resetTicketInteraction() }
+            if status == .revoked || status == .authenticationRequired { resetTicketInteraction() }
         }
-        .onChange(of: model.tickets.value?.readID) { _, _ in observeTicketPage() }
+        .onChange(of: model.tickets.value?.contentRevision) { _, _ in observeTicketPage() }
         .onChange(of: model.tickets.value?.tasks.count) { _, _ in observeTicketPage() }
         .onChange(of: model.detail.value != nil) { _, ready in
             if ready { restoreFocus() }

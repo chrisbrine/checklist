@@ -34,7 +34,7 @@ extension ChecklistClient {
 
     public func restoreOwnerAccess() async throws {
         guard binding != nil else { throw ClientError.pairingRequired }
-        if binding?.refresh != nil {
+        if binding?.refresh != nil || refreshTask != nil {
             do { try await refresh(); return }
             catch ClientError.pairingRequired {}
             catch let error as ClientError where error.isTransientConnectionFailure && binding?.refresh == nil {}
@@ -65,6 +65,48 @@ extension ChecklistClient {
                 throw ClientError.pairingRequired
             }
         }
+    }
+
+    func finishRenew(path: [String], fields: [String: String], token: String?, useRefresh: Bool) async throws -> OwnerCredentials {
+        do { return try await post(path, fields: fields, token: token).privateData(OwnerCredentials.self) }
+        catch ClientError.refused(401, _) { if useRefresh { fence() }; throw ClientError.pairingRequired }
+        catch ClientError.refused(403, _) { savedCoverage = nil; fence(); throw ClientError.revoked }
+        catch { if useRefresh { fence() }; throw error }
+    }
+
+    func scheduleProactiveRefreshIfNeeded() {
+        guard !closed, !authenticating, refreshTask == nil, proactiveRefreshTask == nil,
+              let accessExpiry, accessExpiry - .now < .seconds(90),
+              nextProactiveRefresh.map({ $0 <= .now }) ?? true,
+              binding?.refresh?.isOwnerToken("refresh") == true else { return }
+        proactiveRefreshTask = Task { [weak self] in
+            guard let self else { return }
+            do { try await self.refresh(); await self.finishProactiveRefresh(nil) }
+            catch { await self.finishProactiveRefresh(error as? ClientError) }
+        }
+    }
+
+    private func finishProactiveRefresh(_ error: ClientError?) {
+        proactiveRefreshTask = nil
+        nextProactiveRefresh = error.flatMap { $0 == .signingUnavailable ? accessExpiry : .now + .seconds(30) }
+    }
+
+    func restoredCoverage() -> Coverage? {
+        guard let saved = savedCoverage, saved.scope == binding?.scope else { savedCoverage = nil; return nil }
+        return saved.coverage
+    }
+
+    func storeCoverage(_ coverage: Coverage?, revalidate: Bool = false) {
+        guard let scope = binding?.scope, var coverage else { return }
+        if revalidate { coverage.needsRevalidation = true }
+        savedCoverage = SavedStreamCoverage(scope: scope, coverage: coverage)
+    }
+
+    func handleStreamRefusal(_ code: Int, coverage: Coverage?, status: @Sendable (StreamStatus) async -> Void) async -> ClientError {
+        noteRefusal(code, project: nil)
+        if code == 403 { savedCoverage = nil } else { storeCoverage(coverage, revalidate: true) }
+        await status(code == 401 ? .authenticationRequired : .revoked)
+        return code == 401 ? .pairingRequired : .revoked
     }
 }
 

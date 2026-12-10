@@ -11,6 +11,7 @@ package struct EpicProgressSummary: View {
     let invalidation: UUID?
 
     @State private var progress: (done: Int64, total: Int)?
+    @State private var loadedID: WatchID?
     @State private var error: String?
 
     package init(id: WatchID, record: WatchValue, client: ChecklistClient, invalidation: UUID? = nil) {
@@ -46,7 +47,7 @@ package struct EpicProgressSummary: View {
     }
 
     private func load() async {
-        progress = nil
+        if loadedID != id { progress = nil }
         error = nil
         do {
             let current = try GroupRecord(kind: .epic, id: id, value: record)
@@ -56,6 +57,7 @@ package struct EpicProgressSummary: View {
             try Task.checkCancellation()
             guard done <= total else { throw ClientError.stale }
             progress = (done, total)
+            loadedID = id
         } catch is CancellationError {
         } catch {
             self.error = GroupOperationError.message(error)

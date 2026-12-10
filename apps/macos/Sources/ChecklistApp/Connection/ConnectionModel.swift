@@ -255,11 +255,11 @@ final class ConnectionModel {
     private func update(_ phase: StreamStatus, from client: ChecklistClient) {
         guard self.client === client else { return }
         streamStatus = phase
+        forwardStatusToWatcher(phase)
         if phase == .current || phase == .revoked || phase == .authenticationRequired { startupPending = false }
         if phase != .current { clearDesktopAlerts() }
         switch phase {
         case .resynchronizing:
-            orchestrator = nil
             status = "Resynchronizing…"
         case .current:
             status = "Connected"
@@ -277,6 +277,8 @@ final class ConnectionModel {
             status = "Checklist is reconnecting."
         }
     }
+
+    private func forwardStatusToWatcher(_ phase: StreamStatus) { if watcher?.status != phase { watcher?.connectionStatus(phase) } }
 
 }
 

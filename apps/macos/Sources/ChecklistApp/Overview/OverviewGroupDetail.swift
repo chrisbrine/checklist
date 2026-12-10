@@ -32,7 +32,7 @@ struct OverviewGroupDetail: View {
     }
 
     @ViewBuilder private var contents: some View {
-        if loaded != read {
+        if loaded?.scope != read.scope {
             ProgressView("Loading page…")
         } else {
             switch page {
@@ -102,7 +102,7 @@ private extension OverviewGroupDetail {
         let since: Date?
 
         func scopeIsCurrent(_ other: Self) -> Bool {
-            scope == other.scope && invalidation == other.invalidation && since == other.since
+            scope == other.scope && since == other.since
         }
     }
 }

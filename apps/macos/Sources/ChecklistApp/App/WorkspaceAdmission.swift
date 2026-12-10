@@ -61,17 +61,17 @@ final class WorkspaceAdmissionModel {
     func refresh(_ client: ChecklistClient, revision: UUID) async {
         let stamp = UUID()
         request = stamp
-        feed = nil
         issue = nil
-        self.revision = nil
         do {
             let scope = try await client.currentScope()
             guard isCurrent(stamp) else { return }
+            if self.scope != scope { feed = nil }
             if unavailableScope != scope { try await load(client, scope: scope, stamp: stamp) }
         } catch is CancellationError {
             return
         } catch {
             guard isCurrent(stamp) else { return }
+            feed = nil
             issue = WatchIssue(error)
         }
         if isCurrent(stamp) { self.revision = revision }
@@ -107,7 +107,7 @@ struct WorkspaceAdmissionBar: View {
 
     var body: some View {
         Group {
-            if watcher.status == .current, model.revision == watcher.invalidationID {
+            if watcher.status == .current, model.revision != nil {
                 if let feed = model.feed, feed.hasContent { feedBar(feed) }
                 if let issue = model.issue { notice(issue.title, symbol: "exclamationmark.circle") }
             }

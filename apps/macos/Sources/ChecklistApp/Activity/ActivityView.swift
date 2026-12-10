@@ -59,7 +59,7 @@ package struct ActivityView: View {
         if scope == nil {
             Text(watcher.status == .current ? "Project unavailable" : WatchIssue.stale.title)
                 .foregroundStyle(Color.checklistSecondaryText)
-        } else if loaded != read {
+        } else if loaded?.sameQuery(as: read) != true {
             ProgressView("Loading Activity…")
         } else {
             result
@@ -131,7 +131,7 @@ private extension ActivityView {
         let cursor: OpaqueID?
 
         func sameQuery(as other: Self) -> Bool {
-            scope == other.scope && term == other.term && invalidation == other.invalidation
+            scope == other.scope && term == other.term
         }
 
         func sameEndpoint(as other: Self) -> Bool {

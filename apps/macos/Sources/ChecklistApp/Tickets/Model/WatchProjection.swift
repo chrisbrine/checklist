@@ -139,6 +139,12 @@ package struct WatchQuery: Codable, Equatable, Sendable {
             lhs.grouping == rhs.grouping && lhs.order == rhs.order
     }
 
+    package var isUnfilteredManualCurrent: Bool {
+        text.isEmpty && surface == .current && status == "all" && tag == "all" && tagIDs.isEmpty
+            && epic == nil && triage == nil && plannedAssignee == nil && actualAssignee == nil
+            && order == .manual
+    }
+
     private func sameExtendedFilters(_ other: Self) -> Bool {
         plannedAssignee.opaqueID == other.plannedAssignee.opaqueID && tagMode == other.tagMode &&
             tagIDs.map(\.opaqueID) == other.tagIDs.map(\.opaqueID)
@@ -147,6 +153,7 @@ package struct WatchQuery: Codable, Equatable, Sendable {
 
 package struct WatchTicketPage: Sendable {
     package let readID: UUID
+    package let contentRevision: UUID
     package let tasks: [WatchRow]
     package let triages: [WatchRow]
     package let ordinary: [WatchRow]
@@ -173,12 +180,47 @@ package struct WatchTicketPage: Sendable {
         self.scoped = scoped
         next = page["has_more"].bool == true ? page["next_cursor"].string : nil
         readID = UUID()
+        contentRevision = UUID()
     }
 
     package func appending(_ page: Self) -> Self { Self(loaded: self, continuation: page) }
 
+    package func patching(task row: WatchRow) -> Self? {
+        guard tasks.contains(where: { $0.id == row.id }) else { return nil }
+        return Self(
+            copying: self,
+            readID: readID,
+            tasks: tasks.map { $0.id == row.id ? row : $0 },
+            ordinary: ordinary.map { $0.id == row.id ? row : $0 }
+        )
+    }
+
+    package func preservingIdentity(from previous: Self) -> Self {
+        let sameOrder = tasks.map(\.id) == previous.tasks.map(\.id)
+            && triages.map(\.id) == previous.triages.map(\.id)
+            && ordinary.map(\.id) == previous.ordinary.map(\.id)
+            && triages.map(\.pageMemberIDs) == previous.triages.map(\.pageMemberIDs)
+            && next.opaqueID == previous.next.opaqueID
+            && matched == previous.matched
+        guard sameOrder else { return self }
+        return Self(copying: self, readID: previous.readID, tasks: tasks, ordinary: ordinary)
+    }
+
+    private init(copying base: Self, readID: UUID, tasks: [WatchRow], ordinary: [WatchRow]) {
+        self.readID = readID
+        contentRevision = UUID()
+        self.tasks = tasks
+        triages = base.triages
+        self.ordinary = ordinary
+        matched = base.matched
+        scoped = base.scoped
+        next = base.next
+        facets = base.facets
+    }
+
     private init(loaded: Self, continuation: Self) {
         readID = loaded.readID
+        contentRevision = UUID()
         var seen = Set<WatchID>()
         tasks = (loaded.tasks + continuation.tasks).filter { seen.insert($0.id).inserted }
         triages = Self.mergeTriages(loaded.triages + continuation.triages)
