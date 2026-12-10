@@ -381,6 +381,27 @@ receipt stays expired. Keep the first terminal error unchanged if the proof is
 absent or mismatched. Redispatch neither case. Read domain storage receipts
 separately to reconcile byte jobs.
 
+For `review_evidence_add`, the originating reviewer supplies the report bytes
+and current claim credential to the inline worker. After admission, a worker-job
+lock timeout allows up to four lease attempts in fresh transactions. On a lock,
+deadlock or serialization rollback, the handler reauthorizes and reads the
+original receipt. A database failure reading that receipt returns
+`RECEIPT_UNAVAILABLE` with its command ID. Check the original receipt and the
+bound evidence on the exact attempt and manifest before taking further action.
+
+After the previous HTTP runtime drains, startup reconciles semantic commits
+first. An original queued report with a matching accepted command in the current
+store, a ready job that never held a lease, and no prior execution or uncertain
+outcome receives `OPERATION_INTERRUPTED` with `command_outcome:"rejected"`.
+Replay `review_evidence_add` with its original `command_id`, admission proof and
+unchanged arguments. The operation keeps its original ID. If the original claim
+token or admission proof is gone, the reviewer can submit an authorized report
+with a fresh command ID after confirming a definite rejection for every pending
+copy, checking the current target for existing bound evidence, and obtaining
+current credentials for the same active attempt. A rotated claim token changes
+the request digest. A running or uncertain operation still requires
+reconciliation against its original receipt.
+
 Only identical original-ID replay can readmit a recoverable operation. Recheck current
 authority, exact digest, same incarnation and original scope. Under the
 receipt/operation fence check that the current error projection is readable.
