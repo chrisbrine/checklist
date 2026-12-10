@@ -44,11 +44,7 @@ impl ReportService<'_> {
         ) {
             return Ok(receipt);
         }
-        let Some(mut lease) = self
-            .admission
-            .claim_exact_operation_job(operation.id, METHOD)
-            .await?
-        else {
+        let Some(mut lease) = self.claim_report_job(operation.id).await? else {
             return Ok(receipt);
         };
         let scope = input.scope();
@@ -63,9 +59,10 @@ impl ReportService<'_> {
             .await?
         {
             ReportProgress::Deferred => Ok(receipt),
-            ReportProgress::Finished => Ok(self
-                .fresh_receipt(input.access, input.project, &receipt.command_id)
-                .await?),
+            ReportProgress::Finished => {
+                self.known_report_receipt(input.access, input.project, &receipt.command_id)
+                    .await
+            }
         }
     }
     async fn drive_upload(

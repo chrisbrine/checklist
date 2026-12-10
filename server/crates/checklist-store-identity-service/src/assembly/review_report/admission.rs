@@ -1,4 +1,5 @@
 use super::*;
+use checklist_store_admission::queues::Lease;
 use checklist_store_identity::owner::CommandFuture;
 
 struct ReservationPolicy<'a> {
@@ -54,6 +55,23 @@ impl Authorize for ReservationPolicy<'_> {
 }
 
 impl ReportService<'_> {
+    pub(super) async fn claim_report_job(&self, operation: Uuid) -> Result<Option<Lease>, Error> {
+        // Only a definite PostgreSQL lock-timeout rolls back the lease acquisition.
+        // Each retry uses a fresh transaction. No staging or publication is repeated.
+        for _ in 0..3 {
+            let result = self
+                .admission
+                .claim_exact_operation_job(operation, METHOD)
+                .await;
+            if !matches!(&result, Err(error) if error.sqlstate() == Some("55P03")) {
+                return result;
+            }
+        }
+        self.admission
+            .claim_exact_operation_job(operation, METHOD)
+            .await
+    }
+
     pub(super) async fn reserve_command(
         &self,
         input: &ReportCommand<'_>,

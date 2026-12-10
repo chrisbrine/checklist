@@ -1,4 +1,5 @@
 mod admission;
+mod receipt;
 mod worker;
 
 use super::authorization::{AgentAction, agent_scope, check_agent_project, project_generation};
@@ -105,7 +106,8 @@ impl ReportService<'_> {
                 submit,
             )
             .await?;
-        self.drive_report(
+        let command_id = receipt.command_id.clone();
+        let result = Box::pin(self.drive_report(
             ReportRun {
                 access,
                 project,
@@ -116,8 +118,10 @@ impl ReportService<'_> {
                 grant_generation,
             },
             receipt,
-        )
-        .await
+        ))
+        .await;
+        self.report_outcome(access, project, &command_id, result)
+            .await
     }
 }
 

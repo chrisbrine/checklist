@@ -7,14 +7,13 @@ use crate::AdmissionStore;
 use crate::base::{Error, Identity, Lane, mark_semantic};
 use crate::events::finish_transaction;
 use crate::queues::{Lease, finish_lease, lock_lease, queue_operation, require_live_lease};
-#[cfg(feature = "difftest-fixture")]
-use crate::reconcile_operations;
-use crate::{reconcile_selected, repair_semantic_commits};
+use crate::repair_semantic_commits;
 use serde_json::Value;
 use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
 mod projection;
+mod restart;
 mod start;
 mod terminal;
 
@@ -376,41 +375,6 @@ impl AdmissionStore {
             return Err(Error::ResultExpired);
         }
         Ok((tx, command, row))
-    }
-
-    /// Use during startup after draining/fencing the previous worker runtime.
-    #[cfg(feature = "difftest-fixture")]
-    pub async fn restart_operations(&self) -> Result<(), Error> {
-        let (mut tx, _) = self.primary.begin_maintenance(Some(Lane::Write)).await?;
-        reconcile_operations(&mut tx, "OPERATION_INTERRUPTED").await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Reconcile only the runtime lanes whose previous writer has stopped.
-    pub async fn restart_http_operations(&self) -> Result<(), Error> {
-        let (mut tx, _) = self.primary.begin_maintenance(Some(Lane::Write)).await?;
-        reconcile_selected(
-            &mut tx,
-            "OPERATION_INTERRUPTED",
-            &[
-                "backup_create",
-                "backup_export",
-                "backup_prune",
-                "backup_prune_preview",
-                "backup_incomplete_preview",
-                "backup_incomplete_retire",
-                "restore_create",
-                "restore_preview",
-                "media_round_delete",
-                "review_evidence_add",
-                "batch_review_record",
-                "t3_thread_start",
-            ],
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
     }
 }
 
