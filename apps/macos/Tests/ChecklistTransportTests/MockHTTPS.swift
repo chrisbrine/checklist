@@ -245,43 +245,46 @@ final class LoopbackHTTPS: @unchecked Sendable {
     }
 
     private static func makeIdentity() throws -> (sec_identity_t, Data) {
-        for attempt in 0..<4 { do { return try makeIdentityOnce() } catch { if attempt == 3 { throw error } } }
+        for attempt in 0..<4 {
+            do { return try makeLoopbackIdentityOnce() } catch { if attempt == 3 { throw error } }
+        }
         throw FixtureFailure(step: "TLS identity")
     }
-    private static func makeIdentityOnce() throws -> (sec_identity_t, Data) {
-        let command = Process()
-        command.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
-        command.arguments = [
-            "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
-            "-nodes", "-keyout", "/dev/stdout", "-out", "/dev/stdout", "-days", "2",
-            "-subj", "/CN=Checklist loopback fixture",
-            "-addext", "subjectAltName=DNS:localhost,DNS:checklist.nalgrove.home.arpa,DNS:checklist-objects.nalgrove.home.arpa",
-            "-addext", "basicConstraints=critical,CA:TRUE",
-            "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
-            "-addext", "extendedKeyUsage=serverAuth",
-        ]
-        let pipe = Pipe()
-        command.standardOutput = pipe
-        command.standardError = FileHandle.nullDevice
-        try command.run()
-        let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        command.waitUntilExit()
-        let blocks = output.components(separatedBy: "-----BEGIN CERTIFICATE-----")
-        guard command.terminationStatus == 0, blocks.count == 2,
-              let certificateBlock = blocks[1].components(separatedBy: "-----END CERTIFICATE-----").first,
-              let der = Data(base64Encoded: certificateBlock, options: .ignoreUnknownCharacters),
-              let certificate = SecCertificateCreateWithData(nil, der as CFData)
-        else { throw FixtureFailure(step: "certificate decode") }
-        let signing = try P256.Signing.PrivateKey(pemRepresentation: blocks[0].trimmingCharacters(in: .whitespacesAndNewlines))
-        let attributes: [CFString: Any] = [
-            kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
-            kSecAttrKeyClass: kSecAttrKeyClassPrivate,
-            kSecAttrKeySizeInBits: 256,
-        ]
-        guard let key = SecKeyCreateWithData(signing.x963Representation as CFData, attributes as CFDictionary, nil)
-        else { throw FixtureFailure(step: "private key import") }
-        guard let identity = SecIdentityCreate(nil, certificate, key),
-              let tls = sec_identity_create(identity) else { throw FixtureFailure(step: "TLS identity") }
-        return (tls, der)
-    }
+}
+
+private func makeLoopbackIdentityOnce() throws -> (sec_identity_t, Data) {
+    let command = Process()
+    command.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
+    command.arguments = [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-pkeyopt", "ec_param_enc:named_curve",
+        "-nodes", "-keyout", "/dev/stdout", "-out", "/dev/stdout", "-days", "2",
+        "-subj", "/CN=Checklist loopback fixture",
+        "-addext", "subjectAltName=DNS:localhost,DNS:checklist.nalgrove.home.arpa,DNS:checklist-objects.nalgrove.home.arpa",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+        "-addext", "keyUsage=critical,digitalSignature,keyCertSign",
+        "-addext", "extendedKeyUsage=serverAuth",
+    ]
+    let pipe = Pipe()
+    command.standardOutput = pipe
+    command.standardError = FileHandle.nullDevice
+    try command.run()
+    let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+    command.waitUntilExit()
+    let blocks = output.components(separatedBy: "-----BEGIN CERTIFICATE-----")
+    guard command.terminationStatus == 0, blocks.count == 2,
+          let certificateBlock = blocks[1].components(separatedBy: "-----END CERTIFICATE-----").first,
+          let der = Data(base64Encoded: certificateBlock, options: .ignoreUnknownCharacters),
+          let certificate = SecCertificateCreateWithData(nil, der as CFData)
+    else { throw FixtureFailure(step: "certificate decode") }
+    let signing = try P256.Signing.PrivateKey(pemRepresentation: blocks[0].trimmingCharacters(in: .whitespacesAndNewlines))
+    let attributes: [CFString: Any] = [
+        kSecAttrKeyType: kSecAttrKeyTypeECSECPrimeRandom,
+        kSecAttrKeyClass: kSecAttrKeyClassPrivate,
+        kSecAttrKeySizeInBits: 256,
+    ]
+    guard let key = SecKeyCreateWithData(signing.x963Representation as CFData, attributes as CFDictionary, nil)
+    else { throw FixtureFailure(step: "private key import") }
+    guard let identity = SecIdentityCreate(nil, certificate, key),
+          let tls = sec_identity_create(identity) else { throw FixtureFailure(step: "TLS identity") }
+    return (tls, der)
 }
