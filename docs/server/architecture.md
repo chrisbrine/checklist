@@ -117,9 +117,11 @@ for the HTTP `data` envelopes. The browser transport handles authorization and r
 status before passing a bounded successful response to this module.
 Run `bash apps/web/build.sh` with `wasm-bindgen-cli` 0.2.130 to prepare the static web
 assets under `server/target/wasm32-unknown-unknown/web-packages` and print the immutable
-package path. The page uses same-origin
-project and ticket GETs. Deployment qualification requires a private HTTPS gateway
-with scoped browser authority for those reads.
+package path. The page uses same-origin project and ticket GETs and a bounded streaming
+read of `/v1/events`. It coalesces invalidations during an active read, reconciles
+the visible project and ticket page before advancing its replay cursor, and stops
+on an explicit authorization refusal. Deployment qualification requires a private
+HTTPS gateway with scoped browser authority for those reads.
 
 
 ## Code quality limits

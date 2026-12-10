@@ -17,7 +17,7 @@ mkdir -p "$packages"
 staging="$(mktemp -d "$packages/.incoming.XXXXXX")"
 trap 'if [[ -d "$staging" ]]; then mv "$staging" "$server/../../.trash/"; fi' EXIT
 "$bindgen" --target web --no-typescript --out-dir "$staging" "$products/checklist_web_core.wasm"
-install -m 644 "$app/index.html" "$app/main.js" "$app/read.js" "$app/style.css" "$staging/"
+install -m 644 "$app/index.html" "$app/main.js" "$app/read.js" "$app/events.js" "$app/style.css" "$staging/"
 
 python3 -B - "$staging" "$packages" <<'PY'
 import hashlib

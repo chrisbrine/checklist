@@ -1,0 +1,83 @@
+import {AccessRequired} from "./read.js";
+
+const frameBytes = 96 * 1024;
+const idleMilliseconds = 35000;
+const cursorFormat = /^[!-~]{1,4096}$/;
+
+export async function readEvents(cursor, signal, receive) {
+  const idle = new AbortController();
+  let timer;
+  function heartbeat() {
+    clearTimeout(timer);
+    timer = setTimeout(() => idle.abort(), idleMilliseconds);
+  }
+
+  const headers = {Accept: "text/event-stream"};
+  if (cursor !== null) headers["Last-Event-ID"] = cursor;
+  heartbeat();
+  try {
+    const response = await fetch("/v1/events", {
+      headers, signal: AbortSignal.any([signal, idle.signal]),
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+    });
+    const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (!response.ok || type !== "text/event-stream" || !response.body) {
+      await response.body?.cancel();
+      signal.throwIfAborted();
+      idle.signal.throwIfAborted();
+      if (response.status === 401 || response.status === 403) throw new AccessRequired();
+      if (response.status === 409 && cursor !== null) receive({type: "reset"});
+      return;
+    }
+    await consumeEvents(response.body, frame => {
+      signal.throwIfAborted();
+      idle.signal.throwIfAborted();
+      heartbeat();
+      return !frame || receive(frame);
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function consumeEvents(body, receive) {
+  const reader = body.getReader();
+  const decoder = new TextDecoder("utf-8", {fatal: true});
+  const buffer = new Uint8Array(frameBytes);
+  let length = 0;
+  let line = 0;
+  try {
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) return;
+      for (const byte of value) {
+        if (length === buffer.length) throw new Error("Event exceeds byte limit");
+        buffer[length++] = byte;
+        if (byte !== 10) continue;
+        const blank = length - line === 1 || (length - line === 2 && buffer[line] === 13);
+        line = length;
+        if (!blank) continue;
+        const frame = eventFields(decoder.decode(buffer.subarray(0, length)));
+        length = 0;
+        line = 0;
+        if (!receive(frame)) return;
+      }
+    }
+  } finally {
+    try { await reader.cancel(); } catch { /* The stream may already be closed or aborted. */ }
+    reader.releaseLock();
+  }
+}
+
+function eventFields(text) {
+  let type;
+  let cursor;
+  for (const line of text.split(/\r?\n/)) {
+    if (line.startsWith("event:")) type = line.slice(6).replace(/^ /, "");
+    if (line.startsWith("id:")) cursor = line.slice(3).replace(/^ /, "");
+  }
+  if (type === "reset") return {type};
+  if (!["ready", "change", "checkpoint"].includes(type)) return null;
+  if (!cursorFormat.test(cursor ?? "")) throw new Error("Invalid event cursor");
+  return {type, cursor};
+}

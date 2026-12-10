@@ -1,6 +1,7 @@
 const pageBytes = 4 * 1024 * 1024;
 
 export class AccessRequired extends Error {}
+export class CursorReset extends Error {}
 
 export async function readPage(path, signal) {
   const response = await fetch(path, {signal, credentials: "same-origin", cache: "no-store", redirect: "error"});
@@ -8,6 +9,7 @@ export async function readPage(path, signal) {
   if (!response.ok || type !== "application/json" || !response.body) {
     await response.body?.cancel();
     if (response.status === 401 || response.status === 403) throw new AccessRequired();
+    if (response.status === 409) throw new CursorReset();
     throw new Error("Read failed");
   }
 
