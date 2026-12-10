@@ -1,7 +1,7 @@
 use super::{
     Admission, DEFINITION, Fault, Method, Record, TYPE, array, current_type, id, insert_record,
     pick,
-    records::{Row, child, decode, from_arg, new_record, required, select},
+    records::{Row, SELECT, child, decode, from_arg, new_record, required},
     replace_head, revision, rounds, text,
 };
 use super::{
@@ -358,7 +358,7 @@ pub(super) async fn list(
     let bound = if navigation { 100 } else { MAX_ENABLED_TYPES };
     let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "{} WHERE project_id=$1 AND family='media_review_type' AND ($2 OR details->'enabled'='true'::jsonb)
-        ORDER BY CASE WHEN $2 THEN storage_order ELSE 0 END,id LIMIT $3",select())))
+        ORDER BY CASE WHEN $2 THEN storage_order ELSE 0 END,id LIMIT $3",SELECT)))
         .bind(project).bind(navigation).bind(bound+1).fetch_all(&mut *db).await?;
     if rows.len() as i64 > bound {
         return Err(Fault::rule("CAPACITY_EXCEEDED"));

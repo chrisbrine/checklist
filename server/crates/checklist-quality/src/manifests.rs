@@ -1,5 +1,6 @@
 mod crate_map;
 mod gates;
+mod paths;
 mod swift_targets;
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -8,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use crate_map::CrateMap;
+use paths::PackagePaths;
 use serde::Deserialize;
 
 use crate::tree::{Tree, parent};
@@ -166,84 +168,6 @@ fn member_paths(metadata: &Metadata) -> BTreeMap<&str, &str> {
         .members()
         .map(|package| (parent(&package.manifest_path), package.name.as_str()))
         .collect()
-}
-
-#[derive(Default)]
-struct PackagePaths {
-    production: BTreeSet<String>,
-    testing: BTreeSet<String>,
-    build: BTreeSet<String>,
-    test_sources: Vec<(String, BTreeSet<String>)>,
-    local_dependencies: Vec<Dependency>,
-}
-
-impl PackagePaths {
-    fn resolve(root: &Path, package: &Package, tree: &Tree) -> Result<Self> {
-        let mut paths = Self::default();
-        for target in &package.targets {
-            let entry = Path::new(&target.src_path)
-                .strip_prefix(root)?
-                .to_str()
-                .ok_or("non-UTF-8 target path")?;
-            if !tree.files.contains_key(entry) {
-                return Err(
-                    format!("missing source for Cargo target {}: {entry}", target.name).into(),
-                );
-            }
-            paths.add_target(tree, target, entry);
-        }
-        Ok(paths)
-    }
-
-    fn add_target(&mut self, tree: &Tree, target: &Target, entry: &str) {
-        let kind = target.kind.first().map_or("", String::as_str);
-        let normal = tree.reachable(entry, false);
-        match kind {
-            "custom-build" => {
-                self.build.extend(normal.iter().cloned());
-                self.production.extend(normal);
-            }
-            "example" | "bench" => self.testing.extend(tree.reachable(entry, true)),
-            "test" => self.add_tests(tree, &target.name, entry, "integration"),
-            _ => {
-                self.production.extend(normal);
-                if target.test {
-                    self.add_tests(tree, &target.name, entry, kind);
-                }
-            }
-        }
-    }
-
-    fn add_tests(&mut self, tree: &Tree, target: &str, entry: &str, kind: &str) {
-        let testing = tree.reachable(entry, true);
-        self.testing.extend(testing.iter().cloned());
-        self.test_sources
-            .push((format!("{kind}/{target}"), testing));
-    }
-
-    fn findings(&self, package: &str, tree: &Tree) -> Vec<Finding> {
-        let source_lines = self
-            .production
-            .iter()
-            .map(|file| tree.files[file].lines_for(false))
-            .sum();
-        let mut findings = over("rust-crate-lines", package, source_lines, 5_000)
-            .into_iter()
-            .collect::<Vec<_>>();
-        findings.extend(self.test_sources.iter().filter_map(|(name, files)| {
-            let lines = files
-                .iter()
-                .map(|file| tree.files[file].lines_for(true))
-                .sum();
-            over(
-                "rust-test-target-lines",
-                format!("{package}::{name}"),
-                lines,
-                5_000,
-            )
-        }));
-        findings
-    }
 }
 
 fn dependency_findings(

@@ -1,6 +1,6 @@
 use crate::{
     Fault, Record, SUGGESTION, TARGET, array, id, manifest as membership, pick,
-    records::{Row, child, decode, required, select},
+    records::{Row, SELECT, child, decode, required},
     rounds::{draft_target, manifest, parts, preview, task},
     targets::target_candidates,
 };
@@ -268,7 +268,7 @@ pub(crate) async fn suggestions(
     let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "{} WHERE project_id=$1 AND family='media_suggestion'
         AND round_id=$2 AND item_id=$3 ORDER BY storage_order DESC LIMIT 100",
-        select()
+        SELECT
     )))
     .bind(item.project())
     .bind(round.id())

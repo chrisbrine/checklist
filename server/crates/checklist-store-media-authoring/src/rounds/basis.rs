@@ -2,7 +2,7 @@ use super::{draft_target, manifest, parts, preview};
 use crate::{
     ATTENTION, Admission, CONTEXT, Fault, ITEM, ROUND, Record, TARGET, array, get_record,
     insert_record, lists, reads,
-    records::{Row, child, decode, from_arg, new_record, required, select},
+    records::{Row, SELECT, child, decode, from_arg, new_record, required},
     replace_head,
 };
 use crate::{canonical::signature, schema::Definition};
@@ -129,7 +129,7 @@ pub(super) async fn sources_for(
             AND details->>'kind'='project_approval' ORDER BY storage_order DESC LIMIT 1)
         OR id IN (SELECT DISTINCT ON (details->>'instruction_id') id FROM checklist.media_records
             WHERE project_id=$1 AND family='media_review_context' AND details->>'kind'='instruction'
-            ORDER BY details->>'instruction_id',storage_order DESC)) ORDER BY (details->>'kind'='project_approval') DESC,id",select())))
+            ORDER BY details->>'instruction_id',storage_order DESC)) ORDER BY (details->>'kind'='project_approval') DESC,id",SELECT)))
         .bind(round.project()).fetch_all(&mut *db).await?;
     let mut sources = Vec::new();
     for row in rows {
@@ -229,7 +229,7 @@ pub(crate) async fn observe_type_adoption(
         let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
             "{} WHERE project_id=$1 AND family='media_round' AND type_id=$2
             AND state IN ('draft','open') AND id>$3 ORDER BY id LIMIT 100",
-            select()
+            SELECT
         )))
         .bind(type_record.project())
         .bind(type_record.id())
@@ -290,7 +290,7 @@ async fn used_basis_changes(
         let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
             "{} WHERE project_id=$1 AND family='media_item' AND round_id=$2
             AND id>$3 ORDER BY id LIMIT 100",
-            select()
+            SELECT
         )))
         .bind(round.project())
         .bind(round.id())

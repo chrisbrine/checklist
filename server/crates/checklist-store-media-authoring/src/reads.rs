@@ -1,11 +1,10 @@
 mod task;
-use task::resolve_round_task;
 use super::canonical::canonical;
 use super::{
     ATTENTION, Admission, CONTEXT, DEFINITION, Fault, ITEM, Method, ROUND, Record, STATES, TYPE,
     array, get_record, id,
     lists::PageAccess,
-    records::{Row, child, decode, from_arg, required, select, visible_round},
+    records::{Row, SELECT, child, decode, from_arg, required, visible_round},
     rounds::{context_sources, manifest, parts, task, token},
     types,
 };
@@ -17,6 +16,7 @@ use ring::{
 };
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use task::resolve_round_task;
 use time::OffsetDateTime;
 
 mod closure;
@@ -231,7 +231,7 @@ async fn owner_rounds(db: &mut PgConnection, project: &str, args: &Value) -> Res
     let rows = sqlx::query_as::<_, Row>(sqlx::AssertSqlSafe(format!(
         "{} WHERE project_id=$1 AND family='media_round'
         AND type_id=$2 AND state=$3 ORDER BY storage_order LIMIT 101 OFFSET $4",
-        select()
+        SELECT
     )))
     .bind(project)
     .bind(record.id())

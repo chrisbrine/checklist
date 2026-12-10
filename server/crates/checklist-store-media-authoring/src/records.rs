@@ -78,7 +78,7 @@ pub(super) fn timestamp() -> String {
 }
 
 // The typed identity and indexed relations win over any duplicates in the retained body.
-const SELECT: &str = include_str!("records/select.sql");
+pub(super) const SELECT: &str = include_str!("records/select.sql");
 
 pub(super) type Row = (Value, Value, Option<Uuid>);
 
@@ -147,10 +147,6 @@ pub(super) fn required<'a>(record: &'a Value, field: &str) -> Result<&'a str, Fa
     record[field]
         .as_str()
         .ok_or_else(|| Fault::rule("CANONICAL_RECORD_INVALID"))
-}
-
-pub(super) fn select() -> &'static str {
-    SELECT
 }
 
 async fn divide(db: &mut PgConnection, record: &Record) -> Result<(Value, Option<Uuid>), Fault> {
