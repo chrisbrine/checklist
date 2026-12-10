@@ -476,7 +476,7 @@ done <<< "$selection"
 
 started=$SECONDS
 root=/srv/scratch/checklist-gates
-run=$(uuidgen | tr '[:upper:]' '[:lower:]')
+run=$(python3 -B -c 'import uuid; print(uuid.uuid4())')
 remote=(ssh -o BatchMode=yes -o ConnectTimeout=8 -o ServerAliveInterval=10 -o ServerAliveCountMax=3)
 bounded() { perl -e 'alarm shift; exec @ARGV or die $!' "$@"; }
 
