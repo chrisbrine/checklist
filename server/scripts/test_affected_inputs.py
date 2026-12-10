@@ -247,7 +247,7 @@ class BuildInputUploadTests(unittest.TestCase):
 
 class ServiceGateSyncLinkTests(unittest.TestCase):
     def setUp(self):
-        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-")).resolve()
+        fixture = Path(tempfile.mkdtemp(prefix="checklist-gate-sync-", dir=Path.home())).resolve()
         self.addCleanup(self.retire_fixture, fixture)
         self.lane, self.work, self.trash, self.outside = (
             fixture / name for name in ("lane", "work", "run-trash", "outside")

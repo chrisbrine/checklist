@@ -272,8 +272,10 @@ keeps the timestamps of identical files and retains Cargo's target directory.
 Cargo uses its fingerprints to select work, including after a lockfile or
 manifest change. A new cache or an evicted cache requires a cold build. Keep
 the same builder and cache IDs between releases of the same architecture.
-An SQLx offline metadata change invalidates workspace Rust sources because
-stable SQLx does not track these files in Cargo's dependency information.
+The crates that expand SQLx query macros track `.sqlx` through Cargo build
+scripts. Adding, changing or removing query metadata invalidates those crates
+and their dependents in the warm lane. The input sync still invalidates all
+workspace Rust sources before copying an unrecognized metadata input.
 
 The `binaries` target builds the server and CLI and exports them stripped to
 `target/linux/<arch>/` through the script. The `fix35-binaries` target exports

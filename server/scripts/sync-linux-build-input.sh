@@ -1,13 +1,17 @@
 #!/usr/bin/env sh
 set -eu
 
-cd /workspace
+workspace=${1:-/workspace}
+inputs=${2:-/build-input}
+cd "$workspace"
 
-# Stable SQLx does not track offline metadata in Cargo's dep-info.
-# Invalidate workspace sources before replacing metadata so a retry is safe.
-sqlx_changes=$(rsync -rlcin --delete --include='/.sqlx/***' --exclude='*' /build-input/ ./)
-if [ -n "$sqlx_changes" ] && [ -d crates ]; then
+# The crates that expand SQLx queries track .sqlx through Cargo build scripts.
+# Keep the conservative pre-copy invalidation for unrecognized inputs.
+sqlx_changes=$(rsync -rlcin --delete --include='/.sqlx/***' --exclude='*' "$inputs/" ./)
+unknown_sqlx=$(printf '%s\n' "$sqlx_changes" |
+    grep -Ev '^$|^[^[:space:]]+[[:space:]]+\.sqlx/(query-[a-f0-9]{64}\.json)?$' || true)
+if [ -n "$unknown_sqlx" ] && [ -d crates ]; then
     find crates -type f -name '*.rs' -exec touch {} +
 fi
 
-rsync -rlc --delete --exclude=/target /build-input/ ./
+rsync -rlc --delete --exclude=/target "$inputs/" ./

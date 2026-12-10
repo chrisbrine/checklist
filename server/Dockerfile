@@ -26,6 +26,7 @@ TOML
 COPY Cargo.toml Cargo.lock rust-toolchain.toml /build-input/
 COPY crates/ /build-input/crates/
 COPY .sqlx/ /build-input/.sqlx/
+COPY scripts/watch-sqlx.rs /build-input/scripts/watch-sqlx.rs
 COPY scripts/sync-linux-build-input.sh /usr/local/bin/sync-linux-build-input
 ARG CHECKLIST_BUILD_COMMIT=""
 # Keep source timestamps and Cargo artifacts together at a fixed path.

@@ -157,7 +157,7 @@ def map_successors(selections, current_packages):
             raise AssertionError(f"No successor crates for {item[2]}")
 
 
-def build_packages(packages, owner):
+def dependent_packages(packages, owner):
     consumers = defaultdict(set)
     for package in packages:
         for dependency in package["dependencies"]:
@@ -170,19 +170,31 @@ def build_packages(packages, owner):
         if name not in seen:
             seen.add(name)
             pending.extend(consumers[name])
-    return {("build", "package", name, "default") for name in seen - {affected.DIFFTEST}}
+    return seen - {affected.DIFFTEST}
 
 
-def explicit_build_scopes(packages, files):
-    expected = {area: build_packages(packages, area) for area in BUILD_AREAS}
+def explicit_package_scopes(packages, files):
+    expected = {area: dependent_packages(packages, area) for area in BUILD_AREAS}
     return {path: expected[area] for path in files for area in BUILD_AREAS
             if path.startswith(f"crates/{area}/src/")}
 
 
-def source_build_requirements(prior, explicit):
-    if explicit is None:
-        return prior
-    return explicit | {entry for entry in prior if entry[:2] != ("build", "package")}
+def package_operations(mode):
+    return ("clippy", "test") if mode == "check" else (mode,)
+
+
+def package_case(entry, mode):
+    operation, kind, *fields = entry
+    return operation in package_operations(mode) and kind == "package" and fields[1] == "default"
+
+
+def expected_packages(packages, mode):
+    return {(op, "package", name, "default", *(("--all-targets",) if op == "clippy" else ()))
+            for op in package_operations(mode) for name in packages}
+
+
+def source_package_requirements(prior, explicit, mode):
+    return explicit | {entry for entry in prior if not package_case(entry, mode)}
 
 
 def fingerprint(path):
@@ -229,7 +241,7 @@ class ReferencePlannerTests(unittest.TestCase):
         cls.inputs = sorted(cls.tracked | cls.current)
         cls.old_planner = load_reference(cls.reference)
         cls.new_packages = affected.workspace_packages(cls.root)
-        cls.build_scopes = explicit_build_scopes(cls.new_packages, cls.current)
+        cls.package_scopes = explicit_package_scopes(cls.new_packages, cls.current)
         cls.routes = affected.WorkspaceRoutes(cls.root, cls.new_packages)
         cls.old_targets = test_targets(cls.old_planner.workspace_packages(cls.reference))
         cls.current_targets = test_targets(cls.new_packages)
@@ -298,8 +310,8 @@ class ReferencePlannerTests(unittest.TestCase):
             for mode in MODES:
                 actual = self.select_current({path}, mode)
                 required = before(path, mode).union(*(before(old, mode) for old in origins[path]))
-                if mode == "build":
-                    required = source_build_requirements(required, self.build_scopes.get(path))
+                if packages := self.package_scopes.get(path):
+                    required = source_package_requirements(required, expected_packages(packages, mode), mode)
                 if path in self.new_test_inputs:
                     owners = self.new_test_inputs[path]
                     if not owners:
@@ -309,10 +321,12 @@ class ReferencePlannerTests(unittest.TestCase):
                 if missing:
                     yield f"{mode} {path} with {sorted(env)}: {sorted(missing)}"
 
-    def test_current_leaf_builds_use_the_exact_cargo_closure(self):
-        for path, required in self.build_scopes.items():
-            actual = self.select_current({path}, "build")
-            self.assertEqual({item for item in actual if item[:2] == ("build", "package")}, required, path)
+    def test_current_leaf_packages_use_the_exact_cargo_closure(self):
+        for path, packages in self.package_scopes.items():
+            for mode in MODES:
+                actual = self.select_current({path}, mode)
+                self.assertEqual({item for item in actual if package_case(item, mode)},
+                                 expected_packages(packages, mode), path)
 
     def test_unknown_leaf_and_mixed_inputs_keep_legacy_build_coverage(self):
         existing = "crates/checklist-store-triage/src/lib.rs"
@@ -392,12 +406,13 @@ class ReferencePlannerTests(unittest.TestCase):
                 actual = self.select_current(paths, mode)
                 reference = selections(self.old_planner, self.reference, self.reference_inputs(paths), mode)
                 required = set(map_successors(reference, current_packages))
-                if mode == "build" and paths & self.build_scopes.keys():
-                    explicit = set().union(*(self.build_scopes.get(path, set()) for path in paths))
-                    legacy = paths - self.build_scopes.keys()
+                if paths & self.package_scopes.keys():
+                    packages = set().union(*(self.package_scopes.get(path, set()) for path in paths))
+                    explicit = expected_packages(packages, mode)
+                    legacy = paths - self.package_scopes.keys()
                     legacy_selection = selections(self.old_planner, self.reference, self.reference_inputs(legacy), mode)
                     explicit.update(map_successors(legacy_selection, current_packages))
-                    required = source_build_requirements(required, explicit)
+                    required = source_package_requirements(required, explicit, mode)
                 singles = set().union(*(singleton(path, mode) for path in paths))
                 missing = missing_selections(required, actual, self.old_planner) | (singles - actual)
                 self.assertFalse(missing, f"{mode} {sorted(paths)} with {sorted(env)}: {missing}")

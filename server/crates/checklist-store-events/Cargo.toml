@@ -1,5 +1,6 @@
 [package]
 name = "checklist-store-events"
+build = "../../scripts/watch-sqlx.rs"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

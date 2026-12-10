@@ -9,13 +9,14 @@ import shlex
 import subprocess
 
 from affected_inputs import TestInputs
-from affected_store import STORE_FACADE, direct_store_build, routing_dependents
+from affected_paths import owns_test_path, within
+from affected_store import STORE_FACADE, direct_store_source, routing_dependents
 
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKSPACE_INPUTS = {
     "Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml",
-    ".cargo/config", ".cargo/config.toml",
+    ".cargo/config", ".cargo/config.toml", "scripts/watch-sqlx.rs",
 }
 DIFFTEST = "checklist-difftest"
 DIFFTEST_FIXTURES = "crates/checklist-difftest/fixtures"
@@ -268,22 +269,6 @@ def workspace_packages(root):
     return [p for p in metadata["packages"] if p["id"] in metadata["workspace_members"]]
 
 
-def within(path, prefix):
-    return path == prefix or path.startswith(f"{prefix}/")
-
-
-def owns_test_path(path, target, root, test_directory):
-    source = PurePosixPath(Path(target["src_path"]).relative_to(root).as_posix())
-    if path == source.as_posix():
-        return True
-    # Cargo accepts both tests/name.rs and tests/name/main.rs. Either may
-    # keep its private helpers and fixtures under tests/name/.
-    if within(source.as_posix(), test_directory):
-        folder = PurePosixPath(test_directory) / target["name"]
-        return within(path, folder.as_posix())
-    return False
-
-
 class WorkspaceRoutes:
     def __init__(self, root, packages):
         self.root = root
@@ -327,20 +312,12 @@ class WorkspaceRoutes:
         gates = {name for name, prefixes in GATE_PATHS.items() if name in self.targets
                  and any(within(path, prefix) for prefix in prefixes)}
         gates.update(self.test_inputs.for_path(path))
-        if self.diff_root is not None:
-            tests = (self.diff_root / "tests").as_posix()
-            if within(path, tests) or path in self.test_sources.values():
-                owned = {name for name, target in self.targets.items()
-                         if owns_test_path(path, target, self.root, tests)}
-                # An unowned helper can be shared by every gate.
-                return set(), False, gates | (owned or gates or self.targets.keys())
-            if within(path, (self.diff_root / "fixtures").as_posix()):
-                if gates and any(within(path, prefix) for prefix in MOVE_FIXTURE_ROOTS):
-                    return set(), False, gates
-                gates.update(self.targets)
+        if (local_gates := self.difftest_path_gates(path, gates)) is not None:
+            return set(), False, local_gates
 
         changed = self.changed_package(path)
-        affected = self.package_dependents(changed, direct_store_build(self.root, path, changed, build_only))
+        direct = direct_store_source(self.root, path, changed)
+        affected = self.package_dependents(changed, direct and build_only)
         if affected & self.target_difftest_dependencies:
             gates.update(self.targets)
         if not build_only:
@@ -349,9 +326,25 @@ class WorkspaceRoutes:
                 if changed == DIFFTEST or owners & affected:
                     gates.add(name)
         # Linux transfer qualification includes this raw SQL without a Cargo edge.
+        packages = self.package_dependents(changed, direct=True) if direct and not build_only else affected
         if EDGE_PACKAGE in self.dependencies and path in EDGE_QUALIFICATION_SQL:
-            affected.add(EDGE_PACKAGE)
-        return (affected & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
+            packages.add(EDGE_PACKAGE)
+        return (packages & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
+
+    def difftest_path_gates(self, path, gates):
+        if self.diff_root is None:
+            return None
+        tests = (self.diff_root / "tests").as_posix()
+        if within(path, tests) or path in self.test_sources.values():
+            owned = {name for name, target in self.targets.items()
+                     if owns_test_path(path, target, self.root, tests)}
+            # An unowned helper can be shared by every gate.
+            return gates | (owned or gates or self.targets.keys())
+        if within(path, (self.diff_root / "fixtures").as_posix()):
+            if gates and any(within(path, prefix) for prefix in MOVE_FIXTURE_ROOTS):
+                return gates
+            gates.update(self.targets)
+        return None
 
     def package_dependents(self, changed, direct):
         key = (changed, direct)

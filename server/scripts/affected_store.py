@@ -1,7 +1,7 @@
-"""Cargo build routing and compatibility routes for the retired store facade."""
+"""Cargo package routing and compatibility routes for the retired store facade."""
 
 STORE_FACADE = "checklist-store"
-STORE_BUILD_AREAS = {"checklist-store-triage", "checklist-store-media-authoring"}
+DIRECT_STORE_AREAS = {"checklist-store-triage", "checklist-store-media-authoring"}
 ROUTING_DEPENDENCIES = {
     "checklist-api": {STORE_FACADE},
     "checklist-api-registry": {STORE_FACADE},
@@ -10,8 +10,8 @@ ROUTING_DEPENDENCIES = {
 }
 
 
-def direct_store_build(root, path, package, build_only):
-    return (build_only and package in STORE_BUILD_AREAS
+def direct_store_source(root, path, package):
+    return (package in DIRECT_STORE_AREAS
             and path.startswith(f"crates/{package}/src/") and (root / path).is_file())
 
 
