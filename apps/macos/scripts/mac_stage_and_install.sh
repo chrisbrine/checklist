@@ -104,6 +104,7 @@ if [[ -e "$dest" ]]; then
 fi
 
 ditto "$staged_bundle" "$incoming"
+[[ -f "$incoming/Contents/Resources/AppIcon.icns" ]] || { echo "staged bundle missing AppIcon.icns" >&2; exit 1; }
 codesign --verify --deep --strict "$incoming"
 PYTHONPATH="$repo/apps/macos/scripts" python3 -c \
     'import pathlib, sys, stage; stage.verify_no_keychain_imports(pathlib.Path(sys.argv[1]))' \
@@ -125,6 +126,8 @@ if ((had_previous == 1)); then
 fi
 swapped=1
 mv "$incoming" "$dest"
+touch "$dest"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$dest" >/dev/null 2>&1 || true
 
 codesign --verify --deep --strict "$dest"
 installed_arches="$(lipo -archs "$dest/Contents/MacOS/ChecklistApp")"

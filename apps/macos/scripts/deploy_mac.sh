@@ -46,7 +46,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 git -C "$repo_root" archive --format=tar "$sha" \
-    apps/macos script/retire_old_bundles.py script/publication_lock.py \
+    apps/macos Resources/AppIcon.icns script/retire_old_bundles.py script/publication_lock.py \
     server/crates/checklist-difftest/src/move_verify |
     tar -xf - -C "$tmp_export"
 

@@ -14,6 +14,7 @@ import tempfile
 import uuid
 
 from bounded import LANE, run_bounded, swift_lane
+from bundle_icon import include_icon_source, stage_icon
 
 
 PACKAGE = Path(__file__).resolve().parent.parent
@@ -66,9 +67,8 @@ def sha(path):
 def sources():
     paths = [PACKAGE / "Package.swift"]
     for folder in ("Sources", "Bundle", "scripts"):
-        paths += sorted(path for path in (PACKAGE / folder).rglob("*")
-                        if path.is_file() and "__pycache__" not in path.parts)
-    return {str(path.relative_to(PACKAGE)): sha(path) for path in paths}
+        paths += sorted(p for p in (PACKAGE / folder).rglob("*") if p.is_file() and "__pycache__" not in p.parts)
+    return include_icon_source(ROOT, {str(p.relative_to(PACKAGE)): sha(p) for p in paths}, sha)
 
 
 def signed_digest(bundle):
@@ -261,18 +261,16 @@ def stage(args):
             verify_signed(nested, app_arches, cli_requirement)
 
         info = plistlib.loads((PACKAGE / "Bundle/Info.plist").read_bytes())
-        info.update({
-            "CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
-            "CFBundleVersion": "1",
-            "ChecklistSourceFingerprint": capture["source_sha256"],
-        })
+        info.update({"CFBundleIdentifier": bundle_id, "CFBundleName": name, "CFBundleDisplayName": name,
+                     "CFBundleVersion": "1", "ChecklistSourceFingerprint": capture["source_sha256"]})
         info.update(permits)
         (contents / "Info.plist").write_bytes(plistlib.dumps(info))
         resources = contents / "Resources"
         resources.mkdir()
+        icon_sha = stage_icon(ROOT, resources, info, sha)
         (resources / "BuildManifest.plist").write_bytes(plistlib.dumps({
-            **capture,
-            "cli_input_sha256": cli_sha or "", "architectures": app_arches, "bundle_id": bundle_id,
+            **capture, "icon_input_sha256": icon_sha, "cli_input_sha256": cli_sha or "",
+            "architectures": app_arches, "bundle_id": bundle_id,
         }))
         if before != sources():
             raise ValueError("The stage inputs changed before signing; repeat staging")

@@ -44,6 +44,8 @@ class StageTests(unittest.TestCase):
         contents, = fixture.glob("stage-*/*.app/Contents")
         info = plistlib.loads((contents / "Info.plist").read_bytes())
         self.assertEqual(info["CFBundleIdentifier"], stage.PROD_ID)
+        self.assertEqual(info["CFBundleIconFile"], "AppIcon")
+        self.assertEqual((contents / "Resources/AppIcon.icns").read_bytes(), (stage.ROOT / "Resources/AppIcon.icns").read_bytes())
         self.assertEqual({item.name for item in contents.iterdir()}, {"Info.plist", "MacOS", "Resources"})
         self.assertEqual((contents / "MacOS/checklist").read_bytes(), b"cli")
         self.assertEqual(sign.call_args.args, (contents.parent, "test", stage.PROD_ID))
