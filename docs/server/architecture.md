@@ -106,6 +106,11 @@ Workspace metadata and the toolchain pin live under `server/`. Shared domain DTO
 separate modules from persistence and HTTP. Swift needs no Rust library or direct database
 driver. The Swift build stays at repository root until cutover.
 
+The WebAssembly build can reuse domain JSON framing through `checklist-domain` with
+default features disabled. Run `cargo check --locked -p checklist-domain --no-default-features
+--target wasm32-unknown-unknown` under `server/`. The default feature set supplies the
+native identity verifiers and the complete domain API to the server and CLI.
+
 
 ## Code quality limits
 

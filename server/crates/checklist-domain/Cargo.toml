@@ -5,15 +5,17 @@ edition.workspace = true
 rust-version.workspace = true
 
 [features]
+default = ["native"]
+native = ["dep:base64", "dep:ring", "dep:serde_jcs", "dep:uuid"]
 difftest-fixture = []
 
 [dependencies]
-base64.workspace = true
-ring.workspace = true
+base64 = { workspace = true, optional = true }
+ring = { workspace = true, optional = true }
 serde.workspace = true
-serde_jcs.workspace = true
-uuid = { workspace = true, features = ["serde"] }
-serde_json.workspace = true
+serde_jcs = { workspace = true, optional = true }
+uuid = { workspace = true, features = ["serde"], optional = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [lints]
 workspace = true

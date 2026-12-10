@@ -1,16 +1,21 @@
 //! Checklist domain rules and types.
 
-pub mod catalog_rules;
-pub mod identity;
 pub mod json_input;
+
+#[cfg(feature = "native")]
+pub mod catalog_rules;
+#[cfg(feature = "native")]
+pub mod identity;
+#[cfg(feature = "native")]
 pub mod owner_settings_slice;
 
+#[cfg(feature = "native")]
 mod revision {
     /// The initial revision of a newly created record.
     pub(crate) const INITIAL: u64 = 1;
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "native"))]
 mod tests {
     #[test]
     fn revisions_start_at_one() {
@@ -18,18 +23,31 @@ mod tests {
     }
 }
 
+#[cfg(feature = "native")]
 pub mod projects;
+#[cfg(feature = "native")]
 pub mod tickets;
 
+#[cfg(feature = "native")]
 pub mod media_authoring;
+#[cfg(feature = "native")]
 pub mod media_decisions;
+#[cfg(feature = "native")]
 pub mod media_intake;
 
+#[cfg(feature = "native")]
 pub mod activity;
+#[cfg(feature = "native")]
 pub mod authority;
+#[cfg(feature = "native")]
 pub mod backup_records;
+#[cfg(feature = "native")]
 pub mod communication;
+#[cfg(feature = "native")]
 pub mod project_transfer;
+#[cfg(feature = "native")]
 pub mod retention_records;
+#[cfg(feature = "native")]
 pub mod review;
+#[cfg(feature = "native")]
 pub mod triages;
