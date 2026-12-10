@@ -77,6 +77,7 @@ store or routes the action to a different server.
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
+| checklist-web-core | WebAssembly decoding for scoped project and ticket list responses | checklist-domain |
 | checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler |
 | checklist-quality-compiler | Clippy execution and compiler receipt validation |  |
 <!-- /quality-crate-map -->
@@ -110,6 +111,15 @@ The WebAssembly build can reuse domain JSON framing through `checklist-domain` w
 default features disabled. Run `cargo check --locked -p checklist-domain --no-default-features
 --target wasm32-unknown-unknown` under `server/`. The default feature set supplies the
 native identity verifiers and the complete domain API to the server and CLI.
+Build the browser decoder with `cargo build --locked --release -p checklist-web-core
+--target wasm32-unknown-unknown`. It exports the project and scoped ticket list decoders
+for the HTTP `data` envelopes. The browser transport handles authorization and response
+status before passing a bounded successful response to this module.
+Run `bash apps/web/build.sh` with `wasm-bindgen-cli` 0.2.130 to prepare the static web
+assets under `server/target/wasm32-unknown-unknown/web-packages` and print the immutable
+package path. The page uses same-origin
+project and ticket GETs. Deployment qualification requires a private HTTPS gateway
+with scoped browser authority for those reads.
 
 
 ## Code quality limits

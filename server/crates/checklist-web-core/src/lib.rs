@@ -1,0 +1,21 @@
+//! Scoped project and ticket projection decoding for the browser.
+
+#[cfg(any(target_arch = "wasm32", test))]
+mod reads;
+
+#[cfg(target_arch = "wasm32")]
+use wasm_bindgen::{JsError, prelude::wasm_bindgen};
+
+/// Decode the authenticated GET /v1/projects response for the browser list.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = decodeProjects)]
+pub fn decode_projects(response: &str) -> Result<String, JsError> {
+    reads::projects(response).map_err(JsError::new)
+}
+
+/// Decode the authenticated ticket list for the currently selected project.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen(js_name = decodeTickets)]
+pub fn decode_tickets(response: &str, project_id: &str) -> Result<String, JsError> {
+    reads::tickets(response, project_id).map_err(JsError::new)
+}
