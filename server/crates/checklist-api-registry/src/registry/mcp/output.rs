@@ -1,11 +1,20 @@
 use super::*;
 
 pub(super) fn rpc_result(id: &Value, result: &str, sse: bool) -> String {
-    if sse {
-        format!("event: message\ndata: {{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}\n\n")
+    let id = id.to_string();
+    let (prefix, suffix) = if sse {
+        ("event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":", "}\n\n")
     } else {
-        format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{result}}}")
-    }
+        ("{\"jsonrpc\":\"2.0\",\"id\":", "}")
+    };
+    let mid = ",\"result\":";
+    let mut out = String::with_capacity(prefix.len() + id.len() + mid.len() + result.len() + suffix.len());
+    out.push_str(prefix);
+    out.push_str(&id);
+    out.push_str(mid);
+    out.push_str(result);
+    out.push_str(suffix);
+    out
 }
 
 impl Registry {
@@ -20,12 +29,7 @@ impl Registry {
         let authority = output.authority;
         let mut response = match output.raw {
             Some(raw) => self.raw(ext, rpc_result(id, &raw, sse)),
-            None if sse => self.raw(ext, rpc_result(id, &result.to_string(), true)),
-            None => self.json(
-                ext,
-                &json!({"jsonrpc":"2.0","id":id,"result":result}),
-                StatusCode::OK,
-            ),
+            None => self.raw(ext, rpc_result(id, &result.to_string(), sse)),
         };
         if !response.status().is_success() {
             let refusal = projection_refusal(&result, output.receipt_id.as_deref());

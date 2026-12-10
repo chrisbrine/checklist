@@ -90,7 +90,8 @@ async fn seed_notes(fixture: &Fixture, sender: &str) -> Value {
     // Both transports must fit the complete reply. Deliveries after the byte bound
     // deliberately include an unparseable carried content row.
     let first = send_note(fixture, sender, REVIEWER, &"\x07".repeat(31_000)).await;
-    for _ in 0..24 {
+    let extra = BOUNDED_RAW_BYTES / 350_000 + 2;
+    for _ in 0..extra {
         send_note(fixture, sender, REVIEWER, &"\x07".repeat(31_000)).await;
     }
     for _ in 0..10 {

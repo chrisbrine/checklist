@@ -21,7 +21,7 @@ use reqwest::StatusCode;
 use std::{fmt, time::Duration};
 use uuid::Uuid;
 
-pub const FRAME_BYTES: usize = 16 * 1024 * 1024;
+pub const FRAME_BYTES: usize = 24 * 1024 * 1024;
 pub const REQUEST_TIME: Duration = Duration::from_secs(55);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
