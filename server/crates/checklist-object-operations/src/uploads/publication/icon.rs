@@ -15,6 +15,7 @@ pub(super) async fn copy<'a>(
         commit,
         state: Some(CopyState::Unusable),
         normalized: None,
+        head: None,
     };
     let bytes = match maintenance
         .read_staging(&commit.staged, &commit.proof, Kind::ProjectIcon.max_bytes())
@@ -51,7 +52,7 @@ pub(super) async fn copy<'a>(
         Ok(()) => CopyState::Verified,
         Err(backend::Error::Unverified) => CopyState::Unusable,
         Err(backend::Error::Missing | backend::Error::Store | backend::Error::Conflict) => {
-            read_back(maintenance, &commit.destination, &proof).await?
+            read_back(maintenance, &commit.destination, &proof).await?.0
         }
         Err(error) => return Err(error.into()),
     };

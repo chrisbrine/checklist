@@ -1,6 +1,8 @@
 use super::super::head;
 use super::{CommitOutcome, Pending};
 use crate::versions::{Error, removing};
+use checklist_store_media_inspection::attachment_media;
+use serde_json::{Value, json};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -62,28 +64,29 @@ pub(super) async fn replace_link(
 }
 
 pub(super) async fn publish_attachment(
-    db: &mut PgConnection,
-    project: &str,
-    row: &Pending,
-    owner: bool,
+    db: &mut PgConnection, project: &str, row: &Pending, owner: bool, head: Option<&[u8]>,
 ) -> Result<(), Error> {
-    let id = row.series.to_string();
-    let measured = row.proof.bytes as i64;
-    let hash = row.proof.sha256.as_slice();
+    let (id, measured, hash) = (row.series.to_string(), row.proof.bytes as i64, row.proof.sha256.as_slice());
+    let media = attachment_media::classify(&row.name, head.unwrap_or(&[]));
+    let mut details = serde_json::Map::new();
+    if let Some(ct) = media.content_type { details.insert("content_type".into(), json!(ct)); }
+    if let Some(ec) = media.evidence_class { details.insert("evidence_class".into(), json!(ec)); }
     if row.previous.is_none() {
-        let origin = if owner { "human_ui" } else { "worker" };
-        let details = serde_json::json!({ "author": row.principal, "origin": origin });
+        details.insert("author".into(), json!(row.principal));
+        details.insert("origin".into(), json!(if owner { "human_ui" } else { "worker" }));
         sqlx::query(
             "INSERT INTO checklist.attachments
              (project_id,id,revision,task_id,artifact_id,name,mode,availability,sha256,size,created_at,details)
              VALUES ($1,$2,1,$3,$2,$4,'managed','available',$5,$6,clock_timestamp(),$7)",
-        ).bind(project).bind(&id).bind(&row.ticket).bind(&row.name).bind(hash).bind(measured).bind(details)
+        ).bind(project).bind(&id).bind(&row.ticket).bind(&row.name).bind(hash).bind(measured).bind(Value::Object(details))
          .execute(&mut *db).await?;
     } else {
         let updated = sqlx::query(
-            "UPDATE checklist.attachments SET revision=revision+1,name=$4,availability='available',sha256=$5,size=$6
+            "UPDATE checklist.attachments
+             SET revision=revision+1,name=$4,availability='available',sha256=$5,size=$6,
+                 details=(details - 'content_type' - 'evidence_class') || $7::jsonb
              WHERE project_id=$1 AND id=$2 AND task_id=$3 AND mode='managed' AND NOT unlinked",
-        ).bind(project).bind(&id).bind(&row.ticket).bind(&row.name).bind(hash).bind(measured)
+        ).bind(project).bind(&id).bind(&row.ticket).bind(&row.name).bind(hash).bind(measured).bind(Value::Object(details))
          .execute(&mut *db).await?;
         if updated.rows_affected() != 1 {
             return Err(Error::Conflict);
@@ -98,6 +101,7 @@ pub(super) async fn publish(
     owner: bool,
     row: &Pending,
     upload: Uuid,
+    head: Option<&[u8]>,
 ) -> Result<CommitOutcome, Error> {
     let moved = sqlx::query(include_str!("available_object.sql"))
         .bind(row.object)
@@ -108,7 +112,7 @@ pub(super) async fn publish(
     }
     replace_link(db, project, row, "object_series", "current").await?;
     if row.kind == "attachment" {
-        publish_attachment(db, project, row, owner).await?;
+        publish_attachment(db, project, row, owner, head).await?;
     }
     sqlx::query("UPDATE checklist.uploads SET state='published',revision=revision+1 WHERE id=$1")
         .bind(upload)

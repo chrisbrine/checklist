@@ -310,4 +310,15 @@ mod capability_tests {
         assert!(capabilities.contains("task_create"));
         assert!(!capabilities.contains("project_edit"));
     }
+
+    #[test]
+    fn triage_orchestrate_publishes_action_enum_and_description() {
+        let tool = super::super::find_tool("triage_orchestrate").expect("triage_orchestrate");
+        let def = tool.definition();
+        assert_ne!(def["description"].as_str(), Some("triage_orchestrate"));
+        assert_eq!(
+            def["inputSchema"]["properties"]["action"]["enum"],
+            serde_json::json!(["start", "checkpoint", "finish", "takeover", "resume"])
+        );
+    }
 }

@@ -23,6 +23,8 @@ use uuid::Uuid;
 mod availability;
 use availability::check_host;
 
+const ATTACHMENT_DIR: &str = "/tmp/checklist-attachments";
+
 /// Stages files from the approved workspace of one admitted provider process.
 pub(crate) struct Stager {
     proc: PathBuf,
@@ -124,6 +126,14 @@ impl Stager {
         Ok(workspace.into())
     }
 
+    fn open_tmp(&self) -> io::Result<OwnedFd> {
+        let process = self.process()?;
+        let dir = contained::open_dir(&process.root(), "/tmp")
+            .map_err(|_| refused("FILE_ACCESS_REQUIRED"))?;
+        self.process()?;
+        Ok(dir)
+    }
+
     /// One stage at a time on this channel, for the same live provider user.
     fn begin(&self) -> io::Result<MutexGuard<'_, ()>> {
         let staging = self
@@ -158,13 +168,11 @@ impl SourceCapture for Stager {
         deadline: Instant,
     ) -> io::Result<(tokio::net::UnixStream, String)> {
         let _staging = self.begin()?;
-        let workspace = self.open_workspace()?;
+        let _workspace = self.open_workspace()?;
+        let tmp = self.open_tmp()?;
         let (stream, name) =
-            helper::open_attachment(&workspace, self.user, length, budget_ms(deadline))?;
-        Ok((
-            stream,
-            format!("{}/{name}", self.workspace.trim_end_matches('/')),
-        ))
+            helper::open_attachment(&tmp, self.user, length, budget_ms(deadline))?;
+        Ok((stream, format!("{ATTACHMENT_DIR}/{name}")))
     }
 
     fn git_capture_available(&self) -> bool {

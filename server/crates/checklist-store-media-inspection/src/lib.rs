@@ -3,6 +3,7 @@
 
 use object_store::{GetOptions, ObjectStore, path::Path};
 
+pub mod attachment_media;
 mod image;
 mod movie;
 

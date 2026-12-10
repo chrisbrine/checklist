@@ -4,6 +4,8 @@ mod rejection;
 
 pub use rejection::Rejection;
 
+use checklist_store_media_inspection::attachment_media;
+
 use links::{publish, verify_target};
 
 use super::{Pending, Upload, any_admission, load};
@@ -49,6 +51,7 @@ pub struct CopyResult<'a> {
     commit: &'a Commit,
     state: Option<CopyState>,
     normalized: Option<ObjectProof>,
+    head: Option<Vec<u8>>,
 }
 
 impl CopyResult<'_> {
@@ -225,51 +228,40 @@ impl Objects {
         if commit.icon && matches!(commit.mode, CommitMode::Dispatch) {
             return icon::copy(&self.maintenance, commit, reserve).await;
         }
-        let state = match commit.mode {
-            CommitMode::Dispatch => Some(self.dispatch(commit).await?),
-            CommitMode::ReadBack => Some(self.read_back(commit).await?),
-            CommitMode::Terminal => None,
+        let (state, head) = match commit.mode {
+            CommitMode::Dispatch => {
+                let (state, head) = self.dispatch(commit).await?;
+                (Some(state), head)
+            }
+            CommitMode::ReadBack => {
+                let (state, head) = self.read_back(commit).await?;
+                (Some(state), head)
+            }
+            CommitMode::Terminal => (None, None),
         };
-        Ok(CopyResult {
-            commit,
-            state,
-            normalized: None,
-        })
+        Ok(CopyResult { commit, state, normalized: None, head })
     }
 
-    async fn dispatch(&self, commit: &Commit) -> Result<CopyState, Error> {
-        // finalize makes the reserved -> dispatched claim in its own transaction.
-        // If another publisher won the claim, only exact final readback is allowed.
-        match self
-            .maintenance
-            .finalize(&commit.staged, &commit.destination, &commit.proof)
-            .await
-        {
-            Ok(()) => Ok(CopyState::Verified),
-            Err(backend::Error::Unverified | backend::Error::Missing) => Ok(CopyState::Unusable),
+    async fn dispatch(&self, commit: &Commit) -> Result<(CopyState, Option<Vec<u8>>), Error> {
+        let limit = attachment_media::SNIFF_BYTES;
+        match self.maintenance.finalize_with_head(&commit.staged, &commit.destination, &commit.proof, limit).await {
+            Ok(head) => Ok((CopyState::Verified, Some(head))),
+            Err(backend::Error::Unverified | backend::Error::Missing) => Ok((CopyState::Unusable, None)),
             Err(backend::Error::Conflict | backend::Error::Store) => self.read_back(commit).await,
             Err(other) => Err(other.into()),
         }
     }
 
-    async fn read_back(&self, commit: &Commit) -> Result<CopyState, Error> {
+    async fn read_back(&self, commit: &Commit) -> Result<(CopyState, Option<Vec<u8>>), Error> {
         read_back(&self.maintenance, &commit.destination, &commit.proof).await
     }
 
     /// Compare the original ticket and logical head again. Only publish a
     /// verified dispatch for this exact command; existing immutable refs stay.
     pub async fn finish_commit(
-        &self,
-        db: &mut PgConnection,
-        project: &str,
-        issuer: &Issuer<'_>,
-        copied: CopyResult<'_>,
+        &self, db: &mut PgConnection, project: &str, issuer: &Issuer<'_>, copied: CopyResult<'_>,
     ) -> Result<CommitOutcome, Error> {
-        let CopyResult {
-            commit,
-            state,
-            normalized,
-        } = copied;
+        let CopyResult { commit, state, normalized, head } = copied;
         let row = locked(db, project, issuer, commit.upload).await?;
         let expected = if row.state == "copying" {
             &commit.proof
@@ -299,7 +291,7 @@ impl Objects {
             return Ok(CommitOutcome::Rejected(reason));
         }
 
-        publish(db, project, issuer.owner, &row, commit.upload).await
+        publish(db, project, issuer.owner, &row, commit.upload, head.as_deref()).await
     }
 }
 
@@ -307,12 +299,12 @@ async fn read_back(
     maintenance: &backend::Maintenance,
     destination: &Locator,
     proof: &ObjectProof,
-) -> Result<CopyState, Error> {
-    match maintenance.verify(destination, proof).await {
-        Ok(()) => Ok(CopyState::Verified),
-        Err(backend::Error::Unverified) => Ok(CopyState::Unusable),
+) -> Result<(CopyState, Option<Vec<u8>>), Error> {
+    match maintenance.verify_with_head(destination, proof, attachment_media::SNIFF_BYTES).await {
+        Ok(head) => Ok((CopyState::Verified, Some(head))),
+        Err(backend::Error::Unverified) => Ok((CopyState::Unusable, None)),
         // A publisher could still be writing. Missing bytes prove no outcome.
-        Err(backend::Error::Missing | backend::Error::Store) => Ok(CopyState::Unknown),
+        Err(backend::Error::Missing | backend::Error::Store) => Ok((CopyState::Unknown, None)),
         Err(other) => Err(other.into()),
     }
 }

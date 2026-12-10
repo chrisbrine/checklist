@@ -110,6 +110,16 @@ impl Maintenance {
         self.verified(locator, expected).await.map(|_| ())
     }
 
+    pub async fn verify_with_head(
+        &self, locator: &Locator, expected: &ObjectProof, limit: usize,
+    ) -> Result<Vec<u8>, Error> {
+        let mut head = Vec::with_capacity(limit.min(expected.bytes as usize));
+        self.verify_stream(locator, expected, |chunk| {
+            if head.len() < limit { head.extend_from_slice(&chunk[..(limit - head.len()).min(chunk.len())]); }
+        }).await?;
+        Ok(head)
+    }
+
     /// Observe an exact catalog, immutable managed, or staging key. An
     /// unsupported backend version, transport or authority error proves no absence.
     pub async fn present(&self, locator: &Locator, catalog: bool) -> Result<bool, Error> {
@@ -231,38 +241,25 @@ impl Maintenance {
     /// An unknown dispatch consumes this key. Reconcile its exact bytes before publishing,
     /// or reserve a new version. Never set a dispatched upload back to copying.
     pub async fn finalize(
-        &self,
-        staging: &Locator,
-        final_key: &Locator,
-        expected: &ObjectProof,
+        &self, staging: &Locator, final_key: &Locator, expected: &ObjectProof,
     ) -> Result<(), Error> {
+        self.finalize_with_head(staging, final_key, expected, 0).await.map(|_| ())
+    }
+
+    pub async fn finalize_with_head(
+        &self, staging: &Locator, final_key: &Locator, expected: &ObjectProof, limit: usize,
+    ) -> Result<Vec<u8>, Error> {
         let upload = self.copy_upload(staging, final_key)?;
-        self.dispatch_copy(upload, staging, final_key, expected, None)
-            .await?;
+        self.dispatch_copy(upload, staging, final_key, expected, None).await?;
         let tag = self.verified(staging, expected).await?;
-        match self
-            .client
-            .head_object()
-            .bucket(final_key.bucket())
-            .key(final_key.key())
-            .send()
-            .await
-        {
+        match self.client.head_object().bucket(final_key.bucket()).key(final_key.key()).send().await {
             Err(error) if error.as_service_error().is_some_and(|e| e.is_not_found()) => {}
             Ok(_) => return Err(Error::Conflict),
             Err(_) => return Err(Error::Store),
         }
-        let source = staging_path(staging);
-        self.client
-            .copy_object()
-            .copy_source(source)
-            .copy_source_if_match(tag)
-            .bucket(final_key.bucket())
-            .key(final_key.key())
-            .send()
-            .await
-            .map_err(|_| Error::Store)?;
-        self.verify(final_key, expected).await
+        self.client.copy_object().copy_source(staging_path(staging)).copy_source_if_match(tag)
+            .bucket(final_key.bucket()).key(final_key.key()).send().await.map_err(|_| Error::Store)?;
+        self.verify_with_head(final_key, expected, limit).await
     }
 
     fn copy_upload(&self, staging: &Locator, destination: &Locator) -> Result<uuid::Uuid, Error> {

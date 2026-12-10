@@ -23,6 +23,7 @@ pub fn server_client(
         .no_brotli()
         .no_deflate()
         .no_zstd()
+        .pool_idle_timeout(Some(Duration::from_secs(8)))
         .connect_timeout(Duration::from_secs(5));
     let mut builder = match read_timeout {
         Some(timeout) => builder.read_timeout(timeout),
@@ -60,7 +61,74 @@ pub async fn send(request: RequestBuilder) -> Result<Response, Error> {
     if request.url().as_str().len() > 16 * 1024 {
         return Err(Error::Invalid("request URL exceeds the limit"));
     }
-    client.execute(request).await.map_err(|_| Error::Network)
+    let retry = request.try_clone();
+    match client.execute(request).await {
+        Ok(response) => Ok(response),
+        Err(error) => match retry.filter(|next| can_retry_transport(&error, next)) {
+            Some(next) => client.execute(next).await.map_err(|_| Error::Network),
+            None => Err(Error::Network),
+        },
+    }
+}
+
+fn can_retry_transport(error: &reqwest::Error, request: &reqwest::Request) -> bool {
+    if error.is_timeout() {
+        return false;
+    }
+    if error.is_connect() {
+        return true;
+    }
+    if !error.is_request() && !error.is_body() {
+        return false;
+    }
+    matches!(*request.method(), Method::GET | Method::HEAD) || is_read_only_mcp_post(request)
+}
+
+fn is_read_only_mcp_post(request: &reqwest::Request) -> bool {
+    if *request.method() != Method::POST || request.url().path() != "/mcp" {
+        return false;
+    }
+    let Some(bytes) = request.body().and_then(reqwest::Body::as_bytes) else {
+        return false;
+    };
+    let Ok(body) = serde_json::from_slice::<Value>(bytes) else {
+        return false;
+    };
+    let Some(method) = body["method"].as_str() else {
+        return false;
+    };
+    if matches!(
+        method,
+        "ping" | "tools/list" | "resources/list" | "resources/read"
+    ) {
+        return true;
+    }
+    if method != "tools/call" {
+        return false;
+    }
+    matches!(
+        body["params"]["name"].as_str(),
+        Some(
+            "service_info"
+                | "project_list"
+                | "project_resolve"
+                | "task_list"
+                | "task_get"
+                | "task_context"
+                | "triage_list"
+                | "epic_list"
+                | "relation_list"
+                | "taxonomy_get"
+                | "policy_get"
+                | "project_settings_get"
+                | "attachment_list"
+                | "review_context"
+                | "session_inbox"
+                | "command_status"
+                | "operation_get"
+                | "operation_wait"
+        )
+    )
 }
 
 pub fn media_type(response: &Response, expected: &str) -> bool {
@@ -174,4 +242,66 @@ pub fn origin_request(
         .request(method, url)
         .header(header::ACCEPT_ENCODING, "identity")
         .header(header::CACHE_CONTROL, "no-store")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use tokio::{
+        io::{AsyncReadExt, AsyncWriteExt},
+        net::TcpListener,
+    };
+
+    #[test]
+    fn read_only_mcp_post_matches_only_safe_mcp_reads() {
+        let client = server_client(&Trust::Platform, false, None).unwrap();
+        let make = |path: &str, body: Value| {
+            let req = client
+                .post(format!("http://127.0.0.1:1{path}"))
+                .body(body.to_string())
+                .build()
+                .unwrap();
+            is_read_only_mcp_post(&req)
+        };
+        assert!(make("/mcp", json!({"method":"tools/list"})));
+        assert!(make(
+            "/mcp",
+            json!({"method":"tools/call","params":{"name":"task_list"}})
+        ));
+        assert!(!make(
+            "/mcp",
+            json!({"method":"tools/call","params":{"name":"task_create"}})
+        ));
+        assert!(!make(
+            "/v1/commands/task_list",
+            json!({"method":"tools/call","params":{"name":"task_list"}})
+        ));
+    }
+
+    #[tokio::test]
+    async fn send_retries_read_only_mcp_post_after_stale_keepalive_close() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (mut first, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = first.read(&mut buf).await.unwrap();
+            let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+            first.write_all(ok).await.unwrap();
+            drop(first);
+            let (mut second, _) = listener.accept().await.unwrap();
+            let _ = second.read(&mut buf).await.unwrap();
+            second.write_all(ok).await.unwrap();
+        });
+        let client = server_client(&Trust::Platform, false, Some(Duration::from_secs(5))).unwrap();
+        let url = format!("http://{addr}/mcp");
+        let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list"}});
+        let r1 = with_json(client.post(&url), &body).unwrap();
+        assert_eq!(read_json(send(r1).await.unwrap()).await.unwrap(), json!({"ok":true}));
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        let r2 = with_json(client.post(&url), &body).unwrap();
+        assert_eq!(read_json(send(r2).await.unwrap()).await.unwrap(), json!({"ok":true}));
+        server.await.unwrap();
+    }
 }

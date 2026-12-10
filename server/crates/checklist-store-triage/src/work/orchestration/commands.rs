@@ -15,59 +15,43 @@ pub(super) struct Activation<'a> {
     pub(super) prior_id: &'a Option<String>,
     pub(super) display: Option<String>,
 }
+fn invalid_field(field: &str, expected: &str) -> Fault {
+    Fault::Rule("INVALID_INPUT", json!({"field": field, "expected": expected}))
+}
+
+fn parse_action(args: &Value) -> Result<&str, Fault> {
+    args["action"].as_str()
+        .filter(|a| matches!(*a, "start" | "checkpoint" | "finish" | "takeover" | "resume"))
+        .ok_or_else(|| invalid_field("action", "one of start, checkpoint, finish, takeover, resume"))
+}
+
 impl TriageWrite<'_> {
     pub(super) async fn orchestration_input<'a>(
-        &self,
-        db: &mut PgConnection,
-        args: &'a Value,
-        project: &Value,
+        &self, db: &mut PgConnection, args: &'a Value, project: &Value,
     ) -> Result<Input<'a>, Fault> {
-        let action = args["action"]
-            .as_str()
-            .filter(|action| {
-                matches!(
-                    *action,
-                    "start" | "checkpoint" | "finish" | "takeover" | "resume"
-                )
-            })
-            .ok_or_else(|| Fault::code("INVALID_INPUT"))?;
+        let action = parse_action(args)?;
         let owner = self.actor.proof.is_some();
-        if owner && action != "finish" {
-            return Err(Fault::code("ACTUAL_SESSION_REQUIRED"));
-        }
+        if owner && action != "finish" { return Err(Fault::code("ACTUAL_SESSION_REQUIRED")); }
         let acquiring = matches!(action, "start" | "takeover" | "resume");
-        let native = if action == "finish" {
-            None
-        } else {
+        let native = if action == "finish" { None } else {
             Some(NativeBinding::read(db, self.project, self.actor, project).await?)
         };
-        let progress = args
-            .get("progress")
-            .map(|v| string(v, 4000, false))
-            .transpose()?;
+        let progress = args.get("progress").map(|v| string(v, 4000, false)).transpose()?;
         let selected = if args.get("triage_id").is_some() || args.get("group_id").is_some() {
             Some(group_id(args)?)
         } else if action == "start" {
             None
         } else {
-            return Err(Fault::code("INVALID_INPUT"));
+            return Err(invalid_field("triage_id", "Triage ID or key (required for checkpoint, finish, takeover, and resume)"));
         };
         let reason = if matches!(action, "takeover" | "resume") || owner {
-            Some(string(&args["reason"], 4000, false)?)
+            Some(string(&args["reason"], 4000, false).map_err(|_| {
+                invalid_field("reason", "non-empty string (required for takeover, resume, or owner finish)")
+            })?)
         } else {
-            args.get("reason")
-                .map(|value| string(value, 4000, true))
-                .transpose()?
+            args.get("reason").map(|value| string(value, 4000, true)).transpose()?
         };
-        Ok(Input {
-            action,
-            owner,
-            acquiring,
-            native,
-            progress,
-            selected,
-            reason,
-        })
+        Ok(Input { action, owner, acquiring, native, progress, selected, reason })
     }
     pub(super) async fn check_orchestration_target(
         &self,
@@ -227,7 +211,12 @@ impl TriageWrite<'_> {
                 details["takeover_reason"] = json!(input.reason);
                 (previous, "takeover_context")
             }
-            ("takeover", Some(_)) => return Err(Fault::code("INVALID_INPUT")),
+            ("takeover", Some(_)) => {
+                return Err(invalid_field(
+                    "action",
+                    "takeover targets another session's active orchestration; use checkpoint, resume, or finish for your own",
+                ));
+            }
             ("takeover", None) => return Err(Fault::code("INVALID_TRANSITION")),
             ("resume", Some(previous))
                 if previous.verified_rebind(self.actor)
@@ -327,9 +316,15 @@ impl TriageWrite<'_> {
         if !previous.verified_rebind(self.actor) {
             return Err(Fault::code("FORBIDDEN"));
         }
-        Ok(
-            json!({"recovery_finish_reason":string(&args["reason"], 4000, false)?,
-            "finished_by_authorization_generation":self.actor.generation}),
-        )
+        let reason = string(&args["reason"], 4000, false).map_err(|_| {
+            invalid_field(
+                "reason",
+                "non-empty string required to finish an orchestration from a changed authorization generation",
+            )
+        })?;
+        Ok(json!({
+            "recovery_finish_reason": reason,
+            "finished_by_authorization_generation": self.actor.generation
+        }))
     }
 }
