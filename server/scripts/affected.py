@@ -2,14 +2,13 @@
 
 import argparse
 from functools import cached_property
-import json
 import os
 from pathlib import Path, PurePosixPath
 import shlex
 import subprocess
 
 from affected_inputs import TestInputs
-from affected_paths import owns_test_path, within
+from affected_paths import git_changed_paths, owns_test_path, within, workspace_packages
 from affected_store import STORE_FACADE, direct_store_source, routing_dependents
 
 
@@ -151,7 +150,7 @@ GATE_PATHS = {
     "projects": (IDENTITY_FIXTURE, SWIFT_REFERENCE),
     "review": ("crates/checklist-difftest/tests/identity/fixtures.rs",),
     "harness": (IDENTITY_FIXTURE,),
-    "s3_backend": ("edge", *EDGE_QUALIFICATION_SQL),
+    "s3_backend": ("edge", TRANSFER_QUALIFICATION, *EDGE_QUALIFICATION_SQL),
     "move_export": (MOVE_FIXTURE_ROOTS[0],),
     "move_import": (MOVE_FIXTURE_ROOTS[1],),
     "move_verify": (*MOVE_FIXTURE_ROOTS[1:], "crates/checklist-difftest/src/move_verify"),
@@ -246,29 +245,6 @@ SERVICE_GATES = {
 }
 
 
-def git_changed_paths(root, base):
-    commit = subprocess.check_output(
-        ["git", "rev-parse", "--verify", "--end-of-options", f"{base}^{{commit}}"], cwd=root
-    ).strip().decode("ascii")
-    commands = (
-        ["git", "diff", "--name-only", "--no-renames", "--relative", "-z", commit, "--"],
-        ["git", "ls-files", "--others", "--exclude-standard", "-z", "--"],
-    )
-    return {
-        os.fsdecode(path).removeprefix(f"{root.name}/")
-        for command in commands
-        for path in subprocess.check_output(command, cwd=root.parent).split(b"\0")
-        if path
-    }
-
-
-def workspace_packages(root):
-    metadata = json.loads(subprocess.check_output(
-        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"], cwd=root
-    ))
-    return [p for p in metadata["packages"] if p["id"] in metadata["workspace_members"]]
-
-
 class WorkspaceRoutes:
     def __init__(self, root, packages):
         self.root = root
@@ -308,14 +284,19 @@ class WorkspaceRoutes:
             self.paths[key] = self.path_route(path, build_only)
         return self.paths[key]
 
-    def path_route(self, path, build_only):
+    def gates_for_path(self, path):
         gates = {name for name, prefixes in GATE_PATHS.items() if name in self.targets
                  and any(within(path, prefix) for prefix in prefixes)}
-        gates.update(self.test_inputs.for_path(path))
+        return gates | self.test_inputs.for_path(path)
+
+    def path_route(self, path, build_only):
+        gates = self.gates_for_path(path)
         if (local_gates := self.difftest_path_gates(path, gates)) is not None:
             return set(), False, local_gates
 
         changed = self.changed_package(path)
+        if self.is_private_edge_fixture(path):
+            return set() if build_only else {EDGE_PACKAGE}, False, gates
         direct = direct_store_source(self.root, path, changed)
         affected = self.package_dependents(changed, direct and build_only)
         if affected & self.target_difftest_dependencies:
@@ -330,6 +311,11 @@ class WorkspaceRoutes:
         if EDGE_PACKAGE in self.dependencies and path in EDGE_QUALIFICATION_SQL:
             packages.add(EDGE_PACKAGE)
         return (packages & self.dependencies.keys()) - {DIFFTEST}, changed == DIFFTEST, gates
+
+    def is_private_edge_fixture(self, path):
+        # The root module also supplies Garage fixture constants to other runners.
+        return (EDGE_PACKAGE in self.dependencies and within(path, TRANSFER_QUALIFICATION) and path.endswith(".rs")
+                and path != f"{TRANSFER_QUALIFICATION}/mod.rs" and (self.root / path).is_file())
 
     def difftest_path_gates(self, path, gates):
         if self.diff_root is None:
@@ -396,6 +382,7 @@ class Selection:
         self.gates = set()
         self.library = False
         self.workspace = False
+        self.prerequisite_builds = []
         self.ready = ({gate for gate in ASSEMBLED_SERVICE_GATES if not missing_service_input(gate)}
                       if mode != "build" else set())
 
@@ -405,6 +392,13 @@ class Selection:
         if self.mode == "build" and difftest_lib:
             self.packages.add(DIFFTEST)
         self.library |= difftest_lib
+
+    def add_paths(self, routes, paths):
+        build_only = self.mode == "build"
+        if build_only and any(routes.is_private_edge_fixture(path) for path in paths):
+            self.prerequisite_builds.append(cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
+        for path in paths:
+            self.add(*routes.for_path(path, build_only=build_only))
 
     def test_commands(self, whole_assembled, assembled_flags):
         ready = self.gates & self.ready
@@ -428,6 +422,7 @@ class Selection:
                                    extra=assembled_flags)
 
     def commands(self):
+        yield from self.prerequisite_builds
         operations = ("clippy", "test") if self.mode == "check" else (self.mode,)
         package_flags = [arg for name in sorted(self.packages) for arg in ("-p", name)]
         assembled_flags = ("--features", "assembled-3i")
@@ -462,8 +457,7 @@ def plan(root, paths, mode, all_requested=False, *, routes=None):
         if routes is None:
             routes = WorkspaceRoutes(root, workspace_packages(root))
         workspace_inputs.update(path for path in sources if routes.departed_manifest(path))
-        for path in sources:
-            selected.add(*routes.for_path(path, build_only=mode == "build"))
+        selected.add_paths(routes, sources)
 
     selected.workspace = all_requested or bool(workspace_inputs)
     commands = list(selected.commands())

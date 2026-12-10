@@ -342,19 +342,18 @@ class AffectedTests(unittest.TestCase):
             with self.subTest(consumer=consumer):
                 self.assertIn(path, GATE_PATHS[consumer])
 
-    def test_transfer_qualification_routes_to_object_retention(self):
+    def test_transfer_qualification_routes_to_its_three_fixture_consumers(self):
         directory = "crates/checklist-transfer-edge/src/transfer_edge/qualification"
-        for name in ("mod.rs", "cases/exact.rs"):
-            with self.subTest(name=name):
-                path = f"{directory}/{name}"
-                self.assertEqual(self.fixture_targets(path, "build"), {"native_capture", "object_retention"})
-                self.assertEqual(self.fixture_targets(path), FIXTURE_TARGETS - {"client_protocol", "move_export"})
-        compiled, _ = self.fixture_plan(f"{directory}/mod.rs", "build")
-        self.assertEqual(compiled, [
-            "cargo", "build", "--locked", "-p", "checklist-api", "-p", "checklist-api-registry",
-            "-p", "checklist-objects", "-p", "checklist-server", "-p", "checklist-store",
-            "-p", "checklist-transfer-edge",
-        ])
+        expected = {"native_capture", "object_retention", "s3_backend"}
+        path = f"{directory}/cases/exact.rs"
+        broad = FIXTURE_TARGETS - {"client_protocol", "move_export"}
+        self.assertEqual(self.fixture_targets(path), broad)
+        with patch.object(Path, "is_file", autospec=True, side_effect=lambda file: file == ROOT / path):
+            self.assertEqual(self.fixture_targets(path, "build"), expected)
+            self.assertEqual(self.fixture_targets(path), expected)
+            compiled, _ = self.fixture_plan(path, "build")
+        self.assertEqual(compiled, ["cargo", "test", "--locked", "-p", "checklist-transfer-edge", "--lib", "--no-run"])
+        self.assertEqual(self.fixture_targets(f"{directory}/mod.rs"), broad)
 
     def test_native_and_client_fixtures_keep_the_prior_targets(self):
         prior_routes = {

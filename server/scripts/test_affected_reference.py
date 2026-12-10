@@ -22,6 +22,8 @@ REFERENCE = "efa9a1e9a6ceef390f5db3f1a14638fdcaee7772"
 MODES = ("build", "test", "check")
 STORE = "checklist-store"
 BUILD_AREAS = ("checklist-store-triage", "checklist-store-media-authoring")
+EDGE_FIXTURES = "crates/checklist-transfer-edge/src/transfer_edge/qualification/"
+EDGE_FIXTURE_TESTS = {"s3_backend", "native_capture", "object_retention"}
 
 
 def git(repo, *args):
@@ -197,6 +199,15 @@ def source_package_requirements(prior, explicit, mode):
     return explicit | {entry for entry in prior if not package_case(entry, mode)}
 
 
+def edge_fixture_requirements(mode):
+    required = ({("test", "package", "checklist-transfer-edge", "lib", "--no-run")} if mode == "build"
+                else expected_packages({"checklist-transfer-edge"}, mode))
+    required.update(selected_tests(EDGE_FIXTURE_TESTS, mode))
+    required.update(("service", gate, affected.missing_service_input(gate) or "")
+                    for gate in EDGE_FIXTURE_TESTS)
+    return required
+
+
 def fingerprint(path):
     with path.open("rb") as source:
         return hashlib.file_digest(source, "sha256").digest()
@@ -238,6 +249,8 @@ class ReferencePlannerTests(unittest.TestCase):
         cls.tracked = server_paths(git(repo, "ls-tree", "-r", "--name-only", "-z",
                                        REFERENCE, "--", "server"))
         cls.current = candidate_files(cls.root, repo)
+        cls.edge_fixtures = {path for path in cls.current if path.startswith(EDGE_FIXTURES)
+                             and path.endswith(".rs") and path != EDGE_FIXTURES + "mod.rs"}
         cls.inputs = sorted(cls.tracked | cls.current)
         cls.old_planner = load_reference(cls.reference)
         cls.new_packages = affected.workspace_packages(cls.root)
@@ -263,7 +276,7 @@ class ReferencePlannerTests(unittest.TestCase):
         return selections(affected, self.root, paths, mode, routes=self.routes)
 
     def reference_inputs(self, paths):
-        return paths - self.new_test_inputs.keys()
+        return paths - self.new_test_inputs.keys() - self.edge_fixtures
 
     @staticmethod
     def owners(planner, root, targets, path):
@@ -309,6 +322,11 @@ class ReferencePlannerTests(unittest.TestCase):
         for path in self.inputs:
             for mode in MODES:
                 actual = self.select_current({path}, mode)
+                if path in self.edge_fixtures:
+                    missing = edge_fixture_requirements(mode) ^ actual
+                    if missing:
+                        yield f"{mode} {path} with {sorted(env)}: {sorted(missing)}"
+                    continue
                 required = before(path, mode).union(*(before(old, mode) for old in origins[path]))
                 if packages := self.package_scopes.get(path):
                     required = source_package_requirements(required, expected_packages(packages, mode), mode)
@@ -384,6 +402,9 @@ class ReferencePlannerTests(unittest.TestCase):
         started = monotonic()
         random = Random(0xEFA9A1E)
         samples = [set(random.sample(self.inputs, random.randint(2, 6))) for _ in range(320)]
+        fixture = EDGE_FIXTURES + "cases/exact.rs"
+        samples.append({fixture, "crates/checklist-transfer-edge/src/transfer_edge/mod.rs"})
+        samples.append({fixture, "crates/checklist-difftest/tests/identity/fixtures.rs"})
         environments = prerequisite_configurations()
         for env in environments:
             with patch.dict(os.environ, env, clear=True):
