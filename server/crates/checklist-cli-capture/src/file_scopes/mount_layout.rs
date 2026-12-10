@@ -119,7 +119,9 @@ pub(super) fn storage(directory: &File) -> io::Result<String> {
     }
     // SAFETY: the call above succeeded, so the kernel initialized the structure.
     let info = unsafe { info.assume_init() };
-    if info.f_type != libc::EXT4_SUPER_MAGIC || size_of_val(&info.f_fsid) != 8 {
+    if i128::from(info.f_type) != i128::from(libc::EXT4_SUPER_MAGIC)
+        || size_of_val(&info.f_fsid) != 8
+    {
         return Err(super::refused());
     }
     // SAFETY: on Linux fsid_t stores two C integers; the size is checked above.
