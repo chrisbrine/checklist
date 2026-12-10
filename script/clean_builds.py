@@ -24,7 +24,8 @@ from clean_scratch import (DEFAULT_BUDGET_GB, FINISHED, OWNER_RECORD, SESSION_VA
                            storage_groups, storage_report, ticket_roots, trash_coverage, used_items,
                            verify_staged_inventory, within, workspace_protection)
 from retire_old_bundles import TrashReceiptBatch, TrashReceiptWriteError, is_trash_stage
-from cleanup_service_wait import CLICallError, ServiceReadiness, error_code
+from cleanup_service_wait import (CLICallError, ServiceReadiness, cli_call, error_code,
+                                  installed_cleanup_cli, project_scope_arguments)
 from verify_install import healthy_status
 import test_instances as slots
 
@@ -1151,15 +1152,9 @@ def sha256(path):
     return digest.hexdigest()
 
 
-def cli_call(repo, cli, method, arguments):
-    result = subprocess.run([str(cli), 'call', method, json.dumps(arguments)],
-                            cwd=repo, capture_output=True, text=True, check=True, timeout=60)
-    return json.loads(result.stdout)['data']
-
-
 def resolve_project(repo, cli, project):
     if project: return project
-    projects = cli_call(repo, cli, 'project_resolve', {'workspace_path': str(repo)})['projects']
+    projects = cli_call(repo, cli, 'project_resolve', project_scope_arguments(repo, cli))['projects']
     if len(projects) != 1: raise ValueError('project scope ambiguous; supply --project-id')
     return projects[0]['id']
 
@@ -1648,7 +1643,7 @@ def main():
     parser.add_argument('--only', choices=['all', 'builds', 'evidence', 'slots'], default='all')
     parser.add_argument('--repo', type=Path, default=REPO)
     parser.add_argument('--installed-app', type=Path, default=Path('/Applications/Checklist.app'))
-    parser.add_argument('--cli', type=Path, default=Path('/Applications/Checklist.app/Contents/MacOS/checklist'))
+    parser.add_argument('--cli', type=Path, default=installed_cleanup_cli())
     parser.add_argument('--project-id')
     parser.add_argument('--status-file', type=Path, help='explicit project_id/tasks status list, with status_category per key')
     parser.add_argument('--keep', type=Path, action='append', default=[], help='retain assigned slots, hand-ins or qualified copies (repeatable)')

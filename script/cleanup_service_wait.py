@@ -2,8 +2,10 @@
 """Bounded read-only service readiness at the post-install release boundary."""
 
 import json
+from pathlib import Path
 import re
 import subprocess
+import sys
 import time
 
 
@@ -16,9 +18,12 @@ UNREADY_CODES = frozenset({
     'STORAGE_NOT_READY', 'STORE_BUSY', 'OUTCOME_UNKNOWN', 'INVALID_RESPONSE', 'COMMAND_FAILED'})
 # Service wait plus the status reads after it: the installer waits for this in the foreground.
 TOTAL_READ_SECONDS = 90.0
-_ERROR_LINE = re.compile(r'^(?:Checklist:\s*)?([A-Z][A-Z0-9_]{2,}):\s*(.*)$')
+_REFUSAL_CODE = r'[A-Z][A-Z0-9_]{2,}'
+_ERROR_LINE = re.compile(rf'^(?:Checklist:\s*)?({_REFUSAL_CODE}):\s*(.*)$')
+_CHANNEL_REFUSAL = re.compile(rf'^Checklist: Checklist container host refused this read-only CLI channel: ({_REFUSAL_CODE})$')
 _NAMED_SECRET = re.compile(r'(?i)\b(token|secret|password|credential|api[_-]?key)\b(\s*[=:]\s*)\S+')
 _LONG_SECRET = re.compile(r'[A-Za-z0-9_-]{40,}')
+_CONTAINER_CLI = Path('/shared/bin/checklist')
 
 
 def public_text(text, limit=300):
@@ -26,16 +31,39 @@ def public_text(text, limit=300):
     return _LONG_SECRET.sub('[redacted]', _NAMED_SECRET.sub(r'\1\2[redacted]', text))[:limit]
 
 
+def structured_refusal(error):
+    code = error.get('code') if isinstance(error, dict) else None
+    if isinstance(code, str) and re.fullmatch(_REFUSAL_CODE, code):
+        return code, public_text(str(error.get('message', 'Checklist refused')).split('\n', 1)[0])
+    return None
+
+
+def cli_error_details(output, stderr):
+    try:
+        reply = json.loads(output or '{}')
+    except (ValueError, TypeError):
+        reply = None
+    refusal = structured_refusal(reply.get('error')) if isinstance(reply, dict) else None
+    if refusal:
+        return refusal
+    lines = [line.strip() for line in (stderr or '').splitlines() if line.strip()]
+    for line in lines:
+        standard = _ERROR_LINE.fullmatch(line)
+        if standard:
+            return standard.group(1), public_text(standard.group(2))
+        channel = _CHANNEL_REFUSAL.fullmatch(line)
+        if channel:
+            return channel.group(1), 'Checklist container host refused the read-only CLI channel'
+    return None, public_text(lines[0] if lines else '')
+
+
 class CLICallError(subprocess.CalledProcessError):
-    """A failed CLI call that keeps the CLI's own code and text from stderr. The text
+    """A failed CLI call that keeps the CLI's own refusal code and text. The text
     of a plain CalledProcessError names only the command and its exit status."""
 
     def __init__(self, returncode, cmd, output=None, stderr=None):
         super().__init__(returncode, cmd, output=output, stderr=stderr)
-        lines = [line.strip() for line in (stderr or '').splitlines() if line.strip()]
-        matches = [match for match in map(_ERROR_LINE.match, lines) if match]
-        self.code = matches[0].group(1) if matches else None
-        self.text = public_text(matches[0].group(2) if matches else (lines[0] if lines else ''))
+        self.code, self.text = cli_error_details(output, stderr)
 
     def __str__(self):
         return f'{self.code}: {self.text}' if self.code else f'CLI exit status {self.returncode}: {self.text}'
@@ -47,6 +75,46 @@ class StatusRefusal(ValueError):
     def __init__(self, code, text):
         super().__init__(text)
         self.code = code
+
+
+def installed_cleanup_cli():
+    if sys.platform == 'darwin':
+        return Path('/Applications/Checklist.app/Contents/MacOS/checklist')
+    return _CONTAINER_CLI if _CONTAINER_CLI.is_file() else Path('checklist')
+
+
+def project_scope_arguments(repo, cli):
+    # The container broker proves the registered workspace from the CLI's cwd.
+    if cli == _CONTAINER_CLI:
+        return {}
+    return {'workspace_path': str(repo)}
+
+
+def cli_payload(stdout):
+    reply = json.loads(stdout)
+    if not isinstance(reply, dict):
+        raise StatusRefusal('INVALID_RESPONSE', 'Checklist CLI returned a non-object reply')
+    error = reply.get('error')
+    if error is not None:
+        refusal = structured_refusal(error)
+        if refusal is None:
+            raise StatusRefusal('INVALID_RESPONSE', 'Checklist CLI returned an invalid refusal')
+        code, message = refusal
+        raise StatusRefusal(code, f'{code}: {message}')
+    data = reply.get('data', reply if 'command_outcome' not in reply else None)
+    if not isinstance(data, dict):
+        raise StatusRefusal('INVALID_RESPONSE', 'Checklist CLI did not return data')
+    return data
+
+
+def cli_call(repo, cli, method, arguments, timeout=60):
+    command = [str(cli), 'call', method, json.dumps(arguments)]
+    try:
+        result = subprocess.run(command, cwd=repo, stdin=subprocess.DEVNULL,
+                                capture_output=True, text=True, check=True, timeout=timeout)
+    except subprocess.CalledProcessError as error:
+        raise CLICallError(error.returncode, command[:3], error.output, error.stderr) from error
+    return cli_payload(result.stdout)
 
 
 def error_code(error):

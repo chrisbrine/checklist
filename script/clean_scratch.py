@@ -1090,22 +1090,15 @@ def release_finished(roots, session_id, read_status, *, installing=False):
 
 def cli_status_reader(cli, repo, project_id=None, timeout=60, *, identity=False):
     """Read-only ticket statuses through the installed CLI, with cwd at the project folder."""
-    from cleanup_service_wait import CLICallError, StatusRefusal
+    from cleanup_service_wait import StatusRefusal, cli_call, project_scope_arguments
     project = project_id
     resolved = False
     def call(method, arguments):
-        try:
-            result = subprocess.run([str(cli), 'call', method, json.dumps(arguments)], cwd=repo,
-                                    stdin=subprocess.DEVNULL, capture_output=True, text=True, check=True,
-                                    timeout=timeout() if callable(timeout) else timeout)
-        except subprocess.CalledProcessError as error:
-            # Keep the CLI's own code and text: the installer log must show them (CL-372).
-            raise CLICallError(error.returncode, [str(cli), 'call', method], error.output, error.stderr) from error
-        return json.loads(result.stdout)['data']
+        return cli_call(repo, cli, method, arguments, timeout=timeout() if callable(timeout) else timeout)
     def read(keys):
         nonlocal project, resolved
         if not resolved and (identity or not project):
-            projects = call('project_resolve', {'workspace_path': str(repo)})['projects']
+            projects = call('project_resolve', project_scope_arguments(repo, cli))['projects']
             known = {p['id'] for p in projects}
             if project and project not in known:
                 raise StatusRefusal('PROJECT_SCOPE_MISMATCH', 'project does not own the registered workspace')

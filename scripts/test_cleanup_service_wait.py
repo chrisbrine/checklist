@@ -16,7 +16,69 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'script'))
 import clean_builds
 import clean_scratch
-from cleanup_service_wait import CLICallError, ServiceReadiness, is_refusal
+from cleanup_service_wait import CLICallError, ServiceReadiness, StatusRefusal, cli_payload, is_refusal
+
+
+class CleanupCLIReplyTests(unittest.TestCase):
+    def test_container_cli_resolves_the_project_from_its_working_directory(self):
+        def run(command, **kwargs):
+            self.assertEqual(kwargs['cwd'], ROOT)
+            self.assertEqual(json.loads(command[3]), {})
+            return subprocess.CompletedProcess(command, 0, '{"projects":[{"id":"test-project"}]}', '')
+
+        with patch('subprocess.run', side_effect=run):
+            project = clean_builds.resolve_project(ROOT, Path('/shared/bin/checklist'), None)
+        self.assertEqual(project, 'test-project')
+
+    def test_build_and_scratch_status_readers_accept_both_cli_reply_shapes(self):
+        repo = ROOT
+        row = {'id': 'test-ticket', 'key': 'CL-1', 'status_category': 'active'}
+        for wrapped in [False, True]:
+            with self.subTest(wrapped=wrapped):
+                def run(command, **_kwargs):
+                    method = command[2]
+                    args = json.loads(command[3])
+                    self.assertEqual(args, {
+                        'task_get': {'project_id': 'test-project', 'key': 'CL-1'},
+                        'task_list': {'project_id': 'test-project', 'keys': ['CL-1'],
+                                      'fields': ['status_category'], 'limit': 100},
+                    }[method])
+                    data = row if method == 'task_get' else {'tasks': [row], 'has_more': False}
+                    reply = {'data': data} if wrapped else data
+                    return subprocess.CompletedProcess(command, 0, json.dumps(reply), '')
+
+                with patch('subprocess.run', side_effect=run):
+                    builds = clean_builds.status_reader(repo, Path('/fixture-cli'), 'test-project')
+                    scratch = clean_scratch.cli_status_reader(Path('/fixture-cli'), repo, 'test-project')
+                    self.assertEqual(builds({'CL-1'}), {'CL-1': 'active'})
+                    self.assertEqual(scratch({'CL-1'}), {'CL-1': 'active'})
+
+    def test_cli_reply_rejects_errors_and_missing_envelope_data(self):
+        replies = [
+            ({'error': {'code': 'NO_SESSION_ID'}, 'data': {'tasks': []}}, 'NO_SESSION_ID'),
+            ({'error': 'unknown', 'data': {'tasks': []}}, 'INVALID_RESPONSE'),
+            ({'command_outcome': 'succeeded'}, 'INVALID_RESPONSE'),
+            ({'data': []}, 'INVALID_RESPONSE'),
+        ]
+        for reply, code in replies:
+            with self.subTest(reply=reply), self.assertRaises(StatusRefusal) as refused:
+                cli_payload(json.dumps(reply))
+            self.assertEqual(refused.exception.code, code)
+
+    def test_nonzero_cli_exit_preserves_server_and_broker_refusal_codes(self):
+        failures = [
+            (json.dumps({'error': {'code': 'NOT_FOUND'}}), '', 'NOT_FOUND'),
+            ('', 'Checklist: Checklist container host refused this read-only CLI channel: NO_SESSION_ID',
+             'NO_SESSION_ID'),
+        ]
+        for stdout, stderr, code in failures:
+            with self.subTest(code=code):
+                error = subprocess.CalledProcessError(1, ['checklist'], stdout, stderr)
+                reader = clean_builds.status_reader(ROOT, Path('/fixture-cli'), 'test-project')
+                with patch('subprocess.run', side_effect=error), self.assertRaises(CLICallError) as refused:
+                    reader({'CL-1'})
+                self.assertEqual(refused.exception.code, code)
+                self.assertTrue(is_refusal(refused.exception))
 
 
 class FakeClock:
