@@ -4,6 +4,7 @@
 # /Applications/Checklist.app while keeping /Applications/.Checklist-previous-*.app for rollback.
 set -euo pipefail
 umask 022
+export PATH="/opt/homebrew/bin:$PATH"
 
 repo="${1:?fixed Mac build repo path}"
 cli="${2:-/Library/ChecklistMachine/checklist}"

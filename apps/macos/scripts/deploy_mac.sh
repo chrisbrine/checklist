@@ -46,7 +46,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 git -C "$repo_root" archive --format=tar "$sha" \
-    apps/macos script/retire_old_bundles.py script/publication_lock.py |
+    apps/macos script/retire_old_bundles.py script/publication_lock.py \
+    server/crates/checklist-difftest/src/move_verify |
     tar -xf - -C "$tmp_export"
 
 ssh adama "mkdir -p \"\$HOME/$mac_build_rel\""
@@ -62,6 +63,7 @@ printf 'Synced commit %s to adama:~/%s\n' "$sha" "$mac_build_rel"
 # Step 1: Unsigned Swift build, Swift tests, and Python script tests on adama.
 ssh adama bash -s -- "$mac_build_rel" <<'REMOTE'
 set -euo pipefail
+export PATH="/opt/homebrew/bin:$PATH"
 mac_repo="$HOME/$1"
 cd "$mac_repo/apps/macos"
 python3 scripts/bounded.py 900 nice -n 15 \
