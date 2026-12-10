@@ -1,7 +1,9 @@
 // This gate is launched by checklist-difftest. It uses only the disposable
 // Garage and PostgreSQL listeners on 127.0.0.1.
 mod cases;
+mod gateway;
 mod native;
+mod put_admission;
 mod scope;
 
 use super::{Authority, Edge};
@@ -437,30 +439,6 @@ impl Fixture {
     }
 }
 
-impl Gateway {
-    fn request(&self, signed: &SignedTransfer, method: Method) -> reqwest::RequestBuilder {
-        let mut url = signed.url.clone();
-        url.set_port(Some(self.address.port())).unwrap();
-        self.client
-            .request(method, url)
-            .headers(signed.headers.clone())
-            .header("host", HOST)
-    }
-    async fn put(&self, grant: &SignedTransfer, body: Vec<u8>) -> Response {
-        self.request(grant, Method::PUT)
-            .body(body)
-            .send()
-            .await
-            .unwrap_or_else(|_| panic!("PUT response"))
-    }
-    async fn get(&self, grant: &SignedTransfer) -> Response {
-        self.request(grant, Method::GET)
-            .send()
-            .await
-            .unwrap_or_else(|_| panic!("GET response"))
-    }
-}
-
 fn head(grant: &SignedTransfer, method: &str, headers: &str) -> String {
     let checksum = grant
         .headers
@@ -549,6 +527,7 @@ async fn local_garage_throughput() {
 #[ignore = "requires the isolated Nalgrove Garage and PostgreSQL fixtures; run the s3_backend gate"]
 async fn garage_2c() {
     let suite = async {
+        put_admission::check(&Fixture::new().await).await;
         let fx = Fixture::new().await;
         cases::exact(&fx).await;
         cases::capacity(&fx).await;

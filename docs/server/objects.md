@@ -213,6 +213,10 @@ the upstream stream or allocating transfer buffers. Saturation returns 429
 without queueing transfer bodies. The edge accepts only the exact internal
 admission bound to the grant. Each admitted request is forwarded once. An
 upstream retry or proxy restart cannot reuse that admission.
+If the initial PUT admission insert times out on a primary lock and its
+rollback succeeds, retry once within the same preflight deadline. Release the
+admission lane during the pause. Check the grant, reservations and capacity
+again before any bytes are forwarded. An uncertain commit ends the attempt.
 Use the bounded [transfer lane](cache.md#bounded-layers) for admission and
 rechecks. Bound queued control work and prioritize rechecks of admitted streams.
 Keep network waits outside the locks. Restart reconstructs the

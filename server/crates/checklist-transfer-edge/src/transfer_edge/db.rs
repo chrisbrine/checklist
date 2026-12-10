@@ -1,6 +1,7 @@
 use super::{Error, Request};
 use crate::backend::BucketNames;
 
+mod admission;
 mod grant;
 
 pub(super) use grant::Grant;
@@ -20,7 +21,6 @@ pub const DEADLINE: Duration = Duration::from_secs(15 * 60);
 // Database lock ABI shared with checklist-store::base::ADMISSION_LOCK. The
 // store takes it exclusively before moving installation/incarnation fences.
 const INSTALLATION_LOCK: i64 = 0x434c_4144_4d49_5401;
-const CAPACITY_LOCK: i64 = 0x434c_5452_414e_5346;
 
 pub struct Authority {
     pool: PgPool,
@@ -115,55 +115,6 @@ impl Authority {
         .ok_or(Error::Forbidden)
     }
 
-    pub(super) async fn admit(
-        &self,
-        req: &Request,
-        buckets: &BucketNames,
-    ) -> Result<Admission, Error> {
-        // A single local admission operation can use the capacity lock or a connection. Already
-        // admitted streams share the other connection and never wait behind an admission queue.
-        let _permit = self
-            .admission_lane
-            .try_acquire()
-            .map_err(|_| Error::Capacity)?;
-        let mut tx = self
-            .pool
-            .try_begin_with("BEGIN READ WRITE")
-            .await?
-            .ok_or(Error::Capacity)?;
-        sqlx::query("SELECT pg_advisory_xact_lock($1)")
-            .bind(CAPACITY_LOCK)
-            .execute(&mut *tx)
-            .await?;
-        let epoch = self.installation(&mut tx).await?;
-        let grant = lock_grant(&mut tx, req.id, epoch, self.incarnation).await?;
-        if !grant.matches(req, buckets) {
-            return Err(Error::Forbidden);
-        }
-        let started = Instant::now();
-        let (now, expires): (OffsetDateTime, OffsetDateTime) = sqlx::query_as(
-            "SELECT clock_timestamp(), expires_at FROM checklist.transfer_grants WHERE id=$1",
-        )
-        .bind(req.id)
-        .fetch_one(&mut *tx)
-        .await?;
-        if expires <= now {
-            return Err(Error::Forbidden);
-        }
-        let deadline = now + self.lifetime;
-        grant.check_reservation(&mut tx, deadline).await?;
-        check_capacity(&mut tx, now, &grant).await?;
-        let id = Uuid::new_v4();
-        sqlx::query("INSERT INTO checklist.transfer_admissions(id,grant_id,started_at,deadline) VALUES ($1,$2,$3,$4)")
-            .bind(id).bind(req.id).bind(now).bind(deadline).execute(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(Admission {
-            id,
-            grant,
-            deadline: started + self.lifetime,
-        })
-    }
-
     /// The callback is synchronous. It may make bounded, nonblocking handoffs.
     /// It cannot await transport readiness while the fence is held.
     pub(super) async fn recheck<T>(
@@ -228,36 +179,4 @@ impl Authority {
         .await?;
         Ok(())
     }
-}
-
-async fn check_capacity(
-    tx: &mut Transaction<'_, Postgres>,
-    now: OffsetDateTime,
-    grant: &Grant,
-) -> Result<(), Error> {
-    let (all, issuer): (i64, i64) = sqlx::query_as(
-        "SELECT count(*), count(*) FILTER (WHERE g.issuer_id=$2)
-             FROM checklist.transfer_admissions a JOIN checklist.transfer_grants g ON g.id=a.grant_id
-             WHERE a.finished_at IS NULL AND a.deadline > $1",
-    )
-    .bind(now)
-    .bind(&grant.issuer)
-    .fetch_one(&mut **tx)
-    .await?;
-    if all >= GLOBAL_LIMIT as i64 || issuer >= ISSUER_LIMIT as i64 {
-        return Err(Error::Capacity);
-    }
-    if let Some(upload) = grant.upload {
-        let used: bool = sqlx::query_scalar(
-            "SELECT EXISTS(SELECT 1 FROM checklist.transfer_admissions a
-                 JOIN checklist.transfer_grants g ON g.id=a.grant_id WHERE g.upload_id=$1)",
-        )
-        .bind(upload)
-        .fetch_one(&mut **tx)
-        .await?;
-        if used {
-            return Err(Error::Forbidden);
-        }
-    }
-    Ok(())
 }
