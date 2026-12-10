@@ -16,12 +16,21 @@ WITH retained_jobs AS NOT MATERIALIZED (
            j.project_id::text,t.target
       FROM documents j
       CROSS JOIN LATERAL (
-          SELECT CASE jsonb_typeof(value) WHEN 'object' THEN key ELSE value #>> '{}' END AS target
-            FROM jsonb_path_query(j.doc, 'strict $.**') AS tree(value)
-            LEFT JOIN LATERAL jsonb_object_keys(
-                CASE jsonb_typeof(value) WHEN 'object' THEN value ELSE '{}'::jsonb END
-            ) key ON true
-           WHERE jsonb_typeof(value) IN ('object','string')
+          SELECT token
+            FROM jsonb_path_query(j.doc, 'strict $.**') AS tree(token)
+           WHERE CASE jsonb_typeof(token)
+               -- For wide target sets, expand the object once and filter the
+               -- emitted keys below instead of probing every target per object.
+               WHEN 'object' THEN CASE WHEN cardinality($1) <= 16 THEN token ?| $1 ELSE true END
+               WHEN 'string' THEN (token #>> '{}') COLLATE "C"=ANY($1)
+               ELSE false END
+      ) matched
+      CROSS JOIN LATERAL (
+          SELECT key AS target
+            FROM jsonb_object_keys(CASE jsonb_typeof(token)
+                WHEN 'object' THEN token ELSE '{}'::jsonb END) key
+          UNION ALL
+          SELECT token #>> '{}' WHERE jsonb_typeof(token) = 'string'
       ) t
       WHERE t.target COLLATE "C"=ANY($1)
     UNION
