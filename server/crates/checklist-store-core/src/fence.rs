@@ -60,18 +60,14 @@ async fn begin_bounded(
         metrics.record(micros);
     }
     let mut tx = result?;
-    sqlx::query!("SET LOCAL TIME ZONE 'UTC'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query!("SET LOCAL DateStyle = 'ISO, YMD'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query("SET LOCAL lock_timeout = '1500ms'")
-        .execute(&mut *tx)
-        .await?;
-    sqlx::query!("SET LOCAL statement_timeout = '5s'")
-        .execute(&mut *tx)
-        .await?;
+    sqlx::raw_sql(
+        "SET LOCAL TIME ZONE 'UTC';
+         SET LOCAL DateStyle = 'ISO, YMD';
+         SET LOCAL lock_timeout = '1500ms';
+         SET LOCAL statement_timeout = '5s';",
+    )
+    .execute(&mut *tx)
+    .await?;
     Ok(tx)
 }
 

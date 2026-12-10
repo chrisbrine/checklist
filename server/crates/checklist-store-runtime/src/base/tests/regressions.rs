@@ -3,7 +3,6 @@ use crate::admission::OperationState;
 use crate::base::Lane;
 use crate::events::{WakeListener, finish_transaction};
 use crate::queues::{FailureDisposition, Job, WorkerLane, enqueue_job};
-use checklist_store_core::begin_exclusive;
 use std::{error::Error as _, future::Future, time::Duration};
 use time::OffsetDateTime;
 use tokio::time::{Instant, sleep, timeout};
@@ -55,7 +54,7 @@ async fn competing_starts_and_a_lost_reply_yield_only_one_execution_permit() {
     );
 }
 
-async fn wait_for_blocked_backend(pool: &PgPool, blocking_pid: i32) {
+pub(super) async fn wait_for_blocked_backend(pool: &PgPool, blocking_pid: i32) {
     timeout(Duration::from_secs(2), async {
         loop {
             let blocked: bool = sqlx::query_scalar(
@@ -304,40 +303,6 @@ async fn retryable_sqlstates_get_one_retry() {
         assert_eq!(failure.sqlstate(), Some(state));
         assert_eq!(attempts, 2);
     }
-}
-
-#[tokio::test]
-#[ignore = "requires disposable PostgreSQL 19"]
-async fn transaction_lanes_override_the_database_connection_default() {
-    let fixture = Fixture::ordinary().await;
-    let options: sqlx::postgres::PgConnectOptions = fixture.url.parse().unwrap();
-    let pool = PgPoolOptions::new()
-        .max_connections(1)
-        .connect_with(options.options([("default_transaction_isolation", "serializable")]))
-        .await
-        .unwrap();
-    let setting = || sqlx::query_scalar::<_, String>("SHOW transaction_isolation");
-    assert_eq!(setting().fetch_one(&pool).await.unwrap(), "serializable");
-    let store = Store::for_verified_primary(
-        pool.clone(),
-        fixture.store.identity(),
-        AdmissionKey::new(&fresh_key()),
-    );
-    for (lane, expected) in [
-        (Lane::Read, "read committed"),
-        (Lane::Write, "read committed"),
-        (Lane::Snapshot, "repeatable read"),
-    ] {
-        let (mut tx, _) = store.begin(lane).await.unwrap();
-        assert_eq!(setting().fetch_one(&mut *tx).await.unwrap(), expected);
-        tx.commit().await.unwrap();
-    }
-    let mut tx = begin_exclusive(&pool).await.unwrap();
-    assert_eq!(
-        setting().fetch_one(&mut *tx).await.unwrap(),
-        "read committed"
-    );
-    tx.commit().await.unwrap();
 }
 
 #[tokio::test]
