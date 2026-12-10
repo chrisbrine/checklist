@@ -7,7 +7,7 @@ extension WatchModel {
         cancelContinuation()
         if tab == .epics { resetEpicPage(clear: clearFirst || epics.value == nil) }
         pageNotice = nil
-        if clearFirst || tickets.value == nil { tickets = .loading }
+        if tab == .tickets, clearFirst || tickets.value == nil { tickets = .loading }
         run(listing: true, debounce: debounce)
     }
 

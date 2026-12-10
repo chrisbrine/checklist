@@ -182,13 +182,13 @@ package final class WatchModel {
     package func setEpicSearch(_ value: String) {
         guard epicCatalog.text != value else { return }
         epicCatalog.text = value
-        reloadList(debounce: !value.isEmpty)
+        reloadList(debounce: !value.isEmpty, clearFirst: true)
     }
 
     package func setIncludesArchivedEpics(_ value: Bool) {
         guard epicCatalog.includesArchived != value else { return }
         epicCatalog.includesArchived = value
-        reloadList()
+        reloadList(clearFirst: true)
     }
 
     package func open(_ destination: WatchDestination, from source: WatchFocus? = nil) {
