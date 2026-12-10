@@ -58,33 +58,27 @@ pub(super) fn ids<'a>(
             .collect())
     }
 }
-pub(super) async fn check_groups(
+pub(super) async fn resolve_groups(
     db: &mut PgConnection,
-    input: &Input,
+    input: &mut Input,
     ids: &[&str],
 ) -> Result<(), Fault> {
-    for (group, sql) in [
-        (
-            &input.epic_id,
-            "SELECT EXISTS(SELECT 1 FROM checklist.epics WHERE id=$1 AND project_id=ANY($2::text[]))",
-        ),
-        (
-            &input.triage_id,
-            "SELECT EXISTS(SELECT 1 FROM checklist.triages WHERE id=$1 AND project_id=ANY($2::text[]))",
-        ),
-    ] {
-        if let Some(id) = group {
-            if !identifier_valid(id) {
-                return Err(Error::InvalidInput.into());
-            }
-            if !sqlx::query_scalar::<_, bool>(sql)
-                .bind(id)
-                .bind(ids)
-                .fetch_one(&mut *db)
-                .await?
-            {
-                return Err(Error::NotFound.into());
-            }
+    use checklist_store_projects::keys::{KeyKind, resolve_in_projects};
+    if let Some(epic) = input.epic_id.as_deref() {
+        input.epic_id = Some(resolve_in_projects(db, ids, KeyKind::Epic, "epic_id", epic).await?);
+    }
+    if let Some(triage) = input.triage_id.as_deref() {
+        input.triage_id =
+            Some(resolve_in_projects(db, ids, KeyKind::Triage, "triage_id", triage).await?);
+    }
+    if let Some(view) = input.view.as_mut() {
+        if let Some(epic) = view.epic_id.as_deref() {
+            view.epic_id =
+                Some(resolve_in_projects(db, ids, KeyKind::Epic, "epic_id", epic).await?);
+        }
+        if let Some(triage) = view.triage_id.as_deref() {
+            view.triage_id =
+                Some(resolve_in_projects(db, ids, KeyKind::Triage, "triage_id", triage).await?);
         }
     }
     Ok(())

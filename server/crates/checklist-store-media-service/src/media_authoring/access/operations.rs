@@ -84,7 +84,11 @@ async fn apply(
     command_id: &str,
 ) -> Result<TransactionWork<Terminal>, Error> {
     let mut event = None;
-    let terminal = match media::execute(db, method, project, args, auth).await {
+    let resolved = match checklist_store_projects::keys::resolve_args(db, project, args).await {
+        Ok(resolved) => resolved,
+        Err(fault) => return key_fault_work(fault),
+    };
+    let terminal = match media::execute(db, method, project, &resolved, auth).await {
         Ok(data) => {
             let family = if method.name().starts_with("media_type_") {
                 media::TYPE
@@ -121,4 +125,16 @@ async fn apply(
     let mut work = TransactionWork::new(terminal);
     work.events.extend(event);
     Ok(work)
+}
+
+fn key_fault_work(fault: checklist_store_projects::Fault) -> Result<TransactionWork<Terminal>, Error> {
+    match fault {
+        checklist_store_projects::Fault::Rule(code, details) => {
+            Ok(TransactionWork::new(Terminal::Failure {
+                code: code.into(),
+                body: Some(ReceiptBody::Inline(details)),
+            }))
+        }
+        checklist_store_projects::Fault::Store(error) => Err(error),
+    }
 }

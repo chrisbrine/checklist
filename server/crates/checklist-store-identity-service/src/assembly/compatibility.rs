@@ -80,12 +80,26 @@ impl CompatibilityWrite {
         if current["archived"] == true {
             return Err(Fault::code("PROJECT_ARCHIVED"));
         }
+        let resolved = projects::keys::resolve_args(db, project, &self.args).await?;
+        let work = Self {
+            args: resolved,
+            ..self.clone()
+        };
+        work.dispatch_change(db, &current, events).await
+    }
+
+    async fn dispatch_change(
+        &self,
+        db: &mut PgConnection,
+        current: &Value,
+        events: &mut Vec<checklist_store_events::EventDraft>,
+    ) -> Result<Value, Fault> {
         match self.method {
             "session_update" => self.update_session(db, events).await,
-            "policy_propose" => self.propose_policy(db, &current, events).await,
-            "policy_apply" => self.apply_policy(db, &current, events).await,
+            "policy_propose" => self.propose_policy(db, current, events).await,
+            "policy_apply" => self.apply_policy(db, current, events).await,
             "policy_acknowledge" => self.acknowledge_policy(db, events).await,
-            "project_icon_clear" => self.clear_icon(db, &current, events).await,
+            "project_icon_clear" => self.clear_icon(db, current, events).await,
             _ => Err(Fault::code("NOT_FOUND")),
         }
     }

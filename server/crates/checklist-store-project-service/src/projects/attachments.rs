@@ -2,7 +2,10 @@ use super::{Fault, ReadState};
 use checklist_domain::identity::{Digest, identifier_valid};
 use checklist_store_core::Error;
 use checklist_store_cursors::{open_page, seal_page};
-use checklist_store_projects::workspace;
+use checklist_store_projects::{
+    keys::{KeyKind, resolve_id},
+    workspace,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
@@ -39,30 +42,9 @@ pub(super) async fn page(
     state: &ReadState<'_>,
 ) -> Result<Value, Fault> {
     let input = Input::parse(project, ticket, args)?;
-    let visible: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM checklist.tickets
-         WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed)",
-    )
-    .bind(project)
-    .bind(ticket)
-    .fetch_one(&mut *db)
-    .await?;
-    if !visible {
-        return Err(Error::NotFound.into());
-    }
-    let (manifest, total, now): (String, i64, i64) = sqlx::query_as(
-        "SELECT encode(sha256(convert_to(COALESCE(string_agg(ROW(a,EXISTS(
-           SELECT 1 FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
-           WHERE r.project_id=a.project_id AND r.ticket_id=a.task_id AND r.ref_kind='attachment'
-             AND r.ref_id=a.id AND r.representation='preview' AND r.active AND o.state='available'
-         ))::text,'' ORDER BY a.id),''),'UTF8')),'hex'),
-         count(*),extract(epoch FROM statement_timestamp())::bigint
-         FROM checklist.attachments a WHERE a.project_id=$1 AND a.task_id=$2 AND NOT a.unlinked",
-    )
-    .bind(project)
-    .bind(ticket)
-    .fetch_one(&mut *db)
-    .await?;
+    let resolved = resolve_id(db, project, KeyKind::Task, "task_id", ticket).await?;
+    let ticket = resolved.as_str();
+    let (manifest, total, now) = ticket_attachment_manifest(db, project, ticket).await?;
     let workspace = if state.owner {
         workspace::current(db, project, false).await?
     } else {
@@ -90,6 +72,37 @@ pub(super) async fn page(
         .then(|| seal_page(offset + input.limit(), &binding, now, state.key))
         .transpose()?;
     Ok(json!({"attachments":rows,"total":total,"has_more":more,"next_cursor":next}))
+}
+
+async fn ticket_attachment_manifest(
+    db: &mut PgConnection,
+    project: &str,
+    ticket: &str,
+) -> Result<(String, i64, i64), Fault> {
+    let visible: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM checklist.tickets
+         WHERE project_id=$1 AND id=$2 AND NOT purged AND NOT trashed)",
+    )
+    .bind(project)
+    .bind(ticket)
+    .fetch_one(&mut *db)
+    .await?;
+    if !visible {
+        return Err(Fault::Rule("NOT_FOUND", json!({"field": "task_id"})));
+    }
+    Ok(sqlx::query_as(
+        "SELECT encode(sha256(convert_to(COALESCE(string_agg(ROW(a,EXISTS(
+           SELECT 1 FROM checklist.object_references r JOIN checklist.objects o ON o.id=r.object_id
+           WHERE r.project_id=a.project_id AND r.ticket_id=a.task_id AND r.ref_kind='attachment'
+             AND r.ref_id=a.id AND r.representation='preview' AND r.active AND o.state='available'
+         ))::text,'' ORDER BY a.id),''),'UTF8')),'hex'),
+         count(*),extract(epoch FROM statement_timestamp())::bigint
+         FROM checklist.attachments a WHERE a.project_id=$1 AND a.task_id=$2 AND NOT a.unlinked",
+    )
+    .bind(project)
+    .bind(ticket)
+    .fetch_one(&mut *db)
+    .await?)
 }
 
 async fn attachment_rows(

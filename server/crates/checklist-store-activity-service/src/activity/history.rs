@@ -2,6 +2,8 @@ use super::{
     ActivityRequest, AuthorizeActivity, Coverage, Cursor, CursorKey, HistoryQuery, Window,
 };
 use checklist_domain::identity::{Audience, identifier_valid};
+mod resolve;
+
 use checklist_store_core::{Error, Identity, Lane, Primary};
 use checklist_store_projects::ReadError;
 use futures_util::TryStreamExt;
@@ -79,23 +81,12 @@ async fn write_history(
         after,
         ..
     } = query;
-    let (subject, participant_revision) = subject(db, mode, project, id, coverage).await?;
+    let (resolved_id, subject, participant_revision) = resolve::resolve_and_subject(db, mode, project, id, coverage).await?;
+    let id = resolved_id.as_str();
+    let resolved_query = ValidatedHistoryQuery { id, ..query };
     let subject = subject.to_string();
     let window = Window::read(db).await?;
-    let cursor = Cursor::new(
-        key,
-        window.now,
-        "history",
-        &coverage.binding(identity),
-        &json!([
-            mode,
-            project,
-            id,
-            window.epoch,
-            window.floor,
-            participant_revision
-        ]),
-    )?;
+    let cursor = Cursor::new(key, window.now, "history", &coverage.binding(identity), &json!([mode, project, id, window.epoch, window.floor, participant_revision]))?;
     let boundary = after
         .map(|token| cursor.open(token))
         .transpose()?
@@ -108,7 +99,7 @@ async fn write_history(
         ids,
         has_more,
         boundary,
-    } = write_events(db, coverage, query, &subject, boundary, output).await?;
+    } = write_events(db, coverage, resolved_query, &subject, boundary, output).await?;
     output
         .write_all(b"],\"messages\":[")
         .map_err(output_error)?;

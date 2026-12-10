@@ -236,7 +236,7 @@ impl Registry {
             )
             .await
             .map(Some)
-            .map_err(|error| ReadError::Rule(error.code(), json!({})));
+            .map_err(|error| ReadError::Rule(error.code(), error.details()));
         }
         if method == "import_receipt_get" {
             let mut fields = args.as_object().cloned().ok_or(Error::InvalidInput)?;

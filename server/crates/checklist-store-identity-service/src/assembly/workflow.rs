@@ -108,23 +108,16 @@ pub struct Preparation {
     project: String,
     args: Value,
     archives: review::Archives,
+    resolution_rule: Option<(&'static str, Value)>,
     prepared: Mutex<Option<Result<Prepared, ReadError>>>,
 }
 
 impl Preparation {
-    pub fn with_archives(mut self, archives: review::Archives) -> Self {
-        self.archives = archives;
-        self
-    }
+    pub fn with_archives(mut self, archives: review::Archives) -> Self { self.archives = archives; self }
     pub fn for_method(method: &'static str, project: &str, args: &Value) -> Self {
-        Self {
-            method,
-            project: project.into(),
-            args: args.clone(),
-            archives: review::Archives::default(),
-            prepared: Mutex::new(None),
-        }
+        Self { method, project: project.into(), args: args.clone(), archives: review::Archives::default(), resolution_rule: None, prepared: Mutex::new(None) }
     }
+    pub fn with_resolution_rule(mut self, code: &'static str, details: Value) -> Self { self.resolution_rule = Some((code, details)); self }
 
     pub fn take_review(&self) -> Result<review::Prepared, ReadError> {
         let prepared = self
@@ -204,6 +197,9 @@ impl Preparation {
     }
 
     async fn discover(&self, db: &mut PgConnection) -> Result<Prepared, ReadError> {
+        if let Some((code, details)) = &self.resolution_rule {
+            return Err(ReadError::Rule(code, details.clone()));
+        }
         let project = self.project.as_str();
         let method = self.method;
         let args = &self.args;

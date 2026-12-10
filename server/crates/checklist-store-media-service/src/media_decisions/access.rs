@@ -1,4 +1,4 @@
-use super::{DecisionContext, live_scope, terminal};
+use super::{DecisionContext, live_scope};
 use super::{DeletionProgress, DeletionRun, PreparedDeletion};
 use crate::media_authoring as media;
 use checklist_domain::identity::{Audience, Permission, identifier_valid};
@@ -15,14 +15,11 @@ use checklist_store_media_authoring::Admission;
 use checklist_store_media_decisions as engine;
 use checklist_store_media_decisions::{Fault, Method};
 use checklist_store_project_service::projects::ProjectHooks;
-use engine::ReworkWrite;
 use ring::hmac;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::sync::Arc;
 use uuid::Uuid;
-
-use super::access_effects as effects;
 
 #[derive(Clone)]
 pub struct MediaDecisions {
@@ -243,7 +240,8 @@ impl MediaDecisions {
         let caller = caller(subject);
         let scope = live_scope(db, caller, project).await?;
         let auth = self.binding(caller, scope, None)?;
-        engine::read(db, method, project, args, &auth, &self.cursor_key).await
+        let resolved = checklist_store_projects::keys::resolve_args(db, project, args).await?;
+        engine::read(db, method, project, &resolved, &auth, &self.cursor_key).await
     }
 
     /// Prepare against a fixed snapshot after the common runner starts the operation.
@@ -323,55 +321,23 @@ struct Work {
 impl Work {
     fn run(self, db: &mut PgConnection, owner: Option<VerifiedOwner>) -> CommandFuture<'_> {
         Box::pin(async move {
-            let Self {
-                service,
-                method,
-                subject,
-                project,
-                args,
-                command_id,
-            } = self;
-            let caller = caller(&subject);
-            let scope = live_scope(db, caller, &project).await?;
+            let caller = caller(&self.subject);
+            let scope = live_scope(db, caller, &self.project).await?;
             let proof = owner.as_ref().map(VerifiedOwner::proof_id);
-            let auth = service.binding(caller, scope, proof)?;
-            if matches!(method, Method::RoundDelete | Method::RoundSuccessor) {
+            let auth = self.service.binding(caller, scope, proof)?;
+            if matches!(self.method, Method::RoundDelete | Method::RoundSuccessor) {
                 return Ok(TransactionWork::new(CommandOutcome::Queue {
                     intent: checklist_store_admission::ReceiptBody::Inline(json!({
-                        "args":args,"owner_proof_id":proof,"command_id":command_id,"method":method.name()
+                        "args":self.args,"owner_proof_id":proof,"command_id":self.command_id,"method":self.method.name()
                     })),
                 }));
             }
-            sqlx::query(
-                "SELECT singleton FROM checklist.epic_reference_fence WHERE singleton FOR SHARE",
-            )
-            .fetch_one(&mut *db)
-            .await?;
-            checklist_store_core::lock_project_work(db, &project).await?;
-            let mut events = Vec::new();
-            let write = ReworkWrite {
-                project: &project,
-                method,
-                args: &args,
-                auth: &auth,
-            };
-            let applied = effects::apply_decision_command(
+            super::rework_keys::apply_rework(
                 db,
-                write,
-                &command_id,
-                owner.as_ref(),
-                service.hooks,
-                &mut events,
+                (&self.project, self.method, &self.args, &self.command_id),
+                (owner.as_ref(), &auth, self.service.hooks),
             )
-            .await;
-            let mut tx = terminal(db, method, &project, &args, &auth, applied).await?;
-            tx.events.splice(0..0, events);
-            Ok(TransactionWork {
-                outcome: CommandOutcome::Complete(tx.outcome),
-                events: tx.events,
-                protected_refcount: tx.protected_refcount,
-                wake_jobs: tx.wake_jobs,
-            })
+            .await
         })
     }
 }

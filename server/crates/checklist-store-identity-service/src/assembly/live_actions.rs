@@ -178,21 +178,36 @@ pub async fn owner_task_project(
     db: &mut PgConnection,
     subject: &CredentialIdentity,
     task: &str,
-) -> Result<String, Error> {
-    let rows: Vec<String> = sqlx::query_scalar(
-        "SELECT t.project_id::text FROM checklist.tickets t JOIN checklist.project_grants g
+) -> Result<String, checklist_store_projects::ReadError> {
+    if !checklist_domain::identity::identifier_valid(task) {
+        return Err(checklist_store_projects::ReadError::Rule(
+            "INVALID_INPUT",
+            serde_json::json!({"field": "task_id"}),
+        ));
+    }
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT t.project_id::text, t.id::text FROM checklist.tickets t JOIN checklist.project_grants g
           ON g.project_id=t.project_id AND g.issuer_id=$1 AND g.revoked_at IS NULL
-         WHERE t.id=$2 AND NOT t.purged ORDER BY t.project_id LIMIT 2",
+         WHERE (t.id=$2 OR t.key=$2) AND NOT t.purged
+         ORDER BY (t.id=$2) DESC, t.project_id LIMIT 2",
     )
     .bind(&subject.id)
     .bind(task)
     .fetch_all(db)
     .await?;
-    match rows.as_slice() {
-        [only] => Ok(only.clone()),
-        [] => Err(Error::NotFound),
-        _ => Err(Error::Conflict),
+    if rows.is_empty() {
+        return Err(checklist_store_projects::ReadError::Rule(
+            "NOT_FOUND",
+            serde_json::json!({"field": "task_id"}),
+        ));
     }
+    if rows.len() > 1 && rows[0].1 != task {
+        return Err(checklist_store_projects::ReadError::Rule(
+            "CONFLICT",
+            serde_json::json!({"field": "task_id"}),
+        ));
+    }
+    Ok(rows[0].0.clone())
 }
 
 // Discovery and archive preparation are advisory. The projection chooses and

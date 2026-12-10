@@ -73,8 +73,13 @@ impl ProjectAccess<'_> {
     ) -> Result<(Value, Option<String>), ReadError> {
         let result = match read {
             Read::Ticket(project, task) => {
-                let mut data =
-                    projects::cache::cached_ticket(self.primary, db, project, task).await?;
+                let mut data = match projects::cache::cached_ticket(self.primary, db, project, task).await {
+                    Ok(data) => data,
+                    Err(Error::NotFound) => {
+                        return Err(ReadError::Rule("NOT_FOUND", json!({"field": "task_id"})));
+                    }
+                    Err(err) => return Err(err.into()),
+                };
                 projects::project_ticket(
                     db,
                     project,

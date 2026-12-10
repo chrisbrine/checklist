@@ -138,31 +138,47 @@ pub async fn apply_with_approval(
         Ok(actor) => actor,
         Err(error) => return Ok(TransactionWork::new(terminal(Err(error))?)),
     };
+    let resolved = match checklist_store_projects::keys::resolve_args(db, project, args).await {
+        Ok(resolved) => resolved,
+        Err(fault) => return Ok(TransactionWork::new(terminal(Err(fault))?)),
+    };
+    let args = &resolved;
     let mut write = Write {
         project,
         actor,
         events: Vec::new(),
     };
-    let result = match method {
-        "message_mentions_prepare" => mentions::prepare(db, &write, args).await,
-        "message_send" => messages::send(db, &mut write, args).await,
-        "message_ack" => messages::ack(db, &mut write, args).await,
-        "direction_waive" => messages::waive(db, &mut write, args).await,
+    let result = dispatch_write(db, &mut write, method, args, owner, approval).await;
+    let result = terminal(result)?;
+    let result = rich_result(db, result, method, args).await?;
+    Ok(write.done(result))
+}
+
+async fn dispatch_write(
+    db: &mut PgConnection,
+    write: &mut Write<'_>,
+    method: &str,
+    args: &Value,
+    owner: Option<&VerifiedOwner>,
+    approval: Option<&ApprovalContext<'_>>,
+) -> Result<Value, Fault> {
+    match method {
+        "message_mentions_prepare" => mentions::prepare(db, write, args).await,
+        "message_send" => messages::send(db, write, args).await,
+        "message_ack" => messages::ack(db, write, args).await,
+        "direction_waive" => messages::waive(db, write, args).await,
         "human_request_create"
         | "human_request_revise"
         | "human_request_cancel"
         | "human_request_snooze"
         | "human_request_answer" => {
-            requests::apply(db, &mut write, method, args, owner, approval).await
+            requests::apply(db, write, method, args, owner, approval).await
         }
         "orchestrator_designation_apply_answer" => {
-            designation::apply_answer(db, &mut write, args).await
+            designation::apply_answer(db, write, args).await
         }
         _ => Err(Fault::code("METHOD_NOT_FOUND")),
-    };
-    let result = terminal(result)?;
-    let result = rich_result(db, result, method, args).await?;
-    Ok(write.done(result))
+    }
 }
 
 async fn resolve_actor(

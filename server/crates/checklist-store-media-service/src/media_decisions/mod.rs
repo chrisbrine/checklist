@@ -1,6 +1,7 @@
 mod deletion;
 pub mod effects;
 mod fence;
+mod rework_keys;
 
 pub use crate::media_authoring::scope as live_scope;
 use checklist_store_admission::queues::{Lease, lock_lease, require_live_lease};

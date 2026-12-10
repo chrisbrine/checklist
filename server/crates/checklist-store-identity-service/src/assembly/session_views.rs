@@ -61,9 +61,20 @@ pub async fn session_rows(
     owner: bool,
     page: &SessionPage<'_>,
 ) -> Result<Vec<Value>, ReadError> {
-    if let Some(task) = task {
-        checklist_store_tickets::raw(db, project, task).await?;
-    }
+    let resolved = match task {
+        Some(raw) => Some(
+            checklist_store_projects::keys::resolve_id(
+                db,
+                project,
+                checklist_store_projects::keys::KeyKind::Task,
+                "task_id",
+                raw,
+            )
+            .await?,
+        ),
+        None => None,
+    };
+    let task = resolved.as_deref();
     let sessions: Vec<Value> = sqlx::query_scalar(include_str!("session_rows.sql"))
         .bind(project)
         .bind(task)

@@ -1,5 +1,7 @@
 //! Scoped transfer effects inside the caller's existing transaction.
 
+mod epic;
+
 use crate::{history, materialize, state};
 use checklist_domain::{
     identity::{Digest, identifier_valid},
@@ -54,20 +56,14 @@ impl Work<'_> {
             .expect("validated namespace")
     }
 
-    fn epic(&self) -> Option<&str> {
+    pub(super) fn epic(&self) -> Option<&str> {
         self.command["epic_id"].as_str()
     }
 
-    fn digest(&self, bundle: &Bundle, destination: &str) -> Result<String, Error> {
-        Ok(Digest::canonical(&(
-            &bundle.schema,
-            self.namespace(),
-            &bundle.source_hash,
-            destination,
-            self.epic(),
-        ))
-        .map_err(Error::from)?
-        .to_string())
+    fn digest(&self, bundle: &Bundle, destination: &str, epic: Option<&str>) -> Result<String, Error> {
+        Ok(Digest::canonical(&(&bundle.schema, self.namespace(), &bundle.source_hash, destination, epic))
+            .map_err(Error::from)?
+            .to_string())
     }
 
     pub async fn preview(
@@ -76,9 +72,10 @@ impl Work<'_> {
         row: &Value,
         bundle: &Bundle,
     ) -> Result<Value, Fault> {
-        let blockers = materialize::blockers(db, self.project, bundle, self.epic()).await?;
+        let epic = epic::resolve_epic(db, self.project, self.epic()).await?;
+        let blockers = materialize::blockers(db, self.project, bundle, epic.as_deref()).await?;
         let destination = state::digest(db, self.project, None).await?;
-        let digest = self.digest(bundle, &destination)?;
+        let digest = self.digest(bundle, &destination, epic.as_deref())?;
         let revision = row["revision"].as_i64().ok_or(Error::Conflict)?;
         Ok(bundle.preview(self.namespace(), revision, &digest, &blockers))
     }
@@ -132,10 +129,10 @@ impl Work<'_> {
         if let Some(result) = self.previous_import(db, bundle).await? {
             return Ok(result);
         }
-        self.validate_destination(db, row, bundle).await?;
+        let epic = epic::validate_commit_epic(self, db, row, bundle).await?;
         let receipt = Uuid::new_v4().to_string();
         let created = materialize::Mapper::new(self.project, self.namespace(), &receipt, bundle)
-            .apply(db, bundle, row, self.epic(), self.actor)
+            .apply(db, bundle, row, epic.as_deref(), self.actor)
             .await?;
         let audit = self.event(&receipt,"project_imported",1,
             json!({"source_namespace":self.namespace(),"source_sha256":bundle.source_hash,"authority":HISTORICAL}));
@@ -203,18 +200,19 @@ impl Work<'_> {
         Ok(None)
     }
 
-    async fn validate_destination(
+    pub(super) async fn validate_destination(
         &self,
         db: &mut PgConnection,
         row: &Value,
         bundle: &Bundle,
+        epic: Option<&str>,
     ) -> Result<(), Fault> {
         self.revision(row["revision"].as_i64())?;
         let destination = state::digest(db, self.project, None).await?;
-        if self.command["preview_digest"] != self.digest(bundle, &destination)? {
+        if self.command["preview_digest"] != self.digest(bundle, &destination, epic)? {
             return Err(Fault::code("IMPORT_PREVIEW_CHANGED"));
         }
-        let blockers = materialize::blockers(db, self.project, bundle, self.epic()).await?;
+        let blockers = materialize::blockers(db, self.project, bundle, epic).await?;
         if !blockers.is_empty() {
             let code = if blockers.iter().all(|reason| {
                 reason.starts_with("epic_required:") || reason == "destination_epic_unavailable"

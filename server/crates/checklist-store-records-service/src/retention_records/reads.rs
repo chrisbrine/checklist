@@ -12,7 +12,10 @@ pub struct ReadContext<'a> {
     pub method: Method,
     pub args: &'a Value,
 }
-pub async fn read(db: &mut PgConnection, context: &ReadContext<'_>) -> Result<Value, Error> {
+pub async fn read(
+    db: &mut PgConnection,
+    context: &ReadContext<'_>,
+) -> Result<Value, checklist_store_retention::Fault> {
     let ReadContext {
         subject,
         project,
@@ -21,27 +24,16 @@ pub async fn read(db: &mut PgConnection, context: &ReadContext<'_>) -> Result<Va
         ..
     } = *context;
     let auth = subject.audience;
-
     if auth == Audience::Agent && method != Method::CleanupReceipts {
-        let allowed: bool = sqlx::query_scalar(
-            "SELECT agent_rule_changes='allowed' FROM checklist.projects WHERE id=$1",
-        )
-        .bind(project)
-        .fetch_one(&mut *db)
-        .await?;
-        if !allowed {
-            return Err(Error::Unauthorized);
-        }
+        require_agent_rule_changes(db, project).await?;
     }
     match method {
-        Method::CleanupGet => {
-            archive::job(
-                db,
-                project,
-                args["cleanup_job_id"].as_str().ok_or(Error::InvalidInput)?,
-            )
-            .await
-        }
+        Method::CleanupGet => Ok(archive::job(
+            db,
+            project,
+            args["cleanup_job_id"].as_str().ok_or(Error::InvalidInput)?,
+        )
+        .await?),
         Method::CleanupList => {
             archive::list(
                 db,
@@ -57,7 +49,7 @@ pub async fn read(db: &mut PgConnection, context: &ReadContext<'_>) -> Result<Va
                 "issuer_generation":subject.generation,
                 "grant_generation":grant_generation(db,project,subject.id.as_str()).await?,
             });
-            passes::read(
+            Ok(passes::read(
                 db,
                 passes::Page {
                     args,
@@ -66,10 +58,26 @@ pub async fn read(db: &mut PgConnection, context: &ReadContext<'_>) -> Result<Va
                     key: context.cursor_key,
                 },
             )
-            .await
+            .await?)
         }
-        _ => Err(Error::InvalidInput),
+        _ => Err(Error::InvalidInput.into()),
     }
+}
+
+async fn require_agent_rule_changes(
+    db: &mut PgConnection,
+    project: &str,
+) -> Result<(), checklist_store_retention::Fault> {
+    let allowed: bool = sqlx::query_scalar(
+        "SELECT agent_rule_changes='allowed' FROM checklist.projects WHERE id=$1",
+    )
+    .bind(project)
+    .fetch_one(db)
+    .await?;
+    if !allowed {
+        return Err(Error::Unauthorized.into());
+    }
+    Ok(())
 }
 
 pub async fn grant_generation(

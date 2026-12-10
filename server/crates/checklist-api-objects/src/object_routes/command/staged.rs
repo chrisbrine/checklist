@@ -10,7 +10,7 @@ use uuid::Uuid;
 #[serde(deny_unknown_fields)]
 pub(super) struct Add {
     pub(super) staged_upload: Uuid,
-    task_id: String,
+    pub(super) task_id: String,
     name: String,
     expected_sha256: Digest,
     expected_revision: Option<i64>,

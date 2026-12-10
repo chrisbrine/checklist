@@ -1,13 +1,14 @@
 use super::{
     super::missing::{self, Inspected},
-    Caller, Failure, Intent,
+    Failure, Intent,
     interrupted::InterruptedUpload,
+    submission::resolve_object_task_id,
 };
+pub(super) use super::submission::Submission;
 use checklist_domain::identity::{Permission, identifier_valid};
 use checklist_object_operations::{
-    backend::Maintenance,
     uploads::Reserve,
-    versions::{Error as ObjectsError, Issuer, Kind, Objects, attachment_changes},
+    versions::{Error as ObjectsError, Issuer, Objects, attachment_changes},
 };
 use checklist_object_recovery::cleanup::UploadQuotaCleanup;
 use checklist_store_admission::{
@@ -15,9 +16,7 @@ use checklist_store_admission::{
 };
 use checklist_store_core::Error;
 use checklist_store_runtime::events::EventDraft;
-use checklist_store_runtime::identity::{
-    AgentAction, AgentCommand, IdentityService, Mutation, OwnerCommand,
-};
+use checklist_store_runtime::identity::{AgentAction, AgentCommand, Mutation, OwnerCommand};
 use serde_json::{Value, json};
 use sqlx::{Acquire, PgConnection};
 use std::sync::Arc;
@@ -64,41 +63,65 @@ impl Write {
             write: action.permission == Permission::Write,
         };
         let project = project.as_str();
-        let data = match &intent {
-            Intent::Reserve(args) => {
-                if let Some(cleanup) = cleanup {
-                    let scope = (&*objects, project, &issuer);
-                    return reserve_with_cleanup(db, scope, (&intent, args), interrupted, cleanup)
-                        .await;
-                }
-                reserve(db, (&objects, project, &issuer), args, interrupted.as_ref()).await
-            }
-            Intent::Lease(args) => objects
-                .lease(db, project, &issuer, args)
-                .await
-                .map(|lease| json!(lease)),
-            Intent::Release(args) => objects
-                .release_reader(db, project, &issuer, &args.read_hold_id)
-                .await
-                .map(|state| json!({ "read_hold_id": args.read_hold_id, "state": state })),
-            Intent::Commit(..) | Intent::Add(..) => {
-                return queue_upload(db, (&objects, project, &issuer), &intent, proof_digest).await;
-            }
-            Intent::Update(args) => attachment_changes::update(db, project, &issuer, args).await,
-            Intent::Settle(args, original) => {
-                let result = missing::settle(
-                    db,
-                    project,
-                    &issuer,
-                    args,
-                    missing.as_ref().ok_or(Error::InvalidInput)?,
-                )
-                .await;
-                return finish_settlement(&intent, result, (project, principal, proof), *original);
-            }
-        };
-        finish_write(&intent, data)
+        let mut intent = intent;
+        if let Err(failure) = resolve_object_task_id(db, project, &mut intent).await? {
+            return Ok(failure);
+        }
+        apply_intent(
+            db,
+            (&objects, project, &issuer, principal),
+            &intent,
+            (proof, proof_digest, missing, interrupted, cleanup),
+        )
+        .await
     }
+}
+
+async fn apply_intent(
+    db: &mut PgConnection,
+    (objects, project, issuer, principal): (&Arc<Objects>, &str, &Issuer<'_>, String),
+    intent: &Intent,
+    (proof, proof_digest, missing, interrupted, cleanup): (
+        Option<Uuid>,
+        Option<String>,
+        Option<Inspected>,
+        Option<InterruptedUpload>,
+        Option<UploadQuotaCleanup>,
+    ),
+) -> Result<TransactionWork<CommandOutcome>, Error> {
+    let data = match intent {
+        Intent::Reserve(args) => {
+            if let Some(cleanup) = cleanup {
+                let scope = (&**objects, project, issuer);
+                return reserve_with_cleanup(db, scope, (intent, args), interrupted, cleanup).await;
+            }
+            reserve(db, (objects, project, issuer), args, interrupted.as_ref()).await
+        }
+        Intent::Lease(args) => objects
+            .lease(db, project, issuer, args)
+            .await
+            .map(|lease| json!(lease)),
+        Intent::Release(args) => objects
+            .release_reader(db, project, issuer, &args.read_hold_id)
+            .await
+            .map(|state| json!({ "read_hold_id": args.read_hold_id, "state": state })),
+        Intent::Commit(..) | Intent::Add(..) => {
+            return queue_upload(db, (objects, project, issuer), intent, proof_digest).await;
+        }
+        Intent::Update(args) => attachment_changes::update(db, project, issuer, args).await,
+        Intent::Settle(args, original) => {
+            let result = missing::settle(
+                db,
+                project,
+                issuer,
+                args,
+                missing.as_ref().ok_or(Error::InvalidInput)?,
+            )
+            .await;
+            return finish_settlement(intent, result, (project, principal, proof), *original);
+        }
+    };
+    finish_write(intent, data)
 }
 
 async fn reserve_with_cleanup(
@@ -247,58 +270,6 @@ fn write_failure(error: ObjectsError) -> (String, Option<ReceiptBody>) {
             "status": fault.status.as_u16(), "details": fault.details
         }))),
     )
-}
-
-pub(super) struct Submission<'a> {
-    pub(super) caller: &'a Caller<'a>,
-    pub(super) identity: &'a IdentityService,
-    pub(super) objects: &'a Arc<Objects>,
-    pub(super) project: &'a str,
-    pub(super) intent: &'a Intent,
-    pub(super) args: &'a Value,
-    pub(super) mutation: Mutation<'a>,
-    pub(super) proof_digest: Option<String>,
-    pub(super) maintenance: Option<&'a Maintenance>,
-}
-
-impl Submission<'_> {
-    async fn observe_interrupted(&self, issuer: &Issuer<'_>) -> Option<InterruptedUpload> {
-        let Intent::Reserve(args) = self.intent else {
-            return None;
-        };
-        if args.kind != Kind::SourceCapture
-            || args.object_series_id.is_some()
-            || args.size > args.kind.max_bytes()
-        {
-            return None;
-        }
-        let maintenance = self.maintenance?;
-        let (db, _) = self
-            .identity
-            .authenticate_transaction(self.caller.access, self.caller.subject.audience())
-            .await
-            .ok()?;
-        InterruptedUpload::inspect(maintenance, db, self.project, issuer, args)
-            .await
-            .ok()
-            .flatten()
-    }
-
-    async fn observe_missing(&self, issuer: &Issuer<'_>) -> Result<Option<Inspected>, Failure> {
-        let Intent::Settle(selector, _) = self.intent else {
-            return Ok(None);
-        };
-        super::super::missing::observe(
-            self.identity,
-            self.objects,
-            self.caller,
-            issuer,
-            self.project,
-            selector,
-        )
-        .await
-        .map(Some)
-    }
 }
 
 pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentAction), Failure> {

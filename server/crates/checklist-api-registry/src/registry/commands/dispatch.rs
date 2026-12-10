@@ -467,12 +467,10 @@ impl Registry {
 }
 
 fn retention_error(error: checklist_store_runtime::retention_records::RetentionError) -> ReadError {
+    use checklist_store_runtime::retention_records::RetentionError as R;
     match error {
-        checklist_store_runtime::retention_records::RetentionError::Auth(error) => {
-            ReadError::Auth(error)
-        }
-        checklist_store_runtime::retention_records::RetentionError::Store(error) => {
-            ReadError::Rule(error.code(), json!({}))
-        }
+        R::Auth(error) => ReadError::Auth(error),
+        R::Store(error) => ReadError::Rule(error.code(), json!({})),
+        R::Rule(code, details) => ReadError::Rule(code, details),
     }
 }

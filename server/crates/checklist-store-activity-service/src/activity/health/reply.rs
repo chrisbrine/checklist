@@ -80,63 +80,44 @@ async fn respond(
     lookup: &impl HealthLookup,
     input: ReplyInput<'_>,
 ) -> Result<TransactionWork<Value>, ReadError> {
-    let ReplyInput {
-        subject,
-        project,
-        task,
-        answer,
-        existing_reply,
-    } = input;
     validate_reply(input)?;
-    lock_project_work(db, project).await?;
-    let ticket = ticket(db, project, task, true).await?;
-    if ticket.revision != answer.expected_revision {
+    lock_project_work(db, input.project).await?;
+    let (resolved_task, ticket) =
+        super::lookup::resolve_and_load(db, input.project, input.task, true).await?;
+    let input = ReplyInput {
+        task: resolved_task.as_str(),
+        ..input
+    };
+    if ticket.revision != input.answer.expected_revision {
         return Err(ReadError::Rule(
             "REVISION_CONFLICT",
             json!({"revision":ticket.revision}),
         ));
     }
-    let facts = lookup.facts(db, project, task).await?;
+    let facts = lookup.facts(db, input.project, input.task).await?;
     let mut state = ticket.state()?;
-    let mut request = read_request(db, project, task, &answer.request_id).await?;
-    verify_recipient(db, subject, &request).await?;
+    let mut request = read_request(db, input.project, input.task, &input.answer.request_id).await?;
+    verify_recipient(db, input.subject, &request).await?;
     let (incarnation, at): (Uuid, i64) = sqlx::query_as(
         "SELECT incarnation,floor(EXTRACT(EPOCH FROM statement_timestamp()))::bigint FROM checklist.installation",
     ).fetch_one(&mut *db).await?;
     let exact = exact_request(&request, &ticket, &facts, incarnation);
-    if let Some(work) = replay_outcome(&state, &request, answer, incarnation, exact) {
+    if let Some(work) = replay_outcome(&state, &request, input.answer, incarnation, exact) {
         return Ok(work);
     }
-    let eligible = ticket.eligible(&facts);
-    let resumed = exact && eligible;
-    let outcome = if resumed {
-        "resumed"
-    } else {
-        "fresh_claim_or_handoff_required"
-    };
-    let response_id = match existing_reply {
+    let resumed = exact && ticket.eligible(&facts);
+    let outcome = if resumed { "resumed" } else { "fresh_claim_or_handoff_required" };
+    let response_id = match input.existing_reply {
         Some(id) => id.to_owned(),
-        None => save_reply(db, project, task, subject, answer).await?,
+        None => save_reply(db, input.project, input.task, input.subject, input.answer).await?,
     };
     request.outcome = Some(outcome.into());
     request.response_id = Some(response_id.clone());
     let mut events = record_response(db, input, ticket.revision, &request, &response_id).await?;
     let due = apply_reply_state(&mut state, &ticket, &facts, input, at, resumed)?;
-    save(
-        db,
-        (project, task),
-        Some(&answer.request_id),
-        &state,
-        due,
-        &mut events,
-    )
-    .await?;
-    Ok(reply_work(
-        outcome,
-        &answer.request_id,
-        &response_id,
-        events,
-    ))
+    save(db, (input.project, input.task), Some(&input.answer.request_id), &state, due, &mut events)
+        .await?;
+    Ok(reply_work(outcome, &input.answer.request_id, &response_id, events))
 }
 
 async fn save_reply(

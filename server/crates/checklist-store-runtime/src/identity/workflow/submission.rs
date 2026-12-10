@@ -43,10 +43,12 @@ impl IdentityService {
             return Err(Error::NotFound.into());
         }
         let audience = crate::identity::assembly::audience(access)?;
-        let prep = Preparation::for_method(method, project, args);
         let transient = Arc::new(Mutex::new(None));
         let (mut db, subject) = self.scoped_snapshot(access, audience).await?;
         let grant = crate::identity::owner::project_generation(&mut db, &subject, project).await?;
+        let (resolved_args, prep) = checklist_store_identity_service::assembly::keys::prepare_workflow_args(
+            &mut db, project, method, args,
+        ).await?;
         let role = prep.role(&mut db).await?;
         let capability = prep.capability(&mut db).await?;
         db.commit().await?;
@@ -59,16 +61,7 @@ impl IdentityService {
         let action = self
             .finding_action(access, project, audience, action)
             .await?;
-        let source = self
-            .prepare_source_archives(SourceArchiveInput {
-                access,
-                project,
-                method,
-                args,
-                action: Some(action),
-                command: Some(mutation.command_id.parse()?),
-            })
-            .await;
+        let source = self.prepare_resolved_archives((access, project, method), resolved_args.as_ref(), action, mutation.command_id).await?;
         let prep = prep.with_archives(source.verified.clone());
         let scope = WorkflowScope {
             audience,
@@ -80,6 +73,16 @@ impl IdentityService {
             .await;
         self.release_source_archives(source).await;
         result
+    }
+
+    async fn prepare_resolved_archives(
+        &self, (access, project, method): (&str, &str, &'static str),
+        resolved: Option<&Value>, action: AgentAction, command_id: &str,
+    ) -> Result<crate::identity::source_archives::SourceArchives, ReadError> {
+        let Some(args) = resolved else { return Ok(Default::default()); };
+        Ok(self.prepare_source_archives(SourceArchiveInput {
+            access, project, method, args, action: Some(action), command: Some(command_id.parse()?),
+        }).await)
     }
 
     async fn finding_action(

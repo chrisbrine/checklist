@@ -32,6 +32,7 @@ pub struct Retention {
 pub enum RetentionError {
     Auth(AuthError),
     Store(Error),
+    Rule(&'static str, Value),
 }
 
 impl From<AuthError> for RetentionError {
@@ -46,11 +47,28 @@ impl From<Error> for RetentionError {
     }
 }
 
+impl From<checklist_store_retention::Fault> for RetentionError {
+    fn from(error: checklist_store_retention::Fault) -> Self {
+        match error {
+            checklist_store_retention::Fault::Rule(code, details) => Self::Rule(code, details),
+            checklist_store_retention::Fault::Store(error) => Self::Store(error),
+        }
+    }
+}
+
 impl RetentionError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Auth(error) => error.code(),
             Self::Store(error) => error.code(),
+            Self::Rule(code, _) => code,
+        }
+    }
+
+    pub fn details(&self) -> Value {
+        match self {
+            Self::Rule(_, details) => details.clone(),
+            _ => serde_json::json!({}),
         }
     }
 }
@@ -196,12 +214,14 @@ impl Retention {
             method,
             args,
         };
-        let read = async |db: &mut PgConnection| records::read(db, &context).await;
         if auth == Audience::Agent {
-            return Ok(self
+            let read = async |db: &mut PgConnection| {
+                Ok::<_, Error>(records::read(db, &context).await.map_err(RetentionError::from))
+            };
+            return self
                 .identity
                 .with_agent_authority(access, project, action(method), read)
-                .await?);
+                .await?;
         }
         let (mut db, current) = self.primary.begin(Lane::Snapshot).await?;
         let who = caller(&subject);
@@ -216,7 +236,7 @@ impl Retention {
             },
         )
         .await?;
-        let result = read(&mut db).await?;
+        let result = records::read(&mut db, &context).await?;
         db.commit().await.map_err(Error::from)?;
         Ok(result)
     }

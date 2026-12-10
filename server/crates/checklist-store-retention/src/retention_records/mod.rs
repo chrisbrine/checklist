@@ -61,18 +61,25 @@ fn revision(args: &Value, current: i64) -> Result<(), Fault> {
 }
 
 async fn ticket(db: &mut PgConnection, project: &str, lookup: &str) -> Result<Ticket, Fault> {
+    let resolved = checklist_store_projects::keys::resolve_id(
+        db,
+        project,
+        checklist_store_projects::keys::KeyKind::Task,
+        "task_id",
+        lookup,
+    )
+    .await?;
     let data: Value = sqlx::query_scalar(
         "SELECT to_jsonb(t)||jsonb_build_object('category',s.category)
          FROM checklist.tickets t LEFT JOIN checklist.statuses s
            ON (s.project_id,s.id)=(t.project_id,t.status_id)
-         WHERE t.project_id=$1 AND (t.id=$2 OR t.key=$2)
-         ORDER BY (t.id=$2) DESC LIMIT 1",
+         WHERE t.project_id=$1 AND t.id=$2",
     )
     .bind(project)
-    .bind(lookup)
+    .bind(&resolved)
     .fetch_optional(db)
     .await?
-    .ok_or(Error::NotFound)?;
+    .ok_or_else(|| Fault::Rule("NOT_FOUND", json!({"field": "task_id"})))?;
     if data["purged"] == true {
         return Err(Fault::code("TICKET_PURGED"));
     }

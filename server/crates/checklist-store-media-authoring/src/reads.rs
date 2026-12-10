@@ -1,3 +1,5 @@
+mod task;
+use task::resolve_round_task;
 use super::canonical::canonical;
 use super::{
     ATTENTION, Admission, CONTEXT, DEFINITION, Fault, ITEM, Method, ROUND, Record, STATES, TYPE,
@@ -9,7 +11,6 @@ use super::{
 };
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use checklist_domain::media_authoring::MAX_MEDIA_CURSOR_BYTES;
-use checklist_store_core::Error;
 use ring::{
     aead,
     rand::{SecureRandom, SystemRandom},
@@ -160,16 +161,7 @@ async fn round_list(
 ) -> Result<Value, Fault> {
     let limit = bound(args, "limit", 50, 1, 100)?;
     let states = round_states(args.get("state"))?;
-    let task_id = match args.get("task_id") {
-        Some(value) => {
-            let value = id(value)?;
-            Some(sqlx::query_scalar::<_,String>(
-                "SELECT id::text FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2)
-                 AND NOT purged ORDER BY (id=$2) DESC LIMIT 1")
-                .bind(project).bind(value).fetch_optional(&mut *db).await?.ok_or(Error::NotFound)?)
-        }
-        None => None,
-    };
+    let task_id = resolve_round_task(db, project, args.get("task_id")).await?;
     let binding = scope(auth, Method::RoundList, project, args);
     let after = args
         .get("cursor")

@@ -1,5 +1,5 @@
 use super::{project_list, taxonomy};
-use checklist_domain::identity::{Digest, identifier_valid};
+use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::{Fault, ReadState};
 use serde::{Deserialize, Serialize};
@@ -153,7 +153,7 @@ pub async fn page(
     args: &Value,
     state: &ReadState<'_>,
 ) -> Result<(Value, String), Fault> {
-    let input: Input = serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
+    let mut input: Input = serde_json::from_value(args.clone()).map_err(|_| Error::InvalidInput)?;
     scope::validate(&input, state)?;
     let projects = if input.owner_view() {
         project_list(db, state).await?
@@ -161,7 +161,7 @@ pub async fn page(
         Vec::new()
     };
     let ids = scope::ids(project, input.owner_view(), &projects, state)?;
-    scope::check_groups(db, &input, &ids).await?;
+    scope::resolve_groups(db, &mut input, &ids).await?;
     let fields = scope::selected_fields(db, &ids, &input.fields).await?;
     let query_input = query::input(db, &input).await?;
     let context = QueryContext {

@@ -1,5 +1,6 @@
 mod observation;
 mod projection;
+mod lookup;
 mod reply;
 pub use observation::observe_activity_health;
 use projection::view;
@@ -226,17 +227,10 @@ pub async fn health_get(
     if !coverage.includes(project) || coverage.subject.audience() == Audience::Machine {
         return Err(Error::Unauthorized.into());
     }
-    let ticket = ticket(&mut tx, project, task, false).await?;
-    let facts = lookup.facts(&mut tx, project, task).await?;
-    let data = view(&mut tx, project, &ticket, &facts).await?;
-    let etag = resource_etag(
-        &coverage.binding(primary.identity()),
-        "work_health_get",
-        Some(project),
-        &json!({"task_id":task}),
-        &data,
-        None,
-    )?;
+    let (task_id, row) = lookup::resolve_and_load(&mut tx, project, task, false).await?;
+    let facts = lookup.facts(&mut tx, project, &task_id).await?;
+    let data = view(&mut tx, project, &row, &facts).await?;
+    let etag = resource_etag(&coverage.binding(primary.identity()), "work_health_get", Some(project), &json!({"task_id":task}), &data, None)?;
     tx.commit().await?;
     Ok(ResourceView { data, etag })
 }

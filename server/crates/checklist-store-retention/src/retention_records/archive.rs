@@ -288,16 +288,15 @@ pub async fn job(db: &mut PgConnection, project: &str, id: &str) -> Result<Value
     ).bind(project).bind(id).fetch_optional(db).await?.ok_or(Error::NotFound)
 }
 
-pub async fn list(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Error> {
-    let task = checklist_store_tickets::task_ref(db, project, task).await?;
-    let task = task["id"].as_str().ok_or(Error::Conflict)?;
+pub async fn list(db: &mut PgConnection, project: &str, task: &str) -> Result<Value, Fault> {
+    let task = checklist_store_projects::keys::resolve_live_task(db, project, "task_id", task).await?;
     let ids: Vec<(String, i64)> = sqlx::query_as(
         "SELECT id::text,count(*) OVER() FROM checklist.storage_jobs
          WHERE project_id=$1 AND task_id=$2 AND kind='archive_cleanup'
          ORDER BY storage_order DESC LIMIT 20",
     )
     .bind(project)
-    .bind(task)
+    .bind(&task)
     .fetch_all(&mut *db)
     .await?;
     let count = ids.first().map_or(0, |entry| entry.1);

@@ -23,30 +23,13 @@ use sqlx::{PgConnection, PgPool};
 use std::sync::Arc;
 use uuid::Uuid;
 
+mod errors;
+pub use errors::CreateError;
+
 pub const CLEAR_APPLY: &str = "clear_schedule_apply";
 pub const BACKUP_EXPORT: &str = "backup_export";
 pub const CLEAR_JOB: &str = "object_clear_schedule";
 pub const OWNER_COMMANDS: &[&str] = &[CLEAR_APPLY, BACKUP_EXPORT];
-
-#[derive(Debug)]
-pub enum CreateError {
-    Authentication(AuthError),
-    Retention(cleanup::Error),
-}
-
-impl CreateError {
-    pub fn code(&self) -> &'static str {
-        match self {
-            Self::Authentication(error) => error.code(),
-            Self::Retention(error) => error.code(),
-        }
-    }
-
-    pub fn details(&self) -> Option<Value> {
-        matches!(self, Self::Retention(cleanup::Error::ScheduleLimit))
-            .then(|| json!({"max_items":20000,"narrow_by":["ticket_id","kind","due_before"]}))
-    }
-}
 
 pub struct Routes {
     identity: Arc<IdentityService>,
@@ -82,15 +65,11 @@ impl Routes {
             .authenticate_transaction(access, Audience::Owner)
             .await
             .map_err(CreateError::Authentication)?;
+        let owner = issuer(subject.issuer_id(), false);
+        let resolved = errors::authorize_and_resolve(&mut tx, &owner, project, filter).await?;
         let page = self
             .schedules
-            .create_on(
-                &mut tx,
-                &issuer(subject.issuer_id(), false),
-                project,
-                filter,
-                limit,
-            )
+            .create_on(&mut tx, &owner, project, &resolved, limit)
             .await
             .map_err(CreateError::Retention)?;
         tx.commit()

@@ -61,10 +61,14 @@ impl IdentityService {
                 (project.to_owned(), input.task_id, subject),
                 move |db, (project, task, subject)| {
                     Box::pin(async move {
+                        let task = match resolve_handoff_task(db, &project, &task).await? {
+                            Ok(task) => task,
+                            Err(failure) => return Ok(failure),
+                        };
                         handoff::apply_worker(
                             db,
                             project,
-                            task,
+                            &task,
                             action.method == START,
                             SessionBinding {
                                 session: subject.issuer_id(),
@@ -108,12 +112,53 @@ impl IdentityService {
         };
         let project_id = project.to_owned();
         self.submit_owner_with_work_fence(access, command, true, move |db, owner| {
-            let input = input.clone();
+            let mut input = input.clone();
             let project = project_id.clone();
             Box::pin(async move {
+                input.task_id = match resolve_handoff_task(db, &project, &input.task_id).await? {
+                    Ok(task) => task,
+                    Err(failure) => return Ok(failure),
+                };
                 handoff::apply_prepare(db, &project, input, id, owner.principal()).await
             })
         })
         .await
     }
+}
+
+async fn resolve_handoff_task(
+    db: &mut sqlx::PgConnection,
+    project: &str,
+    raw: &str,
+) -> Result<
+    Result<String, checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>>,
+    Error,
+> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT id FROM checklist.tickets WHERE project_id=$1 AND (id=$2 OR key=$2) ORDER BY (id=$2) DESC LIMIT 2",
+    )
+    .bind(project)
+    .bind(raw)
+    .fetch_all(db)
+    .await?;
+    let code = if rows.is_empty() {
+        Some("NOT_FOUND")
+    } else if rows.len() > 1 && rows[0] != raw {
+        Some("CONFLICT")
+    } else {
+        None
+    };
+    if let Some(code) = code {
+        return Ok(Err(checklist_store_admission::TransactionWork::new(
+            checklist_store_admission::CommandOutcome::Complete(
+                checklist_store_admission::Terminal::Failure {
+                    code: code.into(),
+                    body: Some(checklist_store_admission::ReceiptBody::Inline(
+                        serde_json::json!({"field": "task_id"}),
+                    )),
+                },
+            ),
+        )));
+    }
+    Ok(Ok(rows[0].clone()))
 }

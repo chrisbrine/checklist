@@ -16,15 +16,23 @@ pub(super) async fn save(
     workspace: &Workspace,
 ) -> Result<(Value, Option<EventDraft>), Fault> {
     let project = &command.project;
-    let task = &input.task_id;
+    let resolved_task = checklist_store_projects::keys::resolve_id(
+        db,
+        project,
+        checklist_store_projects::keys::KeyKind::Task,
+        "task_id",
+        &input.task_id,
+    )
+    .await?;
+    let task = resolved_task.as_str();
     let revision = visible_ticket(db, project, task, true).await?;
     exact_revision(input.expected_ticket_revision, revision)?;
     if let Some(request) = &input.request {
         verify_request(db, project, task, request, input.file.kind).await?;
     }
-    let (attachment, revision) = attachment_version(db, project, input).await?;
+    let (attachment, revision) = attachment_version(db, project, task, input).await?;
     let proof = owner.proof_id();
-    save_attachment(db, project, &attachment, revision, input, owner).await?;
+    save_attachment(db, (project, task, &attachment), revision, input, owner).await?;
     save_reference(db, project, &attachment, revision, input, proof).await?;
     let data = json!({"id":attachment,"project_id":project,"task_id":task,"revision":revision,
         "mode":"external_reference","name":input.file.name,"size":input.file.size,"sha256":input.file.sha256,
@@ -94,6 +102,7 @@ async fn verify_request(
 async fn attachment_version(
     db: &mut PgConnection,
     project: &str,
+    task: &str,
     input: &input::Save,
 ) -> Result<(String, i64), Fault> {
     let Some((id, expected)) = input.attachment_id.as_ref().zip(input.expected_revision) else {
@@ -106,7 +115,7 @@ async fn attachment_version(
          FOR UPDATE OF a",
     )
     .bind(project)
-    .bind(&input.task_id)
+    .bind(task)
     .bind(id)
     .fetch_optional(db)
     .await?
@@ -117,8 +126,7 @@ async fn attachment_version(
 
 async fn save_attachment(
     db: &mut PgConnection,
-    project: &str,
-    id: &str,
+    (project, task, id): (&str, &str, &str),
     revision: i64,
     input: &input::Save,
     owner: &VerifiedOwner,
@@ -126,7 +134,7 @@ async fn save_attachment(
     let count = sqlx::query(include_str!("save_attachment.sql"))
         .bind(project)
         .bind(id)
-        .bind(&input.task_id)
+        .bind(task)
         .bind(revision)
         .bind(&input.file.name)
         .bind(input.file.sha256.as_bytes())
@@ -182,13 +190,21 @@ pub(super) async fn reveal(
     workspace: &Workspace,
 ) -> Result<Value, Fault> {
     let project = &command.project;
-    visible_ticket(db, project, &input.task_id, false).await?;
+    let task = checklist_store_projects::keys::resolve_id(
+        db,
+        project,
+        checklist_store_projects::keys::KeyKind::Task,
+        "task_id",
+        &input.task_id,
+    )
+    .await?;
+    visible_ticket(db, project, &task, false).await?;
     let (revision, digest): (i64, Option<String>) = sqlx::query_as(
         "SELECT revision::bigint,details->>'output_sha256' FROM checklist.workflow_records
          WHERE project_id=$1 AND task_id=$2 AND id=$3 AND family='source_execution' FOR SHARE",
     )
     .bind(project)
-    .bind(&input.task_id)
+    .bind(&task)
     .bind(&input.execution_id)
     .fetch_optional(db)
     .await?
@@ -200,7 +216,7 @@ pub(super) async fn reveal(
     }
     let root_fingerprint = Digest::from_slice(&workspace.root_fingerprint)?;
     Ok(
-        json!({"project_id":project,"task_id":input.task_id,"execution_id":input.execution_id,
+        json!({"project_id":project,"task_id":task,"execution_id":input.execution_id,
         "revision":revision,"machine_id":workspace.machine_id,"workspace_revision":workspace.revision,
         "root_ref":workspace.root_ref,"root_fingerprint":root_fingerprint,"local_ref":input.local_ref,
         "sha256":input.sha256,"expires_at":input.machine_proof.expires_at}),

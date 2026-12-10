@@ -1,6 +1,7 @@
 use super::*;
 use crate::identity::owner::{credential_identity, project_generation};
 use checklist_store_identity_service::assembly::{
+    keys::authorize_and_resolve_workflow_read,
     live_actions::{owner_task_project, workflow_grant},
     source_archives::SourceArchiveInput,
 };
@@ -23,12 +24,13 @@ impl IdentityService {
             let (mut tx, subject) = self.scoped_snapshot(access, audience(access)?).await?;
             let action =
                 workflow_grant(&mut tx, &credential_identity(&subject), project, method).await?;
+            let resolved = checklist_store_projects::keys::resolve_args(&mut tx, project, args).await?;
             tx.commit().await?;
             self.prepare_source_archives(SourceArchiveInput {
                 access,
                 project,
                 method,
-                args,
+                args: &resolved,
                 action,
                 command: None,
             })
@@ -67,14 +69,11 @@ impl IdentityService {
             }
             None => return Err(Error::InvalidInput.into()),
         };
-        workflow_grant(&mut tx, &credential, project, method).await?;
+        let resolved_args = authorize_and_resolve_workflow_read(
+            &mut tx, &credential, project, method, args,
+        ).await?;
         let input = WorkflowRead {
-            owner,
-            subject: &subject,
-            project,
-            method,
-            args,
-            archives,
+            owner, subject: &subject, project, method, args: &resolved_args, archives,
         };
         let data = self.workflow_projection(&mut tx, &input).await?;
         tx.commit().await?;

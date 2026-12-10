@@ -3,6 +3,7 @@
 pub use checklist_store_projects::epics;
 mod attachments;
 pub mod cache;
+mod read_helpers;
 pub mod taxonomy;
 pub mod ticket_page;
 
@@ -52,37 +53,26 @@ pub async fn read(
     args: &Value,
     state: &ReadState<'_>,
 ) -> CommandResult {
+    use checklist_store_projects::keys::{KeyKind, resolve_args, resolve_id, resolve_opt};
     match read {
-        Read::Projects => {
-            let mut rows = project_list(db, state).await?;
-            if args["include_archived"] != true {
-                rows.retain(|row| row["archived"] != true);
-            }
-            Ok(json!({"projects":rows}))
-        }
-        Read::Resolve => {
-            // The caller's verified broker grants, never a supplied server path.
-            if state.owner
-                || args.get("root_path").is_some()
-                || args.get("workspace_path").is_some()
-            {
-                return Err(Error::InvalidInput.into());
-            }
-            let rows = project_list(db, state).await?;
-            let status = match rows.len() {
-                0 => "unregistered",
-                1 => "registered",
-                _ => "ambiguous",
-            };
-            Ok(json!({"state":status,"projects":rows}))
-        }
+        Read::Projects => read_helpers::read_projects(db, args, state).await,
+        Read::Resolve => read_helpers::resolve_projects(db, args, state).await,
         Read::Taxonomy(p) => Ok(taxonomy::read_version(db, p, args["revision"].as_i64()).await?),
         Read::Policy(p) => read_policy(db, p, args).await,
-        Read::Epics(p) => epics::list(db, p, args, state).await,
+        Read::Epics(p) => {
+            let resolved = resolve_args(db, p, args).await?;
+            epics::list(db, p, &resolved, state).await
+        }
         Read::Tickets(_) | Read::Triages(_) => unreachable!("route supplies a content validator"),
-        Read::Ticket(p, t) => Ok(tickets::get(db, p, t).await?),
+        Read::Ticket(p, t) => {
+            let id = resolve_id(db, p, KeyKind::Task, "task_id", t).await?;
+            Ok(tickets::get(db, p, &id).await?)
+        }
         Read::Attachments(p, t) => attachments::page(db, p, t, args, state).await,
-        Read::Relations(p, t) => Ok(tickets::relation_list(db, p, t).await?),
+        Read::Relations(p, t) => {
+            let resolved = resolve_opt(db, p, KeyKind::Task, "task_id", t).await?;
+            Ok(tickets::relation_list(db, p, resolved.as_deref()).await?)
+        }
     }
 }
 
@@ -278,9 +268,8 @@ async fn apply_with_origin(
     }
     let pid = pid.ok_or_else(|| Fault::code("INVALID_INPUT"))?;
     let current = guarded_project(db, Some(pid), method, effects.actor).await?;
-    if let Some(validator) = args["if_match"].as_str() {
-        require_current_tag(db, pid, method, args, validator, effects).await?;
-    }
+    let resolved = read_helpers::resolve_and_validate_tag(db, pid, method, args, effects).await?;
+    let args = &resolved;
     match method {
         "project_edit" | "project_archive" => edit(db, pid, current, args, method, effects).await,
         "status_create" | "status_edit" | "status_retire" | "tag_create" | "tag_edit"
@@ -410,7 +399,15 @@ async fn read_policy(db: &mut PgConnection, p: &str, args: &Value) -> CommandRes
     let version = args["revision"].as_i64().unwrap_or(current);
     let policy = if args.get("revision").is_none() {
         let kind = if let Some(task) = args.get("task_id") {
-            let task = tickets::raw(db, p, id(task)?).await?;
+            let resolved = checklist_store_projects::keys::resolve_id(
+                db,
+                p,
+                checklist_store_projects::keys::KeyKind::Task,
+                "task_id",
+                id(task)?,
+            )
+            .await?;
+            let task = tickets::raw(db, p, &resolved).await?;
             task["kind"].as_str().unwrap_or("work").to_owned()
         } else {
             String::new()

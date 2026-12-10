@@ -13,7 +13,8 @@ pub async fn list(
     args: &Value,
     binding: &Value,
 ) -> Result<ResourceView, ReadError> {
-    let data = projection::list(db, project, args).await?;
+    let resolved = checklist_store_projects::keys::resolve_args(db, project, args).await?;
+    let data = projection::list(db, project, &resolved).await?;
     let etag = etag(binding, project, args, &data)?;
     Ok(ResourceView { data, etag })
 }

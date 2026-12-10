@@ -77,9 +77,11 @@ async fn schedule(
             Ok(page) => Ok(page),
             Err(checklist_api::object_retention::CreateError::Authentication(error)) => Err(error),
             Err(error) => {
+                let status =
+                    StatusCode::from_u16(error.status()).unwrap_or(StatusCode::CONFLICT);
                 return registry.fail(
                     ext,
-                    StatusCode::CONFLICT,
+                    status,
                     error.code(),
                     error.details().unwrap_or(json!({})),
                 );
