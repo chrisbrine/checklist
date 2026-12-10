@@ -6,6 +6,8 @@ mod visit;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wasm_tests;
 
 use std::collections::BTreeMap;
 use std::ops::RangeInclusive;

@@ -1,5 +1,7 @@
 use syn::{Attribute, Ident, Item, UseTree, Visibility};
 
+use super::symbols;
+
 pub(super) struct ItemInfo<'a> {
     pub(super) name: String,
     pub(super) attrs: &'a [Attribute],
@@ -36,7 +38,11 @@ pub(super) fn item_info(item: &Item) -> Option<ItemInfo<'_>> {
     let info = match item {
         Item::Const(node) => ItemInfo::named(&node.ident, &node.attrs, Some(&node.vis)),
         Item::Enum(node) => ItemInfo::named(&node.ident, &node.attrs, Some(&node.vis)),
-        Item::Fn(node) => ItemInfo::named(&node.sig.ident, &node.attrs, Some(&node.vis)),
+        Item::Fn(node) => {
+            let mut info = ItemInfo::named(&node.sig.ident, &node.attrs, Some(&node.vis));
+            info.candidate = !symbols::wasm_export(&node.attrs);
+            info
+        }
         Item::Mod(node) => ItemInfo::named(&node.ident, &node.attrs, Some(&node.vis)),
         Item::Static(node) => ItemInfo::named(&node.ident, &node.attrs, Some(&node.vis)),
         Item::Struct(node) => ItemInfo::named(&node.ident, &node.attrs, Some(&node.vis)),

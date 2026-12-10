@@ -1,6 +1,6 @@
 use super::{analyze, symbols::audit};
 
-fn issues(inputs: &[(&str, &str, bool)]) -> Vec<(String, String)> {
+pub(super) fn issues(inputs: &[(&str, &str, bool)]) -> Vec<(String, String)> {
     let parsed: Vec<_> = inputs
         .iter()
         .map(|(path, source, test)| (*path, analyze(path, source).expect("valid fixture"), *test))

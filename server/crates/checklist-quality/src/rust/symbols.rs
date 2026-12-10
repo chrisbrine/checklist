@@ -120,6 +120,17 @@ impl<'a> ReferenceIndex<'a> {
     }
 }
 
+pub(super) fn wasm_export(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attribute| {
+        attribute
+            .path()
+            .segments
+            .iter()
+            .map(|part| part.ident.to_string())
+            .eq(["wasm_bindgen", "prelude", "wasm_bindgen"])
+    })
+}
+
 fn other_file(paths: Option<&BTreeSet<&str>>, candidate: &str) -> bool {
     paths.is_some_and(|paths| paths.len() > usize::from(paths.contains(candidate)))
 }
