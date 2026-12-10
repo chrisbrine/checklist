@@ -58,7 +58,7 @@ struct ActiveRead {
 }
 
 struct ProjectionCache {
-    private static let byteLimit = 64 * 1024 * 1024
+    private static let byteLimit = 8 * 1024 * 1024
     private static let entryLimit = 128
     private var entries: [ProjectionKey: Projection] = [:]
     private var usage: [ProjectionKey] = []

@@ -43,21 +43,35 @@ final class ProjectionReadTests: XCTestCase, @unchecked Sendable {
     }
 
     func testCacheSkipsOverBudgetPageWithoutEvictingOtherEntries() throws {
-        let origin = try ServerOrigin("https://cache.test")
-        let scope = InstallationScope(origin: origin, serverID: "server", incarnation: "store",
-                                      authorityEpoch: "1", issuer: "owner", issuerGeneration: "1")
-        func key(_ cursor: String) throws -> ProjectionKey {
-            let url = try XCTUnwrap(URL(string: "\(origin)/v1/tickets?cursor=\(cursor)"))
-            return ProjectionKey(installation: scope, query: QueryIdentity(url: url, projectID: nil, generation: nil))
-        }
         var cache = ProjectionCache()
         let small = Projection(body: Data([0]), etag: nil)
         let ordinary = try key("ordinary")
         let oversized = try key("oversized")
         cache.insert(small, for: ordinary)
         cache.insert(small, for: oversized)
-        cache.insert(Projection(body: Data(count: 32 * 1024 * 1024), etag: nil), for: oversized)
+        // Charging both the body and its spare capacity reaches 8 MiB before the key is added.
+        cache.insert(Projection(body: Data(count: 4 * 1024 * 1024), etag: nil), for: oversized)
         XCTAssertNil(cache.value(for: oversized))
         XCTAssertEqual(cache.value(for: ordinary)?.body, small.body)
+    }
+
+    func testCacheEvictsOldestPageWhenAggregateChargeExceedsBudget() throws {
+        var cache = ProjectionCache()
+        let page = Projection(body: Data(count: 3 * 1024 * 1024), etag: nil)
+        let first = try key("first")
+        let second = try key("second")
+        cache.insert(page, for: first)
+        XCTAssertEqual(cache.value(for: first)?.body.count, page.body.count)
+        cache.insert(page, for: second)
+        XCTAssertNil(cache.value(for: first))
+        XCTAssertEqual(cache.value(for: second)?.body.count, page.body.count)
+    }
+
+    private func key(_ cursor: String) throws -> ProjectionKey {
+        let origin = try ServerOrigin("https://cache.test")
+        let scope = InstallationScope(origin: origin, serverID: "server", incarnation: "store",
+                                      authorityEpoch: "1", issuer: "owner", issuerGeneration: "1")
+        let url = try XCTUnwrap(URL(string: "\(origin)/v1/tickets?cursor=\(cursor)"))
+        return ProjectionKey(installation: scope, query: QueryIdentity(url: url, projectID: nil, generation: nil))
     }
 }
