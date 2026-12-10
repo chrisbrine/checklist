@@ -383,7 +383,7 @@ final class TransportTests: XCTestCase, @unchecked Sendable {
                                           serverID: service.serverID)
         replacement.install(on: server, extra: get)
         await assertError(.identityChanged) { try await client.probe() }
-        await assertError(.pairingRequired) { try await client.read(a) }
+        await assertError(.stale) { try await client.read(a) }
         let relaunched = server.client(storage: vault, device: device)
         await assertError(.identityChanged) { try await relaunched.probe() }
         await relaunched.close()

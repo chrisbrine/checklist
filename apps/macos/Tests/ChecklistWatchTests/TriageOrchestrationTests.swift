@@ -20,10 +20,10 @@ final class TriageOrchestrationTests: XCTestCase {
         let gateway = GroupGateway(client: fixture.client, project: "p")
         let scope = try await fixture.client.currentProjectScope("p")
         let cases: [ActionCase] = [
-            .init(connection: nil, action: .start, prompt: "eligible enrolled Codex or Claude conversation"),
+            .init(connection: nil, action: .start, prompt: "eligible enrolled Codex, Claude or Gemini conversation"),
             .init(connection: "current", action: .checkpoint, prompt: "exact current claude session \"holder\" at authorization generation 3"),
             .init(connection: "recovery_required", action: .resume, prompt: "same verified native conversation as claude session \"holder\""),
-            .init(connection: "current", action: .takeover, prompt: "different eligible enrolled Codex or Claude conversation than claude session \"holder\""),
+            .init(connection: "current", action: .takeover, prompt: "different eligible enrolled Codex, Claude or Gemini conversation than claude session \"holder\""),
         ]
         for test in cases {
             let row = FixtureRow(connection: test.connection)

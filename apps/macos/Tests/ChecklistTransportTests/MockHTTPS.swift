@@ -245,6 +245,10 @@ final class LoopbackHTTPS: @unchecked Sendable {
     }
 
     private static func makeIdentity() throws -> (sec_identity_t, Data) {
+        for attempt in 0..<4 { do { return try makeIdentityOnce() } catch { if attempt == 3 { throw error } } }
+        throw FixtureFailure(step: "TLS identity")
+    }
+    private static func makeIdentityOnce() throws -> (sec_identity_t, Data) {
         let command = Process()
         command.executableURL = URL(fileURLWithPath: "/usr/bin/openssl")
         command.arguments = [
