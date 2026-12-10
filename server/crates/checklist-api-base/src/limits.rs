@@ -69,11 +69,16 @@ pub enum McpInputError {
     InvalidJson,
 }
 
+pub struct McpInput {
+    pub bytes: axum::body::Bytes,
+    pub request: serde_json::Value,
+}
+
 pub async fn read_mcp_body(
     body: axum::body::Body,
     limit: usize,
     parse: impl FnOnce(&[u8]) -> Option<serde_json::Value>,
-) -> Result<axum::body::Bytes, McpInputError> {
+) -> Result<McpInput, McpInputError> {
     use McpInputError::{InvalidJson, TooLarge};
 
     let bytes = axum::body::to_bytes(body, limit)
@@ -85,7 +90,7 @@ pub async fn read_mcp_body(
     if bytes.len() > limit || charge > command_decode_budget(limit) {
         return Err(TooLarge);
     }
-    Ok(bytes)
+    Ok(McpInput { bytes, request })
 }
 
 /// Estimate the storage needed to decode a JSON frame before building a tree.

@@ -1,6 +1,6 @@
 use super::*;
 use checklist_api::base::limits::{
-    McpInputError, ORDINARY_FRAME_BYTES, mcp_tool_body_limit, read_mcp_body,
+    McpInput, McpInputError, ORDINARY_FRAME_BYTES, mcp_tool_body_limit, read_mcp_body,
 };
 
 struct Exchange<'a> {
@@ -23,8 +23,8 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         Ok(version) => version,
         Err(response) => return response,
     };
-    let bytes = match read_body(&registry, ext, headers, body).await {
-        Ok(bytes) => bytes,
+    let input = match read_body(&registry, ext, headers, body).await {
+        Ok(input) => input,
         Err(response) => return response,
     };
     let authority = match registry.mcp_response_authority(access).await {
@@ -38,7 +38,7 @@ pub(super) async fn exchange(State(registry): State<Registry>, request: Request)
         access,
         subject: &subject,
     }
-    .handle(version, &bytes)
+    .handle(version, &input)
     .await;
     protect_response(&mut response, authority);
     response
@@ -74,7 +74,7 @@ async fn read_body(
     ext: &Extensions,
     headers: &HeaderMap,
     body: Body,
-) -> Result<Bytes, Response> {
+) -> Result<McpInput, Response> {
     let limit = single(headers, "mcp-name")
         .ok()
         .flatten()
@@ -106,7 +106,7 @@ fn parse_mcp_json(raw: &[u8]) -> Option<Value> {
 }
 
 impl Exchange<'_> {
-    async fn handle(&self, version: Option<&str>, bytes: &[u8]) -> Response {
+    async fn handle(&self, version: Option<&str>, input: &McpInput) -> Response {
         let Self {
             registry,
             ext,
@@ -115,14 +115,16 @@ impl Exchange<'_> {
             subject,
         } = *self;
         let invalid = || invalid_request(registry, ext);
-        let Ok(rpc) = serde_json::from_slice::<Rpc<'_>>(bytes) else {
+        let Ok(rpc) = serde_json::from_slice::<Rpc<'_>>(&input.bytes) else {
             return invalid();
         };
         if rpc.jsonrpc != "2.0" || !valid_rpc_id(rpc.id.as_ref()) {
             return invalid();
         }
         let raw = rpc.params.map_or("{}", RawValue::get);
-        let Ok(params) = serde_json::from_str::<Map<String, Value>>(raw) else {
+        let empty = json!({});
+        let params = rpc.params.map_or(&empty, |_| &input.request["params"]);
+        if !params.is_object() {
             return rpc_error(
                 registry,
                 ext,
@@ -131,10 +133,9 @@ impl Exchange<'_> {
                 "Invalid params",
                 StatusCode::BAD_REQUEST,
             );
-        };
-        let params = Value::Object(params);
+        }
         let legacy = if version == Some(MODERN) {
-            if !modern_headers(headers, rpc.method, &params) {
+            if !modern_headers(headers, rpc.method, params) {
                 return rpc_error(
                     registry,
                     ext,
@@ -146,7 +147,7 @@ impl Exchange<'_> {
             }
             None
         } else if rpc.method == "initialize" {
-            return initialize(registry, ext, headers, subject, rpc.id, &params);
+            return initialize(registry, ext, headers, subject, rpc.id, params);
         } else {
             match registry.0.mcp.check(headers, subject, false) {
                 Ok(binding) => Some(binding),
@@ -156,7 +157,7 @@ impl Exchange<'_> {
         let Some(id) = rpc.id else {
             return StatusCode::ACCEPTED.into_response();
         };
-        let mut response = self.dispatch(id, rpc.method, &params, raw).await;
+        let mut response = self.dispatch(id, rpc.method, params, raw).await;
         if let Some(legacy) = legacy {
             protect_response(&mut response, legacy.authority(registry.clone()));
         }
@@ -325,10 +326,6 @@ fn invalid_request(registry: &Registry, ext: &Extensions) -> Response {
     )
 }
 
-fn valid_rpc_id(id: Option<&Value>) -> bool {
-    id.is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64())
-}
-
 #[cfg(test)]
 mod review_size_tests {
     use super::*;
@@ -377,7 +374,7 @@ async fn json_number_rpc_ids_admit_negative_zero_as_integer_zero() {
             read_mcp_body(Body::from(input), ORDINARY_FRAME_BYTES, parse_mcp_json).await;
         assert_eq!(admission.is_ok(), finite, "{token}");
         let bytes = match admission {
-            Ok(bytes) => bytes,
+            Ok(input) => input.bytes,
             Err(McpInputError::InvalidJson) => continue,
             Err(McpInputError::TooLarge) => panic!("unexpected size refusal for {token}"),
         };

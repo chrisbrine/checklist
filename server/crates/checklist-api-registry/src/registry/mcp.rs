@@ -148,6 +148,10 @@ struct Rpc<'a> {
     #[serde(borrow)]
     params: Option<&'a RawValue>,
 }
+
+fn valid_rpc_id(id: Option<&Value>) -> bool {
+    id.is_none_or(|id| id.is_string() || id.is_i64() || id.is_u64())
+}
 #[derive(Default)]
 struct ToolOutput {
     raw: Option<String>,
