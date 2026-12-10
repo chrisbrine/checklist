@@ -130,6 +130,8 @@ pub fn validate_cause_task<'a>(check: &'a Value, task: &str) -> Result<Option<&'
     }
 }
 
+type ReviewConflictRow = (String, Option<String>, Option<String>, bool, bool);
+
 pub async fn active_review_conflict(
     db: &mut PgConnection,
     project: &str,
@@ -137,7 +139,7 @@ pub async fn active_review_conflict(
     request_id: &str,
     caller_issuer: &str,
 ) -> Result<ReadError, ReadError> {
-    let holder: Option<(String, Option<String>, Option<String>, bool, bool)> = sqlx::query_as(
+    let holder: Option<ReviewConflictRow> = sqlx::query_as(
         "SELECT a.id::text, a.session_id::text, s.state, s.ended_at IS NOT NULL,
                 (a.authority_incarnation IS NOT DISTINCT FROM i.incarnation
                  AND a.authority_epoch IS NOT DISTINCT FROM i.authority_epoch) AS same_store

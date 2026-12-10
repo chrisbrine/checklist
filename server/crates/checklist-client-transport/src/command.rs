@@ -104,11 +104,14 @@ pub fn safe_segment(segment: &str) -> Result<(), Error> {
 }
 
 pub const MAX_COMMAND_ADMISSION_BYTES: usize = 512;
+pub const COMMAND_ADMISSION: &str = "checklist/command-admission";
 
 #[derive(Deserialize)]
 pub struct Admission {
     pub command_id: Uuid,
     command_admission: String,
+    pub file_scope_binding: Option<checklist_domain::authority::FileScopeBinding>,
+    pub frozen_file_scopes: Option<Vec<checklist_domain::authority::RequestedFile>>,
 }
 
 impl Admission {

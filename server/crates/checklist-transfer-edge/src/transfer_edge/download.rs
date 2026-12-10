@@ -20,17 +20,26 @@ impl Pipe<'_> {
                 .await;
         }
         if bytes == 0 {
-            return match self.expect_eof(garage).await {
-                Ok(()) => self.to_client(client, headers).await,
-                Err(Error::Integrity) => {
-                    self.to_client(client, client_response(Error::Backend))
-                        .await
-                }
-                Err(err) => Err(err),
-            };
+            return self.finish_empty(garage, client, headers).await;
         }
         self.to_client(client, headers).await?;
         self.download(garage, client, trailing).await
+    }
+
+    async fn finish_empty(
+        &self,
+        garage: &mut Socket,
+        client: &mut Client,
+        headers: &[u8],
+    ) -> Result<(), Error> {
+        match self.expect_eof(garage).await {
+            Ok(()) => self.to_client(client, headers).await,
+            Err(Error::Integrity) => {
+                self.to_client(client, client_response(Error::Backend))
+                    .await
+            }
+            Err(err) => Err(err),
+        }
     }
 
     async fn download(

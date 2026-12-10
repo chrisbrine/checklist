@@ -198,6 +198,12 @@ impl<'de> Deserialize<'de> for Signature {
     }
 }
 
+impl Serialize for Signature {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&encode_secret(&self.0))
+    }
+}
+
 /// The server reconstructs this closed object from the challenge and normalized request.
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]

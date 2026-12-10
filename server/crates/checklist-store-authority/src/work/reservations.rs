@@ -3,12 +3,34 @@ use super::{
     Result, Work,
     attempts::{self, Attempt},
 };
-use checklist_domain::authority::{Access, FileScope, Scopes, contains, overlaps};
+use checklist_domain::authority::{
+    Access, FileScope, Scopes, contains, fleet_workspace_storage, overlaps,
+};
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
+
+pub(super) async fn lock_storage(db: &mut PgConnection, storage: &str) -> super::Result<()> {
+    if fleet_workspace_storage(storage) {
+        sqlx::query(
+            "INSERT INTO checklist.reservation_storage (id) VALUES ($1) ON CONFLICT DO NOTHING",
+        )
+        .bind(storage)
+        .execute(&mut *db)
+        .await?;
+    }
+    let found: Option<String> = sqlx::query_scalar(
+        "SELECT id::text FROM checklist.reservation_storage WHERE id=$1 FOR UPDATE",
+    )
+    .bind(storage)
+    .fetch_optional(&mut *db)
+    .await?;
+    found
+        .map(|_| ())
+        .ok_or_else(|| Fault::code("FILE_ACCESS_REQUIRED"))
+}
 pub(super) use validation::validate;
 
 #[derive(sqlx::FromRow)]

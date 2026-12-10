@@ -143,7 +143,7 @@ fn broker_provenance_rejects_symlinks_hard_links_renamed_uuids_and_bad_xattrs() 
         .open(fixture.repo.join(&oversized))
         .unwrap();
     let attr = CString::new("user.checklist.broker_attachment").unwrap();
-    let big = vec![b'x'; 200];
+    let big = [b'x'; 200];
     let rc = unsafe {
         libc::fsetxattr(
             file.as_raw_fd(),

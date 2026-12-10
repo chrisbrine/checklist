@@ -283,17 +283,7 @@ mod tests {
     async fn send_retries_read_only_mcp_post_after_stale_keepalive_close() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (mut first, _) = listener.accept().await.unwrap();
-            let mut buf = [0_u8; 1024];
-            let _ = first.read(&mut buf).await.unwrap();
-            let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
-            first.write_all(ok).await.unwrap();
-            drop(first);
-            let (mut second, _) = listener.accept().await.unwrap();
-            let _ = second.read(&mut buf).await.unwrap();
-            second.write_all(ok).await.unwrap();
-        });
+        let server = tokio::spawn(reply_and_close_twice(listener));
         let client = server_client(&Trust::Platform, false, Some(Duration::from_secs(5))).unwrap();
         let url = format!("http://{addr}/mcp");
         let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_list"}});
@@ -303,5 +293,15 @@ mod tests {
         let r2 = with_json(client.post(&url), &body).unwrap();
         assert_eq!(read_json(send(r2).await.unwrap()).await.unwrap(), json!({"ok":true}));
         server.await.unwrap();
+    }
+
+    async fn reply_and_close_twice(listener: TcpListener) {
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = [0_u8; 1024];
+            let _ = socket.read(&mut buf).await.unwrap();
+            let ok = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 11\r\n\r\n{\"ok\":true}";
+            socket.write_all(ok).await.unwrap();
+        }
     }
 }

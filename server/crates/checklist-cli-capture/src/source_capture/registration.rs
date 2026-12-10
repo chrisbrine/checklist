@@ -1,4 +1,8 @@
-use checklist_client::commands::{Digest, Installation, encode_secret, validate_origin};
+use checklist_client::commands::{
+    Digest, Envelope, Installation, Signature, encode_secret,
+    mcp::channel::{FILE_SCOPE_PURPOSE, FileScopeCommand, FileScopeReport, SignedFileScopes},
+    validate_origin,
+};
 use ring::{
     rand::SystemRandom,
     signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair},
@@ -52,9 +56,7 @@ impl SourceSigner {
         proof: &str,
         report: Value,
     ) -> io::Result<Value> {
-        let expiry = OffsetDateTime::now_utc() + Duration::seconds(30);
-        let (hour, minute, second) = expiry.to_hms();
-        let expires_at = format!("{}T{hour:02}:{minute:02}:{second:02}Z", expiry.date());
+        let expires_at = expires_at();
         registration_args(
             MachineProof {
                 origin: &self.origin,
@@ -77,6 +79,50 @@ impl SourceSigner {
             },
         )
     }
+
+    pub fn file_scopes(
+        &self,
+        request: FileScopeCommand<'_>,
+        report: FileScopeReport,
+    ) -> io::Result<SignedFileScopes> {
+        let expires_at = expires_at();
+        let envelope = Envelope {
+            v: 1,
+            purpose: FILE_SCOPE_PURPOSE.into(),
+            server_id: self.installation.server_id,
+            incarnation: self.installation.incarnation,
+            origin: self.origin.clone(),
+            issuer_id: self.machine_id.clone(),
+            issuer_generation: self.machine_generation.clone(),
+            challenge_id: request.command,
+            challenge_nonce: admission_nonce(request.admission)?.into(),
+            expires_at: expires_at.clone(),
+            method: request.method.into(),
+            project_id: Some(request.project.into()),
+            command_id: request.command,
+            payload_sha256: report
+                .payload(request.arguments)
+                .map_err(io::Error::other)?,
+        };
+        let message = envelope.message().map_err(io::Error::other)?;
+        let signed = self
+            .key
+            .sign(&SystemRandom::new(), &message)
+            .map_err(|_| refused("FILE_ACCESS_REQUIRED"))?;
+        let signature =
+            Signature::parse(&encode_secret(signed.as_ref())).map_err(io::Error::other)?;
+        Ok(SignedFileScopes {
+            report,
+            expires_at,
+            signature,
+        })
+    }
+}
+
+fn expires_at() -> String {
+    let expiry = OffsetDateTime::now_utc() + Duration::seconds(30);
+    let (hour, minute, second) = expiry.to_hms();
+    format!("{}T{hour:02}:{minute:02}:{second:02}Z", expiry.date())
 }
 
 struct Registration<'a> {
@@ -102,15 +148,7 @@ fn registration_args(
         report,
     } = registration;
     validate_origin(machine.origin).map_err(io::Error::other)?;
-    let nonce = admission
-        .strip_prefix("v1.")
-        .filter(|nonce| {
-            nonce.len() == 43
-                && nonce
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-        })
-        .ok_or_else(|| refused("COMMAND_ADMISSION_REQUIRED"))?;
+    let nonce = admission_nonce(admission)?;
     if command_id.is_nil()
         || expires_at.len() != 20
         || !expires_at.ends_with('Z')
@@ -128,6 +166,18 @@ fn registration_args(
     });
     let message = serde_jcs::to_vec(&envelope).map_err(io::Error::other)?;
     Ok(json!({"report":report,"expires_at":expires_at,"signature":sign(&message)?}))
+}
+
+fn admission_nonce(admission: &str) -> io::Result<&str> {
+    admission
+        .strip_prefix("v1.")
+        .filter(|nonce| {
+            nonce.len() == 43
+                && nonce
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        })
+        .ok_or_else(|| refused("COMMAND_ADMISSION_REQUIRED"))
 }
 
 #[cfg(test)]

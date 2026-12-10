@@ -42,7 +42,7 @@ decoded query JSON before parsing. Exhaustion returns HTTP 429.
 | `GET /v1/agents/roster`, `GET /v1/agents/{session_id}/overview` | Client | Owner-device grouped roster and scoped session overview. |
 | `GET /v1/projects/{project_id}/tickets/{task_ref}` | Client | A scoped resource. The manifest lists other typed resources. |
 | `GET /v1/queries/{name}`, `POST /v1/commands/{name}` | Manifest | These are route families. Forward only concrete names assigned a class by the manifest. |
-| `POST /v1/command-admissions` | Client | Mint a new command UUID and its admission proof for an authenticated logical principal. Empty request body. |
+| `POST /v1/command-admissions` | Client | Mint a new command UUID and admission proof for an authenticated logical principal. An ordinary call has an empty body. An enrolled workspace broker can also request file-scope admission. |
 | `POST /v1/auth/issuers/{issuer_id}/host` | Client | Signed owner association of a live machine issuer with a physical computer. |
 | `POST /v1/auth/computers/{computer_id}/rename` | Client | Signed owner change of a physical computer's display name. |
 | `POST /v1/auth/issuers/{issuer_id}/grants` | Client | Signed owner replacement of capabilities on an existing live machine's grants. |
@@ -303,6 +303,15 @@ Authenticate a versioned tuple of server ID, current incarnation, stable logical
 principal and generated UUID with HMAC-SHA-256 and a purpose-specific key for
 the incarnation. The proof carries no command authority. Keep it out of logs,
 events, durable replies and exports.
+
+An enrolled workspace broker requests file-scope admission with
+`{"file_scope":true}`. For a frozen claim, it also supplies
+`"batch_claim":{"project_id":"…","batch_id":"…"}`. The reply includes the
+current session and workspace binding for host signing. A batch reply supplies
+only its frozen paths and access modes in member order, under the current
+phase-specific `batch_claim` grant for that project. The claim still checks
+the batch revision, policy, membership and signed coordinates at execution.
+
 The compatibility surface accepts every UUID Swift accepts with `UUID(uuidString:)`
 for historical lookup and replay. Preserve the exact Swift ID string and reserve
 its parsed UUID so a case variant cannot bypass cutover protection. Idempotency

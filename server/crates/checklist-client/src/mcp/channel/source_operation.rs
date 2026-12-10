@@ -204,7 +204,7 @@ async fn while_attached(
     tokio::select! {
         biased;
         _ = stopped => failed(),
-        result = capture => result,
+        _result = capture => _result,
     }
 }
 

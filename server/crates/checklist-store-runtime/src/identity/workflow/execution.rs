@@ -1,3 +1,6 @@
+mod triage_completion;
+use triage_completion::ReviewCompletion;
+
 use super::*;
 use sqlx::Acquire;
 
@@ -85,6 +88,7 @@ impl Execution {
         let project = self.prep.project();
         let method = self.prep.method();
         let args = self.prep.args();
+        checklist_store_identity_service::assembly::file_scopes::validate_fresh_file_scopes(args)?;
         let subject = owner.map_or_else(|| agent_subject(&self.subject), authority::Subject::Owner);
 
         let review = args["phase"] == "review" && method == "work_claim";
@@ -98,7 +102,8 @@ impl Execution {
             )
             .await?;
         }
-        let mut work = authority::apply(db, &prepared, method, args, subject, None).await?;
+        let mut work =
+            authority::apply(db, &prepared, method, args, subject, self.prep.files()).await?;
         self.pin_authority_review(db, owner, &work, review).await?;
         self.pickup_authority(db, owner, &mut work).await?;
         Ok(work)
@@ -134,7 +139,7 @@ impl Execution {
             args,
             subject,
             batches::Context {
-                files: &[],
+                files: &self.prep.batch_files(),
                 store: Some(&self.store),
             },
         )
@@ -329,47 +334,6 @@ async fn add_pickup(
         Err(error) => return Err(error),
     }
     Ok(())
-}
-
-struct ReviewCompletion {
-    store: Arc<Store>,
-    owner: Option<VerifiedOwner>,
-    archives: review::Archives,
-}
-
-impl triages::transition::CompleteMember for ReviewCompletion {
-    fn complete<'db>(
-        &self,
-        db: &'db mut PgConnection,
-        project: &'db str,
-        args: &'db Value,
-        actor: &'db Actor,
-        events: &'db mut Vec<crate::events::EventDraft>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = projects::CommandResult> + Send + 'db>> {
-        let store = self.store.clone();
-        let owner = self.owner.clone();
-        let archives = self.archives.clone();
-        Box::pin(async move {
-            let subject = match &owner {
-                Some(owner) => authority::Subject::Owner(owner),
-                None => authority::Subject::Agent {
-                    session: &actor.issuer,
-                    principal: &actor.principal,
-                    generation: actor.generation,
-                },
-            };
-            let result = review::complete_under_fence_with_archives(
-                db, project, args, &subject, &store, &archives,
-            )
-            .await
-            .map_err(|error| match error {
-                ReadError::Rule(code, details) => Fault::Rule(code, details),
-                ReadError::Auth(error) => Fault::Store(error.into()),
-            })?;
-            events.extend(result.events);
-            Ok(result.outcome)
-        })
-    }
 }
 
 fn refusal(code: &str, details: Value) -> TransactionWork<CommandOutcome> {

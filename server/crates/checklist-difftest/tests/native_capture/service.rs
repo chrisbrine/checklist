@@ -408,19 +408,17 @@ async fn workflow(
     method: &'static str,
     args: Value,
 ) -> Result<Receipt, ReadError> {
-    let admission = fixture
-        .service
-        .mint(&caller.access_token, Audience::Agent)
-        .await
-        .unwrap();
-    fixture
-        .service
+    let service = &fixture.service;
+    let access = &caller.access_token;
+    let admission = service.mint(access, Audience::Agent).await.unwrap();
+    let id = admission.command_id.to_string();
+    service
         .write_workflow(
-            &caller.access_token,
+            access,
             PROJECT,
             method,
             &args,
-            mutation(&admission, &admission.command_id.to_string()),
+            (mutation(&admission, &id), None),
         )
         .await
 }

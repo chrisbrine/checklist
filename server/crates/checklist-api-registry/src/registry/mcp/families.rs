@@ -116,6 +116,7 @@ impl Tool {
             return definition;
         }
         let schema = &mut definition["inputSchema"];
+        checklist_domain::catalog_rules::publish_file_scopes(self.name, schema);
         let Some(command_id) = schema["properties"].get_mut("command_id") else {
             return definition;
         };

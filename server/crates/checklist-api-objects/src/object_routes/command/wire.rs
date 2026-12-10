@@ -1,13 +1,22 @@
-use super::{Action, Failure, scalar_header};
+use super::{Action, Failure, Read, scalar_header};
 use crate::identity::StrictJson;
 use axum::{
     body::{Body, to_bytes},
     http::{StatusCode, header, request::Parts},
 };
 use checklist_domain::identity::identifier_valid;
-use checklist_store_admission::CommandId;
+use checklist_object_operations::versions::{Error as ObjectsError, MAX_RANGE_BYTES};
+use checklist_store_admission::{CommandId, ReceiptBody};
 use checklist_store_core::Error;
 use serde_json::{Map, Value, json};
+
+pub(super) fn set_broker_read_mode(read: &mut Read, bounded: bool, stream_whole: bool) {
+    if stream_whole {
+        read.stream_whole = true;
+    } else if bounded {
+        (read.offset, read.length) = (Some(0), Some(MAX_RANGE_BYTES));
+    }
+}
 
 pub(super) async fn command_input<'a>(
     action: &Action,
@@ -83,4 +92,14 @@ fn optional_string(args: &mut Map<String, Value>, field: &str) -> Result<Option<
                 .ok_or_else(Failure::invalid)
         })
         .transpose()
+}
+
+pub(super) fn write_failure(error: ObjectsError) -> (String, Option<ReceiptBody>) {
+    let fault = Failure::from(error);
+    (
+        fault.code,
+        Some(ReceiptBody::Inline(json!({
+            "status": fault.status.as_u16(), "details": fault.details
+        }))),
+    )
 }

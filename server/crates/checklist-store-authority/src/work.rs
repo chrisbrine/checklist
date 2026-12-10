@@ -129,15 +129,7 @@ struct FenceSet {
 impl FenceSet {
     async fn lock(&self, db: &mut PgConnection) -> Result<()> {
         for storage in &self.storage {
-            let found: Option<String> = sqlx::query_scalar(
-                "SELECT id::text FROM checklist.reservation_storage WHERE id=$1 FOR UPDATE",
-            )
-            .bind(storage)
-            .fetch_optional(&mut *db)
-            .await?;
-            if found.is_none() {
-                return Err(Fault::code("FILE_ACCESS_REQUIRED"));
-            }
+            reservations::lock_storage(db, storage).await?;
         }
         sqlx::query("SELECT index_ready FROM checklist.epic_reference_fence FOR SHARE")
             .execute(&mut *db)

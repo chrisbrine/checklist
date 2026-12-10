@@ -99,7 +99,7 @@ async fn apply_inner(
     }
     let worker = verified_worker(db, p, &subject).await?;
     verify_files(args, proof, &worker)?;
-    let mut work = load_work(db, p, &task, &subject, worker).await?;
+    let mut work = load_work(db, p, &task, &subject, worker, proof).await?;
     let output = match method {
         "work_claim" => claims::claim(db, &mut work, args, proof, frozen).await?,
         "work_claim_recover" => claims::recover_credential(db, &work, args).await?,
@@ -188,12 +188,29 @@ fn verify_files(
 
     Ok(())
 }
+
+async fn confirm_file_scope_time(
+    db: &mut PgConnection,
+    proof: Option<&VerifiedFiles>,
+) -> WorkResult<()> {
+    if let Some(expiry) = proof.and_then(VerifiedFiles::expires_at) {
+        let fresh: bool = sqlx::query_scalar("SELECT clock_timestamp() < to_timestamp($1::bigint)")
+            .bind(expiry)
+            .fetch_one(db)
+            .await?;
+        if !fresh {
+            return Err(Fault::code("FILE_ACCESS_REQUIRED"));
+        }
+    }
+    Ok(())
+}
 async fn load_work<'a>(
     db: &mut PgConnection,
     p: &'a str,
     task: &'a str,
     subject: &Subject<'_>,
     worker: Option<Binding>,
+    proof: Option<&VerifiedFiles>,
 ) -> WorkResult<Work<'a>> {
     let generation = StoreGeneration::read(db).await?;
     let assigned_owner: bool = sqlx::query_scalar(
@@ -208,6 +225,7 @@ async fn load_work<'a>(
     if ticket["purged"] == true || settings["archived"] == true {
         return Err(Fault::code("NOT_FOUND"));
     }
+    confirm_file_scope_time(db, proof).await?;
     let work = Work {
         project: p,
         task,

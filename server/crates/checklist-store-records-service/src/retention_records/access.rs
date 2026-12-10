@@ -214,10 +214,10 @@ impl Retention {
             method,
             args,
         };
+        let read = async |db: &mut PgConnection| {
+            Ok::<_, Error>(records::read(db, &context).await.map_err(RetentionError::from))
+        };
         if auth == Audience::Agent {
-            let read = async |db: &mut PgConnection| {
-                Ok::<_, Error>(records::read(db, &context).await.map_err(RetentionError::from))
-            };
             return self
                 .identity
                 .with_agent_authority(access, project, action(method), read)

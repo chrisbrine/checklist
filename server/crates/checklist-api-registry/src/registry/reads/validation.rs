@@ -59,14 +59,18 @@ pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
         if fields.get(field).is_none_or(|value| {
             method == "review_context" && !identifier_valid(value.as_str().unwrap_or_default())
         }) {
-            return Err(if method == "review_context" {
-                ReadError::Rule("INVALID_INPUT", json!({"field": field}))
-            } else {
-                Error::InvalidInput.into()
-            });
+            return Err(missing_detail(method, field));
         }
     }
     Ok(())
+}
+
+fn missing_detail(method: &str, field: &str) -> ReadError {
+    if method == "review_context" {
+        ReadError::Rule("INVALID_INPUT", json!({"field": field}))
+    } else {
+        Error::InvalidInput.into()
+    }
 }
 
 pub(super) fn query_arguments(

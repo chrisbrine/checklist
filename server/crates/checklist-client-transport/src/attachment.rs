@@ -165,11 +165,7 @@ impl Download {
         let replay;
         let anchor = if lease.size != 0 && !data["transfer"].is_object() {
             hold.close(broker).await?;
-            let (replay_offset, replay_length) = if !self.whole {
-                (lease.offset, lease.length)
-            } else {
-                (0, lease::RANGE_BYTES)
-            };
+            let (replay_offset, replay_length) = replay_range(lease, self.whole);
             replay = self
                 .acquire_before(broker, lease, replay_offset, replay_length, transfer_by)
                 .await?;
@@ -270,6 +266,14 @@ async fn copy_before(
     timeout_at(deadline, lease.copy(broker, data, output))
         .await
         .unwrap_or(Err("ATTACHMENT_DOWNLOAD_TIMEOUT"))
+}
+
+fn replay_range(lease: &Lease, whole: bool) -> (u64, u64) {
+    if whole {
+        (0, lease::RANGE_BYTES)
+    } else {
+        (lease.offset, lease.length)
+    }
 }
 
 fn project_content(data: &mut Value, whole: bool, lease: &Lease, length: u64, content: Value) {

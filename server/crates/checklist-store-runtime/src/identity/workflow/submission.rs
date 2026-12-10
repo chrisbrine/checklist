@@ -1,5 +1,6 @@
 use super::*;
-use checklist_store_identity_service::assembly::source_archives::SourceArchiveInput;
+use checklist_domain::identity::Origin;
+use checklist_store_identity_service::assembly::{file_scopes, source_archives::SourceArchiveInput};
 
 struct WorkflowRequest<'a> {
     access: &'a str,
@@ -8,37 +9,21 @@ struct WorkflowRequest<'a> {
     args: &'a Value,
     mutation: Mutation<'a>,
 }
+
 struct WorkflowScope {
     audience: Audience,
     action: AgentAction,
     grant: i64,
 }
 impl IdentityService {
-    pub fn write_workflow<'a>(
+    pub async fn write_workflow<'a>(
         &'a self,
         access: &'a str,
         project: &'a str,
         method: &'static str,
         args: &'a Value,
-        mutation: Mutation<'a>,
-    ) -> futures_util::future::BoxFuture<'a, Result<Receipt, ReadError>> {
-        Box::pin(self.run_workflow(WorkflowRequest {
-            access,
-            project,
-            method,
-            args,
-            mutation,
-        }))
-    }
-
-    async fn run_workflow(&self, request: WorkflowRequest<'_>) -> Result<Receipt, ReadError> {
-        let WorkflowRequest {
-            access,
-            project,
-            method,
-            args,
-            ref mutation,
-        } = request;
+        (mutation, files): (Mutation<'a>, Option<(&'a Origin, &'a Value)>),
+    ) -> Result<Receipt, ReadError> {
         if workflow_method(method).is_none() {
             return Err(Error::NotFound.into());
         }
@@ -49,6 +34,11 @@ impl IdentityService {
         let (resolved_args, prep) = checklist_store_identity_service::assembly::keys::prepare_workflow_args(
             &mut db, project, method, args,
         ).await?;
+        let scopes = file_scopes::verify_if_present(
+            &mut db, &crate::identity::owner::credential_identity(&subject), (project, method, args),
+            (mutation.command_id, mutation.admission), files,
+        ).await?;
+        let prep = prep.with_file_scopes(scopes);
         let role = prep.role(&mut db).await?;
         let capability = prep.capability(&mut db).await?;
         db.commit().await?;
@@ -68,6 +58,7 @@ impl IdentityService {
             action,
             grant,
         };
+        let request = WorkflowRequest { access, project, method, args, mutation };
         let result = self
             .submit_workflow(request, scope, prep, subject, transient)
             .await;

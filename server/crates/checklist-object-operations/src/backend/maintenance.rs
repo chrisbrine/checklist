@@ -115,7 +115,7 @@ impl Maintenance {
     ) -> Result<Vec<u8>, Error> {
         let mut head = Vec::with_capacity(limit.min(expected.bytes as usize));
         self.verify_stream(locator, expected, |chunk| {
-            if head.len() < limit { head.extend_from_slice(&chunk[..(limit - head.len()).min(chunk.len())]); }
+            head.extend_from_slice(&chunk[..limit.saturating_sub(head.len()).min(chunk.len())]);
         }).await?;
         Ok(head)
     }

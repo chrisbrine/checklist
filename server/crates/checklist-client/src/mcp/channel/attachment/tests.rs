@@ -75,36 +75,8 @@ async fn container_attachment_large_download_pins_ranges_and_publishes_after_rel
     let (object, hold1, hold2) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let mut initial = Value::Null;
     let (session, requests) = scripted_server_with(|origin| {
-        let first = lease(
-            origin,
-            (object, hold1),
-            0..RANGE_BYTES,
-            size,
-            digest,
-            "original",
-        );
-        let rest = lease(
-            origin,
-            (object, hold2),
-            RANGE_BYTES..size,
-            size,
-            digest,
-            "original",
-        );
-        initial = success(first);
-        let mut script = vec![Reply::Range(
-            0,
-            size,
-            bytes[..RANGE_BYTES as usize].to_vec(),
-        )];
-        script.extend(admission_and_success(rest));
-        script.push(Reply::Range(
-            RANGE_BYTES,
-            size,
-            bytes[RANGE_BYTES as usize..].to_vec(),
-        ));
-        script.extend(release_replies(hold2));
-        script.extend(release_replies(hold1));
+        let (reply, script) = large_range_script(origin, (object, hold1, hold2), &bytes, digest);
+        initial = reply;
         script
     })
     .await;
@@ -137,6 +109,45 @@ async fn container_attachment_large_download_pins_ranges_and_publishes_after_rel
     assert_eq!(requests[5].body["read_hold_id"], json!(hold2));
 }
 
+fn large_range_script(
+    origin: &str,
+    (object, hold1, hold2): (Uuid, Uuid, Uuid),
+    bytes: &[u8],
+    digest: Digest,
+) -> (Value, Vec<Reply>) {
+    let size = bytes.len() as u64;
+    let first = lease(
+        origin,
+        (object, hold1),
+        0..RANGE_BYTES,
+        size,
+        digest,
+        "original",
+    );
+    let rest = lease(
+        origin,
+        (object, hold2),
+        RANGE_BYTES..size,
+        size,
+        digest,
+        "original",
+    );
+    let mut script = vec![Reply::Range(
+        0,
+        size,
+        bytes[..RANGE_BYTES as usize].to_vec(),
+    )];
+    script.extend(admission_and_success(rest));
+    script.push(Reply::Range(
+        RANGE_BYTES,
+        size,
+        bytes[RANGE_BYTES as usize..].to_vec(),
+    ));
+    script.extend(release_replies(hold2));
+    script.extend(release_replies(hold1));
+    (success(first), script)
+}
+
 pub(super) struct WorkspaceSink {
     pub(super) digest: Digest,
     pub(super) published: Arc<AtomicBool>,
@@ -144,26 +155,36 @@ pub(super) struct WorkspaceSink {
 
 impl SourceCapture for WorkspaceSink {
     fn attachment_file(&self, length: u64, _: Instant) -> io::Result<(UnixStream, String)> {
-        let (host, mut workspace) = UnixStream::pair()?;
-        let digest = self.digest;
-        let published = self.published.clone();
-        tokio::spawn(async move {
-            let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
-            let mut bytes = [0; 8192];
-            let mut left = length;
-            while left != 0 {
-                let count = left.min(bytes.len() as u64) as usize;
-                workspace.read_exact(&mut bytes[..count]).await.unwrap();
-                hash.update(&bytes[..count]);
-                left -= count as u64;
-            }
-            assert_eq!(hash.finish().as_ref(), digest.as_bytes());
-            assert_eq!(workspace.read_u8().await.unwrap(), 1);
-            published.store(true, Ordering::SeqCst);
-            workspace.write_u8(1).await.unwrap();
-        });
+        let (host, workspace) = UnixStream::pair()?;
+        tokio::spawn(verify_workspace_write(
+            workspace,
+            length,
+            self.digest,
+            self.published.clone(),
+        ));
         Ok((host, "/workspace/.checklist-test".to_owned()))
     }
+}
+
+async fn verify_workspace_write(
+    mut workspace: UnixStream,
+    length: u64,
+    digest: Digest,
+    published: Arc<AtomicBool>,
+) {
+    let mut hash = ring::digest::Context::new(&ring::digest::SHA256);
+    let mut bytes = [0; 8192];
+    let mut left = length;
+    while left != 0 {
+        let count = left.min(bytes.len() as u64) as usize;
+        workspace.read_exact(&mut bytes[..count]).await.unwrap();
+        hash.update(&bytes[..count]);
+        left -= count as u64;
+    }
+    assert_eq!(hash.finish().as_ref(), digest.as_bytes());
+    assert_eq!(workspace.read_u8().await.unwrap(), 1);
+    published.store(true, Ordering::SeqCst);
+    workspace.write_u8(1).await.unwrap();
 }
 
 pub(super) fn deadline() -> Instant {
@@ -294,7 +315,7 @@ async fn container_attachment_disconnect_releases_known_hold() {
         .unwrap();
         let mut objects = BoundObjects(&session, &mut check);
         tokio::select! {
-            seen = pending => seen.unwrap(),
+            _seen = pending => _seen.unwrap(),
             _ = download.deliver(&mut objects, initial, deadline()) => panic!("unexpected reply"),
         }
     }

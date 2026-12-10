@@ -14,7 +14,7 @@ use checklist_object_operations::{
     backend::Maintenance,
     reads::Read,
     uploads::{CommitOperation, Reserve, commit_proof_digest, lock_commit_scope},
-    versions::{Issuer, MAX_RANGE_BYTES, Objects, attachment_changes::Update},
+    versions::{Issuer, Objects, attachment_changes::Update},
 };
 use checklist_store_admission::{OperationState, Receipt, ReceiptOutcome};
 use checklist_store_core::Error;
@@ -151,8 +151,7 @@ impl AttachmentCommand {
         if let Intent::Lease(read) = &mut self.intent
             && self.args.get("offset").is_none() && self.args.get("length").is_none()
         {
-            if stream_whole { read.stream_whole = true; }
-            else if bounded { (read.offset, read.length) = (Some(0), Some(MAX_RANGE_BYTES)); }
+            wire::set_broker_read_mode(read, bounded, stream_whole);
         }
         self
     }

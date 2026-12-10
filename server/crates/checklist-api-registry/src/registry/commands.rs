@@ -25,6 +25,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::time::Duration;
 
+fn retention_error(error: checklist_store_runtime::retention_records::RetentionError) -> ReadError {
+    use checklist_store_runtime::retention_records::RetentionError as R;
+    match error {
+        R::Auth(error) => ReadError::Auth(error),
+        R::Store(error) => ReadError::Rule(error.code(), json!({})),
+        R::Rule(code, details) => ReadError::Rule(code, details),
+    }
+}
+
 pub(super) fn router(registry: Registry) -> Router {
     Router::new()
         .route("/v1/commands/{method}", post(command).get(command_status))

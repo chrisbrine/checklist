@@ -8,7 +8,10 @@ use crate::{
     procfs::{Process, Stat},
     service::Channel,
 };
-use checklist_client::commands::mcp::channel::{SourceCapture, StagedFile};
+use checklist_cli_capture::file_scopes;
+use checklist_client::commands::mcp::channel::{
+    FileScopeCommand, FileScopeReport, RequestedFile, SignedFileScopes, SourceCapture, StagedFile,
+};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -221,6 +224,34 @@ impl SourceCapture for Stager {
         self.store
             .source_signer()?
             .registration(project, command, proof, report)
+    }
+
+    fn prove_file_scopes(
+        &self,
+        command: FileScopeCommand<'_>,
+        files: &[RequestedFile],
+    ) -> io::Result<SignedFileScopes> {
+        self.verify_capture()?;
+        let _staging = self.begin()?;
+        let contained = self.open_workspace()?;
+        let (root, host) = host_path::resolve(&self.container, &self.workspace, &contained, self.identity)?;
+        let mountinfo = self.process()?.root().with_file_name("mountinfo");
+        let coordinates = file_scopes::resolve(
+            file_scopes::Roots {
+                host: &host, provider: &contained, host_path: &root,
+                provider_path: &self.workspace, provider_mountinfo: &mountinfo,
+            }, files, command.method == "batch_claim", command.deadline.into_std(),
+        )?;
+        self.verify_capture()?;
+        self.open_workspace()?;
+        if Instant::now() >= command.deadline {
+            return Err(refused("FILE_ACCESS_REQUIRED"));
+        }
+        let report = FileScopeReport {
+            binding: command.binding.clone(),
+            root: coordinates.root, storage: coordinates.storage, files: coordinates.files,
+        };
+        self.store.source_signer()?.file_scopes(command, report)
     }
 
     fn stage_file(

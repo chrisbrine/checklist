@@ -18,18 +18,7 @@ impl TriageWrite<'_> {
         let mut tasks = std::collections::BTreeSet::new();
         let mut removed = false;
         for change in changes {
-            if change.get("expected_task_revision").is_none() {
-                return Err(Fault::Rule(
-                    "REVISION_REQUIRED",
-                    json!({
-                        "field": "expected_task_revision",
-                        "next_step": "Read each task's current revision and pass expected_task_revision."
-                    }),
-                ));
-            }
-            if !tasks.insert(id(&change["task_id"])?) {
-                return Err(Fault::code("INVALID_INPUT"));
-            }
+            validate_change(change, &mut tasks)?;
             removed |= self.change_member(db, triage, change).await?;
         }
         Ok(removed)
@@ -175,6 +164,22 @@ impl TriageWrite<'_> {
             }
         }
     }
+}
+
+fn validate_change<'a>(change: &'a Value, tasks: &mut std::collections::BTreeSet<&'a str>) -> Result<(), Fault> {
+    if change.get("expected_task_revision").is_none() {
+        return Err(Fault::Rule(
+            "REVISION_REQUIRED",
+            json!({
+                "field": "expected_task_revision",
+                "next_step": "Read each task's current revision and pass expected_task_revision."
+            }),
+        ));
+    }
+    if !tasks.insert(id(&change["task_id"])?) {
+        return Err(Fault::code("INVALID_INPUT"));
+    }
+    Ok(())
 }
 
 /// Add a newly created ticket to a Triage under the `group_membership` add guards.

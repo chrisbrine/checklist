@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+pub mod file_scopes;
 mod source_capture;
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -298,6 +298,13 @@ struct Harness {
     staging_present: Arc<AtomicBool>,
 }
 
+fn staging_head(observed: &AtomicBool) -> StatusCode {
+    match observed.load(Ordering::Relaxed) {
+        true => StatusCode::OK,
+        false => StatusCode::NOT_FOUND,
+    }
+}
+
 impl Harness {
     async fn start() -> Self {
         let fixture = Fixture::new().await;
@@ -310,13 +317,7 @@ impl Harness {
             .route("/managed-fixture/", head(|| async { StatusCode::OK }))
             .route(
                 "/managed-fixture/{*key}",
-                head(move || async move {
-                    if observed.load(Ordering::Relaxed) {
-                        StatusCode::OK
-                    } else {
-                        StatusCode::NOT_FOUND
-                    }
-                }),
+                head(move || async move { staging_head(&observed) }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let client = reqwest::Client::builder()

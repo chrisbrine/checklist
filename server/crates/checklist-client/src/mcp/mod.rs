@@ -1,5 +1,7 @@
 //! Checklist Streamable HTTP and broker-side tool admission.
 
+mod write;
+
 pub mod channel;
 
 pub(crate) use checklist_client_transport::call_metadata::CallMetadata;
@@ -12,8 +14,11 @@ mod tests;
 use checklist_client_transport::transfer_commit::{self, proven_reply, write_reply};
 pub use request_limits::{MAX_MCP_REQUEST_BYTES, decode_mcp_request};
 
-use crate::commands::{
-    Admission, Digest, Error, REQUEST_TIME, Session, known_outcome, validate_name,
+use crate::commands::{Admission, Digest, Error, REQUEST_TIME, Session, known_outcome};
+use checklist_client_transport::{
+    command::COMMAND_ADMISSION,
+    file_scopes,
+    mcp::intent::{COMMAND_ID, ToolIntent, existing_id, intent_digest, place_id},
 };
 use http::post;
 use reqwest::StatusCode;
@@ -23,8 +28,6 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 pub use checklist_client_transport::mcp::PROTOCOL;
-const COMMAND_ID: &str = "checklist/command-id";
-const COMMAND_ADMISSION: &str = "checklist/command-admission";
 const MAX_PENDING: usize = 32;
 
 pub use checklist_client_transport::mcp::{rpc_error, tool_error, unknown_outcome};
@@ -40,50 +43,7 @@ struct Pending {
     id_in_arguments: bool,
     intent: Digest,
     admission: Admission,
-}
-
-struct ToolIntent {
-    name: String,
-    logical_args: Map<String, Value>,
-    arg_field: Option<Value>,
-    prior_id: Option<Uuid>,
-}
-
-impl ToolIntent {
-    fn parse(params: &mut Value) -> Result<Self, Error> {
-        let name = params["name"]
-            .as_str()
-            .ok_or(Error::Invalid("missing tool name"))?
-            .to_owned();
-        validate_name(&name)?;
-        if params.get("arguments").is_none() {
-            params["arguments"] = json!({});
-        }
-        let mut logical_args = params["arguments"]
-            .as_object()
-            .ok_or(Error::Invalid("expected tool arguments object"))?
-            .clone();
-        if params["_meta"].get(COMMAND_ADMISSION).is_some() {
-            return Err(Error::Invalid(
-                "the trusted broker supplies command admission",
-            ));
-        }
-        let arg_field = logical_args.remove("command_id");
-        let meta_field = params["_meta"].get(COMMAND_ID);
-        let arg_id = existing_id(arg_field.as_ref())?;
-        let meta_id = existing_id(meta_field)?;
-        if let (Some(argument), Some(meta)) = (arg_id, meta_id)
-            && argument != meta
-        {
-            return Err(Error::Invalid("command ID fields disagree"));
-        }
-        Ok(Self {
-            name,
-            logical_args,
-            arg_field,
-            prior_id: arg_id.or(meta_id),
-        })
-    }
+    file_scope_proof: Option<Value>,
 }
 
 /// Owned by the trusted broker. It keeps the credential and each uncertain
@@ -140,7 +100,10 @@ impl Mcp {
             return rpc_error(id, -32602, "Invalid params");
         }
         let outcome = match method {
-            "tools/call" => self.tool(&id, &mut params, deadline, dispatch, check).await,
+            "tools/call" => {
+                self.tool((&id, &mut params), deadline, dispatch, check)
+                    .await
+            }
             "tools/list" => self.catalog_page(&id, &params, deadline, check).await,
             "resources/list" | "resources/read" | "ping" => {
                 self.http(&id, method, &params, deadline, check).await
@@ -162,144 +125,6 @@ impl Mcp {
             }
             Err(error) => rpc_error(id, -32000, &error.to_string()),
         }
-    }
-
-    async fn tool(
-        &mut self,
-        id: &Value,
-        params: &mut Value,
-        deadline: Option<Instant>,
-        dispatch: impl AsyncFnOnce(Option<Uuid>) -> Result<(), Error>,
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
-    ) -> Result<Value, Error> {
-        if attachment_metadata_call(params) {
-            dispatch(None).await?;
-            return self.http(id, "tools/call", params, deadline, check).await;
-        }
-        let ToolIntent {
-            name,
-            logical_args,
-            arg_field,
-            prior_id,
-        } = ToolIntent::parse(params)?;
-        let Some(tool) = self.write_spec(&name, prior_id, deadline, check).await? else {
-            // Forward reads and absent names for the server's scoped decision.
-            dispatch(None).await?;
-            return self.http(id, "tools/call", params, deadline, check).await;
-        };
-
-        if let Some(command) = prior_id
-            && !self.pending.contains_key(&command)
-        {
-            // A caller-selected ID may recover a receipt. Only an admission
-            // minted by the server authorizes new execution.
-            place_id(params, tool, arg_field, command);
-            dispatch(Some(command))
-                .await
-                .map_err(|_| Error::Unknown(command))?;
-            check.verify().await.map_err(|_| Error::Unknown(command))?;
-            let reply = self.pending_reply(id, params, command, deadline, check);
-            return proven_reply(reply.await, command, true);
-        }
-
-        let intent = intent_digest(&name, &logical_args)?;
-        let (command, new_pending) = self.admission(prior_id, name, intent, tool, check).await?;
-
-        place_id(params, tool, arg_field, command);
-        let pending = new_pending
-            .as_ref()
-            .unwrap_or_else(|| &self.pending[&command]);
-        params["_meta"][COMMAND_ADMISSION] = json!(pending.admission.proof());
-        // The shim receives the ID before an upstream attempt can commit.
-        dispatch(Some(command))
-            .await
-            .map_err(|error| prior_id.map_or(error, Error::Unknown))?;
-        check
-            .verify()
-            .await
-            .map_err(|error| prior_id.map_or(error, Error::Unknown))?;
-        if let Some(pending) = new_pending {
-            self.pending.insert(command, pending);
-        }
-
-        self.finish_write(id, params, command, (deadline, prior_id.is_some()), check)
-            .await
-    }
-
-    async fn write_spec(
-        &mut self,
-        name: &str,
-        prior_id: Option<Uuid>,
-        deadline: Option<Instant>,
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
-    ) -> Result<Option<Tool>, Error> {
-        let prior = prior_id.and_then(|command| self.pending.get(&command));
-        if let Some(pending) = prior.filter(|pending| pending.name == name) {
-            return Ok(Some(Tool {
-                read_only: false,
-                id_in_arguments: pending.id_in_arguments,
-            }));
-        }
-        let explicit_write = prior_id.filter(|_| !channel::receipt_read(name));
-        match self.tool_spec(name, deadline, check).await {
-            Ok(Some(tool)) => Ok((!tool.read_only).then_some(tool)),
-            Ok(None) if let Some(command) = explicit_write => Err(Error::Unknown(command)),
-            Ok(None) => Ok(None),
-            Err(error) => Err(explicit_write.map_or(error, Error::Unknown)),
-        }
-    }
-
-    async fn admission(
-        &self,
-        prior_id: Option<Uuid>,
-        name: String,
-        intent: Digest,
-        tool: Tool,
-        check: &mut channel::LiveBinding<
-            '_,
-            impl AsyncFnMut(bool) -> std::io::Result<Option<Value>>,
-        >,
-    ) -> Result<(Uuid, Option<Pending>), Error> {
-        if let Some(command) = prior_id {
-            if self.pending[&command].intent != intent {
-                return Err(Error::Invalid(
-                    "retry must use the original tool and arguments",
-                ));
-            }
-            return Ok((command, None));
-        }
-        if let Some((command, _)) = self
-            .pending
-            .iter()
-            .find(|(_, pending)| pending.intent == intent)
-        {
-            return Err(Error::Unknown(*command));
-        }
-        if self.pending.len() == MAX_PENDING {
-            return Err(Error::Invalid(
-                "recover an unresolved command before submitting more",
-            ));
-        }
-        let admission = check.send(self.session.admit()).await?;
-        let command = admission.command_id;
-        if self.pending.contains_key(&command) {
-            return Err(Error::Protocol("duplicate server command admission"));
-        }
-        Ok((
-            command,
-            Some(Pending {
-                name,
-                id_in_arguments: tool.id_in_arguments,
-                intent,
-                admission,
-            }),
-        ))
     }
 
     async fn finish_write(
@@ -385,34 +210,4 @@ fn attachment_metadata_call(params: &Value) -> bool {
         && params["arguments"]
             .get("representation")
             .is_none_or(|value| value == "metadata")
-}
-
-fn place_id(params: &mut Value, tool: Tool, argument: Option<Value>, command: Uuid) {
-    let old_meta = params["_meta"].get(COMMAND_ID).cloned();
-    if let Some(meta) = params["_meta"].as_object_mut() {
-        meta.remove(COMMAND_ID);
-    }
-    let args = params["arguments"]
-        .as_object_mut()
-        .expect("validated arguments object");
-    args.remove("command_id");
-    let value = argument.or(old_meta).unwrap_or_else(|| json!(command));
-    if tool.id_in_arguments {
-        args.insert("command_id".into(), value);
-    } else {
-        params["_meta"][COMMAND_ID] = value;
-    }
-}
-
-fn existing_id(id: Option<&Value>) -> Result<Option<Uuid>, Error> {
-    id.map(|id| {
-        id.as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            .ok_or(Error::Invalid("invalid command UUID"))
-    })
-    .transpose()
-}
-
-fn intent_digest(name: &str, args: &Map<String, Value>) -> Result<Digest, Error> {
-    Digest::canonical(&(name, args)).map_err(|_| Error::Invalid("invalid intent arguments"))
 }

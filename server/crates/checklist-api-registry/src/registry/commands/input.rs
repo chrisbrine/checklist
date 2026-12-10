@@ -16,6 +16,7 @@ pub(in crate::registry) struct Input {
     pub id: String,
     pub args: Value,
     pub communication: Option<Vec<u8>>,
+    pub file_scope_proof: Option<Value>,
 }
 
 impl Input {
@@ -83,6 +84,7 @@ impl Input {
             id,
             args: Value::Object(args),
             communication,
+            file_scope_proof: None,
         })
     }
 }

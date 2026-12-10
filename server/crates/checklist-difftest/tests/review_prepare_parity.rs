@@ -1,14 +1,13 @@
 #[path = "identity/fixtures.rs"]
 pub mod identity_fixture;
 
-use axum::{Json, http::StatusCode, response::IntoResponse};
-use checklist_api_registry::registry::{Config, Registry};
+use axum::http::StatusCode;
 use checklist_domain::identity::{Digest, Origin};
-use identity_fixture::{Fixture, OTHER_PROJECT, PROJECT, RECOVERY_TEST_KEY};
+use identity_fixture::{Fixture, OTHER_PROJECT, PROJECT};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::time::Duration;
-use tokio::{net::TcpListener, sync::watch};
+use tokio::net::TcpListener;
 
 const ROUTE: &str = "/v1/commands/review_prepare";
 
@@ -48,7 +47,7 @@ async fn assembled_owner_review_prepare_preserves_exact_independent_target() {
 
 async fn assert_refusals(client: &reqwest::Client, fixture: &Fixture, url: &str, input: Value) {
     for (field, value, code) in [
-        ("project_id", json!(OTHER_PROJECT), "REVIEW_TARGET_MISMATCH"),
+        ("project_id", json!(OTHER_PROJECT), "NOT_FOUND"),
         (
             "target_manifest_id",
             json!("old-manifest"),
@@ -97,25 +96,7 @@ async fn call(
 }
 
 async fn serve(fixture: &Fixture) -> (String, tokio::task::JoinHandle<()>) {
-    let (_signals, wakes) = watch::channel(());
-    let config = Config {
-        pool: fixture.pool.clone(),
-        store: fixture.store.clone(),
-        identity: fixture.service.clone(),
-        verifier: *RECOVERY_TEST_KEY,
-        cursor_key: [73; 32],
-        key_version: 1,
-        origin: Origin::parse("https://identity.example").unwrap(),
-        transfer_origin: None,
-        objects: None,
-    };
-    let registry = Registry::new(
-        config,
-        wakes,
-        |_, value| Json(value).into_response(),
-        |_, bytes| bytes.to_owned().into_response(),
-        |_, _| None,
-    );
+    let registry = fixture.registry(Origin::parse("https://identity.example").unwrap());
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = format!("http://{}{ROUTE}", listener.local_addr().unwrap());
     let job = tokio::spawn(async move {

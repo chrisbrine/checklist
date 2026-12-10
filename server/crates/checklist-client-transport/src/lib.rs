@@ -4,12 +4,14 @@
 pub mod attachment;
 pub mod call_metadata;
 pub mod command;
+pub mod file_scopes;
 pub mod frames;
 pub mod health;
 pub mod http;
 pub mod mcp;
 pub mod object;
 pub mod projection;
+pub mod source;
 pub mod sse;
 mod staged_file;
 pub mod transfer_commit;

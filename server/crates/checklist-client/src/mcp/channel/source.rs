@@ -16,8 +16,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 pub(super) mod execution;
-mod host;
-pub use host::{ChannelOptions, SourceCapture};
+pub use checklist_client_transport::source::{ChannelOptions, FileScopeCommand, SourceCapture};
 
 use checklist_client_transport::mcp::SOURCE_TOOL;
 pub(super) use checklist_client_transport::mcp::source_tool;

@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) mod upload_retry;
+mod scoped_batch;
 
 #[test]
 fn transfer_in_flight_keeps_the_code_and_command_outcome_on_replay() {

@@ -151,7 +151,7 @@ impl AdmissionStore {
         {
             return Err(Error::InvalidInput);
         }
-        for attempt in 0..3u64 {
+        for attempt in 0..2u64 {
             let result = self
                 .submit_once(command, scope, id, policy, &mut apply)
                 .await;
@@ -160,14 +160,15 @@ impl AdmissionStore {
                 Err(error @ Error::Database(_))
                     if matches!(error.sqlstate(), Some("40001" | "40P01" | "55P03"))
             );
-            if !retryable || attempt == 2 {
+            if !retryable {
                 return result;
             }
             let base = 20 * (attempt + 1);
             let jitter = base + u64::from(Uuid::new_v4().as_bytes()[0] % 45);
             tokio::time::sleep(Duration::from_millis(jitter)).await;
         }
-        unreachable!()
+        self.submit_once(command, scope, id, policy, &mut apply)
+            .await
     }
 
     pub async fn command_status(
@@ -220,13 +221,10 @@ impl AdmissionStore {
                 .await
                 .map_err(|error| committed_receipt_error(caller, &canonical, error))?
         };
-        tx.commit().await.map_err(Error::from).map_err(|error| {
-            if legacy {
-                error
-            } else {
-                committed_receipt_error(caller, &canonical, error)
-            }
-        })?;
+        tx.commit()
+            .await
+            .map_err(Error::from)
+            .map_err(|error| status_commit_error(legacy, caller, &canonical, error))?;
         Ok(receipt)
     }
 
@@ -268,6 +266,14 @@ fn committed_receipt_error(caller: Caller<'_>, id: &str, error: Error) -> Error 
         Error::receipt_unavailable(id, error)
     } else {
         error
+    }
+}
+
+fn status_commit_error(legacy: bool, caller: Caller<'_>, id: &str, error: Error) -> Error {
+    if legacy {
+        error
+    } else {
+        committed_receipt_error(caller, id, error)
     }
 }
 

@@ -3,6 +3,7 @@ mod workspace;
 use super::{super::Registry, input::is_communication};
 use super::{
     COMPATIBILITY_COMMANDS, Input, PROJECT_COMMANDS, admission_refusal, agent_actions, media_error,
+    retention_error,
 };
 use checklist_api::{native_handoff, source_capture};
 use checklist_store_admission::Receipt;
@@ -11,7 +12,6 @@ use checklist_store_projects::ReadError;
 use checklist_store_runtime::identity::{
     AgentAction, AgentCommand, CompatibilityRequest, Mutation,
 };
-use serde_json::json;
 
 #[derive(Clone, Copy)]
 struct Command<'a> {
@@ -458,19 +458,14 @@ impl Registry {
                     )
                     .await;
             }
+            let files = input
+                .file_scope_proof
+                .as_ref()
+                .map(|proof| (&self.0.config.origin, proof));
             return identity
-                .write_workflow(access, require_project()?, command, args, mutation)
+                .write_workflow(access, require_project()?, command, args, (mutation, files))
                 .await;
         }
         Err(Error::NotFound.into())
-    }
-}
-
-fn retention_error(error: checklist_store_runtime::retention_records::RetentionError) -> ReadError {
-    use checklist_store_runtime::retention_records::RetentionError as R;
-    match error {
-        R::Auth(error) => ReadError::Auth(error),
-        R::Store(error) => ReadError::Rule(error.code(), json!({})),
-        R::Rule(code, details) => ReadError::Rule(code, details),
     }
 }

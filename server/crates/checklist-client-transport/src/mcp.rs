@@ -1,3 +1,5 @@
+pub mod intent;
+
 use crate::{
     Error, FRAME_BYTES,
     http::{media_type, read_json, send, with_json},

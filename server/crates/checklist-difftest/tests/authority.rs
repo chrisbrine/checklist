@@ -23,6 +23,31 @@ async fn reservation_correctness_and_lock_time() {
 }
 
 #[tokio::test]
+async fn signed_scope_claim_and_adjustment() {
+    scenarios::signed_scope_claim_and_adjustment().await;
+}
+
+#[tokio::test]
+async fn signed_scope_batch() {
+    scenarios::signed_scope_batch().await;
+}
+
+#[tokio::test]
+async fn signed_scope_mcp_replay() {
+    scenarios::signed_scope_mcp_replay().await;
+}
+
+#[tokio::test]
+async fn signed_scope_mcp_request_budget() {
+    scenarios::signed_scope_mcp_request_budget().await;
+}
+
+#[tokio::test]
+async fn signed_scope_expires_during_ticket_lock() {
+    scenarios::signed_scope_expires_during_ticket_lock().await;
+}
+
+#[tokio::test]
 async fn delegation_and_sibling_capacity() {
     check("children", scenarios::children().await);
 }

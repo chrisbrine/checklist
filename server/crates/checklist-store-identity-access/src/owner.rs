@@ -1,4 +1,5 @@
 mod access;
+mod admission;
 mod agent;
 mod connection;
 mod enrollment;
@@ -70,30 +71,6 @@ pub enum Preparation<'a> {
 }
 
 impl IdentityService {
-    pub async fn mint(&self, access: &str, audience: Audience) -> Result<Admission, AuthError> {
-        let subject = self.authenticate(access, audience).await?;
-        let authority = match audience {
-            Audience::Owner => Authority::Owner {
-                attempt: None,
-                receipt: None,
-            },
-            Audience::Agent => Authority::Agent(None),
-            Audience::Machine => return Err(Error::Unauthorized.into()),
-        };
-        self.admission
-            .mint_command(
-                subject.caller(),
-                &Policy {
-                    service: self,
-                    access,
-                    authority,
-                    preparation: None,
-                },
-            )
-            .await
-            .map_err(AuthError::from)
-    }
-
     pub async fn owner_challenge(
         &self,
         access: &str,

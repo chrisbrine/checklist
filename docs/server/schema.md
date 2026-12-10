@@ -129,6 +129,8 @@ canonical path to an opaque ID. Check active rows before reporting conflict. App
 Swift's exact frozen batch and ancestor/descendant exceptions. A foreign conflict exposes
 no other project's ticket, key, batch or path.
 
+The Nalgrove container broker verifies that each existing path or ancestor has the same device and inode in the provider and host namespaces. It uses ext4 filesystem IDs for storage identities and mount-root-relative coordinates for overlapping aliases. An absolute symlink inside the provider workspace resolves from that workspace's pinned root. The broker checks its normalized entries in both namespaces and prohibits mount crossings. A nested mount overlapping a requested path or subtree, a dangling alias, or an unresolved physical identity refuses the scope. Missing paths require a case-sensitive ancestor. The server creates the witnessed storage row inside reservation discovery, then applies the ordinary sorted storage and project locks.
+
 Imported file scope history uses `historical_file_scopes(project_id,attempt_id,ordinal)`.
 It preserves the source canonical and declared paths and read/write permission even
 when the old root has moved. It supplies no physical identity, path prefixes or live

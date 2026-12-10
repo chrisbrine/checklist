@@ -95,11 +95,10 @@ fn scan_chunk(
     let mut end = chunk.len();
     while let Some(pos) = chunk[..end].iter().rposition(|&byte| byte == b'\n') {
         let piece = &chunk[pos + 1..end];
-        if *seen_newline {
-            if let Some(result) = check_line(piece, carry, workspace) {
-                return Some(result);
-            }
-        } else {
+        if *seen_newline && let Some(result) = check_line(piece, carry, workspace) {
+            return Some(result);
+        }
+        if !*seen_newline {
             // Skip any trailing incomplete line being concurrently appended at EOF.
             *seen_newline = true;
             carry.clear();

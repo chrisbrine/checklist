@@ -3,7 +3,55 @@
 //! description; the handlers keep enforcing it (docs/server/api.md, "Top-level
 //! schema rules in the published catalog").
 
-use serde_json::Value;
+use crate::{
+    authority::{FILE_SCOPE_LIMIT, PATH_BYTE_LIMIT},
+    identity::identifier_valid,
+};
+use serde_json::{Value, json};
+
+pub fn publish_file_scopes(name: &str, schema: &mut Value) {
+    if let Some(files) = schema["properties"].get_mut("file_scopes") {
+        *files = file_scope_array();
+    }
+    if name == "batch_prepare" {
+        schema["properties"]["tasks"]["items"] = json!({
+            "type":"object","required":["task_id","expected_revision"],"properties":{
+                "task_id":{"type":"string"},"expected_revision":{"type":"integer"},
+                "file_scopes":file_scope_array(),"lane_scopes":{"type":"array","items":{"type":"object"}}
+            }
+        });
+    }
+}
+
+fn file_scope_array() -> Value {
+    json!({
+        "type":"array","maxItems":FILE_SCOPE_LIMIT,
+        "items":{"type":"object","additionalProperties":false,
+            "required":["path","access"],"properties":{
+                "path":{"type":"string","minLength":1,"maxLength":PATH_BYTE_LIMIT},
+                "access":{"type":"string","enum":["read","write"]}
+            }}
+    })
+}
+
+pub fn validate_arguments(schema: &Value, args: &Value) -> Result<(), Value> {
+    let Some(fields) = args.as_object() else {
+        return Err(json!({"field":"arguments","expected":"JSON object"}));
+    };
+    if let Some(key) = fields
+        .keys()
+        .find(|key| schema["properties"].get(key).is_none())
+    {
+        return Err(json!({"field":key,"expected":"declared parameter of this tool"}));
+    }
+    if fields
+        .get("project_id")
+        .is_some_and(|v| !v.as_str().is_some_and(identifier_valid))
+    {
+        return Err(json!({"field":"project_id","expected":"valid project identifier"}));
+    }
+    Ok(())
+}
 
 /// Keywords that Claude Code refuses at the top level of `inputSchema`.
 pub const TOP_LEVEL_COMBINATORS: [&str; 7] =

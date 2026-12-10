@@ -53,8 +53,7 @@ async fn check_whole_read_replay(
     let old = objects
         .attachment(token, PROJECT, original, mutation(&admission, &command_id))
         .await
-        .ok()
-        .expect("legacy whole-read receipt");
+        .unwrap_or_else(|_| panic!("legacy whole-read receipt"));
     let broker = AttachmentCommand::read(args)
         .ok()
         .unwrap()
@@ -71,8 +70,9 @@ async fn check_whole_read_replay(
             },
         )
         .await
-        .ok()
-        .expect("retained whole-read receipt replays under the original command ID");
+        .unwrap_or_else(|_| {
+            panic!("retained whole-read receipt replays under the original command ID")
+        });
     for field in ["read_hold_id", "object_id", "object_version", "length"] {
         assert_eq!(replay["data"][field], old["data"][field]);
         assert!(!old["data"][field].is_null());

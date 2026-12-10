@@ -74,11 +74,14 @@ async fn replay_pending_takeover(c: &Case) -> Value {
             PROJECT,
             "work_takeover",
             &args,
-            Mutation {
-                command_id: &command_id,
-                admission: Some(admission.proof()),
-                signature: None,
-            },
+            (
+                Mutation {
+                    command_id: &command_id,
+                    admission: Some(admission.proof()),
+                    signature: None,
+                },
+                None,
+            ),
         )
     };
 

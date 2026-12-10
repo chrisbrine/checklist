@@ -249,7 +249,7 @@ async fn finish(server: &Server, group: &Value, tasks: &[Value; 2], cursors: [&s
                 &server.project,
                 method,
                 &args,
-                signed.mutation(),
+                (signed.mutation(), None),
             )
             .await
             .unwrap(),

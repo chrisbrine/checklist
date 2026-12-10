@@ -126,18 +126,19 @@ impl SessionCache {
         if !key.1.ends_with(":ro") {
             return None;
         }
-        let lock = {
-            let mut locks = self.ro_locks.lock().ok()?;
-            locks.retain(|_, weak| weak.strong_count() > 0);
-            if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
-                existing
-            } else {
-                let fresh = Arc::new(AsyncMutex::new(()));
-                locks.insert(key.clone(), Arc::downgrade(&fresh));
-                fresh
-            }
-        };
+        let lock = self.read_only_lock(key)?;
         Some(lock.lock_owned().await)
+    }
+
+    fn read_only_lock(&self, key: &SessionKey) -> Option<Arc<AsyncMutex<()>>> {
+        let mut locks = self.ro_locks.lock().ok()?;
+        locks.retain(|_, weak| weak.strong_count() > 0);
+        if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
+            return Some(existing);
+        }
+        let fresh = Arc::new(AsyncMutex::new(()));
+        locks.insert(key.clone(), Arc::downgrade(&fresh));
+        Some(fresh)
     }
 }
 
@@ -255,14 +256,16 @@ mod tests {
         let second_cache = Arc::clone(&cache);
         let second_key = ro_key.clone();
         let (tx, mut rx) = tokio::sync::oneshot::channel();
-        let waiter = tokio::spawn(async move {
-            let _guard = second_cache.acquire_read_only_lease(&second_key).await.unwrap();
-            let _ = tx.send(());
-        });
+        let waiter = tokio::spawn(await_read_only_lease(second_cache, second_key, tx));
         tokio::task::yield_now().await;
         assert!(rx.try_recv().is_err(), "second :ro caller must wait for first lease");
         drop(first);
         rx.await.unwrap();
         waiter.await.unwrap();
+    }
+
+    async fn await_read_only_lease(cache: Arc<SessionCache>, key: SessionKey, tx: tokio::sync::oneshot::Sender<()>) {
+        let _guard = cache.acquire_read_only_lease(&key).await.unwrap();
+        let _ = tx.send(());
     }
 }

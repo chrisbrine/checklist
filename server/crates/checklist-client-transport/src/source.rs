@@ -1,8 +1,19 @@
-use super::super::StagedFile;
-use serde_json::Value;
+use crate::StagedFile;
+use checklist_domain::authority::{FileScopeBinding, RequestedFile, SignedFileScopes};
+use serde_json::{Map, Value};
 use std::{io, sync::Arc};
 use tokio::time::Instant;
 use uuid::Uuid;
+
+pub struct FileScopeCommand<'a> {
+    pub method: &'a str,
+    pub project: &'a str,
+    pub command: Uuid,
+    pub admission: &'a str,
+    pub arguments: &'a Map<String, Value>,
+    pub binding: &'a FileScopeBinding,
+    pub deadline: Instant,
+}
 
 /// Trusted file and Git access in the broker's proved local workspace.
 pub trait SourceCapture: Send + Sync + 'static {
@@ -49,6 +60,13 @@ pub trait SourceCapture: Send + Sync + 'static {
         _proof: &str,
         _report: Value,
     ) -> io::Result<Value> {
+        Err(io::Error::other("FILE_ACCESS_REQUIRED"))
+    }
+    fn prove_file_scopes(
+        &self,
+        _command: FileScopeCommand<'_>,
+        _files: &[RequestedFile],
+    ) -> io::Result<SignedFileScopes> {
         Err(io::Error::other("FILE_ACCESS_REQUIRED"))
     }
     fn stage_file(

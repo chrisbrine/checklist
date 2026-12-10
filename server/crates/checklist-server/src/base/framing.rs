@@ -204,7 +204,7 @@ impl FrameBudget {
             return Err(FrameError::TooLarge);
         }
         encoded.map_err(|_| FrameError::Interrupted)?;
-        let actual = writer.bytes.len().max(1).min(ORDINARY_OUTPUT_BYTES);
+        let actual = writer.bytes.len().clamp(1, ORDINARY_OUTPUT_BYTES);
         let permit = permit.split(actual).unwrap_or(permit);
         Ok(Projection {
             bytes: writer.bytes,

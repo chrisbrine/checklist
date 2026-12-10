@@ -5,7 +5,6 @@ pub mod identity;
 pub mod json_input;
 pub mod owner_settings_slice;
 
-#[cfg(any(test, feature = "difftest-fixture"))]
 mod revision {
     /// The initial revision of a newly created record.
     pub(crate) const INITIAL: u64 = 1;

@@ -3,6 +3,7 @@ pub mod attachment_sources;
 pub mod authorization;
 pub mod compatibility;
 mod compatibility_reads;
+pub mod file_scopes;
 pub mod keys;
 pub mod live_actions;
 mod messages;

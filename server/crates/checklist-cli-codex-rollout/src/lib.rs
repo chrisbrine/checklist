@@ -78,7 +78,7 @@ pub fn prove(
     if Instant::now() >= deadline {
         return Err(UNPROVEN);
     }
-    selected.recheck(&open, workspace, deadline)
+    recheck(&mut selected, &open, workspace, deadline)
 }
 
 struct Candidate {
@@ -155,34 +155,46 @@ impl Candidate {
         Ok((file, now))
     }
 
-    fn recheck(
+    fn recheck_growth(
         &mut self,
         open: &impl Fn(&str) -> std::io::Result<File>,
         workspace: &str,
         deadline: Instant,
-    ) -> Result<(), Refusal> {
-        for _ in 0..RECHECK_TRIES {
-            if Instant::now() >= deadline {
-                return Err(UNPROVEN);
-            }
-            let (mut file, now) = self.open_same(open)?;
-            if now.len() < self.metadata.len() {
-                return Err(UNPROVEN);
-            }
-            if now.len() == self.metadata.len() {
-                return (revision(&now) == revision(&self.metadata))
-                    .then_some(())
-                    .ok_or(UNPROVEN);
-            }
-            scan::check_appended(&mut file, self.metadata.len(), now.len(), workspace, deadline)?;
-            self.metadata = now;
-            self.file = file;
+    ) -> Result<bool, Refusal> {
+        if Instant::now() >= deadline {
+            return Err(UNPROVEN);
         }
-        let (_, now) = self.open_same(open)?;
-        (revision(&now) == revision(&self.metadata))
-            .then_some(())
-            .ok_or(UNPROVEN)
+        let (mut file, now) = self.open_same(open)?;
+        if now.len() < self.metadata.len() {
+            return Err(UNPROVEN);
+        }
+        if now.len() == self.metadata.len() {
+            return (revision(&now) == revision(&self.metadata))
+                .then_some(true)
+                .ok_or(UNPROVEN);
+        }
+        scan::check_appended(&mut file, self.metadata.len(), now.len(), workspace, deadline)?;
+        self.metadata = now;
+        self.file = file;
+        Ok(false)
     }
+}
+
+fn recheck(
+    candidate: &mut Candidate,
+    open: &impl Fn(&str) -> std::io::Result<File>,
+    workspace: &str,
+    deadline: Instant,
+) -> Result<(), Refusal> {
+    for _ in 0..RECHECK_TRIES {
+        if candidate.recheck_growth(open, workspace, deadline)? {
+            return Ok(());
+        }
+    }
+    let (_, now) = candidate.open_same(open)?;
+    (revision(&now) == revision(&candidate.metadata))
+        .then_some(())
+        .ok_or(UNPROVEN)
 }
 
 #[derive(Deserialize)]

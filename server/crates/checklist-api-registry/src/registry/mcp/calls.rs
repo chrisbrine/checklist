@@ -1,5 +1,7 @@
+#[cfg(test)]
+mod file_scopes_tests;
 use super::*;
-use checklist_domain::identity::identifier_valid;
+use checklist_domain::authority::FILE_SCOPE_PROOF_META;
 
 pub(super) struct ToolCall<'a> {
     pub(super) name: &'a str,
@@ -303,14 +305,7 @@ impl Registry {
 }
 
 fn check_tool_arguments(tool: &Tool, args: &Value) -> Result<(), Value> {
-    let Some(map) = args.as_object() else { return Err(json!({"field":"arguments","expected":"JSON object"})); };
-    if let Some(unknown) = map.keys().find(|k| tool.schema["properties"].get(k).is_none()) {
-        return Err(json!({"field":unknown,"expected":"declared parameter of this tool"}));
-    }
-    if map.get("project_id").is_some_and(|v| !v.as_str().is_some_and(identifier_valid)) {
-        return Err(json!({"field":"project_id","expected":"valid project identifier"}));
-    }
-    Ok(())
+    checklist_domain::catalog_rules::validate_arguments(&tool.schema, args)
 }
 
 fn receipt_locator(name: &str, args: &Value) -> Result<ReceiptLocator, Error> {
@@ -431,5 +426,7 @@ fn command_input(name: &str, params: &Value, raw: &str) -> Result<commands::Inpu
                 .parse::<CommandId>()
         })
         .transpose();
-    transport_id.and_then(|id| commands::Input::decode_with_id(name, raw.as_bytes(), id, None))
+    let mut input = commands::Input::decode_with_id(name, raw.as_bytes(), transport_id?, None)?;
+    input.file_scope_proof = params["_meta"].get(FILE_SCOPE_PROOF_META).cloned();
+    Ok(input)
 }

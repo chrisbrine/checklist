@@ -10,6 +10,40 @@ use checklist_store_identity::owner::OwnerCommand;
 use serde_json::{Value, json};
 
 impl Fixture {
+    pub fn registry(
+        &self,
+        origin: checklist_domain::identity::Origin,
+    ) -> checklist_api_registry::registry::Registry {
+        use axum::{Json, response::IntoResponse};
+        use checklist_api_registry::registry::{Config, Registry};
+
+        let config = Config {
+            pool: self.pool.clone(),
+            store: self.store.clone(),
+            identity: self.service.clone(),
+            verifier: *RECOVERY_TEST_KEY,
+            cursor_key: [73; 32],
+            key_version: 1,
+            origin,
+            transfer_origin: None,
+            objects: None,
+        };
+        let wakes = tokio::sync::watch::channel(()).1;
+        Registry::new(
+            config,
+            wakes,
+            |_, value| Json(value).into_response(),
+            |_, bytes| bytes.to_owned().into_response(),
+            |extensions, bytes| {
+                extensions
+                    .get::<std::sync::Arc<tokio::sync::Semaphore>>()?
+                    .clone()
+                    .try_acquire_many_owned(bytes.try_into().ok()?)
+                    .ok()
+            },
+        )
+    }
+
     pub async fn count_owner_proofs(&self) -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM checklist.owner_proofs")
             .fetch_one(&self.pool)

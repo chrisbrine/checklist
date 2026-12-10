@@ -41,8 +41,9 @@ fn denied(result: Result<Value, ReadError>) -> &'static str {
     }
 }
 
-fn approval() -> MachineApproval {
+fn approval(scope: &str) -> MachineApproval {
     let mut approval = machine_approval(Permission::Write);
+    approval.workspaces[0].binding_scope = scope.into();
     // Transfer notices reach only sessions that can read their inbox.
     approval.workspaces[0]
         .capabilities
@@ -50,6 +51,11 @@ fn approval() -> MachineApproval {
     approval.workspaces[0]
         .capabilities
         .insert("work_takeover".into());
+    if scope == "codex_container" {
+        approval.workspaces[0]
+            .capabilities
+            .extend(container_scope_capabilities());
+    }
     let mut secondary = approval.workspaces[0].clone();
     secondary.project_id = OTHER_PROJECT.into();
     secondary.id = "secondary-root".into();
@@ -58,13 +64,17 @@ fn approval() -> MachineApproval {
     approval
 }
 
-fn authority_binding(n: usize, installation: String) -> BrokerBinding {
+fn authority_binding(n: usize, installation: String, scope: &str) -> BrokerBinding {
     let mut binding = native_binding();
     binding.roles.insert("reviewer".into());
     binding.capabilities.insert("session_inbox".into());
     binding.capabilities.insert("work_takeover".into());
     binding.conversation = format!("authority-conversation-{n}");
     binding.native_installation = installation;
+    binding.binding_scope = scope.into();
+    if scope == "codex_container" {
+        binding.capabilities.extend(container_scope_capabilities());
+    }
     if n == 4 {
         binding.workspace_id = "secondary-root".into();
         binding.root_ref = "secondary-root-ref".into();
@@ -72,26 +82,41 @@ fn authority_binding(n: usize, installation: String) -> BrokerBinding {
     binding
 }
 
+fn container_scope_capabilities() -> impl Iterator<Item = String> {
+    [
+        "work_claim",
+        "work_scope_adjust",
+        "batch_prepare",
+        "batch_claim",
+    ]
+    .into_iter()
+    .map(str::to_owned)
+}
+
 impl Case {
     async fn new() -> Self {
-        Self::build(|n| format!("authority-installation-{n}")).await
+        Self::build(
+            |n| format!("authority-installation-{n}"),
+            "fixture-namespace",
+        )
+        .await
     }
 
     /// Every agent is a separate conversation of one issuer app.
     async fn shared_installation() -> Self {
-        Self::build(|_| "authority-installation".into()).await
+        Self::build(|_| "authority-installation".into(), "fixture-namespace").await
     }
 
-    async fn build(installation: fn(usize) -> String) -> Self {
+    async fn build(installation: fn(usize) -> String, scope: &str) -> Self {
         let fixture = Fixture::new().await;
         let key = Key::new();
         let target = key.target("authority-machine", KeyPurpose::MachineAttestation);
         let machine = fixture
-            .enroll_machine_target(&key, target, approval())
+            .enroll_machine_target(&key, target, approval(scope))
             .await;
         let mut agents = Vec::new();
         for n in 0..5 {
-            let binding = authority_binding(n, installation(n));
+            let binding = authority_binding(n, installation(n), scope);
             let session = fixture.agent(&key, &machine, &binding).await;
             agents.push(Agent { session, binding });
         }
@@ -320,8 +345,14 @@ pub(crate) use transfer_notices::{
 
 #[path = "reenrollment.rs"]
 mod reenrollment;
+#[path = "scoped_claim.rs"]
+mod scoped_claim;
 #[path = "stale_claim.rs"]
 mod stale_claim;
+pub(crate) use scoped_claim::{
+    signed_scope_batch, signed_scope_claim_and_adjustment, signed_scope_expires_during_ticket_lock,
+    signed_scope_mcp_replay, signed_scope_mcp_request_budget,
+};
 pub(crate) use stale_claim::{
     pending_policy_survives_recovery, restarted_holder_recovers_and_submits,
 };

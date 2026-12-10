@@ -60,23 +60,7 @@ impl IdentityService {
                 },
                 (project.to_owned(), input.task_id, subject),
                 move |db, (project, task, subject)| {
-                    Box::pin(async move {
-                        let task = match resolve_handoff_task(db, &project, &task).await? {
-                            Ok(task) => task,
-                            Err(failure) => return Ok(failure),
-                        };
-                        handoff::apply_worker(
-                            db,
-                            project,
-                            &task,
-                            action.method == START,
-                            SessionBinding {
-                                session: subject.issuer_id(),
-                                generation: subject.generation(),
-                            },
-                        )
-                        .await
-                    })
+                    Box::pin(apply_resolved_worker(db, project, task, subject, action.method == START))
                 },
             )
             .await?)
@@ -124,6 +108,17 @@ impl IdentityService {
         })
         .await
     }
+}
+
+async fn apply_resolved_worker(
+    db: &mut sqlx::PgConnection, project: &str, task: &str, subject: &crate::Subject, start: bool,
+) -> Result<checklist_store_admission::TransactionWork<checklist_store_admission::CommandOutcome>, Error> {
+    let task = match resolve_handoff_task(db, project, task).await? {
+        Ok(task) => task,
+        Err(failure) => return Ok(failure),
+    };
+    let binding = SessionBinding { session: subject.issuer_id(), generation: subject.generation() };
+    handoff::apply_worker(db, project, &task, start, binding).await
 }
 
 async fn resolve_handoff_task(

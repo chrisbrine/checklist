@@ -35,10 +35,15 @@ async fn container_attachment_ranged_read_with_chunk_sha256_reads_only_slice() {
     let offset = 100 * 1024 * 1024u64;
     let object = Uuid::new_v4();
     for bad_chunk in [false, true] {
-        let hold = Uuid::new_v4();
-        let expected_chunk = Digest::hash(if bad_chunk { b"tampered" } else { slice });
-        let mut initial = Value::Null;
-        let (session, requests) = scripted_server_with(|origin| {
+        check_slice(slice, huge_size, offset, object, bad_chunk).await;
+    }
+}
+
+async fn check_slice(slice: &[u8], huge_size: u64, offset: u64, object: Uuid, bad_chunk: bool) {
+    let hold = Uuid::new_v4();
+    let expected_chunk = Digest::hash(if bad_chunk { b"tampered" } else { slice });
+    let mut initial = Value::Null;
+    let (session, requests) = scripted_server_with(|origin| {
             let mut data = lease(
                 origin,
                 (object, hold),
@@ -65,7 +70,6 @@ async fn container_attachment_ranged_read_with_chunk_sha256_reads_only_slice() {
             assert_eq!(content["data"]["length"], slice.len());
             assert!(content["data"].get("chunk_sha256").is_none());
         }
-    }
 }
 
 #[tokio::test]

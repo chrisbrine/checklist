@@ -47,10 +47,13 @@ pub fn check_review_input(bytes: &[u8], limit: usize) -> Result<(), LimitError> 
 }
 
 pub fn mcp_tool_body_limit(name: &str) -> usize {
-    if name == "message_send" {
-        2 * MIB + 4 * KIB
-    } else {
-        command_body_limit(name)
+    match name {
+        "message_send" => 2 * MIB + 4 * KIB,
+        "work_claim" | "work_checkpoint" | "work_scope_adjust" | "work_takeover"
+        | "work_delegate" | "work_handoff_offer" | "batch_prepare" | "batch_claim" => {
+            ORDINARY_FRAME_BYTES
+        }
+        _ => command_body_limit(name),
     }
 }
 

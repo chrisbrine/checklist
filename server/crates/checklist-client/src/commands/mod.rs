@@ -9,8 +9,8 @@ pub mod events;
 pub mod mcp;
 
 pub use checklist_domain::identity::{
-    CODEX_HANDOFF_REPORT_CAPABILITY, ConversationProofTarget, Digest, MachineHost, MachinePlatform,
-    encode_secret,
+    CODEX_HANDOFF_REPORT_CAPABILITY, ConversationProofTarget, Digest, Envelope, MachineHost,
+    MachinePlatform, Signature, encode_secret,
 };
 pub use identity::{
     Attestor, BrokerBinding, Enrollment, Installation, Machine, PendingConversationProof,
@@ -181,6 +181,21 @@ impl Session {
             self.request(Method::POST, &["v1", "command-admissions"]),
         )
         .await
+    }
+
+    pub(crate) async fn admit_file_scopes(
+        &self,
+        batch: Option<&checklist_domain::authority::BatchClaimScope>,
+    ) -> Result<Admission, Error> {
+        let mut body = serde_json::json!({"file_scope":true});
+        if let Some(batch) = batch {
+            body["batch_claim"] = serde_json::json!(batch);
+        }
+        let request = checklist_client_transport::http::with_json(
+            self.request(Method::POST, &["v1", "command-admissions"]),
+            &body,
+        )?;
+        checklist_client_transport::command::admit(request).await
     }
 
     /// Prepare a new intent. Keep the returned value before sending, and reuse

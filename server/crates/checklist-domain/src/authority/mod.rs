@@ -3,6 +3,14 @@ use crate::identity::identifier_valid;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+mod file_request;
+pub use file_request::{BatchClaimScope, FILE_SCOPE_LIMIT, PATH_BYTE_LIMIT, RequestedFile};
+mod file_proof;
+pub use file_proof::{
+    FILE_SCOPE_PROOF_META, FILE_SCOPE_PURPOSE, FLEET_WORKSPACE_STORAGE_PREFIX, FileScopeBinding,
+    FileScopeReport, SignedFileScopes, fleet_workspace_storage,
+};
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Access {
@@ -54,9 +62,9 @@ pub struct VerifiedFiles {
     pub session: String,
     pub generation: i64,
     files: Vec<FileScope>,
+    expires_at: Option<i64>,
 }
 
-#[cfg(feature = "difftest-fixture")]
 pub struct VerifiedHostFiles<'a> {
     pub workspace: String,
     pub workspace_revision: i64,
@@ -71,7 +79,6 @@ pub struct VerifiedHostFiles<'a> {
 impl VerifiedFiles {
     /// The broker must have verified alias identity, path resolution and the final
     /// declared link for the whole request. No canonicalization occurs on the server.
-    #[cfg(feature = "difftest-fixture")]
     pub fn from_verified_host(input: VerifiedHostFiles<'_>) -> Result<Self, &'static str> {
         let VerifiedHostFiles {
             workspace,
@@ -107,7 +114,17 @@ impl VerifiedFiles {
             session,
             generation,
             files,
+            expires_at: None,
         })
+    }
+
+    pub fn with_expiry(mut self, unix_seconds: i64) -> Self {
+        self.expires_at = Some(unix_seconds);
+        self
+    }
+
+    pub fn expires_at(&self) -> Option<i64> {
+        self.expires_at
     }
 
     pub fn files(&self) -> &[FileScope] {
@@ -142,7 +159,7 @@ const MAX_PATH_PREFIXES: usize = 4096;
 
 fn validate_files(files: &[FileScope]) -> Result<(), &'static str> {
     let mut paths = BTreeSet::new();
-    if files.len() > 200
+    if files.len() > FILE_SCOPE_LIMIT
         || files.iter().any(|scope| {
             !identifier_valid(&scope.storage_id)
                 || !absolute(&scope.canonical_path)

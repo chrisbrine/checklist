@@ -5,6 +5,22 @@ struct ReadGrants {
     roles: Vec<(&'static str, String)>,
 }
 
+fn ticket_read_error(error: Error) -> ReadError {
+    match error {
+        Error::NotFound => ReadError::Rule("NOT_FOUND", json!({"field": "task_id"})),
+        error => error.into(),
+    }
+}
+
+async fn owner_project_grants(
+    db: &mut sqlx::PgConnection, subject: &Subject, project: Option<&str>,
+) -> Result<Vec<(String, i64)>, ReadError> {
+    if let Some(project) = project {
+        return Ok(vec![(project.to_owned(), project_generation(db, subject, project).await?)]);
+    }
+    Ok(authorization::grants(db, &credential_identity(subject), None, None).await?)
+}
+
 impl ProjectAccess<'_> {
     pub async fn read_project_resource(
         &self,
@@ -73,13 +89,8 @@ impl ProjectAccess<'_> {
     ) -> Result<(Value, Option<String>), ReadError> {
         let result = match read {
             Read::Ticket(project, task) => {
-                let mut data = match projects::cache::cached_ticket(self.primary, db, project, task).await {
-                    Ok(data) => data,
-                    Err(Error::NotFound) => {
-                        return Err(ReadError::Rule("NOT_FOUND", json!({"field": "task_id"})));
-                    }
-                    Err(err) => return Err(err.into()),
-                };
+                let mut data = projects::cache::cached_ticket(self.primary, db, project, task)
+                    .await.map_err(ticket_read_error)?;
                 projects::project_ticket(
                     db,
                     project,
@@ -148,17 +159,8 @@ impl ProjectAccess<'_> {
         let mut grants = Vec::new();
         let mut selected = Vec::new();
         if owner {
-            if let Some(project) = read.project() {
-                grants.push((
-                    project.to_owned(),
-                    project_generation(db, subject, project).await?,
-                ));
-            } else {
-                grants =
-                    authorization::grants(db, &credential_identity(subject), None, None).await?;
-            }
             return Ok(ReadGrants {
-                projects: grants,
+                projects: owner_project_grants(db, subject, read.project()).await?,
                 roles: selected,
             });
         }

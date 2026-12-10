@@ -1,6 +1,6 @@
 use super::{
     super::missing::{self, Inspected},
-    Failure, Intent,
+    Failure, Intent, wire::write_failure,
     interrupted::InterruptedUpload,
     submission::resolve_object_task_id,
 };
@@ -77,17 +77,19 @@ impl Write {
     }
 }
 
+type ObjectWriteEvidence = (
+    Option<Uuid>,
+    Option<String>,
+    Option<Inspected>,
+    Option<InterruptedUpload>,
+    Option<UploadQuotaCleanup>,
+);
+
 async fn apply_intent(
     db: &mut PgConnection,
     (objects, project, issuer, principal): (&Arc<Objects>, &str, &Issuer<'_>, String),
     intent: &Intent,
-    (proof, proof_digest, missing, interrupted, cleanup): (
-        Option<Uuid>,
-        Option<String>,
-        Option<Inspected>,
-        Option<InterruptedUpload>,
-        Option<UploadQuotaCleanup>,
-    ),
+    (proof, proof_digest, missing, interrupted, cleanup): ObjectWriteEvidence,
 ) -> Result<TransactionWork<CommandOutcome>, Error> {
     let data = match intent {
         Intent::Reserve(args) => {
@@ -260,16 +262,6 @@ fn finish_write(
         }
     };
     Ok(TransactionWork::new(CommandOutcome::Complete(terminal)))
-}
-
-fn write_failure(error: ObjectsError) -> (String, Option<ReceiptBody>) {
-    let fault = Failure::from(error);
-    (
-        fault.code,
-        Some(ReceiptBody::Inline(json!({
-            "status": fault.status.as_u16(), "details": fault.details
-        }))),
-    )
 }
 
 pub(super) async fn submit(input: Submission<'_>) -> Result<(Receipt, AgentAction), Failure> {

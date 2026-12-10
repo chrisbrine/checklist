@@ -1,5 +1,7 @@
+mod inputs;
 mod routing;
 
+use checklist_domain::authority::VerifiedFiles;
 use checklist_store_admission::{CommandOutcome, ReceiptBody, Terminal, TransactionWork};
 use checklist_store_authority as authority;
 pub use checklist_store_authority::CONNECTION_ACCESS;
@@ -110,15 +112,10 @@ pub struct Preparation {
     archives: review::Archives,
     resolution_rule: Option<(&'static str, Value)>,
     prepared: Mutex<Option<Result<Prepared, ReadError>>>,
+    files: Vec<Option<VerifiedFiles>>,
 }
 
 impl Preparation {
-    pub fn with_archives(mut self, archives: review::Archives) -> Self { self.archives = archives; self }
-    pub fn for_method(method: &'static str, project: &str, args: &Value) -> Self {
-        Self { method, project: project.into(), args: args.clone(), archives: review::Archives::default(), resolution_rule: None, prepared: Mutex::new(None) }
-    }
-    pub fn with_resolution_rule(mut self, code: &'static str, details: Value) -> Self { self.resolution_rule = Some((code, details)); self }
-
     pub fn take_review(&self) -> Result<review::Prepared, ReadError> {
         let prepared = self
             .prepared
@@ -210,10 +207,10 @@ impl Preparation {
         }
         Ok(match family(method) {
             Family::Authority => {
-                Prepared::Authority(authority::prepare(db, method, project, args, None).await?)
+                Prepared::Authority(authority::prepare(db, method, project, args, self.files()).await?)
             }
             Family::Batch => Prepared::Batch(
-                batches::prepare(db, project, method, args)
+                batches::prepare_with_files(db, project, method, args, &self.batch_files())
                     .await?
                     .with_archives(self.archives.clone()),
             ),
@@ -236,9 +233,6 @@ impl Preparation {
     }
     pub fn args(&self) -> &Value {
         &self.args
-    }
-    pub fn archives(&self) -> &review::Archives {
-        &self.archives
     }
     pub fn take(&self) -> Result<Result<Prepared, ReadError>, Error> {
         self.prepared
@@ -275,7 +269,10 @@ pub fn claim_projection_error(error: ReadError) -> AuthError {
 }
 
 impl Preparation {
-    async fn discover_triage(&self, db: &mut PgConnection) -> Result<Prepared, ReadError> {
+    async fn discover_triage(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<Prepared, ReadError> {
         let project = self.project.as_str();
         let method = self.method;
         let args = &self.args;

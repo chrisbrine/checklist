@@ -1,3 +1,6 @@
+mod admission;
+use admission::mint;
+
 use super::{Route, Routes, bearer, field, owner_headers};
 use crate::host_attestation::{self, reported_host};
 use axum::http::HeaderMap;
@@ -190,23 +193,6 @@ struct ConversationProofChallenge {
 struct ConversationProofEnrollment {
     enrollment: AgentEnroll,
     conversation_proof: ConversationProofTarget,
-}
-
-async fn mint(
-    service: &IdentityService,
-    headers: &HeaderMap,
-    body: Value,
-) -> Result<Value, AuthError> {
-    empty(&body)?;
-    let token = bearer(headers)?;
-    let audience = match token.split_once('.').map(|(audience, _)| audience) {
-        Some("owner") => Audience::Owner,
-        Some("agent") => Audience::Agent,
-        Some("machine") => Audience::Machine,
-        _ => return Err(AuthError::Unauthenticated),
-    };
-    let admission = service.mint(token, audience).await?;
-    Ok(json!({"command_id":admission.command_id.as_uuid(),"command_admission":admission.proof()}))
 }
 
 async fn approve(

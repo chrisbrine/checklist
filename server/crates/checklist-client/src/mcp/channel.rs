@@ -1,5 +1,9 @@
 //! JSON-line framing and session renewal on the private broker channel.
 
+mod dispatch;
+pub(super) use dispatch::receipt_read;
+pub use dispatch::{dispatch_acknowledgment, dispatched_command, requested_write_id};
+
 use crate::commands::{BrokerBinding, Enrollment, Error, FRAME_BYTES, Machine};
 use serde_json::{Value, json};
 use std::{io, pin::pin, sync::Arc, time::Duration};
@@ -37,9 +41,14 @@ use checklist_client_transport::frames::{RefreshRead, refresh_while_reading};
 pub use checklist_client_transport::frames::{
     cancel_request, decode_frame, read_frame, read_frame_into, read_value, write_frame,
 };
+pub use checklist_domain::authority::{
+    FILE_SCOPE_PURPOSE, FLEET_WORKSPACE_STORAGE_PREFIX, FileScope, FileScopeReport, RequestedFile,
+    SignedFileScopes,
+};
 pub(crate) use liveness::LiveBinding;
 pub(super) use local_asset::StageReceipts;
 pub use proof::CONVERSATION_PROOF_TOOL;
+pub use source::FileScopeCommand;
 pub(super) use source::PendingCapture;
 pub use source::{ChannelOptions, SourceCapture};
 pub(super) use source_operation::CaptureOperations;
@@ -446,49 +455,4 @@ fn refresh_failure(request: &Value) -> Value {
         return unknown_outcome(id, command);
     }
     tool_error(id, "SESSION_REFRESH_FAILED", message, None)
-}
-
-/// An explicit replay ID can still be reported if the channel breaks before
-/// the broker responds. IDs used by receipt reads do not identify new writes.
-pub fn requested_write_id(request: &Value) -> Option<Uuid> {
-    if request["method"] != "tools/call" {
-        return None;
-    }
-    let params = &request["params"];
-    let name = params["name"].as_str()?;
-    if receipt_read(name) {
-        return None;
-    }
-    let argument = super::existing_id(params["arguments"].get("command_id")).ok()?;
-    let meta = super::existing_id(params["_meta"].get(super::COMMAND_ID)).ok()?;
-    match (argument, meta) {
-        (Some(arg), Some(meta)) if arg != meta => None,
-        (arg, meta) => arg.or(meta),
-    }
-}
-
-pub(super) fn receipt_read(name: &str) -> bool {
-    matches!(name, "command_status" | "operation_get" | "operation_wait")
-}
-
-pub fn dispatch_acknowledgment(id: &Value, command: Option<Uuid>) -> Value {
-    json!({"id":id,"acknowledged_command_id":command})
-}
-
-/// A notice for a read carries a null command ID. It still fences cancellation.
-pub fn dispatched_command(frame: &Value, id: &Value) -> io::Result<Option<Option<Uuid>>> {
-    let Some(command) = frame.get("dispatch_command_id") else {
-        return Ok(None);
-    };
-    if frame["id"] != *id {
-        return Err(io::Error::other("wrong Checklist broker dispatch ID"));
-    }
-    if command.is_null() {
-        return Ok(Some(None));
-    }
-    command
-        .as_str()
-        .and_then(|value| Uuid::parse_str(value).ok())
-        .map(|command| Some(Some(command)))
-        .ok_or_else(|| io::Error::other("invalid Checklist broker command ID"))
 }

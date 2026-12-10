@@ -6,7 +6,7 @@ use std::{io, sync::Arc};
 use tokio::time::timeout;
 
 pub(crate) struct LiveBinding<'a, V> {
-    pub(super) source: Option<&'a Arc<dyn SourceCapture>>,
+    pub(in crate::commands::mcp) source: Option<&'a Arc<dyn SourceCapture>>,
     pub(super) lost: bool,
     supervisor: &'a mut V,
 }
