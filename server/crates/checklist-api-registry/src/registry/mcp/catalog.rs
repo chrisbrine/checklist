@@ -88,6 +88,21 @@ fn reviewer_communication_grants_match_dispatch() {
 
 #[cfg(test)]
 #[test]
+fn source_submission_catalog_advertises_the_native_capture_digest() {
+    let registered = tools();
+    let submit = registered
+        .iter()
+        .find(|tool| tool.name == "work_submit")
+        .unwrap();
+    let definition = submit.definition();
+    let source = &definition["inputSchema"]["properties"]["evidence_manifest"]["properties"]["source_capture"];
+    assert_eq!(source["properties"]["sha256"]["type"], "string");
+    assert_eq!(source["properties"]["sha256"]["pattern"], "^[a-f0-9]{64}$");
+    assert_eq!(source["required"], json!(["capture_id"]));
+}
+
+#[cfg(test)]
+#[test]
 fn catalog_family_snapshot() {
     let registered = tools();
     assert!(
