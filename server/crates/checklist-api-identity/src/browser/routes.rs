@@ -14,6 +14,40 @@ pub enum BrowserRoute {
 
 pub use checklist_store_runtime::identity::browser_protocol::ReadKind as BrowserReadRoute;
 
+macro_rules! read_paths {
+    ($prefix:literal; $($path:literal),+ $(,)?) => {
+        pub(super) const OWNER_WEB_PREFIX: &str = $prefix;
+        pub(super) const RICH_READ_PATHS: &[&str] = &[$($path),+];
+        pub const OWNER_WEB_GET_PATHS: &[&str] = &[
+            concat!($prefix, "/v1/projects"),
+            concat!($prefix, "/v1/workspace/bootstrap"),
+            $(concat!($prefix, $path)),+
+        ];
+    }
+}
+
+read_paths! {
+    "/v1/owner/web";
+    "/v1/tickets",
+    "/v1/projects/{p}",
+    "/v1/projects/{p}/tickets",
+    "/v1/projects/{p}/triages",
+    "/v1/projects/{p}/epics",
+    "/v1/projects/{p}/policy",
+    "/v1/projects/{p}/taxonomy",
+    "/v1/projects/{p}/tickets/{t}",
+    "/v1/projects/{p}/tickets/{t}/attempts",
+    "/v1/projects/{p}/tickets/{t}/review",
+    "/v1/projects/{p}/tickets/{t}/relations",
+    "/v1/projects/{p}/tickets/{t}/attachments",
+    "/v1/projects/{p}/history",
+    "/v1/workspace",
+    "/v1/projects/{p}/requests/{r}",
+    "/v1/agents",
+    "/v1/agents/roster",
+    "/v1/agents/{s}/received",
+}
+
 const BROWSER_ROUTES: &[(&str, &str, BrowserRoute)] = &[
     (
         "POST",

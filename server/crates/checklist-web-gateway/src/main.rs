@@ -154,6 +154,4 @@ fn approval(file: Option<PathBuf>) -> Result<Approval> {
     wire::decode(&bytes)
 }
 
-// Compile the browser contract directly so request admission has no server dependency.
-#[path = "../../checklist-web-core/src/protocol/mod.rs"]
-pub mod browser_protocol;
+pub use checklist_domain::protocol as browser_protocol;

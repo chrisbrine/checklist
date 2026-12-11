@@ -2,6 +2,7 @@ mod challenge;
 pub use challenge::OwnerChallenge;
 mod policy;
 mod proof;
+pub(crate) use proof::lock_owner_intent;
 mod recovery;
 
 use crate::challenges::{ChallengeSpec, OWNER_COMMAND, consume, envelope_json};
@@ -34,7 +35,7 @@ pub struct OwnerHeaders {
 pub struct VerifiedOwner {
     proof_id: Uuid,
     principal: String,
-    device: ApprovalOwner,
+    device: Option<ApprovalOwner>,
 }
 
 impl VerifiedOwner {
@@ -46,8 +47,16 @@ impl VerifiedOwner {
         &self.principal
     }
 
-    pub fn into_approval_owner(self) -> ApprovalOwner {
-        self.device
+    pub fn into_approval_owner(self) -> Result<ApprovalOwner, Error> {
+        self.device.ok_or(Error::Unauthorized)
+    }
+
+    pub(crate) fn browser(proof_id: Uuid, principal: String) -> Self {
+        Self {
+            proof_id,
+            principal,
+            device: None,
+        }
     }
 }
 
@@ -195,10 +204,10 @@ impl CredentialsStore {
         let verified = command.signature.map(|headers| VerifiedOwner {
             proof_id: headers.challenge_id,
             principal: subject.principal.to_owned(),
-            device: ApprovalOwner {
+            device: Some(ApprovalOwner {
                 issuer_id: subject.id.to_owned(),
                 generation: subject.generation,
-            },
+            }),
         });
         Ok(admission
             .submit(&stored, &policy, async move |db| {

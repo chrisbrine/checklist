@@ -5,9 +5,7 @@ extension ChecklistClient {
         guard id.isWireUUID else { throw ClientError.invalidRequest }
         if let intent { try requireOriginalIntent(id, matches: intent) }
         try await verifyCurrentAuthority()
-        let stamp = authorityStamp
-        let reply = try await http.exchange(http.request("GET", ["v1", "commands", id], token: token()))
-        try checkStamp(stamp)
+        let reply = try await fetchCommandReply(id)
         if reply.isAuthoritativeCommandAbsence { return nil }
         return try CommandReceipt(reply: reply, id: id, enrollment: enrollment)
     }
@@ -17,5 +15,4 @@ extension ChecklistClient {
         guard installation.matches(scope) else { throw ClientError.identityChanged }
         return scope
     }
-
 }

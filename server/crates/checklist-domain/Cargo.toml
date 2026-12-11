@@ -6,16 +6,18 @@ rust-version.workspace = true
 
 [features]
 default = ["native"]
-native = ["dep:base64", "dep:ring", "dep:serde_jcs", "dep:uuid"]
+native = ["dep:base64", "dep:ring", "dep:serde_jcs", "dep:uuid", "browser-media-wire"]
+browser-media-wire = ["checklist-wire/browser-media-wire"]
 difftest-fixture = []
 
 [dependencies]
+checklist-wire = { path = "../checklist-wire" }
 base64 = { workspace = true, optional = true }
 ring = { workspace = true, optional = true }
 serde.workspace = true
 serde_jcs = { workspace = true, optional = true }
 uuid = { workspace = true, features = ["serde"], optional = true }
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "raw_value"] }
 
 [lints]
 workspace = true

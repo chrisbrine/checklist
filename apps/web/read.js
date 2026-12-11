@@ -1,6 +1,6 @@
-export const applicationFetch = {
-  mode: "cors", credentials: "same-origin", cache: "no-store", redirect: "error",
-};
+import {applicationFetch, host} from "./host.js";
+
+export {applicationFetch};
 
 const pageBytes = 4 * 1024 * 1024;
 const errorBytes = 64 * 1024;
@@ -49,7 +49,7 @@ async function errorCode(response) {
   }
 }
 
-const coded = new Set([400, 404, 409, 413]);
+const coded = new Set([400, 404, 409, 413, 422]);
 
 async function refuseCoded(response) {
   const code = await errorCode(response);
@@ -92,7 +92,7 @@ async function readBody(body, limit = pageBytes, {ignoreBOM = false} = {}) {
 
 /** Read one GET response. Returns {status, text, bytes, etag}; status 304 carries no text. */
 export async function readResponse(path, signal, {headers = {}, type = "application/json"} = {}) {
-  const response = await fetch(path, {...applicationFetch, headers, signal});
+  const response = await host().fetch(path, {...applicationFetch, headers, signal});
   const etag = response.headers.get("etag");
   if (response.status === 304) {
     void response.body?.cancel().catch(() => {});
@@ -113,6 +113,23 @@ export async function readPage(path, signal) {
   return (await readResponse(path, signal)).text;
 }
 
+/**
+ * The text of one owner command's success envelope. Refusals throw the same errors as reads: a scoped
+ * CAPABILITY_FORBIDDEN 403 keeps the session, any other 401/403 is AccessRequired, coded 4xx is ReadRefused
+ * and 429/5xx is TemporaryReadFailure. Decode the returned text with `decodeCommandReceipt`.
+ */
+export async function writeText(response, path) {
+  if (response.ok && mediaType(response) === "application/json" && response.body) {
+    return (await readBody(response.body, errorBytes * 4)).text;
+  }
+  if (response.ok) {
+    void response.body?.cancel().catch(() => {});
+    throw new TemporaryReadFailure("Unexpected Checklist response type");
+  }
+  await refuse(response, path);
+  return null;
+}
+
 export function chooseProject(projects, current = null) {
   return projects.find(project => project.id === current)
     ?? projects.find(project => project.tickets_readable)
@@ -122,15 +139,23 @@ export function chooseProject(projects, current = null) {
 
 export class BrowserSession {
   #csrf = null;
+  #active = false;
   #onRefused;
 
   constructor(onRefused) {
     this.#onRefused = onRefused;
   }
 
+  /** The browser site's CSRF token, or null in the Mac shell and before the session opens. */
   get csrfToken() { return this.#csrf; }
 
-  clear() { this.#csrf = null; }
+  /** True while an established session may read and write. */
+  get active() { return this.#active; }
+
+  clear() {
+    this.#csrf = null;
+    this.#active = false;
+  }
 
   async protect(signal, read) {
     try {
@@ -149,14 +174,11 @@ export class BrowserSession {
   async bootstrap(signal, decodeBootstrap) {
     this.clear();
     return this.protect(signal, async () => {
-      const session = JSON.parse(await readPage("/v1/web/session", signal));
-      const csrf = session?.data?.csrf_token;
-      if (typeof csrf !== "string" || !/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/.test(csrf)) {
-        throw new Error("Invalid Checklist session");
-      }
+      const csrf = await host().openSession(() => readPage("/v1/web/session", signal), signal);
       const snapshot = JSON.parse(decodeBootstrap(await readPage("/v1/workspace/bootstrap", signal)));
       signal.throwIfAborted();
       this.#csrf = csrf;
+      this.#active = true;
       return snapshot;
     });
   }

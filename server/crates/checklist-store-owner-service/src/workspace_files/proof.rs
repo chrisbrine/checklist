@@ -84,7 +84,7 @@ fn envelope(
     {
         return Err(refused());
     }
-    let owner = owner.clone().into_approval_owner();
+    let owner = owner.clone().into_approval_owner()?;
     let payload_sha256 = Digest::canonical(&(
         "checklist-owner-workspace-v1",
         owner.issuer_id,

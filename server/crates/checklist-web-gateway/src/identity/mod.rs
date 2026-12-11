@@ -1,4 +1,8 @@
+#[cfg(test)]
+mod fixtures;
+mod owner;
 mod proof;
+pub(crate) use proof::OwnerChallenge;
 
 use std::{sync::Arc, time::Duration};
 

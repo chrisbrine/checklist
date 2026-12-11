@@ -2,6 +2,13 @@ import {badge, el, facts, note, paragraphs} from "./dom.js";
 import {record, when} from "./detail-view.js";
 import {mediaCards, originalItem} from "./media-view.js";
 import {scopedKey} from "./routes.js";
+import {formStatus, macOnly, requestArgs, requestControls, textArea, unresolvedNotice} from "./write-view.js";
+
+const resultChoices = {
+  approval: [["approved", "Approve"], ["changes_requested", "Request changes"], ["declined", "Decline"], ["not_checked", "Not checked"]],
+  check: [["passed", "Passed"], ["failed", "Failed"], ["declined", "Declined"], ["not_checked", "Not checked"]],
+};
+const answerKinds = new Set(["text", "choice", "approval", "check"]);
 
 function requestKey(row) {
   return `request:${scopedKey(row.project_id, row.id)}`;
@@ -49,14 +56,157 @@ function answerItem(answer, fields) {
   });
 }
 
-/** A read-only Needs You request form with fields, answers and requested-file metadata. */
+/** True when every field is a plain question the browser may answer; files and bound targets need the Mac app. */
+export function browserAnswerable(detail) {
+  return !detail.target && detail.fields.every(field => answerKinds.has(field.kind));
+}
+
+function fieldAnswer(field, draft) {
+  if (field.kind === "text") {
+    const text = draft[field.id] ?? "";
+    return text.trim() ? {question_id: field.id, text} : null;
+  }
+  if (field.kind !== "choice") return draft[field.id] ? {question_id: field.id, result: draft[field.id]} : null;
+  const optionIds = draft[field.id] ?? [];
+  const custom = field.allow_custom ? (draft[`${field.id}:custom`] ?? "").trim() : "";
+  if (!optionIds.length && !custom) return null;
+  return {question_id: field.id, option_ids: optionIds, ...(custom ? {custom_text: custom} : {})};
+}
+
+/** Native `human_request_answer` arguments from the draft, or the labels still missing. */
+export function answerArgs(detail, draft) {
+  const {summary} = detail;
+  const answers = [];
+  const missing = [];
+  for (const field of detail.fields) {
+    const answer = fieldAnswer(field, draft);
+    if (answer) answers.push(answer);
+    else if (field.required) missing.push(field.label);
+  }
+  const explanation = (draft.explanation ?? "").trim();
+  if (!explanation && answers.some(answer => answer.result === "not_checked")) missing.push("Explanation for Not checked");
+  if (missing.length) return {missing};
+  return {args: requestArgs(summary, {answers, ...(explanation ? {explanation} : {})})};
+}
+
+function label(field) {
+  return field.required ? `${field.label} (required)` : field.label;
+}
+
+/** Choice selections are an option ID list; approval and check results are one result string. */
+function selection(field, draft) {
+  return field.kind === "choice" ? (draft[field.id] ?? []) : [draft[field.id]].filter(Boolean);
+}
+
+function choiceInput(state, field, key, [value, text]) {
+  const id = `${key}-${field.id}-${value}`;
+  const multiple = field.kind === "choice" && field.multiple;
+  const change = event => {
+    const kept = multiple ? selection(field, state.draft).filter(item => item !== value) : [];
+    const next = event.currentTarget.checked ? [...kept, value] : kept;
+    state.draft[field.id] = field.kind === "choice" ? next : (next[0] ?? null);
+  };
+  return el("div", {className: "choice"},
+    el("input", {attrs: {type: multiple ? "checkbox" : "radio", id, name: `${key}-${field.id}`, value,
+      checked: selection(field, state.draft).includes(value), disabled: state.busy}, data: {key: id}, on: {change}}),
+    el("label", {text, attrs: {for: id}}));
+}
+
+function optionField(state, field, key) {
+  const choices = field.kind === "choice" ? field.options.map(option => [option.id, option.label]) : resultChoices[field.kind];
+  const custom = field.kind === "choice" && field.allow_custom
+    ? textArea(state, `${field.id}:custom`, "Other answer (optional)", {key, rows: 1}) : null;
+  return el("fieldset", {className: "field"},
+    el("legend", {text: label(field)}),
+    ...choices.map(choice => choiceInput(state, field, key, choice)),
+    custom);
+}
+
+function fieldInput(state, field, key) {
+  if (field.kind === "text") return textArea(state, field.id, label(field), {key});
+  return optionField(state, field, key);
+}
+
+/** The browser answer form: one accessible input per question, an explanation and a guarded submit. */
+export function answerForm(detail, ctx) {
+  const key = `request:${detail.summary.project_id}:${detail.summary.id}:answer`;
+  const unresolved = unresolvedNotice(key, ctx);
+  if (unresolved) return unresolved;
+  const state = ctx.writes.form(key);
+  const submit = event => {
+    event.preventDefault();
+    const {args, missing} = answerArgs(detail, state.draft);
+    if (args) return ctx.answer(args);
+    Object.assign(state, {tone: "warning", message: `Answer the required questions first: ${missing.join("; ")}.`});
+    return ctx.render();
+  };
+  return el("form", {className: "owner-form", attrs: {"aria-label": "Answer this request", novalidate: true}, on: {submit}},
+    el("h3", {text: "Your answer"}),
+    ...detail.fields.map(field => fieldInput(state, field, key)),
+    textArea(state, "explanation", "Explanation (optional; required for Not checked)", {key}),
+    el("div", {className: "form-actions"},
+      el("button", {className: "primary", text: state.busy ? "Sending…" : "Send answer",
+        attrs: {type: "submit", disabled: state.busy}, data: {key: `${key}:submit`}})),
+    formStatus(state, key));
+}
+
+/**
+ * After the request closed: any unconfirmed action of this page (its exact retry recovers the receipt),
+ * otherwise the confirmation left by the write that closed it.
+ */
+function closedStatus(detail, ctx) {
+  const key = `request:${detail.summary.project_id}:${detail.summary.id}`;
+  const forms = [`${key}:answer`, `${key}:manage`];
+  const unresolved = forms.map(name => unresolvedNotice(name, ctx)).filter(Boolean);
+  if (unresolved.length) return unresolved;
+  const done = forms.map(name => ctx.writes.forms.get(name)).find(state => state?.tone === "done");
+  return [done ? formStatus(done, key) : null];
+}
+
+/**
+ * For a request whose detail no longer exists: each unconfirmed action of this page with its exact Retry and
+ * Discard, otherwise the outcome a confirmed retry recorded. `ctx` is {writes, render, retry(formKey)}.
+ */
+export function missingRequestNotices(project, id, ctx) {
+  return [`request:${project}:${id}:answer`, `request:${project}:${id}:manage`].map(formKey => {
+    const done = ctx.writes.forms.get(formKey);
+    return unresolvedNotice(formKey, ctx) ?? (done?.tone === "done" ? formStatus(done, formKey) : null);
+  }).filter(Boolean);
+}
+
+/** The answer slot under the normal rules: the grant, then the browser form or the Mac-only notice. */
+function eligibleAnswer(detail, ctx) {
+  if (!ctx.can("human_request_answer")) return null;
+  return browserAnswerable(detail) ? answerForm(detail, ctx) : macOnly();
+}
+
+/**
+ * Owner actions for a request. An unconfirmed action of this page always keeps its Retry/Discard choice, even
+ * after a refresh revokes the grant, binds a target or adds a field the browser cannot answer; only the other
+ * slot follows the eligibility rules.
+ */
+function ownerActions(detail, ctx) {
+  const key = `request:${detail.summary.project_id}:${detail.summary.id}`;
+  const unresolvedAnswer = unresolvedNotice(`${key}:answer`, ctx);
+  const unresolvedManage = unresolvedNotice(`${key}:manage`, ctx);
+  if (!["open", "snoozed"].includes(detail.summary.status)) return closedStatus(detail, ctx);
+  if (unresolvedAnswer || unresolvedManage) {
+    return [unresolvedAnswer ?? eligibleAnswer(detail, ctx), unresolvedManage ?? (detail.target ? null : requestControls(detail, ctx))];
+  }
+  const any = ["human_request_answer", "human_request_snooze", "human_request_cancel"].some(action => ctx.can(action));
+  if (!any) return [note("Read-only. This browser session cannot change this request; use the Checklist app.", "notice")];
+  if (detail.target) return [macOnly()];
+  return [eligibleAnswer(detail, ctx), requestControls(detail, ctx)];
+}
+
+/** A Needs You request: facts, owner actions the project grants, the form and earlier answers. */
 export function requestDetail(detail, ctx) {
   const {summary} = detail;
   return [
-    note("Read-only. Owner responses from the browser arrive in a later release; answer in the Checklist app.", "notice"),
     facts([["Project", ctx.projectName(summary.project_id)], ["Status", summary.status], ["Blocking", summary.blocking ? "Yes" : "No"],
       ["Revision", summary.revision], ["Form revision", summary.form_revision], ["Ticket", summary.task_id], ["Created", when(summary.created_at)]]),
     detail.description ? paragraphs(detail.description) : null,
+    ...ownerActions(detail, ctx),
     el("h3", {text: "Form"}),
     detail.fields.length ? el("ul", {className: "records"}, ...detail.fields.map(fieldItem)) : note("This request has no form fields.", "hint"),
     el("h3", {text: "Answers"}),

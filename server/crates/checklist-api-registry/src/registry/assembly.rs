@@ -82,6 +82,15 @@ impl Registry {
         }
     }
 
+    fn owner_web_routes(&self) -> Router {
+        checklist_api::browser::owner_web_router(
+            self.0.config.identity.clone(),
+            self.0.cursor.clone(),
+            self.0.respond,
+            checklist_store_owner_service::owner_inbox::DRAFT_READINESS,
+        )
+    }
+
     fn ordinary_routes(&self) -> Router {
         let Services {
             config,
@@ -94,6 +103,7 @@ impl Registry {
         let known = mcp::known_agent_capability;
         let mut ordinary = checklist_api::identity::router(identity.clone(), *respond, known)
             .merge(host::router(self.clone()))
+            .merge(self.owner_web_routes())
             .merge(checklist_api::projects::application_router(
                 identity.clone(),
                 *respond,

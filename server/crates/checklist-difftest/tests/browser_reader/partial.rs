@@ -56,8 +56,8 @@ async fn assert_partial_bootstrap(
     assert_eq!(
         bootstrap["data"]["projects"],
         json!([
-            {"id":dotted,"selector":dotted_sel,"name":"Dotted Project","tickets_readable":true},
-            {"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":false},
+            {"id":dotted,"selector":dotted_sel,"name":"Dotted Project","tickets_readable":true,"writable_actions":[]},
+            {"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":false,"writable_actions":[]},
         ])
     );
     for path in [

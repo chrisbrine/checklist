@@ -58,13 +58,9 @@ impl<T: DeserializeOwned> AuthResponse<T> {
 
 impl Upstream {
     pub(crate) fn new(config: &Config) -> Result<Self> {
-        let client = pinned_client(
-            &config.api_ca_file,
-            &config.api_sni_host,
-            config.api_dial_addr,
-        )?;
-        let origin_text = format!("https://{}", config.api_authority);
-        let origin = Url::parse(&origin_text).map_err(|_| Failure("invalid API authority"))?;
+        let wire_origin = format!("https://{}", config.api_authority);
+        let origin = Url::parse(&wire_origin).map_err(|_| Failure("invalid API authority"))?;
+        let (client, origin_text) = configured_client(config, wire_origin)?;
         Ok(Self {
             client,
             origin,
@@ -132,13 +128,40 @@ impl Upstream {
     }
 }
 
+fn configured_client(config: &Config, origin: String) -> Result<(Client, String)> {
+    #[cfg(feature = "difftest-fixture")]
+    if let Some(fixture_origin) = config.fixture_api_origin.as_ref() {
+        let client = client_builder(
+            &config.api_ca_file,
+            &config.api_sni_host,
+            config.api_dial_addr,
+        )?
+        .local_address(config.listen_addr.ip())
+        .build()
+        .map_err(|_| Failure("cannot initialize fixture HTTPS client"))?;
+        return Ok((client, fixture_origin.clone()));
+    }
+    let client = pinned_client(
+        &config.api_ca_file,
+        &config.api_sni_host,
+        config.api_dial_addr,
+    )?;
+    Ok((client, origin))
+}
+
 pub(crate) fn pinned_client(ca: &Path, host: &str, address: SocketAddr) -> Result<Client> {
+    client_builder(ca, host, address)?
+        .build()
+        .map_err(|_| Failure("cannot initialize private HTTPS client"))
+}
+
+fn client_builder(ca: &Path, host: &str, address: SocketAddr) -> Result<reqwest::ClientBuilder> {
     let pem = fs::read(ca).map_err(|_| Failure("cannot read Fleet CA"))?;
     let fleet_ca = Certificate::from_pem_bundle(&pem).map_err(|_| Failure("invalid Fleet CA"))?;
     if fleet_ca.is_empty() {
         return Err(Failure("missing Fleet CA roots"));
     }
-    Client::builder()
+    Ok(Client::builder()
         .tls_certs_only(fleet_ca)
         .resolve(host, address)
         .no_proxy()
@@ -149,9 +172,7 @@ pub(crate) fn pinned_client(ca: &Path, host: &str, address: SocketAddr) -> Resul
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .http1_only()
-        .connect_timeout(Duration::from_secs(5))
-        .build()
-        .map_err(|_| Failure("cannot initialize private HTTPS client"))
+        .connect_timeout(Duration::from_secs(5)))
 }
 
 pub(crate) fn content_type(headers: &HeaderMap, expected: &str) -> bool {

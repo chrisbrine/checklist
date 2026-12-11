@@ -9,6 +9,7 @@ impl Default for Settings {
             web_gateway_peer: None,
             web_server_addr: None,
             browser_admin_socket: None,
+            browser_m4_enabled: false,
             browser_web_origin: "https://checklist-web.nalgrove.home.arpa:8444".into(),
             authority: None,
             tls_certificate_file: None,

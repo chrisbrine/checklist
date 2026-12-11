@@ -1,7 +1,8 @@
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use checklist_domain::identity::Digest;
 use checklist_store_core::{Error, Identity};
-use ring::{digest, hmac, rand};
-use serde_json::{Value, json};
+use ring::{hmac, rand};
+use serde_json::Value;
 use std::{fmt, str::FromStr};
 use uuid::Uuid;
 
@@ -123,7 +124,7 @@ fn message(identity: Identity, principal: &str, command_id: CommandId) -> Vec<u8
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CommandDigest([u8; 32]);
+pub struct CommandDigest(Digest);
 
 impl CommandDigest {
     pub fn from_normalized(
@@ -131,17 +132,10 @@ impl CommandDigest {
         project: Option<&str>,
         args: &Value,
     ) -> Result<Self, Error> {
-        let canonical = serde_jcs::to_vec(&json!({
-            "method": method, "project_id": project, "args": args
-        }))
-        .map_err(|_| Error::InvalidInput)?;
-        let bytes = digest::digest(&digest::SHA256, &canonical);
-        let mut hash = [0; 32];
-        hash.copy_from_slice(bytes.as_ref());
-        Ok(Self(hash))
+        Ok(Self(Digest::command_payload(method, project, args)?))
     }
 
     pub fn bytes(&self) -> &[u8] {
-        &self.0
+        self.0.as_bytes()
     }
 }

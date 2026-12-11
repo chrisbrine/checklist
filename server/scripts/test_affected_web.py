@@ -16,6 +16,10 @@ WEB_TESTS = [
     "../apps/web/workspace.test.js",
     "../apps/web/core.test.js",
     "../apps/web/media.test.js",
+    "../apps/web/session.test.js",
+    "../apps/web/host.test.js",
+    "../apps/web/write.test.js",
+    "../apps/web/request-pane.test.js",
 ]
 
 
@@ -26,6 +30,7 @@ def web_routes():
         package("checklist-web-gateway", ["checklist-domain"]),
         package("checklist-transfer-edge", []),
         package("checklist-difftest", ["checklist-server"], [
+            ("browser_owner_writes", "tests/browser_owner_writes.rs"),
             ("browser_reader", "tests/browser_reader.rs"),
             ("browser_reader_m2", "tests/browser_reader_m2.rs"),
             ("browser_reader_m3", "tests/browser_reader_m3.rs"),
@@ -54,6 +59,7 @@ class AffectedWebTests(unittest.TestCase):
         self.assertIn("browser_reader", gates)
         self.assertIn("browser_reader_m2", gates)
         self.assertIn("browser_reader_m3", gates)
+        self.assertIn("browser_owner_writes", gates)
         self.assertIn(["cargo", "test", "--locked", "-p", "checklist-web-gateway"], commands)
 
     def test_transfer_edge_inputs_trigger_the_m3_gate(self):

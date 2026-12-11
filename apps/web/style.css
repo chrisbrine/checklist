@@ -62,14 +62,14 @@ ul, ol { margin: 0; padding: 0; }
 ul { list-style: none; }
 p { margin: .4rem 0; }
 
-button, select, input { font: inherit; color: inherit; }
+button, select, input, textarea { font: inherit; color: inherit; }
 button {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   padding: .4rem .75rem; cursor: pointer; min-height: 2.25rem;
 }
 button:hover { background: var(--raised); }
 button:disabled { opacity: .6; cursor: default; }
-select, input[type="search"], input[type="text"] {
+select, input[type="search"], input[type="text"], textarea {
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   padding: .35rem .5rem; min-height: 2.25rem; max-width: 100%; min-width: 0;
 }
@@ -81,14 +81,18 @@ h2:focus-visible, h3:focus-visible, main:focus-visible { outline-offset: 4px; bo
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 .topbar {
-  display: flex; align-items: center; gap: .75rem; padding: .55rem 1rem;
+  display: flex; align-items: center; gap: .75rem;
+  padding: max(.55rem, env(safe-area-inset-top)) max(1rem, env(safe-area-inset-right)) .55rem max(1rem, env(safe-area-inset-left));
   background: var(--surface); border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5;
 }
 .topbar h1 { flex: 1; white-space: nowrap; }
 .topbar button { white-space: nowrap; }
 .read-only { margin-right: .25rem; }
 
-.shell { display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: calc(100dvh - 3.4rem); }
+.shell {
+  display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0; min-height: calc(100dvh - 3.4rem);
+  padding: 0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
 .pane { min-width: 0; padding: 1rem; }
 .rail { background: var(--surface); border-right: 1px solid var(--line); }
 .rail-heading { font-size: .75rem; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: .5rem .25rem; }
@@ -246,6 +250,23 @@ audio.stage-media { width: 100%; min-width: 0; }
 .stage.actual img.stage-media { max-width: none; max-height: none; }
 .stage figcaption { min-width: 0; }
 
+/* Milestone 4 owner forms: answers, request controls, ticket notes and agent messages. */
+.owner-form { display: grid; gap: .6rem; margin: .75rem 0; padding: .75rem; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-width: 0; }
+.owner-form h3 { margin: 0; }
+.owner-form .field { font-size: .9rem; color: var(--text); border: 0; padding: 0; margin: 0; }
+.owner-form legend { font-weight: 600; padding: 0; margin-bottom: .2rem; }
+.owner-form label { font-weight: 600; }
+.field-input { width: 100%; min-height: 2.75rem; resize: vertical; padding: .45rem .55rem; line-height: 1.4; }
+.choice { display: flex; align-items: center; gap: .5rem; min-height: 2.25rem; }
+.choice label { font-weight: 500; flex: 1; min-width: 0; }
+.choice input { width: 1.15rem; height: 1.15rem; margin: 0; flex: none; accent-color: var(--accent); }
+.form-actions { display: flex; flex-wrap: wrap; gap: .5rem; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--surface); font-weight: 650; }
+button.primary:hover { background: var(--accent); filter: brightness(1.08); }
+button.danger { border-color: var(--tone-blocked); color: var(--tone-blocked); font-weight: 650; }
+.form-status { margin: 0; font-size: .9rem; }
+.form-status.done { color: var(--tone-done); font-weight: 600; }
+
 /* Under 720 CSS px: one pane, with explicit Projects and Back controls. */
 .shell .rail { display: none; }
 .shell[data-nav="open"] .rail { display: block; }
@@ -286,6 +307,14 @@ audio.stage-media { width: 100%; min-width: 0; }
   .facts dd { margin-bottom: .3rem; }
   .topbar { padding: .5rem .75rem; }
   .pane { padding: .85rem; }
+}
+
+/* Phones (320–430 CSS px): 44 px touch targets for every control. */
+@media (max-width: 430px) {
+  button, select, input[type="search"], input[type="text"], textarea, .download, .choice { min-height: 44px; }
+  .choice input { width: 1.4rem; height: 1.4rem; }
+  .link { padding: .6rem 0; }
+  .form-actions > button { flex: 1 1 8rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {

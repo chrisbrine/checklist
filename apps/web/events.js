@@ -1,3 +1,4 @@
+import {host} from "./host.js";
 import {AccessRequired, TemporaryReadFailure, applicationFetch} from "./read.js";
 
 const frameBytes = 8 * 1024;
@@ -16,7 +17,7 @@ export async function readEvents(cursor, signal, receive) {
   if (cursor !== null) headers["Last-Event-ID"] = cursor;
   heartbeat();
   try {
-    const response = await fetch("/v1/events", {
+    const response = await host().fetch("/v1/events", {
       headers, signal: AbortSignal.any([signal, idle.signal]),
       ...applicationFetch,
     });

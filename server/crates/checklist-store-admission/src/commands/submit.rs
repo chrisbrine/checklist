@@ -116,8 +116,7 @@ impl AdmissionStore {
                 None
             };
             let proof = command.proof.or(reserved.as_ref().map(Admission::proof));
-            self.admission_key
-                .verify(self.identity, principal, input.id, proof)?;
+            self.verify_command(command, input.id, proof)?;
             let inserted = insert_command(db, self.identity, input).await?;
             if !inserted {
                 existing = Some(

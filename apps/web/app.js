@@ -1,12 +1,13 @@
 import {ProjectionCache} from "./cache.js";
 import {DetailPane} from "./detail-pane.js";
 import {MediaShelf, releaseMedia} from "./dom.js";
-import {announce, focusMain, renderRail, setHeadingIcon, setPager, setStatus, ui} from "./layout.js";
+import {announce, focusMain, renderRail, setHeadingIcon, setMode, setPager, setStatus, ui} from "./layout.js";
 import {Lane, Reader, interrupted} from "./loader.js";
 import {MainPane, defaultFilters} from "./main-pane.js";
 import {MediaInspector, projectIcon} from "./media-view.js";
 import {BrowserSession, readPage} from "./read.js";
 import {paths, scopedKey, scopedParts} from "./routes.js";
+import {OwnerWrites} from "./write-view.js";
 
 const decoderVersion = "checklist-web-core/3";
 const probeInterval = 5000;
@@ -41,6 +42,7 @@ export class App {
     this.state = initialState();
     this.main = new MainPane(this);
     this.detail = new DetailPane(this);
+    this.writes = new OwnerWrites(this);
     const probe = () => this.probeSession();
     this.inspector = new MediaInspector(probe);
     this.shelf = new MediaShelf(probe);
@@ -76,6 +78,7 @@ export class App {
     this.cache.clear();
     this.reader.clear();
     this.session.clear();
+    this.writes.clear();
     this.state = initialState();
     this.detail.clear();
     this.main.page = null;
@@ -91,7 +94,7 @@ export class App {
   /** A media element failed to load. Its status is hidden from the page, so recheck the session: a bare
    * Authelia 403 or a gateway 401 there wipes everything, while a scoped media refusal keeps the session. */
   probeSession() {
-    if (!this.session.csrfToken || this.probeLane.busy || performance.now() - this.probedAt < probeInterval) return;
+    if (!this.session.active || this.probeLane.busy || performance.now() - this.probedAt < probeInterval) return;
     this.probedAt = performance.now();
     void this.run(this.probeLane, signal => readPage("/v1/projects", signal)).catch(() => {});
   }
@@ -139,6 +142,7 @@ export class App {
   }
 
   paintRail() {
+    setMode(this.state.projects.some(project => project.writable_actions?.length));
     renderRail(this.state, next => this.go(next), id => this.icon("rail", id));
   }
 

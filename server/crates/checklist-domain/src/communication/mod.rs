@@ -2,6 +2,7 @@
 
 pub mod container_relay;
 pub mod mentions;
+pub mod rich_content;
 mod transfer;
 
 pub use transfer::{TRANSFER_NOTICE_KEY, TransferKind, TransferNotice, TransferRecipient};

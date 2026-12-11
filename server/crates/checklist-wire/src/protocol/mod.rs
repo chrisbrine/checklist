@@ -6,7 +6,7 @@ mod view;
 pub use query::{QueryError, ReadQuery, TicketFilter, cursor_valid, strong_etag};
 pub use view::View;
 
-use checklist_domain::browser_selector;
+use crate::browser_selector;
 
 pub const TARGET_BYTES: usize = 16 * 1024;
 pub const PAGE_BYTES: usize = 4 * 1024 * 1024;

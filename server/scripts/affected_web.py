@@ -4,7 +4,16 @@ WEB_APP_ROOT = "apps/web"
 WEB_CORE_PACKAGE = "checklist-web-core"
 WEB_GATEWAY_PACKAGE = "checklist-web-gateway"
 TRANSFER_EDGE_PACKAGE = "checklist-transfer-edge"
-WEB_TESTS = ("events.test.js", "workspace.test.js", "core.test.js", "media.test.js")
+WEB_TESTS = (
+    "events.test.js",
+    "workspace.test.js",
+    "core.test.js",
+    "media.test.js",
+    "session.test.js",
+    "host.test.js",
+    "write.test.js",
+    "request-pane.test.js",
+)
 
 
 def cargo_command(command, flags):
@@ -21,7 +30,7 @@ def register_web_gates(assembled_packages, database_url, gate_packages, gate_pat
         "crates/checklist-difftest/tests/browser_reader/reader.rs",
         "crates/checklist-difftest/tests/browser_reader/seed.rs",
     )
-    for gate in ("browser_reader", "browser_reader_m2", "browser_reader_m3"):
+    for gate in ("browser_reader", "browser_reader_m2", "browser_reader_m3", "browser_owner_writes"):
         gate_packages[gate] = assembled_packages | {WEB_GATEWAY_PACKAGE}
         gate_paths[gate] = shared_paths
         service_gates[gate] = (database_url,)

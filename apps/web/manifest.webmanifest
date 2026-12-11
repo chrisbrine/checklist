@@ -1,0 +1,11 @@
+{
+  "name": "Checklist",
+  "short_name": "Checklist",
+  "description": "Private Checklist workspace",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f8fafc",
+  "theme_color": "#0f172a"
+}

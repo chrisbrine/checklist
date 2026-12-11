@@ -11,6 +11,9 @@ use uuid::Uuid;
 
 use crate::{Failure, Result, private::Volume, wire};
 
+mod owner;
+pub(crate) use owner::OwnerChallenge;
+
 pub(super) const PAIR_FINISH: &str = "/v1/auth/browser/pair/finish";
 pub(super) const REFRESH_FINISH: &str = "/v1/auth/browser/token/refresh";
 const KEY: &str = "browser_gateway_signing.pk8";
@@ -18,6 +21,15 @@ const KEY: &str = "browser_gateway_signing.pk8";
 pub(super) struct SigningKey(EcdsaKeyPair);
 
 impl SigningKey {
+    #[cfg(test)]
+    pub(super) fn fixture() -> Self {
+        let rng = SystemRandom::new();
+        let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        Self(
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.as_ref(), &rng).unwrap(),
+        )
+    }
+
     pub(super) fn load(volume: &Volume, provision: bool) -> Result<Self> {
         let rng = SystemRandom::new();
         let bytes = match volume.load(KEY, 512)? {
@@ -40,26 +52,27 @@ impl SigningKey {
     }
 
     pub(super) fn fingerprint(&self) -> String {
-        digest(&SHA256, self.0.public_key().as_ref())
-            .as_ref()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect()
+        hex_digest(self.0.public_key().as_ref())
     }
 
     pub(super) fn sign(&self, mut envelope: Envelope) -> Result<Value> {
         envelope.command_id = Uuid::new_v4();
+        let signature = self.sign_canonical(&envelope)?;
+        Ok(json!({
+            "challenge_id": envelope.challenge_id,
+            "command_id": envelope.command_id,
+            "signature": signature,
+        }))
+    }
+
+    pub(super) fn sign_canonical(&self, envelope: &impl Serialize) -> Result<String> {
         let canonical =
-            serde_jcs::to_vec(&envelope).map_err(|_| Failure("cannot encode signing envelope"))?;
+            serde_jcs::to_vec(envelope).map_err(|_| Failure("cannot encode signing envelope"))?;
         let signature = self
             .0
             .sign(&SystemRandom::new(), &canonical)
             .map_err(|_| Failure("cannot sign browser challenge"))?;
-        Ok(json!({
-            "challenge_id": envelope.challenge_id,
-            "command_id": envelope.command_id,
-            "signature": URL_SAFE_NO_PAD.encode(signature.as_ref()),
-        }))
+        Ok(URL_SAFE_NO_PAD.encode(signature.as_ref()))
     }
 }
 
@@ -124,6 +137,14 @@ impl Envelope {
     }
 }
 
+fn hex_digest(bytes: &[u8]) -> String {
+    digest(&SHA256, bytes)
+        .as_ref()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 fn sha256_hex(text: &str) -> bool {
     text.len() == 64
         && text
@@ -168,11 +189,7 @@ mod tests {
             .envelope
             .validate("token_refresh", REFRESH_FINISH, origin, &issuer.to_string())
             .unwrap();
-        let rng = SystemRandom::new();
-        let der = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let key = SigningKey(
-            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_FIXED_SIGNING, der.as_ref(), &rng).unwrap(),
-        );
+        let key = SigningKey::fixture();
         let proof = key.sign(parsed.envelope).unwrap();
         assert_eq!(proof["challenge_id"], challenge["challenge_id"]);
         challenge["command_id"] = proof["command_id"].clone();

@@ -1,10 +1,12 @@
 import {receivedView} from "./agents-view.js";
 import {sections, ticketDetail} from "./detail-view.js";
 import {note, replace} from "./dom.js";
-import {mediaSummary, requestDetail} from "./inbox-view.js";
+import {mediaSummary, missingRequestNotices, requestDetail} from "./inbox-view.js";
 import {announce, showDetail, showList, ui} from "./layout.js";
 import {Lane, failureText, interrupted, settledFailure} from "./loader.js";
+import {ReadRefused} from "./read.js";
 import {paths, scopedKey} from "./routes.js";
+import {composer, requestArgs} from "./write-view.js";
 
 const placeholder = "Select a ticket, request or agent to see its details.";
 
@@ -22,6 +24,8 @@ export class DetailPane {
   data = null;
   message = null;
   received = null;
+  request = null;
+  missing = null;
 
   constructor(app) {
     this.app = app;
@@ -40,6 +44,8 @@ export class DetailPane {
     this.data = null;
     this.message = null;
     this.received = null;
+    this.request = null;
+    this.missing = null;
   }
 
   /** Paths displayed now; passive refresh re-reads these. */
@@ -87,6 +93,7 @@ export class DetailPane {
   /**
    * Read and render the selection. Resolves true when the pane shows a current result or a definite
    * refusal and false after a temporary failure; passive refreshes throw on temporary failures instead.
+   * A request that no longer exists is settled: the pane keeps this page's unconfirmed actions for it.
    */
   async load(mode) {
     const view = this.view;
@@ -101,7 +108,12 @@ export class DetailPane {
       if (this.view === view) this.#render(nodes, mode);
       return true;
     } catch (error) {
-      if (interrupted(error) || (mode === "passive" && !settledFailure(error))) throw error;
+      if (interrupted(error)) throw error;
+      if (this.#missingRequest(view, error)) {
+        this.#render(this.#missingNodes(), mode);
+        return true;
+      }
+      if (mode === "passive" && !settledFailure(error)) throw error;
       this.#render([note(failureText(error), "warning")], mode);
       return settledFailure(error) ? true : error;
     }
@@ -146,6 +158,7 @@ export class DetailPane {
       media: this.app.media(this.view.project),
       onSection: id => this.toggleSection(id),
       onMore: id => this.loadSection(id, true),
+      composer: () => this.#noteComposer(),
     });
   }
 
@@ -188,7 +201,83 @@ export class DetailPane {
   async #request(signal) {
     const {project, id} = this.view;
     const result = await this.app.reader.json(paths.request(project, id), "decodeRequestDetail", {project_id: project, parent_id: id}, signal);
-    return requestDetail(result.data.item, this.app);
+    this.request = result.data.item;
+    this.missing = null;
+    return requestDetail(this.request, this.#requestContext());
+  }
+
+  /** Record a request detail that answers 404 as settled; true when `error` is that refusal. */
+  #missingRequest(view, error) {
+    if (view.kind !== "request" || !(error instanceof ReadRefused) || error.status !== 404 || this.view !== view) return false;
+    this.request = null;
+    this.missing = failureText(error);
+    return true;
+  }
+
+  #missingNodes() {
+    const writes = this.app.writes;
+    const ctx = {writes, render: () => this.#repaint(), retry: formKey => this.#commit(formKey, render => writes.retry(formKey, render))};
+    return [note(this.missing, "warning"), ...missingRequestNotices(this.view.project, this.view.id, ctx)];
+  }
+
+  /** Repaint the current selection from page memory after a form change. */
+  #repaint() {
+    const kind = this.view?.kind;
+    if (kind === "ticket" && this.data) this.#render(this.#ticketNodes(), "passive");
+    if (kind === "request" && this.request) this.#render(requestDetail(this.request, this.#requestContext()), "passive");
+    else if (kind === "request" && this.missing) this.#render(this.#missingNodes(), "passive");
+    if (kind === "session") this.#render(this.#sessionNodes(), "passive");
+  }
+
+  /** Submit one owner command for the open selection, announce its outcome and re-read what it changed. */
+  #write(key, method, args) {
+    return this.#commit(key, render => this.app.writes.submit(key, method, this.view.project, args, render));
+  }
+
+  /** Run `send(render)` for form `key`, announce its outcome and re-read what a confirmed write changed. */
+  async #commit(key, send) {
+    const view = this.view;
+    const writes = this.app.writes;
+    const receipt = await send(() => { if (this.view === view) this.#repaint(); });
+    const message = writes.form(key).message;
+    if (message) this.app.notify(message);
+    if (receipt && this.view === view) {
+      const reads = [this.load("passive"), view.kind === "request" ? this.app.main.load("passive") : null];
+      await Promise.allSettled(reads.filter(Boolean));
+    }
+    return receipt;
+  }
+
+  #requestContext() {
+    const summary = this.request.summary;
+    const key = `request:${summary.project_id}:${summary.id}`;
+    return {
+      projectName: id => this.app.projectName(id),
+      writes: this.app.writes,
+      can: action => this.app.writes.allowed(summary.project_id, action),
+      render: () => this.#repaint(),
+      retry: formKey => this.#commit(formKey, render => this.app.writes.retry(formKey, render)),
+      answer: args => this.#write(`${key}:answer`, "human_request_answer", args),
+      snooze: snoozed => this.#write(`${key}:manage`, "human_request_snooze", requestArgs(summary, {snoozed})),
+      cancel: reason => this.#write(`${key}:manage`, "human_request_cancel", requestArgs(summary, reason ? {reason} : {})),
+    };
+  }
+
+  #noteComposer() {
+    const {project, id} = this.view;
+    if (!this.app.writes.allowed(project, "message_send")) return null;
+    const key = `note:${scopedKey(project, id)}`;
+    return composer({key, label: "Owner note", action: "Post note", writes: this.app.writes, render: () => this.#repaint(),
+      send: body => this.#write(key, "message_send", {task_id: id, body})});
+  }
+
+  #messageComposer() {
+    const {project, id} = this.view;
+    if (!this.app.writes.allowed(project, "message_send")) return null;
+    const key = `message:${scopedKey(project, id)}`;
+    return composer({key, label: "Message to this agent", action: "Send message", writes: this.app.writes,
+      render: () => this.#repaint(),
+      send: body => this.#write(key, "message_send", {recipient: {kind: "session", session_id: id}, body})});
   }
 
   async #session(signal) {
@@ -203,6 +292,7 @@ export class DetailPane {
     return receivedView(this.view.row, this.received ?? emptyPage(), {
       projectName: id => this.app.projectName(id),
       message: this.message,
+      composer: this.#messageComposer(),
       onMessage: row => this.openMessage(row),
       onCloseMessage: () => this.closeMessage(),
       onMore: () => this.moreReceived(),

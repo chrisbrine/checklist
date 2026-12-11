@@ -5,26 +5,7 @@ use checklist_store_runtime::identity::browser_protocol::{
 use checklist_store_runtime::identity::{BrowserBody, BrowserReadSpec, BrowserResponse};
 
 pub(super) fn routes(mut router: Router<BrowserApi>) -> Router<BrowserApi> {
-    for path in [
-        "/v1/tickets",
-        "/v1/projects/{p}",
-        "/v1/projects/{p}/tickets",
-        "/v1/projects/{p}/triages",
-        "/v1/projects/{p}/epics",
-        "/v1/projects/{p}/policy",
-        "/v1/projects/{p}/taxonomy",
-        "/v1/projects/{p}/tickets/{t}",
-        "/v1/projects/{p}/tickets/{t}/attempts",
-        "/v1/projects/{p}/tickets/{t}/review",
-        "/v1/projects/{p}/tickets/{t}/relations",
-        "/v1/projects/{p}/tickets/{t}/attachments",
-        "/v1/projects/{p}/history",
-        "/v1/workspace",
-        "/v1/projects/{p}/requests/{r}",
-        "/v1/agents",
-        "/v1/agents/roster",
-        "/v1/agents/{s}/received",
-    ] {
+    for path in super::routes::RICH_READ_PATHS {
         router = router.route(path, get(read));
     }
     router
@@ -33,7 +14,7 @@ pub(super) fn routes(mut router: Router<BrowserApi>) -> Router<BrowserApi> {
 async fn read(State(api): State<BrowserApi>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     match project(&api, &parts).await {
-        Ok(reply) => respond(&api, &parts.extensions, reply),
+        Ok(reply) => respond(api.respond, &parts.extensions, reply),
         Err(error) => reject(error),
     }
 }
@@ -42,25 +23,9 @@ async fn project(
     api: &BrowserApi,
     parts: &axum::http::request::Parts,
 ) -> Result<BrowserResponse, AuthError> {
-    if parts
-        .uri
-        .path_and_query()
-        .is_none_or(|target| target.as_str().len() > TARGET_BYTES)
-    {
-        return Err(Error::InvalidInput.into());
-    }
-    let path = ReadPath::recognize(parts.uri.path()).ok_or(Error::NotFound)?;
-    let Some(BrowserRoute::Read(_, capability)) =
-        BrowserRoute::recognize(&parts.method, parts.uri.path())
-    else {
-        return Err(Error::NotFound.into());
-    };
-    let input = ReadQuery::parse(path.kind, parts.uri.query()).map_err(|_| Error::InvalidInput)?;
+    let (path, input, capability) = read_target(parts, parts.uri.path())?;
     let request = api.reader(&parts.headers)?;
-    let validator = field(&parts.headers, header::IF_NONE_MATCH.as_str())
-        .ok()
-        .flatten()
-        .filter(|value| strong_etag(value));
+    let validator = validator(&parts.headers);
     let access = api.identity.project_access();
     if let Some(project) = path.project
         && path.kind == ReadKind::Tickets
@@ -86,14 +51,53 @@ async fn project(
         .await
 }
 
-fn respond(api: &BrowserApi, extensions: &Extensions, reply: BrowserResponse) -> Response {
+pub(super) fn read_target<'a>(
+    parts: &axum::http::request::Parts,
+    path: &'a str,
+) -> Result<
+    (
+        ReadPath<'a>,
+        ReadQuery,
+        checklist_domain::identity::BrowserCapability,
+    ),
+    AuthError,
+> {
+    if parts
+        .uri
+        .path_and_query()
+        .is_none_or(|target| target.as_str().len() > TARGET_BYTES)
+    {
+        return Err(Error::InvalidInput.into());
+    }
+    let read = ReadPath::recognize(path).ok_or(Error::NotFound)?;
+    let Some(BrowserRoute::Read(_, capability)) = BrowserRoute::recognize(&parts.method, path)
+    else {
+        return Err(Error::NotFound.into());
+    };
+    let query = ReadQuery::parse(read.kind, parts.uri.query()).map_err(|_| Error::InvalidInput)?;
+    Ok((read, query, capability))
+}
+
+pub(super) fn validator(headers: &HeaderMap) -> Option<&str> {
+    field(headers, header::IF_NONE_MATCH.as_str())
+        .ok()
+        .flatten()
+        .filter(|value| strong_etag(value))
+}
+
+pub(super) fn respond(
+    respond: ProjectResponse,
+    extensions: &Extensions,
+    reply: BrowserResponse,
+) -> Response {
     let mut response = if reply.not_modified {
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         match reply.body {
-            BrowserBody::Json(data) => (api.respond)(extensions, &data),
+            BrowserBody::Json(data) => respond(extensions, &data),
             BrowserBody::Text(text) => {
-                let mut response = text.into_response();
+                let mut response =
+                    ([(header::CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response();
                 response
                     .extensions_mut()
                     .insert(crate::base::BoundedRawOutput);

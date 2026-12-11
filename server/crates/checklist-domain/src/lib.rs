@@ -1,8 +1,6 @@
 //! Checklist domain rules and types.
 
-pub mod browser_media;
-pub mod browser_selector;
-pub mod json_input;
+pub use checklist_wire::{browser_media, browser_selector, browser_write, json_input, protocol};
 
 #[cfg(feature = "native")]
 pub mod catalog_rules;

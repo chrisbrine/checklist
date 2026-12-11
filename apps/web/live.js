@@ -291,7 +291,7 @@ export class Workspace {
 
   /** Visibility return or a restored page: recheck visible data without moving the live frontier. */
   recheck() {
-    if (!this.app.session.csrfToken || this.#running) return;
+    if (!this.app.session.active || this.#running) return;
     void this.#refreshVisible({all: true, changes: new Map()}).catch(error => {
       if (!interrupted(error)) this.app.status(failureText(error), true);
     });

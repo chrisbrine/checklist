@@ -2,10 +2,9 @@ use checklist_domain::identity::Digest;
 use checklist_store_core::Error;
 use checklist_store_projects::Fault;
 use serde_json::{Map, Value, json, value::RawValue};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 mod html;
-mod number;
 
 const MESSAGE_BYTES: usize = 262_144;
 
@@ -267,54 +266,8 @@ fn invalid(path: &str, reason: &str) -> Fault {
     Fault::Rule("INVALID_CONTENT", json!({"path":path,"reason":reason}))
 }
 
-/// Canonicalize the companion without losing the original numeric tokens.
-/// The command decoder checks unique keys before calling this function.
 pub fn canonical_content(value: &RawValue) -> Result<String, Error> {
-    let mut result = String::new();
-    canonical(value, &mut result).ok_or(Error::InvalidInput)?;
-    Ok(result)
-}
-
-fn canonical(value: &RawValue, out: &mut String) -> Option<()> {
-    let raw = value.get();
-    // All accepted v1 object fields have fixed ASCII names.
-    match raw.as_bytes().first()? {
-        b'{' => {
-            let map: BTreeMap<String, &RawValue> = serde_json::from_str(raw).ok()?;
-            out.push('{');
-            for (index, (key, value)) in map.into_iter().enumerate() {
-                if index != 0 {
-                    out.push(',');
-                }
-                out.push_str(
-                    &serde_json::to_string(&key).expect("serializing a string is infallible"),
-                );
-                out.push(':');
-                canonical(value, out)?;
-            }
-            out.push('}');
-        }
-        b'[' => {
-            let values: Vec<&RawValue> = serde_json::from_str(raw).ok()?;
-            out.push('[');
-            for (index, value) in values.into_iter().enumerate() {
-                if index != 0 {
-                    out.push(',');
-                }
-                canonical(value, out)?;
-            }
-            out.push(']');
-        }
-        b'-' | b'0'..=b'9' => out.push_str(&number::canonical(raw)?),
-        b'"' => {
-            let string: String = serde_json::from_str(raw).ok()?;
-            out.push_str(
-                &serde_json::to_string(&string).expect("serializing a string is infallible"),
-            );
-        }
-        _ => out.push_str(raw),
-    }
-    Some(())
+    Ok(checklist_domain::communication::rich_content::canonical_content(value)?)
 }
 
 fn html_block(

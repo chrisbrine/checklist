@@ -46,12 +46,35 @@ impl ProjectAccess<'_> {
         key: &CursorKey,
         spec: BrowserReadSpec<'_>,
     ) -> Result<BrowserResponse, AuthError> {
-        let (mut tx, reader) = self
+        let (tx, reader) = self
             .identity
             .browser_snapshot(&request.access, request.peer())
             .await?;
-        let mut scope = Scope::new(&reader, &spec)?;
-        let binding = json!([reader.binding(self.primary.identity()), request.session]);
+        self.rich_snapshot(tx, &reader, key, spec, &request.session)
+            .await
+    }
+
+    pub async fn owner_web_rich(
+        &self,
+        access: &str,
+        key: &CursorKey,
+        spec: BrowserReadSpec<'_>,
+    ) -> Result<BrowserResponse, AuthError> {
+        let (tx, reader) = self.identity.owner_web_snapshot(access).await?;
+        self.rich_snapshot(tx, &reader, key, spec, "owner_web")
+            .await
+    }
+
+    async fn rich_snapshot(
+        &self,
+        mut tx: Transaction<'static, Postgres>,
+        reader: &BrowserRead,
+        key: &CursorKey,
+        spec: BrowserReadSpec<'_>,
+        session: &str,
+    ) -> Result<BrowserResponse, AuthError> {
+        let mut scope = Scope::new(reader, &spec)?;
+        let binding = json!([reader.binding(self.primary.identity()), session]);
         let body = scope.read(&mut tx, key, &binding).await?;
         let etag = scope.validator(&mut tx, &binding, &body).await?;
         let not_modified = etag.is_some() && etag.as_deref() == spec.validator;

@@ -1,4 +1,6 @@
 mod enrollment;
+mod owner;
+pub use owner::{BrowserOwnerChallenge, BrowserOwnerIntent, BrowserOwnerSubmission};
 mod scope;
 
 pub use enrollment::{BrowserApproval, BrowserPairFinish, BrowserPairStart};
@@ -71,16 +73,26 @@ impl CredentialsStore {
         peer: &BrowserPeer<'_>,
     ) -> Result<Challenge, Error> {
         let challenge = self.new_challenge(db, spec).await?;
-        sqlx::query(
-            "UPDATE checklist.identity_challenge_bindings SET browser_session_digest=$2
-             WHERE challenge_id=$1",
+        bind_session(
+            db,
+            challenge.envelope.challenge_id,
+            Digest::canonical(&peer.session)?,
         )
-        .bind(challenge.envelope.challenge_id)
-        .bind(Digest::canonical(&peer.session)?.as_bytes())
-        .execute(db)
         .await?;
         Ok(challenge)
     }
+}
+
+async fn bind_session(db: &mut PgConnection, challenge: Uuid, digest: Digest) -> Result<(), Error> {
+    sqlx::query(
+        "UPDATE checklist.identity_challenge_bindings SET browser_session_digest=$2
+         WHERE challenge_id=$1",
+    )
+    .bind(challenge)
+    .bind(digest.as_bytes())
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 pub(crate) async fn check_challenge_session(
@@ -88,16 +100,21 @@ pub(crate) async fn check_challenge_session(
     challenge: Uuid,
     peer: &BrowserPeer<'_>,
 ) -> Result<(), Error> {
+    verify_session(db, challenge, Digest::canonical(&peer.session)?).await
+}
+
+async fn verify_session(
+    db: &mut PgConnection,
+    challenge: Uuid,
+    digest: Digest,
+) -> Result<(), Error> {
     let matched: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT FROM checklist.identity_challenge_bindings
          WHERE challenge_id=$1 AND browser_session_digest=$2)",
     )
     .bind(challenge)
-    .bind(Digest::canonical(&peer.session)?.as_bytes())
+    .bind(digest.as_bytes())
     .fetch_one(db)
     .await?;
-    if !matched {
-        return Err(Error::Unauthorized);
-    }
-    Ok(())
+    matched.then_some(()).ok_or(Error::Unauthorized)
 }

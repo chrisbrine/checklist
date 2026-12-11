@@ -26,7 +26,7 @@ public struct CommandReceipt: Sendable {
         let operation_id: String?
     }
 
-    init(reply: HTTPReply, id: String, enrollment: Bool = false, firstSend: Bool = false) throws {
+    package init(reply: HTTPReply, id: String, enrollment: Bool = false, firstSend: Bool = false) throws {
         try CanonicalJSON.validate(reply.body)
         let result = try JSONDecoder().decode(ResultFields.self, from: reply.body)
         guard result.command_id.opaqueID == id.opaqueID,
@@ -56,6 +56,15 @@ public struct CommandReceipt: Sendable {
 }
 
 extension ChecklistClient {
+    package func fetchCommandReply(_ id: String, fenceAuth: Bool = false) async throws -> HTTPReply {
+        let (bearer, stamp) = (try token(), authorityStamp)
+        guard binding?.scope != nil, id.isWireUUID else { throw binding?.scope == nil ? ClientError.pairingRequired : .invalidRequest }
+        let reply = try await http.exchange(http.request("GET", ["v1", "commands", id], token: bearer))
+        try checkStamp(stamp)
+        if fenceAuth && (reply.response.statusCode == 401 || (reply.response.statusCode == 403 && (try? CommandReceipt(reply: reply, id: id)) == nil)) { noteRefusal(reply.response.statusCode, project: nil); throw ClientError.revoked }
+        return reply
+    }
+
     func receiptUnavailable(
         _ reply: HTTPReply, record: Journal.Command, stamp: UUID, firstSend: Bool
     ) async -> ClientError {

@@ -8,10 +8,10 @@ use std::sync::Arc;
 use tokio::time::Instant;
 
 pub(crate) async fn dispatch(State(gateway): State<Arc<Gateway>>, request: Request) -> Response {
-    let (parts, _) = request.into_parts();
+    let (parts, body) = request.into_parts();
     let mut receipt = Receipt::new();
     let mut response = gateway
-        .handle(&parts, &mut receipt)
+        .handle(&parts, body, &mut receipt)
         .await
         .unwrap_or_else(IntoResponse::into_response);
     response.headers_mut().extend(

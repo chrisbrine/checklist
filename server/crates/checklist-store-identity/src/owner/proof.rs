@@ -10,12 +10,7 @@ impl CredentialsStore {
         grant_generation: Option<i64>,
     ) -> Result<(), Error> {
         let id = attempt.id.as_uuid();
-        let key = Digest::canonical(&(&subject.principal, id))?;
-        let lock = i64::from_be_bytes(key.as_bytes()[..8].try_into().expect("fixed digest"))
-            ^ 0x434c_4f57_4e45_5201;
-        sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock)
-            .execute(&mut *db)
-            .await?;
+        lock_owner_intent(db, &subject.principal, attempt.id).await?;
 
         let reserved = sqlx::query_scalar!(
             r#"SELECT EXISTS (SELECT FROM checklist.legacy_command_ids WHERE command_id=$1) AS "reserved!""#,
@@ -205,5 +200,19 @@ async fn insert_owner_proof(
     )
     .execute(db)
     .await?;
+    Ok(())
+}
+
+pub(crate) async fn lock_owner_intent(
+    db: &mut PgConnection,
+    principal: &str,
+    command_id: CommandId,
+) -> Result<(), Error> {
+    let key = Digest::canonical(&(principal, command_id.as_uuid()))?;
+    let lock = i64::from_be_bytes(key.as_bytes()[..8].try_into().expect("fixed digest"))
+        ^ 0x434c_4f57_4e45_5201;
+    sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock)
+        .execute(&mut *db)
+        .await?;
     Ok(())
 }

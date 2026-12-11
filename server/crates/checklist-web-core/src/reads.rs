@@ -1,4 +1,4 @@
-use checklist_domain::json_input::decode;
+use checklist_domain::{browser_write::BrowserAction, json_input::decode};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -27,6 +27,8 @@ struct Project {
     selector: String,
     name: String,
     tickets_readable: bool,
+    #[serde(default)]
+    writable_actions: Vec<BrowserAction>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -59,6 +61,13 @@ fn response<T: DeserializeOwned>(text: &str) -> Result<T> {
 
 fn validate_projects(projects: &[Project]) -> Result<()> {
     for project in projects {
+        if project
+            .writable_actions
+            .windows(2)
+            .any(|pair| pair[0] >= pair[1])
+        {
+            return Err("Invalid Checklist owner actions");
+        }
         if checklist_domain::browser_selector::encode(&project.id).as_deref()
             != Some(project.selector.as_str())
         {
@@ -126,7 +135,7 @@ mod tests {
         assert_eq!(
             projects(&body).unwrap(),
             format!(
-                r#"{{"projects":[{{"id":"proj.a","selector":"{selector}","name":"Checklist","tickets_readable":true}}]}}"#
+                r#"{{"projects":[{{"id":"proj.a","selector":"{selector}","name":"Checklist","tickets_readable":true,"writable_actions":[]}}]}}"#
             )
         );
         assert!(
@@ -135,6 +144,29 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn writable_actions_are_closed_and_preserved_in_both_projections() {
+        let project = serde_json::json!({
+            "id":"proj-a","selector":checklist_domain::browser_selector::encode("proj-a").unwrap(),
+            "name":"Checklist","tickets_readable":true,
+            "writable_actions":["human_request_answer","message_send"]
+        });
+        let mut body = serde_json::json!({
+            "data":{"projects":[project]},"events_covered":false,"event_cursor":null
+        });
+        for decode in [projects, bootstrap] {
+            let decoded: serde_json::Value =
+                serde_json::from_str(&decode(&body.to_string()).unwrap()).unwrap();
+            assert_eq!(
+                decoded["projects"][0]["writable_actions"],
+                body["data"]["projects"][0]["writable_actions"]
+            );
+        }
+        body["data"]["projects"][0]["writable_actions"] = serde_json::json!(["task_create"]);
+        assert!(projects(&body.to_string()).is_err());
+        assert!(bootstrap(&body.to_string()).is_err());
     }
 
     #[test]
@@ -147,7 +179,7 @@ mod tests {
         assert_eq!(
             parsed,
             serde_json::json!({
-                "projects": [{"id":"proj-a", "selector": selector, "name":"Checklist", "tickets_readable": true}],
+                "projects": [{"id":"proj-a", "selector": selector, "name":"Checklist", "tickets_readable": true, "writable_actions": []}],
                 "events_covered": true,
                 "event_cursor": "closed_cursor",
             })
@@ -160,7 +192,7 @@ mod tests {
         assert_eq!(
             parsed_partial,
             serde_json::json!({
-                "projects": [{"id":"proj-a", "selector": selector, "name":"Checklist", "tickets_readable": false}],
+                "projects": [{"id":"proj-a", "selector": selector, "name":"Checklist", "tickets_readable": false, "writable_actions": []}],
                 "events_covered": false,
                 "event_cursor": null,
             })

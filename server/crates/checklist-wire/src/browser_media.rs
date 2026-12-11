@@ -1,9 +1,9 @@
 //! Closed private wire types for browser-managed reads.
 
 use serde::{Deserialize, Serialize};
-#[cfg(feature = "native")]
+#[cfg(feature = "browser-media-wire")]
 use std::collections::BTreeMap;
-#[cfg(feature = "native")]
+#[cfg(feature = "browser-media-wire")]
 use uuid::Uuid;
 
 pub const RESOLVE: &str = "/v1/web/media/resolve";
@@ -105,7 +105,7 @@ pub struct Resolved {
     pub filename: String,
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "browser-media-wire")]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Transfer {
@@ -114,7 +114,7 @@ pub struct Transfer {
     pub expires_at: String,
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "browser-media-wire")]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lease {
@@ -137,7 +137,7 @@ pub struct Lease {
     pub release_secret: String,
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "browser-media-wire")]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Authority {

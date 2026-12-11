@@ -2,7 +2,7 @@ use super::Registry;
 use axum::http::Method;
 use checklist_api::base::target::path_matches;
 use checklist_api::object_routes::{OBJECT_GET_PATHS, OBJECT_POST_PATHS};
-use checklist_api::{agents, media_intake};
+use checklist_api::{agents, browser, media_intake};
 use std::{collections::BTreeMap, sync::OnceLock};
 
 macro_rules! route_manifest {
@@ -46,35 +46,26 @@ impl Registry {
             deployment_routes()
                 .unwrap_or_default()
                 .into_iter()
-                .filter(public_client_route)
+                .filter(|route| route.access == Access::Client)
                 .collect()
         });
-        let method = method.as_str();
+        let verb = method.as_str();
         let exact = routes
-            .binary_search_by(|route| (route.method, route.path.as_str()).cmp(&(method, raw_path)))
+            .binary_search_by(|route| (route.method, route.path.as_str()).cmp(&(verb, raw_path)))
             .is_ok_and(|index| !routes[index].path.contains('{'));
         exact
+            || browser::owner_web_route_allowed(method, raw_path)
             || routes.iter().any(|route| {
-                route.method == method
+                route.method == verb
                     && route.path.contains('{')
                     && path_matches(&route.path, raw_path)
             })
     }
 }
 
-fn public_client_route(route: &Route) -> bool {
-    route.access == Access::Client
-        && !matches!(
-            route.path.as_str(),
-            "/health/ready" | "/readyz" | "/metrics"
-        )
-        && !route.path.starts_with("/v1/host/hooks/")
-}
-
 fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     let mut pairs = BTreeMap::new();
-    let get_paths = [GET_PATHS, agents::GET_PATHS, OBJECT_GET_PATHS];
-    for path in get_paths.into_iter().flatten() {
+    for path in GET_PATHS.iter().copied().flatten() {
         insert(&mut pairs, "GET", path, Access::Client)?;
     }
     let post_paths = POST_PATHS.iter().chain(OBJECT_POST_PATHS).copied();
@@ -90,18 +81,12 @@ fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
     for path in ["/health/ready", "/readyz", "/metrics"] {
         insert(&mut pairs, "GET", path, Access::Operator)?;
     }
-    insert(
-        &mut pairs,
-        "POST",
-        "/v1/host/hooks/codex/confirm",
-        Access::ShimPrivate,
-    )?;
-    insert(
-        &mut pairs,
-        "GET",
-        "/v1/host/hooks/codex/pickup",
-        Access::ShimPrivate,
-    )?;
+    for (method, path) in [
+        ("POST", "/v1/host/hooks/codex/confirm"),
+        ("GET", "/v1/host/hooks/codex/pickup"),
+    ] {
+        insert(&mut pairs, method, path, Access::ShimPrivate)?;
+    }
     Ok(pairs
         .into_iter()
         .map(|((method, path), access)| Route {
@@ -212,7 +197,14 @@ fn insert(
     }
     Ok(())
 }
-const GET_PATHS: &[&str] = &[
+const GET_PATHS: &[&[&str]] = &[
+    CLIENT_GET_PATHS,
+    agents::GET_PATHS,
+    OBJECT_GET_PATHS,
+    browser::OWNER_WEB_GET_PATHS,
+];
+
+const CLIENT_GET_PATHS: &[&str] = &[
     "/health/live",
     "/healthz",
     "/v1/service",
@@ -304,6 +296,32 @@ mod route_tests {
     use super::*;
 
     #[test]
+    fn browser_route_table_keeps_owner_web_reads_on_the_native_listener() {
+        let templates = browser::OWNER_WEB_GET_PATHS;
+        assert_eq!(templates.len(), 20);
+        let selector = checklist_domain::browser_selector::encode(&"a".repeat(512)).unwrap();
+        for template in templates {
+            let path = template
+                .replace("{p}", &selector)
+                .replace("{t}", "ticket")
+                .replace("{r}", "request")
+                .replace("{s}", "session");
+            assert!(
+                Registry::client_protected_route(&Method::GET, &path),
+                "{path}"
+            );
+            assert!(
+                !Registry::browser_route_allowed(&Method::GET, &path),
+                "{path}"
+            );
+            assert!(
+                Registry::browser_route_forbidden(&Method::GET, &path),
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
     fn project_icon_lease_is_a_public_get_in_the_generated_manifest() {
         let mut leases = deployment_routes()
             .unwrap()
@@ -324,7 +342,7 @@ mod route_tests {
             let (method, sample) = route.sample_request("id-123");
             assert_eq!(
                 Registry::client_route_allowed(&method, &sample),
-                public_client_route(&route),
+                route.access == Access::Client,
                 "{method} {sample}",
             );
             assert!(!Registry::client_route_allowed(&Method::HEAD, &sample));

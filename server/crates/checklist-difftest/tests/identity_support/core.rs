@@ -334,7 +334,7 @@ impl Key {
         self.sign_bytes(&envelope.message().expect("canonical message"))
     }
 
-    fn sign_bytes(&self, bytes: &[u8]) -> String {
+    pub fn sign_bytes(&self, bytes: &[u8]) -> String {
         encode_secret(
             self.0
                 .sign(&SystemRandom::new(), bytes)

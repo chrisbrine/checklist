@@ -127,9 +127,9 @@ private final class SessionPolicy: NSObject, URLSessionTaskDelegate, Sendable {
     }
 }
 
-struct HTTPReply: Sendable {
-    let response: HTTPURLResponse
-    let body: Data
+package struct HTTPReply: Sendable {
+    package let response: HTTPURLResponse
+    package let body: Data
 
     var noStore: Bool {
         response.value(forHTTPHeaderField: "Cache-Control")?.lowercased().split(separator: ",")
@@ -201,7 +201,7 @@ struct HTTPS: Sendable {
         }) else { throw ClientError.invalidRequest }
         var components = URLComponents(string: origin.description)!
         components.path = "/" + path.joined(separator: "/")
-        if !query.isEmpty { components.queryItems = query }
+        if !query.isEmpty { components.queryItems = query; components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B") }
         guard let url = components.url, url.absoluteString.utf8.count <= 16_384 else {
             throw ClientError.invalidRequest
         }

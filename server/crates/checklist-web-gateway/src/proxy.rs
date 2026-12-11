@@ -1,5 +1,6 @@
 mod dispatch;
 mod media;
+mod owner;
 mod page;
 pub(crate) use dispatch::{Receipt, dispatch};
 pub(crate) use media::OBJECT_AUTHORITY;
@@ -57,7 +58,12 @@ impl Gateway {
         })
     }
 
-    async fn handle(&self, request: &Parts, receipt: &mut Receipt) -> Result<Response, StatusCode> {
+    async fn handle(
+        &self,
+        request: &Parts,
+        body: Body,
+        receipt: &mut Receipt,
+    ) -> Result<Response, StatusCode> {
         admission::edge(&request.headers, &self.config, &self.edge)?;
         if self.stopping.is_cancelled() {
             return Err(UNAVAILABLE);
@@ -72,6 +78,13 @@ impl Gateway {
         if request.uri.path().starts_with(media::PREFIX) {
             receipt.route = "media";
             return self.serve_media(request, receipt).await;
+        }
+        if request.method == Method::POST
+            && let Some(action) =
+                checklist_domain::browser_write::BrowserAction::path(request.uri.path())
+        {
+            receipt.route = "owner-write";
+            return Ok(self.owner_write(request, body, action, receipt).await);
         }
         let read = admission::read(
             &request.method,
@@ -103,32 +116,6 @@ impl Gateway {
         Ok(StatusCode::NO_CONTENT.into_response())
     }
 
-    async fn verify_upstream(&self) -> Result<(), StatusCode> {
-        let access = self
-            .identity
-            .access(&self.api)
-            .await
-            .map_err(|_| UNAVAILABLE)?;
-        let probe_id = crate::wire::random::<16>().map_err(|_| UNAVAILABLE)?;
-        let read = ReadRequest {
-            route: Route::Projects,
-            path: "/v1/projects",
-            query: Vec::new(),
-            cookie: None,
-            last_event_id: None,
-            validator: None,
-            byte_limit: upstream::PAGE_BYTES,
-            received_text: false,
-        };
-        let reply = self.send(&read, &probe_id, &access).await?;
-        if reply.status() != StatusCode::OK
-            || !upstream::content_type(reply.headers(), "application/json")
-        {
-            return Err(UNAVAILABLE);
-        }
-        Ok(())
-    }
-
     fn establish(
         &self,
         cookie: Option<&str>,
@@ -154,7 +141,15 @@ impl Gateway {
         session: Arc<Session>,
         receipt: &mut Receipt,
     ) -> Result<Response, StatusCode> {
-        let call = self.fetch_page(&read, &session, receipt);
+        self.session_call(&session, self.fetch_page(&read, &session, receipt))
+            .await
+    }
+
+    async fn session_call<T>(
+        &self,
+        session: &Session,
+        call: impl std::future::Future<Output = Result<T, StatusCode>>,
+    ) -> Result<T, StatusCode> {
         tokio::select! {
             biased;
             _ = self.stopping.cancelled() => Err(UNAVAILABLE),

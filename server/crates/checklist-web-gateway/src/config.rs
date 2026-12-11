@@ -20,6 +20,10 @@ pub(crate) struct Config {
     pub(crate) expected_browser_host: String,
     pub(crate) expected_browser_origin: String,
     pub(crate) expected_login: String,
+    #[serde(default)]
+    pub(crate) allow_owner_writes: bool,
+    #[cfg(feature = "difftest-fixture")]
+    pub(crate) fixture_api_origin: Option<String>,
     pub(crate) api_dial_addr: SocketAddr,
     pub(crate) api_sni_host: String,
     pub(crate) api_authority: String,
@@ -50,7 +54,7 @@ impl Config {
         if !browser_host(&self.expected_browser_host)
             || !dns_host(&self.api_sni_host)
             || self.expected_browser_origin != format!("https://{}", self.expected_browser_host)
-            || self.api_authority != format!("{}:8443", self.api_sni_host)
+            || self.api_authority != format!("{}:{}", self.api_sni_host, self.api_dial_addr.port())
         {
             return Err(Failure("invalid configured HTTPS origin"));
         }
@@ -79,6 +83,10 @@ impl Config {
     }
 
     fn validate_bridge(&self) -> Result<()> {
+        #[cfg(feature = "difftest-fixture")]
+        if self.fixture_api_origin.is_some() {
+            return self.validate_fixture_bridge();
+        }
         if !bridge_ip(self.listen_addr.ip())
             || !bridge_ip(self.caddy_peer_ip)
             || !bridge_ip(self.api_dial_addr.ip())
@@ -87,6 +95,28 @@ impl Config {
             || self.api_dial_addr.port() != 8443
         {
             return Err(Failure("invalid private bridge address"));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "difftest-fixture")]
+    fn validate_fixture_bridge(&self) -> Result<()> {
+        let addresses = [
+            self.listen_addr.ip(),
+            self.caddy_peer_ip,
+            self.api_dial_addr.ip(),
+        ];
+        if !addresses
+            .iter()
+            .all(|ip| matches!(ip, IpAddr::V4(ip) if ip.is_loopback()))
+            || addresses[0] == addresses[1]
+            || addresses[0] == addresses[2]
+            || addresses[1] == addresses[2]
+            || self.listen_addr.port() == 0
+            || self.api_dial_addr.port() == 0
+            || self.object_server_addr.is_some()
+        {
+            return Err(Failure("invalid loopback fixture bridge"));
         }
         Ok(())
     }

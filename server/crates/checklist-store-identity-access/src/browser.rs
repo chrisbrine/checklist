@@ -1,11 +1,12 @@
 mod operator;
+mod owner;
+mod owner_web;
+mod scope;
 
 use crate::{AuthError, IdentityService};
-use checklist_domain::identity::{Audience, BrowserCapability, browser_capabilities_valid};
+use checklist_domain::identity::{Audience, BrowserCapability};
 use checklist_store_core::{Error, Identity, Lane};
-use checklist_store_identity_service::activity::{
-    ActivityRequest, ActivitySubject, AuthorizeActivity, Coverage,
-};
+use checklist_store_identity_service::activity::{ActivityRequest, AuthorizeActivity, Coverage};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -15,6 +16,8 @@ use std::{
 };
 
 pub use checklist_store_identity::browser::BrowserPeer;
+use scope::browser_grants;
+pub use scope::coverage;
 
 #[derive(Serialize)]
 pub struct BrowserProjectGrant {
@@ -23,10 +26,11 @@ pub struct BrowserProjectGrant {
     pub capabilities: Vec<BrowserCapability>,
 }
 
-/// Only browser token verification with the matching gateway headers can
-/// produce this scope. It cannot become a native Subject or Caller.
+/// Scope for browser DTO projections, verified against the request audience.
 pub struct BrowserRead {
+    audience: Audience,
     id: String,
+    principal: String,
     generation: i64,
     epoch: i64,
     family_id: uuid::Uuid,
@@ -71,7 +75,7 @@ impl BrowserRead {
             identity.server_id,
             identity.incarnation,
             self.epoch,
-            Audience::Browser,
+            self.audience,
             self.id,
             self.generation,
             self.grants
@@ -154,48 +158,15 @@ impl IdentityService {
             .await?;
         let grants = browser_grants(db, &identity.id).await?;
         Ok(BrowserRead {
+            audience: Audience::Browser,
             id: identity.id,
+            principal: identity.principal,
             generation: identity.generation,
             epoch,
             family_id,
             grants,
         })
     }
-}
-
-async fn browser_grants(
-    db: &mut PgConnection,
-    issuer: &str,
-) -> Result<Vec<BrowserProjectGrant>, AuthError> {
-    let rows: Vec<(String, i64, Option<String>, Value)> = sqlx::query_as(
-        "SELECT g.project_id::text,g.generation::bigint,g.workspace_id::text,g.capabilities::jsonb
-         FROM checklist.project_grants g JOIN checklist.projects p ON p.id=g.project_id
-         WHERE g.issuer_id=$1 AND g.revoked_at IS NULL AND NOT p.archived ORDER BY g.project_id LIMIT 33",
-    )
-    .bind(issuer)
-    .fetch_all(db)
-    .await?;
-    if rows.len() > 32 {
-        return Err(Error::Unauthorized.into());
-    }
-    rows.into_iter().map(decode_grant).collect()
-}
-
-fn decode_grant(
-    (project_id, generation, workspace, encoded): (String, i64, Option<String>, Value),
-) -> Result<BrowserProjectGrant, AuthError> {
-    let capabilities: Vec<_> = serde_json::from_value(encoded).map_err(|_| Error::Unauthorized)?;
-    if workspace.is_some()
-        || !browser_capabilities_valid(&capabilities)
-        || capabilities.windows(2).any(|pair| pair[0] >= pair[1])
-    {
-        return Err(Error::Unauthorized.into());
-    }
-    Ok(BrowserProjectGrant {
-        project_id,
-        generation,
-        capabilities,
-    })
 }
 
 #[derive(Clone)]
@@ -276,38 +247,4 @@ impl AuthorizeActivity for BrowserActivity {
         let reader = self.reader(db).await?;
         coverage(&reader, self.project.as_deref(), true)
     }
-}
-
-pub fn coverage(
-    reader: &BrowserRead,
-    project: Option<&str>,
-    required: bool,
-) -> Result<Coverage, Error> {
-    if let Some(id) = project {
-        reader.require(id, BrowserCapability::EventsRead)?;
-    }
-    let scope: Vec<_> = reader
-        .grants()
-        .iter()
-        .filter(|grant| project.is_none_or(|id| grant.project_id == id))
-        .filter(|grant| grant.capabilities.contains(&BrowserCapability::EventsRead))
-        .map(|grant| {
-            (
-                grant.project_id.clone(),
-                grant.generation,
-                grant.capabilities.clone(),
-            )
-        })
-        .collect();
-    if required && scope.is_empty() {
-        return Err(Error::Unauthorized);
-    }
-    let subject = ActivitySubject {
-        audience: Audience::Browser,
-        id: reader.issuer_id().to_owned(),
-        principal: reader.issuer_id().to_owned(),
-        generation: reader.generation(),
-        epoch: reader.epoch(),
-    };
-    Coverage::browser(subject, scope, project)
 }

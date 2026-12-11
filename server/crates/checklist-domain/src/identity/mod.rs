@@ -5,6 +5,7 @@ mod binding;
 mod browser;
 mod proof;
 
+pub use crate::browser_write::ProofKind;
 pub use attestation::{AttestationError, Attestor, Installation};
 pub use binding::{
     Audience, BrokerBinding, ConversationProofTarget, EnrollmentPurpose, EnrollmentTarget,

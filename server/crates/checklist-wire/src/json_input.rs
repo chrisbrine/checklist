@@ -4,7 +4,7 @@ use serde::{
     Deserialize, Deserializer,
     de::{Error, MapAccess, SeqAccess, Visitor},
 };
-use std::{borrow::Cow, fmt};
+use std::{borrow::Cow, collections::BTreeSet, fmt};
 
 pub mod mcp;
 
@@ -17,12 +17,21 @@ pub struct JsonSyntax;
 impl<'de> Deserialize<'de> for JsonSyntax {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         // The ordinary string decoder checks Unicode escapes and surrogate pairs.
-        deserializer.deserialize_any(SyntaxVisitor)
+        deserializer.deserialize_any(SyntaxVisitor::<false>)
     }
 }
-struct SyntaxVisitor;
+struct SyntaxVisitor<const UNIQUE: bool>;
+struct Syntax<const UNIQUE: bool>;
 
-impl<'de> Visitor<'de> for SyntaxVisitor {
+impl<'de, const UNIQUE: bool> Deserialize<'de> for Syntax<UNIQUE> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer
+            .deserialize_any(SyntaxVisitor::<UNIQUE>)
+            .map(|_| Self)
+    }
+}
+
+impl<'de, const UNIQUE: bool> Visitor<'de> for SyntaxVisitor<UNIQUE> {
     type Value = JsonSyntax;
 
     fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -57,23 +66,43 @@ impl<'de> Visitor<'de> for SyntaxVisitor {
     }
 
     fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<JsonSyntax>()?.is_some() {}
+        while seq.next_element::<Syntax<UNIQUE>>()?.is_some() {}
         Ok(JsonSyntax)
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
         match map.next_key::<JsonKey<'_>>()? {
-            Some(JsonKey::Number) => {
-                let text = map.next_value::<String>()?;
-                finite_number::<A::Error>(&text)?;
-                return Ok(JsonSyntax);
-            }
-            Some(JsonKey::Object(_)) => map.next_value::<JsonSyntax>()?,
-            None => return Ok(JsonSyntax),
-        };
-        while map.next_entry::<ObjectKey<'_>, JsonSyntax>()?.is_some() {}
+            Some(JsonKey::Number) => finite_number::<A::Error>(&map.next_value::<String>()?)?,
+            Some(JsonKey::Object(key)) => visit_object::<A, UNIQUE>(map, key)?,
+            None => {}
+        }
         Ok(JsonSyntax)
     }
+}
+
+fn visit_object<'de, A: MapAccess<'de>, const UNIQUE: bool>(
+    mut map: A,
+    first: Cow<'de, str>,
+) -> Result<(), A::Error> {
+    let mut keys = BTreeSet::new();
+    if UNIQUE {
+        keys.insert(first);
+    }
+    map.next_value::<Syntax<UNIQUE>>()?;
+    while let Some((ObjectKey(key), _)) = map.next_entry::<ObjectKey<'_>, Syntax<UNIQUE>>()? {
+        check_unique::<A::Error, UNIQUE>(&mut keys, key)?;
+    }
+    Ok(())
+}
+
+fn check_unique<'de, E: Error, const UNIQUE: bool>(
+    keys: &mut BTreeSet<Cow<'de, str>>,
+    key: Cow<'de, str>,
+) -> Result<(), E> {
+    if UNIQUE && !keys.insert(key) {
+        return Err(E::custom("duplicate JSON object key"));
+    }
+    Ok(())
 }
 
 /// Distinguishes actual object keys from serde_json's arbitrary-precision number token.
@@ -146,6 +175,12 @@ fn checked_key<E: Error>(key: Cow<'_, str>) -> Result<ObjectKey<'_>, E> {
 
 pub fn decode<'a, T: Deserialize<'a>>(input: &'a [u8]) -> serde_json::Result<T> {
     serde_json::from_slice::<JsonSyntax>(input)?;
+    serde_json::from_slice(input)
+}
+
+/// Decode a closed request after rejecting duplicate keys at every depth.
+pub fn decode_unique<'a, T: Deserialize<'a>>(input: &'a [u8]) -> serde_json::Result<T> {
+    serde_json::from_slice::<Syntax<true>>(input)?;
     serde_json::from_slice(input)
 }
 

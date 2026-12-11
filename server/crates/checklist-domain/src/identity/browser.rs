@@ -1,3 +1,4 @@
+use crate::browser_write::BrowserAction;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use uuid::Uuid;
@@ -8,11 +9,38 @@ pub enum BrowserCapability {
     AgentsRead,
     EpicsRead,
     EventsRead,
+    HumanRequestAnswer,
+    HumanRequestCancel,
+    HumanRequestSnooze,
     MediaRead,
+    MessageSend,
     NeedsYouRead,
     ProjectsRead,
     TicketDetailRead,
     TicketsRead,
+}
+
+impl BrowserCapability {
+    fn for_write(action: BrowserAction) -> Self {
+        match action {
+            BrowserAction::HumanRequestAnswer => Self::HumanRequestAnswer,
+            BrowserAction::HumanRequestCancel => Self::HumanRequestCancel,
+            BrowserAction::HumanRequestSnooze => Self::HumanRequestSnooze,
+            BrowserAction::MessageSend => Self::MessageSend,
+        }
+    }
+
+    pub fn allows_write(capabilities: &[Self], action: BrowserAction) -> bool {
+        capabilities.contains(&Self::ProjectsRead)
+            && capabilities.contains(&Self::for_write(action))
+            && match action {
+                BrowserAction::MessageSend => {
+                    capabilities.contains(&Self::TicketDetailRead)
+                        || capabilities.contains(&Self::AgentsRead)
+                }
+                _ => capabilities.contains(&Self::NeedsYouRead),
+            }
+    }
 }
 
 pub fn browser_capabilities_valid(capabilities: &[BrowserCapability]) -> bool {

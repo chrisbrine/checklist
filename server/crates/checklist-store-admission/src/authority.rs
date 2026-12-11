@@ -5,6 +5,7 @@ use uuid::Uuid;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IssuerKind {
     OwnerDevice,
+    BrowserReader,
     AgentSession,
     Machine,
 }
@@ -13,6 +14,7 @@ impl IssuerKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::OwnerDevice => "owner_device",
+            Self::BrowserReader => "browser_reader",
             Self::AgentSession => "agent_session",
             Self::Machine => "machine",
         }
@@ -263,12 +265,13 @@ pub async fn check_caller(
     if epoch != authority_epoch {
         return Err(Error::Unauthorized);
     }
+    let issuer_principal = issuer_principal(kind, scope, id, caller.principal())?;
     let issuer = sqlx::query!(
         "SELECT 1 AS allowed FROM checklist.issuer_bindings
          WHERE id = $1 AND principal = $2 AND kind = $3 AND generation = $4 AND revoked_at IS NULL
          FOR SHARE",
         id,
-        caller.principal(),
+        issuer_principal,
         kind.as_str(),
         generation
     )
@@ -279,6 +282,22 @@ pub async fn check_caller(
     }
     check_project_grant(db, id, scope).await?;
     Ok(())
+}
+
+fn issuer_principal<'a>(
+    kind: IssuerKind,
+    scope: Scope<'_>,
+    id: &'a str,
+    principal: &'a str,
+) -> Result<&'a str, Error> {
+    if kind == IssuerKind::BrowserReader && scope.project().is_none() {
+        return Err(Error::Unauthorized);
+    }
+    Ok(if kind == IssuerKind::BrowserReader {
+        id
+    } else {
+        principal
+    })
 }
 
 async fn check_project_grant(

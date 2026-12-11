@@ -43,6 +43,14 @@ impl Http {
     }
 
     pub async fn with_objects(f: &Fixture, objects: Option<ObjectServices>) -> (Self, Running) {
+        Self::with_options(f, objects, false).await
+    }
+
+    pub async fn with_options(
+        f: &Fixture,
+        objects: Option<ObjectServices>,
+        owner_writes: bool,
+    ) -> (Self, Running) {
         let socket = TcpListener::bind((SERVER, 0)).await.unwrap();
         let address = socket.local_addr().unwrap();
         let certificate = rcgen::generate_simple_self_signed(vec![API_HOST.to_owned()]).unwrap();
@@ -60,7 +68,12 @@ impl Http {
         let registry = fixture_registry(f, objects);
         let server = tokio::spawn(async move {
             checklist_server::base::serve_browser_ingress_fixture(
-                socket, tls, registry, GATEWAY, wakes,
+                socket,
+                tls,
+                registry,
+                GATEWAY,
+                wakes,
+                owner_writes,
             )
             .await
             .unwrap();

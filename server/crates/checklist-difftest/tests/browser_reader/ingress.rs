@@ -117,7 +117,7 @@ async fn assert_reader(http: &Http, reader: &Reader) {
     let projects = body(request("/v1/projects")).await;
     assert_eq!(
         projects["data"]["projects"],
-        json!([{"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":true}])
+        json!([{"id":PROJECT,"selector":project_sel,"name":PROJECT,"tickets_readable":true,"writable_actions":[]}])
     );
     let bootstrap = body(request("/v1/workspace/bootstrap")).await;
     assert_eq!(bootstrap["data"], projects["data"]);

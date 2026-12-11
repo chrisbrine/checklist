@@ -1,80 +1,20 @@
 import assert from "node:assert/strict";
-import {existsSync, readFileSync, readdirSync, statSync} from "node:fs";
-import {join, resolve} from "node:path";
 import {test} from "node:test";
-import {fileURLToPath, pathToFileURL} from "node:url";
+import {installDom} from "./testing/fake-dom.js";
+import {loadWebCore} from "./testing/web-core.js";
 import {LiveFrontier, Workspace, affects} from "./live.js";
 import {Lane, failureText} from "./loader.js";
 import {AccessRequired, ReadRefused} from "./read.js";
 import {describe, paths, projectSelector, scopedKey} from "./routes.js";
 import {arrange, ticketSections} from "./tickets-view.js";
 
-/** Just enough of the DOM for the text-only renderers and the page wipe. */
-class FakeNode {
-  childNodes = [];
-  parentNode = null;
-  dataset = {};
-  attributes = new Map();
-  classes = new Set();
-  listeners = new Map();
-  text = "";
-  hidden = false;
-  classList = {toggle: (name, on) => (on ? this.classes.add(name) : this.classes.delete(name))};
-  constructor(tag) { this.tagName = tag.toUpperCase(); }
-  set className(value) { this.classes = new Set(value.split(" ")); }
-  get textContent() { return this.text + this.childNodes.map(node => node.textContent).join(""); }
-  set textContent(value) { this.replaceChildren(); this.text = String(value); }
-  get isConnected() { return true; }
-  setAttribute(name, value) { this.attributes.set(name, value); }
-  getAttribute(name) { return this.attributes.get(name) ?? null; }
-  removeAttribute(name) { this.attributes.delete(name); }
-  addEventListener(type, listener) { this.listeners.set(type, [...(this.listeners.get(type) ?? []), listener]); }
-  append(...nodes) { for (const node of nodes) { node.remove(); node.parentNode = this; this.childNodes.push(node); } }
-  replaceChildren(...nodes) { for (const node of [...this.childNodes]) node.remove(); this.text = ""; this.append(...nodes); }
-  remove() { this.parentNode?.childNodes.splice(this.parentNode.childNodes.indexOf(this), 1); this.parentNode = null; }
-  focus() { globalThis.document.activeElement = this; }
-  closest() { return null; }
-  contains(node) { return node === this || this.childNodes.some(child => child.contains(node)); }
-  querySelectorAll(selector) {
-    const all = this.childNodes.flatMap(node => [node, ...node.querySelectorAll("*")]);
-    const keyed = /^\[data-key="(.*)"\]$/.exec(selector)?.[1];
-    if (selector === "*") return all;
-    if (keyed !== undefined) return all.filter(node => node.dataset.key === keyed);
-    return all.filter(node => selector.toUpperCase().split(", ").includes(node.tagName));
-  }
-  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
-}
-const elements = new Map();
-globalThis.document = {
-  activeElement: null, scrollingElement: {scrollTop: 0}, createElement: tag => new FakeNode(tag),
-  getElementById: id => elements.get(id) ?? elements.set(id, new FakeNode("div")).get(id),
-};
-globalThis.window = {matchMedia: () => ({matches: false}), requestAnimationFrame: run => run(), scrollTo() {}, scrollY: 0};
-globalThis.CSS = {escape: value => value};
+installDom();
 const {App} = await import("./app.js");
 const {ticketToolbar} = await import("./filters-view.js");
 const {ui} = await import("./layout.js");
 const {reviewRows} = await import("./detail-view.js");
 
-/** The newest package from apps/web/build.sh, or CHECKLIST_WEB_PACKAGE when set. */
-function packageDirectory() {
-  if (process.env.CHECKLIST_WEB_PACKAGE) return process.env.CHECKLIST_WEB_PACKAGE;
-  const server = resolve(fileURLToPath(new URL("../../server", import.meta.url)));
-  const target = resolve(server, process.env.CARGO_TARGET_DIR ?? "target");
-  const root = join(target, "wasm32-unknown-unknown", "web-packages");
-  if (!existsSync(root)) return null;
-  const built = readdirSync(root).filter(name => !name.startsWith(".")).map(name => join(root, name))
-    .filter(directory => existsSync(join(directory, "checklist_web_core.js")));
-  return built.sort((a, b) => statSync(b).mtimeMs - statSync(a).mtimeMs)[0] ?? null;
-}
-
-const directory = packageDirectory();
-const skip = directory ? false : "run apps/web/build.sh first to produce the WebAssembly package";
-let core;
-if (directory) {
-  core = await import(pathToFileURL(join(directory, "checklist_web_core.js")).href);
-  core.initSync({module: readFileSync(join(directory, "checklist_web_core_bg.wasm"))});
-}
+const {core, skip} = await loadWebCore();
 
 const project = "project";
 const digest = "a".repeat(64);
@@ -165,7 +105,8 @@ test("every Milestone 2 WebAssembly decoder accepts its scoped projection and dr
     assert.ok(JSON.parse(decoded), name);
   }
   const exported = Object.keys(core).filter(name => name.startsWith("decode"));
-  const covered = new Set([...cases.map(([name]) => name), "decodeChange", "decodeBootstrap", "decodeProjects", "decodeTickets"]);
+  const covered = new Set([...cases.map(([name]) => name), "decodeChange", "decodeBootstrap", "decodeProjects", "decodeTickets",
+    "decodeCommandReceipt"]);
   assert.deepEqual(exported.filter(name => !covered.has(name)), []);
 });
 

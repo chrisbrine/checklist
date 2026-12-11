@@ -3,6 +3,9 @@
 #[cfg(any(target_arch = "wasm32", test))]
 mod reads;
 
+#[cfg(any(target_arch = "wasm32", test))]
+mod owner;
+
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsError;
 
@@ -34,4 +37,11 @@ mod rich;
 pub use rich::*;
 
 #[cfg(any(target_arch = "wasm32", test))]
-pub mod protocol;
+pub use checklist_domain::protocol;
+
+/// Decode an owner write receipt for the selected project, method and command ID.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = decodeCommandReceipt)]
+pub fn decode_command_receipt(body: &str, scope: &str) -> Result<String, JsError> {
+    owner::decode(body, scope).map_err(JsError::new)
+}

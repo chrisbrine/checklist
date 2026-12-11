@@ -1,5 +1,5 @@
 use super::{MAX_ROWS, ReadKind, TARGET_BYTES, View, id_valid};
-use checklist_domain::{browser_selector, json_input};
+use crate::{browser_selector, json_input};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 

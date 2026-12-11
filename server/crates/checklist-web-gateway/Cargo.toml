@@ -4,8 +4,11 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 
+[features]
+difftest-fixture = []
+
 [dependencies]
-checklist-domain = { path = "../checklist-domain", default-features = false }
+checklist-domain = { path = "../checklist-domain" }
 axum.workspace = true
 base64.workspace = true
 clap.workspace = true

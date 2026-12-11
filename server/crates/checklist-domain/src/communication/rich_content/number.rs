@@ -55,7 +55,11 @@ fn decimal(negative: bool, whole: &str, fraction: &str, exponent: i32) -> Option
     i8::try_from(scale).ok()?;
     let scale = i8::try_from(scale + exponent).ok()?;
 
-    let digits = digits[..retained].trim_start_matches('0');
+    format_decimal(negative, &digits[..retained], scale)
+}
+
+fn format_decimal(negative: bool, digits: &str, scale: i8) -> Option<String> {
+    let digits = digits.trim_start_matches('0');
     if digits.is_empty() {
         return Some("0".into());
     }

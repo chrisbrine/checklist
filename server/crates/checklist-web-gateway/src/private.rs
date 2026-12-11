@@ -14,6 +14,15 @@ pub(crate) struct Volume {
 }
 
 impl Volume {
+    #[cfg(test)]
+    pub(crate) fn fixture() -> Self {
+        Self {
+            dir: PathBuf::new(),
+            directory: File::open("/dev/null").unwrap(),
+            _lock: File::open("/dev/null").unwrap(),
+        }
+    }
+
     pub(crate) fn open(dir: &Path) -> Result<Self> {
         if let Err(error) = DirBuilder::new().mode(0o700).create(dir)
             && error.kind() != ErrorKind::AlreadyExists

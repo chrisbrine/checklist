@@ -1,0 +1,115 @@
+import assert from "node:assert/strict";
+import {test} from "node:test";
+import {WebHost, useHost} from "./host.js";
+import {projectSelector} from "./routes.js";
+import {installDom} from "./testing/fake-dom.js";
+import {loadWebCore} from "./testing/web-core.js";
+
+/*
+ * Needs You request detail through the real App, DetailPane, owner writes and WebAssembly decoders: an
+ * unconfirmed action keeps its exact Retry/Discard choice across refreshes that remove the request or its
+ * eligibility.
+ */
+installDom();
+const {App} = await import("./app.js");
+const {ui} = await import("./layout.js");
+const {core, skip} = await loadWebCore();
+
+const project = "project";
+const digest = "a".repeat(64);
+const wrap = data => JSON.stringify({data});
+const summary = {id: "ask", project_id: project, task_id: null, revision: "1", form_revision: "1", kind: "request",
+  target_id: null, round_id: null, title: "Question", status: "open", blocking: true, created_at: "2026-12-01T00:00:00Z"};
+const ownerActions = ["human_request_answer", "human_request_cancel", "human_request_snooze", "message_send"];
+const textField = {id: "f", label: "Pick", kind: "text", required: true, multiple: false, allow_custom: false, options: []};
+const requestBody = (extra = {}) => wrap({schema_version: 1, item: {summary, description: "Choose", target: null,
+  fields: [textField], answers: [], ...extra}});
+const jsonReply = (body, status = 200) => new Response(body, {status, headers: {"Content-Type": "application/json"}});
+const cancelReceipt = id => Response.json({command_id: id, status: "succeeded", proof_kind: "browser_authelia_session",
+  result: {project_id: project, request_id: "ask", state: "canceled", revision: "2", owner_snoozed: false}});
+const requestKey = `request:${project}:ask`;
+
+/** A real App with an open browser session showing request `ask`; `answer(path, posts)` scripts the gateway. */
+async function requestPane(t, answer) {
+  const posts = [];
+  t.mock.method(globalThis, "fetch", async (path, init) => {
+    if (path === "/v1/web/session") return Response.json({data: {csrf_token: `${"D".repeat(42)}A`}});
+    if (path === "/v1/workspace/bootstrap") return Response.json({data: {projects: []}, events_covered: false, event_cursor: null});
+    if (init?.method === "POST") posts.push({path, body: JSON.parse(init.body)});
+    return answer(path, posts);
+  });
+  useHost(new WebHost());
+  t.after(() => useHost(null));
+  const app = new App(core, () => {});
+  await app.session.bootstrap(new AbortController().signal, core.decodeBootstrap);
+  app.state.projects = [{id: project, selector: projectSelector(project), name: "Project", tickets_readable: true,
+    writable_actions: ownerActions}];
+  app.main.load = async () => true;
+  app.detail.view = {kind: "request", project, id: "ask", title: "Question", row: {kind: "request"}};
+  assert.equal(await app.detail.load("enter"), true);
+  return {app, posts};
+}
+
+const shown = key => ui.detailBody.querySelector(`[data-key="${key}"]`);
+const press = (key, event = "click") => shown(key).listeners.get(event)[0]({preventDefault() {}});
+
+/** Cancel request `ask` from its detail; every command POST answers with `outcomes[n]`, then the request is gone. */
+async function lostCancel(t, outcomes) {
+  const pane = await requestPane(t, (path, posts) => {
+    if (path.startsWith("/v1/commands/")) return outcomes[posts.length - 1](posts.at(-1).body);
+    return posts.length ? jsonReply('{"error":{"code":"NOT_FOUND"}}', 404) : jsonReply(requestBody());
+  });
+  await press(`${requestKey}:cancel`);
+  await press(`${requestKey}:cancel-confirm`);
+  assert.equal(await pane.app.detail.load("passive"), true, "a missing request is settled, not retried");
+  assert.match(ui.detailBody.textContent, /This item is no longer available\./);
+  assert.match(ui.detailBody.textContent, /Previous cancel was not confirmed/);
+  assert.equal(shown(`${requestKey}:manage:unresolved`).getAttribute("aria-label"), "Unconfirmed cancel");
+  return pane;
+}
+
+test("a canceled request whose reply was lost settles its 404 and keeps the exact Retry or Discard", {skip}, async t => {
+  const lost = () => Promise.reject(new TypeError("reply lost"));
+  const {posts} = await lostCancel(t, [lost, body => cancelReceipt(body.command_id)]);
+  assert.deepEqual(posts[0].body.args, {request_id: "ask", expected_revision: 1, form_revision: 1});
+  await press(`${requestKey}:manage:retry`);
+  assert.deepEqual(posts[1], posts[0], "Retry resends the exact command ID, method and arguments");
+  assert.match(ui.detailBody.textContent, /This item is no longer available\.[\s\S]*Request canceled\./);
+  assert.doesNotMatch(ui.detailBody.textContent, /not confirmed/);
+  t.mock.restoreAll();
+
+  const discarded = await lostCancel(t, [lost]);
+  press(`${requestKey}:manage:discard`);
+  assert.equal(discarded.app.writes.unresolved(`${requestKey}:manage`), null);
+  assert.match(ui.detailBody.textContent, /This item is no longer available\./);
+  assert.doesNotMatch(ui.detailBody.textContent, /not confirmed|Retry exact request/);
+  assert.equal(discarded.posts.length, 1);
+});
+
+test("unconfirmed answer and snooze keep Retry when a refresh revokes grants, binds a target or adds a file", {skip}, async t => {
+  let body = requestBody();
+  const {app, posts} = await requestPane(t, path => path.startsWith("/v1/commands/")
+    ? Promise.reject(new TypeError("reply lost")) : jsonReply(body));
+  await press(`${requestKey}:snooze`);
+  shown(`${requestKey}:answer-f`).listeners.get("input")[0]({currentTarget: {value: "Yes"}});
+  await ui.detailBody.querySelector("form").listeners.get("submit")[0]({preventDefault() {}});
+  assert.deepEqual(posts.map(post => post.path), ["/v1/commands/human_request_snooze", "/v1/commands/human_request_answer"]);
+  const [snooze, answer] = posts.map(post => post.body);
+  const variants = [
+    () => { app.state.projects[0].writable_actions = []; },
+    () => { app.state.projects[0].writable_actions = ownerActions; body = requestBody({target: {manifest_id: "m", attachment_id: null, sha256: digest}}); },
+    () => { body = requestBody({fields: [textField, {...textField, id: "file", kind: "file"}]}); },
+  ];
+  for (const change of variants) {
+    change();
+    assert.equal(await app.detail.load("passive"), true);
+    assert.equal(shown(`${requestKey}:manage:unresolved`).getAttribute("aria-label"), "Unconfirmed snooze");
+    assert.equal(shown(`${requestKey}:answer:unresolved`).getAttribute("aria-label"), "Unconfirmed answer");
+    await press(`${requestKey}:manage:retry`);
+    await press(`${requestKey}:answer:retry`);
+    assert.deepEqual(posts.slice(-2).map(post => post.body), [snooze, answer], "each Retry resends its exact command");
+  }
+  press(`${requestKey}:manage:discard`);
+  press(`${requestKey}:answer:discard`);
+  assert.doesNotMatch(ui.detailBody.textContent, /not confirmed/);
+});

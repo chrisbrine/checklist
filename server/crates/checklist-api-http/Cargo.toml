@@ -20,7 +20,6 @@ checklist-domain = { path = "../checklist-domain" }
 checklist-store-activity-service = { path = "../checklist-store-activity-service" }
 checklist-store-admission = { path = "../checklist-store-admission" }
 checklist-store-agent-service = { path = "../checklist-store-agent-service" }
-checklist-store-communication-service = { path = "../checklist-store-communication-service" }
 checklist-store-core = { path = "../checklist-store-core" }
 checklist-store-media-authoring = { path = "../checklist-store-media-authoring" }
 checklist-store-media-decisions = { path = "../checklist-store-media-decisions" }

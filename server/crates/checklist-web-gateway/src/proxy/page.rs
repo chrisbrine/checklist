@@ -1,5 +1,33 @@
 use super::*;
 
+impl Gateway {
+    pub(super) async fn verify_upstream(&self) -> Result<(), StatusCode> {
+        let access = self
+            .identity
+            .access(&self.api)
+            .await
+            .map_err(|_| UNAVAILABLE)?;
+        let probe_id = crate::wire::random::<16>().map_err(|_| UNAVAILABLE)?;
+        let read = ReadRequest {
+            route: Route::Projects,
+            path: "/v1/projects",
+            query: Vec::new(),
+            cookie: None,
+            last_event_id: None,
+            validator: None,
+            byte_limit: upstream::PAGE_BYTES,
+            received_text: false,
+        };
+        let reply = self.send(&read, &probe_id, &access).await?;
+        if reply.status() != StatusCode::OK
+            || !upstream::content_type(reply.headers(), "application/json")
+        {
+            return Err(UNAVAILABLE);
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn response(
     read: &ReadRequest<'_>,
     session: &Session,

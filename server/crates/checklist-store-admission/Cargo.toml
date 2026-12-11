@@ -9,6 +9,7 @@ rust-version.workspace = true
 difftest-fixture = ["checklist-store-core/difftest-fixture"]
 
 [dependencies]
+checklist-domain = { path = "../checklist-domain" }
 checklist-store-queues = { path = "../checklist-store-queues" }
 checklist-store-routing = { path = "../checklist-store-routing" }
 checklist-store-events = { path = "../checklist-store-events" }
@@ -19,7 +20,6 @@ checklist-store-core = { path = "../checklist-store-core" }
 sqlx = { workspace = true, features = ["macros", "uuid"] }
 uuid.workspace = true
 base64.workspace = true
-serde_jcs.workspace = true
 time.workspace = true
 serde.workspace = true
 tokio.workspace = true

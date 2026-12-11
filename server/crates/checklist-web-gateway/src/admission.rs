@@ -79,6 +79,10 @@ pub(crate) fn edge(headers: &HeaderMap, config: &Config, token: &[u8]) -> Result
 
 fn browser(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
     browser_peer(headers, config)?;
+    fetch_json(headers)
+}
+
+fn fetch_json(headers: &HeaderMap) -> Result<(), StatusCode> {
     if singleton(headers, "sec-fetch-mode")? != Some("cors")
         || singleton(headers, "sec-fetch-dest")? != Some("empty")
     {
@@ -88,6 +92,16 @@ fn browser(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
 }
 
 pub(crate) fn browser_peer(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
+    verified_peer(headers, config)?;
+    if singleton(headers, "origin")?.is_some_and(|value| value != config.expected_browser_origin)
+        || singleton(headers, "content-length")?.is_some_and(|value| value != "0")
+    {
+        return Err(FORBIDDEN);
+    }
+    Ok(())
+}
+
+fn verified_peer(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
     let exact = [
         (
             "x-checklist-verified-origin",
@@ -101,9 +115,29 @@ pub(crate) fn browser_peer(headers: &HeaderMap, config: &Config) -> Result<(), S
             return Err(FORBIDDEN);
         }
     }
-    if singleton(headers, "origin")?.is_some_and(|value| value != config.expected_browser_origin)
-        || singleton(headers, "content-length")?.is_some_and(|value| value != "0")
-        || has_override(headers)
+    if has_override(headers) {
+        return Err(FORBIDDEN);
+    }
+    Ok(())
+}
+
+pub(crate) fn owner_write(headers: &HeaderMap, config: &Config) -> Result<(), StatusCode> {
+    if !config.allow_owner_writes {
+        return Err(FORBIDDEN);
+    }
+    verified_peer(headers, config)?;
+    fetch_json(headers)?;
+    if singleton(headers, "origin")? != Some(config.expected_browser_origin.as_str())
+        || singleton(headers, "content-type")? != Some("application/json")
+    {
+        return Err(FORBIDDEN);
+    }
+    Ok(())
+}
+
+pub(crate) fn require_csrf(headers: &HeaderMap, expected: &str) -> Result<(), StatusCode> {
+    if !singleton(headers, "x-checklist-web-csrf")?
+        .is_some_and(|value| bool::from(value.as_bytes().ct_eq(expected.as_bytes())))
     {
         return Err(FORBIDDEN);
     }

@@ -155,9 +155,7 @@ extension ChecklistClient {
         else { throw ClientError.invalidRequest }
         try checkJournalTarget(command.intent.target)
         try await verifyCurrentAuthority()
-        let stamp = authorityStamp
-        let reply = try await http.exchange(http.request("GET", ["v1", "commands", id], token: token()))
-        try checkStamp(stamp)
+        let reply = try await fetchCommandReply(id)
         try checkJournalTarget(command.intent.target)
         let status = reply.response.statusCode
         noteRefusal(status, project: command.intent.target.projectID)

@@ -40,6 +40,7 @@ impl Bridge {
 #[derive(Clone)]
 struct Ingress {
     api: BrowserApi,
+    owner_writes: bool,
     private: Option<(Bridge, String, Router)>,
 }
 
@@ -50,7 +51,11 @@ pub(super) fn layer(
     wakes: watch::Receiver<Option<u64>>,
     budget: FrameBudget,
 ) -> Router {
-    let (api, events, media) = registry.browser_api(&config.browser_web_origin, wakes.clone());
+    let (api, events, media) = registry.browser_api(
+        &config.browser_web_origin,
+        wakes.clone(),
+        config.browser_m4_enabled,
+    );
     let private = config
         .web_server_addr
         .zip(config.web_gateway_peer)
@@ -73,7 +78,11 @@ pub(super) fn layer(
                 routing::client_egress(router),
             )
         });
-    let ingress = Ingress { api, private };
+    let ingress = Ingress {
+        api,
+        private,
+        owner_writes: config.browser_m4_enabled,
+    };
     Router::new()
         .fallback_service(native)
         .layer(middleware::from_fn(move |request: Request, next: Next| {
@@ -89,9 +98,11 @@ impl Ingress {
         if let Some((bridge, authority, router)) = self.private
             && bridge.verified(&request)
         {
-            return private_request(&self.api, &authority, router, request).await;
+            return private_request(&self.api, &authority, router, request, self.owner_writes)
+                .await;
         }
-        if Registry::client_protected_route(method, path)
+        if (Registry::client_protected_route(method, path)
+            || checklist_api::browser::owner_route(method, path))
             && let Some(denied) = self.api.reject_published_browser(request.headers()).await
         {
             return denied;
@@ -105,6 +116,7 @@ async fn private_request(
     authority: &str,
     router: Router,
     request: Request,
+    owner_writes: bool,
 ) -> Response {
     if request
         .headers()
@@ -115,7 +127,11 @@ async fn private_request(
     }
     let method = request.method();
     let path = request.uri().path();
-    if Registry::browser_route_allowed(method, path) {
+    let owner_route = checklist_api::browser::owner_route(method, path);
+    if owner_route && !owner_writes {
+        return api.reject_private_route();
+    }
+    if Registry::browser_route_allowed(method, path) || owner_route {
         if let Some(denied) = api.reject_private_native_bearer(request.headers()).await {
             return denied;
         }
@@ -165,6 +181,7 @@ pub async fn serve_browser_ingress_fixture(
     registry: Registry,
     gateway: IpAddr,
     wakes: watch::Receiver<Option<u64>>,
+    owner_writes: bool,
 ) -> std::io::Result<()> {
     let local = socket.local_addr()?;
     if !local.ip().is_loopback() || !gateway.is_loopback() || gateway == local.ip() {
@@ -173,6 +190,7 @@ pub async fn serve_browser_ingress_fixture(
         ));
     }
     let mut settings = Settings::default();
+    settings.browser_m4_enabled = owner_writes;
     settings.web_gateway_peer = Some(gateway);
     settings.web_server_addr = Some(local.ip());
     let authority: axum::http::uri::Authority =

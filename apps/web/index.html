@@ -2,9 +2,15 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#0f172a">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <meta name="apple-mobile-web-app-title" content="Checklist">
   <title>Checklist</title>
+  <link rel="manifest" href="/manifest.webmanifest" crossorigin="use-credentials">
   <link rel="stylesheet" href="style.css">
   <script type="module" src="main.js"></script>
 </head>
@@ -13,7 +19,7 @@
   <header class="topbar">
     <button id="nav-toggle" class="nav-toggle" type="button" aria-controls="rail" aria-expanded="false">Projects</button>
     <h1>Checklist</h1>
-    <span class="badge read-only" data-tone="neutral">Read-only</span>
+    <span id="mode" class="badge read-only" data-tone="neutral">Read-only</span>
     <button id="refresh" type="button" disabled>Refresh</button>
   </header>
   <p id="announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></p>

@@ -118,7 +118,7 @@ export const sections = [
 
 function sectionContent(section, state, ctx) {
   if (!state || state.status === "loading" && !state.rows.length) return [note("Loading…", "hint")];
-  const nodes = [section.hint ? note(section.hint, "hint") : null];
+  const nodes = [section.hint ? note(section.hint, "hint") : null, section.id === "history" ? ctx.composer?.() : null];
   if (state.error) nodes.push(note(state.error, "warning"));
   if (state.rows.length) nodes.push(el("ul", {className: "records"}, ...section.rows(state.rows, ctx)));
   else if (!state.error) nodes.push(note(`No ${section.label.toLowerCase()} recorded.`, "hint"));

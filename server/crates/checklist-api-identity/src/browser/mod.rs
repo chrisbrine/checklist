@@ -1,8 +1,12 @@
 mod credentials;
+mod owner;
+pub use owner::owner_route;
+mod owner_web;
+pub use owner_web::{owner_web_route_allowed, owner_web_router};
 mod reads;
 mod routes;
 
-pub use routes::{BrowserReadRoute, BrowserRoute};
+pub use routes::{BrowserReadRoute, BrowserRoute, OWNER_WEB_GET_PATHS};
 
 use axum::{
     Json, Router,
@@ -28,6 +32,7 @@ pub struct BrowserApi {
     respond: ProjectResponse,
     draft_readiness: DraftReadiness,
     origin: Option<String>,
+    owner_writes: bool,
 }
 
 impl BrowserApi {
@@ -43,16 +48,23 @@ impl BrowserApi {
             respond,
             draft_readiness,
             origin: None,
+            owner_writes: false,
         }
     }
 
-    pub fn for_origin(mut self, origin: &str) -> Self {
+    pub fn for_origin(mut self, origin: &str, owner_writes: bool) -> Self {
         self.origin = Some(origin.to_owned());
+        self.owner_writes = owner_writes;
         self
     }
 
     pub fn reads(self) -> Router {
-        reads::routes(Router::new())
+        let router = if self.owner_writes {
+            owner::router()
+        } else {
+            Router::new()
+        };
+        reads::routes(router)
             .route("/v1/projects", get(simple_read))
             .route("/v1/workspace/bootstrap", get(simple_read))
             .route(
@@ -127,11 +139,15 @@ impl BrowserApi {
 pub fn reject(error: AuthError) -> Response {
     let status = match &error {
         AuthError::Unauthenticated => StatusCode::UNAUTHORIZED,
-        AuthError::Store(Error::Unauthorized) => StatusCode::FORBIDDEN,
+        AuthError::Store(
+            Error::Unauthorized | Error::CapabilityForbidden | Error::OwnerProofRefused,
+        ) => StatusCode::FORBIDDEN,
         AuthError::Store(Error::InvalidInput) => StatusCode::BAD_REQUEST,
         AuthError::Store(Error::ResultTooLarge) => StatusCode::PAYLOAD_TOO_LARGE,
         AuthError::Store(Error::NotFound) => StatusCode::NOT_FOUND,
-        AuthError::Store(Error::Conflict | Error::CursorReset) => StatusCode::CONFLICT,
+        AuthError::Store(Error::Conflict | Error::CursorReset | Error::IdempotencyConflict) => {
+            StatusCode::CONFLICT
+        }
         AuthError::Store(_) => StatusCode::SERVICE_UNAVAILABLE,
     };
     refusal(status, error.code(), json!({}))
@@ -202,7 +218,7 @@ async fn simple_read(State(api): State<BrowserApi>, request: Request) -> Respons
         };
         api.identity
             .project_access()
-            .browser_read(auth, &api.key, projection)
+            .browser_read(auth, &api.key, projection, api.owner_writes)
             .await
     }
     .await;

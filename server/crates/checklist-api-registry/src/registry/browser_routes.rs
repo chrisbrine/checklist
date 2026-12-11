@@ -21,6 +21,7 @@ impl Registry {
         &self,
         origin: &str,
         wakes: tokio::sync::watch::Receiver<Option<u64>>,
+        owner_writes: bool,
     ) -> (
         checklist_api::browser::BrowserApi,
         super::Events,
@@ -34,7 +35,7 @@ impl Registry {
             self.0.respond,
             draft_readiness,
         )
-        .for_origin(origin);
+        .for_origin(origin, owner_writes);
         let objects = config
             .objects
             .as_ref()

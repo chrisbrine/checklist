@@ -4,6 +4,7 @@ use std::fmt;
 pub enum Error {
     InvalidInput,
     Unauthorized,
+    CapabilityForbidden,
     OwnerProofRefused,
     ReceiptUnavailable {
         command_id: String,
@@ -70,6 +71,7 @@ impl Error {
 
     fn store_code(&self) -> &'static str {
         match self {
+            Self::CapabilityForbidden => "CAPABILITY_FORBIDDEN",
             Self::Fenced => "STORE_FENCED",
             Self::ContinuityUnproved => "STORE_CONTINUITY_UNPROVED",
             Self::RetentionUnproved => "RETENTION_UNPROVED",

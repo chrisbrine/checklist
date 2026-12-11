@@ -101,6 +101,17 @@ let package = Package(
                       "Tickets/ListOptions", "Tickets/WorkReview", "Tickets/DetailFeatures",
                       "ProjectSettings", "Settings", "Storage", "Media"]
         ),
+        .target(name: "ChecklistWebBridge", dependencies: ["ChecklistTransport"], path: "Sources/ChecklistWebShell/Bridge"),
+        .executableTarget(
+            name: "ChecklistWebShell",
+            dependencies: ["ChecklistWebBridge", "ChecklistTransport"],
+            path: "Sources/ChecklistWebShell/App"
+        ),
+        .testTarget(
+            name: "ChecklistWebShellTests",
+            dependencies: ["ChecklistWebBridge", "ChecklistTransport"],
+            path: "Tests/ChecklistWebShellTests"
+        ),
         .testTarget(
             name: "ChecklistWatchTests",
             dependencies: ["ChecklistApp", "ChecklistTransport", "ChecklistOwner",

@@ -2,6 +2,7 @@ use super::InvalidIdentity;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use ring::{digest, signature};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::{Value, json};
 use std::fmt;
 use uuid::Uuid;
 
@@ -97,6 +98,14 @@ impl Digest {
         Ok(Self::hash(&canonical))
     }
 
+    pub fn command_payload(
+        method: &str,
+        project: Option<&str>,
+        args: &Value,
+    ) -> Result<Self, InvalidIdentity> {
+        Self::canonical(&json!({"method": method, "project_id": project, "args": args}))
+    }
+
     pub fn from_slice(bytes: &[u8]) -> Result<Self, InvalidIdentity> {
         Ok(Self(bytes.try_into().map_err(|_| InvalidIdentity)?))
     }
@@ -160,8 +169,23 @@ impl PublicKey {
     }
 
     pub fn verify(&self, envelope: &Envelope, proof: &Signature) -> Result<(), InvalidIdentity> {
+        self.verify_message(&envelope.message()?, proof)
+    }
+
+    pub fn verify_canonical(
+        &self,
+        value: &impl Serialize,
+        proof: &Signature,
+    ) -> Result<(), InvalidIdentity> {
+        self.verify_message(
+            &serde_jcs::to_vec(value).map_err(|_| InvalidIdentity)?,
+            proof,
+        )
+    }
+
+    fn verify_message(&self, message: &[u8], proof: &Signature) -> Result<(), InvalidIdentity> {
         signature::UnparsedPublicKey::new(&signature::ECDSA_P256_SHA256_FIXED, self.0)
-            .verify(&envelope.message()?, &proof.0)
+            .verify(message, &proof.0)
             .map_err(|_| InvalidIdentity)
     }
 }

@@ -9,6 +9,9 @@ const EDGE: &str = "illustrative-non-secret-edge-token";
 
 fn config() -> Config {
     Config {
+        allow_owner_writes: false,
+        #[cfg(feature = "difftest-fixture")]
+        fixture_api_origin: None,
         object_server_addr: None,
         object_authority: None,
         object_ca_path: None,
@@ -266,3 +269,6 @@ fn validates_dedicated_port_browser_host_and_rejects_default_or_zero_port() {
 
 #[path = "tests_m2.rs"]
 mod m2;
+
+#[path = "tests_owner.rs"]
+mod owner;

@@ -1,0 +1,16 @@
+[package]
+name = "checklist-wire"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[features]
+browser-media-wire = ["dep:uuid"]
+
+[dependencies]
+serde.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+uuid = { workspace = true, features = ["serde"], optional = true }
+
+[lints]
+workspace = true

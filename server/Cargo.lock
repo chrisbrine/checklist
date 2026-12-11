@@ -828,7 +828,6 @@ dependencies = [
  "checklist-store-admission",
  "checklist-store-agent-service",
  "checklist-store-backup-records",
- "checklist-store-communication-service",
  "checklist-store-core",
  "checklist-store-media-authoring",
  "checklist-store-media-decisions",
@@ -1164,6 +1163,7 @@ dependencies = [
  "rcgen",
  "reqwest",
  "ring",
+ "serde_jcs",
  "serde_json",
  "sqlx",
  "tikv-jemallocator",
@@ -1177,6 +1177,7 @@ name = "checklist-domain"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "checklist-wire",
  "ring",
  "serde",
  "serde_jcs",
@@ -1334,6 +1335,7 @@ name = "checklist-store-admission"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "checklist-domain",
  "checklist-store-core",
  "checklist-store-events",
  "checklist-store-queues",
@@ -1341,7 +1343,6 @@ dependencies = [
  "futures-util",
  "ring",
  "serde",
- "serde_jcs",
  "serde_json",
  "sqlx",
  "time",
@@ -2083,6 +2084,15 @@ dependencies = [
  "tokio-util",
  "tracing",
  "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
+name = "checklist-wire"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "uuid",
 ]
 

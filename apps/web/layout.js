@@ -21,6 +21,7 @@ export const ui = {
   navToggle: byId("nav-toggle"),
   announcer: byId("announcer"),
   refresh: byId("refresh"),
+  mode: byId("mode"),
 };
 
 const wide = window.matchMedia("(min-width: 1100px)");
@@ -29,6 +30,11 @@ const narrow = window.matchMedia("(max-width: 719.98px)");
 export function announce(text) {
   ui.announcer.textContent = "";
   window.requestAnimationFrame(() => { ui.announcer.textContent = text; });
+}
+
+/** The header badge: owner writes are available only where a project grants them. */
+export function setMode(writable) {
+  ui.mode.textContent = writable ? "Owner actions" : "Read-only";
 }
 
 export function setStatus(text, stale = false) {

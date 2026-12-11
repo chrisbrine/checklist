@@ -64,6 +64,7 @@ function receivedItem(row, ctx) {
 /** One session's Received messages with an optional full plain-text message. */
 export function receivedView(agent, state, ctx) {
   const nodes = [note(`${agent.provider} · ${agent.lifecycle} · ${ctx.projectName(agent.project_id)}`, "hint")];
+  if (ctx.composer) nodes.push(ctx.composer);
   if (ctx.message) {
     nodes.push(el("section", {className: "message", attrs: {"aria-label": "Full message"}},
       el("h3", {text: "Full message", attrs: {tabindex: -1}, data: {key: "message:full"}}),

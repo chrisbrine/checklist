@@ -36,7 +36,7 @@ impl IdentityService {
                                     purpose,
                                     target,
                                     machine,
-                                    approving_owner: Some(owner.into_approval_owner()),
+                                    approving_owner: Some(owner.into_approval_owner()?),
                                 },
                             )
                             .await?;

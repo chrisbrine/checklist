@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum Projection {
+pub enum Projection {
     Projects,
     Tickets,
     Triages,
@@ -21,9 +21,9 @@ pub(crate) enum Projection {
 #[serde(deny_unknown_fields)]
 pub struct Change {
     pub project_id: String,
-    pub(crate) projection: Projection,
+    pub projection: Projection,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub(crate) projections: Vec<Projection>,
+    pub projections: Vec<Projection>,
 }
 
 impl Change {
