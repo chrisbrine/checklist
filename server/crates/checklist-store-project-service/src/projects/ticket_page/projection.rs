@@ -183,7 +183,12 @@ async fn triage_summary(
         'archived',g.archived,'member_count',s.total,'status_state',CASE WHEN s.uniform THEN 'uniform' ELSE 'mixed' END,
         'status_id',CASE WHEN s.uniform THEN s.item END,'status_name',CASE WHEN s.uniform THEN s.label ELSE 'Mixed' END,
         'status_category',CASE WHEN s.uniform THEN s.category ELSE 'mixed' END,
-        'member_status_counts',COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY name) FROM counts c),'[]'),
+        'member_status_counts',COALESCE((SELECT jsonb_agg(to_jsonb(c) ORDER BY
+          CASE lower(c.category) WHEN 'active' THEN 0 WHEN 'in_progress' THEN 0 WHEN 'working' THEN 0
+            WHEN 'review' THEN 1 WHEN 'in_review' THEN 1 WHEN 'ready' THEN 2 WHEN 'queued' THEN 3
+            WHEN 'blocked' THEN 4 WHEN 'parked' THEN 5 WHEN 'draft' THEN 6
+            WHEN 'done' THEN 7 WHEN 'completed' THEN 7 WHEN 'canceled' THEN 8 WHEN 'cancelled' THEN 8 ELSE 99 END,
+          c.name) FROM counts c),'[]'),
         'member_working_count',s.working,'active_attention',COALESCE(h.state='active',false) OR s.working>0)
         || CASE WHEN h.state IS NOT NULL THEN jsonb_build_object('orchestration',jsonb_build_object(
              'session_id',h.session_id,'state',h.state,'provider',COALESCE(h.provider,''),'actor_display',COALESCE(h.actor_display,'')))

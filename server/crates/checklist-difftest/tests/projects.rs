@@ -142,3 +142,8 @@ async fn event_page_boundaries() {
 async fn remap_boundaries() {
     scenarios::remap_boundaries().await;
 }
+
+#[tokio::test]
+async fn triage_member_ordering() {
+    scenarios::triage_member_ordering().await;
+}

@@ -69,7 +69,7 @@ public enum StatusPillColors {
             light = (0.12, 0.37, 0.18); dark = (0.49, 0.82, 0.53)
         case "parked", "blocked":
             light = (0.51, 0.29, 0.02); dark = (0.98, 0.74, 0.38)
-        case "draft", "canceled", "cancelled": return Color.checklistSecondaryText
+        case "draft", "canceled", "cancelled", "mixed": return Color.checklistSecondaryText
         default:
             light = (0.12, 0.32, 0.64); dark = (0.55, 0.76, 1.00)
         }
@@ -85,7 +85,7 @@ public enum StatusPillColors {
         case "review", "in_review": return .purple
         case "done", "completed": return .green
         case "parked", "blocked": return .orange
-        case "draft", "canceled", "cancelled": return .secondary
+        case "draft", "canceled", "cancelled", "mixed": return .secondary
         default: return .blue
         }
     }

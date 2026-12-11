@@ -42,7 +42,7 @@ struct WatchTicketList: View {
     }
 
     private func scrollContent(_ page: WatchTicketPage) -> some View {
-        LazyVStack(alignment: .leading, spacing: Spacing.compact) {
+        LazyVStack(alignment: .leading, spacing: Spacing.none) {
             listRows(page)
             if page.readID == model.tickets.value?.readID, !model.isRefreshingTickets, let cursor = page.next {
                 continuation(cursor, pageID: page.readID)
@@ -69,38 +69,57 @@ struct WatchTicketList: View {
 
     @ViewBuilder
     private func listRows(_ page: WatchTicketPage) -> some View {
+        let ordinary = filteredOrdinary(page)
         if page.tasks.isEmpty && page.triages.isEmpty {
             Text("No matching tickets").foregroundStyle(Color.checklistSecondaryText)
+                .padding(.vertical, Spacing.small)
         }
-        ForEach(page.triages) { triage($0, page: page) }
-        ordinaryRows(page)
+        ForEach(Array(page.triages.enumerated()), id: \.element.id) { index, row in
+            triage(row, page: page, isFirst: index == 0)
+        }
+        if !page.triages.isEmpty && !ordinary.isEmpty {
+            Divider().padding(.top, Spacing.small).padding(.bottom, Spacing.tight)
+        }
+        ordinaryRows(ordinary, choices: page.facets["epics"] ?? [])
         if model.query.surface != .trash && !activeOnly {
             DisclosureGroup("Past & empty Triages", isExpanded: $showPast) {
                 if showPast { WatchPastTriages(model: model, focus: focus) }
             }
+            .padding(.top, Spacing.control)
         }
     }
 
-    @ViewBuilder private func ordinaryRows(_ page: WatchTicketPage) -> some View {
-        let rows = page.ordinary.filter { !activeOnly || $0.category == "active" }
+    private func filteredOrdinary(_ page: WatchTicketPage) -> [WatchRow] {
+        page.ordinary.filter { !activeOnly || $0.category == "active" }
+    }
+
+    @ViewBuilder private func ordinaryRows(_ rows: [WatchRow], choices: [WatchRow]) -> some View {
         switch model.query.grouping {
         case .status: statusRows(rows)
-        case .epic: epicRows(rows, choices: page.facets["epics"] ?? [])
-        case .none: ForEach(rows) { ticketButton($0) }
+        case .epic: epicRows(rows, choices: choices)
+        case .none: ForEach(rows) { ticketButton($0).padding(.vertical, 2) }
         }
     }
 
     private func statusRows(_ rows: [WatchRow]) -> some View {
-        ForEach(Array(statusGroups(rows).enumerated()), id: \.offset) { _, group in
-            statusHeading(group.title)
-            ForEach(group.rows) { ticketButton($0) }
+        let groups = statusGroups(rows, activeOnly: activeOnly, order: model.query.order)
+        return ForEach(groups) { group in
+            WatchSectionHeading(
+                title: group.title, category: group.category, count: group.rows.count,
+                isFirst: group.id == groups.first?.id
+            )
+            ForEach(group.rows) { ticketButton($0).padding(.vertical, 2) }
         }
     }
 
     private func epicRows(_ rows: [WatchRow], choices: [WatchRow]) -> some View {
-        ForEach(WatchEpicSection.group(rows)) { section in
-            statusHeading(epicTitle(section, choices: choices))
-            ForEach(section.rows) { ticketButton($0) }
+        let sections = WatchEpicSection.group(rows)
+        return ForEach(sections) { section in
+            WatchSectionHeading(
+                title: epicTitle(section, choices: choices), count: section.rows.count,
+                isFirst: section.id == sections.first?.id
+            )
+            ForEach(section.rows) { ticketButton($0).padding(.vertical, 2) }
         }
     }
 
@@ -117,21 +136,18 @@ struct WatchTicketList: View {
         }
     }
 
-    private func statusHeading(_ title: String) -> some View {
-        Text(title).checklistFont(.bodyStrong).foregroundStyle(Color.checklistSecondaryText)
-            .padding(.top, Spacing.small).accessibilityAddTraits(.isHeader)
-    }
-
     private var activeOnly: Bool { model.query.status == "active" && model.query.surface.status == nil }
 
     @ViewBuilder
-    private func triage(_ row: WatchRow, page: WatchTicketPage) -> some View {
+    private func triage(_ row: WatchRow, page: WatchTicketPage, isFirst: Bool) -> some View {
         let target = WatchDestination.triage(row.id)
         let expanded = model.expandedTriages.contains(row.id)
         let members = page.members(in: row).filter { !activeOnly || $0.category == "active" }
+        let headerDisplay = WatchTriageHeaderDisplay(
+            project: projectName(row), visibleCount: members.count, activeOnly: activeOnly, expanded: expanded
+        )
         HStack(spacing: Spacing.control) {
-            WatchTriageHeader(row: row, project: projectName(row), visibleCount: members.count,
-                              activeOnly: activeOnly, expanded: expanded) { model.toggle(row.id) }
+            WatchTriageHeader(row: row, display: headerDisplay) { model.toggle(row.id) }
             if row.value["status_name"].string != nil {
                 StatusPill(name: row.status, category: row.category).fixedSize()
             }
@@ -145,25 +161,43 @@ struct WatchTicketList: View {
         .id(target)
         .padding(.vertical, Spacing.tight)
         .checklistCard()
+        .overlay {
+            RoundedRectangle(cornerRadius: Radius.medium)
+                .strokeBorder(Color.primary.opacity(expanded ? 0.10 : 0.05), lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+        .padding(.top, isFirst ? Spacing.none : Spacing.small)
+        .padding(.bottom, expanded ? Spacing.none : Spacing.compact)
 
         if expanded {
             triageMembers(members, row: row)
+            WatchTriageMemberEndCap()
         }
     }
 
     @ViewBuilder
     private func triageMembers(_ members: [WatchRow], row: WatchRow) -> some View {
+        let groups = statusGroups(members, activeOnly: activeOnly, order: model.query.order)
         if let purpose = row.value.text("purpose") {
             Text(purpose).checklistFont(.callout).textSelection(.enabled)
-                .foregroundStyle(Color.checklistSecondaryText).watchTriageMemberRule()
+                .foregroundStyle(Color.checklistSecondaryText)
+                .padding(.top, Spacing.small).padding(.bottom, Spacing.tight)
+                .watchTriageMemberRule(leading: 34)
         }
-        if members.isEmpty {
+        if groups.isEmpty {
             Text(row.value["member_count"].integer == 0 ? "No current tickets" : "No member tickets loaded")
-                .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText).watchTriageMemberRule()
+                .checklistFont(.callout).foregroundStyle(Color.checklistSecondaryText)
+                .padding(.vertical, Spacing.small)
+                .watchTriageMemberRule(leading: 34)
         }
-        ForEach(Array(statusGroups(members).enumerated()), id: \.offset) { _, group in
-            statusHeading(group.title).watchTriageMemberRule()
-            ForEach(group.rows) { ticketButton($0).watchTriageMemberRule() }
+        ForEach(groups) { group in
+            WatchTriageStatusHeading(group: group, isFirst: group.id == groups.first?.id)
+                .watchTriageMemberRule(leading: 34)
+            ForEach(group.rows) {
+                ticketButton($0)
+                    .padding(.vertical, 2)
+                    .watchTriageMemberRule(leading: 24)
+            }
         }
     }
 
@@ -226,12 +260,18 @@ struct WatchTicketList: View {
 }
 
 @MainActor func visibleTicketRows(_ page: WatchTicketPage, in model: WatchModel) -> [WatchRow] {
-    let members = page.triages.filter { model.expandedTriages.contains($0.id) }.flatMap { page.members(in: $0) }
-    let ordinary = model.query.grouping == .epic ? WatchEpicSection.group(page.ordinary).flatMap(\.rows) : page.ordinary
+    let activeOnly = model.query.status == "active" && model.query.surface.status == nil
+    let members = page.triages.filter { model.expandedTriages.contains($0.id) }.flatMap { triage in
+        statusGroups(page.members(in: triage), activeOnly: activeOnly, order: model.query.order).flatMap(\.rows)
+    }
+    let filteredOrdinary = page.ordinary.filter { !activeOnly || $0.category == "active" }
+    let ordinary: [WatchRow] = switch model.query.grouping {
+    case .status: statusGroups(filteredOrdinary, activeOnly: activeOnly, order: model.query.order).flatMap(\.rows)
+    case .epic: WatchEpicSection.group(filteredOrdinary).flatMap(\.rows)
+    case .none: filteredOrdinary
+    }
     var seen = Set<WatchID>()
-    let rows = (members + ordinary).filter { seen.insert($0.id).inserted }
-    if model.query.status == "active", model.query.surface.status == nil { return rows.filter { $0.category == "active" } }
-    return rows
+    return (members + ordinary).filter { seen.insert($0.id).inserted }
 }
 
 private struct WatchEpicSection: Identifiable {

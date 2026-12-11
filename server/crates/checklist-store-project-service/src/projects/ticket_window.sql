@@ -89,12 +89,15 @@ WITH input AS (
 ), ordinary_styles AS (
     SELECT f.id,f.project_id,
         CASE WHEN f.readiness='draft' AND f.category='queued' THEN 'draft'
+             WHEN f.category IN ('in_progress','working') THEN 'active'
+             WHEN f.category='in_review' THEN 'review'
              WHEN f.category='completed' THEN 'done'
              WHEN f.category='cancelled' THEN 'canceled' ELSE f.category END AS display_category
     FROM matching f
 ), styled AS (
     SELECT f.*, display_category,
-        CASE WHEN display_category='draft' AND NOT f.archived THEN 'Drafts' ELSE
+        CASE WHEN display_category='draft' AND NOT f.archived THEN 'Drafts'
+             WHEN display_category='active' AND NOT f.archived THEN 'Active' ELSE
           CASE WHEN f.archived THEN 'Archived · ' ELSE '' END ||
           CASE WHEN display_category='draft' THEN 'Draft'
            WHEN display_category='done' THEN CASE WHEN lower(COALESCE(f.status_name,'')) IN ('','done','completed') THEN 'Done' ELSE 'Done · '||f.status_name END
@@ -102,16 +105,16 @@ WITH input AS (
            ELSE COALESCE(f.status_name,f.category,'') END END AS display_label
     FROM matching f JOIN ordinary_styles a USING(project_id,id)
 ), units AS (
-    SELECT f.project_id,f.id,g.id AS group_id,g.name AS triage_label,f.epic_name,
+    SELECT f.project_id,f.id,f.key,g.id AS group_id,g.name AS triage_label,f.epic_name,f.archived,
         f.updated_at,f.created_at,f.sort_order,f.priority,f.storage_order,display_category,display_label
     FROM styled f LEFT JOIN visible g ON g.project_id=f.project_id AND g.id=f.triage_id
     UNION ALL
-    SELECT project_id,NULL,id,name,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL FROM visible
+    SELECT project_id,NULL,NULL,id,name,NULL,NULL,NULL,NULL,NULL,NULL,0,NULL,NULL FROM visible
 ), ranked AS (
     SELECT u.*,
-        CASE display_category WHEN 'active' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'working' THEN 2
-          WHEN 'review' THEN 3 WHEN 'ready' THEN 4 WHEN 'queued' THEN 5 WHEN 'blocked' THEN 6
-          WHEN 'parked' THEN 7 WHEN 'draft' THEN 8 WHEN 'done' THEN 9 WHEN 'canceled' THEN 11 ELSE 99 END AS category_rank,
+        CASE display_category WHEN 'active' THEN 0 WHEN 'review' THEN 1
+          WHEN 'ready' THEN 2 WHEN 'queued' THEN 3 WHEN 'blocked' THEN 4
+          WHEN 'parked' THEN 5 WHEN 'draft' THEN 6 WHEN 'done' THEN 7 WHEN 'canceled' THEN 8 ELSE 99 END AS category_rank,
         CASE priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 WHEN 'low' THEN 3 ELSE 4 END AS priority_rank
     FROM units u
 ), group_matches AS (
@@ -120,10 +123,10 @@ WITH input AS (
 ), ordered AS (
     SELECT project_id,id,group_id, row_number() OVER (ORDER BY
         (group_id IS NULL), triage_label COLLATE checklist.ticket_label_order, group_id COLLATE "C",
-        (id IS NOT NULL), CASE WHEN group_id IS NOT NULL THEN updated_at END DESC NULLS LAST,
-        CASE WHEN group_id IS NOT NULL THEN id END DESC,
-        CASE WHEN owner_view AND q->>'group_by'='status' THEN category_rank END,
-        (CASE WHEN owner_view AND q->>'group_by'='status' THEN display_label
+        (id IS NOT NULL),
+        CASE WHEN owner_view AND (group_id IS NOT NULL OR q->>'group_by'='status') THEN archived END NULLS FIRST,
+        CASE WHEN owner_view AND (group_id IS NOT NULL OR q->>'group_by'='status') THEN category_rank END,
+        (CASE WHEN owner_view AND (group_id IS NOT NULL OR q->>'group_by'='status') THEN display_label
             WHEN owner_view AND q->>'group_by'='epic' THEN COALESCE(epic_name,'No Epic') END) COLLATE "C",
         CASE WHEN NOT owner_view THEN storage_order END,
         CASE WHEN owner_view AND q->>'order_by'='updated_desc' THEN updated_at END DESC NULLS LAST,
@@ -131,6 +134,7 @@ WITH input AS (
         CASE WHEN owner_view AND q->>'order_by'='priority' THEN priority_rank END,
         CASE WHEN owner_view AND q->>'order_by'<>'updated_desc' THEN COALESCE(sort_order,1) END,
         CASE WHEN owner_view AND q->>'order_by'<>'updated_desc' THEN created_at END NULLS FIRST,
+        CASE WHEN owner_view AND q->>'order_by'<>'updated_desc' THEN key END COLLATE checklist.ticket_label_order,
         id,project_id) AS position
     FROM ranked CROSS JOIN input
 )

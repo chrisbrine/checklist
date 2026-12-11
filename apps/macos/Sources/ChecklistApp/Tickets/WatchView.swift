@@ -320,14 +320,6 @@ extension FocusedValues {
     }
 }
 
-func statusCounts(_ row: WatchRow, activeOnly: Bool = false) -> String {
-    row.value["member_status_counts"].array.compactMap {
-        guard !activeOnly || $0["category"].string == "active",
-              let name = $0.text("name", "category"), let count = $0["count"].integer else { return nil }
-        return "\(name) \(count)"
-    }.joined(separator: " · ")
-}
-
 @ViewBuilder
 func load<Value, Content: View>(_ state: WatchLoad<Value>,
                                @ViewBuilder content: (Value) -> Content) -> some View {

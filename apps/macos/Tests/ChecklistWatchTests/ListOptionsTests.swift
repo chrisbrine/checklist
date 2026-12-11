@@ -1,3 +1,4 @@
+@testable import ChecklistApp
 import ChecklistOwner
 @testable import ChecklistListOptions
 @testable import ChecklistTransport
@@ -129,6 +130,82 @@ import XCTest
         XCTAssertTrue(statusGroups([live, archived], activeOnly: true).isEmpty)
     }
 
+    func testStatusGroupsMergeAndSortInterleavedTriageMembersInWorkflowOrder() throws {
+        let rows = try [
+            statusRow("q2", key: "CL-10", category: "queued", name: "Queued", extra: [
+                "priority": .string("low"), "created_at": .string("2026-12-10T10:01:00Z"),
+                "updated_at": .string("2026-12-10T10:10:00Z"),
+            ]),
+            statusRow("a2", key: "CL-12", category: "active", name: "In progress", extra: [
+                "priority": .string("normal"), "created_at": .string("2026-12-10T10:02:00Z"),
+                "updated_at": .string("2026-12-10T10:09:00Z"),
+            ]),
+            statusRow("r2", key: "CL-11", category: "review", name: "Review", extra: [
+                "priority": .string("urgent"), "created_at": .string("2026-12-10T10:03:00Z"),
+                "updated_at": .string("2026-12-10T10:08:00Z"),
+            ]),
+            statusRow("d1", key: "CL-13", category: "queued", name: "Queued", extra: [
+                "readiness": .string("draft"), "created_at": .string("2026-12-10T10:04:00Z"),
+                "updated_at": .string("2026-12-10T10:07:00Z"),
+            ]),
+            statusRow("a1", key: "CL-9", category: "active", name: "Working", extra: [
+                "priority": .string("high"), "created_at": .string("2026-12-10T10:00:00Z"),
+                "updated_at": .string("2026-12-10T10:06:00Z"),
+            ]),
+            statusRow("q1", key: "CL-8", category: "queued", name: "Queued", extra: [
+                "priority": .string("urgent"), "created_at": .string("2026-12-10T10:00:00Z"),
+                "updated_at": .string("2026-12-10T10:05:00Z"),
+            ]),
+            statusRow("b1", key: "CL-14", category: "blocked", name: "Blocked", extra: [
+                "created_at": .string("2026-12-10T10:05:00Z"), "updated_at": .string("2026-12-10T10:04:00Z"),
+            ]),
+            statusRow("r1", key: "CL-7", category: "review", name: "Review", extra: [
+                "priority": .string("normal"), "created_at": .string("2026-12-10T10:01:00Z"),
+                "updated_at": .string("2026-12-10T10:03:00Z"),
+            ]),
+        ]
+        let manual = statusGroups(rows, order: .manual)
+        XCTAssertEqual(manual.map(\.title), ["Active", "Review", "Queued", "Blocked", "Drafts"])
+        XCTAssertEqual(manual.map(\.category), ["active", "review", "queued", "blocked", "draft"])
+        XCTAssertEqual(manual[0].rows.map(\.id.id), ["a1", "a2"])
+        XCTAssertEqual(manual[1].rows.map(\.id.id), ["r1", "r2"])
+        XCTAssertEqual(manual[2].rows.map(\.id.id), ["q1", "q2"])
+
+        let byPriority = statusGroups(rows, order: .priority)
+        XCTAssertEqual(byPriority[0].rows.map(\.id.id), ["a1", "a2"])
+        XCTAssertEqual(byPriority[1].rows.map(\.id.id), ["r2", "r1"])
+        XCTAssertEqual(byPriority[2].rows.map(\.id.id), ["q1", "q2"])
+
+        let byUpdated = statusGroups(rows, order: .updated)
+        XCTAssertEqual(byUpdated[0].rows.map(\.id.id), ["a2", "a1"])
+        XCTAssertEqual(byUpdated[1].rows.map(\.id.id), ["r2", "r1"])
+        XCTAssertEqual(byUpdated[2].rows.map(\.id.id), ["q2", "q1"])
+    }
+
+    func testStatusCountsOrderTriageSummaryByWorkflowCategory() throws {
+        let triage = try XCTUnwrap(WatchRow(.object(WatchFixture.triage)))
+        XCTAssertEqual(statusCountEntries(triage).map(\.category), ["active", "review", "queued"])
+        XCTAssertEqual(statusCounts(triage), "In progress 3 · Review 2 · Queued 4")
+        XCTAssertEqual(statusCounts(triage, activeOnly: true), "In progress 3")
+    }
+
+    func testVisibleTicketRowsMatchMergedWorkflowOrderInExpandedTriage() throws {
+        let tasks = [
+            WatchFixture.record("queued", "p", "queued"),
+            WatchFixture.record("active", "p", "active"),
+            WatchFixture.record("review", "p", "review"),
+            WatchFixture.record("solo", "p", "active"),
+        ]
+        let envelope = WatchFixture.page(
+            tasks: tasks, triages: [WatchFixture.dictionary(WatchFixture.triage)], ordinary: ["solo"]
+        )
+        let bytes = try JSONSerialization.data(withJSONObject: envelope)
+        let page = try WatchTicketPage(JSONDecoder().decode(WatchValue.self, from: bytes)["data"], project: nil, excluding: [])
+        let model = WatchModel()
+        model.toggle(WatchID("p", "triage"))
+        XCTAssertEqual(visibleTicketRows(page, in: model).map(\.id.id), ["active", "review", "queued", "solo"])
+    }
+
     func testUncertainCommitRecoversExactReceiptAndUndoUsesCurrentSummaryRevision() async throws {
         let harness = BulkHTTPFixture()
         let fixture = try WatchFixture(extra: { harness.route($0, reply: $1, service: $2) })
@@ -195,6 +272,17 @@ import XCTest
         let targets = try ["a", "b"].map { try TicketBulkTarget(task: $0, key: "P-\($0.uppercased())", revision: 4) }
         return try .init(project: "p", targets: targets, change: .edit(.object(["kind": .string("archive"), "action": .string("archive")])))
     }
+}
+
+private func statusRow(
+    _ id: String, key: String, category: String, name: String, extra: [String: WatchValue] = [:]
+) throws -> WatchRow {
+    var fields: [String: WatchValue] = [
+        "id": .string(id), "project_id": .string("p"), "key": .string(key),
+        "status_category": .string(category), "status_name": .string(name),
+    ]
+    for (field, value) in extra { fields[field] = value }
+    return try XCTUnwrap(WatchRow(.object(fields)))
 }
 
 private func outcome(_ task: String, revision: Int64, eligible: Bool = true, after: Int64? = nil) -> WatchValue {

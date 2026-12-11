@@ -412,3 +412,7 @@ pub(crate) use history_and_remap::{
 #[path = "authority_and_conditionals.rs"]
 mod authority_and_conditionals;
 pub(crate) use authority_and_conditionals::authority_and_conditionals;
+
+#[path = "triage_order.rs"]
+mod triage_order;
+pub(crate) use triage_order::triage_member_ordering;
