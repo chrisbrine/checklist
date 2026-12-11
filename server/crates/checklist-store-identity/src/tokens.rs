@@ -1,20 +1,17 @@
+mod access;
 mod refresh;
 mod wire;
 
 use wire::{Presented, TokenKind};
 
-use super::challenges::{ChallengeSpec, TOKEN_REFRESH, consume};
-use super::pairing::{current_key, live_issuer};
-use super::{AuthError, Challenge, CredentialsStore, now, secret};
-use checklist_domain::identity::{Audience, BrokerBinding, Digest, KeyPurpose, Signature};
-use checklist_store_core::{Error, Lane};
+use super::pairing::live_issuer;
+use super::{AuthError, CredentialsStore, now, secret};
+use checklist_domain::identity::{Audience, BrokerBinding, Signature};
+use checklist_store_core::Error;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
-
-const REFRESH_METHOD: &str = "POST /v1/auth/token/refresh";
 
 #[derive(Serialize)]
 pub struct Credentials {
@@ -33,6 +30,18 @@ pub struct CredentialIdentity {
     pub principal: String,
     pub generation: i64,
     pub epoch: i64,
+}
+
+impl CredentialIdentity {
+    pub fn native_issuer_kind(&self) -> Result<checklist_store_admission::IssuerKind, Error> {
+        use checklist_store_admission::IssuerKind;
+        match self.audience {
+            Audience::Owner => Ok(IssuerKind::OwnerDevice),
+            Audience::Agent => Ok(IssuerKind::AgentSession),
+            Audience::Machine => Ok(IssuerKind::Machine),
+            Audience::Browser => Err(Error::Unauthorized),
+        }
+    }
 }
 
 struct TokenRow {
@@ -60,84 +69,11 @@ pub struct RefreshFinish {
 }
 
 impl CredentialsStore {
-    pub async fn authenticate(
-        &self,
-        access: &str,
-        audience: Audience,
-    ) -> Result<CredentialIdentity, AuthError> {
-        let (mut tx, installation) = self.primary.begin(Lane::Read).await?;
-        let subject = self
-            .check_access(&mut tx, access, audience, installation.authority_epoch)
-            .await?;
-        tx.commit().await?;
-        Ok(subject)
-    }
-
-    pub async fn check_access(
-        &self,
-        db: &mut PgConnection,
-        access: &str,
-        audience: Audience,
-        epoch: i64,
-    ) -> Result<CredentialIdentity, AuthError> {
-        let token = Presented::parse(access, TokenKind::Access)?;
-        let first = self.lookup_token(db, &token).await?;
-        let issuer = live_issuer(db, &first.issuer_id, false)
-            .await
-            .map_err(AuthError::credential)?;
-        if issuer.kind != token.audience.issuer_kind()
-            || issuer.generation != first.issuer_generation
-        {
-            return Err(AuthError::Unauthenticated);
-        }
-        if token.audience == Audience::Agent {
-            super::broker::verify_broker_session(db, &first.issuer_id, issuer.generation, None)
-                .await
-                .map_err(AuthError::credential)?;
-        }
-        self.lock_family(db, first.family_id, &first.issuer_id, epoch, false)
-            .await?;
-        let current = self.lookup_token(db, &token).await?;
-        if !current.unexpired || current.used_at.is_some() || current.revoked_at.is_some() {
-            return Err(AuthError::Unauthenticated);
-        }
-        if token.audience != audience {
-            return Err(Error::Unauthorized.into());
-        }
-        Ok(CredentialIdentity {
-            audience,
-            id: first.issuer_id,
-            principal: issuer.principal,
-            generation: issuer.generation,
-            epoch,
-        })
-    }
-
-    pub async fn refresh_challenge(&self, refresh: &str) -> Result<Challenge, AuthError> {
-        let token = Presented::parse(refresh, TokenKind::Refresh)?;
-        let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
-        let epoch = installation.authority_epoch;
-        let (row, binding) = self.lock_refresh(&mut tx, &token, epoch).await?;
-        if row.used_at.is_some() {
-            fence_family(&mut tx, row.family_id).await?;
-            tx.commit().await?;
-            return Err(AuthError::Unauthenticated);
-        }
-        if !row.unexpired || row.revoked_at.is_some() {
-            return Err(AuthError::Unauthenticated);
-        }
-        let spec = refresh_spec(&row, &token, epoch, binding.as_ref(), now(&mut tx).await?)?;
-        let challenge = self.new_challenge(&mut tx, spec).await?;
-        tx.commit().await?;
-        Ok(challenge)
-    }
-
-    async fn lock_refresh(
+    async fn token_issuer(
         &self,
         db: &mut PgConnection,
         token: &Presented,
-        epoch: i64,
-    ) -> Result<(TokenRow, Option<BrokerBinding>), AuthError> {
+    ) -> Result<(TokenRow, crate::pairing::LiveIssuer), AuthError> {
         let first = self.lookup_token(db, token).await?;
         let issuer = live_issuer(db, &first.issuer_id, false)
             .await
@@ -147,18 +83,7 @@ impl CredentialsStore {
         {
             return Err(AuthError::Unauthenticated);
         }
-        let binding = if token.audience == Audience::Agent {
-            Some(
-                super::broker::verify_broker_session(db, &first.issuer_id, issuer.generation, None)
-                    .await
-                    .map_err(AuthError::credential)?,
-            )
-        } else {
-            None
-        };
-        self.lock_family(db, first.family_id, &first.issuer_id, epoch, true)
-            .await?;
-        Ok((self.lookup_token(db, token).await?, binding))
+        Ok((first, issuer))
     }
 
     async fn lookup_token(
@@ -235,7 +160,10 @@ impl CredentialsStore {
         .execute(&mut *db)
         .await?;
         let timestamp = now(db).await?;
-        let days = if audience == Audience::Agent { 30 } else { 90 };
+        let days = match audience {
+            Audience::Browser | Audience::Agent => 30,
+            Audience::Owner | Audience::Machine => 90,
+        };
         self.issue_pair(
             db,
             Issue {
@@ -255,10 +183,9 @@ impl CredentialsStore {
         db: &mut PgConnection,
         issue: Issue<'_>,
     ) -> Result<Credentials, Error> {
-        let idle_days = if issue.audience == Audience::Agent {
-            7
-        } else {
-            30
+        let idle_days = match issue.audience {
+            Audience::Browser | Audience::Agent => 7,
+            Audience::Owner | Audience::Machine => 30,
         };
         let access = (issue.now + Duration::minutes(10)).min(issue.absolute);
         let refresh = (issue.now + Duration::days(idle_days)).min(issue.absolute);
@@ -314,38 +241,6 @@ struct Issue<'a> {
     family: Uuid,
     now: OffsetDateTime,
     absolute: OffsetDateTime,
-}
-
-fn refresh_spec<'a>(
-    row: &'a TokenRow,
-    token: &Presented,
-    epoch: i64,
-    binding: Option<&BrokerBinding>,
-    now: OffsetDateTime,
-) -> Result<ChallengeSpec<'a>, Error> {
-    Ok(ChallengeSpec {
-        epoch,
-        issuer_id: &row.issuer_id,
-        issuer_exists: true,
-        generation: row.issuer_generation,
-        purpose: TOKEN_REFRESH,
-        method: REFRESH_METHOD,
-        project: None,
-        grant_generation: None,
-        command_id: None,
-        digest: Digest::canonical(&json!({
-            "audience": token.audience, "family_id": row.family_id, "refresh_id": token.id,
-            "attested_binding": binding,
-        }))?,
-        enrollment: None,
-        expires: (now
-            + Duration::seconds(if token.audience == Audience::Agent {
-                60
-            } else {
-                120
-            }))
-        .min(row.absolute_expires_at),
-    })
 }
 
 pub(super) async fn fence_family(db: &mut PgConnection, id: Uuid) -> Result<(), Error> {

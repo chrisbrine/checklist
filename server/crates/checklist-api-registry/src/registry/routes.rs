@@ -1,5 +1,6 @@
 use super::Registry;
 use axum::http::Method;
+use checklist_api::base::target::path_matches;
 use checklist_api::object_routes::{OBJECT_GET_PATHS, OBJECT_POST_PATHS};
 use checklist_api::{agents, media_intake};
 use std::{collections::BTreeMap, sync::OnceLock};
@@ -34,6 +35,10 @@ route_manifest!(pub);
 route_manifest!(pub(crate));
 
 impl Registry {
+    pub fn client_protected_route(method: &Method, path: &str) -> bool {
+        !matches!(path, "/health/live" | "/healthz") && Self::client_route_allowed(method, path)
+    }
+
     /// Match the request target before the router decodes path parameters.
     pub fn client_route_allowed(method: &Method, raw_path: &str) -> bool {
         static ROUTES: OnceLock<Vec<Route>> = OnceLock::new();
@@ -64,59 +69,6 @@ fn public_client_route(route: &Route) -> bool {
             "/health/ready" | "/readyz" | "/metrics"
         )
         && !route.path.starts_with("/v1/host/hooks/")
-}
-
-fn path_matches(template: &str, raw_path: &str) -> bool {
-    let mut raw = raw_path.split('/');
-    for part in template.split('/') {
-        let Some(value) = raw.next() else {
-            return false;
-        };
-        if part.starts_with('{') {
-            if !encoded_segment(value.as_bytes()) {
-                return false;
-            }
-        } else if part != value {
-            return false;
-        }
-    }
-    raw.next().is_none()
-}
-
-fn encoded_segment(raw: &[u8]) -> bool {
-    // This is the published ingress segment grammar, in encoded characters.
-    // A leading dot needs a path character immediately after it.
-    let raw = raw.strip_prefix(b".").unwrap_or(raw);
-    let Some(mut rest) = path_char(raw) else {
-        return false;
-    };
-    for _ in 0..510 {
-        rest = match rest {
-            [] => return true,
-            [b'.', tail @ ..] => tail,
-            raw => match path_char(raw) {
-                Some(tail) => tail,
-                None => return false,
-            },
-        };
-    }
-    rest.is_empty()
-}
-
-fn path_char(raw: &[u8]) -> Option<&[u8]> {
-    match raw {
-        [b'%', b'2', b'0', tail @ ..]
-        | [
-            b'%',
-            b'8'..=b'9' | b'A'..=b'F',
-            b'0'..=b'9' | b'A'..=b'F',
-            tail @ ..,
-        ] => Some(tail),
-        [head, tail @ ..] if head.is_ascii_alphanumeric() || b"_~!$&'()+,;=:@-".contains(head) => {
-            Some(tail)
-        }
-        _ => None,
-    }
 }
 
 fn build_deployment_routes() -> Result<Vec<Route>, &'static str> {
@@ -333,16 +285,22 @@ const POST_PATHS: &[&str] = &[
 ];
 
 #[cfg(test)]
+impl Route {
+    pub(super) fn sample_request(&self, segment: &str) -> (Method, String) {
+        let path = self
+            .path
+            .split('/')
+            .map(|part| if part.starts_with('{') { segment } else { part })
+            .collect::<Vec<_>>()
+            .join("/");
+        let method = Method::from_bytes(self.method.as_bytes()).unwrap();
+        (method, path)
+    }
+}
+
+#[cfg(test)]
 mod route_tests {
     use super::*;
-
-    fn sample_segment(part: &str) -> &str {
-        if part.starts_with('{') {
-            "id-123"
-        } else {
-            part
-        }
-    }
 
     #[test]
     fn project_icon_lease_is_a_public_get_in_the_generated_manifest() {
@@ -362,13 +320,7 @@ mod route_tests {
     #[test]
     fn public_listener_matches_every_manifest_method_and_path() {
         for route in deployment_routes().unwrap() {
-            let sample = route
-                .path
-                .split('/')
-                .map(sample_segment)
-                .collect::<Vec<_>>()
-                .join("/");
-            let method = Method::from_bytes(route.method.as_bytes()).unwrap();
+            let (method, sample) = route.sample_request("id-123");
             assert_eq!(
                 Registry::client_route_allowed(&method, &sample),
                 public_client_route(&route),

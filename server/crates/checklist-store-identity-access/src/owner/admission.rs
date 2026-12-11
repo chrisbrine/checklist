@@ -44,7 +44,7 @@ impl IdentityService {
                 receipt: None,
             },
             Audience::Agent => Authority::Agent(None),
-            Audience::Machine => return Err(Error::Unauthorized.into()),
+            Audience::Machine | Audience::Browser => return Err(Error::Unauthorized.into()),
         };
         self.admission
             .mint_command(

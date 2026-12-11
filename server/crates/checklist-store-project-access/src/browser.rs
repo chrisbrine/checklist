@@ -1,0 +1,181 @@
+use super::ProjectAccess;
+use checklist_domain::identity::BrowserCapability;
+use checklist_store_core::{AuthError, Error};
+use checklist_store_identity_access::browser::{BrowserRead, BrowserRequest, coverage};
+pub use checklist_store_identity_service::activity::CursorKey;
+use checklist_store_identity_service::activity::{Cursor, prepare_covered_bootstrap};
+use serde_json::{Value, json};
+use sqlx::PgConnection;
+
+async fn projects(db: &mut PgConnection, reader: &BrowserRead) -> Result<Value, Error> {
+    let ids: Vec<_> = reader
+        .grants()
+        .iter()
+        .map(|grant| grant.project_id.as_str())
+        .collect();
+    let readable_tickets: Vec<_> = reader
+        .grants()
+        .iter()
+        .filter(|grant| grant.capabilities.contains(&BrowserCapability::TicketsRead))
+        .map(|grant| grant.project_id.as_str())
+        .collect();
+    let projects: Vec<Value> = sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',id,'selector','p1_' || pg_catalog.encode(pg_catalog.convert_to(id,'UTF8'),'hex'),
+                'name',left(name,256),'tickets_readable',id::text=ANY($2))
+         FROM checklist.projects WHERE id::text=ANY($1) AND NOT archived ORDER BY name,id",
+    )
+    .bind(ids)
+    .bind(readable_tickets)
+    .fetch_all(db)
+    .await?;
+    Ok(json!({"projects":projects}))
+}
+
+async fn ticket_content(
+    db: &mut PgConnection,
+    reader: &BrowserRead,
+    project: &str,
+) -> Result<(i64, i64, i64), Error> {
+    reader.require(project, BrowserCapability::TicketsRead)?;
+    Ok(sqlx::query_as(
+        "SELECT COALESCE((SELECT seq FROM checklist.events WHERE project_id=$1 AND visibility='project'
+                            AND entity_kind IN ('task','status','project') ORDER BY seq DESC LIMIT 1),0),
+                event_window_epoch,extract(epoch from statement_timestamp())::bigint
+         FROM checklist.installation WHERE singleton",
+    )
+    .bind(project)
+    .fetch_one(db)
+    .await?)
+}
+
+async fn tickets(
+    db: &mut PgConnection,
+    reader: &BrowserRead,
+    project: &str,
+    after: i64,
+    limit: i64,
+) -> Result<Vec<Value>, Error> {
+    reader.require(project, BrowserCapability::TicketsRead)?;
+    Ok(sqlx::query_scalar(
+        "SELECT jsonb_build_object('id',t.id,'project_id',t.project_id,'key',left(t.key,128),
+                 'title',left(t.title,512),'status_name',left(s.name,128))
+         FROM checklist.tickets t
+         LEFT JOIN checklist.statuses s ON s.project_id=t.project_id AND s.id=t.status_id
+         WHERE t.project_id=$1 AND NOT t.archived AND NOT t.trashed AND NOT t.purged
+         ORDER BY t.storage_order OFFSET $2 LIMIT $3",
+    )
+    .bind(project)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(db)
+    .await?)
+}
+
+const DEFAULT_LIMIT: i64 = 50;
+const MAX_LIMIT: i64 = 100;
+
+pub enum BrowserProjection<'a> {
+    Projects,
+    Bootstrap,
+    Tickets {
+        project: &'a str,
+        token: Option<&'a str>,
+        limit: Option<i64>,
+    },
+}
+
+impl ProjectAccess<'_> {
+    pub async fn browser_read(
+        &self,
+        request: BrowserRequest,
+        key: &CursorKey,
+        projection: BrowserProjection<'_>,
+    ) -> Result<Value, AuthError> {
+        match projection {
+            BrowserProjection::Projects => self.browser_projects(&request).await,
+            BrowserProjection::Bootstrap => self.browser_bootstrap(request, key).await,
+            BrowserProjection::Tickets {
+                project,
+                token,
+                limit,
+            } => {
+                self.browser_tickets(&request, key, project, token, limit)
+                    .await
+            }
+        }
+    }
+
+    async fn browser_projects(&self, request: &BrowserRequest) -> Result<Value, AuthError> {
+        let (mut tx, reader) = self
+            .identity
+            .browser_snapshot(&request.access, request.peer())
+            .await?;
+        let result = projects(&mut tx, &reader).await?;
+        tx.commit().await?;
+        Ok(json!({"data":result}))
+    }
+
+    async fn browser_bootstrap(
+        &self,
+        request: BrowserRequest,
+        key: &CursorKey,
+    ) -> Result<Value, AuthError> {
+        let (mut tx, reader) = self
+            .identity
+            .browser_snapshot(&request.access, request.peer())
+            .await?;
+        let events_covered = reader
+            .grants()
+            .iter()
+            .any(|grant| grant.capabilities.contains(&BrowserCapability::EventsRead));
+        if !events_covered {
+            let data = projects(&mut tx, &reader).await?;
+            tx.commit().await?;
+            return Ok(json!({"data":data,"events_covered":false,"event_cursor":null}));
+        }
+        let coverage = coverage(&reader, None, true)?;
+        let mut snapshot = prepare_covered_bootstrap(self.primary, tx, &coverage, key).await?;
+        let data = projects(snapshot.connection(), &reader).await?;
+        let cursor = snapshot.finish().await?;
+        Ok(json!({"data":data,"events_covered":true,"event_cursor":cursor}))
+    }
+
+    async fn browser_tickets(
+        &self,
+        request: &BrowserRequest,
+        key: &CursorKey,
+        selector: &str,
+        token: Option<&str>,
+        limit: Option<i64>,
+    ) -> Result<Value, AuthError> {
+        let (mut tx, reader) = self
+            .identity
+            .browser_snapshot(&request.access, request.peer())
+            .await?;
+        let project =
+            checklist_domain::browser_selector::decode(selector).ok_or(Error::InvalidInput)?;
+        let (fence, window, now) = ticket_content(&mut tx, &reader, &project).await?;
+        let limit = limit.unwrap_or(DEFAULT_LIMIT);
+        if !(1..=MAX_LIMIT).contains(&limit) {
+            return Err(Error::InvalidInput.into());
+        }
+        let binding = reader.binding(self.primary.identity());
+        let selector = json!([&project, limit, fence, window]);
+        let cursor = Cursor::new(key, now, "browser-tickets-v1", &binding, &selector)?;
+        let offset = token
+            .map(|value| cursor.open(value))
+            .transpose()?
+            .unwrap_or(0);
+        let mut tasks = tickets(&mut tx, &reader, &project, offset, limit + 1).await?;
+        tx.commit().await?;
+        let more = tasks.len() > limit as usize;
+        tasks.truncate(limit as usize);
+        let next = more.then(|| cursor.seal(offset + limit)).transpose()?;
+        let previous = (offset != 0)
+            .then(|| cursor.seal((offset - limit).max(0)))
+            .transpose()?;
+        Ok(
+            json!({"data":{"tasks":tasks,"has_more":more,"next_cursor":next,"previous_cursor":previous}}),
+        )
+    }
+}

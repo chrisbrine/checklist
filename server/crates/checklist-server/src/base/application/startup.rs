@@ -42,7 +42,7 @@ impl Startup {
             return Err("remote production primary requires pinned store identity");
         }
         let background_pool = pool_lane(pool, 4);
-        let listener_pool = pool_lane(pool, 1);
+        let listener_pool = pool_lane(pool, 1 + u32::from(settings.web_gateway_peer.is_some()));
         let primary = primary_guard(&background_pool).await?;
         let identity = store_identity(settings, pool, configured).await?;
         let store = Arc::new(Store::for_verified_primary(

@@ -14,20 +14,13 @@ import time
 import tomllib
 from pathlib import Path
 
-
-def run(shell, script, arguments=()):
-    return subprocess.run(
-        [shell, "-s", "--", *arguments], input=script, text=True,
-        capture_output=True, timeout=15, check=False,
-    )
-
-
-def expect(result, code, lines):
-    assert result.returncode == code, (result.returncode, result.stderr)
-    assert result.stdout.splitlines() == lines, result.stdout
+from check_web_preparation import (
+    check_web_close, expect, load_manage_functions, run, web_enabled_in_inventory,
+)
 
 
 MOCK_GATE_CLOSURE = r"""
+    save_gate_intent() { [[ "$*" == "- -" ]] || die 'unexpected Checklist gate intent'; }
     mock_gate_closure() {
         case "$*" in
             'nft flush set inet fleet_app_access checklist_object_endpoints')
@@ -100,7 +93,7 @@ def check_rollback(functions, stack, scope):
             *) die "unexpected probe command" ;;
         esac
     }
-    route() { printf 'route\n'; }
+    route() { printf 'route\n'; }; close_web() { :; }; web_close() { close_web; }
     verify_closed_route() {
         printf 'probe %s %s %s %s\n' "$1" "$2" "$4" "$5"
         [[ "$fixture_case" != shared-open || "$1" != checklist-objects.example.invalid ]] ||
@@ -231,14 +224,12 @@ def check_startup(functions):
             printf 'compose %s\n' "$*"
         fi
     }
-    attach_network() { :; }
+    attach_network() { :; }; monitor_tokens() { :; }
     timeout() {
         shift 3
         if [[ "$1" == nft ]]; then mock_gate_closure "$@"; return; fi
-        if [[ "$*" == 'systemctl start synthetic-edge.service' ]]; then
-            printf 'start edge\n'
-            return
-        fi
+        if [[ "$*" == 'systemctl reset-failed synthetic-edge.service' ]]; then return 0; fi
+        if [[ "$*" == 'systemctl start synthetic-edge.service' ]]; then printf 'start edge\n'; return; fi
         case "$2:$3" in
             exec:server-container)
                 [[ "$fixture_case" != api-unready ]] || return 1
@@ -264,11 +255,10 @@ def check_startup(functions):
     topology="$2"
     edge_unit=synthetic-edge.service
     CHECKLIST_RELEASE_DIR=/synthetic/release
-    active_executable() { [[ "$*" == "$edge_unit $CHECKLIST_RELEASE_DIR/checklist-transfer-edge" ]]; }
-    api_ready=no
-    inspect_state=true
-    ready_marker=''
+    wait_active_executable() { [[ "$*" == "$edge_unit $CHECKLIST_RELEASE_DIR/checklist-transfer-edge /run/checklist-object-edge/caddy.sock" ]]; }
+    api_ready=no; inspect_state=true; ready_marker=''; web_admin=/nonexistent
     if [[ "$fixture_case" != process-only ]]; then ready_marker=/run/checklist-recovery/ready; fi
+    prepare_web() { :; }; web_retire_admin_socket() { :; }
     verify_live_schema() { [[ "$fixture_case" != incompatible ]]; }
     start_runtime compatible
     """
@@ -378,7 +368,7 @@ def check_api_open(functions):
         [[ "$case_name" != stopped ]] || return 0
         printf '%s-container\n' "$5"
     }
-    running_api_settings() { printf '/synthetic/settings\n'; }
+    running_api_settings() { printf '/synthetic/settings\n'; }; verify_live_schema() { :; }
     verify_api_certificate() { [[ "$case_name" != certificate ]]; }
     wait_recovery_ready() {
         [[ "$case_name" != recovery && "$1" == recovery-container ]] || return 1
@@ -618,12 +608,14 @@ def check_mount_guard(stack, scope):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--require-web", action="store_true",
+                        help="require web-close fixtures, including against old inventories")
     parser.add_argument("stack", type=Path, help="path to Fleet's stacks/checklist")
-    stack = parser.parse_args().stack.resolve()
+    args = parser.parse_args()
+    stack = args.stack.resolve()
     started = time.monotonic()
     scope = Path(tempfile.mkdtemp(prefix="checklist-8a-prep-check-"))
-    source = (stack / "manage.sh").read_text()
-    functions = "set -euo pipefail\n" + source[source.index("\ncompose() {"):source.index('\ncase "${1:-}" in')]
+    functions = load_manage_functions(stack)
     try:
         cases = sum((
             check_rollback(functions, stack, scope),
@@ -639,6 +631,8 @@ def main():
             check_backup_probe(stack),
             check_mount_guard(stack, scope),
         ))
+        if web_enabled_in_inventory(stack, args.require_web):
+            cases += check_web_close(functions, scope / "web")
         print(f"{cases} preparation cases passed in {time.monotonic() - started:.2f}s")
     finally:
         print(f"Fixture files: {scope}")

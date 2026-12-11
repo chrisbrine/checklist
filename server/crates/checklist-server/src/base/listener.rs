@@ -1,3 +1,5 @@
+#[path = "listener/io.rs"]
+mod io_traits;
 use axum::extract::connect_info::Connected;
 use axum_server::{AddrListener, Address};
 use checklist_api::activity::{SEND_BUDGET, StreamAuthority};
@@ -13,7 +15,6 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncRead, AsyncWrite, ReadBuf},
     net::{TcpListener, TcpStream},
     sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, Sleep},
@@ -58,7 +59,10 @@ impl AddrListener<LimitedStream, Peer> for LimitedListener {
             .await
             .expect("open listener");
         let (stream, addr) = self.socket.accept().await?;
-        let output = TransportOutput::default();
+        let output = TransportOutput {
+            addresses: Some((stream.local_addr()?, addr)),
+            ..TransportOutput::default()
+        };
         Ok((
             LimitedStream {
                 stream,
@@ -67,6 +71,7 @@ impl AddrListener<LimitedStream, Peer> for LimitedListener {
                 write_deadline: None,
                 output: output.clone(),
                 write_check: None,
+                interrupt: None,
                 write_refused: false,
             },
             Peer {
@@ -92,6 +97,7 @@ pub(super) struct Peer {
 
 #[derive(Clone, Default)]
 pub(super) struct TransportOutput {
+    pub(super) addresses: Option<(SocketAddr, SocketAddr)>,
     authority: Arc<OnceLock<ResponseAuthority>>,
     pub(super) receipt_wait: ReceiptWaitDeadline,
     #[cfg(test)]
@@ -124,11 +130,13 @@ pub(super) struct LimitedStream {
     write_deadline: Option<Pin<Box<Sleep>>>,
     output: TransportOutput,
     write_check: Option<BoxFuture<'static, bool>>,
+    interrupt: Option<BoxFuture<'static, ()>>,
     write_refused: bool,
 }
 
 impl LimitedStream {
     fn check_idle(&mut self, context: &mut Context<'_>) -> io::Result<()> {
+        self.check_interrupt(context)?;
         match self.output.receipt_wait.transport_state() {
             // The handler owns the wait timer. Expiring the socket here could
             // close it before HTTP/1 polls the handler for its timeout reply.
@@ -142,6 +150,34 @@ impl LimitedStream {
             return Ok(());
         }
         Err(io::Error::new(io::ErrorKind::TimedOut, "connection idle"))
+    }
+
+    fn check_interrupt(&mut self, context: &mut Context<'_>) -> io::Result<()> {
+        if self.write_refused {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "stream authority lost",
+            ));
+        }
+        if self.interrupt.is_none() {
+            self.interrupt = self
+                .output
+                .authority
+                .get()
+                .and_then(|authority| authority.check.interrupt());
+        }
+        if self
+            .interrupt
+            .as_mut()
+            .is_some_and(|future| future.as_mut().poll(context).is_ready())
+        {
+            self.write_refused = true;
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "stream authority lost",
+            ));
+        }
+        Ok(())
     }
 
     fn record_activity(&mut self) {
@@ -250,68 +286,6 @@ impl LimitedStream {
         let pending =
             write.is_pending() || matches!(write, Poll::Ready(Ok(bytes)) if bytes < requested);
         self.record_write(context, write, pending)
-    }
-}
-
-impl AsyncRead for LimitedStream {
-    fn poll_read(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        output: &mut ReadBuf<'_>,
-    ) -> Poll<io::Result<()>> {
-        self.check_idle(context)?;
-        let previous = output.filled().len();
-        let read = Pin::new(&mut self.stream).poll_read(context, output);
-        if matches!(read, Poll::Ready(Ok(()))) && output.filled().len() != previous {
-            self.record_activity();
-        }
-        read
-    }
-}
-
-impl AsyncWrite for LimitedStream {
-    fn poll_write(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        input: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        let write = match self.authorize_write(context) {
-            Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_write(context, input),
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => Poll::Pending,
-        };
-        self.record_data_write(context, write, input.len())
-    }
-
-    fn poll_write_vectored(
-        mut self: Pin<&mut Self>,
-        context: &mut Context<'_>,
-        input: &[io::IoSlice<'_>],
-    ) -> Poll<io::Result<usize>> {
-        let write = match self.authorize_write(context) {
-            Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_write_vectored(context, input),
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => Poll::Pending,
-        };
-        self.record_data_write(context, write, input.iter().map(|slice| slice.len()).sum())
-    }
-
-    fn is_write_vectored(&self) -> bool {
-        self.stream.is_write_vectored()
-    }
-
-    fn poll_flush(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        let flush = match self.authorize_write(context) {
-            Poll::Ready(Ok(())) => Pin::new(&mut self.stream).poll_flush(context),
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Pending => Poll::Pending,
-        };
-        let pending = flush.is_pending();
-        self.record_write(context, flush, pending)
-    }
-
-    fn poll_shutdown(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<io::Result<()>> {
-        Pin::new(&mut self.stream).poll_shutdown(context)
     }
 }
 

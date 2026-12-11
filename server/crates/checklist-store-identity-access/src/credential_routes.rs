@@ -13,6 +13,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 #[derive(Clone)]
 pub struct Subject {
     audience: Audience,
+    kind: IssuerKind,
     id: String,
     principal: String,
     generation: i64,
@@ -41,15 +42,10 @@ impl Subject {
     }
 
     pub fn caller(&self) -> Caller<'_> {
-        let kind = match self.audience {
-            Audience::Owner => IssuerKind::OwnerDevice,
-            Audience::Agent => IssuerKind::AgentSession,
-            Audience::Machine => IssuerKind::Machine,
-        };
         Caller::Issuer {
             principal: &self.principal,
             id: &self.id,
-            kind,
+            kind: self.kind,
             generation: self.generation,
             authority_epoch: self.epoch,
         }
@@ -57,14 +53,16 @@ impl Subject {
 }
 
 impl Subject {
-    pub fn from_credential(identity: CredentialIdentity) -> Self {
-        Self {
+    pub fn from_credential(identity: CredentialIdentity) -> Result<Self, Error> {
+        let kind = identity.native_issuer_kind()?;
+        Ok(Self {
             audience: identity.audience,
+            kind,
             id: identity.id,
             principal: identity.principal,
             generation: identity.generation,
             epoch: identity.epoch,
-        }
+        })
     }
 }
 
@@ -91,7 +89,7 @@ impl IdentityService {
         self.credentials
             .authenticate(access, audience)
             .await
-            .map(Subject::from_credential)
+            .and_then(|subject| Ok(Subject::from_credential(subject)?))
     }
 
     pub async fn check_access(
@@ -104,7 +102,7 @@ impl IdentityService {
         self.credentials
             .check_access(db, access, audience, epoch)
             .await
-            .map(Subject::from_credential)
+            .and_then(|subject| Ok(Subject::from_credential(subject)?))
     }
 
     pub async fn refresh_challenge(&self, refresh: &str) -> Result<Challenge, AuthError> {

@@ -239,6 +239,7 @@ pub enum Wake {
     Changes,
     Jobs,
     Reconnected,
+    BrowserAuthority,
 }
 
 pub struct WakeListener(PgListener);
@@ -247,6 +248,12 @@ impl WakeListener {
     pub async fn connect_pool(pool: &sqlx::PgPool) -> Result<Self, Error> {
         let listener = PgListener::connect_with(pool).await?;
         Self::subscribe(listener).await
+    }
+
+    pub async fn connect_browser_pool(pool: &sqlx::PgPool) -> Result<Self, Error> {
+        let mut listener = PgListener::connect_with(pool).await?;
+        listener.listen("checklist_browser_authority").await?;
+        Ok(Self(listener))
     }
 
     /// Use a separate connection to the already verified primary. Subscribe
@@ -269,6 +276,7 @@ impl WakeListener {
             Some(notification) => match notification.channel() {
                 "checklist_changes" => Ok(Wake::Changes),
                 "checklist_jobs" => Ok(Wake::Jobs),
+                "checklist_browser_authority" => Ok(Wake::BrowserAuthority),
                 _ => Err(Error::Conflict),
             },
         }

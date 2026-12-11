@@ -35,6 +35,9 @@ impl CredentialsStore {
             machine,
             approving_owner,
         } = request;
+        if purpose == Purpose::BrowserGatewayEnroll {
+            return Err(Error::Unauthorized);
+        }
         target.validate(purpose)?;
         if purpose.audience() == Audience::Machine && target.issuer_id == "unknown" {
             return Err(Error::InvalidInput);
@@ -83,7 +86,7 @@ impl CredentialsStore {
             code,
             key: _,
         } = input;
-        if audience == Audience::Agent {
+        if matches!(audience, Audience::Agent | Audience::Browser) {
             return Err(Error::Unauthorized);
         }
         let row = sqlx::query_as!(

@@ -8,8 +8,7 @@ mod enrollment;
 mod issuers;
 
 use enrollment::{check_approving_owner, pair_spec};
-#[cfg(feature = "difftest-fixture")]
-use issuers::check_key_purpose;
+pub(crate) use issuers::check_key_purpose;
 
 #[cfg(feature = "difftest-fixture")]
 pub(crate) use issuers::OwnerState;
@@ -24,15 +23,14 @@ pub use issuers::{
 use super::OperatorAuthority;
 use super::challenges::consume;
 use super::{Challenge, Credentials, CredentialsStore, json, now, secret, stored};
+use super::{Error, OffsetDateTime, PgConnection, Serialize, Value};
 use checklist_domain::identity::{
     Audience, Digest, EnrollmentPurpose as Purpose, EnrollmentTarget, KeyPurpose, MachineApproval,
     PublicKey, Signature, decode_secret, encode_secret,
 };
-use checklist_store_core::{Error, Lane};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-use sqlx::PgConnection;
-use time::{Duration, OffsetDateTime};
+use checklist_store_core::Lane;
+use serde::Deserialize;
+use time::Duration;
 use uuid::Uuid;
 
 #[derive(Serialize)]

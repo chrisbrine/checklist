@@ -1,4 +1,4 @@
-# The shared maintenance sites used while the application is stopped.
+# 8A-prep keeps the missing application and transfer guard out of the request path.
 http://checklist.{$DOMAIN}, http://checklist-objects.{$DOMAIN} {
 	log {
 		output discard

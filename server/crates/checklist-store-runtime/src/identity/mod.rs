@@ -1,6 +1,7 @@
 //! Durable identity operations on the authoritative primary.
 
 mod assembly;
+pub use checklist_store_project_access::browser::BrowserProjection;
 #[cfg(feature = "difftest-fixture")]
 pub mod fixture {
     use super::IdentityService;
@@ -25,11 +26,13 @@ pub use assembly::{
     ActivityAuthority, ApprovalAttachment, CommunicationProjection, CommunicationRead,
     CompatibilityRequest, ReceiptAddress, ReceiptLocator,
 };
+pub use checklist_store_identity::browser::{BrowserApproval, BrowserRevoke, BrowserScopeChange};
 pub use checklist_store_identity::{
     ApprovedEnrollment, Challenge, Credentials, OperatorAuthority, PairFinish, PairStart,
     ReauthenticateFinish, RefreshFinish,
 };
 pub use checklist_store_identity_access::broker::{AgentEnroll, SetupChallenge, SetupFinish};
+pub use checklist_store_identity_access::browser::{BrowserActivity, BrowserPeer, BrowserRequest};
 pub(crate) use owner::check_agent_project as require_worker_action;
 pub use owner::{
     AgentAction, AgentCommand, CommandFuture, Mutation, OwnerCommand, OwnerHeaders, VerifiedOwner,

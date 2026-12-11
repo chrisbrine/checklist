@@ -1,6 +1,7 @@
 //! Credential verification on the same fenced primary as the command store.
 
 pub mod broker;
+pub mod browser;
 pub mod challenges;
 pub mod host_report;
 pub mod owner;

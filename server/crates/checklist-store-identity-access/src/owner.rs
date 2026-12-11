@@ -201,7 +201,7 @@ impl IdentityService {
                 receipt: Some(command.parse()?),
             },
             Audience::Agent => Authority::Agent(Some(action)),
-            Audience::Machine => return Err(Error::Unauthorized),
+            Audience::Machine | Audience::Browser => return Err(Error::Unauthorized),
         };
         let policy = Policy {
             service: self,

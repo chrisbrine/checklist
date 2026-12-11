@@ -1,8 +1,8 @@
-import {AccessRequired} from "./read.js";
+import {AccessRequired, TemporaryReadFailure, applicationFetch} from "./read.js";
 
-const frameBytes = 96 * 1024;
+const frameBytes = 8 * 1024;
 const idleMilliseconds = 35000;
-const cursorFormat = /^[!-~]{1,4096}$/;
+const cursorFormat = /^[A-Za-z0-9_-]{1,4096}$/;
 
 export async function readEvents(cursor, signal, receive) {
   const idle = new AbortController();
@@ -18,14 +18,19 @@ export async function readEvents(cursor, signal, receive) {
   try {
     const response = await fetch("/v1/events", {
       headers, signal: AbortSignal.any([signal, idle.signal]),
-      credentials: "same-origin", cache: "no-store", redirect: "error",
+      ...applicationFetch,
     });
     const type = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (response.status === 401 || response.status === 403) {
+      void response.body?.cancel().catch(() => {});
+      signal.throwIfAborted();
+      throw new AccessRequired();
+    }
     if (!response.ok || type !== "text/event-stream" || !response.body) {
-      await response.body?.cancel();
+      await response.body?.cancel().catch(() => {});
       signal.throwIfAborted();
       idle.signal.throwIfAborted();
-      if (response.status === 401 || response.status === 403) throw new AccessRequired();
+      if (response.status === 429 || response.status >= 500) throw new TemporaryReadFailure();
       if (response.status === 409 && cursor !== null) receive({type: "reset"});
       return;
     }

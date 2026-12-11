@@ -1,0 +1,151 @@
+use axum::body::Bytes;
+use reqwest::Response;
+
+use crate::admission::cursor_valid;
+
+const MAX_FRAME: usize = 8 * 1024;
+
+pub(super) struct Frames {
+    upstream: Response,
+    chunk: Bytes,
+    frame: Vec<u8>,
+    line_start: usize,
+}
+
+impl Frames {
+    pub(super) fn new(upstream: Response) -> Self {
+        Self {
+            upstream,
+            chunk: Bytes::new(),
+            frame: Vec::new(),
+            line_start: 0,
+        }
+    }
+
+    pub(super) fn needs_chunk(&self) -> bool {
+        self.chunk.is_empty()
+    }
+
+    pub(super) async fn read_chunk(&mut self) -> Option<()> {
+        self.chunk = self.upstream.chunk().await.ok()??;
+        Some(())
+    }
+
+    pub(super) async fn next(&mut self) -> Option<Bytes> {
+        self.ensure_chunk().await?;
+        while !self.line()? {
+            self.ensure_chunk().await?;
+        }
+        let frame = std::mem::take(&mut self.frame);
+        self.line_start = 0;
+        valid_frame(&frame).then(|| Bytes::from(frame))
+    }
+
+    async fn ensure_chunk(&mut self) -> Option<()> {
+        if self.needs_chunk() {
+            self.read_chunk().await?;
+        }
+        Some(())
+    }
+
+    fn line(&mut self) -> Option<bool> {
+        let end = self
+            .chunk
+            .iter()
+            .position(|&byte| byte == b'\n')
+            .map_or(self.chunk.len(), |i| i + 1);
+        if end > MAX_FRAME - self.frame.len() {
+            return None;
+        }
+        self.frame.extend_from_slice(&self.chunk.split_to(end));
+        Some(end != 0 && self.frame.last() == Some(&b'\n') && self.finish_line())
+    }
+
+    fn finish_line(&mut self) -> bool {
+        let line = &self.frame[self.line_start..];
+        self.line_start = self.frame.len();
+        matches!(line, b"\n" | b"\r\n")
+    }
+}
+
+fn valid_frame(frame: &[u8]) -> bool {
+    if !frame.ends_with(b"\n\n") && !frame.ends_with(b"\n\r\n") {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(frame) else {
+        return false;
+    };
+    if text
+        .bytes()
+        .any(|byte| byte.is_ascii_control() && !matches!(byte, b'\n' | b'\r'))
+    {
+        return false;
+    }
+    if matches!(text, ": heartbeat\n\n" | ": heartbeat\r\n\r\n") {
+        return true;
+    }
+    parse_event(text)
+}
+
+fn parse_event(text: &str) -> bool {
+    let mut event = None;
+    let mut id = None;
+    let mut data = None;
+    for line in text.lines().take_while(|line| !line.is_empty()) {
+        let Some((key, value)) = line.split_once(':') else {
+            return false;
+        };
+        let value = value.strip_prefix(' ').unwrap_or(value);
+        let slot = match key {
+            "event" => &mut event,
+            "id" => &mut id,
+            "data" => &mut data,
+            _ => return false,
+        };
+        if slot.replace(value).is_some() || value.contains('\r') {
+            return false;
+        }
+    }
+    event_fields_valid(event, id, data)
+}
+
+fn event_fields_valid(event: Option<&str>, id: Option<&str>, data: Option<&str>) -> bool {
+    if data.is_some_and(|data| {
+        !matches!(
+            crate::wire::decode::<serde_json::Value>(data.as_bytes()),
+            Ok(serde_json::Value::Object(_))
+        )
+    }) {
+        return false;
+    }
+    match event {
+        Some("ready" | "change") => id.is_some_and(cursor_valid) && data.is_some(),
+        Some("reset") => id.is_none() && data.is_some(),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn admits_only_complete_browser_event_shapes() {
+        let accepted: &[&[u8]] = &[
+            b": heartbeat\n\n",
+            b"event: ready\r\nid: sealed_1\r\ndata: {}\r\n\r\n",
+            b"event: change\nid: sealed_2\ndata: {\"projection\":\"projects\"}\n\n",
+            b"event: reset\ndata: {\"reason\":\"CURSOR_RESET\"}\n\n",
+        ];
+        assert!(accepted.iter().all(|frame| valid_frame(frame)));
+        let rejected: &[&[u8]] = &[
+            b"event: change\nid: c\ndata: {}\n",
+            b"event: checkpoint\nid: c\ndata: {}\n\n",
+            b"event: ready\nid: a b\ndata: {}\n\n",
+            b"event: change\nid: c\nid: d\ndata: {}\n\n",
+            b"event: change\nid: c\ndata: {\"a\":\n\n",
+            b"event: change\nid: c\ndata: \xff\n\n",
+        ];
+        assert!(rejected.iter().all(|frame| !valid_frame(frame)));
+    }
+}

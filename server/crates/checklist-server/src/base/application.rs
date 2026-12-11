@@ -1,7 +1,10 @@
 mod backup_schedule;
+mod listen;
 mod startup;
 mod transfer_profile;
 use super::{
+    browser_admin::Admin,
+    browser_ingress::BrowserWakes,
     dependencies,
     framing::FrameBudget,
     settings::{PEM_BYTES, Settings, numeric_loopback, read_file, read_secret},
@@ -16,10 +19,9 @@ use checklist_object_operations::{
     backend::{BucketNames, Maintenance, MaintenanceEndpoint, Signer},
     versions::Objects,
 };
-use checklist_store_activity_service::events::{Wake, WakeListener};
 use checklist_store_core::Identity;
 use checklist_store_runtime::Store;
-use checklist_store_runtime::identity::IdentityService;
+use checklist_store_runtime::identity::{IdentityService, OperatorAuthority};
 use checklist_store_runtime::media_decisions::MediaDecisions;
 use checklist_store_runtime::media_intake::{MediaIntake, MediaObjects};
 use checklist_store_runtime::production::OperationServices;
@@ -33,7 +35,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
     sync::{OwnedSemaphorePermit, watch},
     task::JoinHandle,
-    time::{interval, sleep, timeout},
+    time::{interval, timeout},
 };
 use uuid::Uuid;
 
@@ -45,6 +47,7 @@ pub(super) struct Application {
     pub(super) delivery_hints: axum::Router,
     pub(super) inactive_hints: axum::Router,
     handles: Vec<JoinHandle<()>>,
+    pub(super) browser_wakes: watch::Receiver<Option<u64>>,
 }
 
 impl Drop for Application {
@@ -76,63 +79,74 @@ impl Application {
         authority: &Authority,
     ) -> Result<Self, &'static str> {
         let startup = Startup::open(settings, pool, authority).await?;
-        let Startup {
-            verifier,
-            cursor_key,
-            origin,
-            store,
-            worker_store,
-            listener_pool,
-            primary,
-        } = startup;
-        let (identity_service, worker_identity) =
-            bind_identities(settings, &store, &worker_store, &origin, &verifier)?;
-        let ObjectAssembly {
-            objects,
-            bucket,
-            transfer_origin,
-        } = object_services(settings, pool, store.identity()).await?;
-        let source = objects.as_ref().map(|objects| objects.maintenance.clone());
-        let identity_service = identity_service.with_source_maintenance(source);
+        let (identity, worker_identity, operator) = bind_identities(
+            settings,
+            &startup.store,
+            &startup.worker_store,
+            &startup.origin,
+            &startup.verifier,
+        )?;
+        let mut assembly = object_services(settings, pool, startup.store.identity()).await?;
+        let source = assembly
+            .objects
+            .as_ref()
+            .map(|objects| objects.maintenance.clone());
+        let identity = Arc::new(identity.with_source_maintenance(source));
         let services = operation_services(
             settings,
-            &worker_store,
+            &startup.worker_store,
             &worker_identity,
-            &verifier,
-            bucket,
-            &objects,
+            &startup.verifier,
+            assembly.bucket.take(),
+            &assembly.objects,
         )?;
         let (notify, wakes) = watch::channel(());
-        let (registry, delivery_hints, inactive_hints) = assemble_registry(
-            registry::Config {
-                pool: pool.clone(),
-                store: store.clone(),
-                identity: Arc::new(identity_service),
-                verifier,
-                cursor_key,
-                key_version: settings.key_version,
-                origin,
-                transfer_origin,
-                objects,
-            },
-            wakes.clone(),
+        let admin = browser_admin(settings, identity.clone(), operator)?;
+        let config = registry_config(pool, &startup, identity, settings.key_version, assembly);
+        let (registry, delivery_hints, inactive_hints) = assemble_registry(config, wakes.clone());
+        let (mut handles, browser_wakes) = listen::start(
+            startup.store.clone(),
+            startup.listener_pool,
+            notify,
+            settings.web_gateway_peer.is_some(),
         );
-        let listen = tokio::spawn(listen(store.clone(), listener_pool, notify));
-        let workers = tokio::spawn(workers(
-            store.clone(),
-            worker_store,
+        handles.extend(admin);
+        handles.push(tokio::spawn(workers(
+            startup.store.clone(),
+            startup.worker_store,
             worker_identity,
             services,
-            primary,
+            startup.primary,
             wakes,
-        ));
+        )));
         Ok(Self {
             registry,
-            store,
+            store: startup.store,
             delivery_hints,
             inactive_hints,
-            handles: vec![listen, workers],
+            handles,
+            browser_wakes,
         })
+    }
+}
+
+fn registry_config(
+    pool: &PgPool,
+    startup: &Startup,
+    identity: Arc<IdentityService>,
+    key_version: i32,
+    assembly: ObjectAssembly,
+) -> registry::Config {
+    registry::Config {
+        pool: pool.clone(),
+        store: startup.store.clone(),
+        identity,
+        verifier: startup.verifier,
+        cursor_key: startup.cursor_key,
+        key_version,
+        origin: startup.origin.clone(),
+        transfer_origin: assembly.transfer_origin,
+        objects: assembly.objects,
     }
 }
 
@@ -296,17 +310,6 @@ fn reserve(extensions: &Extensions, bytes: usize) -> Option<OwnedSemaphorePermit
     extensions.get::<FrameBudget>()?.reserve(bytes).ok()
 }
 
-async fn listen(store: Arc<Store>, pool: PgPool, notify: watch::Sender<()>) {
-    loop {
-        store.flush_cache();
-        notify.send_replace(());
-        if let Ok(mut listener) = WakeListener::connect_pool(&pool).await {
-            listen_connected(&store, &mut listener, &notify).await;
-        }
-        sleep(Duration::from_secs(1)).await;
-    }
-}
-
 async fn workers(
     primary_store: Arc<Store>,
     store: Arc<Store>,
@@ -407,35 +410,14 @@ async fn maintenance_turn(store: &Store, schedule: &mut backup_schedule::Schedul
     }
 }
 
-async fn listen_connected(store: &Store, listener: &mut WakeListener, notify: &watch::Sender<()>) {
-    let mut checkpoint = store.advance_cache(None).await.ok();
-    notify.send_replace(());
-    loop {
-        match listener.next().await {
-            Ok(Wake::Changes) => {
-                checkpoint = store.advance_cache(checkpoint).await.ok();
-            }
-            Ok(Wake::Jobs) => {
-                notify.send_replace(());
-                continue;
-            }
-            Ok(Wake::Reconnected) | Err(_) => break,
-        }
-        if checkpoint.is_none() {
-            store.flush_cache();
-        }
-        notify.send_replace(());
-    }
-}
-
 fn bind_identities(
     settings: &Settings,
     store: &Arc<Store>,
     worker_store: &Arc<Store>,
     origin: &Origin,
     verifier: &[u8; 32],
-) -> Result<(IdentityService, Arc<IdentityService>), &'static str> {
-    let (identity_service, _) = IdentityService::new(
+) -> Result<(IdentityService, Arc<IdentityService>, OperatorAuthority), &'static str> {
+    let (identity_service, operator) = IdentityService::new(
         store.clone(),
         origin.clone(),
         verifier,
@@ -457,7 +439,7 @@ fn bind_identities(
     )
     .map_err(|_| "could not bind worker identity")?;
     let worker_identity = Arc::new(worker_identity);
-    Ok((identity_service, worker_identity))
+    Ok((identity_service, worker_identity, operator))
 }
 
 fn registry(config: registry::Config, wakes: watch::Receiver<()>) -> Registry {
@@ -493,4 +475,20 @@ fn activity_refused(error: checklist_store_core::Error) {
 
 fn receipt_retirement_refused(error: checklist_store_core::Error) {
     tracing::warn!(code = error.code(), "receipt retirement turn refused");
+}
+
+fn browser_admin(
+    settings: &Settings,
+    identity: Arc<IdentityService>,
+    operator: OperatorAuthority,
+) -> Result<Option<JoinHandle<()>>, &'static str> {
+    let Some(path) = &settings.browser_admin_socket else {
+        return Ok(None);
+    };
+    let origin =
+        Origin::parse(&settings.browser_web_origin).map_err(|_| "invalid browser web origin")?;
+    Admin::new(identity, operator, origin)
+        .spawn(path)
+        .map(Some)
+        .map_err(|_| "could not bind private browser admin socket")
 }

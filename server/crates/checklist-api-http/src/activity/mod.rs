@@ -3,6 +3,7 @@
 mod history;
 mod stream;
 
+pub use checklist_api_base::stream::set_sse_transport_headers;
 pub use history::history_response;
 pub use stream::{Events, HEARTBEAT, SEND_BUDGET, StreamAuthority};
 

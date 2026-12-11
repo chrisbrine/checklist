@@ -1,5 +1,6 @@
 //! Snapshot-authorized activity projections and transactional advisory observations.
 
+mod browser;
 mod health;
 mod history;
 mod stream;
@@ -14,7 +15,7 @@ pub use health::{
 pub use history::activity_history;
 pub use stream::{
     Bootstrap, activity_events, check_activity_output, check_activity_transport,
-    prepare_activity_bootstrap,
+    prepare_activity_bootstrap, prepare_covered_bootstrap,
 };
 
 use checklist_store_core::{Error, Identity};
@@ -50,6 +51,7 @@ pub struct Coverage {
     /// Include designation identity, its grant generation and its home grant
     /// if it contributes to the effective coverage.
     designation: Option<(uuid::Uuid, i64, i64)>,
+    browser: Option<browser::BrowserCoverage>,
 }
 
 impl Coverage {
@@ -66,6 +68,9 @@ impl Coverage {
         mut projects: Vec<(String, i64)>,
         designation: Option<(uuid::Uuid, i64, i64)>,
     ) -> Result<Self, Error> {
+        if subject.audience() == Audience::Browser {
+            return Err(Error::Unauthorized);
+        }
         if projects.len() > MAX_PROJECTS {
             return Err(Error::Conflict);
         }
@@ -82,6 +87,7 @@ impl Coverage {
             subject,
             projects,
             designation,
+            browser: None,
         })
     }
 
@@ -104,7 +110,7 @@ impl Coverage {
     }
 
     pub fn binding(&self, identity: Identity) -> Value {
-        json!([
+        let mut binding = json!([
             identity.server_id,
             identity.incarnation,
             self.subject.authority_epoch(),
@@ -113,7 +119,11 @@ impl Coverage {
             self.subject.generation(),
             self.projects,
             self.designation
-        ])
+        ]);
+        if let Some(browser) = &self.browser {
+            binding = json!([binding, browser]);
+        }
+        binding
     }
 }
 

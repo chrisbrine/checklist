@@ -1,5 +1,6 @@
 //! Credential-bound project resources and transfer operations.
 
+pub mod browser;
 mod operations;
 mod reads;
 pub mod transfer;

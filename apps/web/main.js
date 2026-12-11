@@ -1,3 +1,6 @@
+import {AccessRequired, BrowserSession, CursorReset, TemporaryReadFailure, chooseProject, loadWebCore, readPage} from "./read.js";
+import {readEvents} from "./events.js";
+
 const projects = document.querySelector("#projects");
 const tickets = document.querySelector("#tickets");
 const status = document.querySelector("#status");
@@ -7,18 +10,16 @@ const heading = document.querySelector("#tickets-heading");
 const refresh = document.querySelector("#refresh");
 const deadlineMilliseconds = 15000;
 let selected = null;
+const projectInfo = new Map();
 let nextCursor = null;
 let previousCursor = null;
 let pageCursor = null;
 let currentRequest = null;
 const stream = {applied: null, pending: null, generation: 0, controller: null, retry: null, retryDelay: 1000};
+let decodeBootstrap;
 let decodeProjects;
 let decodeTickets;
-let AccessRequired;
-let CursorReset;
-let TemporaryReadFailure;
-let readPage;
-let readEvents;
+const session = new BrowserSession(clearAccess);
 
 function setCursors(page) {
   nextCursor = page?.has_more ? page.next_cursor : null;
@@ -30,16 +31,17 @@ function setCursors(page) {
 function clearRows() {
   projects.replaceChildren();
   tickets.replaceChildren();
+  projectInfo.clear();
   pageCursor = null;
   setCursors(null);
 }
 
-function showError(error) {
+function clearAccess() {
+  currentRequest?.abort();
+  stopLive();
   selected = null;
   clearRows();
-  status.textContent = error instanceof AccessRequired
-    ? "Checklist access is required."
-    : "Checklist could not load this page. Try Refresh.";
+  status.textContent = "Checklist access is required. Use Refresh after signing in.";
 }
 
 function start(operation, frontier = null) {
@@ -50,7 +52,7 @@ function start(operation, frontier = null) {
   next.disabled = true;
   previous.disabled = true;
   let reconciled = false;
-  void operation(request.signal).then(() => {
+  void session.protect(request.signal, () => operation(request.signal)).then(() => {
     if (!request.signal.aborted && frontier?.generation === stream.generation) {
       reconciled = true;
       stream.applied = frontier.cursor;
@@ -59,13 +61,14 @@ function start(operation, frontier = null) {
     }
   }).catch(error => {
     if (currentRequest !== request) return;
-    if (error instanceof AccessRequired) {
-      stopLive();
-    } else if (frontier && (error instanceof TemporaryReadFailure || request.signal.aborted)) {
+    if (error instanceof AccessRequired) return;
+    if (frontier) {
       status.textContent = "Checklist could not refresh. Retrying…";
-      return;
+    } else {
+      status.textContent = error instanceof TemporaryReadFailure
+        ? "Checklist is temporarily unavailable. Try Refresh."
+        : "Checklist could not load this page. Try Refresh.";
     }
-    showError(error);
   }).finally(() => {
     clearTimeout(timer);
     if (currentRequest === request) {
@@ -86,6 +89,13 @@ function highlightProject() {
 }
 
 function renderProjects(items) {
+  projectInfo.clear();
+  for (const project of items) {
+    projectInfo.set(project.id, {
+      selector: project.selector,
+      ticketsReadable: Boolean(project.tickets_readable),
+    });
+  }
   const current = [...projects.querySelectorAll("button")];
   if (items.length === current.length && items.every((item, index) =>
     current[index].dataset.project === item.id && current[index].textContent === item.name)) return;
@@ -116,9 +126,11 @@ function renderTicket(ticket) {
 }
 
 async function readTickets(project, cursor, signal, moveFocus = false) {
+  const info = projectInfo.get(project);
+  if (!info?.selector) return;
   const query = new URLSearchParams({limit: "50"});
   if (cursor) query.set("cursor", cursor);
-  const path = `/v1/projects/${encodeURIComponent(project)}/tickets?${query}`;
+  const path = `/v1/projects/${info.selector}/tickets?${query}`;
   let body;
   try {
     body = await readPage(path, signal);
@@ -141,22 +153,28 @@ async function selectProject(project, signal) {
   setCursors(null);
   highlightProject();
   tickets.replaceChildren();
+  if (!projectInfo.get(project)?.ticketsReadable) {
+    status.textContent = "Ticket reading is not granted for this project.";
+    return;
+  }
   status.textContent = "Loading tickets…";
   await readTickets(project, null, signal);
 }
 
-async function reload(signal, live = false) {
-  if (!live) {
-    clearRows();
-    status.textContent = "Loading projects…";
-  }
-  const data = JSON.parse(decodeProjects(await readPage("/v1/projects", signal)));
-  if (signal.aborted) return;
+async function showProjects(data, signal) {
+  signal.throwIfAborted();
   renderProjects(data.projects);
-  const project = data.projects.find(project => project.id === selected) ?? data.projects[0];
-  if (project && live && project.id === selected) {
+  const project = chooseProject(data.projects, selected);
+  if (project && project.id === selected) {
     highlightProject();
-    await readTickets(project.id, pageCursor, signal);
+    if (project.tickets_readable) {
+      await readTickets(project.id, pageCursor, signal);
+    } else {
+      tickets.replaceChildren();
+      pageCursor = null;
+      setCursors(null);
+      status.textContent = "Ticket reading is not granted for this project.";
+    }
   } else if (project) await selectProject(project.id, signal);
   else {
     selected = null;
@@ -167,9 +185,39 @@ async function reload(signal, live = false) {
   }
 }
 
+async function reload(signal) {
+  const data = JSON.parse(decodeProjects(await readPage("/v1/projects", signal)));
+  await showProjects(data, signal);
+}
+
+function bootstrap() {
+  stopLive();
+  selected = null;
+  clearRows();
+  status.textContent = "Loading projects…";
+  start(async signal => {
+    const snapshot = await session.bootstrap(signal, decodeBootstrap);
+    signal.throwIfAborted();
+    renderProjects(snapshot.projects);
+    const initial = chooseProject(snapshot.projects);
+    if (initial) {
+      await selectProject(initial.id, signal);
+    } else {
+      status.textContent = "No projects are available.";
+    }
+    signal.throwIfAborted();
+    if (snapshot.events_covered && snapshot.event_cursor !== null) {
+      stream.applied = snapshot.event_cursor;
+      startLive();
+    } else {
+      stream.applied = null;
+    }
+  });
+}
+
 function reconcileLive() {
   if (currentRequest || stream.retry !== null || !stream.pending) return;
-  start(signal => reload(signal, true), stream.pending);
+  start(reload, stream.pending);
 }
 
 function retryLive() {
@@ -191,11 +239,7 @@ function resetFrontier() {
 
 function receiveFrame(frame) {
   if (frame.type === "reset") {
-    currentRequest?.abort();
-    currentRequest = null;
-    clearRows();
-    status.textContent = "Reconnecting to Checklist…";
-    resetFrontier();
+    bootstrap();
     return false;
   }
   stream.pending = {cursor: frame.cursor, generation: stream.generation};
@@ -213,18 +257,14 @@ async function followEvents(signal) {
   let delay = 1000;
   while (!signal.aborted) {
     try {
-      await readEvents(stream.applied, signal, frame => {
+      await session.protect(signal, () => readEvents(stream.applied, signal, frame => {
         delay = 1000;
         return receiveFrame(frame);
-      });
+      }));
     } catch (error) {
-      if (signal.aborted) return;
-      if (error instanceof AccessRequired) {
-        currentRequest?.abort();
-        currentRequest = null;
-        stopLive();
-        showError(error);
-        return;
+      if (signal.aborted || error instanceof AccessRequired) return;
+      if (error instanceof TemporaryReadFailure && !currentRequest) {
+        status.textContent = "Live updates are temporarily unavailable. Retrying…";
       }
     }
     if (signal.aborted) return;
@@ -239,56 +279,26 @@ function startLive() {
   void followEvents(stream.controller.signal);
 }
 
-async function loadModules(signal) {
-  const [binding, transport, events] = await Promise.all([
-    import("./checklist_web_core.js"), import("./read.js"), import("./events.js"),
-  ]);
-  signal.throwIfAborted();
-  const url = new URL("./checklist_web_core_bg.wasm", import.meta.url);
-  const response = await fetch(url, {signal, redirect: "error"});
-  if (!response.ok) throw new Error("WebAssembly download failed");
-  await binding.default({module_or_path: response});
-  return {binding, transport, events};
-}
-
-async function startApp() {
-  const request = new AbortController();
-  let timer;
-  const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => {
-      request.abort();
-      reject(request.signal.reason);
-    }, deadlineMilliseconds);
-  });
-  try {
-    return await Promise.race([loadModules(request.signal), timeout]);
-  } finally {
-    clearTimeout(timer);
-    request.abort();
-  }
-}
-
 try {
   status.textContent = "Loading Checklist…";
-  const {binding, transport, events} = await startApp();
-  ({decodeProjects, decodeTickets} = binding);
-  ({AccessRequired, CursorReset, TemporaryReadFailure, readPage} = transport);
-  ({readEvents} = events);
+  ({decodeBootstrap, decodeProjects, decodeTickets} = await loadWebCore(deadlineMilliseconds));
   refresh.disabled = false;
-  refresh.addEventListener("click", () => {
-    start(reload);
-    startLive();
-  });
+  refresh.addEventListener("click", bootstrap);
   next.addEventListener("click", () => {
     if (selected && nextCursor) start(signal => readTickets(selected, nextCursor, signal, true));
   });
   previous.addEventListener("click", () => {
     if (selected && previousCursor) start(signal => readTickets(selected, previousCursor, signal, true));
   });
-  window.addEventListener("pagehide", stopLive);
-  window.addEventListener("pageshow", event => { if (event.persisted) startLive(); });
-  start(reload);
-  startLive();
+  window.addEventListener("pagehide", () => {
+    currentRequest?.abort();
+    session.clear();
+    stopLive();
+    selected = null;
+    clearRows();
+  });
+  window.addEventListener("pageshow", event => { if (event.persisted) bootstrap(); });
+  bootstrap();
 } catch {
   status.textContent = "Checklist could not start. Reload the page to try again.";
 }

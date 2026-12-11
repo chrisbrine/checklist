@@ -1,4 +1,7 @@
 mod application;
+mod browser_admin;
+mod browser_ingress;
+mod browser_ingress_events;
 mod cutover_owner_grant;
 mod dependencies;
 pub mod framing;
@@ -14,13 +17,16 @@ mod tls;
 
 use axum::{Router, http::uri::Authority};
 use axum_server::{Control, Handle, Server, tls_rustls::RustlsAcceptor};
+pub use browser_admin::run_browser_admin_client;
+#[cfg(feature = "difftest-fixture")]
+pub use browser_ingress::serve_browser_ingress_fixture;
 use checklist_store_runtime::Store;
 pub use cutover_owner_grant::grant_cutover_owner_project;
 pub use cutover_owner_grant::running::grant_owner_projects;
 use framing::{FrameBudget, FrameKind};
 use health::Probes;
 use listener::{LimitedListener, Peer, TransportOutput};
-use settings::{Profile, Settings};
+use settings::Settings;
 use std::{error::Error, io::Write, time::Duration};
 use tokio::{net::TcpListener, signal, time::timeout};
 use tracing_subscriber::{EnvFilter, filter::filter_fn, prelude::*};
@@ -93,16 +99,14 @@ async fn serve(
     } else {
         None
     };
-    let (mut client_routes, operator_routes) = compose_routes(
+    let (client_routes, operator_routes) = compose_routes(
         application,
         documents,
         &runtime,
         &mut probes,
         operator_authority,
+        composed.then_some(&config),
     );
-    if composed && config.profile == Profile::Tls {
-        client_routes = routing::client_allowlist(client_routes);
-    }
     let client_routes = routing::authority_ingress(client_routes, client_authority);
 
     let shutdown = shutdown_signal()?;
@@ -212,6 +216,7 @@ fn compose_routes(
     runtime: &Option<application::Application>,
     probes: &mut Probes,
     operator_authority: Authority,
+    config: Option<&Settings>,
 ) -> (Router, Router) {
     let budget = FrameBudget::default();
     let (application, documents, streams, mcp) = if let Some(runtime) = &runtime {
@@ -245,9 +250,10 @@ fn compose_routes(
             budget.clone(),
             FrameKind::Document,
         ))
-        .merge(routing::stream_ingress(streams, budget))
+        .merge(routing::stream_ingress(streams, budget.clone()))
         .merge(mcp);
-    let client_routes = routing::client_egress(client_routes);
+    let client_routes =
+        browser_ingress::protect_client_routes(client_routes, runtime.as_ref(), config, budget);
     let operator_routes = routing::authority_ingress(
         routing::health_ingress(probes.operator_routes()),
         operator_authority,

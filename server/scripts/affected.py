@@ -10,6 +10,7 @@ import subprocess
 from affected_inputs import TestInputs
 from affected_paths import git_changed_paths, owns_test_path, within, workspace_packages
 from affected_store import STORE_FACADE, direct_store_source, routing_dependents
+from affected_web import WEB_APP_ROOT, add_web_paths, cargo_command, register_web_gates, web_commands
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -243,6 +244,7 @@ SERVICE_GATES = {
     "object_retention": (DATABASE_URL, "CHECKLIST_TEST_S3_ADDR"),
     "triages": (DATABASE_URL,),
 }
+register_web_gates(ASSEMBLED_PACKAGES, DATABASE_URL, GATE_PACKAGES, GATE_PATHS, SERVICE_GATES)
 
 
 class WorkspaceRoutes:
@@ -353,19 +355,12 @@ class WorkspaceRoutes:
                 and self.changed_package(path) is None)
 
 
-def cargo_command(command, flags):
-    args = ["cargo", command, "--locked", *flags]
-    if command == "clippy":
-        args.extend(["--", "-D", "warnings"])
-    return args
-
-
 def missing_service_input(gate):
     return next((name for name in SERVICE_GATES[gate] if not os.environ.get(name)), None)
 
 
 def source_input(path):
-    return (any(within(path, prefix) for prefix in (*DIFFTEST_INPUTS, *ASSEMBLED_EXTERNAL))
+    return (any(within(path, prefix) for prefix in (*DIFFTEST_INPUTS, *ASSEMBLED_EXTERNAL, WEB_APP_ROOT))
             or (not path.startswith("docs/")
                 and PurePosixPath(path).suffix.lower() not in {".md", ".rst", ".adoc"}))
 
@@ -382,6 +377,7 @@ class Selection:
         self.gates = set()
         self.library = False
         self.workspace = False
+        self.web_app = False
         self.prerequisite_builds = []
         self.ready = ({gate for gate in ASSEMBLED_SERVICE_GATES if not missing_service_input(gate)}
                       if mode != "build" else set())
@@ -397,7 +393,7 @@ class Selection:
         build_only = self.mode == "build"
         if build_only and any(routes.is_edge_qualification_source(path, include_shared=True) for path in paths):
             self.prerequisite_builds.append(cargo_command("test", ["-p", EDGE_PACKAGE, "--lib", "--no-run"]))
-        for path in paths:
+        for path in add_web_paths(self, routes, paths, within):
             self.add(*routes.for_path(path, build_only=build_only))
 
     def test_commands(self, whole_assembled, assembled_flags):
@@ -447,6 +443,7 @@ class Selection:
                 yield difftest_command(op, self.gates, self.library)
             if op == "test":
                 yield from self.test_commands(whole_assembled, assembled_flags)
+        yield from web_commands(self)
 
 
 def plan(root, paths, mode, all_requested=False, *, routes=None):

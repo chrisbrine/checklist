@@ -145,7 +145,7 @@ impl NativePolicy for DesktopPolicy<'_> {
             principal: recipient.subject.principal.clone(),
             generation: recipient.subject.generation,
             epoch: recipient.subject.epoch,
-        });
+        })?;
         check_agent_project(
             db,
             &subject,

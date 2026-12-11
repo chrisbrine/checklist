@@ -25,7 +25,7 @@ impl IdentityService {
             principal: queued.principal,
             generation: queued.generation,
             epoch: queued.epoch,
-        });
+        })?;
         let scope = Scope::Project {
             id: &queued.project,
             grant_generation: queued.grant_generation,

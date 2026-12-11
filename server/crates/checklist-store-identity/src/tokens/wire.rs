@@ -31,6 +31,7 @@ impl Presented {
             Some("owner") => Audience::Owner,
             Some("machine") => Audience::Machine,
             Some("agent") => Audience::Agent,
+            Some("browser") => Audience::Browser,
             _ => return Err(AuthError::Unauthenticated),
         };
         let kind = parts.next();

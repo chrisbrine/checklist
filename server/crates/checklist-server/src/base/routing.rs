@@ -1,3 +1,7 @@
+mod authority;
+pub(super) use authority::authority_ingress;
+use authority::target_too_long;
+
 use super::framing::{
     BudgetedOutput, FrameBudget, FrameKind, JsonFrame, check_encoding, declared_length,
 };
@@ -6,13 +10,13 @@ use axum::{
     Router,
     body::{Body, Bytes, HttpBody},
     extract::{ConnectInfo, Request},
-    http::{HeaderMap, HeaderValue, Method, StatusCode, header, uri::Authority},
+    http::{HeaderValue, Method, StatusCode, header},
     middleware::{self, Next},
     response::{IntoResponse, Response},
 };
 use checklist_api::{
     activity::StreamAuthority,
-    base::limits::{MAX_REQUEST_TARGET, ORDINARY_OUTPUT_BYTES, STREAM_OUTPUT_BYTES},
+    base::limits::{ORDINARY_OUTPUT_BYTES, STREAM_OUTPUT_BYTES},
 };
 use checklist_api_registry::registry::Registry;
 use std::{future::poll_fn, pin::Pin, sync::Arc};
@@ -276,56 +280,6 @@ pub(super) fn health_ingress(router: Router) -> Router {
     ))
 }
 
-pub(super) fn authority_ingress(router: Router, authority: Authority) -> Router {
-    router.layer(middleware::from_fn(
-        move |mut request: Request, next: Next| {
-            let authority = authority.clone();
-            async move {
-                if let Err(status) = check_authority(&request, &authority) {
-                    return status.into_response();
-                }
-                strip_proxy_headers(request.headers_mut());
-                next.run(request).await
-            }
-        },
-    ))
-}
-
-fn strip_proxy_headers(headers: &mut HeaderMap) {
-    let forged: Vec<_> = headers
-        .keys()
-        .filter(|name| {
-            let name = name.as_str();
-            matches!(name, "forwarded" | "x-real-ip")
-                || name.starts_with("x-forwarded-")
-                || name.starts_with("remote-")
-                || name.starts_with("x-authelia-")
-        })
-        .cloned()
-        .collect();
-    for name in forged {
-        headers.remove(name);
-    }
-}
-
-fn check_authority(request: &Request, expected: &Authority) -> Result<(), StatusCode> {
-    if target_too_long(request) {
-        return Err(StatusCode::URI_TOO_LONG);
-    }
-    if request.uri().authority().is_some() {
-        return Err(StatusCode::BAD_REQUEST);
-    }
-    let mut hosts = request.headers().get_all(header::HOST).iter();
-    if !hosts.next().is_some_and(|host| {
-        host.as_bytes()
-            .eq_ignore_ascii_case(expected.as_str().as_bytes())
-    }) || hosts.next().is_some()
-    {
-        return Err(StatusCode::MISDIRECTED_REQUEST);
-    }
-    Ok(())
-}
-
 fn check_health_request(request: &Request) -> Result<(), StatusCode> {
     if request.uri().query().is_some() {
         return Err(StatusCode::BAD_REQUEST);
@@ -340,11 +294,4 @@ fn check_health_request(request: &Request) -> Result<(), StatusCode> {
         return Err(StatusCode::BAD_REQUEST);
     }
     Ok(())
-}
-
-fn target_too_long(request: &Request) -> bool {
-    request
-        .uri()
-        .path_and_query()
-        .is_some_and(|path| path.as_str().len() > MAX_REQUEST_TARGET)
 }

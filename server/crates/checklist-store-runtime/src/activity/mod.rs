@@ -4,8 +4,8 @@ use crate::identity::Subject;
 use checklist_domain::identity::Digest;
 use checklist_store_activity_service::activity as service;
 pub use checklist_store_activity_service::activity::{
-    ActivityRequest, CursorKey, EventPage, HealthAnswer, HealthFacts, HealthLookup, HealthTarget,
-    HistoryQuery, HistorySubject, Progress, Start, validate_settings,
+    ActivityRequest, Cursor, CursorKey, EventPage, HealthAnswer, HealthFacts, HealthLookup,
+    HealthTarget, HistoryQuery, HistorySubject, Progress, Start, validate_settings,
 };
 use checklist_store_admission::TransactionWork;
 use checklist_store_core::{Error, Identity};
@@ -79,12 +79,20 @@ pub trait AuthorizeActivity: Send + Sync {
         request: ActivityRequest<'_>,
     ) -> impl Future<Output = Result<Coverage, Error>> + Send;
 }
+impl<T: service::AuthorizeActivity> AuthorizeActivity for T {
+    async fn authorize(
+        &self,
+        db: &mut PgConnection,
+        request: ActivityRequest<'_>,
+    ) -> Result<Coverage, Error> {
+        service::AuthorizeActivity::authorize(self, db, request)
+            .await
+            .map(Coverage)
+    }
+}
+
 pub struct Coverage(service::Coverage);
 impl Coverage {
-    pub(crate) fn from_authorized(coverage: service::Coverage) -> Self {
-        Self(coverage)
-    }
-
     pub fn new(
         subject: Subject,
         projects: Vec<(String, i64)>,

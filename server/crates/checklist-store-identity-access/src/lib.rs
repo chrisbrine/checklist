@@ -1,6 +1,7 @@
 //! Credential-bound admission for store services scoped to a verified primary.
 
 pub mod broker;
+pub mod browser;
 mod compatibility;
 mod credential_routes;
 pub mod desktop_observations;

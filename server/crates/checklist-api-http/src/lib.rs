@@ -2,7 +2,7 @@
 
 pub mod agents;
 pub mod desktop_observations;
-pub use checklist_api_identity::host_attestation;
+pub use checklist_api_identity::{browser, host_attestation};
 
 pub mod identity {
     pub use checklist_api_identity::identity::{

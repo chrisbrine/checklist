@@ -16,7 +16,7 @@ use uuid::Uuid;
 mod bound;
 
 impl IdentityService {
-    fn project_access(&self) -> ProjectAccess<'_> {
+    pub fn project_access(&self) -> ProjectAccess<'_> {
         ProjectAccess {
             primary: &self.store.primary,
             identity: self,

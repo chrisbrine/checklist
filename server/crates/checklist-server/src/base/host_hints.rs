@@ -1,7 +1,7 @@
 use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{
         IntoResponse, Response, Sse,
         sse::{Event, KeepAlive},
@@ -188,16 +188,7 @@ fn reply(source: Source) -> Response {
         )
         .into_response();
     response.extensions_mut().insert(check);
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store, no-transform"),
-    );
-    headers.insert(
-        header::CONTENT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
-    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
+    checklist_api::activity::set_sse_transport_headers(response.headers_mut());
     response
 }
 

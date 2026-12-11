@@ -176,9 +176,7 @@ async fn policy_preview(State(registry): State<Registry>, request: Request) -> R
 async fn review_prepare(State(registry): State<Registry>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let result = async {
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
+        checklist_api::base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
         let access = bearer(&parts.headers)?;
         let body = axum::body::to_bytes(body, 256 * 1024)
             .await
@@ -221,9 +219,7 @@ async fn orchestrator(State(registry): State<Registry>, request: Request) -> Res
     let ext = &parts.extensions;
     let headers = &parts.headers;
     let result = async {
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
+        checklist_api::base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
         registry
             .0
             .config
@@ -241,9 +237,7 @@ async fn orchestrator(State(registry): State<Registry>, request: Request) -> Res
 async fn bootstrap(State(registry): State<Registry>, request: Request) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
+        checklist_api::base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
         let auth =
             ActivityAuthority::new(registry.0.config.identity.clone(), bearer(&parts.headers)?)?;
         let (cursor, data) = registry
@@ -379,9 +373,7 @@ async fn health(
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
+        checklist_api::base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
         let auth =
             ActivityAuthority::new(registry.0.config.identity.clone(), bearer(&parts.headers)?)?;
         checklist_store_runtime::activity::health_get(
@@ -407,9 +399,7 @@ async fn backup_receipt(
 ) -> Response {
     let (parts, _) = request.into_parts();
     let result = async {
-        if parts.uri.query().is_some() {
-            return Err(Error::InvalidInput.into());
-        }
+        checklist_api::base::target::require_queryless(&parts.uri, Error::InvalidInput)?;
         checklist_api::backup_records::receipt(&registry.0.backups, bearer(&parts.headers)?, &id)
             .await
     }

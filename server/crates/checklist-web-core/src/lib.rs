@@ -13,6 +13,13 @@ pub fn decode_projects(response: &str) -> Result<String, JsError> {
     reads::projects(response).map_err(JsError::new)
 }
 
+/// Decode projects and the covered SSE frontier from the same bootstrap snapshot.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen(js_name = decodeBootstrap)]
+pub fn decode_bootstrap(response: &str) -> Result<String, JsError> {
+    reads::bootstrap(response).map_err(JsError::new)
+}
+
 /// Decode the authenticated ticket list for the currently selected project.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen(js_name = decodeTickets)]

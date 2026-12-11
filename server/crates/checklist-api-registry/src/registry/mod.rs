@@ -1,16 +1,20 @@
 //! Production composition for the HTTP and MCP application surfaces.
 
 mod assembly;
+mod browser_routes;
 mod commands;
 mod host;
 mod mcp;
 mod objects;
 pub mod private_backup;
 mod reads;
+mod receipt_wait;
+pub use receipt_wait::{ActiveReceiptWait, ReceiptWaitDeadline, ReceiptWaitState};
 mod routes;
 #[cfg(test)]
 mod tests;
 
+pub use browser_routes::BrowserRoute;
 pub use mcp::catalog_capabilities;
 #[cfg(feature = "difftest-fixture")]
 pub use routes::{Access, Route, deployment_routes};
@@ -38,11 +42,8 @@ use checklist_store_runtime::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use std::sync::{Arc, Mutex};
-use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
-    time::Instant,
-};
+use std::sync::Arc;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, watch};
 
 use checklist_api::{activity::Events, identity::ProjectResponse};
 
@@ -77,44 +78,6 @@ pub const BOUNDED_RAW_BYTES: usize = 16 * checklist_api::base::limits::MIB;
 
 #[derive(Clone)]
 pub struct Registry(Arc<Services>);
-
-/// Coordinates socket idle timing with the registry's receipt wait deadline.
-#[derive(Clone, Default)]
-pub struct ReceiptWaitDeadline(Arc<Mutex<ReceiptWaitState>>);
-
-#[derive(Default)]
-pub enum ReceiptWaitState {
-    #[default]
-    Idle,
-    Waiting,
-    Finished(Instant),
-}
-
-pub struct ActiveReceiptWait<'a> {
-    tracker: &'a ReceiptWaitDeadline,
-}
-
-impl ReceiptWaitDeadline {
-    pub fn begin(&self) -> ActiveReceiptWait<'_> {
-        *self.0.lock().expect("receipt wait deadline") = ReceiptWaitState::Waiting;
-        ActiveReceiptWait { tracker: self }
-    }
-
-    pub fn transport_state(&self) -> ReceiptWaitState {
-        let mut state = self.0.lock().expect("receipt wait deadline");
-        match *state {
-            ReceiptWaitState::Waiting => ReceiptWaitState::Waiting,
-            _ => std::mem::take(&mut *state),
-        }
-    }
-}
-
-impl Drop for ActiveReceiptWait<'_> {
-    fn drop(&mut self) {
-        *self.tracker.0.lock().expect("receipt wait deadline") =
-            ReceiptWaitState::Finished(Instant::now());
-    }
-}
 
 struct Services {
     config: Config,
@@ -167,6 +130,20 @@ fn raw_stream(value: String, permit: OwnedSemaphorePermit) -> Response {
         HeaderValue::from_static("application/json"),
     );
     response
+}
+
+impl Registry {
+    pub fn browser_api(&self) -> checklist_api::browser::BrowserApi {
+        checklist_api::browser::BrowserApi::new(
+            self.0.config.identity.clone(),
+            self.0.cursor.clone(),
+            self.0.respond,
+        )
+    }
+
+    pub fn browser_events(&self) -> Events {
+        self.0.events.clone()
+    }
 }
 
 impl Registry {

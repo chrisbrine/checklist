@@ -1,5 +1,12 @@
+mod challenge;
+
+use self::challenge::{refresh_spec, refresh_token};
 use super::*;
+use crate::browser::BrowserPeer;
+use crate::challenges::{ChallengeSpec, consume};
 use crate::host_report::report_machine_host;
+use crate::pairing::current_key;
+use checklist_domain::identity::KeyPurpose;
 use checklist_domain::identity::{Envelope, MachineHost};
 
 impl CredentialsStore {
@@ -9,40 +16,70 @@ impl CredentialsStore {
         request: RefreshFinish,
         host: Option<&MachineHost>,
     ) -> Result<Credentials, AuthError> {
-        let token = Presented::parse(refresh, TokenKind::Refresh)?;
+        self.rotate_refresh(refresh, request, host, None).await
+    }
+
+    pub async fn browser_refresh_finish(
+        &self,
+        refresh: &str,
+        request: RefreshFinish,
+        peer: BrowserPeer<'_>,
+    ) -> Result<Credentials, AuthError> {
+        self.rotate_refresh(refresh, request, None, Some(peer))
+            .await
+    }
+
+    async fn rotate_refresh(
+        &self,
+        refresh: &str,
+        request: RefreshFinish,
+        host: Option<&MachineHost>,
+        peer: Option<BrowserPeer<'_>>,
+    ) -> Result<Credentials, AuthError> {
+        let token = refresh_token(refresh, peer.as_ref())?;
         if host.is_some() && token.audience != Audience::Machine {
             return Err(Error::Unauthorized.into());
         }
-        let (mut tx, installation) = self.primary.begin(Lane::Write).await?;
-        let epoch = installation.authority_epoch;
-        let (row, binding) = self.lock_refresh(&mut tx, &token, epoch).await?;
-        if row.used_at.is_some() {
-            fence_family(&mut tx, row.family_id).await?;
-            tx.commit().await?;
-            return Err(AuthError::Unauthenticated);
-        }
+        let challenge::LockedRefresh {
+            mut tx,
+            epoch,
+            row,
+            binding,
+        } = self.begin_refresh(&token, peer.as_ref()).await?;
         check_refresh_scope(&row, &request, binding.as_ref())?;
         let timestamp = now(&mut tx).await?;
         let spec = refresh_spec(&row, &token, epoch, binding.as_ref(), timestamp)?;
-        let challenge = self
-            .challenge_row(&mut tx, request.challenge_id, epoch, Some(&row.issuer_id))
+        let envelope = self
+            .refresh_envelope(&mut tx, &spec, &request, peer.as_ref())
             .await?;
-        let envelope =
-            self.bound_envelope(&challenge, request.challenge_id, &spec, request.command_id)?;
-        verify_refresh(
+        verify_and_consume_refresh(
             &mut tx,
             token.audience,
             &row,
             binding.as_ref(),
             &envelope,
-            &request.signature,
+            &request,
         )
         .await?;
-        consume(&mut tx, request.challenge_id).await?;
-        rotate_refresh_tokens(&mut tx, &token, &row).await?;
+        let result = self
+            .finish_rotation(&mut tx, &token, &row, timestamp, host)
+            .await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    async fn finish_rotation(
+        &self,
+        db: &mut PgConnection,
+        token: &Presented,
+        row: &TokenRow,
+        timestamp: OffsetDateTime,
+        host: Option<&MachineHost>,
+    ) -> Result<Credentials, AuthError> {
+        rotate_refresh_tokens(db, token, row).await?;
         let result = self
             .issue_pair(
-                &mut tx,
+                db,
                 Issue {
                     audience: token.audience,
                     issuer: &row.issuer_id,
@@ -54,21 +91,48 @@ impl CredentialsStore {
             )
             .await?;
         if let Some(host) = host {
-            report_machine_host(&mut tx, &row.issuer_id, row.issuer_generation, host).await?;
+            report_machine_host(db, &row.issuer_id, row.issuer_generation, host).await?;
         }
-        tx.commit().await?;
         Ok(result)
+    }
+
+    async fn refresh_envelope(
+        &self,
+        db: &mut PgConnection,
+        spec: &ChallengeSpec<'_>,
+        request: &RefreshFinish,
+        peer: Option<&BrowserPeer<'_>>,
+    ) -> Result<Envelope, AuthError> {
+        let challenge = self
+            .challenge_row(db, request.challenge_id, spec.epoch, Some(spec.issuer_id))
+            .await?;
+        check_refresh_session(db, request.challenge_id, peer).await?;
+        Ok(self.bound_envelope(&challenge, request.challenge_id, spec, request.command_id)?)
     }
 }
 
-async fn verify_refresh(
+async fn check_refresh_session(
+    db: &mut PgConnection,
+    id: Uuid,
+    peer: Option<&BrowserPeer<'_>>,
+) -> Result<(), AuthError> {
+    if let Some(peer) = peer {
+        crate::browser::check_challenge_session(db, id, peer)
+            .await
+            .map_err(AuthError::credential)?;
+    }
+    Ok(())
+}
+
+async fn verify_and_consume_refresh(
     db: &mut PgConnection,
     audience: Audience,
     row: &TokenRow,
     binding: Option<&BrokerBinding>,
     envelope: &Envelope,
-    signature: &Signature,
+    request: &RefreshFinish,
 ) -> Result<(), Error> {
+    let signature = &request.signature;
     match audience {
         Audience::Owner => {
             let signing = current_key(
@@ -92,15 +156,17 @@ async fn verify_refresh(
             }
         }
         Audience::Machine => {
-            current_key(
+            verify_key(db, row, KeyPurpose::MachineAttestation, envelope, signature).await?
+        }
+        Audience::Browser => {
+            verify_key(
                 db,
-                &row.issuer_id,
-                row.issuer_generation,
-                KeyPurpose::MachineAttestation,
+                row,
+                KeyPurpose::BrowserGatewaySigning,
+                envelope,
+                signature,
             )
             .await?
-            .verify(envelope, signature)
-            .map_err(|_| Error::Unauthorized)?;
         }
         Audience::Agent => {
             let binding = binding.ok_or(Error::Unauthorized)?;
@@ -108,7 +174,20 @@ async fn verify_refresh(
                 .await?;
         }
     }
-    Ok(())
+    consume(db, request.challenge_id).await
+}
+
+async fn verify_key(
+    db: &mut PgConnection,
+    row: &TokenRow,
+    purpose: KeyPurpose,
+    envelope: &Envelope,
+    signature: &Signature,
+) -> Result<(), Error> {
+    current_key(db, &row.issuer_id, row.issuer_generation, purpose)
+        .await?
+        .verify(envelope, signature)
+        .map_err(|_| Error::Unauthorized)
 }
 
 async fn rotate_refresh_tokens(

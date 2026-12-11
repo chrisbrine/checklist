@@ -2,6 +2,7 @@
 
 mod attestation;
 mod binding;
+mod browser;
 mod proof;
 
 pub use attestation::{AttestationError, Attestor, Installation};
@@ -11,6 +12,9 @@ pub use binding::{
     PROJECT_SETUP, PROJECT_SETUP_METHOD, Permission, SealedConversationChallenge,
     SignedConversationLocation, WorkspaceApproval, WorkspaceSetup, capabilities_valid,
     capability_allows, capability_is_full, identifier_valid,
+};
+pub use browser::{
+    BrowserCapability, browser_capabilities_valid, browser_issuer_valid, browser_login_valid,
 };
 pub use proof::{Digest, Envelope, Origin, PublicKey, Signature, decode_secret, encode_secret};
 

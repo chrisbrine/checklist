@@ -4,15 +4,19 @@ set -euo pipefail
 app="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 server="$(cd "$app/../../server" && pwd)"
 bindgen="${WASM_BINDGEN:-wasm-bindgen}"
+build_target="${CARGO_TARGET_DIR:-$server/target}"
+if [[ "$build_target" != /* ]]; then
+    build_target="$PWD/$build_target"
+fi
 if [[ "$("$bindgen" --version)" != 'wasm-bindgen 0.2.130' ]]; then
     echo 'Checklist Web requires wasm-bindgen-cli 0.2.130' >&2
     exit 1
 fi
 
 cd "$server"
-cargo build --locked --release -p checklist-web-core --target wasm32-unknown-unknown --target-dir "$server/target"
-products="$server/target/wasm32-unknown-unknown/release"
-packages="$server/target/wasm32-unknown-unknown/web-packages"
+cargo build --locked --release -p checklist-web-core --target wasm32-unknown-unknown --target-dir "$build_target"
+products="$build_target/wasm32-unknown-unknown/release"
+packages="$build_target/wasm32-unknown-unknown/web-packages"
 mkdir -p "$packages"
 staging="$(mktemp -d "$packages/.incoming.XXXXXX")"
 trap 'if [[ -d "$staging" ]]; then mv "$staging" "$server/../../.trash/"; fi' EXIT

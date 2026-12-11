@@ -25,7 +25,7 @@ pub(super) fn pair_spec(
     let (purpose, method) = match binding.audience {
         Audience::Machine => (MACHINE_PAIR, "POST /v1/auth/machines/pair"),
         Audience::Owner => (OWNER_PAIR, "POST /v1/auth/owner/pair/finish"),
-        Audience::Agent => return Err(Error::Unauthorized),
+        Audience::Agent | Audience::Browser => return Err(Error::Unauthorized),
     };
     Ok(ChallengeSpec {
         epoch: binding.authority_epoch,

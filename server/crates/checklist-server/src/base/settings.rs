@@ -1,3 +1,4 @@
+mod defaults;
 use axum::http::uri::Authority;
 use checklist_store_runtime::production::BackupSchedule;
 use figment::{
@@ -35,6 +36,10 @@ pub(super) struct Settings {
     pub profile: Profile,
     pub listen_addr: SocketAddr,
     pub operator_listen_addr: SocketAddr,
+    pub web_gateway_peer: Option<IpAddr>,
+    pub web_server_addr: Option<IpAddr>,
+    pub browser_admin_socket: Option<PathBuf>,
+    pub browser_web_origin: String,
     pub authority: Option<AuthoritySetting>,
     pub tls_certificate_file: Option<PathBuf>,
     pub tls_key_file: Option<PathBuf>,
@@ -89,48 +94,6 @@ impl TryFrom<String> for AuthoritySetting {
     }
 }
 
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            profile: Profile::Tls,
-            listen_addr: ([127, 0, 0, 1], 8080).into(),
-            operator_listen_addr: ([127, 0, 0, 1], 8081).into(),
-            authority: None,
-            tls_certificate_file: None,
-            tls_key_file: None,
-            database_url_file: None,
-            migration_database_url_file: None,
-            database_ca_file: None,
-            s3_endpoint: None,
-            s3_ca_file: None,
-            s3_bucket: "checklist-managed".into(),
-            s3_region: "us-east-1".into(),
-            s3_access_key_file: None,
-            s3_secret_key_file: None,
-            private_compose_dependencies: false,
-            migrate_on_start: false,
-            origin: None,
-            server_id: None,
-            store_incarnation: None,
-            identity_key_file: None,
-            admission_key_file: None,
-            cursor_key_file: None,
-            key_version: 1,
-            work_dir: None,
-            t3_origin: None,
-            transfer_origin: None,
-            transfer_profile_sha256: None,
-            transfer_qualification_file: None,
-            s3_export_bucket: "checklist-exports".into(),
-            backup_root: None,
-            backup_age_identity_file: None,
-            backup_pg_dump: None,
-            backup_pg_service_file: None,
-            backup_interval_hours: None,
-        }
-    }
-}
-
 impl Settings {
     pub(super) fn load() -> Result<Self, &'static str> {
         let mut config = Figment::new();
@@ -144,6 +107,7 @@ impl Settings {
             .extract()
             .map_err(|_| "invalid server configuration")?;
         settings.validate()?;
+        settings.validate_browser()?;
         settings.backup_schedule()?;
         Ok(settings)
     }
@@ -195,6 +159,30 @@ impl Settings {
         {
             return Err("application work directory must be absolute");
         }
+        Ok(())
+    }
+
+    fn validate_browser(&self) -> Result<(), &'static str> {
+        match (self.web_server_addr, self.web_gateway_peer) {
+            (None, None) => {}
+            (Some(IpAddr::V4(server)), Some(IpAddr::V4(peer)))
+                if server != peer
+                    && server.is_private()
+                    && peer.is_private()
+                    && self.profile == Profile::Tls
+                    && self.listen_addr == ([0, 0, 0, 0], 8443).into()
+                    && self.identity_key_file.is_some() => {}
+            _ => return Err("invalid private browser ingress settings"),
+        }
+        if self
+            .browser_admin_socket
+            .as_ref()
+            .is_some_and(|path| !path.is_absolute() || self.identity_key_file.is_none())
+        {
+            return Err("invalid browser operator socket settings");
+        }
+        checklist_domain::identity::Origin::parse(&self.browser_web_origin)
+            .map_err(|_| "invalid browser web origin")?;
         Ok(())
     }
 

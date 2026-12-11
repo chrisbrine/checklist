@@ -52,7 +52,7 @@ pub(crate) async fn install_key(
     Ok(())
 }
 
-pub(super) async fn check_key_purpose(
+pub(crate) async fn check_key_purpose(
     db: &mut PgConnection,
     fingerprint: Digest,
     matching_purpose: Option<&str>,

@@ -1,3 +1,6 @@
+mod resume;
+use resume::scan_resume;
+
 use super::{
     ActivityRequest, AuthorizeActivity, Coverage, Cursor, CursorKey, EventPage, PAGE_BYTES,
     PAGE_ROWS, Start, Window,
@@ -46,18 +49,25 @@ pub async fn prepare_activity_bootstrap<'key>(
     auth: &impl AuthorizeActivity,
     key: &'key CursorKey,
 ) -> Result<(Bootstrap<'key>, Coverage), Error> {
-    let (mut tx, coverage) = activity_snapshot(primary, auth).await?;
+    let (tx, coverage) = activity_snapshot(primary, auth).await?;
+    let bootstrap = prepare_covered_bootstrap(primary, tx, &coverage, key).await?;
+    Ok((bootstrap, coverage))
+}
+
+pub async fn prepare_covered_bootstrap<'key>(
+    primary: &Primary,
+    mut tx: Transaction<'static, Postgres>,
+    coverage: &Coverage,
+    key: &'key CursorKey,
+) -> Result<Bootstrap<'key>, Error> {
     let window = Window::read(&mut tx).await?;
     let authority = coverage.binding(primary.identity());
     let cursor = Cursor::new(key, window.now, "stream", &authority, &json!(window.epoch))?;
-    Ok((
-        Bootstrap {
-            tx,
-            cursor,
-            head: window.head,
-        },
-        coverage,
-    ))
+    Ok(Bootstrap {
+        tx,
+        cursor,
+        head: window.head,
+    })
 }
 
 pub async fn activity_events(
@@ -85,11 +95,7 @@ pub async fn activity_events(
         Start::Resume(token) => (token, true),
         Start::Live(token) => (token, false),
     };
-    let after = cursor.open(resume)?;
-    if !(window.floor..=window.head).contains(&after) {
-        return Err(Error::CursorReset);
-    }
-    let scanned = scan_events(&mut tx, &coverage, &cursor, after, window.head, replaying).await?;
+    let scanned = scan_resume(&mut tx, &coverage, &cursor, &window, resume, replaying).await?;
     tx.commit().await?;
     scanned.finish(&cursor, window.head, replaying, resume, output_authority)
 }
@@ -165,14 +171,7 @@ async fn scan_events(
         .bind(coverage.subject.issuer_id())
         .bind(coverage.subject.generation())
         .fetch(db);
-    let mut scan = PageScan {
-        scanned: 0,
-        position: after,
-        last_sent: after,
-        token: None,
-        body: String::new(),
-        truncated: false,
-    };
+    let mut scan = PageScan::new(after, false);
     // Reserve room for a checkpoint and, during replay, a frontier marker.
     let reserved_bytes = CONTROL_FRAME_BYTES * (1 + usize::from(replaying));
     while let Some(row) = rows.try_next().await? {
@@ -187,7 +186,8 @@ async fn scan_events(
     Ok(scan)
 }
 
-struct PageScan {
+pub(super) struct PageScan {
+    browser: bool,
     scanned: i64,
     position: i64,
     last_sent: i64,
@@ -197,6 +197,36 @@ struct PageScan {
 }
 
 impl PageScan {
+    pub(super) fn new(after: i64, browser: bool) -> Self {
+        Self {
+            browser,
+            scanned: 0,
+            position: after,
+            last_sent: after,
+            token: None,
+            body: String::new(),
+            truncated: false,
+        }
+    }
+
+    pub(super) fn browser_change(
+        &mut self,
+        sequence: i64,
+        cursor: &Cursor<'_>,
+        project: &str,
+        projection: &str,
+        reserved_bytes: usize,
+    ) -> Result<bool, Error> {
+        self.scanned += 1;
+        let data = json!({"project_id":project,"projection":projection});
+        if !self.push_frame(sequence, cursor, &data, reserved_bytes)? {
+            self.truncated = true;
+            return Ok(false);
+        }
+        self.position = sequence;
+        Ok(true)
+    }
+
     fn push_change(
         &mut self,
         row: Row,
@@ -211,7 +241,17 @@ impl PageScan {
         if let Some(address) = row.delivery {
             data["delivery"] = address;
         }
-        let sealed = cursor.seal(row.seq)?;
+        self.push_frame(row.seq, cursor, &data, reserved_bytes)
+    }
+
+    fn push_frame(
+        &mut self,
+        sequence: i64,
+        cursor: &Cursor<'_>,
+        data: &Value,
+        reserved_bytes: usize,
+    ) -> Result<bool, Error> {
+        let sealed = cursor.seal(sequence)?;
         let wire = frame("change", &sealed, &data.to_string());
         if wire.len() + reserved_bytes > PAGE_BYTES {
             return Err(Error::CursorReset);
@@ -221,9 +261,21 @@ impl PageScan {
         }
         self.body.reserve_exact(wire.len());
         self.body.push_str(&wire);
-        self.last_sent = row.seq;
+        self.last_sent = sequence;
         self.token = Some(sealed);
         Ok(true)
+    }
+
+    fn checkpoint(&mut self, cursor: &Cursor<'_>) -> Result<(), Error> {
+        if self.position <= self.last_sent {
+            return Ok(());
+        }
+        let sealed = cursor.seal(self.position)?;
+        if !self.browser {
+            self.body.push_str(&frame("checkpoint", &sealed, "{}"));
+        }
+        self.token = Some(sealed);
+        Ok(())
     }
 
     fn finish(
@@ -237,13 +289,7 @@ impl PageScan {
         if self.scanned < PAGE_ROWS && !self.truncated {
             self.position = head;
         }
-        if self.position > self.last_sent {
-            let sealed = cursor.seal(self.position)?;
-            let wire = frame("checkpoint", &sealed, "{}");
-            self.body.reserve_exact(wire.len());
-            self.body.push_str(&wire);
-            self.token = Some(sealed);
-        }
+        self.checkpoint(cursor)?;
         let caught_up = self.position == head;
         if replaying && caught_up {
             let sealed = match self.token {

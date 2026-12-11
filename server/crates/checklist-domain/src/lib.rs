@@ -1,5 +1,6 @@
 //! Checklist domain rules and types.
 
+pub mod browser_selector;
 pub mod json_input;
 
 #[cfg(feature = "native")]

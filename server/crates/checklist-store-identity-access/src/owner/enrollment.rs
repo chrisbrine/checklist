@@ -9,14 +9,7 @@ impl IdentityService {
         machine: Option<MachineApproval>,
         purpose: EnrollmentPurpose,
     ) -> Result<(Receipt, Option<ApprovedEnrollment>), AuthError> {
-        let method = match purpose {
-            EnrollmentPurpose::AdditionalOwner => "POST /v1/auth/owner/enrollments",
-            EnrollmentPurpose::MachineEnroll => "POST /v1/auth/machines/enrollments",
-            EnrollmentPurpose::MachineKeyRotation | EnrollmentPurpose::OwnerKeyRotation => {
-                "POST /v1/auth/issuers/{id}/key-approvals"
-            }
-            EnrollmentPurpose::FirstOwner => return Err(Error::Unauthorized.into()),
-        };
+        let method = enrollment_method(purpose)?;
         let args = json!({"purpose":purpose,"target":target,"machine":machine});
         let issued = Arc::new(Mutex::new(None));
         let service = self.credentials.clone();
@@ -183,4 +176,17 @@ async fn apply_grant_revocation(
         return Err(Error::Unauthorized);
     }
     Ok(success(json!({"project_id":project,"issuer_id":issuer})))
+}
+
+fn enrollment_method(purpose: EnrollmentPurpose) -> Result<&'static str, Error> {
+    Ok(match purpose {
+        EnrollmentPurpose::AdditionalOwner => "POST /v1/auth/owner/enrollments",
+        EnrollmentPurpose::MachineEnroll => "POST /v1/auth/machines/enrollments",
+        EnrollmentPurpose::MachineKeyRotation | EnrollmentPurpose::OwnerKeyRotation => {
+            "POST /v1/auth/issuers/{id}/key-approvals"
+        }
+        EnrollmentPurpose::FirstOwner | EnrollmentPurpose::BrowserGatewayEnroll => {
+            return Err(Error::Unauthorized);
+        }
+    })
 }

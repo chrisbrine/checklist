@@ -1,3 +1,4 @@
+pub use checklist_api_base::target;
 use serde_json::{Value, json};
 
 mod query_json;

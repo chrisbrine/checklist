@@ -1,6 +1,7 @@
 from collections import namedtuple
 from pathlib import Path
 import runpy
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
@@ -55,3 +56,39 @@ class BackupViewPreparationTests(unittest.TestCase):
         self.assertTrue(mounts[0].source)
         self.assertTrue(mounts[-1].source)
         self.assertNotEqual(mounts[-1].source, mounts[0].source)
+
+
+class WebClosePreparationTests(unittest.TestCase):
+    functions = r"""
+    set -euo pipefail
+    rollback() {
+        local web_seen=0
+        while read -r kind setting; do
+            [[ "$kind" == web ]] || continue
+            [[ "$web_seen" == 0 && "$setting" =~ ^(enabled|disabled)$ ]] ||
+                die 'bad web selection'
+            web_seen=1
+        done < "$state/ingress.conf"
+        web_close
+        stop_services postgres garage
+        stop_services server recovery garage-tls
+        stop_edge
+    }
+    """
+
+    def test_web_fence_passes_disabled_enabled_and_legacy_inventory(self):
+        with TemporaryDirectory() as scope:
+            self.assertEqual(PREPARATION["check_web_close"](self.functions, Path(scope) / "web"), 7)
+
+    def test_refuses_fence_that_stops_writers_before_closing_web(self):
+        reordered = self.functions.replace(
+            "        web_close\n        stop_services postgres garage",
+            "        stop_services postgres garage\n        web_close",
+        )
+        with TemporaryDirectory() as scope, self.assertRaises(AssertionError):
+            PREPARATION["check_web_close"](reordered, Path(scope) / "web")
+
+    def test_refuses_fence_that_ignores_web_close_failure(self):
+        ignores_failure = self.functions.replace("        web_close\n", "        (web_close) || :\n")
+        with TemporaryDirectory() as scope, self.assertRaises(AssertionError):
+            PREPARATION["check_web_close"](ignores_failure, Path(scope) / "web")

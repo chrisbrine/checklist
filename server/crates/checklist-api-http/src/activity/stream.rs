@@ -1,39 +1,23 @@
 use super::{RESET, refused};
 use axum::{
-    body::{Body, Bytes},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    body::Bytes,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
+use checklist_api_base::stream::{self as transport, BrowserStream, BrowserWake};
+pub use checklist_api_base::stream::{HEARTBEAT, SEND_BUDGET, StreamAuthority};
 use checklist_store_activity_service::activity::{CursorKey, EventPage, Start};
 use checklist_store_core::Error;
 use checklist_store_runtime::{Store, activity::AuthorizeActivity};
-use futures_util::{future::BoxFuture, stream};
-use std::{convert::Infallible, sync::Arc, time::Duration};
+use std::sync::Arc;
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, watch},
     time::{Instant, sleep_until, timeout},
 };
 
-pub const HEARTBEAT: Duration = Duration::from_secs(15);
-pub const SEND_BUDGET: Duration = Duration::from_secs(5);
-const SEND_BYTES: usize = 96 * 1024;
-const CONNECTIONS: usize = 64;
-
-#[derive(Clone)]
-pub struct StreamAuthority(Arc<dyn Fn() -> BoxFuture<'static, bool> + Send + Sync>);
-
-impl StreamAuthority {
-    pub fn new<F, Check>(check: F) -> Self
-    where
-        F: Fn() -> Check + Send + Sync + 'static,
-        Check: Future<Output = bool> + Send + 'static,
-    {
-        Self(Arc::new(move || Box::pin(check())))
-    }
-
-    pub fn check(&self) -> BoxFuture<'static, bool> {
-        (self.0)()
-    }
+struct BrowserAdmission {
+    wake: BrowserWake,
+    bounds: BrowserStream,
 }
 
 #[derive(Clone)]
@@ -42,6 +26,7 @@ pub struct Events {
     key: CursorKey,
     wakes: watch::Receiver<()>,
     connections: Arc<Semaphore>,
+    browser_connections: Arc<Semaphore>,
 }
 
 impl Events {
@@ -52,7 +37,8 @@ impl Events {
             store,
             key,
             wakes,
-            connections: Arc::new(Semaphore::new(CONNECTIONS)),
+            connections: Arc::new(Semaphore::new(transport::STREAM_CONNECTIONS)),
+            browser_connections: Arc::new(Semaphore::new(transport::BROWSER_CONNECTIONS)),
         }
     }
 
@@ -64,12 +50,49 @@ impl Events {
         headers: &HeaderMap,
         bootstrap: Option<&str>,
     ) -> Response {
+        self.prepare_response(auth, headers, bootstrap, None).await
+    }
+
+    pub async fn browser_response<A: AuthorizeActivity + 'static>(
+        &self,
+        auth: A,
+        headers: &HeaderMap,
+        cursor: Option<&str>,
+        receiver: watch::Receiver<Option<u64>>,
+        expires: Instant,
+    ) -> Response {
+        let Some(generation) = *receiver.borrow() else {
+            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        };
+        let Ok(permit) = self.browser_connections.clone().try_acquire_owned() else {
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        };
+        let browser = BrowserAdmission {
+            wake: BrowserWake {
+                receiver,
+                generation,
+                deadline: expires.min(Instant::now() + transport::BROWSER_LIFETIME),
+            },
+            bounds: BrowserStream::new(permit),
+        };
+        self.prepare_response(auth, headers, cursor, Some(browser))
+            .await
+    }
+
+    async fn prepare_response<A: AuthorizeActivity + 'static>(
+        &self,
+        auth: A,
+        headers: &HeaderMap,
+        bootstrap: Option<&str>,
+        browser: Option<BrowserAdmission>,
+    ) -> Response {
         let Ok(permit) = self.connections.clone().try_acquire_owned() else {
             return StatusCode::TOO_MANY_REQUESTS.into_response();
         };
-        let start = match start(headers, bootstrap) {
-            Ok(start) => start,
-            Err(error) => return refused(error),
+        let start = match transport::resume(headers, bootstrap) {
+            Ok(token) => token.map_or(Start::Now, Start::Resume),
+            Err(transport::ResumeError::Multiple) => return refused(Error::InvalidInput),
+            Err(transport::ResumeError::Invalid) => return refused(Error::CursorReset),
         };
         let replaying = matches!(start, Start::Resume(_));
         // Subscribe before taking the first snapshot. The timer covers lost
@@ -82,6 +105,10 @@ impl Events {
         };
         let auth = Arc::new(auth);
         let check = self.transport_authority(auth.clone(), &page);
+        let (check, browser) = match browser {
+            Some(browser) => (check.with_browser_wake(browser.wake), Some(browser.bounds)),
+            None => (check, None),
+        };
         let state = Stream {
             events: self.clone(),
             auth,
@@ -95,8 +122,13 @@ impl Events {
             closed: false,
             yielded_at: None,
             heartbeat_at: Instant::now() + HEARTBEAT,
+            browser,
         };
-        stream_response(state, check)
+        transport::sse_response(
+            state,
+            |mut state| async move { state.next().await.map(|bytes| (bytes, state)) },
+            check,
+        )
     }
 
     fn transport_authority<A: AuthorizeActivity + 'static>(
@@ -118,47 +150,6 @@ impl Events {
     }
 }
 
-fn stream_response<A: AuthorizeActivity + 'static>(
-    state: Stream<A>,
-    check: StreamAuthority,
-) -> Response {
-    let body = Body::from_stream(stream::unfold(state, |mut state| async move {
-        state
-            .next()
-            .await
-            .map(|bytes| (Ok::<_, Infallible>(bytes), state))
-    }));
-    let mut response = Response::new(body);
-    response.extensions_mut().insert(check);
-    let headers = response.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("text/event-stream"),
-    );
-    headers.insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store, no-transform"),
-    );
-    headers.insert(
-        header::CONTENT_ENCODING,
-        HeaderValue::from_static("identity"),
-    );
-    headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
-    response
-}
-fn start<'a>(headers: &'a HeaderMap, bootstrap: Option<&'a str>) -> Result<Start<'a>, Error> {
-    let mut reconnect = headers.get_all("last-event-id").iter();
-    match (bootstrap, reconnect.next(), reconnect.next()) {
-        (Some(_), Some(_), _) | (_, _, Some(_)) => Err(Error::InvalidInput),
-        (None, None, None) => Ok(Start::Now),
-        (Some(token), None, None) => Ok(Start::Resume(token)),
-        (None, Some(value), None) => value
-            .to_str()
-            .map(Start::Resume)
-            .map_err(|_| Error::CursorReset),
-    }
-}
-
 struct Stream<A> {
     events: Events,
     auth: Arc<A>,
@@ -172,10 +163,22 @@ struct Stream<A> {
     closed: bool,
     yielded_at: Option<Instant>,
     heartbeat_at: Instant,
+    browser: Option<BrowserStream>,
 }
 
 impl<A: AuthorizeActivity> Stream<A> {
     async fn next(&mut self) -> Option<Bytes> {
+        if let Some(bounds) = &mut self.browser {
+            bounds.wait_for_send().await?;
+        }
+        let frame = self.next_frame().await?;
+        match self.browser.as_mut() {
+            Some(bounds) => bounds.account(frame),
+            None => Some(frame),
+        }
+    }
+
+    async fn next_frame(&mut self) -> Option<Bytes> {
         if self.closed
             || self
                 .yielded_at
@@ -229,15 +232,20 @@ impl<A: AuthorizeActivity> Stream<A> {
         if let Err(error) = result {
             return self.stop(error);
         }
-        let last = self.pending.len().min(SEND_BYTES);
-        let Some(end) = self.pending[..last]
-            .windows(2)
-            .rposition(|pair| pair == b"\n\n")
-        else {
-            return self.stop(Error::CursorReset);
+        let end = if self.browser.is_some() {
+            BrowserStream::first_frame(&self.pending)?
+        } else {
+            let last = self.pending.len().min(transport::NATIVE_SEND_BYTES);
+            match self.pending[..last]
+                .windows(2)
+                .rposition(|pair| pair == b"\n\n")
+            {
+                Some(end) => end + 2,
+                None => return self.stop(Error::CursorReset),
+            }
         };
         self.yielded_at = Some(Instant::now());
-        Some(self.pending.split_to(end + 2))
+        Some(self.pending.split_to(end))
     }
 
     async fn wait_for_page(&mut self) -> Option<bool> {
@@ -285,7 +293,7 @@ impl<A: AuthorizeActivity> Stream<A> {
     fn stop(&mut self, error: Error) -> Option<Bytes> {
         self.pending = Bytes::new();
         self.closed = true;
-        matches!(error, Error::CursorReset).then(|| {
+        (self.browser.is_none() && matches!(error, Error::CursorReset)).then(|| {
             Bytes::from(format!(
                 "event: reset\ndata: {{\"reason\":\"{RESET}\"}}\n\n"
             ))

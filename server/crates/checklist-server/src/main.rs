@@ -19,6 +19,7 @@ enum Mode {
     MoveOperator,
     CutoverOwnerGrant(PathBuf, OsString),
     OwnerProjectGrants(PathBuf, OsString),
+    BrowserAdmin(PathBuf),
 }
 
 fn format_version(version: &str, commit: Option<&str>) -> String {
@@ -68,6 +69,9 @@ fn parse_mode(args: &[OsString]) -> Result<Mode, Box<dyn Error>> {
             PathBuf::from(plan),
             digest.clone(),
         )),
+        [mode, socket] if mode == "--browser-admin-client" => {
+            Ok(Mode::BrowserAdmin(PathBuf::from(socket)))
+        }
         [mode, ..] if mode == "move-import" || mode == "move-restore" => Ok(Mode::MoveOperator),
         _ => invalid_args(),
     }
@@ -92,6 +96,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         tokio::runtime::Builder::new_multi_thread()
     };
     let runtime = builder.enable_all().build()?;
+    run_mode(mode, &runtime, &args)
+}
+
+#[cfg(not(test))]
+fn run_mode(
+    mode: Mode,
+    runtime: &tokio::runtime::Runtime,
+    args: &[std::ffi::OsString],
+) -> Result<(), Box<dyn Error>> {
     match mode {
         Mode::Http => runtime.block_on(checklist_server::base::run()),
         Mode::Print(_) => unreachable!(),
@@ -105,9 +118,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mode::OwnerProjectGrants(plan, digest) => {
             runtime.block_on(checklist_server::base::grant_owner_projects(&plan, &digest))
         }
+        Mode::BrowserAdmin(socket) => {
+            runtime.block_on(checklist_server::base::run_browser_admin_client(&socket))?;
+            Ok(())
+        }
         Mode::MoveOperator => {
             runtime.block_on(checklist_store_records::importer::run_private_operator(
-                &args,
+                args,
             ))?;
             Ok(())
         }

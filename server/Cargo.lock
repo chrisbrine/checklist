@@ -850,6 +850,7 @@ name = "checklist-api-base"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "futures-util",
  "serde",
  "serde_json",
  "tokio",
@@ -1290,6 +1291,7 @@ dependencies = [
  "sqlx",
  "tikv-jemallocator",
  "tokio",
+ "tower",
  "tracing",
  "tracing-subscriber",
  "uuid",
@@ -2057,6 +2059,31 @@ dependencies = [
  "serde",
  "serde_json",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "checklist-web-gateway"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "checklist-domain",
+ "clap",
+ "figment",
+ "futures-util",
+ "libc",
+ "reqwest",
+ "ring",
+ "serde",
+ "serde_jcs",
+ "serde_json",
+ "subtle",
+ "time",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]
@@ -5126,6 +5153,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",

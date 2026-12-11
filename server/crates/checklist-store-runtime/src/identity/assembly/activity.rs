@@ -16,12 +16,12 @@ impl ActivityAuthority {
     }
 }
 
-impl AuthorizeActivity for ActivityAuthority {
+impl checklist_store_identity_service::activity::AuthorizeActivity for ActivityAuthority {
     async fn authorize(
         &self,
         db: &mut PgConnection,
         request: ActivityRequest<'_>,
-    ) -> Result<Coverage, Error> {
+    ) -> Result<checklist_store_identity_service::activity::Coverage, Error> {
         let context = checklist_store_identity_service::assembly::ReadContext {
             primary: &self.identity.store.primary,
             credentials: self.identity.credentials(),
@@ -29,7 +29,6 @@ impl AuthorizeActivity for ActivityAuthority {
         context
             .authorize_activity(db, &self.access, self.audience, request)
             .await
-            .map(Coverage::from_authorized)
     }
 }
 
@@ -50,13 +49,5 @@ impl Store {
 }
 
 async fn workspace_projects(db: &mut PgConnection, coverage: &Coverage) -> Result<Value, Error> {
-    let rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('id',id,'project_id',id,'name',name,'revision',revision,
-             'key_prefix',key_prefix,'archived',archived,'context_revision',context_revision)
-         FROM checklist.projects WHERE id::text=ANY($1) AND NOT archived ORDER BY storage_order",
-    )
-    .bind(coverage.project_ids())
-    .fetch_all(db)
-    .await?;
-    Ok(json!({"projects":rows}))
+    checklist_store_identity_service::activity::workspace_projects(db, coverage.project_ids()).await
 }

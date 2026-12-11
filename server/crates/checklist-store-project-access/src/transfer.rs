@@ -78,7 +78,9 @@ impl ProjectTransfer {
                     |db, (project, method, args)| Box::pin(admit(db, project, *method, args, None)),
                 )
                 .await?),
-            _ => Err(Error::Unauthorized.into()),
+            Audience::Agent | Audience::Machine | Audience::Browser => {
+                Err(Error::Unauthorized.into())
+            }
         }
     }
 

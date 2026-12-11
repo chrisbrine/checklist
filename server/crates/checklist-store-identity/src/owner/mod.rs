@@ -10,7 +10,7 @@ use crate::{AuthError, Challenge, CredentialIdentity, CredentialsStore, now};
 use checklist_domain::identity::{Audience, Digest, KeyPurpose, Signature};
 use checklist_store_admission::{
     Access, AdmissionStore, Authorize, Caller, Command, CommandDigest, CommandId, CommandOutcome,
-    IssuerKind, Receipt, RemovalScope, Scope, TransactionWork,
+    Receipt, RemovalScope, Scope, TransactionWork,
 };
 use checklist_store_core::{Error, Lane};
 use serde::Deserialize;
@@ -97,19 +97,15 @@ pub trait OwnerPreparation: Sync {
     ) -> impl Future<Output = Result<bool, Error>> + Send;
 }
 
-fn caller(subject: &CredentialIdentity) -> Caller<'_> {
-    let kind = match subject.audience {
-        Audience::Owner => IssuerKind::OwnerDevice,
-        Audience::Agent => IssuerKind::AgentSession,
-        Audience::Machine => IssuerKind::Machine,
-    };
-    Caller::Issuer {
+fn caller(subject: &CredentialIdentity) -> Result<Caller<'_>, Error> {
+    let kind = subject.native_issuer_kind()?;
+    Ok(Caller::Issuer {
         principal: &subject.principal,
         id: &subject.id,
         kind,
         generation: subject.generation,
         authority_epoch: subject.epoch,
-    }
+    })
 }
 
 impl CredentialsStore {
@@ -186,7 +182,7 @@ impl CredentialsStore {
             preparation: *preparation,
         };
         let stored = Command {
-            caller: caller(&subject),
+            caller: caller(&subject)?,
             scope,
             method: command.method,
             wire_id: command.command_id,

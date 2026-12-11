@@ -9,7 +9,7 @@ pub use checklist_store_identity_access::CompatibilityRequest;
 use super::{AuthError, IdentityService, Subject};
 use crate::{
     Error, Store,
-    activity::{ActivityRequest, AuthorizeActivity, Coverage, CursorKey},
+    activity::{ActivityRequest, Coverage, CursorKey},
     base::Lane,
     projects::{ReadError, ResourceView},
 };

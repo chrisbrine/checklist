@@ -173,7 +173,7 @@ impl Policy {
                 principal: binding.principal.clone(),
                 generation: binding.generation,
                 epoch: binding.epoch,
-            }),
+            })?,
         })
     }
 }

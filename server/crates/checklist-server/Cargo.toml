@@ -32,6 +32,7 @@ serde_json.workspace = true
 sqlx = { workspace = true, features = ["macros", "migrate"] }
 tokio.workspace = true
 tracing.workspace = true
+tower = { version = "=0.5.3", features = ["util"] }
 tracing-subscriber.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
