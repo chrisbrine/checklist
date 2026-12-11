@@ -45,32 +45,31 @@ pub(super) fn schema(method: &str) -> Option<Value> {
 
 pub(super) fn validate(method: &str, args: &Value) -> Result<(), ReadError> {
     let schema = schema(method).ok_or(Error::NotFound)?;
-    let fields = args.as_object().ok_or(Error::InvalidInput)?;
+    let fields = args
+        .as_object()
+        .ok_or_else(|| invalid_input("arguments", "JSON object"))?;
     for (field, value) in fields {
-        if schema["properties"]
-            .get(field)
-            .is_none_or(|schema| !matches_query_field(value, schema))
-        {
-            return Err(ReadError::Rule("INVALID_INPUT", json!({"field": field})));
+        let Some(prop) = schema["properties"].get(field) else {
+            return Err(invalid_input(field, "declared parameter of this tool"));
+        };
+        if !matches_query_field(value, prop) {
+            return Err(invalid_input(field, prop["type"].as_str().unwrap_or("valid value")));
         }
     }
-    let required = schema["required"].as_array().map_or(&[][..], Vec::as_slice);
-    for field in required.iter().filter_map(Value::as_str) {
-        if fields.get(field).is_none_or(|value| {
-            method == "review_context" && !identifier_valid(value.as_str().unwrap_or_default())
-        }) {
-            return Err(missing_detail(method, field));
+    let check_id = matches!(method, "review_context" | "review_prepare");
+    for field in schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+        let Some(value) = fields.get(field) else {
+            return Err(invalid_input(field, "required field"));
+        };
+        if check_id && !identifier_valid(value.as_str().unwrap_or_default()) {
+            return Err(invalid_input(field, "non-empty valid identifier"));
         }
     }
     Ok(())
 }
 
-fn missing_detail(method: &str, field: &str) -> ReadError {
-    if method == "review_context" {
-        ReadError::Rule("INVALID_INPUT", json!({"field": field}))
-    } else {
-        Error::InvalidInput.into()
-    }
+fn invalid_input(field: &str, expected: &str) -> ReadError {
+    ReadError::Rule("INVALID_INPUT", json!({"field": field, "expected": expected}))
 }
 
 pub(super) fn query_arguments(

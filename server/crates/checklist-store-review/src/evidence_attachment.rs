@@ -11,6 +11,48 @@ pub struct AttachmentScope<'a> {
     pub write: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct ReviewerReportScope<'a> {
+    pub scope: AttachmentScope<'a>,
+    pub manifest: &'a str,
+    pub principal: &'a str,
+    pub session: &'a str,
+}
+
+pub async fn reviewer_report_ref(
+    db: &mut PgConnection,
+    check: ReviewerReportScope<'_>,
+    reference: &Value,
+) -> Result<(), Fault> {
+    let mismatch = |id: Option<&str>| {
+        Fault::Rule(
+            "REVIEW_TARGET_MISMATCH",
+            json!({"field": "evidence_refs", "artifact_id": id, "manifest_id": check.manifest}),
+        )
+    };
+    let id = reference
+        .as_str()
+        .or_else(|| reference["artifact_id"].as_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| mismatch(None))?;
+    let Some(sha) = reference.get("sha256") else {
+        return Err(mismatch(Some(id)));
+    };
+    let entry = match attachment(db, check.scope, id, sha).await {
+        Ok(entry) => entry,
+        Err(Fault::Store(error)) => return Err(Fault::Store(error)),
+        Err(Fault::Rule(..)) => return Err(mismatch(Some(id))),
+    };
+    let owned = entry.details["evidence_class"] == "reviewer_report"
+        && entry.details["target_manifest_id"] == check.manifest
+        && entry.details["author"] == check.principal
+        && entry.details["author_session_id"] == check.session;
+    if !owned {
+        return Err(mismatch(Some(id)));
+    }
+    Ok(())
+}
+
 #[derive(sqlx::FromRow)]
 pub struct Attachment {
     pub details: Value,

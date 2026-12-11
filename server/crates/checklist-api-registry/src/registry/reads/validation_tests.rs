@@ -239,3 +239,38 @@ fn review_context_names_missing_and_invalid_arguments() {
         "project_id":"p","task_id":"t","review_request_id":"r","target_manifest_id":"m","gate":"code"
     })).unwrap();
 }
+
+#[test]
+fn review_prepare_and_task_context_name_missing_and_invalid_arguments() {
+    for (method, args, field) in [
+        ("review_prepare", json!({"project_id":"p","task_id":"t","provider":"codex"}), "review_request_id"),
+        ("review_prepare", json!({"project_id":"p","task_id":"t","target_manifest_id":"m","gate":"review","expected_revision":4}), "review_request_id"),
+        ("review_prepare", json!({"project_id":"p","task_id":"t","review_request_id":"r"}), "target_manifest_id"),
+        ("review_prepare", json!({"project_id":"p","task_id":"t","review_request_id":"r","target_manifest_id":"m","gate":"review"}), "provider"),
+        ("review_prepare", json!({"project_id":"p","task_id":"t","review_request_id":"r","target_manifest_id":"m","gate":"review","provider":""}), "provider"),
+        ("task_context", json!({"project_id":"p"}), "task_id"),
+        ("review_batch_inputs", json!({"project_id":"p"}), "triage_id"),
+    ] {
+        let error = validate(method, &args).unwrap_err();
+        assert!(
+            matches!(error, ReadError::Rule("INVALID_INPUT", ref details)
+                if details["field"] == field && details["expected"].is_string()),
+            "{method} {args}: {error:?}"
+        );
+    }
+    validate("review_prepare", &json!({
+        "project_id":"p","task_id":"t","review_request_id":"r",
+        "target_manifest_id":"m","gate":"review","provider":"codex","expected_revision":4
+    })).unwrap();
+    for (name, expected) in [
+        ("review_prepare", &["project_id","task_id","review_request_id","target_manifest_id","gate","provider"][..]),
+        ("task_context", &["project_id","task_id"][..]),
+        ("review_batch_inputs", &["project_id","triage_id"][..]),
+    ] {
+        let def = super::super::mcp::named_read_schema(name).unwrap();
+        let required: Vec<&str> = def["required"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        for field in expected {
+            assert!(required.contains(field), "{name} missing {field}: {required:?}");
+        }
+    }
+}

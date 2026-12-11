@@ -9,6 +9,7 @@ use checklist_store_identity_service::assembly::{
 use checklist_store_owner_service::owner_inbox::{
     OwnerReviewRead, TicketHistory, extend_ticket_history, review_projection,
 };
+use checklist_store_review_mutations::review::{open_requests, required_field};
 
 impl IdentityService {
     pub async fn workflow_read(
@@ -57,13 +58,12 @@ impl IdentityService {
         let owner = audience == Audience::Owner;
         let (mut tx, subject) = self.scoped_snapshot(access, audience).await?;
         let credential = credential_identity(&subject);
-        let task_id = args["task_id"].as_str();
         let resolved;
         let project = match project {
             Some(project) => project,
             None if owner && method == "task_context" => {
                 resolved =
-                    owner_task_project(&mut tx, &credential, task_id.ok_or(Error::InvalidInput)?)
+                    owner_task_project(&mut tx, &credential, required_field(args, "task_id")?)
                         .await?;
                 &resolved
             }
@@ -91,9 +91,7 @@ impl IdentityService {
                 crate::review::request_view(
                     db,
                     input.project,
-                    input.args["review_request_id"]
-                        .as_str()
-                        .ok_or(Error::InvalidInput)?,
+                    required_field(input.args, "review_request_id")?,
                 )
                 .await
             }
@@ -109,7 +107,7 @@ impl IdentityService {
         input: &WorkflowRead<'_>,
     ) -> Result<Value, ReadError> {
         let project = input.project;
-        let task = input.args["task_id"].as_str().ok_or(Error::InvalidInput)?;
+        let task = required_field(input.args, "task_id")?;
         let mut ticket = self.store.cached_ticket(db, project, task).await?;
         let id = ticket["id"].as_str().ok_or(Error::Conflict)?.to_owned();
         let cursor = if input.owner {
@@ -126,16 +124,17 @@ impl IdentityService {
                 .await?
         };
         crate::native_handoff::project_ticket(db, project, &mut ticket).await?;
-        let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project});
+        let open = open_requests(db, project, &ticket).await?;
+        let mut result = json!({"task":ticket,"direction_cursor":cursor,"project_id":project,"open_review_requests":open});
         if input.owner {
             result["owner_note_destination"] =
                 crate::communication::owner_note_destination(db, project, &id, true).await?;
             result["task"]["t3"] =
                 crate::agents::t3::ticket_hint(db, self.t3_origin(), project, &id).await?;
-        }
-        if input.owner && input.args["detail_level"] == "full" {
-            self.owner_ticket_history(db, input, &id, &mut result)
-                .await?;
+            if input.args["detail_level"] == "full" {
+                self.owner_ticket_history(db, input, &id, &mut result)
+                    .await?;
+            }
         }
         Ok(result)
     }
@@ -176,9 +175,7 @@ impl IdentityService {
         db: &mut PgConnection,
         input: &WorkflowRead<'_>,
     ) -> Result<Value, ReadError> {
-        let request = input.args["review_request_id"]
-            .as_str()
-            .ok_or(Error::InvalidInput)?;
+        let request = required_field(input.args, "review_request_id")?;
         if input.owner {
             return review_projection(
                 &crate::review::direction_proof(&self.store),

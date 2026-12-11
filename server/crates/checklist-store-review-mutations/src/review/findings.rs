@@ -62,7 +62,12 @@ pub(super) async fn blockers(
     .await?)
 }
 
-fn evidence(manifest: &Manifest, refs: &[Value]) -> Result<()> {
+async fn evidence(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    manifest: &Manifest,
+    refs: &[Value],
+) -> Result<()> {
     if refs.is_empty() {
         return Err(Fault::stale_evidence(
             "finding_refs_missing",
@@ -78,31 +83,35 @@ fn evidence(manifest: &Manifest, refs: &[Value]) -> Result<()> {
             if target["source_capture"]["capture_id"] != capture
                 || target["source_capture"]["sha256"] != reference["sha256"]
             {
-                return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
+                return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","source_capture_id":capture,"manifest_id":manifest.id})));
             }
         } else if let Some(hash) = reference["decision_sha256"].as_str() {
             if target["decision"]["sha256"] != hash {
-                return Err(Fault::code("REVIEW_TARGET_MISMATCH"));
+                return Err(Fault::Rule("REVIEW_TARGET_MISMATCH", json!({"field":"evidence_refs","decision_sha256":hash,"manifest_id":manifest.id})));
             }
         } else {
-            validate_artifact_reference(reference, artifacts)?;
+            validate_artifact_reference(db, work, manifest, reference, artifacts).await?;
         }
     }
     Ok(())
 }
 
-fn validate_artifact_reference(reference: &Value, artifacts: &[Value]) -> Result<()> {
-    let id = reference
-        .as_str()
-        .or_else(|| reference["artifact_id"].as_str());
-    let artifact = artifacts
-        .iter()
-        .find(|row| row["artifact_id"].as_str() == id)
-        .ok_or_else(|| Fault::code("REVIEW_TARGET_MISMATCH"))?;
-    if reference
-        .get("sha256")
-        .is_some_and(|hash| artifact["sha256"] != *hash)
-    {
+async fn validate_artifact_reference(
+    db: &mut PgConnection,
+    work: &Review<'_>,
+    manifest: &Manifest,
+    reference: &Value,
+    artifacts: &[Value],
+) -> Result<()> {
+    let id = reference.as_str().or_else(|| reference["artifact_id"].as_str());
+    let Some(artifact) = artifacts.iter().find(|row| row["artifact_id"].as_str() == id) else {
+        let check = checklist_store_review::evidence_attachment::ReviewerReportScope {
+            scope: checklist_store_review::evidence_attachment::AttachmentScope { project: work.project, task: work.task, write: work.write },
+            manifest: &manifest.id, principal: &work.actor.principal, session: &work.actor.issuer,
+        };
+        return checklist_store_review::evidence_attachment::reviewer_report_ref(db, check, reference).await;
+    };
+    if reference.get("sha256").is_some_and(|hash| artifact["sha256"] != *hash) {
         return Err(Fault::stale_evidence(
             "digest_mismatch",
             json!({"artifact_id":artifact["artifact_id"],"sha256":artifact["sha256"]}),
@@ -155,7 +164,7 @@ pub(super) async fn apply(
             return Err(Fault::code("HUMAN_CHANNEL_REQUIRED"));
         }
         let refs = super::array_field(row, "evidence_refs", 100)?;
-        evidence(manifest, refs)?;
+        evidence(db, work, manifest, refs).await?;
         let detail = json!({"review_id":review,"manifest_id":manifest.id,"reason":text(row, "reason", 8_000)?,
             "evidence_refs":refs,"actor":work.actor.principal,"session_id":work.actor.issuer,"origin":"agent"});
         resolved.push(record_disposition(db, work, &finding, disposition, detail).await?);
@@ -168,7 +177,7 @@ pub(super) async fn apply(
         }
         let refs = super::array_field(row, "evidence_refs", 100)?;
         if !refs.is_empty() {
-            evidence(manifest, refs)?;
+            evidence(db, work, manifest, refs).await?;
         }
         let finding = new_id();
         let cause = cause(db, work, row, &finding).await?;

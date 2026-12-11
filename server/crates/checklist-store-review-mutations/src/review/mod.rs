@@ -30,7 +30,7 @@ use serde_json::Value;
 use sqlx::{Acquire, PgConnection};
 use std::collections::BTreeSet;
 
-pub use checklist_store_review::preparation::prepare_review_reply;
+pub use checklist_store_review::preparation::{open_requests, prepare_review_reply, required_field};
 pub use directions::mint_direction_cursor;
 pub use directions::owner_direction_cursor;
 pub use evidence::{Report, report_input};

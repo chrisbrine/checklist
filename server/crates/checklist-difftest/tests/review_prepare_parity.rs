@@ -36,6 +36,7 @@ async fn assembled_owner_review_prepare_preserves_exact_independent_target() {
     assert!(instruction.contains("independent non-contributor"));
     assert!(instruction.contains("\"target_manifest_id\":\"manifest\""));
     assert!(instruction.contains("\"review_request_id\":\"request\""));
+    assert_task_context_open_requests(&client, &fixture, &url).await;
     assert_refusals(&client, &fixture, &url, input).await;
     let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM checklist.attempts")
         .fetch_one(&fixture.pool)
@@ -43,6 +44,33 @@ async fn assembled_owner_review_prepare_preserves_exact_independent_target() {
         .unwrap();
     assert_eq!(attempts, 0);
     server.abort();
+}
+
+async fn assert_task_context_open_requests(
+    client: &reqwest::Client,
+    fixture: &Fixture,
+    url: &str,
+) {
+    let base = url.strip_suffix(ROUTE).unwrap();
+    let response = client
+        .get(format!(
+            "{base}/v1/queries/task_context?project_id={PROJECT}&task_id=ticket"
+        ))
+        .bearer_auth(&fixture.owner.access_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    let open = body["data"]["open_review_requests"].as_array().unwrap();
+    assert_eq!(open.len(), 1, "{body}");
+    assert_eq!(open[0]["id"], "request");
+    assert_eq!(open[0]["review_request_id"], "request");
+    assert_eq!(open[0]["manifest_id"], "manifest");
+    assert_eq!(open[0]["target_manifest_id"], "manifest");
+    assert_eq!(open[0]["gate"], "review");
+    assert_eq!(open[0]["state"], "queued");
+    assert_eq!(open[0]["revision"], 4);
 }
 
 async fn assert_refusals(client: &reqwest::Client, fixture: &Fixture, url: &str, input: Value) {
@@ -130,6 +158,8 @@ async fn seed_review(pool: &PgPool) {
      .execute(&mut *db).await.unwrap();
     for statement in [
         "UPDATE checklist.tickets SET current_manifest_id='manifest' WHERE project_id=$1 AND id='ticket'",
+        "INSERT INTO checklist.review_requests(project_id,id,revision,task_id,manifest_id,gate,state,created_at,closed_at)
+         VALUES($1,'old-request',1,'ticket','manifest','review','superseded',now()-interval '1 minute',now())",
         "INSERT INTO checklist.review_requests(project_id,id,revision,task_id,manifest_id,gate,state,created_at)
          VALUES($1,'request',4,'ticket','manifest','review','queued',now())",
     ] {
