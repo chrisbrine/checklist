@@ -77,7 +77,8 @@ store or routes the action to a different server.
 | checklist-object-operations | Versioned object operations, exact storage, and file proof | checklist-store-media-inspection |
 | checklist-object-recovery | Backup orchestration, portable publication, and cleanup | checklist-object-operations |
 | checklist-transfer-edge | Transfer serving and its process entry point | checklist-object-operations, dev:checklist-object-operations |
-| checklist-web-core | WebAssembly decoding for scoped project and ticket list responses | checklist-domain |
+| checklist-web-core | Portable WebAssembly decoding for scoped browser projections | checklist-domain |
+| checklist-web-gateway | CL-552 private browser sessions, route mapping and bounded gateway proxy | checklist-domain |
 | checklist-quality | Source analysis, quality policy and the baseline ratchet | checklist-quality-compiler |
 | checklist-quality-compiler | Clippy execution and compiler receipt validation |  |
 <!-- /quality-crate-map -->
@@ -129,8 +130,8 @@ read of `/v1/events`. It coalesces invalidations during an active read, reconcil
 the visible project and ticket page before advancing its replay cursor, and keeps
 that page visible during a live refresh timeout, overload response or server error.
 An explicit authorization refusal clears the page and stops live updates.
-Deployment qualification requires a private
-HTTPS gateway with scoped browser authority for those reads.
+The [private web client contract](web-client.md) specifies the gateway, separate browser
+authority and deployment qualification for CL-552.
 
 
 ## Code quality limits
@@ -262,9 +263,9 @@ does not change observable behavior.
 | Surface | Local | Nalgrove |
 |---|---|---|
 | Server | `deploy/local/` Compose. HTTPS on loopback (trusted local CA or operator-supplied certificate). | `deploy/nalgrove/` Fleet source. Checklist serves TLS directly on TCP 8443. The backend network is private. |
-| Database | Private Compose network and persistent PostgreSQL volume. | Private PostgreSQL service and SSD volume. Only the server and backup operator role can connect. |
+| Database | Private Compose network and persistent PostgreSQL volume. | Private PostgreSQL service and SSD volume. Only the declared application, migration, recovery, dump and qualified transfer-edge logins can connect alongside the database administrator. |
 | Objects | The local bundle uses Garage 2.6.0 on a private network. The loopback TLS transfer profile must qualify before serving real objects. | Separate Caddy object origin and enforcing transfer edge with a restricted SigV4 surface. Caddy preserves the signed authority, path, query and headers. PostgreSQL and raw S3 ports remain private. |
-| Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use the same HTTPS API on TCP 8443. Authelia may protect operator views. Client API/S3 routes use Checklist/SigV4 authentication without a browser login redirect. |
+| Access | Same pairing and agent grants as a network deployment. | Owner app over the approved private route. Container agents use the same HTTPS API on TCP 8443. The qualified private Checklist browser origin and selected operator views use Authelia. Client API and S3 routes use Checklist and SigV4 authentication. |
 | Operations | Named volumes, configurable private backup root and explicit bootstrap. | Pin images by digest. Kuma checks liveness and private readiness. Give the recovery worker its own identity and mount the backup root at `/mnt/pool/backups/checklist` on the HDD pool, separate from the live SSD volumes. Backrest's nightly `/srv/appdata` snapshot covers configuration. Phase 8 qualifies the mount, reachability and denied access. |
 
 The recovery worker publishes a PostgreSQL dump, its matching object copies and
@@ -331,24 +332,43 @@ addresses, signing material or private host diagnostics. See [decisions](decisio
 
 ### Network route and log boundary
 
-Pin Nalgrove clients to `https://checklist.nalgrove.home.arpa:8443`.
-The existing Fleet DNS answer is the host LAN IPv4 address. Docker DNAT
-publishes TCP 8443 to the Checklist TLS listener on container TCP 8443. The
-firewall admits the home LAN, approved Tailscale subnet route and Fleet agent
-bridges. The API server owns the client connection and checks authority at
-egress. Fleet's private CA signs a leaf with the exact API DNS SAN. The shared
-Caddy site on TCP 443 serves maintenance and cleartext requests receive a refusal.
+Pin Nalgrove native clients to `https://checklist.nalgrove.home.arpa:8443`.
+Docker DNAT publishes the host LAN address on TCP 8443 to the single Checklist TLS
+listener at `0.0.0.0:8443`. The firewall admits the home LAN, approved Tailscale
+subnet route and Fleet agent bridges. Fleet's private CA signs the exact API DNS SAN.
+Keep `checklist.{$DOMAIN}:443` on Fleet's native `prep.caddy` maintenance site.
 Local TLS uses configured loopback origins.
 
 | Surface | Route boundary |
 |---|---|
-| Checklist API | The server enforces the exact **Client** method/path pairs from the [deployment route set](api.md#deployment-route-set), including resources and auth. Reject an unlisted command, query, template or method. |
-| Checklist API, MCP | `POST /mcp` on the API origin. |
-| Checklist objects | The [qualified separate origin](objects.md#serving-path) at `checklist-objects.nalgrove.home.arpa:443` serves `PUT /checklist-managed/staging/<upload-id>/<name>`, `GET /checklist-managed/projects/<encoded-exact-key>` and owner export `GET /checklist-exports/portable/<export-id>/<part-id>`. Each requires its signed method, host, exact locator and current grant at the transfer guard and edge. |
+| Checklist API | The server enforces the exact **Client** method/path pairs from the [deployment route set](api.md#deployment-route-set), including resources and auth. It checks the exact Host, drops cookies and applies native authority on published ingress. |
+| Checklist API, MCP | `POST /mcp` on the native API origin. |
+| Checklist web | Stock Fleet Caddy serves `https://checklist-web.nalgrove.home.arpa` with Authelia two-factor and independently staged read-only assets. The ordered auth route allows login redirects on document navigation. Application and SSE auth redirects and 401s become bodyless 401s without `Location`. [Web origins and auth](web-client.md#origins-routing-and-browser-session) |
+| Checklist objects | Fleet's [qualified separate origin](objects.md#serving-path) uses `checklist-objects.nalgrove.home.arpa:9443`. It serves `PUT /checklist-managed/staging/<upload-id>/<name>`, `GET /checklist-managed/projects/<encoded-exact-key>` and owner export `GET /checklist-exports/portable/<export-id>/<part-id>`. Each requires its signed method, host, exact locator and current grant at the transfer guard and edge. |
 
-Keep `GET /health/ready`, `GET /readyz`, `GET /metrics`, every operator/admin
-and all nontransfer S3 routes on the internal listener or network. Apply Authelia
-only to separately authorized operator views. The host broker accepts the two
+Caddy and the gateway share `checklist-web-ingress` with a stripped-and-replaced
+static edge token. The gateway and server share `checklist-web-api`, where the
+gateway uses the existing Fleet CA, API SNI and exact API Host to reach the single TLS
+listener. Both isolated Docker bridges use `--internal` and verified endpoint
+tuples with blocked host access and egress. The server selects browser routes from
+verified private socket ingress and Browser authority before native dispatch.
+Published ingress returns 403 for a verified Browser token on recognized protected
+pairs and 404 for unknown pairs. M3 extends the gateway network policy only with
+the [firewall-qualified object ingress](web-client.md#gateway-to-object-ingress).
+
+Browser SSE uses `StreamAuthority`, browser authority wake, immediate gateway
+cancellation, bounded queues/writes and stock Caddy streaming. The gateway closes
+every stream by 60 seconds so reconnects repeat Authelia. Qualification measures
+the residual window through Caddy, TLS and sockets. The browser site closes and
+terminates active streams before stop, isolation, upgrade and rollback. A separate
+digest-addressed web record binds the exact gateway, static assets, Caddy sites
+and native selection. [Stream shutdown](web-client.md#browser-stream-shutdown-and-residual-delivery)
+· [Release lifecycle](web-client.md#web-release-and-operator-lifecycle)
+
+Keep `GET /health/ready`, `GET /readyz` and `GET /metrics` on the internal
+operator listener. Browser reader approval, grant updates and revocation use the
+root-only [local Unix admin socket](web-client.md#local-reader-operator).
+Keep all nontransfer S3 routes internal. The host broker accepts the two
 Codex hook calls over its peer-checked Unix socket. It uses a dedicated, authenticated
 HTTPS listener on the private host ingress for their server hops. Authorize each
 hook request with the verified broker's hook-audience binding and exact enrolled
@@ -374,7 +394,7 @@ Only the [qualified profile](objects.md#serving-path) can serve transfers.
 Caddy, the app, transfer edge and Garage allowlist bounded route labels, status,
 duration, byte count and a generated correlation ID. Use fixed operation labels
 on S3. Disable raw access logs where those fields cannot be allowlisted. Omit
-raw URI, path, filenames, query, internal addresses, request bodies, credentials,
+raw URI, path, filenames, query, internal addresses, request bodies, cookies, credentials,
 command admission proof, forwarded-identity headers, signed URL and scope/filter values. Errors,
 metrics and upstream traces obey the same rule. Phase 8 probes all allowed and
 denied host/method combinations, including operator and private hook paths

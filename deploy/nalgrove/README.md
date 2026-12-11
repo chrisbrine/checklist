@@ -527,30 +527,30 @@ as part of the 8A qualification. Fleet's `manage.sh route` installs the same
 maintenance site from its stack and validates the shared configuration before
 reload.
 
-The object origin needs a dedicated IP:443, a compatible Caddy build with
+The object origin uses the dedicated host listener on port 9443 (`checklist-objects.nalgrove.home.arpa:9443`, bound to the configured host IPv4 address), a compatible Caddy build with
 `checklist_transfer_guard`, the dedicated Unix socket and Rust edge. The
-shared profiles serve no object GET or PUT. The dedicated edge owns TLS and
+shared Caddy port-443 profiles serve no object GET or PUT and keep the separate `:443` `prep.caddy` maintenance probes for `checklist.{$DOMAIN}` and `checklist-objects.{$DOMAIN}` intact. The dedicated edge owns TLS on `:9443` and
 enforces the 15 min transfer deadline, the 64 KiB two-hop pending-output cap
 and authority checks before each write.
-The ordinary DNS wildcard points to Fleet Caddy today. Qualify the dedicated
+The ordinary DNS wildcard points to Fleet Caddy on 443 today. Qualify the dedicated `:9443`
 listener, certificate, firewall and database authority before enabling
-`transfer_origin`. Use `checklist-object-listener.service` for the dedicated
+`transfer_origin`. Use `checklist-object-listener.service` for the dedicated `:9443`
 listener and `checklist-transfer-edge@RELEASE_SHA256_SETTINGS_SLOT.service`
 for the exact release and edge settings. If the private hook or operator
-channel has a separate ingress process, run it under
+channel has a separate ingress process, run it on its own non-conflicting address/port under
 `checklist-private-ingress.service`. Keep that ingress separate from the
-client origin. The prep deployment's shared Caddy binds TCP and UDP 443 on
-all host addresses. Qualify the dedicated address and shared-route binding
+client, web and object origins. The prep deployment's shared Caddy binds TCP and UDP 443 on
+all host addresses. Qualify the dedicated listener addresses and shared-route binding
 before enabling dedicated ingress.
 
 Keep `/srv/appdata/checklist/ingress.conf` current. It is the root-owned
 inventory for the running deployment, including during rollback to a
-candidate with different topology. Set `shared enabled` for the Fleet site.
-For each enabled listener, replace `disabled` with its actual host IPv4
-address and port, for example `objects 192.0.2.10 443` and
-`private-hooks 127.0.0.1 9443`. Keep the IPv4 addresses assigned when the
-units stop. Rollback checks for listening sockets and requires a refused
-TCP connection at each configured address. Update the inventory before
+candidate with different topology. Set `shared enabled` for the Fleet `:443` maintenance site and `web disabled` (or `web enabled` only after explicit `web-open`) for the separate `checklist-web.{$DOMAIN}` site.
+For each enabled dedicated listener, replace `disabled` with its actual host IPv4
+address and port, for example `objects 192.0.2.10 9443` and
+`private-hooks 127.0.0.1 9444` (or `private-hooks disabled`). Keep the IPv4 addresses assigned when the
+units stop. Rollback checks for listening sockets, requires a refused
+TCP connection at each configured dedicated listener address (`:9443`, etc.), and preserves the separate `:443` maintenance probes for `checklist.{$DOMAIN}`, `checklist-objects.{$DOMAIN}` and the closed `checklist-web.{$DOMAIN}` site. Update the inventory before
 opening an ingress. Record it as disabled after proving it closed. Qualify
 the rollback against the actual listeners. Each unit must own its process group
 (`KillMode=control-group`) and start only through explicit operator action.
@@ -563,6 +563,62 @@ signature markers in all configured logs and trace sinks.
 ```sh
 cargo test --locked -p checklist-difftest --test deployed_edge
 ```
+
+## Browser migration grants and qualification
+
+These grants are the [CL-552 browser release contract](../../docs/server/web-client.md#web-release-and-operator-lifecycle). Apply only the milestone deltas present in the selected release. Install the migration-role default privileges above before running migrations. Verify the effective table and column grants on the migrated database. For an existing installation apply any missing defaults' table grants explicitly. `api_login` uses the automatic `SET ROLE` to `api`. Give it no direct browser DML or function grant.
+
+| Migration | `api` | `recovery` | `dump` | `edge` |
+| --- | --- | --- | --- | --- |
+| `070214_browser_reader.sql` | SELECT/INSERT/UPDATE/DELETE on `identity_browser_readers` by migration defaults and existing identity/grant DML. | SELECT on `identity_browser_readers`. No new lock or write. | SELECT on `identity_browser_readers`. | No new privileges in M1. |
+| `070215_browser_object_read.sql` | SELECT/INSERT/UPDATE/DELETE on `identity_browser_read_holds` and EXECUTE on the browser-aware seven-argument `object_authority`. The API issues and closes browser holds. | SELECT on `identity_browser_read_holds`. Expiration and reference cleanup use existing storage/transfer privileges and honor its conservative deadline. No write/row lock on the new binding. | SELECT on `identity_browser_read_holds`. | Exact read and lock columns below and EXECUTE on the new overload. Existing object, grant and admission privileges still apply. |
+| `070216_browser_owner_webauthn.sql` | SELECT/INSERT/UPDATE/DELETE on `identity_browser_credentials`, `identity_browser_registrations`, `identity_browser_challenge_bindings`, `identity_browser_receipt_index` and `identity_browser_uploads` and existing proof/command DML, plus EXECUTE on the seven-argument `object_authority` invoked by `checklist.fence_object_copy()` during `upload_commit` (`copy_dispatched` trigger runs with invoker rights under `api`). | SELECT on those five tables. For queued proof rechecks lock only the new credential row with UPDATE on `identity_browser_credentials.issuer_id`. Read the immutable enrollment, proof and upload bindings under existing issuer/grant locks. `recovery` holds no `copy_dispatched` write. The API owns browser enrollment, challenge, receipt-index writes and upload state transitions. | SELECT on the five tables and new `owner_proofs` columns. Preserve read-only backup access to all declared tables and sequences. | Exact read and lock columns on `identity_browser_credentials` and `identity_browser_uploads` below, through the same invoker overload. No access to assertion inputs, credential public key material, approvals, recovery index or release verifiers. |
+
+Use the deployment's actual `api`, `recovery`, `dump`, `edge` and `api_login` psql role variables. Run as the fenced database administrator in one transaction after applying the selected migrations. The existing six-argument authority function keeps its native implementation and required actor EXECUTE grants. Both signatures run with invoker rights. The migration creating the overload revokes default PUBLIC EXECUTE before commit, even if the deployment grant step has not run. Preserve the ACL on replacement in 070216 and check it at activation.
+
+**070215 grant delta** (objects profile)
+
+```sql
+REVOKE EXECUTE ON FUNCTION checklist.object_authority(text,text,boolean,text,text,boolean)
+    FROM PUBLIC, :"api_login", :"dump";
+GRANT EXECUTE ON FUNCTION checklist.object_authority(text,text,boolean,text,text,boolean)
+    TO :"api", :"recovery", :"edge";
+REVOKE ALL ON FUNCTION checklist.object_authority(text,text,boolean,text,text,boolean,uuid)
+    FROM PUBLIC, :"api_login", :"recovery", :"dump";
+GRANT EXECUTE ON FUNCTION checklist.object_authority(text,text,boolean,text,text,boolean,uuid)
+    TO :"api", :"edge";
+
+GRANT SELECT (issuer_id), UPDATE (issuer_id)
+    ON checklist.identity_browser_readers TO :"edge";
+GRANT SELECT (id, issuer_id, incarnation, authority_epoch, revoked_at), UPDATE (id)
+    ON checklist.identity_token_families TO :"edge";
+GRANT SELECT (hold_id, issuer_id, family_id, project_id, grant_generation,
+    object_id, object_version, object_sha256, parent_capability,
+    delivery_deadline, admissions_closed_at), UPDATE (hold_id)
+    ON checklist.identity_browser_read_holds TO :"edge";
+```
+
+**070216 grant delta** (objects profile)
+
+```sql
+REVOKE ALL ON FUNCTION checklist.fence_object_copy() FROM PUBLIC;
+GRANT UPDATE (issuer_id) ON checklist.identity_browser_credentials TO :"recovery";
+GRANT SELECT (issuer_id, reader_issuer_id, revoked_at), UPDATE (issuer_id)
+    ON checklist.identity_browser_credentials TO :"edge";
+GRANT SELECT (upload_id, credential_issuer_id, reader_issuer_id, reader_family_id,
+    project_id, reader_grant_generation, owner_grant_generation, expires_at),
+    UPDATE (upload_id) ON checklist.identity_browser_uploads TO :"edge";
+```
+
+Verify that `api` retains SELECT/UPDATE on `identity_browser_uploads`, SELECT on `owner_proofs`, `identity_browser_credentials`, `identity_browser_readers` and `identity_token_families`, and EXECUTE on the seven-argument `checklist.object_authority(...)` so the invoker-rights `fence_object_copy()` trigger succeeds on valid `upload_commit` transitions and refuses any tampered or revoked `commit_proof_id`. Verify that `recovery` cannot transition `checklist.uploads` to `copy_dispatched`.
+
+For each edge lock, the one-column UPDATE grant enables PostgreSQL row locking. Keep those operations limited to the typed read/recheck paths. The browser transfer branches use only these new columns plus the existing allowlist on `transfer_grants`, `storage_holds`, `objects`, `uploads`, `issuer_bindings`, `project_grants`, `installation`, and other relations already in the qualified native guard. Keep browser-specific locks ordered with the existing issuer, grant and object fences. A changed SQL predicate or lock touching another column/relation requires an explicit reviewed grant delta and repeat qualification. Browser token families have no audience field. Revoke PUBLIC privileges on new browser tables and browser-specific SQL functions. Check role memberships and negative access as well as the explicit ACL, including edge denial for `release_verifier` and recovery/dump denial for browser authority entry points.
+
+**Deploy gate**
+
+1. Rehearse the exact staged server, ledger and ACL delta on an owned, consistent copy of the actual existing store, including its retained record families, Garage managed files and recovery prerequisites. Keep the original store and working release intact. Qualify the full candidate startup and protected pre-upgrade backup path with the exact settings, time budget and managed object inventory. Record durable copy and sealed backup readback/verification with the real recovery task and a restore witness. A superuser ledger rehearsal, synthetic fixture or managed-file inventory alone does not qualify that path. [Protected-upgrade rule](../../AGENTS.md)
+2. Exercise the real connections as `api_login` (including the effective role and a `SET ROLE NONE` negative probe), `recovery`, `dump` and `edge`. For M1 prove actual reader enrollment/refresh/revocation, worker startup, pg_dump and a native transfer using the existing edge role when the objects profile is active. For M3 exercise the edge admission and per-send row locks, family/scope revoke, release and protection after restart against verified managed files. For M4 exercise browser credential, assertion, queued-operation recheck, upload authority and historical proof retention. Run the actual dump and restore paths with all relevant record families and an edge denial for changed scope. Without objects enabled, prove edge credentials and privileges are absent for that profile and rehearse the M3/M4 object gates with the actual edge role and qualified listener.
+3. Keep all ingress closed at switch. For any schema advance, **as an explicit precondition before running `run_additive_migration` / `checklist-server --migrate-only` or advancing the live PostgreSQL migration ledger**, the privileged switch helper must verify and durably write (atomic write + `fsync`, verified readback) the **live protected pre-upgrade rollback receipt** — naming the exact verified pre-upgrade `backup_id` / generation, its `upgrade_protection` / pin state (confirming retention cannot prune it), its sealed manifest digest, PostgreSQL dump digest and exact managed-file inventory covering the fenced pre-upgrade store. Refuse to invoke `run_additive_migration` and stay fenced if no verified protected pre-upgrade generation covers the current live store or if durable receipt persistence fails (a confidentiality/header scan alone is insufficient). Only after that durable receipt is persisted on disk may the switch helper run `run_additive_migration`, verify the resulting migration ledger, and apply and verify the effective grants while ingress remains closed. Record the digest of the ledger, grant input and verification evidence alongside the protected pre-upgrade rollback receipt and the exact selected runtime. Do not start or restore service using an older release unless it was qualified for the actual ledger and grant state. If the ledger advanced and no compatible release is qualified, stay fenced and use the [verified protected restore procedure](#back-up-stop-and-roll-back) from that recorded protected pre-upgrade generation. Never edit applied migration rows to choose a prior binary. Preserve historical proofs and fence old browser authority by installation epoch/incarnation when restoring.
 
 ## Back up, stop, and roll back
 

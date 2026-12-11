@@ -5,6 +5,36 @@ enrolled agents and machines. Treat a display profile, native thread ID, role, c
 Mac user name or TLS client as an observation until the matching issuer verifies it. No public
 registration is enabled.
 
+## Browser identities and owner proof
+
+CL-552 uses `https://checklist-web.nalgrove.home.arpa` and RP ID
+`checklist-web.nalgrove.home.arpa`. Its host-only session cookie is isolated
+from native `checklist.nalgrove.home.arpa:8443`. Native ingress discards all
+`Cookie` headers, including Fleet's parent-domain Authelia cookie, and keeps
+cookies out of logs. The gateway's verified private API bridge and
+`Audience::Browser` select the separate browser router on the existing TLS listener.
+The operator uses the [root-only local socket](web-client.md#local-reader-operator)
+to approve `browser_reader` issuers and manage their explicit project capabilities.
+Pairing and refresh prove possession of `browser_gateway_signing` (P-256).
+The audience constraint belongs to `auth_tokens`. Token families bind the issuer,
+epoch, incarnation and revocation state. [Browser reader authority](web-client.md#milestone-1--browser-reader-enrollment-and-authority)
+
+A paired native Mac signs M4 approval for the exact credential ID, canonical COSE
+SHA-256, RP ID, origin, backup eligibility and approved project/action pairs.
+The browser proves possession to activate its distinct `owner_browser_webauthn`
+issuer with no owner bearer. Each command requires a fresh origin- and RP-bound
+ES256 assertion with UP and UV. Preserve the exact historical key, raw signed
+inputs and `proof_kind` through admission, queued work and receipt lookup.
+Single-use challenges prevent replay. The counter is a high-water audit signal
+that allows legitimate out-of-order assertions. Page reload recovers pending and
+recent receipts under the original credential and project with fresh UV and no
+command execution. The closed browser allowlist enables M4a initially and only
+explicitly qualified M4b grants later. Device, machine and browser credential
+approvals, offline recovery, key rotation and installation backup/restore controls
+remain Mac-only. [Credential approval](web-client.md#credential-model-and-approval)
+· [Allowed actions](web-client.md#closed-owner-action-surface)
+· [Receipt recovery](web-client.md#reload-safe-receipt-lookup)
+
 ## Owner devices
 
 1. For first pairing, use the signed app at the verified HTTPS origin and confirm
@@ -882,6 +912,11 @@ The private worker runs a `setup` binding only for this principal and method.
 Restore, prune, export and retention consent stay with the owner.
 
 ## Credentials and recovery
+
+For CL-552, restore or authority-epoch recovery also fences browser reader
+families and pending registrations/challenges. Require fresh explicit approval
+and enrollment before browser access returns. Preserve historical credential,
+key and proof records for verification. [Browser migration and restore gate](../../deploy/nalgrove/README.md#browser-migration-grants-and-qualification)
 
 Use opaque 256-bit random access and refresh tokens. Prefix by audience and carry a random
 lookup ID. Store a keyed SHA-256 verifier and key version only. Check current grants and

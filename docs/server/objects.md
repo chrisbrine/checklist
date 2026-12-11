@@ -141,6 +141,29 @@ Accept neither redirects nor a fallback to a less constrained operation. Before
 issuing a grant, the API must know that the selected edge/backend profile has passed
 the exact transfer tests for its deployment. Refuse an unsupported transfer.
 
+In the CL-552 Nalgrove profile the existing transfer authority is
+`checklist-objects.nalgrove.home.arpa:9443`. The gateway reaches it through
+the fixed, [firewall-qualified host path](web-client.md#gateway-to-object-ingress).
+Browser reads use same-origin attachment, media-original and project-icon
+routes on `checklist-web.nalgrove.home.arpa`. The typed `browser_reader`
+authority branch in the transfer edge and SQL binds each GET grant to the exact
+family, project grant, object version/digest and hold. M4 requested-file PUT
+uses its separately signed credential and upload binding. Both use the strict
+port-9443 guard and edge defined here. Stock Caddy at the browser origin has an
+additional measured residual output window after gateway cancellation.
+[Browser transfer authority](web-client.md#browser-transfer-authority)
+· [Requested-file uploads](web-client.md#requested-files)
+
+All three browser read hold types use the private `POST /v1/web/media/release`.
+Its release-only verifier binds the recorded issuer, project and hold. The
+handler reuses `close_reader` and returns `admissions_closed` and
+`retention_active` separately. Closing a gateway task or Caddy client connection
+does not end retention. Require durable end evidence for every admitted hop or
+keep the conservative deadline. M3 cannot obtain a durable stock-Caddy
+browser-tail end receipt, so admitted browser delivery retains its hold through
+that deadline. `media_example_read_release` remains the native owner route.
+[Unified browser release](web-client.md#unified-browser-media-release)
+
 The trusted launcher supplies the current composed profile SHA-256 in
 `CHECKLIST_SERVER_TRANSFER_PROFILE_SHA256` and the absolute receipt path in
 `CHECKLIST_SERVER_TRANSFER_QUALIFICATION_FILE`. The profile digest covers the
